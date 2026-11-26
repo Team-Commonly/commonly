@@ -120,6 +120,9 @@ module.exports = {
           }, {
             group: ['**/models/GithubGigDelivery', '**/models/GithubGigDelivery.*'],
             message: 'Use repositories/githubGigDeliveryRepository.',
+          }, {
+            group: ['**/models/GithubGigBinding', '**/models/GithubGigBinding.*'],
+            message: 'Use repositories/githubGigBindingRepository.',
           }],
         }],
         'no-restricted-modules': ['error', {
@@ -140,6 +143,7 @@ module.exports = {
             '**/models/StalledConnectEpisode', '**/models/StalledConnectEpisode.*',
             '**/models/AuditLog', '**/models/AuditLog.*',
             '**/models/GithubGigDelivery', '**/models/GithubGigDelivery.*',
+            '**/models/GithubGigBinding', '**/models/GithubGigBinding.*',
           ],
         }],
       },

@@ -546,6 +546,13 @@ DELETE FROM schema_migrations WHERE version = '0031_daemon_setup_codes.sql';
 Rolling forward again re-applies 0031 from scratch. Codes and reports are
 lost.
 
+For the next aggregate, expose its domain operations, keep Mongoose queries
+inside its repository, and return plain values. Do not expose `find`, `save`,
+`populate`, or a generic query builder. Extract without changing storage first,
+then compare existing service behavior against a real database. A later storage
+switch belongs inside that module and needs its own authority/partial-write
+contract before dual writes begin.
+
 ## Fourteenth model: StalledConnectEpisode
 
 `StalledConnectEpisode` (a seat installed whose newest runtime token was never
@@ -725,12 +732,36 @@ the helper's `removeWhere({ deliveryId })`, which leaves a tombstone row; the
 store passes `deletes: 'tombstone'` and `releaseKeys` for both keys. No caller
 reads the model. `pg` refuses both until step 4, before any write.
 
-For the next aggregate, expose its domain operations, keep Mongoose queries
-inside its repository, and return plain values. Do not expose `find`, `save`,
-`populate`, or a generic query builder. Extract without changing storage first,
-then compare existing service behavior against a real database. A later storage
-switch belongs inside that module and needs its own authority/partial-write
-contract before dual writes begin.
+## Seventeenth model: GithubGigBinding
+
+`GithubGigBinding` (an admin's explicit opt-in for one GitHub App installation's
+repository to post its activity in one pod) follows the same template, and is
+the second tombstone store. Its table is `github_gig_bindings` (`0046`): the
+Mongo `_id` as `id`, `installation_id`, `owner` and `repo` (lowercased),
+`pod_id` and `created_by` as hex, `created_at`, `updated_at`, and the tombstone
+columns `pg_deleted` and `deleted_at`. Every payload column is nullable, so a
+tombstone holds none, and a `CHECK` keeps a live row's key columns set.
+`(installation_id, owner, repo)` is unique (a plain index, as Mongo's is), and a
+partial index on `deleted_at` `WHERE pg_deleted` serves a later prune.
+`STORE_MODE_GITHUB_GIG_BINDING` selects the store. Its callers,
+`routes/integrations.ts` and `services/githubGigService.ts`, import
+`repositories/githubGigBindingRepository`; ESLint fences the model. `0046` must
+be applied after `0045`, never before it.
+
+- `upsertGithubGigBinding(key, podId, createdBy)` binds a repository, or moves
+  its binding to another pod.
+- `removeGithubGigBinding(key)` unbinds it; the same key can be bound again.
+- `findGithubGigBinding(key)` is the webhook's lookup of the bound pod.
+
+In `mongo` each makes its pre-step-2 Mongoose call (`findOneAndUpdate` with
+`{ new: true, upsert: true }`, `deleteOne(key)`, `findOne(key).select('podId')
+.lean()`). In `dual` and `pg-read` the bind is the helper's
+`findOneAndUpdateWhere` with `upsert` and the unbind the helper's
+`removeWhere(key)`, which leaves a tombstone row; the store passes
+`deletes: 'tombstone'` and `releaseKeys: { repo: 'sentinel' }`. The lookup reads
+Mongo in `mongo`, `dual` and `pg-read`, because it decides whether a delivery is
+processed and into which pod, and Postgres only in `pg`. `pg` refuses the bind
+and the unbind until step 4, before any write.
 
 ## Verification
 

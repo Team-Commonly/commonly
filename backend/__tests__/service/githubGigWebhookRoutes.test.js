@@ -15,7 +15,7 @@
  *
  * ADR-034 step 2: this file runs as it is in every store mode. By default it
  * runs in mongo. In dual or pg-read (STORE_MODE_GITHUB_GIG_DELIVERY) it needs
- * a throwaway Postgres whose default schema has run 0030 (the realPg suite
+ * a throwaway Postgres whose default schema has run 0045 (the realPg suite
  * drops its own copy of the table, so apply it after), its PG_* settings, and
  * INTEGRATION_TEST=true with MONGO_URI (a replica-set mongod): without
  * INTEGRATION_TEST the test setup removes PG_HOST. Then the same assertions

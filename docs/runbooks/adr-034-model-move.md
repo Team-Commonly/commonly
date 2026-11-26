@@ -270,7 +270,59 @@ processed, with a new live row under the same `delivery_id`). Watch `mismatch`/`
 reporting `deleted` for any release whose tombstone write failed, and `--verify` with `tombstones` equal to
 the releases since the reset and `missing`, `differs` and `extra` at 0.
 
-**Migration order: `0024` must not be applied before `0023`, `0025` before `0024`, `0026` before `0025`, `0027` before `0026`, `0028` before `0027`, `0034` before `0032`, `0040` before `0036`, nor `0045` before `0044`.** The migration
+The seventeenth is `GithubGigBinding` (table `github_gig_bindings`, migration `0046`,
+`STORE_MODE_GITHUB_GIG_BINDING`), an admin's explicit opt-in for one GitHub App installation's repository
+to post its activity in one pod, and the second tombstone store. The bind is an upsert by the unique
+`(installationId, owner, repo)` key that sets `podId` and, on the insert only, `createdBy`; the unbind deletes
+by the same key, after which the same repository can be bound again. In `mongo` both make their pre-step-2
+Mongoose calls exactly (`findOneAndUpdate(key, update, { new: true, upsert: true })` and `deleteOne(key)`),
+called on the model directly because the helper's mongo paths differ (`findOneAndUpdateWhere` adds `.lean()`
+and `setDefaultsOnInsert`, `removeWhere` adds `pgDeleted: { $ne: true }`). In `dual` and `pg-read` the bind is
+the helper's `findOneAndUpdateWhere` with `upsert`, decided on Mongo (its filter never names `_id`, so every
+binding's id is minted by Mongo), and the unbind is the helper's `removeWhere(key)`. The store passes
+`deletes: 'tombstone'` and `releaseKeys: { repo: 'sentinel' }`: the compound unique index is plain, so
+rewriting one of its fields frees the key. The unbind marks the document (freeing the key in Mongo), writes the
+row's tombstone at the delete's version, then deletes the document. The tombstone's key columns are NULL, so
+a re-bind's new row (a new id) takes the same key at once, and a late copy of the old binding is refused by the
+tombstone. **If the tombstone write fails**, the marked document waits for the repair job; because its key is
+already freed, a re-bind still inserts in Mongo (without `releaseKeys` it would throw `11000` and the route
+would answer 500). That re-bind's copy meets the old row's live key (`23505`), logs a `pg-write-failed`
+mismatch and stays flagged; repair converges within two passes, writing the old row's tombstone and deleting
+its document, and copying the new one. **The read stays on Mongo in `pg-read`:** `githubGigService`'s lookup
+(`findGithubGigBinding`) decides whether a webhook delivery is processed and into which pod, so it reads
+Mongo in `mongo`, `dual` and `pg-read` (`findPageMongo`, limit 1) and Postgres only in `pg`. A Postgres row
+lagging another process's bind would answer "unbound", and the route acknowledges that delivery with 204 and
+no receipt, so GitHub never retries it; one lagging an unbind or a re-bind would post activity into a pod that
+no longer has the repository bound. The copy holds the key, `podId`, `createdBy` and the timestamps; no token
+or secret. `0046` has the tombstone shape: every payload column nullable (a `CHECK` keeps a live row's
+`installation_id`, `owner` and `repo` set), `pg_deleted`, `deleted_at`, a partial index `WHERE pg_deleted`,
+and a plain unique index on `(installation_id, owner, repo)`. **Its backfill reset keeps tombstones:**
+`DELETE FROM github_gig_bindings WHERE NOT pg_deleted`, never `TRUNCATE`. **Before its step 1, step 0 also
+counts, and each must be 0:**
+- documents carrying any field the schema does not declare (keys outside `installationId`, `owner`, `repo`,
+  `podId`, `createdBy`, `createdAt`, `updatedAt`, `_id` and `__v`); a hit is a hand write to explain, and it
+  would not be copied;
+- documents whose `installationId`, `owner` or `repo` is not a string (`{ $or: [{ installationId: { $not: {
+  $type: 'string' } } }, …] }`): a live row's key columns are text and must be set;
+- documents whose `owner` or `repo` is not lowercase: the route and the webhook lookup both lowercase them, so
+  such a document is unreachable, and it would copy with a key no read matches.
+
+Also check the unique index exists (`getIndexes()` shows `installationId_1_owner_1_repo_1` with `unique:
+true` and no `partialFilterExpression`), because `0046` mirrors it and would refuse a second copy, and the
+sentinel frees the key only on a plain index.
+
+Its watch must see, on staging by hand (an admin binding a test repository of a test App installation from
+the connection's settings) if no real admin makes them in the hour: a bind (200, one document and one live row,
+and the next signed delivery for that repository processed into the pod); a re-bind to another pod (an upsert:
+200, the same document at a new version and its row's `pod_id` changed); an unbind (204, no document, its row
+a tombstone with `pg_deleted`, and the next delivery answered 204 unprocessed); then a re-bind under the same
+key that inserts (200, a new document and a new live row under the same key, the tombstone kept). Watch
+`mismatch`/`repair` lines for `model=GithubGigBinding`, no rise in the route's 500s (`Error binding GitHub
+activity to a pod`, `Error unbinding GitHub activity from a pod`), `repair` reporting `deleted` for any unbind
+whose tombstone write failed, and `--verify` with `tombstones` equal to the unbinds since dual began and
+`missing`, `differs` and `extra` at 0.
+
+**Migration order: `0024` must not be applied before `0023`, `0025` before `0024`, `0026` before `0025`, `0027` before `0026`, `0028` before `0027`, `0034` before `0032`, `0040` before `0036`, `0045` before `0044`, nor `0046` before `0045`.** The migration
 runner matches history to the sorted file list by position, so an instance that has run `0024` refuses to
 boot once a `0023` file appears. `0023` (`DiscordSummaryHistory`) is on main, so `0024` follows it, and
 `0025` (`AgentTaskRowWakeState`) follows `0024`, and `0026` (`AgentProviderKey`) follows `0025`, and `0027`
@@ -279,7 +331,7 @@ boot once a `0023` file appears. `0023` (`DiscordSummaryHistory`) is on main, so
 open lane; whichever of the two merges second renumbers above the other). `0040` (`AuditLog`) follows `0036`,
 the last on main when it was numbered; `0037` to `0039` belong to other open lanes, and a lane that merges
 after `0040` renumbers above it. `0045` (`GithubGigDelivery`) follows `0044`: `0041` to `0044` belong to open
-lanes that merge before it.
+lanes that merge before it. `0046` (`GithubGigBinding`) follows `0045`.
 
 **A model whose callers delete enters dual only as a tombstone store.** A plain delete removes the
 document and its row, and the version with them, so a late copy, a pg-mode compare-and-set or a backfill of
@@ -317,7 +369,8 @@ None of `AgentPodReadCursor`, `AgentFirstContact`, `AgentDigestState`, `AgentTas
 `AgentTaskRowWakeState`, `AgentProviderKey`, `HostedMcpDcrRegistration`, `WaitlistRequest`,
 `StalledConnectEpisode` and `AuditLog` has a delete path (and none of `NeedsYouEmail`, `AgentTaskRowWakeState`,
 `HostedMcpDcrRegistration`, `WaitlistRequest`, `StalledConnectEpisode` and `AuditLog` has a TTL index). `GithubGigDelivery` does delete (its receipt
-release), and is a tombstone store.
+release), and so does `GithubGigBinding` (its
+unbind); both are tombstone stores.
 `AgentProviderKey`'s remove clears the binding's fields and keeps the document, and a refused or retired
 DCR client keeps its document. What the key's remove and a DCR refusal delete is the `ConnectorSecret`, a
 model that has not moved. Retiring a DCR client only stops new starts from using it: its secret stays, because
@@ -564,6 +617,13 @@ The other calls these models make are already covered by `findById`, `findOneWhe
   Until then, don't set it to `pg`: every bound delivery would answer 503. The switch is stop-the-world for
   the same reason as `BillingEvent`'s: a `dual` replica and a `pg` replica could each claim one delivery and
   both process it.
+- **`GithubGigBinding` cannot run in `pg` yet.** `upsertGithubGigBinding` and `removeGithubGigBinding`
+  refuse in `pg` before any write (the helper's `findOneAndUpdateWhere` and `removeWhere` do), and the route
+  answers 500; the webhook's lookup already reads Postgres there. Before this model runs in `pg`, the bind
+  needs `INSERT … ON CONFLICT (installation_id, owner, repo) DO UPDATE SET pod_id, updated_at, pg_version`
+  (a tombstone's NULL key never conflicts, so a re-bind inserts a new row), and the unbind a compare-and-set
+  of the live row to a tombstone by the key, both tested on real Postgres with racing binds of one key. Until
+  then, don't set it to `pg`: no admin could bind or unbind a repository.
 - **`AgentPodReadCursor` needs a single-statement upsert in pg mode.** The helper's pg-mode `upsert` is
   optimistic: it reads, merges, and writes at the version it read, retrying 5 times. More than 5 writers
   racing on one id can exhaust the retries and fail the write (the unit suite shows 20 do). Before this model
