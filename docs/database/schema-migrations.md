@@ -546,13 +546,6 @@ DELETE FROM schema_migrations WHERE version = '0031_daemon_setup_codes.sql';
 Rolling forward again re-applies 0031 from scratch. Codes and reports are
 lost.
 
-For the next aggregate, expose its domain operations, keep Mongoose queries
-inside its repository, and return plain values. Do not expose `find`, `save`,
-`populate`, or a generic query builder. Extract without changing storage first,
-then compare existing service behavior against a real database. A later storage
-switch belongs inside that module and needs its own authority/partial-write
-contract before dual writes begin.
-
 ## Fourteenth model: StalledConnectEpisode
 
 `StalledConnectEpisode` (a seat installed whose newest runtime token was never
@@ -703,6 +696,41 @@ while new-image pods still run would fail their inserts, after a call may
 already have reached the provider, and would delete the stored requester ids
 for good. Rolling forward again re-runs `ADD COLUMN IF NOT EXISTS`, which keeps
 them.
+
+## Sixteenth model: GithubGigDelivery
+
+`GithubGigDelivery` (the permanent replay receipt of one GitHub webhook delivery
+to a bound pod) follows the same template, and is the first tombstone store.
+Its table is `github_gig_deliveries` (`0045`): the Mongo `_id` as `id`,
+`delivery_id` (the `X-GitHub-Delivery` header), `body_hash` (sha256 hex of the
+signed raw body, NULL for a receipt from before body hashing), `created_at`,
+and the tombstone columns `pg_deleted` and `deleted_at`. Every payload column
+is nullable, so a tombstone holds none, and a `CHECK` keeps a live row's
+`delivery_id` set. `delivery_id` is unique, `body_hash` is unique `WHERE
+body_hash IS NOT NULL` (Mongo's partial index), and a partial index on
+`deleted_at` `WHERE pg_deleted` serves a later prune; there is no TTL in either
+store. `STORE_MODE_GITHUB_GIG_DELIVERY` selects the store. Its one caller,
+`routes/webhooks/github.ts`, imports `repositories/githubGigDeliveryRepository`;
+ESLint fences the model. `0045` must be applied after `0044`, never before it.
+
+- `claimGithubGigDelivery(deliveryId, bodyHash)` takes the receipt: true, or
+  false on a duplicate key (a redelivery, or the same body under a new id).
+- `releaseGithubGigDelivery(deliveryId)` removes it after a failed processing,
+  so a redelivery can claim again.
+
+In `mongo` each makes its pre-step-2 Mongoose call (`create`, then
+`deleteOne({ deliveryId })`). In `dual` and `pg-read` the claim is the helper's
+`create` (Mongo's unique indexes decide, before any copy) and the release is
+the helper's `removeWhere({ deliveryId })`, which leaves a tombstone row; the
+store passes `deletes: 'tombstone'` and `releaseKeys` for both keys. No caller
+reads the model. `pg` refuses both until step 4, before any write.
+
+For the next aggregate, expose its domain operations, keep Mongoose queries
+inside its repository, and return plain values. Do not expose `find`, `save`,
+`populate`, or a generic query builder. Extract without changing storage first,
+then compare existing service behavior against a real database. A later storage
+switch belongs inside that module and needs its own authority/partial-write
+contract before dual writes begin.
 
 ## Verification
 

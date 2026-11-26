@@ -220,7 +220,57 @@ run-cap or name change, an admin's pod change and an owned registry entry's chan
 log write failed` lines, `[admin/pods] audit log write failed` and `[registry] owned-entry audit log write
 failed`).
 
-**Migration order: `0024` must not be applied before `0023`, `0025` before `0024`, `0026` before `0025`, `0027` before `0026`, `0028` before `0027`, `0034` before `0032`, nor `0040` before `0036`.** The migration
+The sixteenth is `GithubGigDelivery` (table `github_gig_deliveries`, migration `0045`,
+`STORE_MODE_GITHUB_GIG_DELIVERY`), the permanent replay receipt of one GitHub webhook delivery to a bound
+pod, and **the first tombstone store** (below). Its claim uses the helper's `create`: a duplicate key on
+`deliveryId`, or on `bodyHash` (the sha256 of the signed raw body, so a replay under a new delivery id meets
+the same receipt), means the delivery was already claimed, and the route answers 204 without processing it.
+In `dual` and `pg-read` Mongo's unique indexes still decide, before any copy. When processing fails, the
+route releases the receipt so a redelivery can claim again; that release is the helper's
+`removeWhere({ deliveryId })`. The store passes `deletes: 'tombstone'` and
+`releaseKeys: { deliveryId: 'sentinel', bodyHash: 'unset' }` (`bodyHash`'s Mongo index is partial on
+`$type: 'string'`, so the field is removed rather than rewritten). The release marks the document (freeing
+both keys in Mongo), writes the row's tombstone at the delete's version, then deletes the document. The
+tombstone's keys are NULL, so the redelivery's row takes the same `delivery_id` and `body_hash` at once,
+and a late copy of the released receipt is refused by the tombstone. **If the tombstone write fails**, the
+marked document waits for the repair job; because its keys are already freed, a redelivery still claims in
+Mongo and is processed (without `releaseKeys` it would get `11000` and be answered 204, unprocessed). That
+redelivery's copy then meets the old row's live key (`23505`), logs a `pg-write-failed` mismatch and stays
+flagged; the next repair pass, in `_id` order, writes the old row's tombstone and deletes its document, then
+copies the new one. **There is no read to keep on Mongo:** no caller reads this model. The duplicate check is
+the insert itself, so `pg-read` moves nothing. That decision stays on Mongo on purpose: a Postgres read
+lagging another process's claim or release would let a redelivery be processed twice, or refuse one that
+should run. The copy holds only `deliveryId`, `bodyHash` and `createdAt`; no payload, signature or secret.
+`0045` has the tombstone shape: every payload column nullable (a `CHECK` keeps a live row's `delivery_id`
+set), `pg_deleted`, `deleted_at`, a partial index `WHERE pg_deleted`, a plain unique index on `delivery_id`,
+and `body_hash` unique `WHERE body_hash IS NOT NULL` (Mongo's partial filter; a receipt from before body
+hashing copies with a NULL hash). Mongo has no TTL index (manual redelivery has no time limit), so neither
+has Postgres. **Its backfill reset keeps tombstones:** `DELETE FROM github_gig_deliveries WHERE NOT
+pg_deleted`, never `TRUNCATE`. **Before its step 1, step 0 also counts, and each must be 0:**
+- documents carrying any field the schema does not declare (an aggregate over `$objectToArray` of each
+  document, keys outside `deliveryId`, `bodyHash`, `createdAt`, `_id` and `__v`). No code ever wrote one,
+  so a hit is a hand write to explain, and it would not be copied;
+- documents whose `bodyHash` is set and is not a string (`{ bodyHash: { $exists: true, $not: { $type:
+  'string' } } }`). Mongo's partial index skips such a value, Postgres's would index its text, so the two
+  stores would disagree on what a duplicate is;
+- documents whose `deliveryId` is not a string (`{ deliveryId: { $not: { $type: 'string' } } }`): a live
+  row's `delivery_id` is text and must be set.
+
+Also check both unique indexes exist (`getIndexes()` shows `deliveryId_1` with `unique: true`, and
+`bodyHash_1` with `unique: true` and `partialFilterExpression: { bodyHash: { $type: 'string' } }`), because
+`0045` mirrors them and would refuse a second copy.
+
+Its watch must see, on staging by hand (a signed `pull_request` delivery to a bound test repository,
+redelivered from the App's settings) if no real delivery makes them in the hour: an insert (204, processed,
+one document and one live row); a dedupe 204 for a redelivery of the same `X-GitHub-Delivery` and for the
+same body under a new delivery id (not processed, no new document or row); and a failure delete followed by
+a redelivery that inserts (a 503 whose row becomes a tombstone with `pg_deleted`, then a 204 that is
+processed, with a new live row under the same `delivery_id`). Watch `mismatch`/`repair` lines for
+`model=GithubGigDelivery`, no rise in the route's 503s or in `[github-gig] receipt release failed`, `repair`
+reporting `deleted` for any release whose tombstone write failed, and `--verify` with `tombstones` equal to
+the releases since the reset and `missing`, `differs` and `extra` at 0.
+
+**Migration order: `0024` must not be applied before `0023`, `0025` before `0024`, `0026` before `0025`, `0027` before `0026`, `0028` before `0027`, `0034` before `0032`, `0040` before `0036`, nor `0045` before `0044`.** The migration
 runner matches history to the sorted file list by position, so an instance that has run `0024` refuses to
 boot once a `0023` file appears. `0023` (`DiscordSummaryHistory`) is on main, so `0024` follows it, and
 `0025` (`AgentTaskRowWakeState`) follows `0024`, and `0026` (`AgentProviderKey`) follows `0025`, and `0027`
@@ -228,7 +278,8 @@ boot once a `0023` file appears. `0023` (`DiscordSummaryHistory`) is on main, so
 (`StalledConnectEpisode`) follows `0032`, the last on main when it was numbered (`0033` belongs to another
 open lane; whichever of the two merges second renumbers above the other). `0040` (`AuditLog`) follows `0036`,
 the last on main when it was numbered; `0037` to `0039` belong to other open lanes, and a lane that merges
-after `0040` renumbers above it.
+after `0040` renumbers above it. `0045` (`GithubGigDelivery`) follows `0044`: `0041` to `0044` belong to open
+lanes that merge before it.
 
 **A model whose callers delete enters dual only as a tombstone store.** A plain delete removes the
 document and its row, and the version with them, so a late copy, a pg-mode compare-and-set or a backfill of
@@ -265,7 +316,8 @@ None of `AgentPodReadCursor`, `AgentFirstContact`, `AgentDigestState`, `AgentTas
 `NeedsYouEmailQuota`, `AgentComputerTakeover`, `BillingEvent`, `DiscordSummaryHistory`, `NeedsYouEmail`,
 `AgentTaskRowWakeState`, `AgentProviderKey`, `HostedMcpDcrRegistration`, `WaitlistRequest`,
 `StalledConnectEpisode` and `AuditLog` has a delete path (and none of `NeedsYouEmail`, `AgentTaskRowWakeState`,
-`HostedMcpDcrRegistration`, `WaitlistRequest`, `StalledConnectEpisode` and `AuditLog` has a TTL index).
+`HostedMcpDcrRegistration`, `WaitlistRequest`, `StalledConnectEpisode` and `AuditLog` has a TTL index). `GithubGigDelivery` does delete (its receipt
+release), and is a tombstone store.
 `AgentProviderKey`'s remove clears the binding's fields and keeps the document, and a refused or retired
 DCR client keeps its document. What the key's remove and a DCR refusal delete is the `ConnectorSecret`, a
 model that has not moved. Retiring a DCR client only stops new starts from using it: its secret stays, because
@@ -501,6 +553,17 @@ The other calls these models make are already covered by `findById`, `findOneWhe
   Until then, don't set it to `pg`: no notice, close, digest line or waiting-owner email would go out. The
   switch is stop-the-world for the same reason as `BillingEvent`'s: a `dual` replica and a `pg` replica could
   each claim one token-episode and both tell the installer.
+- **`GithubGigDelivery` cannot run in `pg` yet.** `claimGithubGigDelivery` and `releaseGithubGigDelivery`
+  refuse in `pg` before any write, and the route answers 503 before processing. In `mongo`, `dual` and
+  `pg-read` the lock is Mongo's two unique indexes. Before this model runs in `pg`, the claim needs `INSERT …
+  ON CONFLICT DO NOTHING RETURNING id` with no conflict target, so a conflict on either `delivery_id` or the
+  partial `body_hash` index reads as a duplicate (claimed when a row comes back), and the release a
+  compare-and-set of the live row to a tombstone by `delivery_id`, both tested on real Postgres with racing
+  deliveries of one id and one body. The helper's pg-only `create` is not enough: it conflicts on `id`, so a
+  duplicate would hit `delivery_id` or `body_hash` with 23505, not 11000, and answer 503 instead of 204.
+  Until then, don't set it to `pg`: every bound delivery would answer 503. The switch is stop-the-world for
+  the same reason as `BillingEvent`'s: a `dual` replica and a `pg` replica could each claim one delivery and
+  both process it.
 - **`AgentPodReadCursor` needs a single-statement upsert in pg mode.** The helper's pg-mode `upsert` is
   optimistic: it reads, merges, and writes at the version it read, retrying 5 times. More than 5 writers
   racing on one id can exhaust the retries and fail the write (the unit suite shows 20 do). Before this model

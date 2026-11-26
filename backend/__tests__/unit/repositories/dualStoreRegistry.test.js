@@ -9,8 +9,12 @@ jest.mock('../../../repositories/dualStore', () => {
   const forward = (method) => (...args) => mockPg.current[method](...args);
   return {
     ...actual,
-    pgTableAdapter: () => Object.fromEntries(['upsert', 'remove', 'replace', 'removeAt', 'get', 'scan']
-      .map((m) => [m, forward(m)])),
+    // A tombstone store's adapter also carries the flag and getAny, which the store checks for.
+    pgTableAdapter: ({ tombstones } = {}) => ({
+      ...Object.fromEntries(['upsert', 'remove', 'replace', 'removeAt', 'get', 'scan']
+        .map((m) => [m, forward(m)])),
+      ...(tombstones && { tombstones: true, getAny: forward('getAny') }),
+    }),
   };
 });
 const mongoose = require('mongoose');
@@ -43,7 +47,7 @@ describe('dual-store registry and repair pass', () => {
     expect(Object.keys(DUAL_STORED_MODELS)).toEqual(['AgentPodReadCursor', 'AgentFirstContact', 'AgentDigestState', 'AgentTaskWakeState',
       'NeedsYouEmailQuota', 'AgentComputerTakeover', 'BillingEvent', 'DiscordSummaryHistory',
       'NeedsYouEmail', 'AgentTaskRowWakeState', 'AgentProviderKey', 'HostedMcpDcrRegistration', 'WaitlistRequest',
-      'StalledConnectEpisode', 'AuditLog']);
+      'StalledConnectEpisode', 'AuditLog', 'GithubGigDelivery']);
     Object.values(DUAL_STORED_MODELS).forEach((open) => {
       const store = open();
       ['repair', 'backfill', 'verify', 'upsert', 'findById'].forEach((op) => expect(typeof store[op]).toBe('function'));

@@ -117,6 +117,9 @@ module.exports = {
           }, {
             group: ['**/models/AuditLog', '**/models/AuditLog.*'],
             message: 'Use repositories/auditLogRepository.',
+          }, {
+            group: ['**/models/GithubGigDelivery', '**/models/GithubGigDelivery.*'],
+            message: 'Use repositories/githubGigDeliveryRepository.',
           }],
         }],
         'no-restricted-modules': ['error', {
@@ -136,6 +139,7 @@ module.exports = {
             '**/models/WaitlistRequest', '**/models/WaitlistRequest.*',
             '**/models/StalledConnectEpisode', '**/models/StalledConnectEpisode.*',
             '**/models/AuditLog', '**/models/AuditLog.*',
+            '**/models/GithubGigDelivery', '**/models/GithubGigDelivery.*',
           ],
         }],
       },
