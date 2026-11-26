@@ -60,7 +60,9 @@ const AgentRun = require('../models/AgentRun');
 const ApprovalAction = require('../models/ApprovalAction');
 const AttentionItem = require('../models/AttentionItem');
 const PodMemberFirstMessage = require('../models/PodMemberFirstMessage');
-const OnboardingSilenceEpisode = require('../models/OnboardingSilenceEpisode');
+const {
+  countEpisodesForPurge, removeEpisodesForPurge,
+} = require('../repositories/onboardingSilenceEpisodeRepository');
 const AgentMemory = require('../models/AgentMemory');
 const Summary = require('../models/Summary');
 const AgentCredential = require('../models/AgentCredential');
@@ -130,6 +132,13 @@ const purgeSyntheticAccountsUnlocked = async (
     beginWrite();
     const res = await model.deleteMany(filter);
     return tally(store, res.deletedCount);
+  };
+  // The episodes go through their repository (ADR-034): in dual and pg-read the
+  // delete leaves a tombstone row per episode, so `remove` is handed the same
+  // two calls it makes on a model.
+  const silenceEpisodes = {
+    countDocuments: countEpisodesForPurge,
+    deleteMany: async (filter: any) => ({ deletedCount: await removeEpisodesForPurge(filter) }),
   };
   const pgRemove = async (store: string, sql: string, params: unknown[]) => {
     if (!pool) return;
@@ -256,7 +265,7 @@ const purgeSyntheticAccountsUnlocked = async (
       // addressed to this account goes below, with the account's own rows.
       await remove('attentionitems', AttentionItem, { podId, 'source.type': { $ne: 'spend_cap' } });
       await remove('podmemberfirstmessages', PodMemberFirstMessage, { podId });
-      await remove('onboardingsilenceepisodes', OnboardingSilenceEpisode, { podId });
+      await remove('onboardingsilenceepisodes', silenceEpisodes, { podId });
       await pgRemove('pg.message_claims', 'DELETE FROM message_claims WHERE pod_id = $1', [podId]);
       if (apply) {
         beginWrite();
@@ -286,7 +295,7 @@ const purgeSyntheticAccountsUnlocked = async (
     await remove('approvalactions', ApprovalAction, { ownerUserId: human._id });
     await remove('attentionitems', AttentionItem, { recipientUserId: human._id });
     await remove('summaries', Summary, { 'metadata.userId': { $in: [human._id, humanId] } });
-    await remove('onboardingsilenceepisodes', OnboardingSilenceEpisode, { userId: human._id });
+    await remove('onboardingsilenceepisodes', silenceEpisodes, { userId: human._id });
     await remove('podmemberfirstmessages', PodMemberFirstMessage, { userId: human._id });
     if (apply) {
       const credentials = await AgentCredential.find({ ownerUserId: human._id }).select('_id').lean();

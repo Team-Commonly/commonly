@@ -1,5 +1,8 @@
 import mongoose from 'mongoose';
-import OnboardingSilenceEpisode, { IAgentEventSnapshot } from '../models/OnboardingSilenceEpisode';
+import {
+  type IAgentEventSnapshot, isCoveredByResolvedEpisode, findOpenEpisode, absorbIntoOpenEpisode, openEpisode,
+  listOpenEpisodesForResolution, resolveEpisode,
+} from '../repositories/onboardingSilenceEpisodeRepository';
 import { HUMAN_FILTER, BOT_FILTER, internalAccountExclusion } from './userClassification';
 
 /**
@@ -397,16 +400,9 @@ const openOrExtendEpisode = async ({
   // one alert email every five minutes for the same message (2026-09-04, the
   // first day a recipient was configured). Resolution still re-arms the pair:
   // a message typed AFTER the resolution is a genuinely new silence.
-  const covered = await OnboardingSilenceEpisode.exists({
-    userId,
-    podId,
-    status: 'resolved',
-    firstTypedAt: { $lte: typedAt },
-    resolvedAt: { $gte: typedAt },
-  });
-  if (covered) return;
+  if (await isCoveredByResolvedEpisode({ userId, podId, typedAt })) return;
 
-  const existing = await OnboardingSilenceEpisode.findOne({ userId, podId, status: 'open' });
+  const existing = await findOpenEpisode({ userId, podId });
   if (existing) {
     // Absorb, idempotently. Passes overlap by design (a 24h lookback re-run
     // every 5 minutes), so this must be a no-op the second time it sees the
@@ -414,23 +410,10 @@ const openOrExtendEpisode = async ({
     // after the first application `lastAbsorbedAt` is no longer < typedAt, so
     // a replay matches nothing. Doing the comparison in JS and the write
     // separately would leave a window where two passes both increment.
-    const absorbed = await OnboardingSilenceEpisode.updateOne(
-      {
-        _id: existing._id,
-        status: 'open',
-        firstMessageId: { $ne: String(message.id) },
-        $or: [
-          { lastAbsorbedAt: { $exists: false } },
-          { lastAbsorbedAt: null },
-          { lastAbsorbedAt: { $lt: typedAt } },
-        ],
-      },
-      {
-        $inc: { messageCount: 1 },
-        $set: { lastAbsorbedMessageId: String(message.id), lastAbsorbedAt: typedAt },
-      },
-    );
-    if (absorbed.modifiedCount > 0) result.updated += 1;
+    const absorbed = await absorbIntoOpenEpisode({
+      episodeId: existing._id, messageId: String(message.id), typedAt,
+    });
+    if (absorbed) result.updated += 1;
     return;
   }
 
@@ -440,7 +423,7 @@ const openOrExtendEpisode = async ({
   );
 
   try {
-    const created = await OnboardingSilenceEpisode.create({
+    const created = await openEpisode({
       userId,
       username: user?.username,
       podId,
@@ -485,10 +468,9 @@ const resolveOpenEpisodes = async ({
 
   // Bounded: see RESOLUTION_WINDOW_DAYS. Episodes older than the window stay
   // open — truthfully — but stop costing a query every five minutes.
-  const open = await OnboardingSilenceEpisode.find({
-    status: 'open',
-    firstTypedAt: { $gte: new Date(now.getTime() - RESOLUTION_WINDOW_DAYS * DAY_MS) },
-  }).limit(200).lean();
+  const open = await listOpenEpisodesForResolution(
+    new Date(now.getTime() - RESOLUTION_WINDOW_DAYS * DAY_MS),
+  );
   if (open.length === 0) return;
 
   for (const ep of open as Array<Record<string, any>>) {
@@ -515,17 +497,7 @@ const resolveOpenEpisodes = async ({
       (new Date(closing.created_at).getTime() - new Date(ep.firstTypedAt).getTime()) / 1000,
     );
 
-    await OnboardingSilenceEpisode.updateOne(
-      { _id: ep._id, status: 'open' },
-      {
-        $set: {
-          status: 'resolved',
-          outcome,
-          resolvedAt: now,
-          resolutionLagSeconds: lagSeconds,
-        },
-      },
-    );
+    await resolveEpisode(ep._id, { outcome, resolvedAt: now, resolutionLagSeconds: lagSeconds });
     result.resolved.push({ episodeId: String(ep._id), outcome, lagSeconds });
   }
 };

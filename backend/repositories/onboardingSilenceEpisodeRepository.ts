@@ -1,0 +1,356 @@
+import { Types } from 'mongoose';
+import OnboardingSilenceEpisode from '../models/OnboardingSilenceEpisode';
+import { createDualStore, pgTableAdapter, storeMode, type DualStore } from './dualStore';
+
+export type { IAgentEventSnapshot } from '../models/OnboardingSilenceEpisode';
+
+const NAME = 'OnboardingSilenceEpisode';
+
+// The pool is resolved per query: in mongo mode (the default) nothing here
+// touches Postgres, and an instance without PG_HOST never needs it.
+const lazyPool = {
+  query: (sql: string, params?: unknown[]) => {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { pool } = require('../config/db-pg');
+    if (!pool) throw new Error('onboarding_silence_episodes: PostgreSQL is not configured (PG_HOST)');
+    return pool.query(sql, params);
+  },
+};
+
+const hex = (value: unknown): string | null => (value == null ? null : String(value));
+const date = (value: unknown): Date => new Date(value as string);
+
+let store: DualStore | undefined;
+
+/**
+ * ADR-034 step 2 for the "typed and got no reply" episode, selected by
+ * STORE_MODE_ONBOARDING_SILENCE_EPISODE. Table:
+ * config/migrations/0047_onboarding_silence_episodes.sql. Built on first use
+ * outside mongo, so mongo mode loads nothing new.
+ *
+ * A tombstone store (`deletes: 'tombstone'`), because the synthetic-account
+ * purge deletes a purged account's episodes by pod and by user. Each delete
+ * leaves its row as a tombstone at the delete's version with every payload
+ * column NULL, so a late copy of a purged episode (a dual write, repair or
+ * backfill) is refused by it.
+ *
+ * No `releaseKeys`. The only unique key is the partial `{ userId, podId }`
+ * WHERE status is open. A purge that fails part-way leaves marked documents
+ * that still hold that key in Mongo until repair, but nothing re-inserts under
+ * it: the purged account never types again, and its pods are deleted. In
+ * Postgres a tombstone's status is NULL, so it never holds the key.
+ *
+ * Every episode's `_id` is minted by Mongo on `create`, which never names one.
+ *
+ * `toRow` only reads fields and maps a missing one to null, so it does not
+ * throw after a Mongo write has committed.
+ */
+export function onboardingSilenceEpisodeStore(): DualStore {
+  store ??= createDualStore({
+    name: NAME,
+    model: OnboardingSilenceEpisode,
+    pg: pgTableAdapter({
+      pool: lazyPool,
+      table: 'onboarding_silence_episodes',
+      idColumn: 'id',
+      columns: [
+        'user_id', 'username', 'pod_id', 'pod_name', 'first_message_id', 'first_typed_at',
+        'account_age_minutes', 'message_count', 'last_absorbed_at', 'last_absorbed_message_id',
+        'status', 'outcome', 'detected_at', 'alert_sent_at', 'collapsed_into_rollup', 'event_snapshot',
+        'resolved_at', 'resolution_lag_seconds', 'created_at', 'updated_at',
+      ],
+      jsonColumns: ['event_snapshot'],
+      tombstones: true,
+    }),
+    deletes: 'tombstone',
+    filterColumns: {
+      userId: 'user_id', podId: 'pod_id', status: 'status', firstTypedAt: 'first_typed_at',
+      resolvedAt: 'resolved_at', detectedAt: 'detected_at',
+    },
+    toRow: (doc) => ({
+      id: String(doc._id),
+      user_id: hex(doc.userId),
+      username: doc.username ?? null,
+      pod_id: doc.podId ?? null,
+      pod_name: doc.podName ?? null,
+      first_message_id: doc.firstMessageId ?? null,
+      first_typed_at: doc.firstTypedAt ?? null,
+      account_age_minutes: doc.accountAgeMinutes ?? null,
+      message_count: doc.messageCount ?? null,
+      last_absorbed_at: doc.lastAbsorbedAt ?? null,
+      last_absorbed_message_id: doc.lastAbsorbedMessageId ?? null,
+      status: doc.status ?? null,
+      outcome: doc.outcome ?? null,
+      detected_at: doc.detectedAt ?? null,
+      alert_sent_at: doc.alertSentAt ?? null,
+      collapsed_into_rollup: doc.collapsedIntoRollup ?? null,
+      event_snapshot: doc.eventSnapshot ?? null,
+      resolved_at: doc.resolvedAt ?? null,
+      resolution_lag_seconds: doc.resolutionLagSeconds ?? null,
+      created_at: doc.createdAt ?? null,
+      updated_at: doc.updatedAt ?? null,
+    }),
+    // The plain shape a lean Mongo read returns: an unset optional field is absent.
+    fromRow: (row) => {
+      const optional = (key: string, value: unknown, map: (v: unknown) => unknown = (v) => v) => (
+        value == null ? {} : { [key]: map(value) });
+      return {
+        _id: new Types.ObjectId(String(row.id)),
+        ...optional('userId', row.user_id, (v) => new Types.ObjectId(String(v))),
+        ...optional('username', row.username),
+        ...optional('podId', row.pod_id),
+        ...optional('podName', row.pod_name),
+        ...optional('firstMessageId', row.first_message_id),
+        ...optional('firstTypedAt', row.first_typed_at, date),
+        ...optional('accountAgeMinutes', row.account_age_minutes),
+        ...optional('messageCount', row.message_count),
+        ...optional('lastAbsorbedAt', row.last_absorbed_at, date),
+        ...optional('lastAbsorbedMessageId', row.last_absorbed_message_id),
+        ...optional('status', row.status),
+        ...optional('outcome', row.outcome),
+        ...optional('detectedAt', row.detected_at, date),
+        ...optional('alertSentAt', row.alert_sent_at, date),
+        ...optional('collapsedIntoRollup', row.collapsed_into_rollup),
+        ...optional('eventSnapshot', row.event_snapshot),
+        ...optional('resolvedAt', row.resolved_at, date),
+        ...optional('resolutionLagSeconds', row.resolution_lag_seconds),
+        ...optional('createdAt', row.created_at, date),
+        ...optional('updatedAt', row.updated_at, date),
+      };
+    },
+  });
+  return store;
+}
+
+const notYetInPg = (method: string) => new Error(`dual-store: ${NAME} ${method} is not supported in pg mode`
+  + ' until step 4 (docs/runbooks/adr-034-model-move.md)');
+
+type Doc = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+/*
+ * Every read here decides what is processed or what someone is told: whether
+ * a message opens an episode or is absorbed, which episodes the resolution
+ * sweep closes, whether a pass collapses into one rollup alert, and the admin
+ * report. So each reads Mongo in mongo, dual and pg-read (the helper's
+ * findPageMongo or countMongo, which leave a marked document out), and pg-read
+ * moves no read to Postgres. In mongo each function makes its pre-step-2
+ * Mongoose call exactly, on the model directly, because the helper's mongo
+ * paths differ (they add `pgDeleted: { $ne: true }`, `.lean()`, an `_id` sort
+ * or a findOneAndUpdate). pg refuses every call until step 4, before any write.
+ */
+
+/**
+ * True when a RESOLVED episode for this (user, pod) already judged a message
+ * typed at `typedAt`. mongo makes the pre-step-2 `exists(filter)`.
+ */
+export async function isCoveredByResolvedEpisode(
+  { userId, podId, typedAt }: { userId: string; podId: string; typedAt: Date },
+): Promise<boolean> {
+  const filter = {
+    userId,
+    podId,
+    status: 'resolved',
+    firstTypedAt: { $lte: typedAt },
+    resolvedAt: { $gte: typedAt },
+  };
+  const mode = storeMode(NAME);
+  if (mode === 'mongo') return Boolean(await OnboardingSilenceEpisode.exists(filter));
+  if (mode === 'pg') throw notYetInPg('isCoveredByResolvedEpisode');
+  return (await onboardingSilenceEpisodeStore().findPageMongo(filter, { limit: 1, fields: [] })).length > 0;
+}
+
+/** The open episode for this (user, pod), or null. mongo makes the pre-step-2 `findOne(filter)`. */
+export async function findOpenEpisode({ userId, podId }: { userId: string; podId: string }): Promise<Doc | null> {
+  const filter = { userId, podId, status: 'open' };
+  const mode = storeMode(NAME);
+  if (mode === 'mongo') return OnboardingSilenceEpisode.findOne(filter);
+  if (mode === 'pg') throw notYetInPg('findOpenEpisode');
+  const [found] = await onboardingSilenceEpisodeStore().findPageMongo(filter, { limit: 1 });
+  return found ?? null;
+}
+
+/**
+ * Absorbs one more silent message into an open episode, idempotently: the
+ * monotone `lastAbsorbedAt` watermark is in the filter, so a replay of the
+ * same message matches nothing. True when the episode changed.
+ *
+ * mongo makes the pre-step-2 `updateOne(filter, { $inc, $set })`. dual and
+ * pg-read make the helper's findOneAndUpdateWhere with the same filter, `$inc`
+ * and `$set`, decided on Mongo in one write that also takes the version and
+ * the marker; a match always changes the document (`$inc`), so a match is a
+ * change, as `modifiedCount > 0` was.
+ */
+export async function absorbIntoOpenEpisode(
+  { episodeId, messageId, typedAt }: { episodeId: unknown; messageId: string; typedAt: Date },
+): Promise<boolean> {
+  const filter = {
+    _id: episodeId,
+    status: 'open',
+    firstMessageId: { $ne: messageId },
+    $or: [
+      { lastAbsorbedAt: { $exists: false } },
+      { lastAbsorbedAt: null },
+      { lastAbsorbedAt: { $lt: typedAt } },
+    ],
+  };
+  const update = {
+    $inc: { messageCount: 1 },
+    $set: { lastAbsorbedMessageId: messageId, lastAbsorbedAt: typedAt },
+  };
+  const mode = storeMode(NAME);
+  if (mode === 'mongo') return (await OnboardingSilenceEpisode.updateOne(filter, update)).modifiedCount > 0;
+  if (mode === 'pg') throw notYetInPg('absorbIntoOpenEpisode');
+  return (await onboardingSilenceEpisodeStore().findOneAndUpdateWhere(filter, update, {
+    returnDocument: 'after',
+  })) !== null;
+}
+
+/**
+ * Opens an episode. A second open episode for the same (user, pod) throws the
+ * partial unique index's duplicate key (11000), which the caller treats as
+ * "already open". mongo makes the pre-step-2 `create(fields)`. dual and
+ * pg-read make the helper's `create`, whose 11000 comes from Mongo before any
+ * copy; a copy that fails after the insert never fails the open (the marker
+ * stays for repair).
+ */
+export async function openEpisode(fields: Doc): Promise<Doc> {
+  const mode = storeMode(NAME);
+  if (mode === 'mongo') return OnboardingSilenceEpisode.create(fields);
+  if (mode === 'pg') throw notYetInPg('openEpisode');
+  return onboardingSilenceEpisodeStore().create(fields);
+}
+
+/**
+ * The open episodes the resolution sweep checks, at most 200, typed since
+ * `since`. mongo makes the pre-step-2 `find(filter).limit(200).lean()`. dual
+ * and pg-read read Mongo through findPageMongo, which orders by `_id`, so when
+ * more than 200 are open the sweep takes the oldest-created 200 rather than
+ * Mongo's natural order.
+ */
+export async function listOpenEpisodesForResolution(since: Date): Promise<Doc[]> {
+  const filter = { status: 'open', firstTypedAt: { $gte: since } };
+  const mode = storeMode(NAME);
+  if (mode === 'mongo') return OnboardingSilenceEpisode.find(filter).limit(200).lean();
+  if (mode === 'pg') throw notYetInPg('listOpenEpisodesForResolution');
+  return onboardingSilenceEpisodeStore().findPageMongo(filter, { limit: 200 });
+}
+
+/**
+ * Closes an open episode with its outcome. mongo makes the pre-step-2
+ * `updateOne({ _id, status: 'open' }, { $set })`; dual and pg-read make the
+ * helper's setWhere on the same filter, so an episode already closed is left
+ * as it is.
+ */
+export async function resolveEpisode(
+  episodeId: unknown,
+  { outcome, resolvedAt, resolutionLagSeconds }:
+  { outcome: 'answered' | 'human-rescued'; resolvedAt: Date; resolutionLagSeconds: number },
+): Promise<void> {
+  const filter = { _id: episodeId, status: 'open' };
+  const fields = {
+    status: 'resolved', outcome, resolvedAt, resolutionLagSeconds,
+  };
+  const mode = storeMode(NAME);
+  if (mode === 'mongo') {
+    await OnboardingSilenceEpisode.updateOne(filter, { $set: fields });
+    return;
+  }
+  if (mode === 'pg') throw notYetInPg('resolveEpisode');
+  await onboardingSilenceEpisodeStore().setWhere(filter, fields);
+}
+
+/**
+ * Episodes detected since `since`, the alert's rolling-hour pressure. mongo
+ * makes the pre-step-2 `countDocuments({ detectedAt: { $gte } })`; dual and
+ * pg-read make the helper's countMongo.
+ */
+export async function countEpisodesDetectedSince(since: Date): Promise<number> {
+  const filter = { detectedAt: { $gte: since } };
+  const mode = storeMode(NAME);
+  if (mode === 'mongo') return OnboardingSilenceEpisode.countDocuments(filter);
+  if (mode === 'pg') throw notYetInPg('countEpisodesDetectedSince');
+  return onboardingSilenceEpisodeStore().countMongo(filter);
+}
+
+/**
+ * Marks a pass's episodes as collapsed into one rollup alert, stamping
+ * `alertSentAt` when the rollup was delivered. mongo makes the pre-step-2
+ * `updateMany({ _id: { $in } }, { $set: { collapsedIntoRollup: true,
+ * alertSentAt } })`, where an undefined `alertSentAt` is dropped by Mongoose
+ * and leaves the field as it was. dual and pg-read make the helper's
+ * updateManyWhere, one versioned write and copy per episode, which sets
+ * `alertSentAt` only when it is given, to the same effect.
+ */
+export async function markEpisodesCollapsedIntoRollup(episodeIds: string[], alertSentAt?: Date): Promise<void> {
+  const filter = { _id: { $in: episodeIds } };
+  const mode = storeMode(NAME);
+  if (mode === 'mongo') {
+    await OnboardingSilenceEpisode.updateMany(filter, { $set: { collapsedIntoRollup: true, alertSentAt } });
+    return;
+  }
+  if (mode === 'pg') throw notYetInPg('markEpisodesCollapsedIntoRollup');
+  await onboardingSilenceEpisodeStore().updateManyWhere(filter, [{
+    $set: {
+      collapsedIntoRollup: { $literal: true },
+      ...(alertSentAt ? { alertSentAt: { $literal: alertSentAt } } : {}),
+    },
+  }]);
+}
+
+/**
+ * Stamps the individual alert's delivery. mongo makes the pre-step-2
+ * `updateOne({ _id }, { $set: { alertSentAt } })`; dual and pg-read make the
+ * helper's setWhere.
+ */
+export async function markEpisodeAlertSent(episodeId: string, at: Date): Promise<void> {
+  const mode = storeMode(NAME);
+  if (mode === 'mongo') {
+    await OnboardingSilenceEpisode.updateOne({ _id: episodeId }, { $set: { alertSentAt: at } });
+    return;
+  }
+  if (mode === 'pg') throw notYetInPg('markEpisodeAlertSent');
+  await onboardingSilenceEpisodeStore().setWhere({ _id: episodeId }, { alertSentAt: at });
+}
+
+/**
+ * The admin report's episodes detected since `since`, newest first, at most
+ * 500. mongo makes the pre-step-2 `find(filter).sort({ detectedAt: -1 })
+ * .limit(500).lean()`; dual and pg-read read Mongo through findPageMongo, which
+ * breaks a tie in `detectedAt` by `_id`.
+ */
+export async function listEpisodesDetectedSince(since: Date): Promise<Doc[]> {
+  const filter = { detectedAt: { $gte: since } };
+  const mode = storeMode(NAME);
+  if (mode === 'mongo') return OnboardingSilenceEpisode.find(filter).sort({ detectedAt: -1 }).limit(500).lean();
+  if (mode === 'pg') throw notYetInPg('listEpisodesDetectedSince');
+  return onboardingSilenceEpisodeStore().findPageMongo(filter, { sort: { detectedAt: -1 }, limit: 500 });
+}
+
+type PurgeFilter = { podId: string } | { userId: unknown };
+
+/**
+ * The synthetic-account purge's dry-run count. mongo makes the pre-step-2
+ * `countDocuments(filter)`; dual and pg-read make the helper's countMongo,
+ * which leaves out a document an earlier purge left marked (repair finishes
+ * it), as the delete does.
+ */
+export async function countEpisodesForPurge(filter: PurgeFilter): Promise<number> {
+  const mode = storeMode(NAME);
+  if (mode === 'mongo') return OnboardingSilenceEpisode.countDocuments(filter);
+  if (mode === 'pg') throw notYetInPg('countEpisodesForPurge');
+  return onboardingSilenceEpisodeStore().countMongo(filter);
+}
+
+/**
+ * The synthetic-account purge's delete, by pod or by user, returning how many
+ * episodes it deleted. mongo makes the pre-step-2 `deleteMany(filter)`. dual
+ * and pg-read make the helper's removeManyWhere: each matching episode is
+ * marked, its row tombstoned at the delete's version, then deleted, one at a
+ * time; a crash part-way leaves marked documents that repair finishes.
+ */
+export async function removeEpisodesForPurge(filter: PurgeFilter): Promise<number> {
+  const mode = storeMode(NAME);
+  if (mode === 'mongo') return (await OnboardingSilenceEpisode.deleteMany(filter)).deletedCount;
+  if (mode === 'pg') throw notYetInPg('removeEpisodesForPurge');
+  return onboardingSilenceEpisodeStore().removeManyWhere(filter);
+}

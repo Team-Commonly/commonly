@@ -286,7 +286,7 @@ router.get('/silence', adminReadLimiter, auth, adminAuth, async (req: any, res: 
     const days = Math.max(1, Math.min(90, parseInt(req.query.days, 10) || 14));
     const since = new Date(Date.now() - days * DAY_MS);
     // eslint-disable-next-line global-require
-    const OnboardingSilenceEpisode = require('../../models/OnboardingSilenceEpisode');
+    const { listEpisodesDetectedSince } = require('../../repositories/onboardingSilenceEpisodeRepository');
     // eslint-disable-next-line global-require
     const { SILENCE_THRESHOLD_MINUTES } = require('../../services/onboardingSilenceService');
     // eslint-disable-next-line global-require
@@ -303,8 +303,7 @@ router.get('/silence', adminReadLimiter, auth, adminAuth, async (req: any, res: 
     const staleScan = !lastScanAt
       || (Date.now() - new Date(lastScanAt).getTime()) > 15 * 60 * 1000;
 
-    const episodes = await OnboardingSilenceEpisode.find({ detectedAt: { $gte: since } })
-      .sort({ detectedAt: -1 }).limit(500).lean();
+    const episodes = await listEpisodesDetectedSince(since);
 
     const shaped = episodes.map((e: any) => ({
       id: String(e._id),

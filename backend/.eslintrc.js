@@ -123,6 +123,9 @@ module.exports = {
           }, {
             group: ['**/models/GithubGigBinding', '**/models/GithubGigBinding.*'],
             message: 'Use repositories/githubGigBindingRepository.',
+          }, {
+            group: ['**/models/OnboardingSilenceEpisode', '**/models/OnboardingSilenceEpisode.*'],
+            message: 'Use repositories/onboardingSilenceEpisodeRepository.',
           }],
         }],
         'no-restricted-modules': ['error', {
@@ -144,6 +147,7 @@ module.exports = {
             '**/models/AuditLog', '**/models/AuditLog.*',
             '**/models/GithubGigDelivery', '**/models/GithubGigDelivery.*',
             '**/models/GithubGigBinding', '**/models/GithubGigBinding.*',
+            '**/models/OnboardingSilenceEpisode', '**/models/OnboardingSilenceEpisode.*',
           ],
         }],
       },

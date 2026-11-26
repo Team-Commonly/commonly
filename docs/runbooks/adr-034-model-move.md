@@ -322,7 +322,66 @@ activity to a pod`, `Error unbinding GitHub activity from a pod`), `repair` repo
 whose tombstone write failed, and `--verify` with `tombstones` equal to the unbinds since dual began and
 `missing`, `differs` and `extra` at 0.
 
-**Migration order: `0024` must not be applied before `0023`, `0025` before `0024`, `0026` before `0025`, `0027` before `0026`, `0028` before `0027`, `0034` before `0032`, `0040` before `0036`, `0045` before `0044`, nor `0046` before `0045`.** The migration
+The eighteenth is `OnboardingSilenceEpisode` (table `onboarding_silence_episodes`, migration `0047`,
+`STORE_MODE_ONBOARDING_SILENCE_EPISODE`), the record behind the "signed up, typed, got no reply" alert: one
+episode per (user, pod) silence, open until something answers, and the third tombstone store. Its writers are
+the five-minute alert pass (`onboardingSilenceService` opens, absorbs and resolves episodes;
+`onboardingAlertService` stamps the alert or the rollup) and the synthetic-account purge, which deletes an
+account's episodes by pod and by user. In `mongo` every call makes its pre-step-2 Mongoose call exactly, on the
+model directly, because the helper's mongo paths differ (they add `pgDeleted: { $ne: true }`, `.lean()`, an
+`_id` sort or a `findOneAndUpdate`). In `dual` and `pg-read`: the open is the helper's `create` (its `11000` on
+the partial open index comes from Mongo before any copy, and the scan still reads it as "already open"); the
+absorb is `findOneAndUpdateWhere` with the same watermark filter, `$inc` and `$set`; the resolve and the
+individual alert stamp are `setWhere`; the rollup stamp is `updateManyWhere`, which sets `alertSentAt` only
+when the rollup was delivered, as Mongoose's dropped `undefined` did; and the purge is `removeManyWhere`, one
+mark, tombstone and delete per episode, with its dry-run count on `countMongo`. **Every read stays on Mongo in
+`pg-read`:** the covered check and the open lookup decide whether a message opens an episode or is absorbed,
+the resolution sweep decides what is closed, the rolling-hour count decides whether a pass collapses into one
+rollup, and the admin report is what an admin is told, so each reads Mongo through `findPageMongo` or
+`countMongo` (which leave a marked document out). `findPageMongo` orders by `_id`, so in `dual` and `pg-read`
+the sweep's 200 are the oldest-created open episodes rather than Mongo's natural order, and the report breaks a
+`detectedAt` tie by `_id`. No `releaseKeys`: the only unique key is the partial `{ userId, podId }` where status
+is open, and nothing re-inserts under a purged account's key (it never types again, and its pods are deleted);
+a tombstone's `status` is NULL, so it never holds the key in Postgres. **A resolve whose copy fails** leaves the
+row open in Postgres, so the pair's next open episode inserts in Mongo and its copy meets that row's key
+(`23505`), logs a `pg-write-failed` mismatch and stays flagged; repair converges within two passes (in `_id`
+order it copies the resolve first). **A purge that fails part-way** (a tombstone write, or the process) leaves
+marked documents that read as absent everywhere and that repair finishes; the next purge takes any episode it
+had not reached. The copy holds the user and pod ids, the username and pod name as display labels, the message
+ids and times, the counts and the event snapshot (JSONB); no token or secret. `0047` has the tombstone shape:
+every payload column nullable (a `CHECK` keeps a live row's `user_id`, `pod_id`, `first_message_id`,
+`first_typed_at`, `account_age_minutes`, `detected_at` and `status` set, and two more mirror the `status` and
+`outcome` enums), `pg_deleted`, `deleted_at`, a partial index `WHERE pg_deleted`, and a unique index on
+`(user_id, pod_id) WHERE status = 'open'`. Numbers are `DOUBLE PRECISION`, as a Mongo Number is. **Its backfill
+reset keeps tombstones:** `DELETE FROM onboarding_silence_episodes WHERE NOT pg_deleted`, never `TRUNCATE`.
+**Before its step 1, step 0 also counts, and each must be 0:**
+- documents carrying any field the schema does not declare (keys outside `userId`, `username`, `podId`,
+  `podName`, `firstMessageId`, `firstTypedAt`, `accountAgeMinutes`, `messageCount`, `lastAbsorbedAt`,
+  `lastAbsorbedMessageId`, `status`, `outcome`, `detectedAt`, `alertSentAt`, `collapsedIntoRollup`,
+  `eventSnapshot`, `resolvedAt`, `resolutionLagSeconds`, `createdAt`, `updatedAt` and `_id`); a hit is a hand
+  write to explain, and it would not be copied;
+- documents missing a required field (`userId`, `podId`, `firstMessageId`, `firstTypedAt`, `accountAgeMinutes`,
+  `detectedAt`), or whose `status` or `outcome` is outside its enum: the live-row and enum `CHECK`s would refuse
+  the copy;
+- `(userId, podId)` pairs with more than one open episode (`aggregate` grouping `{ status: 'open' }` by pair,
+  `count > 1`): Mongo's partial index forbids it, so a hit means that index is missing, and `0047` would refuse
+  the second copy.
+
+Also check the partial unique index exists (`getIndexes()` shows `userId_1_podId_1` with `unique: true` and
+`partialFilterExpression: { status: 'open' }`), because `0047` mirrors it.
+
+Its watch must see the alert pass's writes on its own: within the hour, at least one pass that opens an
+episode (or, on staging, a test newcomer typing into a pod with an active agent and waiting past the
+threshold), its alert stamp, an absorb of a second silent message, and a resolve once an agent answers, each
+document at a new version with its row matching. On staging, run the synthetic-account purge's dry run and then
+`--apply` against a journey account with episodes, and see one tombstone row per deleted episode. Watch
+`mismatch`/`repair` lines for `model=OnboardingSilenceEpisode`, the pass's own
+`[onboarding-silence] pass ... opened= absorbed= resolved=` line every five minutes with no new errors, the
+admin report (`GET /api/admin/analytics/silence`) unchanged, `repair` reporting `deleted` for any purge whose
+tombstone write failed, and `--verify` with `tombstones` equal to the episodes purged since dual began and
+`missing`, `differs` and `extra` at 0.
+
+**Migration order: `0024` must not be applied before `0023`, `0025` before `0024`, `0026` before `0025`, `0027` before `0026`, `0028` before `0027`, `0034` before `0032`, `0040` before `0036`, `0045` before `0044`, `0046` before `0045`, nor `0047` before `0046`.** The migration
 runner matches history to the sorted file list by position, so an instance that has run `0024` refuses to
 boot once a `0023` file appears. `0023` (`DiscordSummaryHistory`) is on main, so `0024` follows it, and
 `0025` (`AgentTaskRowWakeState`) follows `0024`, and `0026` (`AgentProviderKey`) follows `0025`, and `0027`
@@ -331,7 +390,8 @@ boot once a `0023` file appears. `0023` (`DiscordSummaryHistory`) is on main, so
 open lane; whichever of the two merges second renumbers above the other). `0040` (`AuditLog`) follows `0036`,
 the last on main when it was numbered; `0037` to `0039` belong to other open lanes, and a lane that merges
 after `0040` renumbers above it. `0045` (`GithubGigDelivery`) follows `0044`: `0041` to `0044` belong to open
-lanes that merge before it. `0046` (`GithubGigBinding`) follows `0045`.
+lanes that merge before it. `0046` (`GithubGigBinding`) follows `0045`. `0047`
+(`OnboardingSilenceEpisode`) follows `0046`.
 
 **A model whose callers delete enters dual only as a tombstone store.** A plain delete removes the
 document and its row, and the version with them, so a late copy, a pg-mode compare-and-set or a backfill of
@@ -369,8 +429,8 @@ None of `AgentPodReadCursor`, `AgentFirstContact`, `AgentDigestState`, `AgentTas
 `AgentTaskRowWakeState`, `AgentProviderKey`, `HostedMcpDcrRegistration`, `WaitlistRequest`,
 `StalledConnectEpisode` and `AuditLog` has a delete path (and none of `NeedsYouEmail`, `AgentTaskRowWakeState`,
 `HostedMcpDcrRegistration`, `WaitlistRequest`, `StalledConnectEpisode` and `AuditLog` has a TTL index). `GithubGigDelivery` does delete (its receipt
-release), and so does `GithubGigBinding` (its
-unbind); both are tombstone stores.
+release), and so do `GithubGigBinding` (its
+unbind) and `OnboardingSilenceEpisode` (the synthetic-account purge); all three are tombstone stores.
 `AgentProviderKey`'s remove clears the binding's fields and keeps the document, and a refused or retired
 DCR client keeps its document. What the key's remove and a DCR refusal delete is the `ConnectorSecret`, a
 model that has not moved. Retiring a DCR client only stops new starts from using it: its secret stays, because
@@ -624,6 +684,13 @@ The other calls these models make are already covered by `findById`, `findOneWhe
   (a tombstone's NULL key never conflicts, so a re-bind inserts a new row), and the unbind a compare-and-set
   of the live row to a tombstone by the key, both tested on real Postgres with racing binds of one key. Until
   then, don't set it to `pg`: no admin could bind or unbind a repository.
+- **`OnboardingSilenceEpisode` cannot run in `pg` yet.** Every repository call refuses in `pg` before any
+  write or read, so the alert pass, the admin report and the purge's episode step would all fail. Before this
+  model runs in `pg`, the absorb needs a single `UPDATE … SET message_count = message_count + 1 WHERE` the
+  watermark holds, the rollup stamp and the purge each a single statement over the matching live rows (the
+  purge's as tombstones), the open an `INSERT` whose `23505` on the open index reads as "already open", and
+  the reads a sorted, limited `SELECT` (the report's newest 500, the sweep's 200) and a `count(*)`, all tested
+  on real Postgres. Until then, don't set it to `pg`.
 - **`AgentPodReadCursor` needs a single-statement upsert in pg mode.** The helper's pg-mode `upsert` is
   optimistic: it reads, merges, and writes at the version it read, retrying 5 times. More than 5 writers
   racing on one id can exhaust the retries and fail the write (the unit suite shows 20 do). Before this model

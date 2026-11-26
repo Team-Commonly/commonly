@@ -763,6 +763,48 @@ Mongo in `mongo`, `dual` and `pg-read`, because it decides whether a delivery is
 processed and into which pod, and Postgres only in `pg`. `pg` refuses the bind
 and the unbind until step 4, before any write.
 
+## Eighteenth model: OnboardingSilenceEpisode
+
+`OnboardingSilenceEpisode` (the record behind the "signed up, typed, got no
+reply" alert: one episode per (user, pod) silence, open until something
+answers) follows the same template, and is the third tombstone store. Its table
+is `onboarding_silence_episodes` (`0047`): the Mongo `_id` as `id`, `user_id`
+as hex, `pod_id`, `username` and `pod_name`, `first_message_id`,
+`first_typed_at`, `account_age_minutes`, `message_count`, `last_absorbed_at`,
+`last_absorbed_message_id`, `status`, `outcome`, `detected_at`,
+`alert_sent_at`, `collapsed_into_rollup`, `event_snapshot` (JSONB),
+`resolved_at`, `resolution_lag_seconds`, `created_at`, `updated_at`, and the
+tombstone columns `pg_deleted` and `deleted_at`. Numbers are
+`DOUBLE PRECISION`. Every payload column is nullable, so a tombstone holds
+none; one `CHECK` keeps a live row's required fields set and two mirror the
+`status` and `outcome` enums. `(user_id, pod_id)` is unique `WHERE status =
+'open'`, as Mongo's partial index is, and a partial index on `deleted_at`
+`WHERE pg_deleted` serves a later prune. `STORE_MODE_ONBOARDING_SILENCE_EPISODE`
+selects the store. Its callers, `services/onboardingSilenceService.ts`,
+`services/onboardingAlertService.ts`, `routes/admin/analytics.ts` and
+`services/syntheticAccountPurgeService.ts`, import
+`repositories/onboardingSilenceEpisodeRepository`; ESLint fences the model.
+`0047` must be applied after `0046`, never before it.
+
+- `isCoveredByResolvedEpisode`, `findOpenEpisode`, `absorbIntoOpenEpisode`,
+  `openEpisode`, `listOpenEpisodesForResolution` and `resolveEpisode` are the
+  scan's.
+- `countEpisodesDetectedSince`, `markEpisodesCollapsedIntoRollup` and
+  `markEpisodeAlertSent` are the alert's.
+- `listEpisodesDetectedSince` is the admin report's.
+- `countEpisodesForPurge` and `removeEpisodesForPurge` are the purge's.
+
+In `mongo` each makes its pre-step-2 Mongoose call (`exists`, `findOne`,
+`updateOne`, `create`, `find(…).limit(200).lean()`, `countDocuments`,
+`updateMany`, `find(…).sort({ detectedAt: -1 }).limit(500).lean()`,
+`deleteMany`). In `dual` and `pg-read` the writes are the helper's `create`,
+`findOneAndUpdateWhere`, `setWhere`, `updateManyWhere` and `removeManyWhere`
+(which leaves a tombstone row per episode); the store passes
+`deletes: 'tombstone'` and no `releaseKeys`. Every read stays on Mongo in
+`mongo`, `dual` and `pg-read` (`findPageMongo`, `countMongo`), because each
+decides what is processed or what someone is told. `pg` refuses every call
+until step 4.
+
 ## Verification
 
 The pg-mem suite executes ordering, retrofit, history and repeat-boot checks.
