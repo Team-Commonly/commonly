@@ -455,6 +455,10 @@
       "ruledWithReason": "{{by}} ruled: {{value}}. {{reason}}",
       "closed": "This card was withdrawn. Nothing to rule.",
       "movedOn": "This card has moved on. Reload to see where it stands.",
+      "ownerCannotRule": "Waiting on a teammate. This card approves your agent's work, so someone else in the pod decides it.",
+      "ownerClose": "Close card",
+      "withdrawHandBack": "Withdraw hand-back",
+      "withdrawHandBackConfirm": "Withdraw this hand-back? The hand-back and its card close, and nobody can rule it after.",
       "handBack": {
         "asked": "Asked",
         "requesterMessage": "Requester: {{name}}, from the message that asked.",

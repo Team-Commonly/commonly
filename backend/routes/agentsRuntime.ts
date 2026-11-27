@@ -4852,6 +4852,7 @@ router.post('/decisions', phase4RateLimit, agentRuntimeAuth, async (req: any, re
     // whose owner/CAS gate is deliberately stronger.
     const DECISION_REQUEST_FIELDS = new Set([
       'podId', 'decisionClass', 'title', 'question', 'options', 'threadRootId', 'context', 'deciderUserIds',
+      'independentReview',
     ]);
     const unsupportedFields = Object.keys(req.body || {})
       .filter((field) => !DECISION_REQUEST_FIELDS.has(field));
@@ -4863,7 +4864,7 @@ router.post('/decisions', phase4RateLimit, agentRuntimeAuth, async (req: any, re
       });
     }
     const {
-      podId, decisionClass, title, question, options, threadRootId, context, deciderUserIds,
+      podId, decisionClass, title, question, options, threadRootId, context, deciderUserIds, independentReview,
     } = req.body || {};
     if (typeof podId !== 'string' || !podId.trim()) {
       return res.status(400).json({ message: 'podId is required', code: 'podId_required' });
@@ -4900,6 +4901,7 @@ router.post('/decisions', phase4RateLimit, agentRuntimeAuth, async (req: any, re
       threadRootId,
       context,
       deciderUserIds,
+      independentReview,
     });
     return res.status(201).json(result);
   } catch (error: any) {

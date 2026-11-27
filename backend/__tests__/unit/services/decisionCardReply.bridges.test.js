@@ -231,6 +231,15 @@ describe.each(['telegram', 'slack'])('%s decision reply', (provider) => {
     expect(confirmation()).not.toContain('no longer in');
   });
 
+  test('an owner replying to their own agent\'s approval card is told a teammate decides it (F655)', async () => {
+    choose.mockResolvedValueOnce({ status: 403, body: { code: 'owner_cannot_rule' } });
+    await receive();
+    expect(messages).toHaveLength(0);
+    await assertOpen();
+    expect(confirmation()).toContain('someone else in the pod decides it');
+    expect(confirmation()).not.toContain('no longer in');
+  });
+
   test('membership guard is first, including for an already-ruled card', async () => {
     Pod.findById.mockImplementation(() => chain({ name: 'Launch', members: [] }));
     await receive();

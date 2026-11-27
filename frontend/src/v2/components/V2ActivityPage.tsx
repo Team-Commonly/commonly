@@ -63,6 +63,9 @@ interface NeedsYouItem {
   // A parked tool call. This row shows only its description, so Approve lives
   // on the card, where the arguments are.
   reviewOnCard?: boolean;
+  // F655: false when the viewer owns the asking agent of an approval card, so
+  // a teammate decides it. Read fresh on every load, so a stale row can't stay enabled.
+  viewerMayRule?: boolean;
 }
 
 const sameValue = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -79,6 +82,8 @@ const decisionNeedsReason = (item: NeedsYouItem, value: string): boolean => Bool
 /** The server's ruling refusals, each as its own line. */
 const decisionRefusalKey = (code: unknown): string => {
   if (code === 'decision_closed') return 'activity.decision.closed';
+  // F655: the viewer owns the asking agent; a teammate decides this card.
+  if (code === 'owner_cannot_rule') return 'activity.decision.ownerCannotRule';
   if (code === 'subject_stage_mismatch' || code === 'subject_check_missing') return 'activity.decision.movedOn';
   if (code === 'reason_required') return 'activity.decision.reasonRequired';
   if (code === 'value_not_allowed') return 'activity.decision.valueNotAllowed';
@@ -1189,6 +1194,8 @@ const V2ActivityPage: React.FC = () => {
     }
   };
 
+  // F655: rows a ruling was refused on because the viewer owns the asking agent.
+  const [ownerWaitingIds, setOwnerWaitingIds] = useState<Set<string>>(() => new Set());
   const ruleDecision = async (item: NeedsYouItem, value: string) => {
     if (rulingId || !value.trim()) return;
     const reason = (decisionReasons[item.id] || '').trim();
@@ -1245,6 +1252,9 @@ const V2ActivityPage: React.FC = () => {
           [item.id]: ruling,
         }));
         setSettledQueueDecisions((current) => ({ ...current, [item.id]: item }));
+      } else if ((error as { response?: { data?: { code?: string } } })?.response?.data?.code === 'owner_cannot_rule') {
+        // F655: the row turns into the waiting row rather than an error.
+        setOwnerWaitingIds((current) => new Set(current).add(item.id));
       } else {
         setActionErrorItemId(item.id);
         setActionError(t(decisionRefusalKey(
@@ -1573,6 +1583,8 @@ const V2ActivityPage: React.FC = () => {
                     {visibleQueue.map((item) => {
                       const ruled = item.kind === 'decision' ? ruledDecisions[item.id] : undefined;
                       const choosing = item.kind === 'decision' && (item.options || []).length > 0 && !ruled;
+                      const waitsOnTeammate = choosing && (item.viewerMayRule === false || ownerWaitingIds.has(item.id));
+                      const waitingId = `${rowDomId(item)}-waiting`;
                       const secondary = secondaryActs(item);
                       const titleId = `${rowDomId(item)}-title`;
                       return (
@@ -1623,7 +1635,10 @@ const V2ActivityPage: React.FC = () => {
                             )}
                             {choosing && (
                               <>
-                                {decisionAsksReason(item) && (
+                                {waitsOnTeammate && (
+                                  <p id={waitingId} className="v2-activity__decision-waiting" role="status">{t('activity.decision.ownerCannotRule')}</p>
+                                )}
+                                {decisionAsksReason(item) && !waitsOnTeammate && (
                                   <label className="v2-activity__editor v2-activity__decision-reason">
                                     <span>{t('activity.decision.reasonLabel')}</span>
                                     <textarea
@@ -1650,19 +1665,20 @@ const V2ActivityPage: React.FC = () => {
                                         type="button"
                                         className="v2p-b v2p-b-s v2p-b-sm v2-activity__option"
                                         onClick={() => ruleDecision(item, option.label)}
-                                        disabled={rulingId === item.id
+                                        disabled={waitsOnTeammate || rulingId === item.id
                                           || (decisionNeedsReason(item, option.label) && !(decisionReasons[item.id] || '').trim())}
                                         aria-label={t(option.recommended
                                           ? 'activity.decision.ruleOptionRecommended'
                                           : 'activity.decision.ruleOption', { option: option.label })}
-                                        aria-describedby={option.description ? descriptionId : undefined}
+                                        aria-describedby={[option.description ? descriptionId : '', waitsOnTeammate ? waitingId : '']
+                                          .filter(Boolean).join(' ') || undefined}
                                       >
                                         {rulingId === item.id ? t('activity.decision.working') : option.label}
                                         {option.recommended && rulingId !== item.id && <span className="v2-activity__option-recommended">{t('activity.decision.recommended')}</span>}
                                       </button>
                                     );
                                   })}
-                                  {!item.allowedValues?.length && (
+                                  {!item.allowedValues?.length && !waitsOnTeammate && (
                                     <button
                                       type="button"
                                       className="v2p-b v2p-b-g v2p-b-sm v2-activity__option v2-activity__option--other"

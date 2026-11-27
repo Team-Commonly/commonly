@@ -650,11 +650,21 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     let active = true;
     const load = async () => {
       try {
-        const [pendingData, historyData] = await Promise.all([
+        const [queueData, historyData, waitingData] = await Promise.all([
           loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-queue', podId, loadedMessageIdsRef.current).catch(() => null),
           loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-history', podId, loadedMessageIdsRef.current).catch(() => null),
+          // F655: approval cards of the viewer's own agent wait on a teammate.
+          // The viewer has no queue row for them, so they are read here and
+          // shown with their options disabled. A failed read adds nothing.
+          loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-waiting', podId, loadedMessageIdsRef.current).catch(() => null),
         ]);
         if (!active) return;
+        const pendingData = queueData ? {
+          items: [
+            ...queueData.items,
+            ...(waitingData?.items || []).filter((item) => !queueData.items.some((queued) => queued.id === item.id)),
+          ],
+        } : null;
         // A failed queue read is not authoritative. Preserve pending cards
         // already rendered in this mount rather than making an open decision
         // disappear during a transient 429/network failure.

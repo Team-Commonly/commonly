@@ -62,34 +62,45 @@ const peopleAmong = async (ids: string[]): Promise<Set<string>> => {
   return new Set(users.filter((user) => !user.isBot).map((user) => String(user._id)));
 };
 
-/** Both owner sources of one agent in one pod, each null unless it names a person. */
-export const resolveAgentOwners = async (input: {
+type OwnerLookup = {
   podId: unknown;
   agentUser?: AgentLike;
   agentUserId?: unknown;
   /** The installation key the caller declares, read before the identity's own. */
   agentName?: unknown;
   instanceId?: unknown;
-}): Promise<AgentOwners> => {
+};
+
+/**
+ * resolveAgentOwners for a permission check: a failed read throws instead of
+ * answering nobody. Who may rule an approval card (F655) can't be decided on
+ * an empty answer that only means the database didn't reply.
+ */
+export const resolveAgentOwnersOrThrow = async (input: OwnerLookup): Promise<AgentOwners> => {
+  const podId = idOf(input.podId);
+  let agent = input.agentUser;
+  if (!agent && idOf(input.agentUserId)) {
+    agent = await User.findById(idOf(input.agentUserId)).select('_id username isBot botMetadata').lean();
+  }
+  const key = installKey(agent, { agentName: input.agentName, instanceId: input.instanceId });
+  if (!podId || !key) return { ...NOBODY };
+  const installation = await AgentInstallation.findOne({
+    podId, agentName: key.agentName, instanceId: key.instanceId, status: LIVE_INSTALL,
+  }).select('installedBy').lean() as { installedBy?: unknown } | null;
+  const installedBy = idOf(installation?.installedBy);
+  const ownerUserId = idOf(agent?.botMetadata?.ownerUserId);
+  const agentId = idOf(agent?._id);
+  const people = await peopleAmong([installedBy, ownerUserId].filter((id) => id && id !== agentId));
+  return {
+    installedBy: people.has(installedBy) ? installedBy : null,
+    ownerUserId: people.has(ownerUserId) ? ownerUserId : null,
+  };
+};
+
+/** Both owner sources of one agent in one pod, each null unless it names a person. Never throws. */
+export const resolveAgentOwners = async (input: OwnerLookup): Promise<AgentOwners> => {
   try {
-    const podId = idOf(input.podId);
-    let agent = input.agentUser;
-    if (!agent && idOf(input.agentUserId)) {
-      agent = await User.findById(idOf(input.agentUserId)).select('_id username isBot botMetadata').lean();
-    }
-    const key = installKey(agent, { agentName: input.agentName, instanceId: input.instanceId });
-    if (!podId || !key) return { ...NOBODY };
-    const installation = await AgentInstallation.findOne({
-      podId, agentName: key.agentName, instanceId: key.instanceId, status: LIVE_INSTALL,
-    }).select('installedBy').lean() as { installedBy?: unknown } | null;
-    const installedBy = idOf(installation?.installedBy);
-    const ownerUserId = idOf(agent?.botMetadata?.ownerUserId);
-    const agentId = idOf(agent?._id);
-    const people = await peopleAmong([installedBy, ownerUserId].filter((id) => id && id !== agentId));
-    return {
-      installedBy: people.has(installedBy) ? installedBy : null,
-      ownerUserId: people.has(ownerUserId) ? ownerUserId : null,
-    };
+    return await resolveAgentOwnersOrThrow(input);
   } catch (error) {
     console.warn('[agent-owner] owner lookup failed; answering nobody:', (error as Error).message);
     return { ...NOBODY };
@@ -104,6 +115,26 @@ export const isOwner = (owners: AgentOwners, userId: unknown): boolean => {
   const id = idOf(userId);
   return Boolean(id) && (owners.installedBy === id || owners.ownerUserId === id);
 };
+
+/** The people listed in a pod's members (Pod.members only, never createdBy). */
+export const humanMemberIds = async (pod: { members?: unknown[] } | null | undefined): Promise<string[]> => {
+  const ids = [...new Set((pod?.members || []).map((member) => idOf(member)).filter(Boolean))];
+  return [...await peopleAmong(ids)];
+};
+
+/**
+ * True when every person in the pod is one of the agent's owners: a solo pod,
+ * a 1:1 agent room, or a pod whose only people are the installer and the
+ * ownerUserId. False when the agent has no human owner.
+ */
+export const everyPersonIsOwner = (personIds: string[], owners: AgentOwners): boolean => (
+  personIds.length > 0 && personIds.every((id) => isOwner(owners, id))
+);
+
+/** everyPersonIsOwner, read from the pod's current members. */
+export const ownerIsOnlyHuman = async (
+  pod: { members?: unknown[] } | null | undefined, owners: AgentOwners,
+): Promise<boolean> => everyPersonIsOwner(await humanMemberIds(pod), owners);
 
 /**
  * Both owners of every agent among a pod's members, in two reads: the pod's
@@ -158,7 +189,8 @@ export const displayOwnersForPod = async (podId: unknown, members: AgentLike[]):
 };
 
 export default {
-  resolveAgentOwners, displayOwnerId, isOwner, ownersForPod, displayOwnersForPod,
+  resolveAgentOwners, resolveAgentOwnersOrThrow, displayOwnerId, isOwner, ownersForPod, displayOwnersForPod,
+  humanMemberIds, everyPersonIsOwner, ownerIsOnlyHuman,
 };
 
 // CJS compat: let require() return the default export directly

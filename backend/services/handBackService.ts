@@ -404,6 +404,8 @@ export const sendPlan = async (input: {
       options: OPTIONS,
       ...(threadRootId ? { threadRootId } : {}),
       deciderUserIds: [reviewerUserId],
+      // F655: a plan card approves the agent's work, so its owners never rule it.
+      independentReview: true,
       internal: {
         allowedValues: CARD_VALUES,
         deciderFallback: 'none',
@@ -799,6 +801,7 @@ export const handBack = async (input: {
         threadRootId: rec.threadRootId || (await decisionsById([rec.planDecisionId])).get(String(rec.planDecisionId))?.messageId,
       } : {}),
       deciderUserIds: [rec.reviewerUserId],
+      independentReview: true,
       internal: {
         allowedValues: CARD_VALUES,
         deciderFallback: 'none',

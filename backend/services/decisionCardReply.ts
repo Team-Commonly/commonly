@@ -172,6 +172,11 @@ export const resolveDecisionCardReply = async (input: {
     return answer(`This one is for ${named || 'someone else'} to rule, so your reply wasn't recorded.`
       + ` Open it in Commonly: ${link}`);
   }
+  // F655: an approval card of the replier's own agent goes to a teammate.
+  if (outcome.status === 403 && outcome.body.code === 'owner_cannot_rule') {
+    return answer("This card approves your agent's work, so someone else in the pod decides it."
+      + ` Your reply wasn't recorded. Open it in Commonly: ${link}`);
+  }
   if (outcome.status === 403) return answer(denied);
   // ADR-037 §5: a channel reply carries one value and no separate reason, so a
   // card that needs a reason is ruled in the pod. Nothing was recorded.

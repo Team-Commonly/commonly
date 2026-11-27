@@ -730,4 +730,67 @@ describe('V2Thread decision cards', () => {
     expect(screen.queryByTestId('decision-card')).not.toBeInTheDocument();
     expect(mockGet).toHaveBeenCalledWith('/api/pods/pod-1/hand-backs', expect.anything());
   });
+
+  // F655: the owner has no queue row for their own agent's approval card. The
+  // thread reads it from decision-waiting and shows it disabled, with the
+  // hand-back record, rather than as bare prose.
+  test('an owner\'s card from decision-waiting that they may now rule (the teammate left) is enabled', async () => {
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-waiting') {
+        return Promise.resolve({ data: { items: [{
+          id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',
+          actorName: 'claude', title: 'Merge the migration?',
+          options: [{ label: 'Merge' }, { label: 'Hold' }], viewerMayRule: true,
+        }], hasMore: false } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    expect(await screen.findByTestId('decision-card')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Merge' })).toBeEnabled();
+    expect(screen.queryByText(/Waiting on a teammate/)).not.toBeInTheDocument();
+  });
+
+  test('the owner sees their own agent\'s approval card from decision-waiting, options disabled', async () => {
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-waiting') {
+        return Promise.resolve({ data: { items: [{
+          id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',
+          actorName: 'claude', title: 'Plan: fix the flaky login test',
+          options: [{ label: 'Accept' }, { label: 'Refuse' }],
+          allowedValues: [{ value: 'Accept', reasonRequired: true }, { value: 'Refuse', reasonRequired: true }],
+          subject: { type: 'hand_back', id: 'hb-1', stage: 'plan' },
+          viewerMayRule: false, viewerReason: 'owner',
+        }], hasMore: false } });
+      }
+      if (url === '/api/pods/pod-1/hand-backs') {
+        return Promise.resolve({ data: {
+          handBacks: [{ id: 'hb-1', status: 'plan_sent', asked: { text: 'Fix it', provenance: 'owner' }, plan: { text: 'Pin the clock.' } }],
+          people: {},
+        } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    expect(await screen.findByTestId('decision-card')).toBeInTheDocument();
+    expect(mockGet).toHaveBeenCalledWith('/api/activity/decision-waiting', expect.objectContaining({
+      params: { podId: 'pod-1', limit: 50, offset: 0, messageIds: '42' },
+    }));
+    expect(await screen.findByText('Pin the clock.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Accept' })).toBeDisabled();
+    expect(screen.getByText(/Waiting on a teammate/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Your reason (required)')).not.toBeInTheDocument();
+  });
 });

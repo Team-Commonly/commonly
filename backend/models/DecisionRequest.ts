@@ -28,6 +28,12 @@ export interface DecisionRuling {
   messageId: string;
   /** ADR-037: why the person ruled the way they did. Required by some cards. */
   reason?: string;
+  /**
+   * F655: `owner_only_human` when an owner ruled their own agent's approval
+   * card because nobody else in the pod could, so the record shows the work
+   * was not seen by a second person.
+   */
+  byRole?: 'owner_only_human';
 }
 
 /**
@@ -84,6 +90,20 @@ export interface IDecisionRequest extends Document {
   allowedValues?: DecisionAllowedValue[];
   subject?: DecisionSubjectRef;
   rulingLock?: { token: string; expiresAt: Date };
+  /**
+   * F655: an approval card. Set by its asker (`independentReview: true`) or by
+   * the hand-back service. The asking agent's owners don't rule it unless
+   * every person in the pod is an owner (decisionOwnerRule).
+   */
+  independentReview?: boolean;
+  /** F655: the asking agent's owners when the card was asked; approval cards only. */
+  owners?: {
+    installedBy: Types.ObjectId | null;
+    ownerUserId: Types.ObjectId | null;
+    /** The owners were the pod's only people when it was asked, so they got its rows and keep the right. */
+    soloAtAsk?: boolean;
+    at: Date;
+  };
   createdAt: Date;
   updatedAt: Date;
 }
@@ -130,6 +150,7 @@ const DecisionRequestSchema = new Schema<IDecisionRequest>(
       at: { type: Date },
       messageId: { type: String, trim: true },
       reason: { type: String, trim: true, maxlength: 2000 },
+      byRole: { type: String, enum: ['owner_only_human'] },
     },
     deciders: {
       type: [new Schema<DecisionDecider>({
@@ -160,6 +181,17 @@ const DecisionRequestSchema = new Schema<IDecisionRequest>(
     rulingLock: {
       token: { type: String },
       expiresAt: { type: Date },
+    },
+    independentReview: { type: Boolean },
+    // A snapshot, so a reinstall after the ask never changes who is excluded.
+    owners: {
+      type: new Schema({
+        installedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+        ownerUserId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+        soloAtAsk: { type: Boolean, default: false },
+        at: { type: Date, required: true },
+      }, { _id: false }),
+      default: undefined,
     },
   },
   { timestamps: true },

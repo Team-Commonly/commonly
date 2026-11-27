@@ -4456,8 +4456,10 @@ body.modern-ui.v2-canvas {
 }
 
 .v2-decision-card__settled,
+.v2-decision-card__waiting,
 .v2-decision-card__error { margin: 0; font: 500 12px/18px var(--v2-font); }
-.v2-decision-card__settled { color: var(--v2-text-secondary); }
+.v2-decision-card__settled,
+.v2-decision-card__waiting { color: var(--v2-text-secondary); }
 .v2-decision-card__error { color: #b91c1c; }
 
 /* ADR-037: the hand-back record a card decides, and the required reason. */
