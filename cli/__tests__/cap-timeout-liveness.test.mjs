@@ -134,7 +134,8 @@ const run = (overrides = {}) => {
   const { stop } = performRun({
     instanceUrl: stub.url,
     token: 'cm_agent_test',
-    adapter: { name: 'codex', detect: stubAdapter.detect, spawn: jest.fn(async () => ({ text: '' })) },
+    // A seat on an API key: a turn someone other than its owner starts runs (F700).
+    adapter: { name: 'codex', turnCredential: () => 'key', detect: stubAdapter.detect, spawn: jest.fn(async () => ({ text: '' })) },
     agentName: 'my-stub',
     instanceId: 'default',
     intervalMs: 20,
@@ -287,7 +288,7 @@ describe('agent run: the inbox loop survives a hung poll', () => {
       return { text: '' };
     });
     const { onPollStalled } = run({
-      adapter: { name: 'codex', detect: stubAdapter.detect, spawn },
+      adapter: { name: 'codex', turnCredential: () => 'key', detect: stubAdapter.detect, spawn },
       pollLivenessMs: 1000,
       pollLivenessCheckMs: 50,
     });
@@ -309,7 +310,7 @@ describe('agent run: what the liveness clock covers', () => {
     });
     const spawn = jest.fn(async () => ({ text: '' }));
     const { onPollStalled } = run({
-      adapter: { name: 'codex', detect: stubAdapter.detect, spawn },
+      adapter: { name: 'codex', turnCredential: () => 'key', detect: stubAdapter.detect, spawn },
       pollLivenessMs: 300,
       pollLivenessCheckMs: 20,
     });
@@ -324,7 +325,7 @@ describe('agent run: what the liveness clock covers', () => {
     stub = await startStub(() => ({ events: [mentionFor('evt-stop-race')], inboxCount: 1 }), { delayMs: 300 });
     const spawn = jest.fn(async () => ({ text: '' }));
     const { onPollStalled } = run({
-      adapter: { name: 'codex', detect: stubAdapter.detect, spawn },
+      adapter: { name: 'codex', turnCredential: () => 'key', detect: stubAdapter.detect, spawn },
       pollLivenessMs: 200,
       pollLivenessCheckMs: 20,
     });
@@ -362,7 +363,7 @@ describe('agent run: a fetch that throws never ends the polling', () => {
     });
     const spawn = jest.fn(async () => ({ text: '' }));
     const { onPollStalled } = run({
-      adapter: { name: 'codex', detect: stubAdapter.detect, spawn },
+      adapter: { name: 'codex', turnCredential: () => 'key', detect: stubAdapter.detect, spawn },
       pollLivenessMs: 400,
       pollLivenessCheckMs: 20,
     });
@@ -382,7 +383,7 @@ describe('agent run: a fetch that throws never ends the polling', () => {
     });
     const spawn = jest.fn(async () => ({ text: '' }));
     const { onPollStalled } = run({
-      adapter: { name: 'codex', detect: stubAdapter.detect, spawn },
+      adapter: { name: 'codex', turnCredential: () => 'key', detect: stubAdapter.detect, spawn },
       pollLivenessMs: 400,
       pollLivenessCheckMs: 20,
     });

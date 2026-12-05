@@ -153,7 +153,8 @@ describe('performRun', () => {
     expect(() => performRun({
       instanceUrl: 'http://localhost:5000',
       token: 'cm_agent_test',
-      adapter: { name: adapterName, spawn },
+      // A seat on an API key: a turn someone other than its owner starts runs (F700).
+      adapter: { name: adapterName, turnCredential: () => 'key', spawn },
       environment: { sandbox },
     })).toThrow(message);
     expect(createClient).not.toHaveBeenCalled();
@@ -201,7 +202,7 @@ describe('performRun', () => {
     const spawn = jest.fn(async () => ({ text: 'ok' }));
     const { stop } = performRun({ instanceUrl: 'http://localhost:5000', token: 'cm_agent_test',
       agentName: 'my-stub', instanceId: 'default', reportRuntime: true,
-      adapter: { name: 'codex', detect: stubAdapter.detect, spawn, inventory: async () => ({ models: null, efforts }) },
+      adapter: { name: 'codex', turnCredential: () => 'key', detect: stubAdapter.detect, spawn, inventory: async () => ({ models: null, efforts }) },
       environment: { model: 'gpt-6-sol', effort: 'xhigh' }, setTimeoutImpl: noopTimeout });
     await drainMicrotasks(); stop();
     expect(spawn).toHaveBeenCalledTimes(1);
@@ -224,7 +225,7 @@ describe('performRun', () => {
     const observe = jest.fn().mockResolvedValue({});
     const { stop } = performRun({ instanceUrl: 'http://localhost:5000', token: 'cm_agent_test',
       agentName: 'my-stub', instanceId: 'default', reportRuntime: true, runtimeReportClient: { post: observe },
-      adapter: { name: 'claude', detect: stubAdapter.detect, spawn },
+      adapter: { name: 'claude', turnCredential: () => 'key', detect: stubAdapter.detect, spawn },
       environment: { model: 'm' }, setTimeoutImpl: noopTimeout });
     await drainMicrotasks(); stop();
     const settled = observe.mock.calls.filter(([url, body]) => url === '/api/agents/runtime/observation' && body.event === 'settled');
@@ -273,7 +274,7 @@ describe('performRun', () => {
     const observe = jest.fn().mockResolvedValue({});
     const { stop } = performRun({ instanceUrl: 'http://localhost:5000', token: 'cm_agent_test',
       agentName: 'my-stub', instanceId: 'default', reportRuntime: true, runtimeReportClient: { post: observe },
-      adapter: { name: 'claude', detect: stubAdapter.detect, spawn },
+      adapter: { name: 'claude', turnCredential: () => 'key', detect: stubAdapter.detect, spawn },
       environment: { model: 'm' }, setTimeoutImpl: noopTimeout });
     await drainMicrotasks(); stop();
     const settled = observe.mock.calls.filter(([url, body]) => url === '/api/agents/runtime/observation' && body.event === 'settled');
@@ -294,7 +295,7 @@ describe('performRun', () => {
       stats: { model: ctx.environment.model, effort: ctx.environment.effort } }));
     const { stop } = performRun({ instanceUrl: 'http://localhost:5000', token: 'cm_agent_test',
       agentName: 'my-stub', instanceId: 'default', podId: 'pod-abc', readSavedControls: true,
-      adapter: { name: 'codex', detect: stubAdapter.detect, spawn },
+      adapter: { name: 'codex', turnCredential: () => 'key', detect: stubAdapter.detect, spawn },
       environment: { model: 'gpt-6-sol' }, setTimeoutImpl: noopTimeout });
     await drainMicrotasks(); stop();
     expect(spawn).toHaveBeenCalledTimes(1);
@@ -316,7 +317,7 @@ describe('performRun', () => {
     const logs = [];
     const { stop } = performRun({ instanceUrl: 'http://localhost:5000', token: 'cm_agent_test',
       agentName: 'my-stub', instanceId: 'default', podId: 'pod-abc', readSavedControls: true,
-      adapter: { name: 'codex', detect: stubAdapter.detect, spawn },
+      adapter: { name: 'codex', turnCredential: () => 'key', detect: stubAdapter.detect, spawn },
       environment: null, setTimeoutImpl: noopTimeout, log: (line) => logs.push(line) });
     await drainMicrotasks(); stop();
     expect(spawn).toHaveBeenCalledTimes(1);
@@ -337,7 +338,7 @@ describe('performRun', () => {
     createClient.mockReturnValue(withPrivatePods({ get: mockGet, post: mockPost }));
 
     const spawn = jest.fn(async () => ({ text: 'hello back' }));
-    const adapter = { name: 'codex', detect: stubAdapter.detect, spawn };
+    const adapter = { name: 'codex', turnCredential: () => 'key', detect: stubAdapter.detect, spawn };
 
     const { stop } = performRun({
       instanceUrl: 'http://localhost:5000',
@@ -1597,7 +1598,7 @@ describe('performRun', () => {
       const { stop } = performRun({
         instanceUrl: 'http://localhost:5000',
         token: 'cm_agent_test',
-        adapter: { name: adapterName, detect: stubAdapter.detect, spawn },
+        adapter: { name: adapterName, turnCredential: () => 'key', detect: stubAdapter.detect, spawn },
         agentName: 'my-stub',
         ...(environment ? { environment } : {}),
         setTimeoutImpl: noopTimeout,
@@ -5937,7 +5938,7 @@ describe('performRun — the grant broker is withheld where no daemon will judge
     const mockPost = jest.fn().mockResolvedValue({});
     createClient.mockReturnValue(withPrivatePods({ get: mockGet, post: mockPost }, { outsiderGrantNarrowed: false }));
     const spawn = jest.fn(async () => ({ text: 'hello back' }));
-    const adapter = { name: adapterName, detect: stubAdapter.detect, spawn };
+    const adapter = { name: adapterName, turnCredential: () => 'key', detect: stubAdapter.detect, spawn };
     const log = jest.fn();
     const { stop } = performRun({
       instanceUrl: INSTANCE,
@@ -7052,7 +7053,7 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
       createClient.mockReturnValue(withPrivatePods(createClient()));
       const spawn = jest.fn(async () => ({ text: 'NO_REPLY' }));
       const run = startRun({
-        spawn, limit, adapter: { name: 'claude', detect: stubAdapter.detect, spawn }, environment: seatWithPostTool,
+        spawn, limit, adapter: { name: 'claude', turnCredential: () => 'key', detect: stubAdapter.detect, spawn }, environment: seatWithPostTool,
       });
       return { spawn, run };
     };

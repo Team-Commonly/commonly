@@ -97,7 +97,8 @@ const setup = ({
   const handle = performRun({
     instanceUrl: INSTANCE,
     token: 'cm_agent_test',
-    adapter: { name: adapterName, detect: stubAdapter.detect, spawn },
+    // A seat on an API key: a turn someone other than its owner starts runs (F700).
+    adapter: { name: adapterName, turnCredential: () => 'key', detect: stubAdapter.detect, spawn },
     agentName: 'quill',
     instanceId: 'default',
     podId: 'pod-abc',

@@ -1,9 +1,11 @@
 /**
  * F662 in the run loop: a wrapped Claude Code or Codex agent that runs on its
  * owner's account refuses, before anything spawns, a turn someone else started
- * in a pod open to strangers or in a DM, and warns once in any other pod. It
- * works from the server's `payload.accountUse` stamp, and from one
- * `/installations` read per batch against an older server that sends none.
+ * in a pod open to strangers or in a DM. Anywhere else (F700) a seat on a
+ * personal login refuses it too, and a seat on an API key runs it. It works
+ * from the server's `payload.accountUse` stamp, and from one `/installations`
+ * read per batch against an older server that sends none. A seat here has no
+ * credential reader unless a test gives one, so it counts as a login.
  */
 import { jest } from '@jest/globals';
 import os from 'os';
@@ -158,7 +160,7 @@ const run = async ({
     get,
     acks: post.mock.calls.filter(([route]) => String(route).endsWith('/ack'))
       .map(([route, body]) => ({ id: String(route).split('/').at(-2), result: body.result })),
-    notices: podPosts.filter((content) => /I run on|Heads up: I run on/.test(content)),
+    notices: podPosts.filter((content) => /I run on/.test(content)),
     replies: podPosts.filter((content) => content === 'done'),
     installationReads: get.mock.calls.filter(([route]) => route === '/api/agents/runtime/installations').length,
     logs,
@@ -166,13 +168,15 @@ const run = async ({
 };
 
 const REFUSED_ACK = { outcome: 'no_action', reason: 'account-not-owner' };
+const LOGIN_LINE = /^I run on sam's own Claude Code login, which is theirs alone, so I only take requests from sam\./;
+const onKey = () => 'key';
 
 test('a stranger in a listed pod never reaches the adapter, and is acked as refused', async () => {
   const event = mention();
   const out = await run({ events: [event] });
   expect(out.spawn).not.toHaveBeenCalled();
   expect(out.acks).toEqual([{ id: event._id, result: REFUSED_ACK }]);
-  expect(out.notices).toEqual([expect.stringMatching(/^I run on sam's own Claude Code login or API key, and this pod is open/)]);
+  expect(out.notices).toEqual([expect.stringMatching(LOGIN_LINE)]);
   expect(out.installationReads).toBe(0);
 });
 
@@ -212,20 +216,58 @@ test('a mixed batch runs the owner\'s item and refuses the other', async () => {
   expect(out.acks.find((ack) => ack.id === mine._id).result.reason).not.toBe('account-not-owner');
 });
 
-test('a team pod warns once, across a restart, and the turn runs', async () => {
-  const first = await run({ events: [mention({ pod: TEAM })] });
-  expect(first.spawn).toHaveBeenCalledTimes(1);
-  expect(first.notices).toEqual([expect.stringMatching(/^Heads up: I run on sam's own Claude Code login or API key, so requests from others in this pod/)]);
-  // Same sessions dir, new process.
-  const second = await run({ events: [mention({ pod: TEAM, from: 'stranger-3' })] });
-  expect(second.spawn).toHaveBeenCalledTimes(1);
-  expect(second.notices).toEqual([]);
+// F700: a personal login is its owner's alone, in a team pod too.
+describe('a seat on a login', () => {
+  test('refuses a teammate in a team pod before anything spawns, and says so once', async () => {
+    for (const adapterName of ['claude', 'codex']) {
+      const event = mention({ pod: TEAM });
+      // eslint-disable-next-line no-await-in-loop
+      const out = await run({ events: [event], adapterName, turnCredential: () => 'login' });
+      expect(out.spawn).not.toHaveBeenCalled();
+      expect(out.acks).toEqual([{ id: event._id, result: REFUSED_ACK }]);
+      const tool = adapterName === 'claude' ? 'Claude Code' : 'Codex';
+      expect(out.notices).toEqual([`I run on sam's own ${tool} login, which is theirs alone, so I only take requests from sam. `
+        + 'sam can move me to an API key so others can use me, or you can connect your own agent.']);
+      fs.rmSync(path.join(sessionsTmpDir, '.commonly'), { recursive: true, force: true });
+    }
+    const first = await run({ events: [mention({ pod: TEAM })] });
+    expect(first.notices).toHaveLength(1);
+    const again = await run({ events: [mention({ pod: TEAM })] });
+    expect(again.notices).toEqual([]);
+    expect(again.acks[0].result).toEqual(REFUSED_ACK);
+  });
+
+  test('refuses a DM sender who shares a team pod', async () => {
+    const out = await run({ events: [mention({ type: 'dm.message', pod: ROOM, shares: true })] });
+    expect(out.spawn).not.toHaveBeenCalled();
+    expect(out.acks[0].result).toEqual(REFUSED_ACK);
+    expect(out.notices).toEqual([expect.stringMatching(LOGIN_LINE)]);
+  });
+
+  test('runs the owner\'s item in a team pod and refuses the teammate\'s beside it', async () => {
+    const mine = mention({ from: OWNER, pod: TEAM, content: '@seat the owner asks' });
+    const theirs = mention({ pod: TEAM, content: '@seat a teammate asks' });
+    const out = await run({ events: [mine, theirs] });
+    expect(out.spawn).toHaveBeenCalledTimes(1);
+    const prompt = JSON.stringify(out.spawn.mock.calls[0]);
+    expect(prompt).toContain('the owner asks');
+    expect(prompt).not.toContain('a teammate asks');
+    expect(out.acks.find((ack) => ack.id === theirs._id).result).toEqual(REFUSED_ACK);
+  });
+
+  test('a credential read that fails counts as a login, and the log says why', async () => {
+    const out = await run({
+      events: [mention({ pod: TEAM })],
+      turnCredential: async () => { throw new Error('unreadable'); },
+    });
+    expect(out.spawn).not.toHaveBeenCalled();
+    expect(out.acks[0].result).toEqual(REFUSED_ACK);
+    expect(out.logs.some((line) => line.includes('Could not tell whether this agent runs on a login or an API key (unreadable)'))).toBe(true);
+  });
 });
 
 describe('a seat on an API key', () => {
-  const onKey = () => 'key';
-
-  test('runs a team pod turn without the warning', async () => {
+  test('runs a team pod turn without a notice', async () => {
     for (const adapterName of ['claude', 'codex']) {
       // eslint-disable-next-line no-await-in-loop
       const out = await run({ events: [mention({ pod: TEAM })], adapterName, turnCredential: onKey });
@@ -236,7 +278,7 @@ describe('a seat on an API key', () => {
     }
   });
 
-  test('answers a DM from someone who shares a team pod without the warning', async () => {
+  test('answers a DM from someone who shares a team pod without a notice', async () => {
     const out = await run({
       events: [mention({ type: 'dm.message', pod: ROOM, shares: true })], turnCredential: onKey,
     });
@@ -244,30 +286,18 @@ describe('a seat on an API key', () => {
     expect(out.notices).toEqual([]);
   });
 
-  test('still refuses a stranger in a listed pod and in a DM', async () => {
+  test('still refuses a stranger in a listed pod and in a DM, with the line for each', async () => {
     const listed = await run({ events: [mention({ pod: LISTED })], turnCredential: onKey });
     expect(listed.spawn).not.toHaveBeenCalled();
     expect(listed.acks[0].result).toEqual(REFUSED_ACK);
+    expect(listed.notices).toEqual([expect.stringMatching(/^I run on sam's own Claude Code login or API key, and this pod is open/)]);
+    // Another requester: a notice is once per pod and requester an hour.
     const dm = await run({
-      events: [mention({ type: 'dm.message', pod: ROOM, shares: false })], turnCredential: onKey,
+      events: [mention({ type: 'dm.message', pod: ROOM, shares: false, from: 'stranger-3' })], turnCredential: onKey,
     });
     expect(dm.spawn).not.toHaveBeenCalled();
     expect(dm.acks[0].result).toEqual(REFUSED_ACK);
-  });
-
-  test('a seat on a login is warned as before', async () => {
-    const out = await run({ events: [mention({ pod: TEAM })], turnCredential: () => 'login' });
-    expect(out.spawn).toHaveBeenCalledTimes(1);
-    expect(out.notices).toEqual([expect.stringMatching(/^Heads up: I run on sam's own Claude Code login or API key/)]);
-  });
-
-  test('a credential read that fails keeps the warning', async () => {
-    const out = await run({
-      events: [mention({ pod: TEAM })],
-      turnCredential: async () => { throw new Error('unreadable'); },
-    });
-    expect(out.spawn).toHaveBeenCalledTimes(1);
-    expect(out.notices).toHaveLength(1);
+    expect(dm.notices).toEqual([expect.stringMatching(/so in direct messages I only take requests from sam and people who share a team pod/)]);
   });
 
   test('asks the adapter with the seat\'s environment and whether the host runs it unconfined', async () => {
@@ -301,7 +331,7 @@ describe('a seat on an API key', () => {
     }
   });
 
-  test('reads the credential once for a page of warned events, and not at all for the owner', async () => {
+  test('reads the credential once for a page of others\' events, and not at all for the owner', async () => {
     const turnCredential = jest.fn(() => 'key');
     await run({ events: [mention({ from: OWNER })], turnCredential });
     expect(turnCredential).not.toHaveBeenCalled();
@@ -312,27 +342,19 @@ describe('a seat on an API key', () => {
   });
 });
 
-test('a pod that turns open after the warn refuses the next event', async () => {
-  await run({ events: [mention({ pod: TEAM })] });
-  const out = await run({ events: [mention({ pod: LISTED })] });
+test('on a key, a pod that turns open refuses the next event', async () => {
+  const before = await run({ events: [mention({ pod: TEAM })], turnCredential: onKey });
+  expect(before.spawn).toHaveBeenCalledTimes(1);
+  const out = await run({ events: [mention({ pod: LISTED })], turnCredential: onKey });
   expect(out.spawn).not.toHaveBeenCalled();
   expect(out.acks[0].result).toEqual(REFUSED_ACK);
 });
 
-test('in a DM, a sender who shares a team pod is warned once and answered', async () => {
-  const first = await run({ events: [mention({ type: 'dm.message', pod: ROOM, shares: true })] });
-  expect(first.spawn).toHaveBeenCalledTimes(1);
-  expect(first.notices).toEqual([expect.stringMatching(/^Heads up: .* so your requests here run on it\./)]);
-  const second = await run({ events: [mention({ type: 'dm.message', pod: ROOM, shares: true })] });
-  expect(second.spawn).toHaveBeenCalledTimes(1);
-  expect(second.notices).toEqual([]);
-});
-
-test('in a DM, a stranger is refused with the DM line', async () => {
+test('in a DM, a stranger is refused, with the login line on a login', async () => {
   const out = await run({ events: [mention({ type: 'dm.message', pod: ROOM, shares: false })] });
   expect(out.spawn).not.toHaveBeenCalled();
   expect(out.acks[0].result).toEqual(REFUSED_ACK);
-  expect(out.notices).toEqual([expect.stringMatching(/so in direct messages I only take requests from sam and people who share a team pod/)]);
+  expect(out.notices).toEqual([expect.stringMatching(LOGIN_LINE)]);
 });
 
 // A board wake carries task text people wrote, so it isn't a kernel wake.
@@ -348,18 +370,27 @@ test('a board wake is refused in an open pod', async () => {
   expect(out.acks[0].result).toEqual(REFUSED_ACK);
 });
 
-test('a board wake is warned once in a team pod and runs', async () => {
-  const out = await run({ events: [boardWake(TEAM)] });
-  expect(out.spawn).toHaveBeenCalledTimes(1);
-  expect(out.notices).toEqual([expect.stringMatching(/^Heads up: I run on sam's own Claude Code login or API key/)]);
+test('a board wake in a team pod runs on a key and is refused on a login', async () => {
+  const keyed = await run({ events: [boardWake(TEAM)], turnCredential: onKey });
+  expect(keyed.spawn).toHaveBeenCalledTimes(1);
+  expect(keyed.notices).toEqual([]);
+  const login = await run({ events: [boardWake(TEAM)] });
+  expect(login.spawn).not.toHaveBeenCalled();
+  expect(login.acks[0].result).toEqual(REFUSED_ACK);
 });
 
-test('an agent sender in a team pod is warned, even the owner\'s own other agent', async () => {
-  const event = mention({ pod: TEAM, from: 'owners-other-bot', payload: { senderIsHuman: false } });
-  event.payload.accountUse.requesterKind = 'agent';
-  const out = await run({ events: [event] });
-  expect(out.spawn).toHaveBeenCalledTimes(1);
-  expect(out.notices).toHaveLength(1);
+test('an agent sender in a team pod, even the owner\'s own other agent, runs on a key and is refused on a login, untold', async () => {
+  const agentEvent = () => {
+    const event = mention({ pod: TEAM, from: 'owners-other-bot', payload: { senderIsHuman: false } });
+    event.payload.accountUse.requesterKind = 'agent';
+    return event;
+  };
+  const keyed = await run({ events: [agentEvent()], turnCredential: onKey });
+  expect(keyed.spawn).toHaveBeenCalledTimes(1);
+  const login = await run({ events: [agentEvent()] });
+  expect(login.spawn).not.toHaveBeenCalled();
+  // A notice to an agent would wake it into a paid turn of its own.
+  expect(login.notices).toEqual([]);
 });
 
 test('the stub adapter makes no reads and posts no notices', async () => {
@@ -378,11 +409,17 @@ describe('against a server with no stamp', () => {
     }],
   });
 
-  test('it reads /installations once per batch, and warns in a team pod', async () => {
-    const out = await run({ events: [mention({ stamp: false }), mention({ stamp: false })], installations: identity(TEAM) });
-    expect(out.installationReads).toBe(1);
-    expect(out.spawn).toHaveBeenCalledTimes(1);
-    expect(out.notices).toEqual([expect.stringMatching(/^Heads up: I run on the owner's own Claude Code login or API key/)]);
+  test('it reads /installations once per batch; in a team pod a login refuses and a key runs', async () => {
+    const login = await run({ events: [mention({ stamp: false }), mention({ stamp: false })], installations: identity(TEAM) });
+    expect(login.installationReads).toBe(1);
+    expect(login.spawn).not.toHaveBeenCalled();
+    expect(login.notices).toEqual([expect.stringMatching(/^I run on the owner's own Claude Code login, which is theirs alone/)]);
+    const keyed = await run({
+      events: [mention({ stamp: false }), mention({ stamp: false })], installations: identity(TEAM), turnCredential: onKey,
+    });
+    expect(keyed.installationReads).toBe(1);
+    expect(keyed.spawn).toHaveBeenCalledTimes(1);
+    expect(keyed.notices).toEqual([]);
   });
 
   test('a person in a pod known open is refused, and the owner is answered', async () => {
@@ -450,7 +487,7 @@ test('an ask from an agent with another owner in a listed pod is answered with t
   handle.stop();
   expect(spawn).not.toHaveBeenCalled();
   const respond = post.mock.calls.find(([route]) => route === '/api/agents/runtime/asks/req-1/respond');
-  expect(respond[1].content).toMatch(/^I run on sam's own Codex login or API key, and this pod is open/);
+  expect(respond[1].content).toMatch(/^I run on sam's own Codex login, which is theirs alone/);
   const ack = post.mock.calls.find(([route]) => String(route).endsWith(`/events/${ask._id}/ack`));
   expect(ack[1].result).toEqual(REFUSED_ACK);
 });
@@ -502,16 +539,6 @@ test('without the stamp, a sender not known to be a person is not told either', 
   expect(out.notices).toEqual([]);
 });
 
-test('a lost claim does not spend the once-per-pod warn', async () => {
-  const ambient = () => mention({ pod: TEAM, type: 'message.posted' });
-  const lost = await run({ events: [ambient()], claimed: false });
-  expect(lost.spawn).not.toHaveBeenCalled();
-  expect(lost.notices).toEqual([]);
-  const won = await run({ events: [ambient()] });
-  expect(won.spawn).toHaveBeenCalledTimes(1);
-  expect(won.notices).toHaveLength(1);
-});
-
 test('placement reads the pods fresh: a pod private at judgment and public at placement gets the scratch folder', async () => {
   const workspaceDir = fs.mkdtempSync(path.join(sessionsTmpDir, 'workspace-'));
   const row = (publicRead) => ({
@@ -558,13 +585,6 @@ test('a refusal whose ack was lost stays out of the turn when it is redelivered 
   expect(String(out.spawn.mock.calls[0][0])).toContain('[Inbox batch: 1 new event in this pod.');
 });
 
-test('the one-time warning is not taken for the model\'s own post: its answer is still delivered', async () => {
-  const out = await run({ events: [mention({ pod: TEAM })], podMessages: true });
-  expect(out.spawn).toHaveBeenCalledTimes(1);
-  expect(out.notices).toHaveLength(1);
-  expect(out.replies).toEqual(['done']);
-});
-
 describe('a ruling, against a server with no stamp', () => {
   const ruled = (ruler) => {
     seq += 1;
@@ -605,10 +625,13 @@ describe('a ruling, against a server with no stamp', () => {
     expect(out.acks).toEqual([{ id: event._id, result: REFUSED_ACK }]);
   });
 
-  test('someone else\'s ruling in a team pod runs, with the warning', async () => {
-    const out = await run({ events: [ruled(STRANGER)], installations: identity(TEAM) });
-    expect(out.spawn).toHaveBeenCalledTimes(1);
-    expect(out.notices).toEqual([expect.stringMatching(/^Heads up: I run on the owner's own Claude Code login or API key/)]);
+  test('someone else\'s ruling in a team pod runs on a key and is refused on a login', async () => {
+    const keyed = await run({ events: [ruled(STRANGER)], installations: identity(TEAM), turnCredential: onKey });
+    expect(keyed.spawn).toHaveBeenCalledTimes(1);
+    expect(keyed.notices).toEqual([]);
+    const login = await run({ events: [ruled(STRANGER)], installations: identity(TEAM) });
+    expect(login.spawn).not.toHaveBeenCalled();
+    expect(login.acks[0].result).toEqual(REFUSED_ACK);
   });
 });
 

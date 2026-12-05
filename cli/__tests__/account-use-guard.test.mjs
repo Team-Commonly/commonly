@@ -1,13 +1,15 @@
 /**
  * F662: a wrapped Claude Code or Codex agent runs every turn on its owner's own
  * login or key. In a pod open to strangers, and in a direct message, it answers
- * only its owner; anywhere else it says once whose account it runs on.
+ * only its owner. Anywhere else the verdict is 'team', which the run loop
+ * settles by the seat's credential (F700).
  *
  * The verdict matrix, for a server that stamps `payload.accountUse` and for an
  * older one the CLI reads `/installations` against.
  */
 import {
   ACCOUNT_BOUND_ADAPTERS,
+  accountUseNoticeText,
   accountUseVerdict,
   factsFromFallback,
   factsFromStamp,
@@ -16,10 +18,9 @@ import {
   ownerOnlyCue,
   podOpenToStrangers,
   refuseDmText,
+  refuseLoginText,
   refuseText,
-  warnDmText,
   setupLine,
-  warnText,
 } from '../src/lib/account-use-guard.js';
 
 const OWNER = 'owner-1';
@@ -79,12 +80,12 @@ describe('the verdict with the server stamp', () => {
     }
   });
 
-  test.each(['claude', 'codex'])('%s: someone else is refused in open pods and DMs and warned elsewhere', (adapter) => {
+  test.each(['claude', 'codex'])('%s: someone else is refused in open pods and DMs and gets the team verdict elsewhere', (adapter) => {
     expect(verdictOf(stamped({ requesters: [STRANGER], pod: PUBLIC }), adapter)).toBe('refuse');
     expect(verdictOf(stamped({ requesters: [STRANGER], pod: LISTED }), adapter)).toBe('refuse');
     expect(verdictOf(stamped({ requesters: [STRANGER], pod: ROOM }), adapter)).toBe('refuse');
     expect(verdictOf(stamped({ requesters: [STRANGER], pod: DM }), adapter)).toBe('refuse');
-    expect(verdictOf(stamped({ requesters: [STRANGER], pod: TEAM }), adapter)).toBe('warn');
+    expect(verdictOf(stamped({ requesters: [STRANGER], pod: TEAM }), adapter)).toBe('team');
   });
 
   test.each(['stub', 'goose', 'opencode', 'pi', null])('adapter %s always runs', (adapter) => {
@@ -92,12 +93,12 @@ describe('the verdict with the server stamp', () => {
     expect(accountUseVerdict({ event: { type: 'chat.mention', payload: {} }, adapterName: adapter, facts: null })).toBe('run');
   });
 
-  test('in a DM, someone who shares a team pod with the agent is warned; anyone else is refused', () => {
+  test('in a DM, someone who shares a team pod with the agent gets the team verdict; anyone else is refused', () => {
     for (const pod of [ROOM, DM]) {
-      expect(verdictOf(stamped({ requesters: [STRANGER], pod, sharesTeamPod: true }))).toBe('warn');
+      expect(verdictOf(stamped({ requesters: [STRANGER], pod, sharesTeamPod: true }))).toBe('team');
       expect(verdictOf(stamped({ requesters: [STRANGER], pod, sharesTeamPod: false }))).toBe('refuse');
       expect(verdictOf(stamped({ requesters: [STRANGER], pod, sharesTeamPod: null }))).toBe('refuse');
-      expect(verdictOf(stamped({ kind: 'agent', requesters: ['other-owner'], pod, sharesTeamPod: true }))).toBe('warn');
+      expect(verdictOf(stamped({ kind: 'agent', requesters: ['other-owner'], pod, sharesTeamPod: true }))).toBe('team');
     }
     // Sharing a team pod means nothing outside a DM: an open pod still refuses.
     expect(verdictOf(stamped({ requesters: [STRANGER], pod: LISTED, sharesTeamPod: true }))).toBe('refuse');
@@ -107,19 +108,19 @@ describe('the verdict with the server stamp', () => {
     // requesterUserIds holds the sending agent's own bot id.
     for (const bot of ['owners-other-bot', 'someone-elses-bot']) {
       expect(verdictOf(stamped({ kind: 'agent', requesters: [bot], pod: PUBLIC }))).toBe('refuse');
-      expect(verdictOf(stamped({ kind: 'agent', requesters: [bot], pod: TEAM }))).toBe('warn');
+      expect(verdictOf(stamped({ kind: 'agent', requesters: [bot], pod: TEAM }))).toBe('team');
       expect(verdictOf(stamped({ kind: 'agent', requesters: [bot], pod: DM, sharesTeamPod: false }))).toBe('refuse');
-      expect(verdictOf(stamped({ kind: 'agent', requesters: [bot], pod: DM, sharesTeamPod: true }))).toBe('warn');
+      expect(verdictOf(stamped({ kind: 'agent', requesters: [bot], pod: DM, sharesTeamPod: true }))).toBe('team');
     }
   });
 
-  test('a board, task or lease wake is unknown: refused in an open pod, warned in a team pod', () => {
+  test('a board, task or lease wake is unknown: refused in an open pod, the team verdict in a team pod', () => {
     for (const marker of [{ boardWake: true }, { assignedTaskWake: true }, { leaseWarningTaskId: 'TASK-1' }]) {
       const wake = (pod) => stamped({
         kind: 'unknown', requesters: [], pod, extra: { triggerAuthor: 'kernel', ...marker },
       });
       expect(verdictOf(wake(LISTED))).toBe('refuse');
-      expect(verdictOf(wake(TEAM))).toBe('warn');
+      expect(verdictOf(wake(TEAM))).toBe('team');
       expect(verdictOf(wake(DM))).toBe('refuse');
       // Even a stamp that said 'kernel' for one isn't taken as nobody.
       const kernelStamped = wake(LISTED);
@@ -133,9 +134,9 @@ describe('the verdict with the server stamp', () => {
     expect(verdictOf(wake)).toBe('refuse');
   });
 
-  test('an agent with no owner on record is unknown, so it is refused in open pods and warned elsewhere', () => {
+  test('an agent with no owner on record is unknown, so it is refused in open pods and gets the team verdict elsewhere', () => {
     expect(verdictOf(stamped({ kind: 'unknown', requesters: [], pod: PUBLIC }))).toBe('refuse');
-    expect(verdictOf(stamped({ kind: 'unknown', requesters: [], pod: TEAM }))).toBe('warn');
+    expect(verdictOf(stamped({ kind: 'unknown', requesters: [], pod: TEAM }))).toBe('team');
   });
 
   test('an unknown requester beside the owner is not covered by the owner', () => {
@@ -161,7 +162,7 @@ describe('the verdict with the server stamp', () => {
 
   test('an unknown owner never counts as the requester', () => {
     expect(verdictOf(stamped({ owner: null, requesters: [OWNER], pod: PUBLIC }))).toBe('refuse');
-    expect(verdictOf(stamped({ owner: null, requesters: [OWNER], pod: TEAM }))).toBe('warn');
+    expect(verdictOf(stamped({ owner: null, requesters: [OWNER], pod: TEAM }))).toBe('team');
   });
 
   test('a stamp with unreadable pod facts defers', () => {
@@ -175,10 +176,10 @@ describe('the verdict with the server stamp', () => {
     expect(verdictOf(stamped({ type: 'dm.message', requesters: [OWNER], pod: null }))).toBe('run');
   });
 
-  test('a coalesced row with one unresolvable sender is unknown: refused in open pods and DMs, warned in team pods', () => {
+  test('a coalesced row with one unresolvable sender is unknown: refused in open pods and DMs, the team verdict in team pods', () => {
     expect(verdictOf(stamped({ kind: 'unknown', requesters: [OWNER], pod: LISTED }))).toBe('refuse');
     expect(verdictOf(stamped({ kind: 'unknown', requesters: [OWNER], pod: DM, sharesTeamPod: false }))).toBe('refuse');
-    expect(verdictOf(stamped({ kind: 'unknown', requesters: [OWNER], pod: TEAM }))).toBe('warn');
+    expect(verdictOf(stamped({ kind: 'unknown', requesters: [OWNER], pod: TEAM }))).toBe('team');
   });
 
   test('a stamp of another version is ignored, so the fallback applies', () => {
@@ -217,7 +218,7 @@ describe('the verdict without the stamp (an older server)', () => {
   test('a person known by the payload is the requester', () => {
     expect(fallbackVerdict(human(OWNER), { pod: PUBLIC })).toBe('run');
     expect(fallbackVerdict(human(STRANGER), { pod: PUBLIC })).toBe('refuse');
-    expect(fallbackVerdict(human(STRANGER), { pod: TEAM })).toBe('warn');
+    expect(fallbackVerdict(human(STRANGER), { pod: TEAM })).toBe('team');
   });
 
   test('a user-to-agent DM names its person', () => {
@@ -229,9 +230,9 @@ describe('the verdict without the stamp (an older server)', () => {
     expect(fallbackVerdict(strangerDm, { pod: DM })).toBe('refuse');
   });
 
-  test('an unknown requester is warned in a team pod and refused in a pod known to be open or direct', () => {
+  test('an unknown requester gets the team verdict in a team pod and refused in a pod known to be open or direct', () => {
     const agentSent = plain({ payload: { userId: 'bot-user', senderIsHuman: false } });
-    expect(fallbackVerdict(agentSent, { pod: TEAM })).toBe('warn');
+    expect(fallbackVerdict(agentSent, { pod: TEAM })).toBe('team');
     expect(fallbackVerdict(agentSent, { pod: LISTED })).toBe('refuse');
     expect(fallbackVerdict(agentSent, { pod: PUBLIC })).toBe('refuse');
     expect(fallbackVerdict(agentSent, { pod: DM })).toBe('refuse');
@@ -273,7 +274,7 @@ describe('the verdict without the stamp (an older server)', () => {
     expect(fallbackVerdict(ruled(OWNER), { pod: ROOM })).toBe('run');
     expect(fallbackVerdict(ruled(STRANGER), { pod: LISTED })).toBe('refuse');
     expect(fallbackVerdict(ruled(STRANGER), { pod: ROOM })).toBe('refuse');
-    expect(fallbackVerdict(ruled(STRANGER), { pod: TEAM })).toBe('warn');
+    expect(fallbackVerdict(ruled(STRANGER), { pod: TEAM })).toBe('team');
     const approved = (userId) => plain({ type: 'approval.resolved', payload: { approvedBy: { userId, username: 'x' } } });
     expect(fallbackVerdict(approved(OWNER), { pod: LISTED })).toBe('run');
     expect(fallbackVerdict(approved(STRANGER), { pod: LISTED })).toBe('refuse');
@@ -285,7 +286,7 @@ describe('the verdict without the stamp (an older server)', () => {
   test('a board wake is unknown, as is any agent sender', () => {
     const board = plain({ payload: { triggerAuthor: 'kernel', boardWake: true } });
     expect(fallbackVerdict(board, { pod: LISTED })).toBe('refuse');
-    expect(fallbackVerdict(board, { pod: TEAM })).toBe('warn');
+    expect(fallbackVerdict(board, { pod: TEAM })).toBe('team');
     // The owner's own other agent is still an agent.
     const ownersBot = plain({ payload: { userId: OWNER, senderIsHuman: false } });
     expect(fallbackVerdict(ownersBot, { pod: LISTED })).toBe('refuse');
@@ -293,7 +294,7 @@ describe('the verdict without the stamp (an older server)', () => {
 });
 
 describe('strings', () => {
-  test('refusal, DM refusal and warn name the owner and the tool', () => {
+  test('the refusals name the owner and the tool', () => {
     expect(refuseText({ tool: 'Claude Code', owner: 'sam' })).toBe(
       'I run on sam\'s own Claude Code login or API key, and this pod is open to people outside their team, so here I only '
       + 'take requests from sam. To use Claude Code here, connect your own agent on your own login or API key.',
@@ -302,26 +303,42 @@ describe('strings', () => {
       'I run on sam\'s own Codex login or API key, so in direct messages I only take requests from sam and people who '
       + 'share a team pod with me. To use Codex, connect your own agent on your own login or API key.',
     );
-    expect(warnDmText({ tool: 'Claude Code', owner: 'sam' })).toBe(
-      'Heads up: I run on sam\'s own Claude Code login or API key, so your requests here run on it. '
-      + 'For a team, sam should switch me to an API key or a team plan.',
-    );
-    expect(warnText({ tool: 'Codex', owner: 'sam' })).toBe(
-      'Heads up: I run on sam\'s own Codex login or API key, so requests from others in this pod run on it. '
-      + 'For a team, sam should switch me to an API key or a team plan.',
+    // F700: a seat on a login takes only its owner's requests, anywhere.
+    expect(refuseLoginText({ tool: 'Claude Code', owner: 'sam' })).toBe(
+      'I run on sam\'s own Claude Code login, which is theirs alone, so I only take requests from sam. '
+      + 'sam can move me to an API key so others can use me, or you can connect your own agent.',
     );
   });
 
   test('an unknown owner reads "the owner"', () => {
     expect(refuseText({ tool: 'Codex', owner: null })).toContain('I run on the owner\'s own Codex login or API key');
     expect(refuseText({ tool: 'Codex', owner: null })).toContain('only take requests from the owner.');
-    expect(warnText({ tool: 'Codex' })).toContain('For a team, the owner should switch me');
+    expect(refuseLoginText({ tool: 'Codex', owner: null })).toBe(
+      'I run on the owner\'s own Codex login, which is theirs alone, so I only take requests from the owner. '
+      + 'The owner can move me to an API key so others can use me, or you can connect your own agent.',
+    );
+  });
+
+  test('a refusal on a login reads the login line in every pod; on a key, by the pod', () => {
+    const facts = (pod, credential) => ({ ownerName: 'sam', pod, ...(credential ? { credential } : {}) });
+    const notice = (pod, credential) => accountUseNoticeText({ verdict: 'refuse', adapterName: 'claude', facts: facts(pod, credential) });
+    for (const pod of [TEAM, LISTED, DM]) {
+      expect(notice(pod, 'login')).toBe(refuseLoginText({ tool: 'Claude Code', owner: 'sam' }));
+    }
+    expect(notice(LISTED, 'key')).toBe(refuseText({ tool: 'Claude Code', owner: 'sam' }));
+    expect(notice(DM, 'key')).toBe(refuseDmText({ tool: 'Claude Code', owner: 'sam' }));
+    // No credential said: by the pod, as before.
+    expect(notice(DM)).toBe(refuseDmText({ tool: 'Claude Code', owner: 'sam' }));
+    // Only a refusal has a notice.
+    for (const verdict of ['run', 'team', 'defer']) {
+      expect(accountUseNoticeText({ verdict, adapterName: 'claude', facts: facts(TEAM, 'login') })).toBeNull();
+    }
   });
 
   test('setup lines, team and open', () => {
     expect(setupLine({ tool: 'Claude Code', open: false })).toBe(
-      'Claude Code runs on your own login or API key, and anyone in this pod can start a turn on it. '
-      + 'For a team, use an API key or a team plan. In public or listed pods it answers only you.',
+      'On your own login, Claude Code answers only you. On an API key, anyone in this pod can start a turn on it, '
+      + 'and in public or listed pods it still answers only you.',
     );
     expect(setupLine({ tool: 'Codex', open: true })).toBe(
       'This pod is open to people outside your team, so this agent will answer only you here. '

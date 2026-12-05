@@ -2813,7 +2813,6 @@ export const performRun = ({
       }
       return accountUseRefusedResult();
     }
-    if (accountVerdict === 'warn') await noticeAccountUseWarn(accountFacts, eventPodId);
     // F685: in an open pod the owner's turn can still read a stranger's words
     // through its tools, so it is told whose requests it acts on.
     const ownerCue = ownerOnlyCue({ adapterName: adapter.name, facts: accountFacts });
@@ -4197,7 +4196,7 @@ export const performRun = ({
 
   // F662: a claude or codex seat runs every turn on its owner's own login or
   // key (lib/account-use-guard.js). Judges each event before anything spawns:
-  // 'run', 'refuse', 'warn' or 'defer'. Facts come from the server's stamp; an
+  // 'run', 'refuse' or 'defer'. Facts come from the server's stamp; an
   // event without one costs at most one /installations read per call, made
   // only when an event needs it. A failed read defers by throwing, as the
   // placement read does, so the event stays unacked and comes back through the
@@ -4210,16 +4209,18 @@ export const performRun = ({
   const judgeAccountUse = async (events, eventPodId, { settled = new Set() } = {}) => {
     if (!ACCOUNT_BOUND_ADAPTERS.has(adapter.name)) return events.map(() => ({ verdict: 'run', facts: null }));
     let fallback = null;
-    // A seat on an API key already runs the way the warning advises, so it
-    // isn't warned. Its refusals stand: a stranger's turn on the owner's key
-    // is still the owner's bill (docs/agents/byo-account-use.md). Read once per
-    // call, only when a verdict warns; an adapter that can't say, or a read
-    // that fails, keeps the warning.
-    let onKey = null;
-    const runsOnKey = async () => {
-      if (onKey === null) {
+    // F700: a seat on a personal login runs only its owner's turns, so a
+    // 'team' verdict (someone else in a team pod, or a DM sender who shares
+    // one) is refused there. A seat on an API key runs it with no notice; its
+    // refusals in open pods and other DMs stand, since a stranger's turn on the
+    // owner's key is still the owner's bill (docs/agents/byo-account-use.md).
+    // Read once per call, only for an event that isn't the owner's. An adapter
+    // that can't say, or a read that fails, counts as a login.
+    let credential = null;
+    const turnCredential = async () => {
+      if (credential === null) {
         try {
-          onKey = (await adapter.turnCredential?.({
+          credential = (await adapter.turnCredential?.({
             env: process.env,
             environment: seatEnvironment,
             hostUnconfined: hostUnconfined === true || codexUnconfined === true,
@@ -4230,12 +4231,14 @@ export const performRun = ({
             // The folder a turn that can read its seat's own files runs in:
             // where a relative CODEX_HOME resolves.
             cwd: agentCwd,
-          })) === 'key';
-        } catch {
-          onKey = false;
+          })) === 'key' ? 'key' : 'login';
+        } catch (err) {
+          credential = 'login';
+          log(`Could not tell whether this agent runs on a login or an API key (${err.message}), `
+            + 'so it takes requests only from its owner for now.');
         }
       }
-      return onKey;
+      return credential;
     };
     const judged = [];
     for (const event of events) {
@@ -4256,8 +4259,13 @@ export const performRun = ({
       }
       let verdict = accountUseVerdict({ event, adapterName: adapter.name, facts });
       if (verdict === 'defer' && settled.has(event)) verdict = 'refuse';
-      // eslint-disable-next-line no-await-in-loop
-      if (verdict === 'warn' && await runsOnKey()) verdict = 'run';
+      if (verdict === 'team' || verdict === 'refuse') {
+        // eslint-disable-next-line no-await-in-loop
+        const seatCredential = await turnCredential();
+        if (verdict === 'team') verdict = seatCredential === 'key' ? 'run' : 'refuse';
+        // The refusal notice words itself by it.
+        facts = { ...facts, credential: seatCredential };
+      }
       if (verdict === 'defer') {
         const cause = fallback?.readError;
         throw Object.assign(
@@ -4298,29 +4306,6 @@ export const performRun = ({
       log(`[${event.type}] account notice failed: ${err.message}`);
     }
   };
-  // Once per pod, ever (a session reset forgets it): whose account runs here.
-  // True when the line was posted this time.
-  const noticeAccountUseWarn = async (facts, eventPodId) => {
-    const key = `account-use-warned:${eventPodId}`;
-    try {
-      if (!noticeDue(stateKey, key, Infinity)) return false;
-      const delivery = await deliverTurnNotice({
-        client,
-        podId: eventPodId,
-        text: accountUseNoticeText({ verdict: 'warn', adapterName: adapter.name, facts }),
-        limit: chatCharLimit,
-        maxChunks: maxChatChunks,
-        log: (line) => log(`[inbox.batch] ${line}`),
-      });
-      if (delivery.skipped || delivery.refused) return false;
-      recordNotice(stateKey, key);
-      return true;
-    } catch (err) {
-      log(`[inbox.batch] account notice failed: ${err.message}`);
-      return false;
-    }
-  };
-
   // The greeting is CLAIMED the moment a poll returns it: claimPage reads
   // `status: 'pending'` and marks each returned row `delivered`, and later
   // polls read only pending. Leaving it unacked therefore does NOT bring it
@@ -4701,9 +4686,8 @@ export const performRun = ({
     }
 
     // F662: before anything spawns or claims. A refused item is acked and never
-    // retried; a warned one runs after the pod hears whose account it is. A
-    // redelivered item is judged too: one refused before, whose ack was lost,
-    // must stay out of this turn's prompt, ids and flags as well.
+    // retried. A redelivered item is judged too: one refused before, whose ack
+    // was lost, must stay out of this turn's prompt, ids and flags as well.
     const isRedelivery = (entry) => entry.result?.reason === 'duplicate-delivery';
     const unjudged = entries.filter((entry) => !entry.result || isRedelivery(entry));
     const accountUse = await judgeAccountUse(unjudged.map((entry) => entry.event), eventPodId, {
@@ -4720,10 +4704,6 @@ export const performRun = ({
         entry.accountRefused = true;
         // eslint-disable-next-line no-await-in-loop
         await noticeAccountUseRefused(entry.event, facts, eventPodId);
-      } else if (verdict === 'warn') {
-        // Posted once the item is sure to run (below), so a lost claim or the
-        // cascade cap doesn't spend the once-per-pod line.
-        entry.accountWarn = facts;
       }
     }
 
@@ -4743,9 +4723,8 @@ export const performRun = ({
       }
     };
     const preSpawn = await snapshotMessages();
-    // The reply-detection baseline. Retaken below if the account warning posts,
-    // or the warning would read as this turn's own post and drop its answer.
-    let preSpawnIds = preSpawn
+    // The reply-detection baseline.
+    const preSpawnIds = preSpawn
       ? new Set(preSpawn.map((message) => String(message._id || message.id)))
       : null;
     const activeEntries = entries.filter((entry) => !entry.result);
@@ -4875,11 +4854,6 @@ export const performRun = ({
 
     const actionEntries = wakingEntries.filter((entry) => !entry.result && !entry.pastCap);
     if (actionEntries.length === 0) return { entries };
-    const accountWarnFacts = actionEntries.find((entry) => entry.accountWarn)?.accountWarn;
-    if (accountWarnFacts && await noticeAccountUseWarn(accountWarnFacts, eventPodId)) {
-      const afterWarn = await snapshotMessages();
-      preSpawnIds = afterWarn ? new Set(afterWarn.map((message) => String(message._id || message.id))) : null;
-    }
     const personMentioned = actionEntries.some((entry) => isPersonMention(entry.event, entry.trigger));
 
     const claimKeepers = actionEntries
