@@ -490,10 +490,12 @@ export const recordSpendCapHit = async (input: {
   title: string;
   detail: string;
   actorName?: string;
+  /** When the cap stopped the run, taken before anything awaited. */
+  hitAt?: Date;
 }): Promise<void> => {
   const sourceId = sourceKey('spend_cap', input.sourceId);
-  // Before anything awaits: the order the hits happened in.
-  const hitAt = new Date();
+  // The order the hits happened in, not the order their writes finish.
+  const hitAt = input.hitAt || new Date();
   await recordForRecipients([{ _id: input.recipientUserId }], {
     kind: 'blocked',
     sourceType: 'spend_cap',

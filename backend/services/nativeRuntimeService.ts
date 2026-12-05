@@ -372,6 +372,10 @@ export const ROOM_TURNS_USED_LINE = 'There are no turns left in this room today,
 // cap (configWriteGuard), so the line names who can.
 export const SPEND_CAP_LINE = 'I\'ve hit the daily spend cap set for me, so I can\'t go on with this one. '
   + 'An admin of this Commonly instance can raise it, and it resets at midnight UTC.';
+// F695: a run that had posted part of its answer and then stopped because its
+// spend couldn't be counted. It names no amount and claims no turn back.
+export const STOPPED_PARTWAY_LINE = 'I had to stop partway, so what I posted here isn\'t the whole answer. '
+  + 'You can ask again.';
 
 /**
  * F695: the install's daily spend cap in USD, or null for none. Only a
@@ -2873,7 +2877,9 @@ export async function runAgent(
   const spendCap = spendCapOf(installedCfg);
   let spentToday = 0;
   let spendScope: Record<string, unknown> = {};
-  const tellOwnerOfSpendCap = async (): Promise<void> => {
+  // hitAt: when the cap stopped the run, taken before anything awaited, so
+  // the owner's row follows the order the stops happened in.
+  const tellOwnerOfSpendCap = async (hitAt: Date): Promise<void> => {
     const ownerId = installation.installedBy ? String(installation.installedBy) : '';
     if (!ownerId || spendCap === null) return;
     try {
@@ -2889,9 +2895,10 @@ export async function runAgent(
       ]);
       // The owner of a pod they've left, or a bot owner, gets no row.
       if (!owner || owner.isBot || !podDoc || !isListedPodMember(podDoc, ownerId)) return;
-      const day = new Date().toISOString().slice(0, 10);
+      const day = hitAt.toISOString().slice(0, 10);
       const cap = `$${spendCap.toFixed(2)}`;
       await recordSpendCapHit({
+        hitAt,
         podId,
         podName: podDoc.name,
         // One row a day for what the cap counts: a hosted agent across its
@@ -2930,12 +2937,13 @@ export async function runAgent(
       return failedResult('', 'spend_cap_check_failed', `spend cap count failed (failing closed): ${(err as Error).message}`);
     }
     if (spentToday >= spendCap) {
+      const hitAt = new Date();
       console.warn(
         `[native-runtime] ${agentName}:${instanceId} reached its daily spend cap ($${spendCap}) `
         + `in pod ${podId} — declining until UTC midnight`,
       );
       await tellAddressedPerson(SPEND_CAP_LINE, { lasting: true });
-      await tellOwnerOfSpendCap();
+      await tellOwnerOfSpendCap(hitAt);
       return failedResult('', 'spend_cap', `daily spend cap ($${spendCap}) reached`);
     }
   }
@@ -3256,6 +3264,7 @@ export async function runAgent(
   // F695: a returned call is saved the moment it returns (other runs read
   // saved turns only), and the full turn replaces that record when its round
   // ends. A record the trace bound already left out stays out.
+  let spendCapHitAt: Date | null = null;
   const recordTurn = (done: Record<string, unknown>): void => {
     const slot = run.turns.findIndex((saved: any) => saved.turnIndex === done.turnIndex);
     if (slot >= 0) run.turns.splice(slot, 1, done);
@@ -3570,6 +3579,7 @@ export async function runAgent(
           !turn.returnedAt || new Date(turn.returnedAt).getTime() >= dayStartMs ? sum + costs[index] : sum
         ), 0) + (startedToday ? (dispatchCtx.webSearches || 0) * WEB_SEARCH_USD : 0);
         if (spentToday + runCost + costs[costs.length - 1] > spendCap) {
+          spendCapHitAt = new Date();
           run.status = 'failed';
           run.errorKind = 'spend_cap';
           run.errorMessage = `the next model call would pass the daily spend cap ($${spendCap})`;
@@ -4170,7 +4180,13 @@ export async function runAgent(
     if (hostedNative && !postedViaTool && !finalMessage) run.metered = false;
     // Beside the partial answer: in the thread the turn answered in.
     await tellAddressedPerson(SPEND_CAP_LINE, { lasting: true, threadRootId: dispatchCtx.answeringThreadRootId ?? null });
-    await tellOwnerOfSpendCap();
+    await tellOwnerOfSpendCap(spendCapHitAt || new Date());
+  }
+  // A count that failed after part of the answer went out: say it stopped
+  // there, in the answer's thread. With nothing posted, the generic failed
+  // line below says so and the turn costs nothing; here it still counts.
+  if (run.errorKind === 'spend_cap_check_failed' && (postedViaTool || finalMessage)) {
+    await tellAddressedPerson(STOPPED_PARTWAY_LINE, { threadRootId: dispatchCtx.answeringThreadRootId ?? null });
   }
 
   // A hosted turn that failed (a guard stop or an error) and posted nothing

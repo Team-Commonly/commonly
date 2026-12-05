@@ -40,7 +40,7 @@ const { agentSpendForDay, SANDBOX_USD_PER_SECOND, WEB_SEARCH_USD } = require('..
 const { sendNeedsYouEmail } = require('../../services/needsYouEmailService');
 const { getOpenQueue, recordSpendCapHit } = require('../../services/attentionItemService');
 const {
-  runAgent, forgetStopLines, HOSTED_RUN_FAILED_LINE, SPEND_CAP_LINE,
+  runAgent, forgetStopLines, HOSTED_RUN_FAILED_LINE, SPEND_CAP_LINE, STOPPED_PARTWAY_LINE,
 } = require('../../services/nativeRuntimeService');
 
 let server;
@@ -286,6 +286,25 @@ describe('before a run', () => {
     expect(String(row.podId)).toBe(String(elsewhere._id));
     expect(row).toMatchObject({ podName: 'Another pod', detail: 'Another pod', status: 'open' });
     expect(sendNeedsYouEmail).toHaveBeenCalledTimes(1);
+  });
+
+  test('a stop in one pod whose notice is slow leaves the row in the pod that stopped after it', async () => {
+    await spent(0.3);
+    let second;
+    // The first stop's line to the person is still posting when the agent
+    // stops in another pod, and that stop finishes first.
+    const realPost = AgentMessageService.postMessage.bind(AgentMessageService);
+    jest.spyOn(AgentMessageService, 'postMessage').mockImplementationOnce(async (...args) => {
+      await new Promise((resolve) => { setTimeout(resolve, 5); });
+      second = await runAgent({ ...install({ spendCapUsdPerDay: 0.25 }), podId: elsewhere._id }, ask(owner, 'msg-2'));
+      return realPost(...args);
+    });
+    const first = await runAgent(install({ spendCapUsdPerDay: 0.25 }), ask());
+    expect(first).toMatchObject({ errorKind: 'spend_cap' });
+    expect(second).toMatchObject({ errorKind: 'spend_cap' });
+    const rows = await capRows();
+    expect(rows).toHaveLength(1);
+    expect(String(rows[0].podId)).toBe(String(elsewhere._id));
   });
 
   test('a native agent\'s row is per pod: it closes this pod\'s earlier rows, not another pod\'s', async () => {
@@ -612,6 +631,22 @@ describe('during a run', () => {
     const result = await runAgent(install({ spendCapUsdPerDay: 0.05 }), ask());
     expect(result).toMatchObject({ status: 'failed', errorKind: 'spend_cap' });
     expect(await agentPosts()).toEqual(['First half of the week.', SPEND_CAP_LINE]);
+    // Something was posted, so the turn still counts.
+    expect((await AgentRun.findById(result.runId).lean()).metered).not.toBe(false);
+  });
+
+  test('a count that fails after part of the answer went out says the answer stopped there', async () => {
+    script = [
+      {
+        ...toolRound([call('c1', 'commonly_post_message', { content: 'First half of the week.' })], promptFor(0.01)),
+        before: () => { jest.spyOn(AgentRun, 'aggregate').mockRejectedValue(new Error('mongo blip')); },
+      },
+      textRound('Never asked.', 10),
+    ];
+    const result = await runAgent(install({ spendCapUsdPerDay: 5 }), ask());
+    expect(result).toMatchObject({ status: 'failed', errorKind: 'spend_cap_check_failed' });
+    expect(requests).toHaveLength(1);
+    expect(await agentPosts()).toEqual(['First half of the week.', STOPPED_PARTWAY_LINE]);
     // Something was posted, so the turn still counts.
     expect((await AgentRun.findById(result.runId).lean()).metered).not.toBe(false);
   });

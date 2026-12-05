@@ -15,11 +15,11 @@ const capOf = async () => {
   const row = await AgentInstallation.findOne({ agentName: 'cap-agent', podId }).lean();
   return row.config?.spendCapUsdPerDay;
 };
-const paused = (config) => AgentInstallation.create({
-  agentName: 'cap-agent', podId, instanceId: 'default', installedBy, version: '1.0.0', status: 'paused', config,
+const paused = (config, scopes) => AgentInstallation.create({
+  agentName: 'cap-agent', podId, instanceId: 'default', installedBy, version: '1.0.0', status: 'paused', config, scopes,
 });
-const reinstall = (config) => AgentInstallation.install('cap-agent', podId, {
-  version: '1.0.1', config, installedBy, instanceId: 'default', keepStoredConfig: ['spendCapUsdPerDay'],
+const reinstall = (config, scopes) => AgentInstallation.install('cap-agent', podId, {
+  version: '1.0.1', config, scopes, installedBy, instanceId: 'default', keepStoredConfig: ['spendCapUsdPerDay'],
 });
 // An admin's PATCH that lands right after the install's read.
 const adminSetsCapAfterTheRead = (cap) => {
@@ -63,6 +63,16 @@ describe('a reinstall that keeps the stored spend cap', () => {
     adminSetsCapAfterTheRead(0.25);
     await reinstall({});
     expect(await capOf()).toBe(0.25);
+  });
+
+  test('the same when the reinstall also changes the scopes', async () => {
+    // A changed array makes the save versioned, so a missed condition can
+    // surface as a version error rather than a missing document.
+    await paused({ spendCapUsdPerDay: 0.5 }, ['context:read']);
+    adminSetsCapAfterTheRead(0.25);
+    const row = await reinstall({}, ['context:read', 'messages:write']);
+    expect(await capOf()).toBe(0.25);
+    expect([...row.scopes]).toEqual(['context:read', 'messages:write']);
   });
 
   test('without the option, the passed config replaces the row\'s, as before', async () => {

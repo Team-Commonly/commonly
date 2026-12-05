@@ -261,7 +261,7 @@ interface IAgentInstallationRegistryModel extends Model<IAgentInstallationRegist
   getInstalledAgents(podId: Types.ObjectId): mongoose.Query<IAgentInstallationRegistry[], IAgentInstallationRegistry>;
   isInstalled(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<boolean>;
   rowInPod(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<IAgentInstallationRegistry | null>;
-  install(agentName: string, podId: Types.ObjectId, options: { version: string; config?: Map<string, unknown>; scopes?: string[]; githubIssueWrite?: boolean; installedBy: Types.ObjectId; instanceId?: string; displayName?: string; stampInstaller?: boolean }): Promise<IAgentInstallationRegistry>;
+  install(agentName: string, podId: Types.ObjectId, options: { version: string; config?: Map<string, unknown>; scopes?: string[]; githubIssueWrite?: boolean; installedBy: Types.ObjectId; instanceId?: string; displayName?: string; stampInstaller?: boolean; keepStoredConfig?: string[] }): Promise<IAgentInstallationRegistry>;
   upsert(agentName: string, podId: Types.ObjectId, options: { version: string; config?: Map<string, unknown>; scopes?: string[]; githubIssueWrite?: boolean; installedBy: Types.ObjectId; instanceId?: string; displayName?: string }): Promise<IAgentInstallationRegistry>;
   uninstall(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<mongoose.UpdateWriteOpResult>;
   reviveDmRows(agentName: string, instanceId: string, config?: unknown): Promise<void>;
@@ -499,7 +499,10 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
       saved = await existing.save();
     } catch (err) {
       // The kept value changed since the read (or the row went): read again.
-      if ((err as Error)?.name === 'DocumentNotFoundError' && kept.length && attempt < 3) continue;
+      // A save that also replaced an array is versioned, and the same miss
+      // then surfaces as a VersionError.
+      const missed = ['DocumentNotFoundError', 'VersionError'].includes(String((err as Error)?.name));
+      if (missed && kept.length && attempt < 3) continue;
       throw err;
     }
     // eslint-disable-next-line no-await-in-loop
