@@ -270,8 +270,11 @@ time, the requester and the reviewer are each told once, and the record says whe
   sweep closes those rows. It writes the rows first, then stamps `plan_overdue_at` or
   `handback_overdue_at` by compare-and-set (`WHERE status = $stage AND <stamp> IS NULL`). The rows are
   upserts keyed on recipient and source, and only a first insert emails. So a crash between the two
-  writes, or two overlapping sweeps, re-writes the same rows and emails nobody twice. Delivery is at
-  least once, the same as `handback.received`.
+  writes, or two overlapping sweeps, re-writes the same rows and emails nobody twice. The row is
+  delivered at least once, the same as `handback.received`. Its email is sent at most once: a stop or a
+  mail failure after the row is written is not retried, the same as every other Needs-you email. The
+  stamp records everyone who holds a row, including anyone told by an earlier attempt who has since
+  left the pod. A result undone and handed back again is a new attempt, timed from its own hand-back.
 - **Closing.** A ruling or a withdraw resolves the card's overdue rows, and the person can mark their
   own row handled. A reply in the card's thread does not: the rows carry the card's message and thread
   ids so Open lands on the card, and the reply path that clears a blocked message skips them. The sweep

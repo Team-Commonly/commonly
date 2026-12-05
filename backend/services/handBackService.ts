@@ -1114,6 +1114,9 @@ const tellOverdue = async (listed: HandBackRecord, stage: OverdueStage, now: Dat
   // Read it again: a ruling or withdraw since the list means nobody is told.
   const record: HandBackRecord | null = await repo.findById(listed.id);
   if (!record || record.status !== OVERDUE_WAITS_IN[stage]) return false;
+  // A result undone and handed back again since the list is a new attempt,
+  // timed from its own hand-back: this pass must not tell or stamp it.
+  if (stage === 'result' && record.handedBackAt?.getTime() !== listed.handedBackAt?.getTime()) return false;
   const since = stage === 'plan' ? record.createdAt : record.handedBackAt;
   if (!since) return false;
   const pod = await Pod.findById(record.podId).select('_id members').lean();
@@ -1155,7 +1158,14 @@ const tellOverdue = async (listed: HandBackRecord, stage: OverdueStage, now: Dat
       });
     }
   }
-  return repo.stampOverdue(record.id, stage, told, now);
+  // Who was told is who holds a row, not who could be told now: a person told
+  // by an earlier attempt whose stamp failed may have left the pod since.
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const AttentionItem = require('../models/AttentionItem');
+  const rows = await AttentionItem.find({ 'source.type': 'hand_back', 'source.id': overdueSourceId(record.id, stage) })
+    .select('recipientUserId').lean();
+  const holders = [...new Set<string>([...told, ...rows.map((row: any) => String(row.recipientUserId))])];
+  return repo.stampOverdue(record.id, stage, holders, now);
 };
 
 /**

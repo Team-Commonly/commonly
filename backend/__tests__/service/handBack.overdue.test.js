@@ -181,7 +181,12 @@ describe('overdue hand-back cards (ADR-037 §3)', () => {
     expect(await overdueRows({ status: 'open' })).toHaveLength(0);
 
     const handed = await handBack(team, id);
+    // The plan is far older than the hand-back, so a result timed from the
+    // plan's start would read as overdue at 47 hours. Timed from its own
+    // hand-back, it isn't overdue until 48.
+    await pool.query('UPDATE hand_backs SET created_at = $2 WHERE id = $1', [id, hoursFromNow(-100)]);
     expect((await handBacks.sweepHandBacks(hoursFromNow(47))).overdue).toBe(0);
+    expect(await overdueRows({ status: 'open' })).toHaveLength(0);
     expect((await handBacks.sweepHandBacks(hoursFromNow(49))).overdue).toBe(1);
     const open = await overdueRows({ status: 'open' });
     expect(open).toHaveLength(2);
@@ -272,6 +277,31 @@ describe('overdue hand-back cards (ADR-037 §3)', () => {
     expect((await handBacks.sweepHandBacks(hoursFromNow(49))).overdue).toBe(0);
     expect(await overdueRows()).toHaveLength(0);
     expect(overdueEmails()).toHaveLength(0);
+  });
+
+  test('the record names everyone who holds a row, even someone who left before the retry stamped', async () => {
+    const team = await teamPod();
+    const { id } = await sendPlan(team);
+    jest.spyOn(repo, 'stampOverdue').mockRejectedValueOnce(new Error('pg blip'));
+    await handBacks.sweepHandBacks(hoursFromNow(49));
+    expect(await overdueRows()).toHaveLength(2);
+    await Pod.updateOne({ _id: team.pod._id }, { $pull: { members: team.bob._id } });
+    expect((await handBacks.sweepHandBacks(hoursFromNow(50))).overdue).toBe(1);
+    expect([...(await repo.findById(id)).planOverdueTold].sort()).toEqual(ids([team.alice, team.bob]));
+  });
+
+  test('a result handed back again after the sweep listed it is a new attempt, and is not told', async () => {
+    const team = await teamPod();
+    const { id, decisionId } = await sendPlan(team);
+    expect((await choose(team, decisionId)).status).toBe(200);
+    await handBack(team, id);
+    const listed = await repo.findById(id);
+    // Undone and handed back again: same status, a new hand-back time.
+    await pool.query('UPDATE hand_backs SET handed_back_at = $2 WHERE id = $1', [id, hoursFromNow(1)]);
+    jest.spyOn(repo, 'listOverdue').mockImplementation(async (stage) => (stage === 'result' ? [listed] : []));
+    expect((await handBacks.sweepHandBacks(hoursFromNow(49))).overdue).toBe(0);
+    expect(await overdueRows({ 'source.id': `${id}:result` })).toHaveLength(0);
+    expect((await repo.findById(id)).handbackOverdueAt).toBeNull();
   });
 
   test('a row marked handled before the retry stamps stays handled, and sends nothing', async () => {
