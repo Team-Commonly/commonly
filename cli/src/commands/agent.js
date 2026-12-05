@@ -186,6 +186,7 @@ import {
   CUT_OFF_NOTICE,
   cantAnswerNotice,
   cantAnswerNoticeDue,
+  newestMessageAt,
   claudeSignedOutResult,
   isClaudeSignedOut,
   spawnFailureReason,
@@ -3055,11 +3056,15 @@ export const performRun = ({
       .filter(Boolean));
     for (const waitingPod of waitingPods) {
       const key = `cant-answer:${notice.cause}:${waitingPod}`;
+      const seenKey = `${key}:seen`;
+      const inPod = waiting.filter((event) => (event.podId || podId) === waitingPod);
       try {
+        // Only an agent's or the kernel's own event is left out of the repeat:
+        // an author the seat can't place may be a person (F689).
         const due = cantAnswerNoticeDue({
           lastNoticeAt: noticeRecordedAt(stateKey, key),
-          waiting: waiting.filter((event) => (event.podId || podId) === waitingPod
-            && classifyTrigger(event) === 'human'),
+          seenThrough: noticeRecordedAt(stateKey, seenKey),
+          waiting: inPod.filter((event) => !['agent', 'kernel'].includes(classifyTrigger(event))),
         });
         // eslint-disable-next-line no-continue
         if (!due) continue;
@@ -3078,6 +3083,10 @@ export const performRun = ({
             + `${delivery.reason || 'the notice was not posted'}`);
         } else {
           recordNotice(stateKey, key);
+          // The newest message this line was posted over, on the server's
+          // clock, so the next "is anything new" never mixes the two clocks.
+          const seenThrough = Math.max(...inPod.map(newestMessageAt).filter(Number.isFinite));
+          if (Number.isFinite(seenThrough)) recordNotice(stateKey, seenKey, seenThrough);
           log(`[inbox.batch] told pod ${waitingPod} why this agent can't answer (${notice.cause})`);
         }
       } catch (noticeError) {
@@ -3855,7 +3864,7 @@ export const performRun = ({
     // log and the event ack; the kernel records the class.
     if (!delivered && upstream) {
       // pi exits 0 on a refused route, so no failure reaches the retry path.
-      await noticeCantAnswer(new Error(describeUpstreamRefusal(upstream)), [event]);
+      await noticeCantAnswer(new Error(describeUpstreamRefusal(upstream)), event.turnEvents || [event]);
       return {
         outcome: 'no_action',
         refused: {
@@ -4723,6 +4732,9 @@ export const performRun = ({
       _id: `batch-${actionEntries[0].event._id}`,
       type: 'inbox.batch',
       commentTarget: commentTargetOf(actionEntries[0].event),
+      // The events this turn carries, for a line that must judge each one: the
+      // batch row borrows its first item's time (F689).
+      turnEvents: entries.filter(inThisTurn).map((entry) => entry.event),
       payload: {
         ...actionEntries[0].event.payload,
         batchEventIds: entries.filter(inThisTurn).map((entry) => String(entry.event._id)),

@@ -360,4 +360,16 @@ describe('versionShortfall', () => {
   ])('%s is not floored', async (_label, opts) => {
     expect(await codex.versionShortfall({ _codexVersion: '0.149.1', ...opts })).toBeNull();
   });
+
+  // A public Windows seat with the microVM on runs the guest's own Codex, so
+  // this computer's Codex can't stop its first run. A private seat there still
+  // runs on the host, and its turn refuses as it did before the first-run check.
+  test('Windows with the microVM on is not floored; without it, or elsewhere, it is', async () => {
+    const microvm = { PATH: '/nonexistent', COMMONLY_SANDBOX_MICROVM: '1' };
+    expect(await codex.versionShortfall({ _codexVersion: '0.149.1', env: microvm, platform: 'win32' })).toBeNull();
+    expect(await codex.versionShortfall({ _codexVersion: '0.149.1', env: { PATH: '/nonexistent' }, platform: 'win32' }))
+      .toEqual({ found: '0.149.1', required: PUBLIC_CODEX_MIN_VERSION });
+    expect(await codex.versionShortfall({ _codexVersion: '0.149.1', env: microvm, platform: 'darwin' }))
+      .toEqual({ found: '0.149.1', required: PUBLIC_CODEX_MIN_VERSION });
+  });
 });

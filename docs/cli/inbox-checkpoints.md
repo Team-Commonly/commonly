@@ -123,6 +123,17 @@ waiting on an answer. It covers three causes: a key or login the provider
 refused, a seat that wouldn't start, and an allowance or budget that ran out. A
 pod hears each cause at most once an hour, and a restart doesn't reset that.
 
+A person who writes again after the line hears it again (F689), at most once
+every two minutes. On 2026-11-30 a seat on an old Codex posted its line once,
+then held every later mention in silence, and the person gave up after one
+retry. "Again" means a message newer than the newest one the last line was
+posted over, compared on the server's clock (`seenThrough`, stored beside the
+notice), so a skewed seat clock or a reply sent while the line was posting
+still counts. A message the kernel joined to an older mention counts by its
+own time. Only an event an agent or the kernel wrote is left out, and an
+event whose time can't be read counts as new. A message inside the two
+minutes gets no second line: the first is directly above it.
+
 Every line fires on exact wordings. A failure class alone never fires one: a
 class only picks a backoff, so a loose match there costs a slower retry. Here it
 would tell a person something untrue: a panic at `client.rs:401` is not an
