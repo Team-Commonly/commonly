@@ -3253,10 +3253,13 @@ export async function runAgent(
     && run.totalTokens + tokensAhead < MAX_TOKENS
   );
   let finalMessage: string | undefined;
-  // F695: the UTC day this run's spend is counted against, and where that
-  // day's share of its searches starts. Its calls count by when they returned.
-  let spendDay = new Date().toISOString().slice(0, 10);
-  let spendSearchesFrom = 0;
+  // F695: a returned call is saved the moment it returns (other runs read
+  // saved turns only), and the full turn replaces that record when its round
+  // ends. A record the trace bound already left out stays out.
+  const recordTurn = (done: Record<string, unknown>): void => {
+    const slot = run.turns.findIndex((saved: any) => saved.turnIndex === done.turnIndex);
+    if (slot >= 0) run.turns.splice(slot, 1, done);
+  };
   let turnIndex = 0;
   let postedViaTool = false;
   let modelFailureReason: string | undefined;
@@ -3545,28 +3548,27 @@ export async function runAgent(
       // pods count as they go; this run's own calls are added from memory. The
       // next call reads at least as much as the last one did, so it is priced
       // as the last one. Sandbox seconds are known only at the end. A failed
-      // read keeps the last count. Past midnight UTC, this run's own calls
-      // count by when they returned, as other runs count them.
+      // read stops the run, as a failed first count does. This run's calls
+      // count by when they returned, and its searches on the day it started,
+      // as other runs count them.
       if (spendCap !== null && run.turns.length) {
         // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
         const { agentSpendForDay, turnCostUsd, WEB_SEARCH_USD } = require('./spendAlarmService');
-        const today = new Date().toISOString().slice(0, 10);
-        if (today !== spendDay) {
-          spendDay = today;
-          spendSearchesFrom = dispatchCtx.webSearches || 0;
-          spentToday = 0;
-        }
-        const dayStartMs = Date.parse(`${today}T00:00:00.000Z`);
+        const dayStartMs = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
         try {
           spentToday = await agentSpendForDay({ ...spendScope, _id: { $ne: run._id } });
         } catch (err) {
-          console.warn('[native-runtime] spend cap refresh failed, keeping the last count:', (err as Error).message);
+          run.status = 'failed';
+          run.errorKind = 'spend_cap_check_failed';
+          run.errorMessage = `spend cap count failed (failing closed): ${(err as Error).message}`;
+          break;
         }
         const costs: number[] = run.turns.map((turn: any) => turnCostUsd(turn));
+        const startedToday = new Date(run.startedAt).getTime() >= dayStartMs;
         // A turn with no stamp counts, rather than slip past the cap.
         const runCost = run.turns.reduce((sum: number, turn: any, index: number) => (
           !turn.returnedAt || new Date(turn.returnedAt).getTime() >= dayStartMs ? sum + costs[index] : sum
-        ), 0) + ((dispatchCtx.webSearches || 0) - spendSearchesFrom) * WEB_SEARCH_USD;
+        ), 0) + (startedToday ? (dispatchCtx.webSearches || 0) * WEB_SEARCH_USD : 0);
         if (spentToday + runCost + costs[costs.length - 1] > spendCap) {
           run.status = 'failed';
           run.errorKind = 'spend_cap';
@@ -3743,6 +3745,14 @@ export async function runAgent(
         returnedAt: new Date(),
         ...servedModelOf(llmResponse, responseHeaders),
       };
+      // F695: the call counts against the spend cap now, not when its tools
+      // finish. Without its text: a refusal keeps none.
+      run.turns.push({ ...turn, llmResponseText: undefined, toolCalls: [] });
+      try {
+        await run.save();
+      } catch (err) {
+        console.warn('[native-runtime] returned call not saved yet; its round saves it:', (err as Error).message);
+      }
 
       // A refusal (Anthropic's stop_reason "refusal", which LiteLLM reports as
       // "content_filter"; DeepSeek uses the same value when it filters). Claude
@@ -3751,7 +3761,7 @@ export async function runAgent(
       // Nothing of the partial answer is posted or kept, and no tool it named
       // runs; the run reads as blocked, like a guardrail rejection.
       if (choice?.finish_reason === 'content_filter') {
-        run.turns.push({ ...turn, llmResponseText: undefined });
+        // Already recorded, without the text.
         run.status = 'failed';
         run.errorKind = 'guardrail_blocked';
         run.errorMessage = `Model ${model} declined this request (refusal); nothing was posted.`;
@@ -3968,7 +3978,7 @@ export async function runAgent(
         roundEnds.push(messages.length);
 
         turn.elapsedMs = Date.now() - turnStart;
-        run.turns.push(turn);
+        recordTurn(turn);
         run.totalTokens += Number(usage.total_tokens || 0);
         await run.save();
 
@@ -4015,7 +4025,7 @@ export async function runAgent(
 
       // No tool calls → treat msg.content as the final assistant response.
       turn.elapsedMs = Date.now() - turnStart;
-      run.turns.push(turn);
+      recordTurn(turn);
       run.totalTokens += Number(usage.total_tokens || 0);
 
       const textOut = typeof msg.content === 'string' ? msg.content.trim() : '';

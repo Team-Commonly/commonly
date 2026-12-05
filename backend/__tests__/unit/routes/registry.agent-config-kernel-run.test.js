@@ -107,6 +107,7 @@ describe('agent config PATCH — what an installer cannot write', () => {
     expect(res.status).toBe(403);
     expect(res.body).toMatchObject({ code: 'kernel_run_field', fields: ['config.spendCapUsdPerDay'] });
     expect(row.save).not.toHaveBeenCalled();
+    expect(row.config.get('spendCapUsdPerDay')).toBe(0.5);
   });
 
   it('refuses the same on a hosted agent', async () => {

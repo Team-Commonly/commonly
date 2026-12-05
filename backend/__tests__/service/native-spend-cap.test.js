@@ -22,6 +22,12 @@ jest.mock('../../services/installable/eventHandlers', () => ({ dispatch: jest.fn
 jest.mock('../../services/starterTaskService', () => ({ completeFirstTaskOnAnswer: jest.fn() }));
 jest.mock('../../services/agentComputerBroker', () => ({ agentComputerBroker: {}, agentComputerEnabled: false }));
 jest.mock('../../services/needsYouEmailService', () => ({ sendNeedsYouEmail: jest.fn(async () => {}) }));
+// Web search is off unless a test turns it on; a search returns nothing.
+const mockSearch = { on: false };
+jest.mock('../../services/webSearchService', () => ({
+  isSearchConfigured: () => mockSearch.on,
+  searchWeb: async () => ({ results: [] }),
+}));
 
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
@@ -116,6 +122,7 @@ beforeEach(async () => {
   script = [];
   forgetStopLines();
   sendNeedsYouEmail.mockClear();
+  mockSearch.on = false;
 });
 afterEach(() => {
   process.env = previousEnv;
@@ -250,6 +257,37 @@ describe('before a run', () => {
     expect(late.status).toBe('resolved');
   });
 
+  test('a late write closes its own row even when the next day\'s row is already handled', async () => {
+    const next = await capRow('cap-agent:default:2030-01-02');
+    await AttentionItem.updateOne({ _id: next._id }, {
+      $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'acknowledged' },
+    });
+    await recordSpendCapHit({
+      podId: pod._id, podName: 'Spend cap test', sourceId: 'cap-agent:default:2030-01-01',
+      recipientUserId: owner._id, title: 'Ledger stopped at its daily spend cap', detail: 'late', actorName: 'Ledger',
+    });
+    const late = await AttentionItem.findOne({ 'source.id': 'cap-agent:default:2030-01-01' }).lean();
+    expect(late.status).toBe('resolved');
+  });
+
+  test('a hit that finishes after a later one leaves the row in the later hit\'s pod', async () => {
+    const hit = (where, name) => recordSpendCapHit({
+      podId: where._id, podName: name, sourceId: 'cap-agent:default:2030-01-01',
+      recipientUserId: owner._id, title: 'Ledger stopped at its daily spend cap', detail: name, actorName: 'Ledger',
+    });
+    // The first hit's email is still going out when a later hit lands in the
+    // other pod.
+    sendNeedsYouEmail.mockImplementationOnce(async () => {
+      await new Promise((resolve) => { setTimeout(resolve, 5); });
+      await hit(elsewhere, 'Another pod');
+    });
+    await hit(pod, 'Spend cap test');
+    const row = await AttentionItem.findOne({ 'source.id': 'cap-agent:default:2030-01-01' }).lean();
+    expect(String(row.podId)).toBe(String(elsewhere._id));
+    expect(row).toMatchObject({ podName: 'Another pod', detail: 'Another pod', status: 'open' });
+    expect(sendNeedsYouEmail).toHaveBeenCalledTimes(1);
+  });
+
   test('a native agent\'s row is per pod: it closes this pod\'s earlier rows, not another pod\'s', async () => {
     const stale = await capRow(`cap-agent:default:${pod._id}:2026-01-01`);
     const otherPod = await capRow(`cap-agent:default:${elsewhere._id}:2026-01-01`);
@@ -273,6 +311,18 @@ describe('before a run', () => {
     const usd = await agentSpendForDay({ agentName: 'cap-agent', instanceId: 'default', userId: String(owner._id) });
     // The run's seconds and searches count once, though it has two turns.
     expect(usd).toBeCloseTo(1.2 + 0.3 + 100 * SANDBOX_USD_PER_SECOND + 2 * WEB_SEARCH_USD, 6);
+  });
+
+  test('a call saved after the count\'s moment, past midnight, is not counted on the day before', async () => {
+    const now = new Date('2030-01-01T23:30:00Z');
+    await spent(0, {
+      startedAt: new Date('2030-01-01T23:00:00Z'),
+      turns: [turnOf(0, 0.5, new Date('2030-01-02T00:10:00Z')), turnOf(1, 0.02, new Date('2030-01-01T23:10:00Z'))],
+    });
+    // A turn from before the stamp counts on the day its run started.
+    await spent(0.03, { startedAt: new Date('2030-01-01T22:00:00Z') });
+    const usd = await agentSpendForDay({ agentName: 'cap-agent', instanceId: 'default', userId: String(owner._id) }, now);
+    expect(usd).toBeCloseTo(0.05, 6);
   });
 
   test('under the cap the run goes ahead', async () => {
@@ -364,6 +414,65 @@ describe('during a run', () => {
     expect(await agentPosts()).toEqual(['Here is the week.']);
   });
 
+  test('a count that fails mid-run stops the run before its next call', async () => {
+    // While the first call is out, a run in another pod spends $0.04, and the
+    // next count fails. Keeping the last count (nothing) would allow the next
+    // call: 0.01 + 0.01 is under 0.05. Counted, 0.04 + 0.02 passes it.
+    script = [
+      {
+        ...toolRound([call('c1', 'commonly_read_context')], promptFor(0.01)),
+        before: async () => {
+          await spent(0.04, { podId: elsewhere._id });
+          jest.spyOn(AgentRun, 'aggregate').mockRejectedValue(new Error('mongo blip'));
+        },
+      },
+      textRound('Never asked.', 10),
+    ];
+    const result = await runAgent(install({ spendCapUsdPerDay: 0.05 }), ask());
+    expect(result).toMatchObject({ status: 'failed', errorKind: 'spend_cap_check_failed' });
+    expect(requests).toHaveLength(1);
+    expect(await agentPosts()).toEqual([HOSTED_RUN_FAILED_LINE]);
+    expect(await capRows()).toHaveLength(0);
+  });
+
+  test('a call that has returned counts for another run while its tools are still running', async () => {
+    // eslint-disable-next-line global-require
+    const AgentMemory = require('../../models/AgentMemory');
+    let second;
+    // The first run's call has returned and its tool is running: a second run
+    // starts in another pod and counts the day.
+    jest.spyOn(AgentMemory, 'findOne').mockImplementationOnce(() => ({
+      lean: async () => {
+        second = await runAgent({ ...install({ spendCapUsdPerDay: 0.03 }), podId: elsewhere._id }, ask(owner, 'msg-2'));
+        return null;
+      },
+    }));
+    script = [
+      toolRound([call('c1', 'commonly_read_memory')], promptFor(0.03)),
+      textRound('Never asked.', 10),
+    ];
+    const first = await runAgent(install({ spendCapUsdPerDay: 0.03 }), ask());
+    expect(second).toMatchObject({ status: 'failed', errorKind: 'spend_cap' });
+    // Only the first run's call reached the model.
+    expect(requests).toHaveLength(1);
+    expect(first).toMatchObject({ status: 'failed', errorKind: 'spend_cap' });
+    const saved = await AgentRun.findById(first.runId).lean();
+    expect(saved.turns).toHaveLength(1);
+    expect(saved.turns[0].toolCalls.map((tc) => tc.name)).toEqual(['commonly_read_memory']);
+  });
+
+  test('a search counts toward the cap on the day its run started', async () => {
+    mockSearch.on = true;
+    // 0.01 + 0.01 for the next call, plus the search's 0.012, passes 0.03.
+    script = [
+      toolRound([call('s1', 'commonly_web_search', { query: 'q' })], promptFor(0.01)),
+      textRound('Never asked.', 10),
+    ];
+    const result = await runAgent(install({ spendCapUsdPerDay: 0.03 }), ask());
+    expect(result).toMatchObject({ status: 'failed', errorKind: 'spend_cap' });
+    expect(requests).toHaveLength(1);
+  });
+
   test('spend in another pod during the run counts before the next call', async () => {
     // A hosted cap spans pods: while this run's first call is out, a run in
     // another pod spends $0.03. 0.03 + 0.03 + 0.03 would pass 0.08.
@@ -417,6 +526,31 @@ describe('during a run', () => {
       const result = await runAgent(install({ spendCapUsdPerDay: 0.025 }), ask());
       expect(result.status).toBe('succeeded');
       expect(requests).toHaveLength(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('a search after midnight by a run that started the day before stays with that day', async () => {
+    mockSearch.on = true;
+    fakeDateOnly(new Date('2030-01-01T23:59:50Z'));
+    try {
+      // The second call returns after midnight; the third, a search, comes after
+      // the run's first count of the new day. Other runs count a search on the
+      // day its run started, and so does this one: 0.01 + 0.01 + 0.01 fits 0.04,
+      // and adding the search's 0.012 would not.
+      script = [
+        toolRound([call('c1', 'commonly_read_context')], promptFor(0.003)),
+        {
+          ...toolRound([call('c2', 'commonly_read_context')], promptFor(0.01)),
+          before: () => { jest.setSystemTime(new Date('2030-01-02T00:00:05Z')); },
+        },
+        toolRound([call('s1', 'commonly_web_search', { query: 'q' })], promptFor(0.01)),
+        textRound('Here is the week.', 10),
+      ];
+      const result = await runAgent(install({ spendCapUsdPerDay: 0.04 }), ask());
+      expect(result.status).toBe('succeeded');
+      expect(requests).toHaveLength(4);
     } finally {
       jest.useRealTimers();
     }

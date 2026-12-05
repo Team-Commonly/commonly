@@ -709,6 +709,7 @@ describe('registry install runtimeType fallback', () => {
       expect(res.status).not.toHaveBeenCalledWith(500);
       return AgentInstallation.install.mock.calls[AgentInstallation.install.mock.calls.length - 1][2].config;
     };
+    const lastInstallOptions = () => AgentInstallation.install.mock.calls[AgentInstallation.install.mock.calls.length - 1][2];
     afterEach(() => { AgentInstallation.rowInPod.mockResolvedValue(null); });
 
     it('drops a cap a non-admin sends', async () => {
@@ -735,6 +736,14 @@ describe('registry install runtimeType fallback', () => {
       const stored = { status: 'paused', config: { spendCapUsdPerDay: 0.5 } };
       expect((await nativeInstall({ role: 'admin', config: { spendCapUsdPerDay: 2 }, stored })).spendCapUsdPerDay)
         .toBe(2);
+      expect(lastInstallOptions()).not.toHaveProperty('keepStoredConfig');
+    });
+
+    // The install keeps the stored cap at its own write, so an admin's change
+    // after the route's read is kept (agentInstallation.keepStoredConfig test).
+    it('asks the install to keep the stored cap for a non-admin', async () => {
+      await nativeInstall({ role: 'user', config: {} });
+      expect(lastInstallOptions().keepStoredConfig).toEqual(['spendCapUsdPerDay']);
     });
   });
 });

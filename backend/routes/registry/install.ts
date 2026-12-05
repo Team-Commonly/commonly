@@ -1008,6 +1008,8 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // reinstall over a stored row (a paused one is replaced whole) keeps the cap
     // stored there. That holds for every runtime, so a round trip through a
     // runtime the cap doesn't apply to (webhook, then hosted) can't drop it.
+    // The install itself keeps the stored cap at its write (keepStoredConfig),
+    // so an admin's change after this read isn't overwritten.
     if (!isAdminInstaller) {
       delete installConfig.spendCapUsdPerDay;
       const stored = await AgentInstallation.rowInPod(agentName, podId, normalizedInstanceId);
@@ -1027,6 +1029,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       installedBy: userId,
       instanceId: normalizedInstanceId,
       displayName: effectiveDisplayName,
+      ...(isAdminInstaller ? {} : { keepStoredConfig: ['spendCapUsdPerDay'] }),
       // A row brought back here is the caller's, as a new one would be. Not in a
       // DM: a guest can be the caller, so its row keeps the name it has.
       stampInstaller: !AgentIdentityService.DM_POD_TYPES_GUARD?.has(String(pod.type)),
