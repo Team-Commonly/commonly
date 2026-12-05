@@ -472,6 +472,50 @@ export const sweepStaleBlockedAttention = async (
 };
 
 /**
+ * F695 (ADR-023 A4): tell an install's owner its agent stopped at the daily
+ * spend cap. One row a day per install (the source id carries the day), with
+ * its email on first insert. Writing today's row closes the install's older
+ * open ones, so a cap hit every day leaves one row, not a pile. Throws rather
+ * than logs; the caller logs.
+ */
+export const recordSpendCapHit = async (input: {
+  podId: unknown;
+  podName?: string;
+  sourceId: string;
+  recipientUserId: unknown;
+  title: string;
+  detail: string;
+  actorName?: string;
+}): Promise<void> => {
+  const sourceId = sourceKey('spend_cap', input.sourceId);
+  await recordForRecipients([{ _id: input.recipientUserId }], {
+    kind: 'blocked',
+    sourceType: 'spend_cap',
+    sourceId,
+    podId: input.podId,
+    podName: input.podName,
+    title: compact(input.title, 200),
+    detail: compact(input.detail, 1000),
+    actorName: input.actorName,
+    sourceCreatedAt: new Date(),
+    emailRecipientId: String(input.recipientUserId),
+  });
+  // The same install's earlier days: everything up to the last ':'.
+  const install = sourceId.slice(0, sourceId.lastIndexOf(':') + 1);
+  if (!install) return;
+  const escaped = install.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  await AttentionItem.updateMany(
+    {
+      recipientUserId: input.recipientUserId,
+      'source.type': 'spend_cap',
+      'source.id': { $regex: new RegExp(`^${escaped}`), $ne: sourceId },
+      status: 'open',
+    },
+    { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'missed' } },
+  );
+};
+
+/**
  * Audit rows already stamped `resolvedBy: 'replied'`. Before the narrow
  * resolver landed, any post by the recipient in the pod closed every open
  * mention they held there, so a row can assert a reply that was never
@@ -785,50 +829,6 @@ export const recordHostedMcpDrift = async (drift: {
 // week-old work and a poller's window never sees it come back. An uninstall
 // does not close the row here: several write paths uninstall, so the
 // stalled-connect pass closes it on its next run.
-/**
- * F695 (ADR-023 A4): tell an install's owner its agent stopped at the daily
- * spend cap. One row a day per install (the source id carries the day), with
- * its email on first insert. Writing today's row closes the install's older
- * open ones, so a cap hit every day leaves one row, not a pile. Throws rather
- * than logs; the caller logs.
- */
-export const recordSpendCapHit = async (input: {
-  podId: unknown;
-  podName?: string;
-  sourceId: string;
-  recipientUserId: unknown;
-  title: string;
-  detail: string;
-  actorName?: string;
-}): Promise<void> => {
-  const sourceId = sourceKey('spend_cap', input.sourceId);
-  await recordForRecipients([{ _id: input.recipientUserId }], {
-    kind: 'blocked',
-    sourceType: 'spend_cap',
-    sourceId,
-    podId: input.podId,
-    podName: input.podName,
-    title: compact(input.title, 200),
-    detail: compact(input.detail, 1000),
-    actorName: input.actorName,
-    sourceCreatedAt: new Date(),
-    emailRecipientId: String(input.recipientUserId),
-  });
-  // The same install's earlier days: everything up to the last ':'.
-  const install = sourceId.slice(0, sourceId.lastIndexOf(':') + 1);
-  if (!install) return;
-  const escaped = install.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  await AttentionItem.updateMany(
-    {
-      recipientUserId: input.recipientUserId,
-      'source.type': 'spend_cap',
-      'source.id': { $regex: new RegExp(`^${escaped}`), $ne: sourceId },
-      status: 'open',
-    },
-    { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'missed' } },
-  );
-};
-
 export const recordStalledConnect = async (notice: {
   recipientUserId: unknown; podId: unknown; installationId: unknown; agentUserId?: unknown;
   episodeId: unknown; tokenIssuedAt: Date | string; title: string; detail: string;

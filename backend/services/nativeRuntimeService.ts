@@ -370,7 +370,7 @@ export const ROOM_TURNS_USED_LINE = 'There are no turns left in this room today,
 // stops a turn, before it starts or partway through. Fixed text with no
 // amount: the person asking may not be the owner. Only an admin may change the
 // cap (configWriteGuard), so the line names who can.
-export const SPEND_CAP_LINE = 'I\'ve hit the daily spend cap set for me, so I can\'t finish this one. '
+export const SPEND_CAP_LINE = 'I\'ve hit the daily spend cap set for me, so I can\'t go on with this one. '
   + 'An admin of this Commonly instance can raise it, and it resets at midnight UTC.';
 
 /**
@@ -2672,9 +2672,14 @@ export async function runAgent(
   // before: that is the loop the cap exists to end. No answeringMessageId: this
   // line isn't an answer, and that field would close the first-task card on it.
   // A failed post doesn't change the stop, and doesn't stand for the next ask.
-  const tellAddressedPerson = async (content: string, opts: { lasting?: boolean } = {}): Promise<void> => {
+  const tellAddressedPerson = async (
+    content: string,
+    // threadRootId: where the turn's answer went, for a line that follows a
+    // partial answer (F695); otherwise the trigger's own thread.
+    opts: { lasting?: boolean; threadRootId?: number | null } = {},
+  ): Promise<void> => {
     if (!await personAddressedThisTurn(trigger)) return;
-    const threadRootId = threadRootOfTrigger(trigger.payload) ?? null;
+    const threadRootId = opts.threadRootId !== undefined ? opts.threadRootId : (threadRootOfTrigger(trigger.payload) ?? null);
     const asker = String((trigger.payload as { userId?: unknown } | null)?.userId || '');
     const saidKey = [agentName, instanceId, podId, threadRootId ?? 'root', asker, content].join(':');
     if (opts.lasting && stopLineAlreadySaid(saidKey)) return;
@@ -2888,13 +2893,15 @@ export async function runAgent(
       await recordSpendCapHit({
         podId,
         podName: podDoc.name,
-        // One row a day for this install: the agent in this pod.
-        sourceId: `${agentName}:${instanceId}:${String(podId)}:${day}`,
+        // One row a day for what the cap counts: a hosted agent across its
+        // pods, any other native agent in this pod.
+        sourceId: hostedNative ? `${agentName}:${instanceId}:${day}` : `${agentName}:${instanceId}:${String(podId)}:${day}`,
         recipientUserId: ownerId,
         actorName: displayName,
-        title: `${displayName} hit its daily spend cap`,
-        detail: `${displayName} stopped in ${podDoc.name} because it reached the daily spend cap of ${cap} `
-          + 'set for it. An admin of this Commonly instance can raise the cap. It resets at midnight UTC.',
+        title: `${displayName} stopped at its daily spend cap`,
+        // True before a run and partway through: "stopped at", not "reached".
+        detail: `${displayName} stopped in ${podDoc.name} at the daily spend cap of ${cap} set for it. `
+          + 'An admin of this Commonly instance can raise the cap. It resets at midnight UTC.',
       });
     } catch (err) {
       console.warn('[native-runtime] spend cap row not written:', (err as Error).message);
@@ -4115,7 +4122,8 @@ export async function runAgent(
   // as with any failed hosted run.
   if (run.errorKind === 'spend_cap') {
     if (hostedNative && !postedViaTool && !finalMessage) run.metered = false;
-    await tellAddressedPerson(SPEND_CAP_LINE, { lasting: true });
+    // Beside the partial answer: in the thread the turn answered in.
+    await tellAddressedPerson(SPEND_CAP_LINE, { lasting: true, threadRootId: dispatchCtx.answeringThreadRootId ?? null });
     await tellOwnerOfSpendCap();
   }
 

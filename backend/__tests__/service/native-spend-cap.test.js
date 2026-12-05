@@ -28,6 +28,9 @@ const Pod = require('../../models/Pod');
 const AgentRun = require('../../models/AgentRun');
 const Message = require('../../models/Message');
 const AttentionItem = require('../../models/AttentionItem');
+const AgentMessageService = require('../../services/agentMessageService');
+const agentAnswerService = require('../../services/agentAnswerService');
+const { agentSpendForDay, SANDBOX_USD_PER_SECOND, WEB_SEARCH_USD } = require('../../services/spendAlarmService');
 const { sendNeedsYouEmail } = require('../../services/needsYouEmailService');
 const { getOpenQueue } = require('../../services/attentionItemService');
 const {
@@ -173,7 +176,7 @@ describe('before a run', () => {
     expect(sendNeedsYouEmail).toHaveBeenCalledTimes(1);
     // It is in the owner's Needs-you queue, not only in the collection.
     const queue = await getOpenQueue(owner._id);
-    expect(queue.items.map((item) => item.title)).toContain('Ledger hit its daily spend cap');
+    expect(queue.items.map((item) => item.title)).toContain('Ledger stopped at its daily spend cap');
     // The line names no amount; the person may not be the owner.
     expect(SPEND_CAP_LINE).not.toMatch(/\$|\d/);
   });
@@ -188,20 +191,51 @@ describe('before a run', () => {
     expect(await agentPosts()).toEqual([SPEND_CAP_LINE, SPEND_CAP_LINE]);
     expect(await capRows()).toHaveLength(1);
     expect(sendNeedsYouEmail).toHaveBeenCalledTimes(1);
+    // A hosted agent's cap spans its pods, so its row does too.
+    await runAgent({ ...install({ spendCapUsdPerDay: 0.25 }), podId: elsewhere._id }, ask(owner, 'msg-4'));
+    expect(await capRows()).toHaveLength(1);
+    expect(sendNeedsYouEmail).toHaveBeenCalledTimes(1);
   });
 
-  test('today\'s row closes the install\'s open rows from earlier days; other installs\' rows stay', async () => {
-    const row = (id) => AttentionItem.create({
-      recipientUserId: owner._id, podId: pod._id, kind: 'blocked', status: 'open',
-      source: { type: 'spend_cap', id }, title: 'Ledger hit its daily spend cap',
-    });
-    const stale = await row(`cap-agent:default:${pod._id}:2026-01-01`);
-    const otherPod = await row(`cap-agent:default:${elsewhere._id}:2026-01-01`);
+  const capRow = (id) => AttentionItem.create({
+    recipientUserId: owner._id, podId: pod._id, kind: 'blocked', status: 'open',
+    source: { type: 'spend_cap', id }, title: 'Ledger stopped at its daily spend cap',
+  });
+  const statusOf = async (row) => (await AttentionItem.findById(row._id).lean()).status;
+
+  test('a hosted agent\'s new row closes its open rows from earlier days; another agent\'s stay', async () => {
+    const stale = await capRow('cap-agent:default:2026-01-01');
+    const otherAgent = await capRow('another-agent:default:2026-01-01');
     await spent(0.3);
     await runAgent(install({ spendCapUsdPerDay: 0.25 }), ask());
-    expect((await AttentionItem.findById(stale._id).lean()).status).toBe('resolved');
-    expect((await AttentionItem.findById(otherPod._id).lean()).status).toBe('open');
+    expect(await statusOf(stale)).toBe('resolved');
+    expect(await statusOf(otherAgent)).toBe('open');
     expect((await capRows()).filter((item) => item.status === 'open')).toHaveLength(2);
+  });
+
+  test('a native agent\'s row is per pod: it closes this pod\'s earlier rows, not another pod\'s', async () => {
+    const stale = await capRow(`cap-agent:default:${pod._id}:2026-01-01`);
+    const otherPod = await capRow(`cap-agent:default:${elsewhere._id}:2026-01-01`);
+    await spent(0.3);
+    await runAgent(install({ spendCapUsdPerDay: 0.25 }, 'native'), ask());
+    expect(await statusOf(stale)).toBe('resolved');
+    expect(await statusOf(otherPod)).toBe('open');
+  });
+
+  test('the day\'s spend prices sandbox seconds, web searches and a turn with no token split', async () => {
+    await AgentRun.create({
+      podId: pod._id, agentName: 'cap-agent', instanceId: 'default', userId: String(owner._id),
+      trigger: 'mention', status: 'succeeded', startedAt: new Date(), sandboxSeconds: 100, webSearches: 2,
+      turns: [
+        // No split: priced as all output, $1.20 per million.
+        { turnIndex: 0, model: MODEL, totalTokens: 1_000_000 },
+        { turnIndex: 1, model: MODEL, promptTokens: 1_000_000, completionTokens: 0, totalTokens: 1_000_000 },
+      ],
+    });
+    await spent(9, { userId: String(other._id) });
+    const usd = await agentSpendForDay({ agentName: 'cap-agent', instanceId: 'default', userId: String(owner._id) });
+    // The run's seconds and searches count once, though it has two turns.
+    expect(usd).toBeCloseTo(1.2 + 0.3 + 100 * SANDBOX_USD_PER_SECOND + 2 * WEB_SEARCH_USD, 6);
   });
 
   test('under the cap the run goes ahead', async () => {
@@ -293,5 +327,22 @@ describe('during a run', () => {
     const result = await runAgent(install({ spendCapUsdPerDay: 0.05 }), ask());
     expect(result).toMatchObject({ status: 'failed', errorKind: 'spend_cap' });
     expect(await agentPosts()).toEqual(['First half of the week.', SPEND_CAP_LINE]);
+    // Something was posted, so the turn still counts.
+    expect((await AgentRun.findById(result.runId).lean()).metered).not.toBe(false);
+  });
+
+  test('in a pod that answers in a thread, the cap line goes in the answer\'s thread', async () => {
+    // A top-level ask in a shared pod is answered in that message's thread.
+    jest.spyOn(agentAnswerService, 'threadOfMessage').mockResolvedValue(77);
+    const post = jest.spyOn(AgentMessageService, 'postMessage');
+    await spent(0.01);
+    script = [
+      toolRound([call('c1', 'commonly_read_context')], promptFor(0.03)),
+      textRound('Never asked.', 10),
+    ];
+    const result = await runAgent(install({ spendCapUsdPerDay: 0.05 }), ask(owner, '77'));
+    expect(result).toMatchObject({ errorKind: 'spend_cap' });
+    const line = post.mock.calls.map(([args]) => args).find((args) => args.content === SPEND_CAP_LINE);
+    expect(line).toMatchObject({ threadRootId: 77 });
   });
 });
