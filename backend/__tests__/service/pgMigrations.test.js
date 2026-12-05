@@ -8,7 +8,9 @@ const { waitFor } = require('../utils/testUtils');
 
 const real = process.env.INTEGRATION_TEST === 'true' ? describe : describe.skip;
 // Every migration that ships, in order. A new migration adds its name here, so
-// two lanes claiming the same number conflict on this line.
+// two lanes claiming the same number conflict on this line. It also goes at the
+// end of the upgrade list in messageContract.realPg.test.js, which replays every
+// migration from 0005 up and checks the names it applied.
 const SHIPPED = ['0001_legacy_schema.sql', '0002_record_chains.sql', '0003_self_created_tables.sql',
   '0004_tool_call_provider_ref.sql', '0005_message_summary_kind.sql',
   '0006_message_receipt.sql', '0007_tool_call_caller_confinement.sql',
