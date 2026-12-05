@@ -99,7 +99,7 @@ const mention = ({
 const run = async ({
   events, adapterName = 'claude', installations = null, claimed = true,
   environment = { model: 'm', sandbox: { trust: 'public' } }, workspacePath, podMessages = false, failAcks = false,
-  detectBwrapImpl, inboxBatchLimit, turnCredential, hostUnconfined, codexUnconfined,
+  detectBwrapImpl, inboxBatchLimit, turnCredential, hostUnconfined, codexUnconfined, spawnImpl,
   noticeFailures = [], ticks = 1,
 }) => {
   let polls = 0;
@@ -145,7 +145,7 @@ const run = async ({
   });
   const logs = [];
   createClient.mockReturnValue({ get, post, del: jest.fn().mockResolvedValue({}) });
-  const spawn = jest.fn(async () => ({ text: 'done' }));
+  const spawn = jest.fn(spawnImpl || (async () => ({ text: 'done' })));
   const handle = performRun({
     instanceUrl: 'http://localhost:5000',
     token: 'cm_agent_test',
@@ -925,6 +925,27 @@ describe('the owner-only cue on a login', () => {
       events: [mention({ from: OWNER, pod: TEAM })], turnCredential: async () => { throw new Error('unreadable'); },
     });
     expect(promptOf(failed)).toContain(loginCue('Claude Code'));
+  });
+
+  // After the provider refuses a batch's content, each item runs as its own
+  // turn, and each of those is told too.
+  test('each item run alone after a content refusal carries it', async () => {
+    let turns = 0;
+    const out = await run({
+      events: [mention({ from: OWNER, pod: TEAM }), mention({ from: OWNER, pod: TEAM })],
+      adapterName: 'codex',
+      turnCredential: () => 'login',
+      spawnImpl: async () => {
+        turns += 1;
+        if (turns === 1) {
+          throw new Error('codex turn failed: This content was flagged for possible cybersecurity risk. '
+            + 'If this seems wrong, try rephrasing your request.');
+        }
+        return { text: 'done' };
+      },
+    });
+    expect(out.spawn.mock.calls.length).toBe(3);
+    for (const [prompt] of out.spawn.mock.calls.slice(1)) expect(String(prompt)).toContain(loginCue('Codex'));
   });
 
   test('an adapter that is not account-bound gets none and reads nothing', async () => {
