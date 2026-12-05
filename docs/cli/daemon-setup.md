@@ -125,9 +125,7 @@ says whether a code exists, and it's IP-limited to 30 a minute. Anyone holding
 a code can write its reports, but only those values, which the page words
 itself. The last 20 reports are kept, ordered by when each request arrived:
 the 204 goes out before the write, so a later report can be stored first. Two
-that arrive in the same millisecond keep the order they were stored in; the CLI
-sends one code's reports one at a time, so only two senders holding the same
-code can tie.
+that arrive in the same millisecond keep the order they were stored in.
 Reports go one at a time, in order, each gives up after 3 s (the CLI cancels
 each answer's body, so a reply that stalls can't hold the connection), and
 none can fail setup. A failure inside setup's steps that has no reason of its
