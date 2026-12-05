@@ -199,6 +199,34 @@ describe('codexTurnCredential', () => {
       await expect(codexTurnCredential({ ...ctx, environment: { sandbox: { trust: 'public' } } })).resolves.toBe('key');
     });
 
+    // The spawned Codex resolves a relative CODEX_HOME against the turn's
+    // folder, so the guard reads it there too, not in this process's.
+    test('a relative CODEX_HOME is read from the turn\'s folder, not the process\'s', async () => {
+      const processDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-codex-proc-'));
+      const turnDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-codex-turn-'));
+      const writeIn = (dir, mode) => {
+        fs.mkdirSync(path.join(dir, 'rel-codex'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'rel-codex', 'auth.json'), JSON.stringify({ auth_mode: mode }));
+      };
+      const before = process.cwd();
+      process.chdir(processDir);
+      try {
+        const relative = { ...ctx, cwd: turnDir, env: { ...ctx.env, CODEX_HOME: 'rel-codex' } };
+        writeIn(processDir, 'apikey');
+        writeIn(turnDir, 'chatgpt');
+        await expect(codexTurnCredential(relative)).resolves.toBe('login');
+        await expect(codexTurnCredential({ ...relative, platform: 'darwin' })).resolves.toBe('login');
+        writeIn(processDir, 'chatgpt');
+        writeIn(turnDir, 'apikey');
+        await expect(codexTurnCredential(relative)).resolves.toBe('key');
+        await expect(codexTurnCredential({ ...relative, platform: 'darwin' })).resolves.toBe('key');
+      } finally {
+        process.chdir(before);
+        fs.rmSync(processDir, { recursive: true, force: true });
+        fs.rmSync(turnDir, { recursive: true, force: true });
+      }
+    });
+
     test('a home that can\'t be placed reads as a login', async () => {
       // A state folder under ~/.commonly is refused (stateHomeUnderCommonly).
       const placed = { ...ctx, _homeDir: stateRoot, env: { ...ctx.env, XDG_STATE_HOME: path.join(stateRoot, '.commonly', 'state') } };

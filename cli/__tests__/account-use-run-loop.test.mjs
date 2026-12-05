@@ -272,15 +272,23 @@ describe('a seat on an API key', () => {
 
   test('asks the adapter with the seat\'s environment and whether the host runs it unconfined', async () => {
     const turnCredential = jest.fn(() => 'key');
-    await run({ events: [mention({ pod: TEAM })], turnCredential });
-    expect(turnCredential).toHaveBeenCalledWith(expect.objectContaining({
-      env: process.env,
-      environment: expect.objectContaining({ sandbox: { trust: 'public' } }),
-      hostUnconfined: false,
-      platform: process.platform,
-      agentName: 'seat',
-      seatKey: 'seat',
-    }));
+    // Where a relative CODEX_HOME resolves for a turn that reads the seat's files.
+    const workspacePath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cli-cred-ws-')), 'ws');
+    fs.mkdirSync(workspacePath);
+    try {
+      await run({ events: [mention({ pod: TEAM })], turnCredential, workspacePath });
+      expect(turnCredential).toHaveBeenCalledWith(expect.objectContaining({
+        env: process.env,
+        environment: expect.objectContaining({ sandbox: { trust: 'public' } }),
+        hostUnconfined: false,
+        platform: process.platform,
+        agentName: 'seat',
+        seatKey: 'seat',
+        cwd: workspacePath,
+      }));
+    } finally {
+      fs.rmSync(path.dirname(workspacePath), { recursive: true, force: true });
+    }
   });
 
   test('tells the adapter when the host runs the seat unconfined, either way it was opted out', async () => {

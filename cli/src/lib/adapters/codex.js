@@ -1236,7 +1236,9 @@ const ABSENT = new Set(['ENOENT', 'ENOTDIR']);
 export const codexTurnCredential = async (ctx = {}) => {
   const source = ctx.env || process.env;
   const platform = ctx.platform || ctx._platform || process.platform;
-  const shared = operatorCodexHome(ctx);
+  // As the spawn reads it: a relative CODEX_HOME is the turn's folder's, where
+  // the spawned Codex resolves it, not this process's.
+  const shared = privateSourceCodexHome(ctx, source);
   let own = null;
   if (platform === 'linux' && normalizeSandboxTrust(ctx.environment?.sandbox)?.trust !== 'public'
     && !codexTrustedPerimeter(source) && ctx.hostUnconfined !== true) {

@@ -4137,6 +4137,9 @@ export const performRun = ({
             // Where a Linux private Codex seat's own home is (F450).
             agentName,
             seatKey: stateKey,
+            // The folder a turn that can read its seat's own files runs in:
+            // where a relative CODEX_HOME resolves.
+            cwd: agentCwd,
           })) === 'key';
         } catch {
           onKey = false;
