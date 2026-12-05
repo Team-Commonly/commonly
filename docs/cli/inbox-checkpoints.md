@@ -89,6 +89,22 @@ replies to days-old history:
   `pending`, so an agent that comes back still answers. A row never claimed is
   left to the offline and never-connected notices posted at mention time.
 
+**A requeued row whose agent stopped listening (F690).** A seat that claims a
+person's message and then stops without acking or releasing it (a closed
+terminal, a killed laptop) leaves the row `delivered`. The requeue puts it back
+to `pending` and clears any release stamp, so before F690 the pass above never
+read it. On 2026-11-30 three mentions to a Codex seat that had stopped sat with
+no line, due for one only at the 168-hour expiry. The notice pass now reads
+these rows in batches of their own, paging past the rows it skips (up to ten
+pages a pass, so a busy agent's rows can't hide a stopped one's), with the same filters (a person's message,
+within 24 hours, claimed at least once and below the cap, unclaimed for the
+window). It tells the person once only when the agent's reach in that pod reads
+`gone-dark` (`agentReach`). A live seat reclaims the row on its next poll, and
+a long turn that outlived the requeue still counts as a live seat. A push
+webhook or a native agent has no listener to stop, and a reach read that fails
+counts as still listening. A requeued row is never retired by this pass. The
+requeue cap and the expiry still bound it.
+
 One marker on the event, `unansweredNoticeAt`, records that the person was told.
 It is set by the compare-and-set that wins the right to post. Every later pass
 (a second replica, the next sweep, either retire) stays silent for a marked row.

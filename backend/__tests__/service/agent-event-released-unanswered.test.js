@@ -32,6 +32,7 @@ jest.mock('../../services/nativeRuntimeService', () => ({ runAgent: jest.fn() })
 
 const User = require('../../models/User');
 const AgentEvent = require('../../models/AgentEvent');
+const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentEventService = require('../../services/agentEventService');
 
 const POD = new mongoose.Types.ObjectId();
@@ -76,7 +77,7 @@ const released = async ({
 beforeAll(setupMongoDb);
 afterAll(closeMongoDb);
 beforeEach(async () => {
-  await Promise.all([User.deleteMany({}), AgentEvent.deleteMany({})]);
+  await Promise.all([User.deleteMany({}), AgentEvent.deleteMany({}), AgentInstallation.deleteMany({})]);
   await mockPool.query('DELETE FROM messages');
   mockEmit.mockClear();
   person = await User.create({ username: 'partner-person', email: 'partner@example.test', password: 'test-password' });
@@ -390,4 +391,127 @@ test('a release stamps releasedAt and the requeue sweep clears it', async () => 
   expect(saved.status).toBe('pending');
   expect(saved.releasedAt).toBeNull();
   expect(await lines()).toHaveLength(0);
+});
+
+// F690. A seat claims a person's message and stops without acking or handing it
+// back (closed terminal, killed laptop). The requeue sweep puts the row back
+// to pending and clears any release stamp, so before this the notice pass above
+// never read it: on 11-30 three mentions to a Codex seat that had stopped sat
+// silent, due for a line only at the 168h expiry. A requeued row now gets the
+// same one line, but only once its agent has stopped listening: a live seat
+// reclaims it on its next poll, and a long turn that outlived the requeue is
+// still a live seat.
+describe('(3) a requeued row (claimed, never acked, put back by the timeout) below the cap', () => {
+  const BYO = { runtimeType: 'webhook', host: 'byo' };
+  const installAs = (runtime = BYO) => AgentInstallation.create({
+    agentName: 'otto', instanceId: 'default', podId: POD, version: '1', installedBy: person._id,
+    config: new Map([['runtime', runtime]]),
+  });
+  const lastListened = (minutes) => User.updateOne({ _id: agent._id }, {
+    $set: { agentRuntimeTokens: [{ tokenHash: 'h'.repeat(64), createdAt: minutesAgo(600), lastListenedAt: minutesAgo(minutes) }] },
+  });
+  const requeued = (overrides = {}) => released({ attempts: 1, releasedAt: null, ...overrides });
+
+  test('its agent stopped listening: the person is told once, and the row stays pending', async () => {
+    await installAs();
+    await lastListened(40);
+    const event = await requeued();
+
+    await collect();
+    await AgentEvent.collection.updateOne({ _id: event._id }, { $set: { updatedAt: minutesAgo(30) } });
+    await collect();
+
+    const saved = await AgentEvent.findById(event._id).lean();
+    expect(saved.status).toBe('pending');
+    expect(saved.unansweredNoticeAt).toBeInstanceOf(Date);
+    const posted = await lines();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ user_id: String(agent._id), thread_root_id: 40, reply_to_message_id: 41 });
+    expect(posted[0].content).toContain("Otto hasn't answered this yet and may be offline");
+    expect(posted[0].payload).toMatchObject({ action: 'mention-unanswered', stillPending: true });
+  });
+
+  test('its agent is still listening: no line, and the row is not marked', async () => {
+    await installAs();
+    await lastListened(1);
+    const event = await requeued();
+
+    await collect();
+
+    expect((await AgentEvent.findById(event._id).lean()).unansweredNoticeAt).toBeFalsy();
+    expect(await lines()).toHaveLength(0);
+  });
+
+  test('a push webhook (no listener to stop) and an agent with no install here get no line', async () => {
+    await installAs({ runtimeType: 'webhook', webhookUrl: 'https://agent.example.test/hook' });
+    await lastListened(40);
+    const pushed = await requeued();
+    const elsewhere = await requeued({
+      podId: new mongoose.Types.ObjectId(), payload: { messageId: '43', userId: String(person._id), content: '@otto?' },
+    });
+
+    await collect();
+
+    expect((await AgentEvent.findById(pushed._id).lean()).unansweredNoticeAt).toBeFalsy();
+    expect((await AgentEvent.findById(elsewhere._id).lean()).unansweredNoticeAt).toBeFalsy();
+    expect(await lines()).toHaveLength(0);
+  });
+
+  test('inside the window, or older than a day, it gets no line', async () => {
+    await installAs();
+    await lastListened(40);
+    const recent = await requeued({ idleMinutes: 5 });
+    const old = await requeued({ ageMinutes: 25 * 60, payload: { messageId: '44', userId: String(person._id), content: '@otto?' } });
+
+    await collect();
+
+    expect((await AgentEvent.findById(recent._id).lean()).unansweredNoticeAt).toBeFalsy();
+    expect((await AgentEvent.findById(old._id).lean()).unansweredNoticeAt).toBeFalsy();
+    expect(await lines()).toHaveLength(0);
+  });
+
+  test('a never-claimed row and an agent\'s own message stay out, as for a released row', async () => {
+    await installAs();
+    await lastListened(40);
+    const never = await requeued({ attempts: 0 });
+    const fromAgent = await requeued({ payload: { messageId: '45', userId: String(agent._id), content: '@otto gate this' } });
+
+    await collect();
+
+    expect((await AgentEvent.findById(never._id).lean()).unansweredNoticeAt).toBeFalsy();
+    expect(await lines()).toHaveLength(0);
+    expect(fromAgent).toBeTruthy();
+  });
+
+  test('a listening agent\'s requeued rows never crowd a released row out of the batch', async () => {
+    await installAs();
+    await lastListened(1);
+    await Promise.all(Array.from({ length: 30 }, (_, i) => requeued({
+      payload: { messageId: String(100 + i), userId: String(person._id), content: `@otto ${i}` },
+    })));
+    const handedBack = await released({ attempts: 2, idleMinutes: 20 });
+
+    await collect();
+
+    expect((await AgentEvent.findById(handedBack._id).lean()).unansweredNoticeAt).toBeInstanceOf(Date);
+    expect(await lines()).toHaveLength(1);
+  });
+
+  test('older requeued rows that get no line never hide a stopped agent\'s row behind them', async () => {
+    await installAs();
+    await lastListened(40);
+    const elsewhere = new mongoose.Types.ObjectId();
+    await Promise.all(Array.from({ length: 60 }, (_, i) => requeued({
+      podId: elsewhere,
+      idleMinutes: 60,
+      payload: { messageId: String(200 + i), userId: String(person._id), content: `@otto ${i}` },
+    })));
+    const stranded = await requeued();
+
+    await collect();
+
+    expect((await AgentEvent.findById(stranded._id).lean()).unansweredNoticeAt).toBeInstanceOf(Date);
+    expect(await lines()).toHaveLength(1);
+    expect(await AgentEvent.countDocuments({ podId: elsewhere, unansweredNoticeAt: { $ne: null } })).toBe(0);
+  });
 });
