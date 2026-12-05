@@ -80,9 +80,12 @@ real('the setup-code store on real PostgreSQL (F693)', () => {
       };
     };
     const bothReadFirst = barrier(2);
+    // Each read runs before it waits, so both have seen the empty table before
+    // either goes on to mint: a slow read can't see the other's code.
     pool.query = async (text, values) => {
+      const result = await realPoolQuery.call(pool, text, values);
       if (String(text).startsWith('SELECT code FROM daemon_setup_codes')) await bothReadFirst();
-      return realPoolQuery.call(pool, text, values);
+      return result;
     };
     let enteredMint = 0;
     let arrived = 0;
@@ -99,13 +102,17 @@ real('the setup-code store on real PostgreSQL (F693)', () => {
         if (text === 'BEGIN') enteredMint += 1;
         if (withoutLock && String(text).includes('pg_advisory_xact_lock')) return realQuery('SELECT 1');
         if (String(text).startsWith('SELECT code FROM daemon_setup_codes')) {
+          // Read first, then count: each transaction's read has run before
+          // either goes on, so neither can see the other's commit.
+          const result = await realQuery(text, values);
           arrived += 1;
           if (arrived >= 2) openGate();
-          // The first waits for the second to reach its read, or 500 ms. With
-          // the lock the second is held at it and never arrives, so the first
-          // goes on after the 500 ms; without it both arrive, both read no
-          // code, and both store one.
+          // The first waits for the second to finish its read, or 500 ms. With
+          // the lock the second is held before it and never reads in time, so
+          // the first goes on after the 500 ms; without it both read no code,
+          // and both store one.
           await Promise.race([gate, new Promise((resolve) => { setTimeout(resolve, 500); })]);
+          return result;
         }
         return realQuery(text, values);
       };

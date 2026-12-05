@@ -125,14 +125,17 @@ says whether a code exists, and it's IP-limited to 30 a minute. Anyone holding
 a code can write its reports, but only those values, which the page words
 itself. The last 20 reports are kept, ordered by when each request arrived:
 the 204 goes out before the write, so a later report can be stored first. Two
-that arrive in the same millisecond keep the order they were stored in.
+that arrive in the same millisecond are ordered by row id, which can differ
+from the order they were stored in.
 Reports go one at a time, in order, each gives up after 3 s (the CLI cancels
 each answer's body, so a reply that stalls can't hold the connection), and
-none can fail setup. A failure inside setup's steps that has no reason of its
-own, such as the registration read refusing a credential file, reports
-`stopped` with `unknown`, once. A failure before the steps start sends
-nothing. For example, a CLI config file that parses but holds no `instances`
-fails while the instance is read, before there is anywhere to send a report. Any `DO_NOT_TRACK` value except
+none can fail setup. `started` goes out as soon as setup begins, before its
+checks, so a stop for an old Node or another account's daemon sends `started`
+and then `stopped` with that reason. A failure after that with no reason of
+its own, such as the registration read refusing a credential file, reports
+`stopped` with `unknown`, once. A failure before setup begins sends nothing.
+For example, a CLI config file that parses but holds no `instances` fails
+while the instance is read, before there is anywhere to send a report. Any `DO_NOT_TRACK` value except
 `0` or `false`, or `COMMONLY_TELEMETRY=0`, turns them off.
 
 A stop before the CLI runs at all (no Node, so `npx` is not found) still sends
