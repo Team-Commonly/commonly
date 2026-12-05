@@ -962,6 +962,11 @@ const someoneIsWaiting = (event) => ADDRESSED_EVENT_TYPES.has(event.type)
   || event.payload?.addressed === true
   || event.payload?.repliesToYourMessage === true
   || event.payload?.someoneWaiting === true;
+// F691: the pods told why this seat can't answer. A greeting asks nobody, but
+// the person who just connected the seat is watching for it, and a greeting
+// that fails in silence reads as a seat that never came. Only this line widens:
+// deferral and the bare-sentinel rule keep `someoneIsWaiting`.
+const waitsOnCantAnswer = (event) => someoneIsWaiting(event) || event.type === 'first_contact';
 
 // The last line of a reply is nothing but the sentinel. An unaddressed person's
 // `message.posted` counts as nobody waiting, on purpose: text closing on the
@@ -3080,7 +3085,8 @@ export const performRun = ({
   // unanswered for as long as it lasts, so each pod with someone waiting is told
   // why, once per cause per pod per hour (persisted, so a restart does not
   // re-post), and again when a person writes after the last line (F689: one
-  // "retry" met with silence was the end of a first try). A later pod the
+  // "retry" met with silence was the end of a first try). A pod whose greeting
+  // failed counts as waiting (F691). A later pod the
   // failed turn stopped before reaching is told too: a key or an allowance
   // fails every pod alike, and its own turn could be 45 minutes away. A notice
   // that fails to post is logged and tried at the next failure; the retry goes
@@ -3088,7 +3094,7 @@ export const performRun = ({
   const noticeCantAnswer = async (error, waitingEvents) => {
     const notice = cantAnswerNotice(error);
     if (!notice || modelUnavailableFailure(error)) return;
-    const waiting = waitingEvents.filter(someoneIsWaiting);
+    const waiting = waitingEvents.filter(waitsOnCantAnswer);
     const waitingPods = new Set(waiting
       .map((event) => event.podId || podId)
       .filter(Boolean));
