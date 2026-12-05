@@ -175,13 +175,16 @@ slower retry. Here it would tell a person something untrue: a panic at
 
 A failure no wording matches gets a line too, once it repeats. After three
 counted failures in a row that matched nothing (`UNRECOGNISED_FAILURES_BEFORE_NOTICE`),
-with a person waiting, the pod hears `UNRECOGNISED_FAILURE_NOTICE`: the seat's
+with a person waiting, the pod hears `UNRECOGNISED_FAILURE_NOTICE`. An agent that
+asked doesn't count as a person, since the line tells it nothing; an author the
+seat can't place does, and so does a failed greeting (F697). The line says the seat's
 last few tries to answer failed, and whoever runs it can see why in its log. It names no cause and quotes nothing of the failure, because that text can
 carry a path, an account or a tool's output. It comes at most once an hour in a
 pod, with no early repeat for someone who writes again, since it has nothing new
 to say. A good spawn, or a failure that posted a line of its own (a matched
 wording, a model the route doesn't have, or no model set), starts the count
-again. A turn cut off from outside, or a host deferral,
+again; that includes a refused route that pi reports without failing, whose
+matched line comes from the turn itself. A turn cut off from outside, or a host deferral,
 inside its grace isn't counted and doesn't post it. A rate limit is counted:
 three in a row means the retry didn't clear it. The third failure is also where
 the carry lets the message go (`HELD_RETRY_MAX_FAILURES`), so the person hears

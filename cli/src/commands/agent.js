@@ -3111,7 +3111,13 @@ export const performRun = ({
     const notice = cantAnswerNotice(error)
       || (unrecognised ? { cause: 'unrecognised', text: UNRECOGNISED_FAILURE_NOTICE } : null);
     if (!notice || modelUnavailableFailure(error)) return;
-    const waiting = waitingEvents.filter(waitsOnCantAnswer);
+    // An agent's or the kernel's own event. An author the seat can't place
+    // may be a person, so it never counts as one of these (F689).
+    const fromAgentOrKernel = (event) => ['agent', 'kernel'].includes(classifyTrigger(event));
+    // The line that names no cause is for a person waiting: an agent that
+    // asked learns nothing from it. A greeting still counts (F697).
+    const waiting = waitingEvents.filter((event) => waitsOnCantAnswer(event)
+      && (notice.cause !== 'unrecognised' || event.type === 'first_contact' || !fromAgentOrKernel(event)));
     const waitingPods = new Set(waiting
       .map((event) => event.podId || podId)
       .filter(Boolean));
@@ -3120,12 +3126,11 @@ export const performRun = ({
       const seenKey = `${key}:seen`;
       const inPod = waiting.filter((event) => (event.podId || podId) === waitingPod);
       try {
-        // Only an agent's or the kernel's own event is left out of the repeat:
-        // an author the seat can't place may be a person (F689).
+        // Only an agent's or the kernel's own event is left out of the repeat.
         const due = cantAnswerNoticeDue({
           lastNoticeAt: noticeRecordedAt(stateKey, key),
           seenThrough: noticeRecordedAt(stateKey, seenKey),
-          waiting: inPod.filter((event) => !['agent', 'kernel'].includes(classifyTrigger(event))),
+          waiting: inPod.filter((event) => !fromAgentOrKernel(event)),
           repeat: notice.cause !== 'unrecognised',
         });
         // eslint-disable-next-line no-continue
@@ -3926,7 +3931,11 @@ export const performRun = ({
     // log and the event ack; the kernel records the class.
     if (!delivered && upstream) {
       // pi exits 0 on a refused route, so no failure reaches the retry path.
-      await noticeCantAnswer(new Error(describeUpstreamRefusal(upstream)), event.turnEvents || [event]);
+      const refusal = new Error(describeUpstreamRefusal(upstream));
+      // Nor countSpawnFailure: a refusal with a line of its own starts the
+      // unmatched count again here (a batch turn doesn't count as spawned).
+      if (cantAnswerNotice(refusal)) unrecognisedFailureStreak = 0;
+      await noticeCantAnswer(refusal, event.turnEvents || [event]);
       return {
         outcome: 'no_action',
         refused: {

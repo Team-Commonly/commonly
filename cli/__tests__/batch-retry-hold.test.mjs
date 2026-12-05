@@ -998,7 +998,12 @@ describe('performRun — failures no wording matches get one line an hour', () =
   // the seat. A Codex that exits on every try with no known wording is exactly
   // the 12-05 seat whose owner heard nothing.
   test('a greeting that fails three times with no known cause gets it too', async () => {
-    const greeting = makeEvent('evt-hi', 'Say hello to the pod.', { type: 'first_contact', createdAt: '2026-12-05T09:59:50Z' });
+    // The kernel's own event, as the server sends it: still a greeting.
+    const greeting = makeEvent('evt-hi', 'Say hello to the pod.', {
+      type: 'first_contact',
+      createdAt: '2026-12-05T09:59:50Z',
+      payload: { content: 'Say hello to the pod.', deliveryId: 'nonce-evt-hi', triggerAuthor: 'kernel' },
+    });
     const server = fakeServer({ pages: [[greeting]] });
     const spawn = jest.fn().mockRejectedValue(panic());
     const run = startRun({ spawn });
@@ -1160,6 +1165,57 @@ describe('performRun — failures no wording matches get one line an hour', () =
       await failAgain(run);
       expect(spawn).toHaveBeenCalledTimes(3);
       expect(genericIn(server.post)).toHaveLength(0);
+    } finally { run.handle.stop(); }
+  });
+
+  // A refused route reports through pi's stream with no thrown failure, so it
+  // never reaches countSpawnFailure; its matched line starts the count again.
+  test('a refused route with its own line in between starts the count again', async () => {
+    const server = fakeServer({
+      pages: [[asked('evt-a', '2026-12-05T09:59:50Z')], [], [], [asked('evt-b', '2026-12-05T10:16:00Z')], []],
+    });
+    const spawn = jest.fn()
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(panic())
+      .mockResolvedValueOnce({ text: '', upstream: { status: 401, detail: 'expired' } })
+      .mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    const failUntil = async (calls) => {
+      for (let i = 0; i < 60 && spawn.mock.calls.length < calls; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+    };
+    try {
+      await drainMicrotasks();
+      await failUntil(3);
+      expect(anyNoticeIn(server.post).length).toBeGreaterThan(0);
+      expect(genericIn(server.post)).toHaveLength(0);
+      // Two new unmatched failures: still short of three.
+      await failUntil(5);
+      expect(spawn).toHaveBeenCalledTimes(5);
+      expect(genericIn(server.post)).toHaveLength(0);
+      // The third new one posts it.
+      await failUntil(6);
+      expect(spawn).toHaveBeenCalledTimes(6);
+      expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
+  // The line is for a person: an agent that asked learns nothing from it.
+  test('an agent that asked hears nothing after three failures', async () => {
+    const fromAgent = asked('evt-a', '2026-12-05T09:59:50Z', {
+      payload: { content: 'evt-a: are you there?', deliveryId: 'nonce-evt-a', senderIsHuman: false },
+    });
+    const server = fakeServer({ pages: [[fromAgent]] });
+    const spawn = jest.fn().mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      await failAgain(run);
+      await failAgain(run);
+      expect(spawn).toHaveBeenCalledTimes(3);
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
     } finally { run.handle.stop(); }
   });
 
