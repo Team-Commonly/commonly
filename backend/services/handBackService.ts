@@ -20,6 +20,7 @@
  */
 import crypto from 'crypto';
 import { registerDecisionSubject } from './decisionSubjectRegistry';
+import { resolveAgentDisplayLabel } from '../utils/agentDisplayLabel';
 import type { HandBackRecord, HandBackRuling, HandBackStatus } from '../repositories/handBackRepository';
 
 /* eslint-disable @typescript-eslint/no-require-imports, global-require */
@@ -125,7 +126,7 @@ const isHuman = (user: any): boolean => Boolean(user && !user.isBot);
 const usersById = async (ids: Array<string | null | undefined>): Promise<Map<string, any>> => {
   const wanted = [...new Set(ids.filter((id): id is string => Boolean(id) && OBJECT_ID.test(String(id))))];
   if (!wanted.length) return new Map();
-  const users = await User.find({ _id: { $in: wanted } }).select('_id username isBot botMetadata').lean();
+  const users = await User.find({ _id: { $in: wanted } }).select('_id username displayName isBot botMetadata').lean();
   return new Map(users.map((user: any) => [String(user._id), user]));
 };
 
@@ -821,9 +822,49 @@ export const getForAgent = async (
   return (await reconcile(record)) || fail('Hand-back not found', 404, 'hand_back_not_found');
 };
 
-/** Shell read: a pod member (DMService.canViewPod) lists the pod's records. */
-export const listForPod = async (podId: string, viewerUserId: string, ids?: string[]): Promise<{
-  handBacks: HandBackRecord[]; people: Record<string, string>;
+/** F687: how far a history read walks `supersedes`, each way, from a record asked for. */
+export const CHAIN_MAX_STEPS = 20;
+const CHAIN_MAX_RECORDS = 200;
+
+/**
+ * F687: the attempts chained to `seed` by `supersedes`, earlier and later.
+ * Every lookup is keyed on `podId`, so a link into another pod is never
+ * followed; the walk stops after CHAIN_MAX_STEPS rounds or CHAIN_MAX_RECORDS
+ * records, and a record already seen is never walked again (a cycle ends).
+ */
+const expandChains = async (podId: string, seed: HandBackRecord[]): Promise<HandBackRecord[]> => {
+  const byId = new Map(seed.map((record) => [record.id, record]));
+  let earlier = seed.map((record) => record.supersedes).filter((id): id is string => Boolean(id));
+  let later = seed.map((record) => record.id);
+  for (let step = 0; step < CHAIN_MAX_STEPS && byId.size < CHAIN_MAX_RECORDS; step += 1) {
+    const wantEarlier = earlier.filter((id) => !byId.has(id));
+    if (!wantEarlier.length && !later.length) break;
+    // eslint-disable-next-line no-await-in-loop
+    const [up, down] = await Promise.all([
+      wantEarlier.length ? repo.findByIds(podId, wantEarlier) : [],
+      later.length ? repo.findBySupersedes(podId, later) : [],
+    ]) as [HandBackRecord[], HandBackRecord[]];
+    const fresh = (rows: HandBackRecord[]) => rows.filter((record) => (
+      record.podId === podId && !byId.has(record.id)
+    ));
+    const newUp = fresh(up);
+    newUp.forEach((record) => byId.set(record.id, record));
+    const newDown = fresh(down);
+    newDown.forEach((record) => byId.set(record.id, record));
+    earlier = newUp.map((record) => record.supersedes).filter((id): id is string => Boolean(id));
+    later = newDown.map((record) => record.id);
+  }
+  return [...byId.values()].slice(0, CHAIN_MAX_RECORDS);
+};
+
+/**
+ * Shell read: a pod member (DMService.canViewPod) lists the pod's records.
+ * With `chain`, the records behind `ids` come back with the attempts chained
+ * to them (F687). `people` maps each user id to its handle; `names` to the
+ * label people read: a person's displayName, an agent's resolved label.
+ */
+export const listForPod = async (podId: string, viewerUserId: string, ids?: string[], options: { chain?: boolean } = {}): Promise<{
+  handBacks: HandBackRecord[]; people: Record<string, string>; names: Record<string, string>;
 }> => {
   const pod = await Pod.findById(podId).select('_id type members').lean();
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -831,14 +872,23 @@ export const listForPod = async (podId: string, viewerUserId: string, ids?: stri
   if (!pod || !(await DMService.canViewPod(viewerUserId, pod))) {
     return fail('Pod not found', 404, 'pod_not_found');
   }
-  const records = await reconcileMany(ids?.length ? await repo.findByIds(podId, ids) : await repo.listForPod(podId));
+  const asked = ids?.length ? await repo.findByIds(podId, ids) : await repo.listForPod(podId);
+  const records = await reconcileMany(ids?.length && options.chain ? await expandChains(podId, asked) : asked);
   const users = await usersById(records.flatMap((record) => [
-    record.asked?.requesterUserId, record.reviewerUserId, record.ownerInstalledBy, record.ownerUserId,
-    record.planRuling?.byUserId, record.handbackRuling?.byUserId,
+    record.asked?.requesterUserId, record.asked?.requesterAgentUserId, record.reviewerUserId,
+    record.ownerInstalledBy, record.ownerUserId, record.authorAgentUserId, record.next?.agentUserId,
+    record.planRuling?.byUserId, record.handbackRuling?.byUserId, record.withdrawnBy?.userId,
   ]));
   const people: Record<string, string> = {};
-  users.forEach((user, userId) => { people[userId] = String(user.username || ''); });
-  return { handBacks: records, people };
+  const names: Record<string, string> = {};
+  users.forEach((user, userId) => {
+    const handle = String(user.username || '');
+    people[userId] = handle;
+    names[userId] = user.isBot
+      ? resolveAgentDisplayLabel(user, handle)
+      : String(user.displayName || handle);
+  });
+  return { handBacks: records, people, names };
 };
 
 /**

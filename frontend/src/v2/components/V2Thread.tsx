@@ -625,10 +625,13 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
 
   const [decisions, setDecisions] = useState<ThreadDecision[]>([]);
   const [settledDecisionByMessageId, setSettledDecisionByMessageId] = useState<Map<string, V2DecisionRuling>>(new Map());
-  // ADR-037: the hand-back records behind open hand-back cards, by record id.
-  const [handBacks, setHandBacks] = useState<{ byId: Map<string, HandBackRecordWire>; people: Record<string, string> }>(
-    { byId: new Map(), people: {} },
-  );
+  // ADR-037: the hand-back records behind hand-back cards, open and ruled, by
+  // record id, with the attempts chained to them (F687).
+  const [handBacks, setHandBacks] = useState<{
+    byId: Map<string, HandBackRecordWire>; people: Record<string, string>; names: Record<string, string>;
+  }>({ byId: new Map(), people: {}, names: {} });
+  // F687: ruled hand-back cards keep their record, so the thread keeps the card.
+  const [settledHandBacks, setSettledHandBacks] = useState<ThreadDecision[]>([]);
   const loadedMessageIdsRef = useRef<string[]>([]);
   loadedMessageIdsRef.current = [...new Set(messages
     .map((message) => String(message.id || ''))
@@ -655,10 +658,11 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         // A failed queue read is not authoritative. Preserve pending cards
         // already rendered in this mount rather than making an open decision
         // disappear during a transient 429/network failure.
-        // Read the hand-back records behind the open hand-back cards, by id,
-        // so a card older than the pod's newest page still shows its record.
-        const handBackIds = [...new Set<string>((pendingData?.items || [])
-          .filter((item) => item.subject?.type === 'hand_back' && item.subject.id)
+        // Read the hand-back records behind the open and the ruled hand-back
+        // cards, by id, so a card older than the pod's newest page still shows
+        // its record; chain=1 adds the attempts linked by supersedes (F687).
+        const handBackIds = [...new Set<string>([...(pendingData?.items || []), ...(historyData?.items || [])]
+          .filter((item) => item.podId === podId && item.subject?.type === 'hand_back' && item.subject.id)
           .map((item) => String(item.subject?.id)))];
         if (handBackIds.length) {
           // The route reads at most 100 ids per request, so ask in batches
@@ -668,16 +672,17 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
             batches.push(handBackIds.slice(index, index + 100));
           }
           const pages = await Promise.all(batches.map((ids) => api.get<{
-            handBacks?: HandBackRecordWire[]; people?: Record<string, string>;
+            handBacks?: HandBackRecordWire[]; people?: Record<string, string>; names?: Record<string, string>;
           }>(
             `/api/pods/${encodeURIComponent(podId)}/hand-backs`,
-            { params: { ids: ids.join(',') } },
+            { params: { ids: ids.join(','), chain: '1' } },
           ).catch(() => null)));
           if (!active) return;
           if (pages.every(Boolean)) {
             setHandBacks({
               byId: new Map(pages.flatMap((page) => page?.handBacks || []).map((record) => [String(record.id), record])),
               people: Object.assign({}, ...pages.map((page) => page?.people || {})),
+              names: Object.assign({}, ...pages.map((page) => page?.names || {})),
             });
           }
         }
@@ -704,6 +709,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
           setSettledDecisionByMessageId(new Map(
             settled.map((item) => [String(item.messageId), item.ruling as V2DecisionRuling]),
           ));
+          setSettledHandBacks(settled.filter((item) => item.subject?.type === 'hand_back' && Array.isArray(item.options)));
         }
       } catch {
         // A queue read is additive decoration: preserve a working thread when
@@ -717,19 +723,28 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     return () => { active = false; window.clearInterval(timer); };
   }, [api, pod?._id, detailInitialLoadComplete]);
 
-  const decisionByMessageId = useMemo(() => new Map(
-    decisions.map((decision) => {
+  const decisionByMessageId = useMemo(() => {
+    const withRecord = (decision: ThreadDecision): [string, ThreadDecision] => {
       const record = decision.subject?.type === 'hand_back' ? handBacks.byId.get(String(decision.subject.id)) : undefined;
       const handBack: V2HandBackView | undefined = record
-        ? toHandBackView(record, handBacks.people, decision.subject?.stage)
+        ? toHandBackView(record, handBacks.people, decision.subject?.stage, { byId: handBacks.byId, names: handBacks.names })
         : undefined;
       return [String(decision.messageId), handBack ? { ...decision, handBack } : decision];
-    }),
-  ), [decisions, handBacks]);
+    };
+    // A ruled hand-back card enters only with its record (F687): without one,
+    // it becomes the ruling like any other card.
+    const pendingIds = new Set(decisions.map((decision) => String(decision.messageId)));
+    const ruled = settledHandBacks
+      .filter((decision) => !pendingIds.has(String(decision.messageId)))
+      .map(withRecord)
+      .filter(([, decision]) => Boolean(decision.handBack));
+    return new Map([...decisions.map(withRecord), ...ruled]);
+  }, [decisions, settledHandBacks, handBacks]);
 
   useEffect(() => {
     setSettledDecisionByMessageId(new Map());
-    setHandBacks({ byId: new Map(), people: {} });
+    setSettledHandBacks([]);
+    setHandBacks({ byId: new Map(), people: {}, names: {} });
   }, [pod?._id]);
 
   const handleDecisionRuled = useCallback((decisionId: string, ruling: V2DecisionRuling) => {

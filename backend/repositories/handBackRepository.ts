@@ -157,8 +157,23 @@ export const findByIds = async (podId: string, ids: string[]): Promise<HandBackR
   const pool = loadPool();
   const wanted = [...new Set(ids.filter((id) => typeof id === 'string' && id))].slice(0, 100);
   if (!pool || !wanted.length) return [];
+  // An IN list, not `id = ANY($2)`: the same in Postgres, and pg-mem (the
+  // unit tier) finds nothing for ANY on the primary key.
+  const params = wanted.map((_, index) => `$${index + 2}`).join(', ');
   const { rows } = await pool.query(
-    'SELECT * FROM hand_backs WHERE pod_id = $1 AND id = ANY($2::text[]) ORDER BY created_at DESC',
+    `SELECT * FROM hand_backs WHERE pod_id = $1 AND id IN (${params}) ORDER BY created_at DESC`,
+    [podId, ...wanted],
+  );
+  return rows.map(toRecord);
+};
+
+/** F687: the redos of these records, in the same pod only (a link into another pod is never followed). */
+export const findBySupersedes = async (podId: string, ids: string[]): Promise<HandBackRecord[]> => {
+  const pool = loadPool();
+  const wanted = [...new Set(ids.filter((id) => typeof id === 'string' && id))].slice(0, 100);
+  if (!pool || !wanted.length) return [];
+  const { rows } = await pool.query(
+    'SELECT * FROM hand_backs WHERE pod_id = $1 AND supersedes = ANY($2::text[]) ORDER BY created_at DESC LIMIT 100',
     [podId, wanted],
   );
   return rows.map(toRecord);
@@ -311,10 +326,12 @@ export const attachHandbackDecision = async (
 };
 
 export default {
-  isAvailable, insertPlan, deleteUnposted, findById, findByIds, listForPod, listForReconcile, listReceivedPending,
+  isAvailable, insertPlan, deleteUnposted, findById, findByIds, findBySupersedes, listForPod, listForReconcile,
+  listReceivedPending,
   markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
 };
 module.exports = {
-  isAvailable, insertPlan, deleteUnposted, findById, findByIds, listForPod, listForReconcile, listReceivedPending,
+  isAvailable, insertPlan, deleteUnposted, findById, findByIds, findBySupersedes, listForPod, listForReconcile,
+  listReceivedPending,
   markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
 };

@@ -15,6 +15,22 @@ export interface V2DecisionAllowedValue {
   reasonRequired?: boolean;
 }
 
+/** F687: one step of a hand-back attempt, in the order it happened. */
+export interface V2HandBackStep {
+  kind: 'asked' | 'planSent' | 'planAccepted' | 'planRefused' | 'handedBack' | 'waiting' | 'accepted' | 'refused' | 'withdrawn';
+  /** Who took the step, or who it waits on. */
+  name: string;
+  reason?: string;
+}
+
+/** F687: one attempt in a chain of hand-backs linked by `supersedes`. */
+export interface V2HandBackAttempt {
+  id: string;
+  /** The attempt this card decides. */
+  current: boolean;
+  steps: V2HandBackStep[];
+}
+
 /** ADR-037: the hand-back record a card decides, as the shell shows it. */
 export interface V2HandBackView {
   status: string;
@@ -25,6 +41,13 @@ export interface V2HandBackView {
   checked?: Array<{ what: string; how: string }> | null;
   unverified?: Array<{ what: string; why?: string }> | null;
   nextAgent?: string;
+  /** F687: "<agent> for <owner>", the reviewer, and whether this redoes an earlier attempt. */
+  agentName?: string;
+  ownerName?: string;
+  reviewerName?: string;
+  isRedo?: boolean;
+  /** F687: every attempt in this card's chain, oldest first. */
+  history?: V2HandBackAttempt[];
 }
 
 export interface V2DecisionCardData {
@@ -36,6 +59,8 @@ export interface V2DecisionCardData {
   /** Server-set (ADR-037 §2): only these values rule the card. */
   allowedValues?: V2DecisionAllowedValue[];
   handBack?: V2HandBackView;
+  /** F687: a card already ruled, shown settled with its record. */
+  ruling?: V2DecisionRuling | null;
 }
 
 export interface V2DecisionRuling {
@@ -107,6 +132,85 @@ const HandBackFields: React.FC<{ handBack: V2HandBackView }> = ({ handBack }) =>
   );
 };
 
+const STEP_KEY: Record<V2HandBackStep['kind'], string> = {
+  asked: 'activity.decision.handBack.stepAsked',
+  planSent: 'activity.decision.handBack.stepPlanSent',
+  planAccepted: 'activity.decision.handBack.stepPlanAccepted',
+  planRefused: 'activity.decision.handBack.stepPlanRefused',
+  handedBack: 'activity.decision.handBack.stepHandedBack',
+  waiting: 'activity.decision.handBack.stepWaiting',
+  accepted: 'activity.decision.handBack.stepAccepted',
+  refused: 'activity.decision.handBack.stepRefused',
+  withdrawn: 'activity.decision.handBack.stepWithdrawn',
+};
+
+/**
+ * F687: the chain of attempts behind a hand-back card, oldest first. Open
+ * from the start when there is more than one attempt, so a redo shows why
+ * the earlier one was refused.
+ */
+const HandBackHistory: React.FC<{ handBack: V2HandBackView; history: V2HandBackAttempt[] }> = ({ handBack, history }) => {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(history.length > 1);
+  // A redo that arrives on a later poll opens the history once, unless the
+  // reader has already opened or closed it themselves.
+  const toggledByReader = useRef(false);
+  useEffect(() => {
+    if (history.length > 1 && !toggledByReader.current) setOpen(true);
+  }, [history.length]);
+  const unknown = '?';
+  return (
+    <details
+      className="v2-decision-card__history"
+      data-testid="handback-history"
+      open={open}
+      onToggle={(event) => {
+        const next = (event.currentTarget as HTMLDetailsElement).open;
+        if (next !== open) toggledByReader.current = true;
+        setOpen(next);
+      }}
+    >
+      <summary>
+        {history.length === 1
+          ? t('activity.decision.handBack.historyOne')
+          : t('activity.decision.handBack.historyOther', { count: history.length })}
+      </summary>
+      <p className="v2-decision-card__handback-provenance">
+        {t('activity.decision.handBack.historyPeople', {
+          requester: handBack.asked.requesterName || unknown,
+          reviewer: handBack.reviewerName || unknown,
+        })}
+      </p>
+      <ol className="v2-decision-card__attempts">
+        {history.map((attempt, index) => (
+          <li key={attempt.id} data-attempt={attempt.id} className={attempt.current ? 'v2-decision-card__attempt--current' : undefined}>
+            <p className="v2-decision-card__handback-label">
+              {index === 0
+                ? t('activity.decision.handBack.attempt', { attempt: index + 1 })
+                : t('activity.decision.handBack.redoAttempt', { attempt: index + 1 })}
+              {attempt.current && <span className="v2-decision-card__attempt-here">{t('activity.decision.handBack.thisCard')}</span>}
+            </p>
+            <ol className="v2-decision-card__steps">
+              {attempt.steps.map((step, stepIndex) => (
+                // eslint-disable-next-line react/no-array-index-key
+                <li key={`${step.kind}-${stepIndex}`} data-step={step.kind}>
+                  {t(STEP_KEY[step.kind], { name: step.name || unknown })}
+                  {step.reason ? (
+                    <>
+                      {' '}
+                      <span className="v2-decision-card__step-reason">{t('activity.decision.handBack.stepReason', { reason: step.reason })}</span>
+                    </>
+                  ) : null}
+                </li>
+              ))}
+            </ol>
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+};
+
 interface V2DecisionCardProps {
   decision: V2DecisionCardData;
   onRuled?: (decisionId: string, ruling: V2DecisionRuling) => void;
@@ -120,7 +224,11 @@ interface V2DecisionCardProps {
 const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) => {
   const { t } = useTranslation();
   const api = useV2Api();
-  const [ruling, setRuling] = useState<V2DecisionRuling | null>(null);
+  const [ruling, setRuling] = useState<V2DecisionRuling | null>(decision.ruling || null);
+  // A card the thread learns is ruled (another tab, a later poll) settles too.
+  useEffect(() => {
+    if (decision.ruling && !ruling) setRuling(decision.ruling);
+  }, [decision.ruling, ruling]);
   const [otherOpen, setOtherOpen] = useState(false);
   const [otherValue, setOtherValue] = useState('');
   const [saving, setSaving] = useState(false);
@@ -220,14 +328,30 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
     )) || { label: item.value })
     : decision.options;
 
+  const history = decision.handBack?.history?.length
+    ? <HandBackHistory handBack={decision.handBack} history={decision.handBack.history} />
+    : null;
+
   return (
     <article className={`v2-decision-card${ruling ? ' v2-decision-card--ruled' : ''}`} data-testid="decision-card">
       <div className="v2-decision-card__head">
-        {decision.actorName && <span className="v2-decision-card__agent">{decision.actorName}</span>}
+        {(decision.handBack?.agentName || decision.actorName) && (
+          <span className="v2-decision-card__agent">{decision.handBack?.agentName || decision.actorName}</span>
+        )}
         <h3>{decision.title}</h3>
       </div>
+      {decision.handBack?.agentName && decision.handBack.ownerName && (
+        <p className="v2-decision-card__handback-for">
+          {t('activity.decision.handBack.agentFor', { agent: decision.handBack.agentName, owner: decision.handBack.ownerName })}
+        </p>
+      )}
+      {decision.handBack?.isRedo && (
+        <p className="v2-decision-card__handback-redo">{t('activity.decision.handBack.redo')}</p>
+      )}
       {decision.detail && <p className="v2-decision-card__question">{renderPlainWithMentions(decision.detail)}</p>}
       {decision.handBack && <HandBackFields handBack={decision.handBack} />}
+      {/* F687: an open card shows its history before the choice; a ruled one after its ruling. */}
+      {!ruling && history}
       {ruling ? (
         <p className="v2-decision-card__settled" role="status">
           {ruling.reason
@@ -305,10 +429,13 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
           </div>}
         </div>
       )}
+      {ruling && history}
       {error && <p className="v2-decision-card__error" role="alert">{error}</p>}
     </article>
   );
 };
+
+interface HandBackRulingWire { verdict?: string; reason?: string; byUserId?: string; at?: string }
 
 interface HandBackRecordWire {
   id: string;
@@ -316,31 +443,119 @@ interface HandBackRecordWire {
   asked?: { text?: string; provenance?: string; requesterUserId?: string } | null;
   plan?: { text?: string } | null;
   next?: { agentName?: string } | null;
+  instanceId?: string | null;
   changed?: V2HandBackView['changed'];
   checked?: V2HandBackView['checked'];
   unverified?: V2HandBackView['unverified'];
+  // F687: who and when, for the "<agent> for <owner>" line and the history.
+  supersedes?: string | null;
+  createdAt?: string;
+  authorAgentUserId?: string;
+  agentName?: string;
+  ownerInstalledBy?: string | null;
+  ownerUserId?: string | null;
+  reviewerUserId?: string;
+  planRuling?: HandBackRulingWire | null;
+  handbackRuling?: HandBackRulingWire | null;
+  handedBackAt?: string | null;
+  withdrawnBy?: { kind?: string; userId?: string; reason?: string } | null;
 }
+
+/** F687: what toHandBackView needs to draw the chain: the records it read, and the names people read. */
+interface HandBackChainContext {
+  byId?: Map<string, HandBackRecordWire>;
+  names?: Record<string, string>;
+}
+
+const CHAIN_LIMIT = 50;
+
+/** F687: oldest-first attempts linked to `record` by `supersedes`, among the records read. */
+const chainOf = (record: HandBackRecordWire, byId: Map<string, HandBackRecordWire>): HandBackRecordWire[] => {
+  const seen = new Set<string>([record.id]);
+  const chain = [record];
+  let earlier = record.supersedes ? byId.get(record.supersedes) : undefined;
+  while (earlier && !seen.has(earlier.id) && chain.length < CHAIN_LIMIT) {
+    seen.add(earlier.id);
+    chain.unshift(earlier);
+    earlier = earlier.supersedes ? byId.get(earlier.supersedes) : undefined;
+  }
+  let current = record;
+  while (chain.length < CHAIN_LIMIT) {
+    // A refused attempt has at most one redo in practice; if there are two, the newest is the one that continued.
+    const redos = [...byId.values()]
+      .filter((item) => item.supersedes === current.id && !seen.has(item.id))
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    if (!redos.length) break;
+    [current] = redos;
+    seen.add(current.id);
+    chain.push(current);
+  }
+  return chain;
+};
+
+const RESULT_STATUSES = new Set(['handed_back', 'accepted', 'refused']);
+
+/** F687: what happened to one attempt, in order, with the person who did each step. */
+const stepsOf = (record: HandBackRecordWire, nameOf: (id?: string | null) => string): V2HandBackStep[] => {
+  const steps: V2HandBackStep[] = [];
+  const agent = nameOf(record.authorAgentUserId) || '';
+  const reviewer = nameOf(record.reviewerUserId);
+  const ruled = (accept: V2HandBackStep['kind'], refuse: V2HandBackStep['kind'], ruling: HandBackRulingWire) => ({
+    kind: ruling.verdict === 'Accept' ? accept : refuse,
+    name: nameOf(ruling.byUserId) || reviewer,
+    ...(ruling.reason ? { reason: ruling.reason } : {}),
+  });
+  steps.push({ kind: 'asked', name: nameOf(record.asked?.requesterUserId) });
+  if (record.planRuling?.verdict) steps.push(ruled('planAccepted', 'planRefused', record.planRuling));
+  else if (record.status === 'plan_sent') steps.push({ kind: 'planSent', name: reviewer });
+  if (record.handedBackAt || RESULT_STATUSES.has(record.status)) steps.push({ kind: 'handedBack', name: agent });
+  if (record.handbackRuling?.verdict) steps.push(ruled('accepted', 'refused', record.handbackRuling));
+  else if (record.status === 'handed_back') steps.push({ kind: 'waiting', name: reviewer });
+  if (record.status === 'withdrawn') {
+    const by = record.withdrawnBy;
+    steps.push({
+      kind: 'withdrawn',
+      name: by?.kind === 'agent' ? agent : nameOf(by?.userId),
+      ...(by?.reason ? { reason: by.reason } : {}),
+    });
+  }
+  return steps;
+};
 
 /** A GET /api/pods/:podId/hand-backs record, as one card stage shows it. */
 export const toHandBackView = (
   record: HandBackRecordWire,
   people: Record<string, string>,
   stage: string | undefined,
+  context: HandBackChainContext = {},
 ): V2HandBackView => {
+  const names = context.names || {};
+  // The label people read first (F645), then the handle.
+  const nameOf = (id?: string | null): string => (id ? names[id] || people[id] || '' : '');
   const provenance = record.asked?.provenance;
+  const chain = chainOf(record, context.byId || new Map([[record.id, record]]));
   return {
     status: record.status,
     stage: stage === 'result' ? 'result' : 'plan',
     asked: {
       text: record.asked?.text || '',
       provenance: provenance === 'message' || provenance === 'task' ? provenance : 'owner',
-      requesterName: people[String(record.asked?.requesterUserId || '')] || undefined,
+      requesterName: nameOf(record.asked?.requesterUserId) || undefined,
     },
     plan: record.plan?.text || undefined,
     changed: record.changed || null,
     checked: record.checked || null,
     unverified: record.unverified || null,
     nextAgent: record.next?.agentName || undefined,
+    // Never the runtime agentName when a label is known (agentIdentityService).
+    // The label people read; never the runtime name (openclaw, claude-code).
+    // Without the agent's user row, a named instance is the next best label.
+    agentName: nameOf(record.authorAgentUserId)
+      || (record.instanceId && record.instanceId !== 'default' ? record.instanceId : undefined),
+    ownerName: nameOf(record.ownerInstalledBy) || nameOf(record.ownerUserId) || undefined,
+    reviewerName: nameOf(record.reviewerUserId) || undefined,
+    isRedo: Boolean(record.supersedes),
+    history: chain.map((item) => ({ id: item.id, current: item.id === record.id, steps: stepsOf(item, nameOf) })),
   };
 };
 

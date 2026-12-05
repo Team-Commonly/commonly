@@ -4474,6 +4474,45 @@ body.modern-ui.v2-canvas {
   font: 500 11px/14px var(--v2-font-mono);
 }
 .v2-decision-card__handback-provenance { color: var(--v2-text-secondary); font-size: 12px; }
+/* F687: "<agent> for <owner>", the redo mark, and the chain of attempts. */
+.v2-decision-card__handback-for,
+.v2-decision-card__handback-redo {
+  margin: -6px 0 0;
+  min-width: 0;
+  color: var(--v2-text-secondary);
+  font: 400 12px/18px var(--v2-font);
+  overflow-wrap: anywhere;
+}
+.v2-decision-card__handback-redo { color: var(--v2-accent-text); font-weight: 500; }
+.v2-decision-card__history {
+  display: grid;
+  gap: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--v2-border-soft);
+  min-width: 0;
+  color: var(--v2-text-primary);
+  font: 400 13px/19px var(--v2-font);
+  overflow-wrap: anywhere;
+}
+.v2-decision-card__history p { margin: 0; }
+.v2-decision-card__history > summary {
+  cursor: pointer;
+  color: var(--v2-text-secondary);
+  font: 500 12px/18px var(--v2-font);
+}
+.v2-decision-card__history > summary:focus-visible { outline: 2px solid var(--v2-accent); outline-offset: 2px; border-radius: 3px; }
+.v2-decision-card__history > p { margin-top: 4px; }
+.v2-decision-card__attempts,
+.v2-decision-card__steps { margin: 0; padding: 0; list-style: none; }
+.v2-decision-card__steps { padding-left: 12px; }
+.v2-decision-card__attempts > li { margin-top: 6px; }
+.v2-decision-card__attempts .v2-decision-card__handback-label { margin-top: 0; }
+.v2-decision-card__attempt-here {
+  margin-left: 6px;
+  color: var(--v2-accent-text);
+}
+.v2-decision-card__steps > li { font-size: 12px; line-height: 18px; color: var(--v2-text-primary); }
+.v2-decision-card__step-reason { color: var(--v2-text-secondary); }
 .v2-decision-card__reason {
   display: grid;
   gap: 4px;

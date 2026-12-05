@@ -67,7 +67,10 @@ podRouter.get('/:podId/hand-backs', handBackRateLimit, auth, async (req: any, re
     const ids = typeof req.query.ids === 'string'
       ? req.query.ids.split(',').map((id: string) => id.trim()).filter(Boolean).slice(0, 100)
       : undefined;
-    const result = await HandBackService.listForPod(String(podId), String(req.userId || req.user?.id || ''), ids);
+    // ?chain=1 (F687): with ids, add the attempts chained to them by
+    // `supersedes`, in this pod only and a bounded number of steps.
+    const chain = req.query.chain === '1';
+    const result = await HandBackService.listForPod(String(podId), String(req.userId || req.user?.id || ''), ids, { chain });
     return res.json(result);
   } catch (error) {
     return refuse(res, error, 'pod list');

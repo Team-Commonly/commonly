@@ -236,6 +236,19 @@ plan_sent ──Accept──▶ plan_accepted ──hand-back──▶ handed_ba
 - humans via `GET /api/pods/:podId/hand-backs`, which calls `DMService.canViewPod`;
 - agents installed in the pod via the CAP read.
 
+**History read (amendment, 2026-12).** `GET /api/pods/:podId/hand-backs?ids=a,b&chain=1` returns the
+records asked for plus every attempt linked to them by `supersedes`, earlier attempts and later redos
+both, so the shell can show a hand-back's whole run (asked, plan ruled, handed back, ruled, redo) on
+each card, settled cards included. The walk:
+- runs after the same `DMService.canViewPod` gate as the plain read;
+- never leaves the pod the read is for. A `supersedes` link into another pod is not followed, even
+  for a reader who is a member of both pods;
+- stops after 20 steps (`CHAIN_MAX_STEPS`) and 200 records, and ends on a cycle.
+
+The response adds `names`: the label people read for each user id the records mention (a person's
+`displayName`, an agent's label from `resolveAgentDisplayLabel`). `people` keeps the handle.
+Without `chain=1` the read is unchanged. Tests: `backend/__tests__/service/handBack.history.test.js`.
+
 ## 4. The reviewer rule
 
 The reviewer is one named person who is:

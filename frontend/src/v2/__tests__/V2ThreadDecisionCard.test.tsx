@@ -491,7 +491,7 @@ describe('V2Thread decision cards', () => {
     expect(await screen.findByText('Requester: alice, who created the task.')).toBeInTheDocument();
     // Review note 8: the record is read by id, not found in the newest page.
     expect(mockGet).toHaveBeenCalledWith('/api/pods/pod-1/hand-backs', expect.objectContaining({
-      params: { ids: 'hb-1' },
+      params: { ids: 'hb-1', chain: '1' },
     }));
     expect(screen.getByText('Pin the clock.')).toBeInTheDocument();
     expect(screen.getByLabelText('Your reason (required)')).toBeInTheDocument();
@@ -532,5 +532,105 @@ describe('V2Thread decision cards', () => {
     expect(await screen.findByText('Requester: name-hb-100, who created the task.')).toBeInTheDocument();
     expect(screen.getByText('Plan for hb-100')).toBeInTheDocument();
     expect(batches.slice(0, 2).map((ids) => ids.length)).toEqual([100, 1]);
+  });
+
+  // F687: a ruled hand-back card keeps its record instead of collapsing into
+  // the reviewer's ruling reply, and its history reaches the earlier attempt.
+  test('a ruled hand-back card stays a card with its record, its ruling and its history', async () => {
+    const settled = {
+      id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',
+      actorName: 'claude-code', title: 'Result: fix the flaky login test',
+      options: [{ label: 'Accept' }, { label: 'Refuse' }],
+      subject: { type: 'hand_back', id: 'hb-2', stage: 'result' },
+      status: 'ruled', ruling: {
+        value: 'Refuse', reason: 'Fix the race, not the clock', by: 'bea', byName: 'Bea',
+        messageId: 'ruling-42', at: '2026-12-01T14:00:00.000Z',
+      },
+    };
+    const ruled = (verdict, reason) => ({ verdict, reason, byUserId: 'bea', at: '2026-12-01T10:00:00.000Z' });
+    const base = {
+      authorAgentUserId: 'agent-claude', agentName: 'claude-code', ownerInstalledBy: 'alice', ownerUserId: null,
+      reviewerUserId: 'bea', asked: { text: 'Fix the flaky login test', provenance: 'message', requesterUserId: 'carl' },
+      withdrawnBy: null,
+    };
+    mockGet.mockImplementation((url, config) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [settled] } });
+      if (url === '/api/pods/pod-1/hand-backs') {
+        expect(config?.params).toEqual({ ids: 'hb-2', chain: '1' });
+        return Promise.resolve({ data: {
+          handBacks: [
+            { ...base, id: 'hb-2', status: 'refused', supersedes: 'hb-1', createdAt: '2026-12-01T12:00:00.000Z',
+              plan: { text: 'Find the race in the session refresh.' }, planRuling: ruled('Accept', 'Go'),
+              handedBackAt: '2026-12-01T13:00:00.000Z', handbackRuling: ruled('Refuse', 'Fix the race, not the clock'),
+              changed: [{ kind: 'pr', ref: 'https://example.com/pull/8' }], checked: [{ what: 'spec', how: 'ran it' }], unverified: [] },
+            { ...base, id: 'hb-1', status: 'plan_refused', supersedes: null, createdAt: '2026-12-01T09:00:00.000Z',
+              plan: { text: 'Pin the clock.' }, planRuling: ruled('Refuse', 'Pinning hides the race'), handbackRuling: null, handedBackAt: null },
+          ],
+          people: { alice: 'alice', bea: 'bea', carl: 'carl', 'agent-claude': 'botclaude' },
+          names: { alice: 'Alice Wu', bea: 'Bea', carl: 'Carl', 'agent-claude': 'Scribe' },
+        } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    const card = await screen.findByTestId('decision-card');
+    expect(await within(card).findByText('Scribe for Alice Wu')).toBeInTheDocument();
+    expect(within(card).getByRole('status')).toHaveTextContent('Bea ruled: Refuse. Fix the race, not the clock');
+    expect(within(card).getByText('Find the race in the session refresh.')).toBeInTheDocument();
+    expect(within(card).getByText('Redo of an earlier attempt')).toBeInTheDocument();
+    const history = within(card).getByTestId('handback-history');
+    expect(history).toHaveTextContent('Plan refused by Bea');
+    expect(history).toHaveTextContent('“Pinning hides the race”');
+    expect(screen.queryByTestId('decision-ruling-row')).not.toBeInTheDocument();
+  });
+
+  test('a ruled card that is not a hand-back still becomes the ruling', async () => {
+    const settled = {
+      id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',
+      title: 'Choose the workspace cutover', options: [{ label: 'Ship it' }, { label: 'Wait' }],
+      status: 'ruled', ruling: { value: 'Ship it', by: 'Lily', messageId: 'ruling-42', at: '2026-09-05T12:01:00.000Z' },
+    };
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [settled] } });
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    expect(await screen.findByTestId('decision-ruling-row')).toHaveTextContent('Ship it');
+    expect(screen.queryByTestId('decision-card')).not.toBeInTheDocument();
+    expect(mockGet).not.toHaveBeenCalledWith('/api/pods/pod-1/hand-backs', expect.anything());
+  });
+
+  test('a ruled hand-back whose record cannot be read falls back to the ruling', async () => {
+    const settled = {
+      id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',
+      actorName: 'claude-code', title: 'Result: fix the flaky login test',
+      options: [{ label: 'Accept' }, { label: 'Refuse' }],
+      subject: { type: 'hand_back', id: 'hb-2', stage: 'result' },
+      status: 'ruled', ruling: { value: 'Accept', by: 'bea', byName: 'Bea', messageId: 'ruling-42', at: '2026-12-01T14:00:00.000Z' },
+    };
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [settled] } });
+      if (url === '/api/pods/pod-1/hand-backs') return Promise.reject(new Error('Hand-backs need PostgreSQL'));
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    expect(await screen.findByTestId('decision-ruling-row')).toHaveTextContent('Accept');
+    expect(screen.queryByTestId('decision-card')).not.toBeInTheDocument();
+    expect(mockGet).toHaveBeenCalledWith('/api/pods/pod-1/hand-backs', expect.anything());
   });
 });
