@@ -1551,7 +1551,19 @@ describe('performRun — a seat with no machine row reports its turns by code on
     } finally { run.handle.stop(); }
   });
 
-  test('a seat that reports as a machine runner, or isn\'t asked to, sends no turn report', async () => {
+  // pi exits 0 on a refused route: the spawn completed, the turn did not.
+  test('a refused route is reported as failed, by its code, and never as completed', async () => {
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const spawn = jest.fn().mockResolvedValue({ text: '', upstream: { status: 401, detail: `expired (${MARKER})` } });
+    const run = startRun({ spawn, reportTurns: true });
+    try {
+      await drainMicrotasks();
+      // Exactly this body, so nothing of the refusal's detail rides along.
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: 'login' }]);
+    } finally { run.handle.stop(); }
+  });
+
+  test('a seat that isn\'t asked to sends no turn report', async () => {
     const quiet = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
     const run = startRun({ spawn: jest.fn().mockRejectedValue(crash()) });
     try {

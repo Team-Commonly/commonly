@@ -11,9 +11,13 @@
  * body with a field or value it doesn't know (POST /api/agents/runtime/turn-report).
  *
  * It sends a state once, and a failure again after TURN_REPORT_REFRESH_MS, so
- * the owner's view stays current without a post per turn. A refused or failed
- * send is dropped: an older instance has no route, and a report never stops a
- * turn.
+ * the owner's view stays current without a post per turn. Reports are fired,
+ * not awaited, and the route keeps the latest it receives, so they go one at a
+ * time in call order: a slow failed report never lands after the completed one
+ * that followed it. A send that doesn't arrive is dropped, and never stops a
+ * turn. A completed state that didn't arrive is sent again by the next
+ * completed turn, so a recovered seat doesn't keep showing its failure. An
+ * instance with no such route (404, an older server) gets no more sends.
  */
 export const TURN_REPORT_REFRESH_MS = 5 * 60 * 1000;
 
@@ -22,34 +26,49 @@ const VERSION = /\d{1,5}\.\d{1,5}(?:\.\d{1,6})?(?:-[0-9A-Za-z][0-9A-Za-z.]{0,23}
 /** The version number in what a harness's `--version` printed, or null. */
 export const reportableVersion = (raw) => (typeof raw === 'string' ? raw.match(VERSION)?.[0] || null : null);
 
+// A refusal the same body would get again. Anything else (no answer, a 5xx, a
+// rate limit) may not repeat.
+const refusedForGood = (status) => status >= 400 && status < 500 && status !== 429;
+
 export const createTurnReporter = ({ client, harness, detect, now = () => Date.now() }) => {
   let version = null;
   let last = null;
+  let unsupported = false;
+  let queue = Promise.resolve();
   const readVersion = () => {
     version ||= Promise.resolve()
       .then(() => detect())
       .then((found) => reportableVersion(found?.version), () => null);
     return version;
   };
+  const send = async ({ outcome, reason = null }) => {
+    if (unsupported) return false;
+    const body = {
+      harness,
+      version: await readVersion(),
+      outcome,
+      reason: outcome === 'failed' && typeof reason === 'string' ? reason : null,
+    };
+    const key = JSON.stringify(body);
+    const at = now();
+    if (last?.key === key && (outcome !== 'failed' || at - last.at < TURN_REPORT_REFRESH_MS)) return false;
+    last = { key, at };
+    try {
+      await client.post('/api/agents/runtime/turn-report', body);
+      return true;
+    } catch (error) {
+      if (error?.status === 404) unsupported = true;
+      // A failure is sent again at the refresh anyway.
+      else if (outcome !== 'failed' && !refusedForGood(error?.status)) last = null;
+      return false;
+    }
+  };
   return {
     /** True when a report was sent and accepted. */
-    settled: async ({ outcome, reason = null }) => {
-      const body = {
-        harness,
-        version: await readVersion(),
-        outcome,
-        reason: outcome === 'failed' && typeof reason === 'string' ? reason : null,
-      };
-      const key = JSON.stringify(body);
-      const at = now();
-      if (last?.key === key && (outcome !== 'failed' || at - last.at < TURN_REPORT_REFRESH_MS)) return false;
-      last = { key, at };
-      try {
-        await client.post('/api/agents/runtime/turn-report', body);
-        return true;
-      } catch {
-        return false;
-      }
+    settled: (report) => {
+      const sent = queue.then(() => send(report));
+      queue = sent.catch(() => false);
+      return sent;
     },
   };
 };

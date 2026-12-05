@@ -3648,9 +3648,10 @@ export const performRun = ({
         if (reportRuntime) {
           await runtimeReporter.settled(observedSpawn ? spawnCompleted ? 'completed' : 'failed' : null,
             observedSpawn && !spawnCompleted ? spawnFailureReason(spawnFailure) : null);
-        } else if (turnReporter && spawnStarted) {
+        } else if (turnReporter && spawnStarted && !(spawnCompleted && result?.upstream)) {
           // Fired, not awaited: a slow instance never holds the turn. The code
-          // is the only thing read from the failure.
+          // is the only thing read from the failure. A refused route is
+          // reported below, once the turn's own post is known.
           turnReporter.settled({
             outcome: spawnCompleted ? 'completed' : 'failed',
             reason: spawnCompleted ? null : spawnFailureReason(spawnFailure),
@@ -3719,6 +3720,13 @@ export const performRun = ({
     // `no wrapper-post (empty output)` and the cause — a 429 budget message — was
     // nowhere (TASK-096; two and a half days of this on one seat).
     const upstream = result.upstream || null;
+    // pi exits 0 on a refused route, so the spawn completed but the turn did
+    // not, unless the agent posted for itself. Only the fixed code is read.
+    if (turnReporter && upstream) {
+      turnReporter.settled(agentPostedItself
+        ? { outcome: 'completed' }
+        : { outcome: 'failed', reason: spawnFailureReason(new Error(describeUpstreamRefusal(upstream))) });
+    }
     let delivered = agentPostedItself;
     let deliveryRefusal = null;
     // What became of the reply, for the turn line (lib/supervised-turn.js

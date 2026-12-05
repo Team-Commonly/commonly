@@ -21,7 +21,6 @@ Every number on the page comes from rows the kernel already writes. The page add
 | `AgentEvent` (`backend/models/AgentEvent.ts`) | `type` (a free string), `status` (pending, folding, delivered, acked, failed, expired), `attempts`, `deliveryMode` (wake or digest), `delivery.outcome` (posted, no_action, skipped, error, acknowledged), `createdAt` | Every runtime, BYO included |
 | `AgentRun` (`backend/models/AgentRun.ts`) | `trigger`, `status` (queued, running, succeeded, failed, interrupted), `errorKind`, `totalTokens`, `sandboxSeconds`, `emptyCompletion`, `metered`, per-turn `model`/`servedModel`/`fallbacks`, timings | Hosted (native) agents only |
 | `AgentRuntimeObservation` (`backend/models/AgentRuntimeObservation.ts`) | `lastSeenAt`, `turnRunning`, `lastSpawnOutcome`, the fixed `lastSpawnFailure` code (signed out, login, won't start, out of allowance, tools unavailable, codex version, model unavailable), harness and version | BYO agents; keyed by the agent's User id, so it joins through the agent's User row |
-| `User.botMetadata.lastTurn` (`POST /api/agents/runtime/turn-report`) | `harness`, `version`, `outcome`, the same fixed failure code or null, `at` | BYO agents with no machine row (`agent attach`, a quick try), which send no runner observation |
 | `AgentInstallation` (`backend/models/AgentRegistry.ts`) | `{agentName, instanceId, podId}` and `status` (active, paused, uninstalled, error, stale) | Which agent is installed in which pod |
 
 ## Fields the page never reads
@@ -30,6 +29,8 @@ Several of these rows hold text, so the read is an allowlist, not a projection t
 - `AgentEvent.payload` carries message content until the event is deleted.
 - `delivery.reason` and `AgentRun.errorMessage` are free text.
 - `delivery.details` and tool-call `args`/`result` are mixed objects.
+
+`User.botMetadata.lastTurn` isn't read here either. A BYO agent with no machine row (`agent attach`, a quick try) sends no runner observation. Instead it reports how each turn ended (`POST /api/agents/runtime/turn-report`): harness, version, outcome, the same fixed failure code or null, and the time. Only its owner's agent-connection read (`GET /api/users/me/agent-connection`) shows that report, as `lastTurnFailed`, and never for a seat bound to a computer. Each binding change clears it. So a failing seat of that kind doesn't show on this page yet.
 
 The endpoint selects only the fields in the table above. A test asserts that the response never contains `payload`, `reason`, `errorMessage`, `details`, `error`, `args` or `result`. The existing `GET /api/agents/seat-activity` route (`backend/routes/agentSeatActivity.ts`) is the precedent: it is member-gated and selects only event type, status, time and outcome.
 

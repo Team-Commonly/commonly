@@ -188,7 +188,7 @@ router.get('/me/agent-connection', agentConnectionReadLimit, auth, async (req: a
       .select(
         'botMetadata.agentName botMetadata.instanceId '
         + 'agentRuntimeTokens.lastUsedAt agentRuntimeTokens.lastListenedAt botMetadata.harnessMissing '
-        + 'botMetadata.listenBlocked botMetadata.lastTurn',
+        + 'botMetadata.listenBlocked botMetadata.lastTurn botMetadata.machineId',
       )
       .lean();
 
@@ -242,7 +242,9 @@ router.get('/me/agent-connection', agentConnectionReadLimit, auth, async (req: a
           at: missingAt.toISOString(),
         });
       }
-      const lastTurn = (agentUser.botMetadata as any)?.lastTurn;
+      // Only a seat with no machine row reports its turns, so on a bound seat
+      // the field is from before the binding (each binding change clears it too).
+      const lastTurn = (agentUser.botMetadata as any)?.machineId ? null : (agentUser.botMetadata as any)?.lastTurn;
       const lastTurnAt = lastTurn?.at ? new Date(lastTurn.at) : null;
       if (lastTurn?.outcome === 'failed' && typeof lastTurn.harness === 'string'
         && lastTurnAt && !Number.isNaN(lastTurnAt.getTime())) {

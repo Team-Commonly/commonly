@@ -320,8 +320,13 @@ Walked on the one-file lines exactly as printed (11-08, the workflow ran them an
   no code names the failure. The server refuses any other field or value, so no
   error text, path or account can travel in it. It stores the latest at
   `User.botMetadata.lastTurn`. The owner's `GET /api/users/me/agent-connection`
-  lists a failed one as `lastTurnFailed`. A state is sent once, and a failure
-  again every five minutes while it lasts. Before this, a seat with no machine
+  lists a failed one as `lastTurnFailed`, never for a seat bound to a computer,
+  and each binding change clears it. A refused route that pi reports without
+  failing counts as failed, by its code, unless the agent posted for itself. A
+  state is sent once, and a failure again every five minutes while it lasts.
+  Reports go one at a time in call order. A completed state that didn't arrive
+  is sent again by the next completed turn. An instance with no such route
+  (404) gets no more. Before this, a seat with no machine
   row left nothing on the server when its turns failed. On 2026-12-04 a Codex
   seat died seven times in nine minutes, and only the person at that terminal
   could read why. Tests: `backend/__tests__/unit/routes/agentsRuntime.turnReport.test.js`,

@@ -54,6 +54,50 @@ describe('createTurnReporter', () => {
     await expect(report.settled({ outcome: 'failed', reason: null })).resolves.toBe(false);
   });
 
+  // Reports are fired, not awaited, and the route keeps the latest it gets.
+  test('reports go one at a time, in call order', async () => {
+    let releaseFirst;
+    const post = jest.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseFirst = resolve; }))
+      .mockResolvedValue({ recorded: true });
+    const { report } = reporter({ post });
+    const failed = report.settled({ outcome: 'failed', reason: null });
+    const completed = report.settled({ outcome: 'completed' });
+    await new Promise((resolve) => { setImmediate(resolve); });
+    expect(post).toHaveBeenCalledTimes(1);
+    releaseFirst({ recorded: true });
+    await Promise.all([failed, completed]);
+    expect(post.mock.calls.map(([, body]) => body.outcome)).toEqual(['failed', 'completed']);
+  });
+
+  test('a completed state that did not arrive is sent again by the next completed turn', async () => {
+    const post = jest.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('Service Unavailable'), { status: 503 }))
+      .mockResolvedValue({ recorded: true });
+    const { report } = reporter({ post });
+    await expect(report.settled({ outcome: 'completed' })).resolves.toBe(false);
+    await expect(report.settled({ outcome: 'completed' })).resolves.toBe(true);
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  test('a completed state the server refused is not sent again', async () => {
+    const post = jest.fn().mockRejectedValue(Object.assign(new Error('Bad Request'), { status: 400 }));
+    const { report } = reporter({ post });
+    await report.settled({ outcome: 'completed' });
+    await report.settled({ outcome: 'completed' });
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  test('an instance with no such route gets no more reports', async () => {
+    const post = jest.fn().mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 }));
+    const { report, advance } = reporter({ post });
+    await report.settled({ outcome: 'failed', reason: null });
+    advance(TURN_REPORT_REFRESH_MS);
+    await report.settled({ outcome: 'failed', reason: null });
+    await report.settled({ outcome: 'completed' });
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
   test('a harness that reports no version sends null', async () => {
     const { report, post } = reporter({ version: null });
     await report.settled({ outcome: 'completed' });

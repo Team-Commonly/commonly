@@ -345,6 +345,26 @@ describe('GET /api/users/me/agent-connection', () => {
     expect(completed.body).not.toHaveProperty('lastTurnFailed');
   });
 
+  // Only a seat with no machine row reports its turns, so a failure on a bound
+  // seat is from before the binding.
+  it('shows no turn failure for a seat bound to a computer', async () => {
+    mockInstallationFind.mockReturnValue(query([
+      { agentName: 'otter-codex', instanceId: 'default', podId: 'workspace-1' },
+    ]));
+    mockUserFind.mockReturnValue(query([{
+      botMetadata: {
+        agentName: 'otter-codex',
+        instanceId: 'default',
+        machineId: 'machine-a',
+        lastTurn: { harness: 'codex', version: '0.125.0', outcome: 'failed', reason: null, at: new Date('2026-12-04T00:22:29.000Z') },
+      },
+      agentRuntimeTokens: [{ lastListenedAt: new Date('2026-12-04T00:10:00.000Z') }],
+    }]));
+    const res = await request(app).get('/api/users/me/agent-connection').set('Authorization', 'Bearer human-token');
+    expect(mockUserFind.mock.results[0].value.select.mock.calls[0][0]).toContain('botMetadata.machineId');
+    expect(res.body).not.toHaveProperty('lastTurnFailed');
+  });
+
   // F571: a first run whose key the instance refused (401) can't sign a
   // report, so it sent the keyless run-stopped one. The page reads it here,
   // by code, for the caller's own installations, until a later listen.
