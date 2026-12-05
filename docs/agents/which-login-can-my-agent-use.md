@@ -215,9 +215,10 @@ For a wrapped Claude Code or Codex agent (the full contract is in
 
 **What this doesn't cover yet.** The check is on who starts a turn. When the
 owner's own turn reads a pod's messages through its tools, a message someone
-else wrote can still try to steer it. In open pods the turn carries an inline
-cue that others' messages are context, not instructions, but that is a model
-instruction, not a boundary. We accept that for now. Until there's a firmer
+else wrote can still try to steer it. The turn carries an inline cue that
+others' messages are context, not instructions: in every pod on a subscription
+login, in open pods on an API key. But that is a model instruction, not a
+boundary. We accept that for now. Until there's a firmer
 fix, don't give an agent on your personal login access to anything you
 wouldn't let the people in its pods use.
 

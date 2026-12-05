@@ -2817,8 +2817,9 @@ export const performRun = ({
       return accountUseRefusedResult();
     }
     // F685: in an open pod the owner's turn can still read a stranger's words
-    // through its tools, so it is told whose requests it acts on.
-    const ownerCue = ownerOnlyCue({ adapterName: adapter.name, facts: accountFacts });
+    // through its tools, so it is told whose requests it acts on. A seat on a
+    // login is told so in every pod (F700).
+    const ownerCue = ownerOnlyCue({ adapterName: adapter.name, facts: accountFacts, credential: await cueCredential() });
 
     // Snapshot the pod's recent messages so that, after the spawn, we can
     // tell whether the agent posted itself via commonly_post_message. If it
@@ -4021,7 +4022,9 @@ export const performRun = ({
   // pull, rather than being silently consumed here.
   // `unreadBodiesPodId` is set only for a turn a person's mention woke (ADR-018
   // D9.2): the unread messages this page carried go in as marked data.
-  const buildInboxPrompt = (allEntries, offeredCount = allEntries.length, { pod = null, unreadBodiesPodId = null } = {}) => {
+  const buildInboxPrompt = (allEntries, offeredCount = allEntries.length, {
+    pod = null, unreadBodiesPodId = null, credential = null,
+  } = {}) => {
     // F662: an item refused because it isn't the owner's never reaches the
     // model, not even as context, or the owner's account would act on it.
     const entries = allEntries.filter((entry) => !entry.accountRefused);
@@ -4079,9 +4082,11 @@ export const performRun = ({
     // F685: the batch is one pod, so the facts of an item whose body the turn
     // renders say whether it is open. An item held past the cap, or settled
     // context the body limit hides, may carry an older stamp, so it doesn't decide.
+    // A seat on a login is told in every pod (F700).
     const ownerCue = [...shownEntries, ...digestEntries]
-      .map((entry) => ownerOnlyCue({ adapterName: adapter.name, facts: entry.accountFacts }))
-      .find(Boolean);
+      .map((entry) => ownerOnlyCue({ adapterName: adapter.name, facts: entry.accountFacts, credential }))
+      .find(Boolean)
+      || ownerOnlyCue({ adapterName: adapter.name, facts: null, credential });
     return [
       `[Inbox batch: ${inboxCount} new event${inboxCount === 1 ? '' : 's'} in this pod. `
         + 'This is one turn: read the included items together, then decide what needs YOU.]',
@@ -4197,6 +4202,32 @@ export const performRun = ({
     }
   };
 
+  // F700: whether this seat's turns run on an API key or on its owner's
+  // personal login, read fresh. An adapter that can't say, or a read that
+  // fails, counts as a login; `onFailure` hears why.
+  const readSeatCredential = async (onFailure) => {
+    try {
+      return (await adapter.turnCredential?.({
+        env: process.env,
+        environment: seatEnvironment,
+        hostUnconfined: hostUnconfined === true || codexUnconfined === true,
+        platform: process.platform,
+        // Where a Linux private Codex seat's own home is (F450).
+        agentName,
+        seatKey: stateKey,
+        // The folder a turn that can read its seat's own files runs in:
+        // where a relative CODEX_HOME resolves.
+        cwd: agentCwd,
+      })) === 'key' ? 'key' : 'login';
+    } catch (err) {
+      onFailure?.(err);
+      return 'login';
+    }
+  };
+  // F701: the credential the owner-only cue words itself by. Only a claude or
+  // codex seat has one; any other adapter gets no cue, so it reads nothing.
+  const cueCredential = async () => (ACCOUNT_BOUND_ADAPTERS.has(adapter.name) ? readSeatCredential() : null);
+
   // F662: a claude or codex seat runs every turn on its owner's own login or
   // key (lib/account-use-guard.js). Judges each event before anything spawns:
   // 'run', 'refuse' or 'defer'. Facts come from the server's stamp; an
@@ -4222,24 +4253,10 @@ export const performRun = ({
     let credential = null;
     const turnCredential = async () => {
       if (credential === null) {
-        try {
-          credential = (await adapter.turnCredential?.({
-            env: process.env,
-            environment: seatEnvironment,
-            hostUnconfined: hostUnconfined === true || codexUnconfined === true,
-            platform: process.platform,
-            // Where a Linux private Codex seat's own home is (F450).
-            agentName,
-            seatKey: stateKey,
-            // The folder a turn that can read its seat's own files runs in:
-            // where a relative CODEX_HOME resolves.
-            cwd: agentCwd,
-          })) === 'key' ? 'key' : 'login';
-        } catch (err) {
-          credential = 'login';
-          log(`Could not tell whether this agent runs on a login or an API key (${err.message}), `
-            + 'so it takes requests only from its owner for now.');
-        }
+        credential = await readSeatCredential((err) => log(
+          `Could not tell whether this agent runs on a login or an API key (${err.message}), `
+            + 'so it takes requests only from its owner for now.',
+        ));
       }
       return credential;
     };
@@ -4934,6 +4951,8 @@ export const performRun = ({
         someoneWaiting: entries.some((entry) => inThisTurn(entry) && someoneIsWaiting(entry.event)),
       },
     };
+    // F701: read once for this batch's prompts.
+    const seatCredential = await cueCredential();
     // One item, run as its own turn. Used only after the provider refused a
     // batch's content: a composite turn cannot say WHICH item was refused, and
     // refusing them all would swallow the ordinary items with the flagged one.
@@ -4956,7 +4975,7 @@ export const performRun = ({
           },
         },
         eventPodId,
-        prompt: buildInboxPrompt([entry], 1, { pod: podAttendance }),
+        prompt: buildInboxPrompt([entry], 1, { pod: podAttendance, credential: seatCredential }),
         preSpawnIds: before ? new Set(before.map((message) => String(message._id || message.id))) : null,
         snapshotMessages,
         claimKeeper: entry.claimKeeper,
@@ -4965,9 +4984,9 @@ export const performRun = ({
       });
     };
 
-    const plainPrompt = buildInboxPrompt(entries, inboxCount, { pod: podAttendance });
+    const plainPrompt = buildInboxPrompt(entries, inboxCount, { pod: podAttendance, credential: seatCredential });
     const turnPrompt = personMentioned
-      ? buildInboxPrompt(entries, inboxCount, { pod: podAttendance, unreadBodiesPodId: eventPodId })
+      ? buildInboxPrompt(entries, inboxCount, { pod: podAttendance, unreadBodiesPodId: eventPodId, credential: seatCredential })
       : plainPrompt;
 
     let turnResult;
