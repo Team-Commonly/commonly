@@ -455,7 +455,7 @@ describe('Claude Code waiting on its updated terms (F694)', () => {
     ['the dated wording', `claude exited 1: ${DATED}`],
     ['the wording after stderr, before the failed result', `claude exited with code 1: ${IN_TERMINAL} | ${IN_TERMINAL}`],
     ['the wording as the failed result, after other stderr', `claude exited with code 1: (node:123) a warning | ${ON_WEB}`],
-    ['a curly apostrophe', `claude exited with code 1: ${IN_TERMINAL.replace("'", '’')}`],
+    ['a curly apostrophe', `claude exited with code 1: ${IN_TERMINAL.replaceAll("'", '’')}`],
   ])('is its own cause on %s, and the line names the fix without quoting it', (_label, message) => {
     const notice = cantAnswerNotice(new Error(message));
     expect(notice).toEqual({ cause: 'claude-terms', text: CLAUDE_TERMS_NOTICE });
