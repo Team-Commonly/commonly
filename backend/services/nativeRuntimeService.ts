@@ -2872,6 +2872,7 @@ export async function runAgent(
   // none of the install's keys.
   const spendCap = spendCapOf(installedCfg);
   let spentToday = 0;
+  let spendScope: Record<string, unknown> = {};
   const tellOwnerOfSpendCap = async (): Promise<void> => {
     const ownerId = installation.installedBy ? String(installation.installedBy) : '';
     if (!ownerId || spendCap === null) return;
@@ -2916,13 +2917,14 @@ export async function runAgent(
       // An aggregate doesn't cast, so the pod id is cast here.
       const podKey = mongoose.Types.ObjectId.isValid(String(installation.podId))
         ? new mongoose.Types.ObjectId(String(installation.podId)) : installation.podId;
-      spentToday = await agentSpendForDay({
+      spendScope = {
         agentName,
         instanceId,
         ...(hostedNative
           ? (installation.installedBy ? { userId: String(installation.installedBy) } : {})
           : { podId: podKey }),
-      });
+      };
+      spentToday = await agentSpendForDay(spendScope);
     } catch (err) {
       await tellAddressedPerson(hostedNative ? HOSTED_RUN_FAILED_LINE : NATIVE_RUN_FAILED_LINE);
       return failedResult('', 'spend_cap_check_failed', `spend cap count failed (failing closed): ${(err as Error).message}`);
@@ -3251,6 +3253,11 @@ export async function runAgent(
     && run.totalTokens + tokensAhead < MAX_TOKENS
   );
   let finalMessage: string | undefined;
+  // F695: the UTC day this run's spend is counted against, and where that
+  // day's share of its calls and searches starts.
+  let spendDay = new Date().toISOString().slice(0, 10);
+  let spendTurnsFrom = 0;
+  let spendSearchesFrom = 0;
   let turnIndex = 0;
   let postedViaTool = false;
   let modelFailureReason: string | undefined;
@@ -3535,13 +3542,30 @@ export async function runAgent(
         break;
       }
       // F695: stop before a call that would take the day past the spend cap.
-      // The next call reads at least as much as the last one did, so it is
-      // priced as the last one. Sandbox seconds are known only at the end.
+      // The day's spend is read again, leaving this run out, so runs in other
+      // pods count as they go; this run's own calls are added from memory. The
+      // next call reads at least as much as the last one did, so it is priced
+      // as the last one. Sandbox seconds are known only at the end. A failed
+      // read keeps the last count. Past midnight UTC, only this run's calls
+      // from the new day count.
       if (spendCap !== null && run.turns.length) {
         // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-        const { turnCostUsd, WEB_SEARCH_USD } = require('./spendAlarmService');
+        const { agentSpendForDay, turnCostUsd, WEB_SEARCH_USD } = require('./spendAlarmService');
+        const today = new Date().toISOString().slice(0, 10);
+        if (today !== spendDay) {
+          spendDay = today;
+          spendTurnsFrom = run.turns.length;
+          spendSearchesFrom = dispatchCtx.webSearches || 0;
+          spentToday = 0;
+        }
+        try {
+          spentToday = await agentSpendForDay({ ...spendScope, _id: { $ne: run._id } });
+        } catch (err) {
+          console.warn('[native-runtime] spend cap refresh failed, keeping the last count:', (err as Error).message);
+        }
         const costs: number[] = run.turns.map((turn: any) => turnCostUsd(turn));
-        const runCost = costs.reduce((sum, cost) => sum + cost, 0) + (dispatchCtx.webSearches || 0) * WEB_SEARCH_USD;
+        const runCost = costs.slice(spendTurnsFrom).reduce((sum, cost) => sum + cost, 0)
+          + ((dispatchCtx.webSearches || 0) - spendSearchesFrom) * WEB_SEARCH_USD;
         if (spentToday + runCost + costs[costs.length - 1] > spendCap) {
           run.status = 'failed';
           run.errorKind = 'spend_cap';

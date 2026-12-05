@@ -473,10 +473,12 @@ export const sweepStaleBlockedAttention = async (
 
 /**
  * F695 (ADR-023 A4): tell an install's owner its agent stopped at the daily
- * spend cap. One row a day per install (the source id carries the day), with
- * its email on first insert. Writing today's row closes the install's older
- * open ones, so a cap hit every day leaves one row, not a pile. Throws rather
- * than logs; the caller logs.
+ * spend cap. One row a day for what the cap counts (the source id is
+ * `<scope>:<day>`), with its email on first insert. Each hit moves the open
+ * row to the pod it happened in, because a hosted agent's row spans its pods
+ * and the queue shows a row only in a pod its reader is in. Writing a day's row
+ * leaves only the newest day's row open for that scope, so a cap hit every day
+ * leaves one row, not a pile. Throws rather than logs; the caller logs.
  */
 export const recordSpendCapHit = async (input: {
   podId: unknown;
@@ -500,17 +502,32 @@ export const recordSpendCapHit = async (input: {
     sourceCreatedAt: new Date(),
     emailRecipientId: String(input.recipientUserId),
   });
-  // The same install's earlier days: everything up to the last ':'.
-  const install = sourceId.slice(0, sourceId.lastIndexOf(':') + 1);
-  if (!install) return;
-  const escaped = install.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  await AttentionItem.updateOne(
+    { recipientUserId: input.recipientUserId, 'source.type': 'spend_cap', 'source.id': sourceId, status: 'open' },
+    { $set: { podId: input.podId, podName: input.podName, detail: compact(input.detail, 1000) } },
+  );
+  // The scope is everything up to the last ':', and the day is the rest.
+  const cut = sourceId.lastIndexOf(':');
+  if (cut < 1) return;
+  const scope = sourceId.slice(0, cut + 1);
+  const day = sourceId.slice(cut + 1);
+  const escaped = scope.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // One segment after the scope: a hosted agent's `agent:instance:` never
+  // matches a native row's `agent:instance:pod:day`.
+  const open = await AttentionItem.find({
+    recipientUserId: input.recipientUserId,
+    'source.type': 'spend_cap',
+    'source.id': { $regex: new RegExp(`^${escaped}[^:]+$`) },
+    status: 'open',
+  }).select('_id source.id').lean() as Array<{ _id: unknown; source?: { id?: string } }>;
+  // Only the newest day stays open (ISO dates sort as text). A call that
+  // waited past midnight closes its own late row, not the next day's.
+  const dayOf = (row: { source?: { id?: string } }) => String(row.source?.id || '').slice(scope.length);
+  const newest = open.reduce((max, row) => (dayOf(row) > max ? dayOf(row) : max), day);
+  const older = open.filter((row) => dayOf(row) < newest).map((row) => row._id);
+  if (!older.length) return;
   await AttentionItem.updateMany(
-    {
-      recipientUserId: input.recipientUserId,
-      'source.type': 'spend_cap',
-      'source.id': { $regex: new RegExp(`^${escaped}`), $ne: sourceId },
-      status: 'open',
-    },
+    { _id: { $in: older }, status: 'open' },
     { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'missed' } },
   );
 };

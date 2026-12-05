@@ -1,6 +1,7 @@
 // Agent install route — extracted from registry.js (GH#112)
 // Handles: POST /install
 const { copyInstallHandoffMemory } = require('../../services/installHandoffMemory');
+const { KERNEL_RUN_RUNTIME_TYPES } = require('../../services/configWriteGuard');
 const express = require('express');
 const { logOutboundFailure, ownErrorMessage } = require('../../utils/safeErrorLog');
 
@@ -1002,6 +1003,17 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // message by default (services/wakeDefaultService.ts).
     const wakeDefault = personAgentWakeDefault(installConfig);
     if (wakeDefault) Object.assign(installConfig, wakeDefault);
+
+    // F695 (ADR-023 A4): only an admin sets an install's spend cap, here as on
+    // PATCH (configWriteGuard). A non-admin's body can't set or lift it, and a
+    // reinstall over a stored row (a paused one is replaced whole) keeps the cap
+    // stored there. A hosted run reads this one key from the stored config.
+    if (KERNEL_RUN_RUNTIME_TYPES.has(effectiveRuntimeType) && !isAdminInstaller) {
+      delete installConfig.spendCapUsdPerDay;
+      const stored = await AgentInstallation.rowInPod(agentName, podId, normalizedInstanceId);
+      const storedConfig = stored?.config instanceof Map ? Object.fromEntries(stored.config) : (stored?.config || {});
+      if (storedConfig.spendCapUsdPerDay !== undefined) installConfig.spendCapUsdPerDay = storedConfig.spendCapUsdPerDay;
+    }
 
     const installationKey = { agentName: agentName.toLowerCase(), podId, instanceId: normalizedInstanceId };
     const previousRow = installsInProcess

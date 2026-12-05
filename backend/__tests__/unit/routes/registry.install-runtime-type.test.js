@@ -680,4 +680,53 @@ describe('registry install runtimeType fallback', () => {
       expect(AgentMessageService.postMessage).not.toHaveBeenCalled();
     });
   });
+
+  // F695 (ADR-023 A4): the spend cap is admin-only on install too, and a
+  // reinstall over a stored row keeps the cap stored there.
+  describe('the spend cap on install', () => {
+    const nativeInstall = async ({ role, config, stored }) => {
+      User.findById.mockReturnValue(buildSelectLeanChain({
+        username: 'installer', role, entitlements: { cloudAgents: true },
+      }));
+      AgentInstallation.rowInPod.mockResolvedValue(stored || null);
+      AgentRegistry.getByName.mockResolvedValue({
+        agentName: 'sample-agent',
+        displayName: 'Sample Agent',
+        description: 'Native first-party app',
+        latestVersion: '1.0.0',
+        manifest: persistedManifest({
+          name: 'sample-agent', version: '1.0.0', context: { required: [] },
+          runtime: { type: 'standalone', runtimeType: 'native' },
+        }),
+      });
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await installHandler({
+        body: { agentName: 'sample-agent', podId: 'a0000000000000000000000a', version: '1.0.0', config, scopes: [] },
+        user: { id: 'user-1', username: 'installer' },
+        userId: 'user-1',
+      }, res);
+      expect(res.status).not.toHaveBeenCalledWith(403);
+      expect(res.status).not.toHaveBeenCalledWith(500);
+      return AgentInstallation.install.mock.calls[AgentInstallation.install.mock.calls.length - 1][2].config;
+    };
+    afterEach(() => { AgentInstallation.rowInPod.mockResolvedValue(null); });
+
+    it('drops a cap a non-admin sends', async () => {
+      const config = await nativeInstall({ role: 'user', config: { spendCapUsdPerDay: 999 } });
+      expect(config).not.toHaveProperty('spendCapUsdPerDay');
+    });
+
+    it('keeps the stored cap when a non-admin reinstalls over a paused row, whatever the body says', async () => {
+      const stored = { status: 'paused', config: new Map([['spendCapUsdPerDay', 0.5], ['model', 'x']]) };
+      expect((await nativeInstall({ role: 'user', config: {}, stored })).spendCapUsdPerDay).toBe(0.5);
+      expect((await nativeInstall({ role: 'user', config: { spendCapUsdPerDay: 0 }, stored })).spendCapUsdPerDay)
+        .toBe(0.5);
+    });
+
+    it('lets an admin set it', async () => {
+      const stored = { status: 'paused', config: { spendCapUsdPerDay: 0.5 } };
+      expect((await nativeInstall({ role: 'admin', config: { spendCapUsdPerDay: 2 }, stored })).spendCapUsdPerDay)
+        .toBe(2);
+    });
+  });
 });
