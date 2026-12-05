@@ -102,7 +102,7 @@ a CLI that takes it is on npm.
 
 ## Code
 
-- `cli/src/lib/setup-report.js` — `createSetupReporter`, the `--code` reports; `backend/services/daemonSetupCode.ts` and `backend/models/DaemonSetupCode.ts` — the code and its reports; tests in `cli/__tests__/setup-report.test.mjs` and `backend/__tests__/service/daemonSetupCode.test.js`.
+- `cli/src/lib/setup-report.js` — `createSetupReporter`, the `--code` reports; `backend/services/daemonSetupCode.ts` and `backend/repositories/daemonSetupCodeRepository.ts` — the code and its reports, in the Postgres tables `daemon_setup_codes` and `daemon_setup_reports` (migration `0031`; a new code sweeps both past the week, and without Postgres a mint answers 503 `setup_code_store_unavailable` so the page keeps the plain line); tests in `cli/__tests__/setup-report.test.mjs` and `backend/__tests__/service/daemonSetupCode.test.js`.
 - `cli/src/lib/stable-install.js` — `ensureStableCliInstall` (idempotent install
   under `$HOME`), `nodeTooOld`, `orchestrateDaemonSetup` (the login → register →
   install sequence, side effects injected for tests).

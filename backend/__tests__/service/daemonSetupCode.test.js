@@ -5,14 +5,30 @@
  * fixed stages and stop reasons against it with no sign-in, which the owner's
  * page reads back.
  *
- * Real Mongo through the real routes: mint, report, read.
+ * Through the real routes: mint, report, read. People are real Mongo users;
+ * the codes and reports are the shipped migration on pg-mem (ADR-034 D4).
  */
+jest.mock('../../config/db-pg', () => {
+  // eslint-disable-next-line global-require
+  const { newDb } = require('pg-mem');
+  const { Pool } = newDb().adapters.createPg();
+  return { pool: new Pool() };
+});
+
+const fs = require('fs');
+const path = require('path');
 const request = require('supertest');
 const express = require('express');
 const mongoose = require('mongoose');
+const dbPg = require('../../config/db-pg');
 const { setupMongoDb, closeMongoDb, generateTestToken } = require('../utils/testUtils');
 const User = require('../../models/User');
-const DaemonSetupCode = require('../../models/DaemonSetupCode');
+
+const { pool } = dbPg;
+const MIGRATION = fs.readFileSync(path.join(__dirname, '../../config/migrations/0031_daemon_setup_codes.sql'), 'utf8');
+const DAY = 24 * 60 * 60 * 1000;
+const age = (code, ms) => pool.query('UPDATE daemon_setup_codes SET created_at = $2 WHERE code = $1', [code, new Date(Date.now() - ms)]);
+const reportRows = async (code) => (await pool.query('SELECT stage FROM daemon_setup_reports WHERE code = $1', [code])).rows;
 
 jest.mock('../../config/socket', () => ({ getIO: () => ({ to: () => ({ emit: jest.fn() }) }) }));
 
@@ -40,10 +56,14 @@ const read = (user, code) => request(app)
 // The CLI's call: no Authorization header at all.
 const report = (body) => request(app).post('/api/machines/setup-report').send(body);
 
-beforeAll(setupMongoDb);
+beforeAll(async () => {
+  await setupMongoDb();
+  await pool.query(MIGRATION);
+});
 afterAll(closeMongoDb);
 beforeEach(async () => {
-  await DaemonSetupCode.deleteMany({});
+  await pool.query('DELETE FROM daemon_setup_reports');
+  await pool.query('DELETE FROM daemon_setup_codes');
 });
 
 describe('the setup code', () => {
@@ -59,16 +79,43 @@ describe('the setup code', () => {
     expect(first.body.code).toMatch(/^[A-Za-z0-9_-]{16}$/);
     expect((await mint(sam)).body.code).toBe(first.body.code);
 
-    await DaemonSetupCode.updateOne(
-      { code: first.body.code },
-      { $set: { createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) } },
-    );
+    await age(first.body.code, 25 * 60 * 60 * 1000);
     const next = await mint(sam);
     expect(next.body.code).toMatch(/^[A-Za-z0-9_-]{16}$/);
     expect(next.body.code).not.toBe(first.body.code);
 
     const other = await mint(await person());
     expect(other.body.code).not.toBe(next.body.code);
+  });
+
+  it('a new code sweeps codes and reports past the week, and keeps younger ones', async () => {
+    const sam = await person();
+    const { code: old } = (await mint(sam)).body;
+    await report({ code: old, stage: 'started' });
+    await pool.query('UPDATE daemon_setup_reports SET at = $2 WHERE code = $1', [old, new Date(Date.now() - 8 * DAY)]);
+    await age(old, 8 * DAY);
+    const { code: young } = (await mint(await person())).body;
+    await report({ code: young, stage: 'started' });
+
+    const fresh = (await mint(sam)).body.code;
+    expect(fresh).not.toBe(old);
+    expect((await read(sam, old)).status).toBe(404);
+    expect(await reportRows(old)).toEqual([]);
+    expect(await reportRows(young)).toHaveLength(1);
+  });
+
+  it('on an instance without Postgres, minting answers 503 with its code, and a report is still 204', async () => {
+    const sam = await person();
+    const real = dbPg.pool;
+    dbPg.pool = null;
+    try {
+      const res = await mint(sam);
+      expect(res.status).toBe(503);
+      expect(res.body).toEqual({ code: 'setup_code_store_unavailable' });
+      expect((await report({ code: 'AAAAAAAAAAAAAAAA', stage: 'started' })).status).toBe(204);
+    } finally {
+      dbPg.pool = real;
+    }
   });
 });
 
@@ -138,10 +185,9 @@ describe('reports from setup, with no sign-in', () => {
   it('ignores a report for a code more than a week old', async () => {
     const sam = await person();
     const { code } = (await mint(sam)).body;
-    await DaemonSetupCode.updateOne({ code }, { $set: { createdAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000) } });
+    await age(code, 8 * DAY);
     await report({ code, stage: 'started' });
-    const row = await DaemonSetupCode.findOne({ code }).lean();
-    expect(row.reports).toEqual([]);
+    expect(await reportRows(code)).toEqual([]);
   });
 });
 

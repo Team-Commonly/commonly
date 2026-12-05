@@ -16,6 +16,7 @@ import { DUPLICATE_DAEMON_429_ERROR, win32RegistrationRefusal } from '../utils/d
 import {
   currentSetupCode, normalizeSetupReport, recordSetupReport, setupReportsFor,
 } from '../services/daemonSetupCode';
+import { SETUP_CODE_STORE_UNAVAILABLE } from '../repositories/daemonSetupCodeRepository';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const auth = require('../middleware/auth');
@@ -163,6 +164,10 @@ router.post('/setup-code', machineRateLimit, auth, async (req: AuthReq, res: exp
     if (!userId) return res.status(401).json({ message: 'Unauthorized' });
     return res.json({ code: await currentSetupCode(userId) });
   } catch (error) {
+    // An instance without Postgres has no setup codes; the page keeps the plain line.
+    if ((error as { code?: string })?.code === SETUP_CODE_STORE_UNAVAILABLE) {
+      return res.status(503).json({ code: SETUP_CODE_STORE_UNAVAILABLE });
+    }
     console.error('Error minting a setup code:', error);
     return res.status(500).json({ message: 'Server error' });
   }

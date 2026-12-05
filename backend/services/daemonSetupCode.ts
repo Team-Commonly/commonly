@@ -1,5 +1,11 @@
 import { randomBytes } from 'crypto';
-import DaemonSetupCode, { IDaemonSetupReport, SETUP_CODE_TTL_SECONDS } from '../models/DaemonSetupCode';
+import {
+  appendReport, findRecentCode, insertCode, reportsForOwner, SetupReport, sweepBefore,
+} from '../repositories/daemonSetupCodeRepository';
+
+export type IDaemonSetupReport = SetupReport;
+// A code takes reports for a week; a mint sweeps codes and reports past it.
+export const SETUP_CODE_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 // F693: how far `daemon setup --code` got, told to the page that minted the
 // code. The CLI sends these with no sign-in (POST /api/machines/setup-report),
@@ -24,15 +30,16 @@ const KEEP_REPORTS = 20;
 const newCode = (): string => randomBytes(12).toString('base64url');
 
 // One code per person for a day: the line a person copied this morning keeps
-// working this afternoon, and a reload doesn't change it under them.
+// working this afternoon, and a reload doesn't change it under them. A new
+// code is the moment to drop what is past the week.
 export async function currentSetupCode(userId: string): Promise<string> {
-  const recent = await DaemonSetupCode.findOne({ userId, createdAt: { $gt: new Date(Date.now() - REUSE_MS) } })
-    .sort({ createdAt: -1 })
-    .select('code')
-    .lean();
-  if (recent?.code) return recent.code;
-  const row = await DaemonSetupCode.create({ code: newCode(), userId });
-  return row.code;
+  const now = Date.now();
+  const recent = await findRecentCode(String(userId), new Date(now - REUSE_MS));
+  if (recent) return recent;
+  await sweepBefore(new Date(now - SETUP_CODE_TTL_SECONDS * 1000));
+  const code = newCode();
+  await insertCode(code, String(userId));
+  return code;
 }
 
 // The fields a report may carry, checked one by one. Strings only: String()
@@ -57,27 +64,14 @@ export function normalizeSetupReport(body: Record<string, unknown> | undefined):
 }
 
 // Appends to a live code's last 20 reports. A code past its week is skipped
-// even before the TTL monitor removes the row.
+// even before a sweep removes it.
 export async function recordSetupReport(code: string, report: IDaemonSetupReport): Promise<void> {
-  await DaemonSetupCode.updateOne(
-    { code, createdAt: { $gt: new Date(Date.now() - SETUP_CODE_TTL_SECONDS * 1000) } },
-    { $push: { reports: { $each: [report], $slice: -KEEP_REPORTS } } },
-  );
+  await appendReport(code, report, new Date(Date.now() - SETUP_CODE_TTL_SECONDS * 1000), KEEP_REPORTS);
 }
 
 // The owner's reports for one code, oldest first, or null when the code isn't
 // theirs (the route answers 404 either way).
 export async function setupReportsFor(userId: string, code: string): Promise<IDaemonSetupReport[] | null> {
   if (!SETUP_CODE_PATTERN.test(code)) return null;
-  const row = await DaemonSetupCode.findOne({ code, userId }).select('reports').lean();
-  if (!row) return null;
-  return (row.reports || []).map(({
-    stage, reason, platform, nodeMajor, at,
-  }) => ({
-    stage,
-    ...(reason ? { reason } : {}),
-    ...(platform ? { platform } : {}),
-    ...(nodeMajor ? { nodeMajor } : {}),
-    at,
-  }));
+  return reportsForOwner(code, String(userId));
 }
