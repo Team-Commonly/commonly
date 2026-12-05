@@ -85,7 +85,13 @@ const advance = async (ms) => {
 };
 
 const copySetupLine = async () => {
-  const block = await screen.findByTestId('byo-add-computer');
+  await screen.findByTestId('byo-add-computer');
+  // A person copies after the page has read its computers (or failed to).
+  for (let i = 0; i < 10; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await act(async () => { await Promise.resolve(); });
+  }
+  const block = screen.getByTestId('byo-add-computer');
   await act(async () => { fireEvent.click(block.querySelector('button.v2-byo__copy')); });
   return block;
 };
@@ -169,4 +175,110 @@ test('the watch stops after twenty minutes', async () => {
   await advance(60_000);
   expect(machineReads()).toBe(reads);
   expect(screen.getByTestId('byo-add-computer-watch')).toHaveTextContent('Nothing has arrived from that computer yet');
+});
+
+// CodeRabbit on f98f5ae3: the watch's edges.
+describe('the setup watch, at its edges', () => {
+  const machinesAnswer = (implementation) => {
+    const base = axios.get.getMockImplementation();
+    axios.get.mockImplementation((url) => (url === '/api/machines' ? implementation() : base(url)));
+  };
+
+  test('a new computer listed offline keeps the watch going until it reports online', async () => {
+    renderPage();
+    await copySetupLine();
+    machines = [{ ...machineRow, status: 'offline' }];
+    await advance(5000);
+    expect(screen.getByTestId('byo-add-computer-watch')).toHaveTextContent('Waiting for your computer');
+
+    machines = [machineRow];
+    await advance(5000);
+    expect(screen.queryByTestId('byo-add-computer')).toBeNull();
+  });
+
+  test('when an update is pending, a new computer on the old version does not end the watch', async () => {
+    machines = [{ ...machineRow, cliVersion: '0.1.327' }];
+    window.history.pushState({}, '', '/v2/agents/byo?pod=p1&name=sam-claude&instanceId=nova&reconnect=1');
+    renderPage();
+    expect(await screen.findByText('Update your computer')).toBeInTheDocument();
+    await copySetupLine();
+    machines = [...machines, { ...machineRow, id: 'm2', machineId: 'mach-b', name: 'Studio', cliVersion: '0.1.327' }];
+    await advance(5000);
+    expect(screen.getByTestId('byo-add-computer-watch')).toHaveTextContent('Waiting for your computer');
+  });
+
+  test('a list the page never read is not taken as no computers: the watch reads it first', async () => {
+    machines = [machineRow];
+    let failing = true;
+    machinesAnswer(() => (failing
+      ? Promise.reject(new Error('502'))
+      : Promise.resolve({ data: { machines, offlineAfterMs: 90000 } })));
+    renderPage();
+    await copySetupLine();
+    failing = false;
+    await advance(5000);
+    // The computer that was already there is the "before", not the new one.
+    expect(screen.getByTestId('byo-add-computer-watch')).toHaveTextContent('Waiting for your computer');
+
+    machines = [machineRow, { ...machineRow, id: 'm2', machineId: 'mach-b', name: 'Studio' }];
+    await advance(5000);
+    expect(screen.queryByTestId('byo-add-computer')).toBeNull();
+  });
+
+  test('a read that fails is tried again, and the computer still shows when it arrives', async () => {
+    let failNext = false;
+    machinesAnswer(() => (failNext
+      ? Promise.reject(new Error('timeout'))
+      : Promise.resolve({ data: { machines, offlineAfterMs: 90000 } })));
+    renderPage();
+    await copySetupLine();
+    failNext = true;
+    await advance(5000);
+    expect(screen.getByTestId('byo-add-computer-watch')).toHaveTextContent('Waiting for your computer');
+
+    failNext = false;
+    machines = [machineRow];
+    await advance(5000);
+    expect(screen.queryByTestId('byo-add-computer')).toBeNull();
+  });
+
+  test('one read at a time: a slow read holds the next, and its answer still ends the watch', async () => {
+    renderPage();
+    await copySetupLine();
+    let answer;
+    machinesAnswer(() => new Promise((resolve) => { answer = resolve; }));
+    await advance(5000);
+    const reads = machineReads();
+    await advance(15_000);
+    expect(machineReads()).toBe(reads);
+
+    await act(async () => { answer({ data: { machines: [machineRow], offlineAfterMs: 90000 } }); });
+    await advance(0);
+    expect(screen.queryByTestId('byo-add-computer')).toBeNull();
+  });
+
+  test('the four minutes are elapsed time: a tab whose timers paused says it on the next tick', async () => {
+    renderPage();
+    await copySetupLine();
+    // The tab sat in the background: the clock moved, no timer ran.
+    jest.setSystemTime(Date.now() + 4 * 60_000);
+    await advance(5000);
+    expect(screen.getByTestId('byo-add-computer-watch')).toHaveTextContent('Nothing has arrived from that computer yet');
+  });
+
+  test('a refused clipboard starts no watch; copying the line by hand starts it', async () => {
+    navigator.clipboard.writeText.mockRejectedValue(new Error('denied'));
+    renderPage();
+    const block = await copySetupLine();
+    expect(screen.queryByTestId('byo-add-computer-watch')).toBeNull();
+    const reads = machineReads();
+    await advance(10_000);
+    expect(machineReads()).toBe(reads);
+
+    await act(async () => { fireEvent.copy(block.querySelector('.v2-byo__add-computer-row code')); });
+    expect(screen.getByTestId('byo-add-computer-watch')).toHaveTextContent('Waiting for your computer');
+    machines = [machineRow];
+    await advance(5000);
+    expect(screen.queryByTestId('byo-add-computer')).toBeNull();
+  });
 });

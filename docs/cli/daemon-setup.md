@@ -36,17 +36,23 @@ the page works on what it can see:
 - **Before the copy** it names what setup needs: Node 22 or newer (check with
   `node --version`), an install under the home folder, then a sign-in page in
   the browser to approve.
-- **After the copy** (the Copy button, or a hand copy of the line) it reads
-  `/api/machines` every 5 s. A computer that wasn't in the list at the copy is
-  the new one, and the page shows it and stops, with no reload.
+- **After the copy** (the Copy button, or a hand copy of the line when the
+  clipboard is refused) it reads `/api/machines` every 5 s, one read at a time.
+  A computer that wasn't in the list at the copy is the new one. The page shows
+  it and stops once it reports online, with no reload, as the copy promises. If
+  the page never managed to read the list, the watch's first read is the
+  "before", so a computer already there isn't taken for the new one.
 - **After 4 quiet minutes** it names the two stops that come before login, which
   are `npx: command not found` (no Node) and "needs Node 22 or newer", and
-  points to Discord for anything else. It stops reading after 20 minutes.
+  points to Discord for anything else. It stops reading after 20 minutes. Both
+  times are measured from the copy on the clock, not by counting reads, because
+  a background tab's timers can pause.
 - **Updating a computer** (the block's "Update your computer" form, for a
   second instance on a daemon too old to keep a key per instance) re-runs setup
   on a registered computer, which skips login and register, so no new computer
-  comes. There the watch ends when a listed computer checks in on a CLI that
-  keeps a key per instance, the sign-in line is hidden, and the quiet line says
+  comes. There the watch ends only when a listed computer checks in on a CLI
+  that keeps a key per instance (a new computer on the old version doesn't end
+  it), the sign-in line is hidden, and the quiet line says
   the computer hasn't checked in with the new version.
 
 Why setup stopped is not visible to the page until the line carries a code the

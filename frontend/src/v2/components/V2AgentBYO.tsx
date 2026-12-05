@@ -617,6 +617,10 @@ const V2AgentBYO: React.FC = () => {
   const [machines, setMachines] = useState<MachineRow[]>([]);
   const machinesRef = useRef<MachineRow[]>(machines);
   machinesRef.current = machines;
+  // The computer list has been read at least once. Until then an empty list is
+  // unknown, not "no computers", so the setup watch can't take it as the
+  // computers that were there before the copy.
+  const machinesReadRef = useRef(false);
   // F692: one watch per copy of the setup line; a second copy starts it again.
   const [setupWatchRun, setSetupWatchRun] = useState(0);
   const [setupWatch, setSetupWatch] = useState<'off' | 'waiting' | 'quiet'>('off');
@@ -945,33 +949,56 @@ const V2AgentBYO: React.FC = () => {
   }, [api, harnessMissing]);
 
   // F692: watch for the computer the copied setup line adds. A computer the
-  // list didn't hold at the copy is the one; the page shows it without a reload.
-  // An update (machinesNeedUpdate) skips login and register, so no new computer
-  // comes: there the watch ends when a listed one checks in on a CLI that keeps
-  // a key per instance, the same test placeableMachines uses.
+  // list didn't hold at the copy is the one, once it reports online; the page
+  // shows it without a reload. An update (machinesNeedUpdate) skips login and
+  // register, so no new computer comes: there the watch ends when a listed one
+  // checks in on a CLI that keeps a key per instance, the same test
+  // placeableMachines uses.
+  //
+  // The deadlines are elapsed time, not ticks: a background tab's timers can
+  // pause. One read at a time, and none lands after the watch ends.
   useEffect(() => {
     if (!setupWatchRun) return undefined;
     let cancelled = false;
-    let ticks = 0;
-    const known = new Set(machinesRef.current.map((m) => m.machineId));
+    let done = false;
+    let reading = false;
+    const startedAt = Date.now();
+    // When the list was never read, the first read the watch makes is the
+    // "before": a computer only counts as new against a list that was read.
+    let known: Set<string> | null = machinesReadRef.current
+      ? new Set(machinesRef.current.map((m) => m.machineId)) : null;
     const updating = machinesNeedUpdateRef.current;
     setSetupWatch('waiting');
     const timer = setInterval(async () => {
-      ticks += 1;
-      if (ticks * SETUP_WATCH_POLL_MS >= SETUP_QUIET_AFTER_MS) setSetupWatch((state) => (state === 'waiting' ? 'quiet' : state));
-      if (ticks * SETUP_WATCH_POLL_MS >= SETUP_WATCH_FOR_MS) clearInterval(timer);
+      const elapsed = Date.now() - startedAt;
+      if (elapsed >= SETUP_QUIET_AFTER_MS) setSetupWatch((state) => (state === 'waiting' ? 'quiet' : state));
+      if (elapsed >= SETUP_WATCH_FOR_MS) clearInterval(timer);
+      if (reading) return;
+      reading = true;
       try {
         const data = await api.get<{ machines?: MachineRow[] }>('/api/machines');
-        if (cancelled) return;
+        if (cancelled || done) return;
         const list = Array.isArray(data?.machines) ? data.machines : [];
-        const arrived = list.some((m) => !known.has(m.machineId))
-          || (updating && list.some((m) => keepsInstanceKeys(m.cliVersion)));
+        machinesReadRef.current = true;
+        if (!known) {
+          known = new Set(list.map((m) => m.machineId));
+          return;
+        }
+        const before = known;
+        const arrived = updating
+          ? list.some((m) => keepsInstanceKeys(m.cliVersion))
+          : list.some((m) => !before.has(m.machineId) && m.status === 'online');
         if (!arrived) return;
+        done = true;
         clearInterval(timer);
         setMachines(list);
         setMachineId((prev) => prev || defaultMachine(list)?.machineId || '');
         setSetupWatch('off');
-      } catch { /* the next tick tries again */ }
+      } catch {
+        /* the next tick tries again */
+      } finally {
+        reading = false;
+      }
     }, SETUP_WATCH_POLL_MS);
     return () => { cancelled = true; clearInterval(timer); };
   }, [api, setupWatchRun]);
@@ -1133,6 +1160,7 @@ const V2AgentBYO: React.FC = () => {
       try {
         const machineList = await api.get<{ machines?: MachineRow[] }>('/api/machines');
         if (cancelled) return;
+        machinesReadRef.current = true;
         if (Array.isArray(machineList?.machines) && machineList.machines.length > 0) {
           setMachines(machineList.machines);
           setMachineId((prev) => prev || defaultMachine(machineList.machines)?.machineId || '');
