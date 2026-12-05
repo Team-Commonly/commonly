@@ -331,3 +331,33 @@ describe('agent run names a Codex below the floor when it starts', () => {
     expect(await codex.startNotice({ _codexVersion: '0.149.1', ...opts })).toBeNull();
   });
 });
+
+// F689: what a first run's preflight reads, so it can stop before listening.
+describe('versionShortfall', () => {
+  test('an older Codex on PATH names the version found and the floor', async () => {
+    const { path } = await fakeCodex('echo "codex-cli 0.149.1"');
+    expect(await codex.versionShortfall({ env: { PATH: path } }))
+      .toEqual({ found: '0.149.1', required: PUBLIC_CODEX_MIN_VERSION });
+  });
+
+  test('a tested Codex has no shortfall', async () => {
+    const { path } = await fakeCodex('echo "codex-cli 0.162.1"');
+    expect(await codex.versionShortfall({ env: { PATH: path } })).toBeNull();
+  });
+
+  // An unreadable version is left to the turn, which refuses and says so in the
+  // pod: a future Codex that prints its version differently must not stop
+  // every first run here.
+  test('an unreadable version, or no Codex at all, is no shortfall', async () => {
+    const { path } = await fakeCodex('exit 1');
+    expect(await codex.versionShortfall({ env: { PATH: path } })).toBeNull();
+    expect(await codex.versionShortfall({ env: { PATH: '/nonexistent' } })).toBeNull();
+  });
+
+  test.each([
+    ['an unconfined run', { unconfined: true }],
+    ['a cloud-codex pod', { env: { PATH: '/nonexistent', COMMONLY_CODEX_TRUSTED_PERIMETER: '1' } }],
+  ])('%s is not floored', async (_label, opts) => {
+    expect(await codex.versionShortfall({ _codexVersion: '0.149.1', ...opts })).toBeNull();
+  });
+});

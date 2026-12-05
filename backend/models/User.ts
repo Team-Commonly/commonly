@@ -415,7 +415,7 @@ const userSchema = new Schema<IUser>({
       type: new Schema({
         reason: {
           type: String,
-          enum: ['node-too-old', 'harness-signed-out', 'sandbox-unavailable', 'unsandboxed-refused'],
+          enum: ['node-too-old', 'harness-signed-out', 'sandbox-unavailable', 'unsandboxed-refused', 'harness-too-old'],
           required: true,
         },
         harness: { type: String, default: null },

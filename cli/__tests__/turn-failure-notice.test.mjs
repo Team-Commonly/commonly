@@ -10,7 +10,10 @@ import {
   OUT_OF_ALLOWANCE_NOTICE,
   TOOLS_UNAVAILABLE_NOTICE,
   WONT_START_NOTICE,
+  CANT_ANSWER_NOTICE_WINDOW_MS,
+  CANT_ANSWER_REPEAT_MIN_MS,
   cantAnswerNotice,
+  cantAnswerNoticeDue,
   claudeSignedOutResult,
   codexVersionNotice,
   isClaudeSignedOut,
@@ -432,5 +435,48 @@ describe('spawnFailureReason', () => {
     expect(spawnFailureReason(new Error('codex exited with code 1: something odd'))).toBeNull();
     expect(spawnFailureReason(adapterFailure('codex', 'boom', { exitCode: 2 }))).toBeNull();
     expect(spawnFailureReason(null)).toBeNull();
+  });
+});
+
+// F689: qq***12 was told once that the seat needed a newer Codex, then wrote
+// "retry" and "hello" and heard nothing for the rest of the hour. A person who
+// writes again after the line is told again; retries of the same held
+// messages, and a burst of messages, are not.
+describe('cantAnswerNoticeDue', () => {
+  const at = Date.parse('2026-11-30T03:50:24Z');
+  const asked = (iso) => ({ createdAt: iso });
+
+  test('a pod never told is due', () => {
+    expect(cantAnswerNoticeDue({ lastNoticeAt: NaN, now: at, waiting: [] })).toBe(true);
+  });
+
+  test('a person who writes again after the line is told again', () => {
+    expect(cantAnswerNoticeDue({
+      lastNoticeAt: at, now: Date.parse('2026-11-30T03:55:40Z'), waiting: [asked('2026-11-30T03:49:37Z'), asked('2026-11-30T03:55:38Z')],
+    })).toBe(true);
+  });
+
+  test('the same held messages retried later are not told again inside the hour', () => {
+    expect(cantAnswerNoticeDue({
+      lastNoticeAt: at, now: at + 30 * 60 * 1000, waiting: [asked('2026-11-30T03:49:37Z')],
+    })).toBe(false);
+  });
+
+  test('a burst right after the line waits for the spacing', () => {
+    expect(cantAnswerNoticeDue({
+      lastNoticeAt: at, now: at + CANT_ANSWER_REPEAT_MIN_MS - 1000, waiting: [asked('2026-11-30T03:50:50Z')],
+    })).toBe(false);
+  });
+
+  test('past the hour it is due whatever is waiting', () => {
+    expect(cantAnswerNoticeDue({ lastNoticeAt: at, now: at + CANT_ANSWER_NOTICE_WINDOW_MS, waiting: [] })).toBe(true);
+  });
+
+  test('a notice stamped in the future (a clock moved back) is due', () => {
+    expect(cantAnswerNoticeDue({ lastNoticeAt: at + 60_000, now: at, waiting: [] })).toBe(true);
+  });
+
+  test('an event with no readable time is not a new message', () => {
+    expect(cantAnswerNoticeDue({ lastNoticeAt: at, now: at + 10 * 60 * 1000, waiting: [{}] })).toBe(false);
   });
 });

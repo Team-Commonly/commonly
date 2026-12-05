@@ -1925,6 +1925,8 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     // F571: the two sandbox stops a run makes after reading its record.
     if (found.reason === 'sandbox-unavailable') return t('podChat.listenReason.sandboxUnavailable');
     if (found.reason === 'unsandboxed-refused') return t('podChat.listenReason.unsandboxedRefused');
+    // F689: a first run that found its harness below the version its turns need.
+    if (found.reason === 'harness-too-old' && tool) return t('podChat.listenReason.tooOld', { tool });
     return '';
   };
   const directAgentReason = listenReasonClause(directAgent?.state);

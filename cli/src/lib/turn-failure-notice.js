@@ -23,6 +23,23 @@ import { modelUnavailableFailure } from './model-unavailable.js';
 /** How long one cause stays posted in a pod before the seat may post it again. */
 export const CANT_ANSWER_NOTICE_WINDOW_MS = 60 * 60 * 1000;
 
+/** Inside that hour, the least time between two posts for people who wrote again. */
+export const CANT_ANSWER_REPEAT_MIN_MS = 2 * 60 * 1000;
+
+/**
+ * F689: whether a pod is owed the can't-answer line now. Once an hour as
+ * before, and also when a person wrote again after the last line (`waiting`
+ * is that pod's person-addressed events), so a "retry" isn't met with
+ * silence. A retry of the same held messages isn't new, and a burst right
+ * after the line waits out the spacing. `lastNoticeAt` is NaN when never told.
+ */
+export const cantAnswerNoticeDue = ({ lastNoticeAt, now = Date.now(), waiting = [] }) => {
+  if (!Number.isFinite(lastNoticeAt) || lastNoticeAt > now) return true;
+  if (now - lastNoticeAt >= CANT_ANSWER_NOTICE_WINDOW_MS) return true;
+  if (now - lastNoticeAt < CANT_ANSWER_REPEAT_MIN_MS) return false;
+  return waiting.some((event) => Date.parse(event?.createdAt) > lastNoticeAt);
+};
+
 const LOGIN_FAILED_WORDINGS = [
   // Not `(upstream 401)` alone: adapterFailure writes that for any "status 401"
   // in a tail, including a tool's stderr. A failed Codex turn is its own report.

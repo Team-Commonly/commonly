@@ -245,11 +245,12 @@ function webhookReach(installation: InstallationRow): {
 }
 
 const LISTEN_BLOCKED_CODES: ReadonlySet<string> = new Set([
-  'harness-signed-out', 'node-too-old', 'sandbox-unavailable', 'unsandboxed-refused',
+  'harness-signed-out', 'node-too-old', 'sandbox-unavailable', 'unsandboxed-refused', 'harness-too-old',
 ]);
 
 export interface ListenReason {
-  reason: 'harness-missing' | 'harness-signed-out' | 'node-too-old' | 'sandbox-unavailable' | 'unsandboxed-refused';
+  reason: 'harness-missing' | 'harness-signed-out' | 'node-too-old' | 'sandbox-unavailable' | 'unsandboxed-refused'
+    | 'harness-too-old';
   harness: string | null;
 }
 

@@ -628,17 +628,20 @@ router.post('/harness-missing', phase4RateLimit, agentRuntimeAuth, async (req: a
 // show it to the owner until the agent listens again.
 // F571 adds the two sandbox stops a run makes after reading its record: this
 // computer can't start the sandbox, or --unsandboxed doesn't apply here.
+// F689 adds a harness below the version its turns need (Codex's tested floor);
+// like a sign-in it names its harness, and the version itself stays on the computer.
 const LISTEN_BLOCKED_REASONS = new Set([
-  'node-too-old', 'harness-signed-out', 'sandbox-unavailable', 'unsandboxed-refused',
+  'node-too-old', 'harness-signed-out', 'sandbox-unavailable', 'unsandboxed-refused', 'harness-too-old',
 ]);
+const HARNESS_NAMED_REASONS = new Set(['harness-signed-out', 'harness-too-old']);
 router.post('/listen-blocked', phase4RateLimit, agentRuntimeAuth, async (req: any, res: any) => {
   const body = req.body || {};
   const keys = Object.keys(body).sort();
   const harness = typeof body.harness === 'string' ? harnessCatalogEntry(body.harness) : null;
   const valid = keys.length === 2 && keys[0] === 'harness' && keys[1] === 'reason'
     && LISTEN_BLOCKED_REASONS.has(body.reason)
-    // A sign-in names the harness it is about; Node and the sandbox name none.
-    && (body.reason === 'harness-signed-out' ? Boolean(harness) : body.harness === null);
+    // A sign-in or a version names the harness it is about; Node and the sandbox name none.
+    && (HARNESS_NAMED_REASONS.has(body.reason) ? Boolean(harness) : body.harness === null);
   if (!valid) return res.status(400).json({ code: 'invalid_listen_blocked_report' });
   // A legacy installation token whose bot User the middleware couldn't find has
   // no identity to hold the report: say so, not a generic 503.

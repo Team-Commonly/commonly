@@ -14,14 +14,14 @@ import { readFileSync } from 'fs';
 
 import { checkNode, FAIL } from './doctor.js';
 import { loginState } from './adapter-login.js';
-import { missingHarnessHint } from './missing-harness.js';
+import { harnessUpdateCommand, missingHarnessHint } from './missing-harness.js';
 import { claudeLoginProbeLaunch, withClaudePath } from './adapters/claude.js';
 import { resolveWindowsCommandWithReason } from './windows-command.js';
 
 // The reason codes the instance accepts (POST /api/agents/runtime/listen-blocked).
 // A code, never text: nothing from this computer but the code is sent.
 export const LISTEN_BLOCKED_REASONS = [
-  'node-too-old', 'harness-signed-out', 'sandbox-unavailable', 'unsandboxed-refused',
+  'node-too-old', 'harness-signed-out', 'sandbox-unavailable', 'unsandboxed-refused', 'harness-too-old',
 ];
 
 // F571: the two sandbox stops `agent run` makes once it has read the record,
@@ -119,11 +119,17 @@ export const runHarnessLoginStatus = async (name, args, {
 };
 
 /**
- * The harness findings for one adapter: not installed, or installed and not
- * signed in. `checkInstalled` is false where the caller has already looked (a
- * first run's bootstrap does, and reports it on its own route). A seat that
- * runs on its own provider block needs no harness login, and a key in the
- * environment is skipped by loginState itself.
+ * The harness findings for one adapter: not installed, below the version its
+ * turns need, or installed and not signed in. `checkInstalled` is false where
+ * the caller has already looked (a first run's bootstrap does, and reports it
+ * on its own route). A seat that runs on its own provider block needs no
+ * harness login, and a key in the environment is skipped by loginState itself.
+ *
+ * F689: a version floor binds every seat the turn would refuse, provider block
+ * or not, so it is read first. `unconfined` is a run typed --unsandboxed, which
+ * the adapter may not floor; it decides, and a probe that throws is no verdict.
+ * `checkVersion` is false for a seat with a saved record, whose adapter already
+ * warns at start (startNotice), so the warning isn't printed twice.
  */
 export const harnessFindings = async ({
   adapterName,
@@ -133,6 +139,8 @@ export const harnessFindings = async ({
   agentName = null,
   checkInstalled = true,
   env = process.env,
+  unconfined = false,
+  checkVersion = true,
   runStatus = (name, args) => runHarnessLoginStatus(name, args, { env, environment, agentName }),
 }) => {
   if (!adapter || !adapterName) return [];
@@ -147,10 +155,29 @@ export const harnessFindings = async ({
       }];
     }
   }
-  if (environment?.provider !== undefined || !LABEL[adapterName]) return [];
+  const findings = [];
+  let shortfall = null;
+  try {
+    shortfall = checkVersion && typeof adapter.versionShortfall === 'function'
+      ? await adapter.versionShortfall({ env, unconfined })
+      : null;
+  } catch {
+    shortfall = null;
+  }
+  if (shortfall?.found && shortfall?.required) {
+    const label = LABEL[adapterName] || adapterName;
+    const update = harnessUpdateCommand(adapterName);
+    findings.push({
+      reason: 'harness-too-old',
+      harness: adapterName,
+      line: `This computer has ${label} ${shortfall.found}, and this agent needs ${label} ${shortfall.required} or later. `
+        + `Update it${update ? ` (${update})` : ''}, then run this line again.`,
+    });
+  }
+  if (environment?.provider !== undefined || !LABEL[adapterName]) return findings;
   const signedIn = await loginState(adapterName, { runStatus, env });
-  if (signedIn !== false) return [];
-  return [{
+  if (signedIn !== false) return findings;
+  return [...findings, {
     reason: 'harness-signed-out',
     harness: adapterName,
     line: `${LABEL[adapterName]} is installed but not signed in on this computer. `

@@ -53,6 +53,7 @@ import {
   wasEventHandled,
   recordHandledEvent,
   noticeDue,
+  noticeRecordedAt,
   recordNotice,
 } from '../lib/session-store.js';
 import {
@@ -184,6 +185,7 @@ import {
   CLAUDE_SIGNED_OUT_FIX,
   CUT_OFF_NOTICE,
   cantAnswerNotice,
+  cantAnswerNoticeDue,
   claudeSignedOutResult,
   isClaudeSignedOut,
   spawnFailureReason,
@@ -3037,23 +3039,30 @@ export const performRun = ({
 
   // A failure only a person can fix, or only time can, leaves a mention
   // unanswered for as long as it lasts, so each pod with someone waiting is told
-  // why, at most once per cause per pod per hour (persisted, so a restart does
-  // not re-post). A later pod the failed turn stopped before reaching is told
-  // too: a key or an allowance fails every pod alike, and its own turn could be
-  // 45 minutes away. A notice that fails to post is logged and tried at the next
-  // failure; the retry goes ahead either way.
+  // why, once per cause per pod per hour (persisted, so a restart does not
+  // re-post), and again when a person writes after the last line (F689: one
+  // "retry" met with silence was the end of a first try). A later pod the
+  // failed turn stopped before reaching is told too: a key or an allowance
+  // fails every pod alike, and its own turn could be 45 minutes away. A notice
+  // that fails to post is logged and tried at the next failure; the retry goes
+  // ahead either way.
   const noticeCantAnswer = async (error, waitingEvents) => {
     const notice = cantAnswerNotice(error);
     if (!notice || modelUnavailableFailure(error)) return;
-    const waitingPods = new Set(waitingEvents
-      .filter(someoneIsWaiting)
+    const waiting = waitingEvents.filter(someoneIsWaiting);
+    const waitingPods = new Set(waiting
       .map((event) => event.podId || podId)
       .filter(Boolean));
     for (const waitingPod of waitingPods) {
       const key = `cant-answer:${notice.cause}:${waitingPod}`;
       try {
+        const due = cantAnswerNoticeDue({
+          lastNoticeAt: noticeRecordedAt(stateKey, key),
+          waiting: waiting.filter((event) => (event.podId || podId) === waitingPod
+            && classifyTrigger(event) === 'human'),
+        });
         // eslint-disable-next-line no-continue
-        if (!noticeDue(stateKey, key, CANT_ANSWER_NOTICE_WINDOW_MS)) continue;
+        if (!due) continue;
         // eslint-disable-next-line no-await-in-loop
         const delivery = await deliverChatReply({
           client,
@@ -6387,12 +6396,17 @@ Docs:
       // (and reported a missing one); it stops on a signed-out one too, and the
       // instance hears why, so the page and the pod can say it. A seat with a
       // saved record only warns: a probe that reads it wrong must not stop it.
+      // F689: a first run also stops on a harness below the version its turns
+      // need, which it used to start, then refuse every turn. A saved seat's
+      // adapter warns at start instead, and its turns say so in the pod.
       const harnessProblems = await harnessFindings({
         adapterName: record.adapter,
         adapter: getAdapter(record.adapter),
         environment: record.environment,
         agentName: record.agentName,
         checkInstalled: !bootstrapped,
+        checkVersion: bootstrapped,
+        unconfined: opts.unsandboxed === true,
       });
       const harnessOutcome = preflightOutcome(harnessProblems, { firstRun: bootstrapped });
       for (const line of harnessOutcome.lines) console.error(`${stamp()} [${name}] ${line}`);

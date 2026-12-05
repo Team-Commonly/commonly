@@ -184,10 +184,20 @@ const AGENT_KIND = 'agent' as const;
 // shows it. F457 and F515 sent the first three; F571 the sandbox stops and a
 // refused key. Codes only: an unknown one shows nothing.
 type RunStopReason = 'harness-missing' | 'harness-signed-out' | 'node-too-old'
-  | 'sandbox-unavailable' | 'unsandboxed-refused' | 'token-refused';
+  | 'sandbox-unavailable' | 'unsandboxed-refused' | 'token-refused' | 'harness-too-old';
 const LISTEN_BLOCKED_SHOWN: ReadonlySet<string> = new Set([
-  'harness-signed-out', 'node-too-old', 'sandbox-unavailable', 'unsandboxed-refused',
+  'harness-signed-out', 'node-too-old', 'sandbox-unavailable', 'unsandboxed-refused', 'harness-too-old',
 ]);
+// F689: a harness below the version its turns need, and the command that
+// updates it (the install command, as the CLI prints it). A harness without
+// one here shows nothing, rather than a fix this page can't name.
+const HARNESS_UPDATE_COMMAND: Readonly<Record<string, string>> = {
+  codex: 'npm i -g @openai/codex',
+  claude: 'npm i -g @anthropic-ai/claude-code',
+};
+const runStopShown = (row: { reason?: unknown; harness?: unknown }) => (
+  row.reason !== 'harness-too-old' || (typeof row.harness === 'string' && Boolean(HARNESS_UPDATE_COMMAND[row.harness]))
+);
 const RUN_STOPPED_SHOWN: ReadonlySet<string> = new Set(['token-refused']);
 // The stops whose copy names only the agent (each has a OneLine twin).
 const RUN_STOP_COPY: Partial<Record<RunStopReason, string>> = {
@@ -1695,7 +1705,7 @@ const V2AgentBYO: React.FC = () => {
           ...(Array.isArray(data?.harnessMissing) ? data.harnessMissing : [])
             .filter(forThisIssue).map((row: StopRow) => ({ ...row, reason: 'harness-missing' })),
           ...(Array.isArray(data?.listenBlocked) ? data.listenBlocked : [])
-            .filter((row: StopRow) => forThisIssue(row) && LISTEN_BLOCKED_SHOWN.has(row.reason as string)),
+            .filter((row: StopRow) => forThisIssue(row) && LISTEN_BLOCKED_SHOWN.has(row.reason as string) && runStopShown(row)),
           ...(Array.isArray(data?.runStopped) ? data.runStopped : [])
             .filter((row: StopRow) => forThisIssue(row) && RUN_STOPPED_SHOWN.has(row.reason as string))
             .map((row: StopRow) => ({ ...row, harness: null })),
@@ -3077,6 +3087,12 @@ const V2AgentBYO: React.FC = () => {
                     <span data-testid="byo-listen-harness-missing">
                       {RUN_STOP_COPY[harnessMissingReport.reason]
                         ? t(lineCopy(RUN_STOP_COPY[harnessMissingReport.reason] as string), { name: issued.agentName })
+                        : harnessMissingReport.reason === 'harness-too-old' && harnessMissingReport.harness
+                          ? t(lineCopy('agentByo.listen.harnessTooOld'), {
+                            name: issued.agentName,
+                            tool: harnessLabel(harnessCatalog, harnessMissingReport.harness),
+                            command: HARNESS_UPDATE_COMMAND[harnessMissingReport.harness],
+                          })
                         : harnessMissingReport.reason === 'harness-signed-out' && harnessMissingReport.harness
                           ? t(lineCopy('agentByo.listen.harnessSignedOut'), {
                             name: issued.agentName,
