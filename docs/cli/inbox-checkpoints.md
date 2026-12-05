@@ -178,7 +178,9 @@ fine, so the sign-in line would send the owner to the wrong fix. The wording
 comes in three forms: run `claude` to review them, accept them on claude.ai,
 or an older dated form. They were read from the 2.1.337 binary, and
 `cli/__tests__/claude-terms.binary.test.mjs` runs a fake binary that prints
-one. The claude.ai form can name the signed-in account, so the pod line
+one. The line counts wherever Claude Code puts it: at the start of the error,
+on a line of its own after other stderr, or as the stdout tail after the
+` | ` join. Mid-line it is quoted text and counts for nothing. The claude.ai form can name the signed-in account, so the pod line
 never quotes it. It tells whoever runs the seat to open Claude Code there once
 and accept the terms. The ack reason is `claude-terms`. Settings doesn't show
 this cause yet: the server refuses a runtime report whose reason code it

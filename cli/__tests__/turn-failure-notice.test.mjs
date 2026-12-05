@@ -549,6 +549,8 @@ describe('Claude Code waiting on its updated terms (F694)', () => {
     ['the dated wording', `claude exited 1: ${DATED}`],
     ['the wording after stderr, before the failed result', `claude exited with code 1: ${IN_TERMINAL} | ${IN_TERMINAL}`],
     ['the wording as the failed result, after other stderr', `claude exited with code 1: (node:123) a warning | ${ON_WEB}`],
+    ['the wording as the failed result, after stderr of several lines', `claude exited with code 1: warning one\nwarning two | ${IN_TERMINAL}`],
+    ['the wording on its own stderr line, after warnings', `claude exited with code 1: (node:123) a warning\n\n${IN_TERMINAL}`],
     ['a curly apostrophe', `claude exited with code 1: ${IN_TERMINAL.replaceAll("'", '’')}`],
   ])('is its own cause on %s, and the line names the fix without quoting it', (_label, message) => {
     const notice = cantAnswerNotice(new Error(message));
@@ -561,6 +563,7 @@ describe('Claude Code waiting on its updated terms (F694)', () => {
   test('the same words from another harness, or inside a tool\'s output, are not this cause', () => {
     expect(causeOf(new Error(`codex exited with code 1: ${IN_TERMINAL}`))).not.toBe('claude-terms');
     expect(causeOf(new Error(`claude exited with code 1: the tool printed: ${IN_TERMINAL}`))).toBeNull();
+    expect(causeOf(new Error(`claude exited with code 1: line one\nthe tool printed: ${IN_TERMINAL}`))).toBeNull();
     expect(claudeSetupFault(new Error(`codex exited with code 1: ${IN_TERMINAL}`))).toBeNull();
   });
 

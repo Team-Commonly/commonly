@@ -99,7 +99,10 @@ const CLAUDE_SIGNED_OUT_WORDINGS = [
 // The login works and nothing is spent: someone opens Claude Code there once and
 // accepts. Anchored as the signed-out line, for the same reason.
 const CLAUDE_TERMS_WORDINGS = [
-  /^claude exited(?: with code)? \d+: (?:[^\n]*? \| )?\[ACTION REQUIRED\] (?:We['’]ve updated our|An update to our) Consumer Terms and Privacy Policy\b/,
+  // The line opens the message, a line of stderr, or the stdout tail after the
+  // ` | ` join, behind any number of stderr lines. Never mid-line: there it is
+  // quoted text, not Claude Code's own notice.
+  /^claude exited(?: with code)? \d+: (?:[\s\S]*?(?: \| |\n))?\[ACTION REQUIRED\] (?:We['’]ve updated our|An update to our) Consumer Terms and Privacy Policy\b/,
 ];
 const WONT_START_WORDINGS = [
   /^spawn \S+ ENOENT/,
