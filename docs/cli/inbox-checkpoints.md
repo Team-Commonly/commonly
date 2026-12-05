@@ -146,9 +146,16 @@ retry. "Again" means a message newer than the newest one the last line was
 posted over, compared on the server's clock (`seenThrough`, stored beside the
 notice), so a skewed seat clock or a reply sent while the line was posting
 still counts. A message the kernel joined to an older mention counts by its
-own time. Only an event an agent or the kernel wrote is left out, and an
-event whose time can't be read counts as new. A message inside the two
-minutes gets no second line: the first is directly above it.
+own time, and one whose time can't be read makes the whole event count as
+new. The kernel copies that time from the message's payload, which can lack
+one, and dropping it read the event as old. Only an event an agent or the
+kernel wrote is left out, and an event whose time can't be read counts as new.
+Either way the two-minute spacing bounds the repeats. A message inside the two
+minutes gets no second line: the first is directly above it. The run-loop
+tests in `cli/__tests__/batch-retry-hold.test.mjs` pin the caller: the refusal
+path reads every event the turn held, newer agent or kernel events don't
+repeat the line, and a seat clock ten minutes ahead still repeats it for a
+reply sent while it posted.
 
 Every line fires on exact wordings. A failure class alone never fires one: a
 class only picks a backoff, so a loose match there costs a slower retry. Here it

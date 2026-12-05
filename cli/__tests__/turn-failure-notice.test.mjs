@@ -525,13 +525,32 @@ describe('newestMessageAt', () => {
   test('is the latest of the row, its message and the messages joined to it', () => {
     expect(newestMessageAt({
       createdAt: '2026-11-30T03:49:37Z',
-      payload: { createdAt: '2026-11-30T03:49:36Z', coalesced: [{ createdAt: '2026-11-30T03:52:00Z' }, { createdAt: 'garbage' }] },
+      payload: { createdAt: '2026-11-30T03:49:36Z', coalesced: [{ createdAt: '2026-11-30T03:52:00Z' }, { createdAt: '2026-11-30T03:50:00Z' }] },
     })).toBe(Date.parse('2026-11-30T03:52:00Z'));
   });
 
   test('is NaN when no time can be read', () => {
     expect(newestMessageAt({ payload: { coalesced: [{}] } })).toBeNaN();
     expect(newestMessageAt(undefined)).toBeNaN();
+  });
+
+  // A joined message is one a person wrote after the row. The kernel copies its
+  // time from the message's payload, which can lack one; dropping it read the
+  // event as old, and the person who wrote again heard nothing.
+  test('is NaN when a joined message\'s time can\'t be read, whatever the row says', () => {
+    expect(newestMessageAt({ createdAt: '2026-11-30T03:49:37Z', payload: { coalesced: [{ createdAt: 'garbage' }] } })).toBeNaN();
+    expect(newestMessageAt({ createdAt: '2026-11-30T03:49:37Z', payload: { coalesced: [{ messageId: 'm2' }] } })).toBeNaN();
+  });
+
+  test('so a held row with an unreadable joined message is due, while readable times keep their meaning', () => {
+    const at = Date.parse('2026-11-30T03:50:24Z');
+    const due = (event) => cantAnswerNoticeDue({
+      lastNoticeAt: at, seenThrough: Date.parse('2026-11-30T03:49:37Z'), now: at + 3 * 60 * 1000, waiting: [event],
+    });
+    const row = (coalesced) => ({ createdAt: '2026-11-30T03:49:37Z', payload: { coalesced } });
+    expect(due(row([{ createdAt: 'garbage' }]))).toBe(true);
+    expect(due(row([{ createdAt: '2026-11-30T03:49:30Z' }]))).toBe(false);
+    expect(due(row([{ createdAt: '2026-11-30T03:51:00Z' }]))).toBe(true);
   });
 });
 

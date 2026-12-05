@@ -29,12 +29,17 @@ export const CANT_ANSWER_REPEAT_MIN_MS = 2 * 60 * 1000;
 /**
  * The newest message an event carries, in ms on the server's clock: the row's
  * own time, its message's, and any message the kernel joined to it later
- * (`payload.coalesced`), which leaves the row's time alone. NaN when none reads.
+ * (`payload.coalesced`), which leaves the row's time alone. NaN when none reads,
+ * and NaN when a joined message's time can't be read: it was written after the
+ * row, at a time the seat can't place, so it counts as new rather than old.
  */
 export const newestMessageAt = (event) => {
+  const joined = (Array.isArray(event?.payload?.coalesced) ? event.payload.coalesced : [])
+    .map((entry) => Date.parse(entry?.createdAt));
+  if (joined.some((value) => !Number.isFinite(value))) return NaN;
   const times = [event?.createdAt, event?.payload?.createdAt]
-    .concat((Array.isArray(event?.payload?.coalesced) ? event.payload.coalesced : []).map((entry) => entry?.createdAt))
     .map((value) => Date.parse(value))
+    .concat(joined)
     .filter(Number.isFinite);
   return times.length ? Math.max(...times) : NaN;
 };
