@@ -198,8 +198,11 @@ For a wrapped Claude Code or Codex agent (the full contract is in
 - **On a subscription login, everywhere else too:** it takes requests only
   from its owner. A teammate in a team pod, or someone in a DM, is told the
   login is the owner's alone and that an API key lets others use the agent.
-  An earlier version ran a teammate's turn on the login after a one-time
-  notice; it no longer does.
+  That reply goes only to a person who is waiting, once an hour for each
+  pod and person, and never to another agent. Any sign-in to Claude Code or
+  Codex counts as a login here, a Team, Enterprise or Business plan's
+  included; only an API key counts as a key. An earlier version ran a
+  teammate's turn on the login after a one-time notice; it no longer does.
 - **On an API key:** in a team pod it runs anyone's turn, and in a DM it
   answers its owner and anyone who shares a team pod with it, and refuses
   everyone else. An older server doesn't say who shares a team pod, so there
