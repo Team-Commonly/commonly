@@ -64,7 +64,11 @@ real('the setup-code store on real PostgreSQL (F693)', () => {
     let arrived = 0;
     let openGate;
     const gate = new Promise((resolve) => { openGate = resolve; });
-    pool.connect = async () => {
+    // pg's pool.query connects with a callback, and queries with one: pass
+    // those straight through (an async stand-in never calls them back, and the
+    // read before the mint hung). Only the mint's own transaction, which
+    // connects without one, is held at its read.
+    pool.connect = (callback) => (typeof callback === 'function' ? realConnect(callback) : (async () => {
       const client = await realConnect();
       const realQuery = client.query.bind(client);
       client.query = async (text, values) => {
@@ -83,7 +87,7 @@ real('the setup-code store on real PostgreSQL (F693)', () => {
         return realRelease(destroy);
       };
       return client;
-    };
+    })());
     try {
       const [a, b] = await Promise.all([service.currentSetupCode(SAM), service.currentSetupCode(SAM)]);
       expect(a).toBe(b);

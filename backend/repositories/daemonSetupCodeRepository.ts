@@ -6,8 +6,6 @@
  * `setup_code_store_unavailable`, a report is dropped, and a read finds nothing.
  */
 /* eslint-disable @typescript-eslint/no-require-imports, global-require */
-import { createHash } from 'crypto';
-
 interface PgClient {
   query: (text: string, values?: unknown[]) => Promise<{ rows: any[]; rowCount: number }>;
   release: (destroy?: boolean) => void;
@@ -20,9 +18,15 @@ interface PgPool {
 
 // A person's mint lock: (F693's number, a 32-bit hash of their id). The
 // two-key advisory space never overlaps the one-key one, and the other
-// two-key locks here use other first keys.
+// two-key locks here use other first keys. The key is not a secret, so a
+// plain djb2 does: a collision only makes two people's mints take turns.
 const MINT_LOCK_SPACE = 693;
-const mintLockKey = (userId: string): number => createHash('sha256').update(userId).digest().readInt32BE(0);
+const UINT32 = 2 ** 32;
+const mintLockKey = (userId: string): number => {
+  let hash = 5381;
+  for (let i = 0; i < userId.length; i += 1) hash = (hash * 33 + userId.charCodeAt(i)) % UINT32;
+  return hash >= UINT32 / 2 ? hash - UINT32 : hash; // Postgres takes a signed integer
+};
 
 const loadPool = (): PgPool | null => (require('../config/db-pg') as { pool: PgPool | null }).pool;
 
