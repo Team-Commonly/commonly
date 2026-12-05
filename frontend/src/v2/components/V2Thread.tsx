@@ -679,11 +679,20 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
           ).catch(() => null)));
           if (!active) return;
           if (pages.every(Boolean)) {
-            setHandBacks({
+            const fresh = {
               byId: new Map(pages.flatMap((page) => page?.handBacks || []).map((record) => [String(record.id), record])),
               people: Object.assign({}, ...pages.map((page) => page?.people || {})),
               names: Object.assign({}, ...pages.map((page) => page?.names || {})),
-            });
+            };
+            // Replace the cache only when both card reads succeeded, so the
+            // ids asked for cover every card shown. After a failed read, a
+            // card kept from an earlier poll still needs its record: merge.
+            const authoritative = Boolean(pendingData && historyData);
+            setHandBacks((prev) => (authoritative ? fresh : {
+              byId: new Map([...prev.byId, ...fresh.byId]),
+              people: { ...prev.people, ...fresh.people },
+              names: { ...prev.names, ...fresh.names },
+            }));
           }
         }
         if (pendingData) {

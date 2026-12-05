@@ -113,6 +113,27 @@ describe('hand-back history chain (F687)', () => {
     expect(ids(plain)).toEqual([third]);
   });
 
+  test('a fork (two redos of one attempt) comes back whole, asked from either branch', async () => {
+    const team = await twoPods();
+    const first = await attempt(team);
+    const left = await attempt(team, { supersedes: first });
+    const right = await attempt(team, { supersedes: first });
+    const leftRedo = await attempt(team, { supersedes: left });
+    const all = [first, left, right, leftRedo].sort();
+    expect(ids(await read(team, team.bob, { ids: leftRedo, chain: '1' }).expect(200))).toEqual(all);
+    expect(ids(await read(team, team.bob, { ids: right, chain: '1' }).expect(200))).toEqual(all);
+  });
+
+  test('more than 100 direct redos of one attempt all come back, inside the record cap', async () => {
+    const team = await twoPods();
+    const first = await attempt(team);
+    const redos = [];
+    for (let i = 0; i < 101; i += 1) redos.push(await attempt(team, { supersedes: first }));
+    const res = await read(team, team.bob, { ids: first, chain: '1' }).expect(200);
+    expect(res.body.handBacks).toHaveLength(102);
+    expect(ids(res)).toEqual([first, ...redos].sort());
+  });
+
   test('a supersedes link into another pod is never followed, in either direction', async () => {
     const team = await twoPods();
     // Both records exist and the reader is a member of both pods: the chain

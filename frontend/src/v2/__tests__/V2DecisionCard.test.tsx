@@ -179,6 +179,23 @@ describe('V2DecisionCard', () => {
     expect(toHandBackView(first, {}, 'result', { byId, names }).history?.map((item) => item.id)).toEqual(['hb-1', 'hb-2']);
   });
 
+  test('a fork (two redos of one refused attempt) keeps both branches and their reasons', () => {
+    const left = attempt('hb-2a', {
+      status: 'plan_refused', supersedes: 'hb-1', createdAt: '2026-12-01T12:00:00.000Z',
+      planRuling: ruling('Refuse', 'Still pins the clock'),
+    });
+    const right = attempt('hb-2b', {
+      status: 'plan_sent', supersedes: 'hb-1', createdAt: '2026-12-01T12:30:00.000Z',
+    });
+    const forked = new Map([[first.id, first], [left.id, left], [right.id, right]]);
+    const fromFirst = toHandBackView(first, {}, 'result', { byId: forked, names });
+    expect(fromFirst.history?.map((item) => item.id)).toEqual(['hb-1', 'hb-2a', 'hb-2b']);
+    expect(fromFirst.history?.[1].steps).toContainEqual({ kind: 'planRefused', name: 'Bea', reason: 'Still pins the clock' });
+    // Asked from one branch, the other branch still shows.
+    expect(toHandBackView(right, {}, 'plan', { byId: forked, names }).history?.map((item) => item.id))
+      .toEqual(['hb-1', 'hb-2a', 'hb-2b']);
+  });
+
   test('a waiting or withdrawn attempt says who it waits on or who withdrew it', () => {
     const waiting = toHandBackView(attempt('hb-3', {}), {}, 'plan', { byId: new Map(), names });
     expect(waiting.history?.[0].steps).toEqual([{ kind: 'asked', name: 'Carl' }, { kind: 'planSent', name: 'Bea' }]);
@@ -245,6 +262,29 @@ describe('V2DecisionCard', () => {
     second.rerender(<V2DecisionCard decision={{ ...handBackCard, handBack: chained }} />);
     expect(screen.getByTestId('handback-history')).not.toHaveAttribute('open');
     expect(screen.getByText('History · 2 attempts')).toBeInTheDocument();
+  });
+
+  test('a history the reader closed stays closed when the ruling and then a redo arrive', () => {
+    const view = toHandBackView(second, {}, 'result', { byId, names });
+    const { rerender } = render(<V2DecisionCard decision={{ ...handBackCard, handBack: view }} />);
+    const history = screen.getByTestId('handback-history') as HTMLDetailsElement;
+    expect(history).toHaveAttribute('open');
+    history.open = false;
+    fireEvent(history, new Event('toggle'));
+    rerender(<V2DecisionCard decision={{
+      ...handBackCard, handBack: view, ruling: { value: 'Accept', reason: 'Green 50 times', by: 'bea', byName: 'Bea' },
+    }} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Bea ruled: Accept. Green 50 times');
+    // The same element: a ruling never remounts the history.
+    expect(screen.getByTestId('handback-history')).toBe(history);
+    expect(history).not.toHaveAttribute('open');
+    const third = attempt('hb-3', { supersedes: 'hb-2', createdAt: '2026-12-01T15:00:00.000Z' });
+    const grown = toHandBackView(second, {}, 'result', { byId: new Map([...byId, [third.id, third]]), names });
+    rerender(<V2DecisionCard decision={{
+      ...handBackCard, handBack: grown, ruling: { value: 'Accept', reason: 'Green 50 times', by: 'bea', byName: 'Bea' },
+    }} />);
+    expect(screen.getByText('History · 3 attempts')).toBeInTheDocument();
+    expect(screen.getByTestId('handback-history')).not.toHaveAttribute('open');
   });
 
   test('a single attempt keeps its history folded', () => {

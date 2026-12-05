@@ -610,6 +610,103 @@ describe('V2Thread decision cards', () => {
     expect(mockGet).not.toHaveBeenCalledWith('/api/pods/pod-1/hand-backs', expect.anything());
   });
 
+  test('a failed queue read keeps the record of an open hand-back card', async () => {
+    const card = (id, messageId, stage, extra = {}) => ({
+      id: `decision-${id}`, kind: 'decision', podId: 'pod-1', messageId,
+      actorName: 'claude-code', title: `Plan ${id}`,
+      options: [{ label: 'Accept' }, { label: 'Refuse' }],
+      allowedValues: [{ value: 'Accept', reasonRequired: true }, { value: 'Refuse', reasonRequired: true }],
+      subject: { type: 'hand_back', id, stage }, ...extra,
+    });
+    const open = card('hb-open', '42', 'plan');
+    const ruled = card('hb-ruled', '77', 'result', {
+      status: 'ruled', ruling: { value: 'Accept', by: 'bea', byName: 'Bea', messageId: 'ruling-77' },
+    });
+    let queueReads = 0;
+    mockGet.mockImplementation((url, config) => {
+      if (url === '/api/activity/decision-queue') {
+        queueReads += 1;
+        return queueReads === 1 ? Promise.resolve({ data: { items: [open] } }) : Promise.reject(new Error('429'));
+      }
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [ruled] } });
+      if (url === '/api/pods/pod-1/hand-backs') {
+        const ids = String(config?.params?.ids || '').split(',').filter(Boolean);
+        return Promise.resolve({ data: {
+          handBacks: ids.map((id) => ({
+            id, status: id === 'hb-open' ? 'plan_sent' : 'accepted',
+            asked: { text: `Asked for ${id}`, provenance: 'task', requesterUserId: 'carl' }, plan: { text: `Plan text for ${id}` },
+          })),
+          people: { carl: 'carl' },
+        } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    jest.useFakeTimers();
+    try {
+      render(
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      expect(await screen.findByText('Plan text for hb-open')).toBeInTheDocument();
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(queueReads).toBe(2));
+      // The second record read asked only for the ruled card's id; the open
+      // card, kept because its queue read failed, still shows its record.
+      await waitFor(() => expect(mockGet).toHaveBeenLastCalledWith(
+        '/api/pods/pod-1/hand-backs', expect.objectContaining({ params: { ids: 'hb-ruled', chain: '1' } }),
+      ));
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.getByText('Plan text for hb-open')).toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('a link to the ruling reply of a kept hand-back card lands on the card', async () => {
+    const settled = {
+      id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',
+      actorName: 'claude-code', title: 'Result: fix the flaky login test',
+      options: [{ label: 'Accept' }, { label: 'Refuse' }],
+      subject: { type: 'hand_back', id: 'hb-2', stage: 'result' },
+      status: 'ruled', ruling: { value: 'Accept', by: 'lily', byName: 'Lily', messageId: '43', at: '2026-09-05T12:01:00.000Z' },
+    };
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [settled] } });
+      if (url === '/api/pods/pod-1/hand-backs') {
+        return Promise.resolve({ data: {
+          handBacks: [{ id: 'hb-2', status: 'accepted', asked: { text: 'Fix it', provenance: 'task', requesterUserId: 'carl' }, plan: { text: 'The kept plan' } }],
+          people: { carl: 'carl' },
+        } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    const withRuling = {
+      ...detail,
+      messages: [...detail.messages, {
+        id: '43', pod_id: 'pod-1', user_id: 'human-1', user: { username: 'lily', isBot: false },
+        content: 'Accept', message_type: 'text', created_at: '2026-09-05T12:01:00.000Z', thread_root_id: '42',
+      }],
+    };
+    const { container } = render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter initialEntries={['/v2/pods/pod-1#message-43']}>
+          <V2Thread detail={withRuling} />
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    expect(await screen.findByText('The kept plan')).toBeInTheDocument();
+    // The durable ruling reply stays hidden; the kept card answers for it.
+    expect(container.querySelector('#message-43')).toBeNull();
+    const card = container.querySelector('#message-42');
+    expect(card).toHaveAttribute('data-source-message-id', '43');
+    await waitFor(() => expect(card).toHaveClass('v2-msg--landed'));
+  });
+
   test('a ruled hand-back whose record cannot be read falls back to the ruling', async () => {
     const settled = {
       id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',

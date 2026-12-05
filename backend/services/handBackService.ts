@@ -827,32 +827,35 @@ export const CHAIN_MAX_STEPS = 20;
 const CHAIN_MAX_RECORDS = 200;
 
 /**
- * F687: the attempts chained to `seed` by `supersedes`, earlier and later.
- * Every lookup is keyed on `podId`, so a link into another pod is never
- * followed; the walk stops after CHAIN_MAX_STEPS rounds or CHAIN_MAX_RECORDS
- * records, and a record already seen is never walked again (a cycle ends).
+ * F687: the attempts linked to `seed` by `supersedes`, earlier and later,
+ * forks included (two redos of one refused attempt). Each round walks both
+ * directions from every record the last round found. Every lookup is keyed on
+ * `podId`, so a link into another pod is never followed; the walk stops after
+ * CHAIN_MAX_STEPS rounds or CHAIN_MAX_RECORDS records, and a record already
+ * seen is never walked again (a cycle ends).
  */
 const expandChains = async (podId: string, seed: HandBackRecord[]): Promise<HandBackRecord[]> => {
   const byId = new Map(seed.map((record) => [record.id, record]));
-  let earlier = seed.map((record) => record.supersedes).filter((id): id is string => Boolean(id));
-  let later = seed.map((record) => record.id);
-  for (let step = 0; step < CHAIN_MAX_STEPS && byId.size < CHAIN_MAX_RECORDS; step += 1) {
-    const wantEarlier = earlier.filter((id) => !byId.has(id));
-    if (!wantEarlier.length && !later.length) break;
+  let frontier = seed;
+  for (let step = 0; step < CHAIN_MAX_STEPS && frontier.length; step += 1) {
+    const budget = CHAIN_MAX_RECORDS - byId.size;
+    if (budget <= 0) break;
+    const earlier = [...new Set(frontier
+      .map((record) => record.supersedes)
+      .filter((id): id is string => Boolean(id) && !byId.has(id as string)))];
+    const later = frontier.map((record) => record.id);
     // eslint-disable-next-line no-await-in-loop
     const [up, down] = await Promise.all([
-      wantEarlier.length ? repo.findByIds(podId, wantEarlier) : [],
-      later.length ? repo.findBySupersedes(podId, later) : [],
+      earlier.length ? repo.findByIds(podId, earlier, budget) : [],
+      repo.findBySupersedes(podId, later, budget),
     ]) as [HandBackRecord[], HandBackRecord[]];
-    const fresh = (rows: HandBackRecord[]) => rows.filter((record) => (
-      record.podId === podId && !byId.has(record.id)
-    ));
-    const newUp = fresh(up);
-    newUp.forEach((record) => byId.set(record.id, record));
-    const newDown = fresh(down);
-    newDown.forEach((record) => byId.set(record.id, record));
-    earlier = newUp.map((record) => record.supersedes).filter((id): id is string => Boolean(id));
-    later = newDown.map((record) => record.id);
+    const found: HandBackRecord[] = [];
+    [...up, ...down].forEach((record) => {
+      if (record.podId !== podId || byId.has(record.id)) return;
+      byId.set(record.id, record);
+      found.push(record);
+    });
+    frontier = found;
   }
   return [...byId.values()].slice(0, CHAIN_MAX_RECORDS);
 };

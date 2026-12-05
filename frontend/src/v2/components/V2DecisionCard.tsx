@@ -350,15 +350,18 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
       )}
       {decision.detail && <p className="v2-decision-card__question">{renderPlainWithMentions(decision.detail)}</p>}
       {decision.handBack && <HandBackFields handBack={decision.handBack} />}
-      {/* F687: an open card shows its history before the choice; a ruled one after its ruling. */}
-      {!ruling && history}
-      {ruling ? (
+      {/* F687: a ruled card shows its ruling, then the history; an open one the
+          history, then the choice. The history keeps one slot either way, so a
+          ruling arriving never remounts it and the reader's open/closed choice holds. */}
+      {ruling && (
         <p className="v2-decision-card__settled" role="status">
           {ruling.reason
             ? t('activity.decision.ruledWithReason', { by: ruling.byName || ruling.by, value: ruling.value, reason: ruling.reason })
             : t('activity.decision.ruled', { by: ruling.byName || ruling.by, value: ruling.value })}
         </p>
-      ) : (
+      )}
+      {history}
+      {!ruling && (
         <div className="v2-decision-card__options">
           {asksReason && (
             <label className="v2-decision-card__reason">
@@ -429,7 +432,6 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
           </div>}
         </div>
       )}
-      {ruling && history}
       {error && <p className="v2-decision-card__error" role="alert">{error}</p>}
     </article>
   );
@@ -469,28 +471,28 @@ interface HandBackChainContext {
 
 const CHAIN_LIMIT = 50;
 
-/** F687: oldest-first attempts linked to `record` by `supersedes`, among the records read. */
+/**
+ * F687: oldest-first attempts linked to `record` by `supersedes`, among the
+ * records read: earlier attempts, later redos, and both branches of a fork
+ * (two redos of one refused attempt). Nearest attempts win when the limit bites.
+ */
 const chainOf = (record: HandBackRecordWire, byId: Map<string, HandBackRecordWire>): HandBackRecordWire[] => {
-  const seen = new Set<string>([record.id]);
-  const chain = [record];
-  let earlier = record.supersedes ? byId.get(record.supersedes) : undefined;
-  while (earlier && !seen.has(earlier.id) && chain.length < CHAIN_LIMIT) {
-    seen.add(earlier.id);
-    chain.unshift(earlier);
-    earlier = earlier.supersedes ? byId.get(earlier.supersedes) : undefined;
+  const redosOf = new Map<string, HandBackRecordWire[]>();
+  byId.forEach((item) => {
+    if (item.supersedes) redosOf.set(item.supersedes, [...(redosOf.get(item.supersedes) || []), item]);
+  });
+  const found = new Map<string, HandBackRecordWire>([[record.id, record]]);
+  const queue = [record];
+  while (queue.length && found.size < CHAIN_LIMIT) {
+    const item = queue.shift() as HandBackRecordWire;
+    const earlier = item.supersedes ? byId.get(item.supersedes) : undefined;
+    [earlier, ...(redosOf.get(item.id) || [])].forEach((next) => {
+      if (!next || found.has(next.id) || found.size >= CHAIN_LIMIT) return;
+      found.set(next.id, next);
+      queue.push(next);
+    });
   }
-  let current = record;
-  while (chain.length < CHAIN_LIMIT) {
-    // A refused attempt has at most one redo in practice; if there are two, the newest is the one that continued.
-    const redos = [...byId.values()]
-      .filter((item) => item.supersedes === current.id && !seen.has(item.id))
-      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-    if (!redos.length) break;
-    [current] = redos;
-    seen.add(current.id);
-    chain.push(current);
-  }
-  return chain;
+  return [...found.values()].sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
 };
 
 const RESULT_STATUSES = new Set(['handed_back', 'accepted', 'refused']);

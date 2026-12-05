@@ -152,10 +152,14 @@ export const findById = async (id: string): Promise<HandBackRecord | null> => {
   return rows[0] ? toRecord(rows[0]) : null;
 };
 
+/** At most this many rows per id lookup; the history walk sizes each lookup to what it has left. */
+const MAX_LOOKUP = 200;
+const lookupLimit = (limit: number): number => Math.max(1, Math.min(MAX_LOOKUP, Math.floor(limit) || 1));
+
 /** Several records of one pod by id (a card whose record is past the newest page). */
-export const findByIds = async (podId: string, ids: string[]): Promise<HandBackRecord[]> => {
+export const findByIds = async (podId: string, ids: string[], limit = 100): Promise<HandBackRecord[]> => {
   const pool = loadPool();
-  const wanted = [...new Set(ids.filter((id) => typeof id === 'string' && id))].slice(0, 100);
+  const wanted = [...new Set(ids.filter((id) => typeof id === 'string' && id))].slice(0, lookupLimit(limit));
   if (!pool || !wanted.length) return [];
   // An IN list, not `id = ANY($2)`: the same in Postgres, and pg-mem (the
   // unit tier) finds nothing for ANY on the primary key.
@@ -167,14 +171,18 @@ export const findByIds = async (podId: string, ids: string[]): Promise<HandBackR
   return rows.map(toRecord);
 };
 
-/** F687: the redos of these records, in the same pod only (a link into another pod is never followed). */
-export const findBySupersedes = async (podId: string, ids: string[]): Promise<HandBackRecord[]> => {
+/**
+ * F687: the redos of these records, in the same pod only (a link into another
+ * pod is never followed). `limit` caps the rows; the history walk passes what
+ * is left of its record budget, so a frontier is never cut below that budget.
+ */
+export const findBySupersedes = async (podId: string, ids: string[], limit = 100): Promise<HandBackRecord[]> => {
   const pool = loadPool();
-  const wanted = [...new Set(ids.filter((id) => typeof id === 'string' && id))].slice(0, 100);
+  const wanted = [...new Set(ids.filter((id) => typeof id === 'string' && id))].slice(0, MAX_LOOKUP);
   if (!pool || !wanted.length) return [];
   const { rows } = await pool.query(
-    'SELECT * FROM hand_backs WHERE pod_id = $1 AND supersedes = ANY($2::text[]) ORDER BY created_at DESC LIMIT 100',
-    [podId, wanted],
+    'SELECT * FROM hand_backs WHERE pod_id = $1 AND supersedes = ANY($2::text[]) ORDER BY created_at DESC LIMIT $3',
+    [podId, wanted, lookupLimit(limit)],
   );
   return rows.map(toRecord);
 };

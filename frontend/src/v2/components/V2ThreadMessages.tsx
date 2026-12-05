@@ -545,7 +545,9 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
               )}
               <V2MessageRow
                 message={renderedMessage}
-                sourceMessageId={settledRuling ? message.id : undefined}
+                // A kept hand-back card answers for its hidden ruling reply too,
+                // so links to that reply still land here.
+                sourceMessageId={settledRuling ? message.id : kept?.ruling?.messageId}
                 decision={kept || (settledRuling ? undefined : decisionByMessageId.get(String(message.id)))}
                 isDecisionRuling={Boolean(settledRuling)}
                 onDecisionRuled={onDecisionRuled}
@@ -760,7 +762,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
                   <React.Fragment key={reply.id}>
                   <V2MessageRow
                     message={reply}
-                    sourceMessageId={ruling ? sourceId : undefined}
+                    sourceMessageId={ruling ? sourceId : kept?.ruling?.messageId}
                     decision={kept || (ruling ? undefined : decisionByMessageId.get(sourceId))}
                     isDecisionRuling={Boolean(ruling)}
                     onDecisionRuled={onDecisionRuled}
