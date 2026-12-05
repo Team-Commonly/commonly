@@ -186,7 +186,12 @@ wording, a model the route doesn't have, or no model set), starts the count
 again. So does a content refusal whose notice posted, and a refused route that
 pi reports without failing, when its wording matched. A refused route with no
 matched wording (a 429 or a 503, say) counts instead: it is acked, not retried,
-so three in a row are three messages nobody answered. A turn cut off from outside, or a host deferral,
+so three in a row are three messages nobody answered. So does a refused route
+that names a model the route doesn't have. A thrown failure saying that posts
+the model hint and starts the count again, but a refused route posts no hint, so
+its third gets this line. When a batch's items run one at a time after a content
+refusal, each item whose turn ran starts the count again in turn, so a refused
+route after the last of them stays counted. A turn cut off from outside, or a host deferral,
 inside its grace isn't counted and doesn't post it. A rate limit is counted:
 three in a row means the retry didn't clear it. The third failure is also where
 the carry lets the message go (`HELD_RETRY_MAX_FAILURES`), so the person hears

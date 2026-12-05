@@ -2587,6 +2587,10 @@ export const performRun = ({
     }
     return { graced: externalSignal, externalSignal, hostDeferrals: 0 };
   };
+  // A turn the model ran: it posted, chose silence, or printed nothing. A
+  // refusal of any kind carries a reason and isn't one.
+  const ranModelTurn = (result) => result?.outcome === 'posted'
+    || (result?.outcome === 'no_action' && (!result?.reason || result.reason === EMPTY_OUTPUT));
   const resetFailureStreaks = () => {
     unrecognisedFailureStreak = 0;
     externalSignalStreak = 0;
@@ -3108,9 +3112,12 @@ export const performRun = ({
   // of UNRECOGNISED_FAILURES_BEFORE_NOTICE, so the pod hears the line that names
   // no cause, at most once an hour.
   const noticeCantAnswer = async (error, waitingEvents, { unrecognised = false } = {}) => {
-    const notice = cantAnswerNotice(error)
+    // A model the route doesn't have never gets a cause line: a thrown one
+    // posts the model hint instead. A refused route posts no hint, so its
+    // count can still earn the line that names no cause.
+    const notice = (modelUnavailableFailure(error) ? null : cantAnswerNotice(error))
       || (unrecognised ? { cause: 'unrecognised', text: UNRECOGNISED_FAILURE_NOTICE } : null);
-    if (!notice || modelUnavailableFailure(error)) return;
+    if (!notice) return;
     // An agent's or the kernel's own event. An author the seat can't place
     // may be a person, so it never counts as one of these (F689).
     const fromAgentOrKernel = (event) => ['agent', 'kernel'].includes(classifyTrigger(event));
@@ -4862,6 +4869,9 @@ export const performRun = ({
 
     let turnResult;
     let deferredError = null;
+    // Items run one at a time after a content refusal reset the counts
+    // themselves, so the batch leaves them alone.
+    let isolated = false;
     const firstTurn = {};
     try {
       try {
@@ -4943,11 +4953,15 @@ export const performRun = ({
             `[inbox.batch] the model provider refused this batch's content (content_refused); `
             + `running its ${actionEntries.length} items one at a time so only a refused item is refused`,
           );
+          isolated = true;
           for (const entry of actionEntries) {
             if (!running) break;
             try {
               // eslint-disable-next-line no-await-in-loop
               entry.result = await isolatedTurn(entry);
+              // In the order the items run: a refused route after the last
+              // turn that ran stays counted.
+              if (ranModelTurn(entry.result)) resetFailureStreaks();
             } catch (itemErr) {
               // Any other failure stops here and leaves this item and the rest
               // unacked for redelivery; the tick applies the retry policy.
@@ -4964,7 +4978,7 @@ export const performRun = ({
           eventPodId,
         );
       }
-      return deferredError ? { entries, deferredError } : { entries };
+      return { entries, isolated, ...(deferredError ? { deferredError } : {}) };
     } finally {
       await Promise.all(actionEntries
         .filter((entry) => entry.claimKeeper)
@@ -5395,14 +5409,10 @@ export const performRun = ({
             await scheduleBatchRetry(err, group);
             break;
           }
-          const batchSpawned = batch.entries.some((entry) => (
-            entry.result?.outcome === 'posted'
-            || (entry.result?.outcome === 'no_action'
-              && (!entry.result?.reason || entry.result.reason === EMPTY_OUTPUT))
-          ));
+          const batchSpawned = batch.entries.some((entry) => ranModelTurn(entry.result));
           if (batchSpawned) {
             consecutiveSpawnFailures = 0;
-            resetFailureStreaks();
+            if (!batch.isolated) resetFailureStreaks();
             // Notices arriving mid-turn get one bounded collection window.
             // Idle polls and batches with no model turn keep their cadence.
             completedModelTurn = true;

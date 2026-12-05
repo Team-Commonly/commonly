@@ -1234,6 +1234,79 @@ describe('performRun — failures no wording matches get one line an hour', () =
     } finally { run.handle.stop(); }
   });
 
+  // A thrown model-unavailable failure posts the model hint. A refused route
+  // posts none, so its count still earns the line.
+  test('a route that keeps refusing a model it doesn\'t have is told from the third refusal', async () => {
+    const server = fakeServer({
+      pages: [
+        [asked('evt-a', '2026-12-05T09:59:50Z')],
+        [asked('evt-b', '2026-12-05T10:04:00Z')],
+        [asked('evt-c', '2026-12-05T10:09:00Z')],
+        [],
+      ],
+    });
+    const spawn = jest.fn().mockResolvedValue({
+      text: '', upstream: { status: 404, detail: 'HTTP 404: model gpt-x-1 not found' },
+    });
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      for (let i = 0; i < 60 && spawn.mock.calls.length < 2; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+      for (let i = 0; i < 60 && spawn.mock.calls.length < 3; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+      expect(spawn).toHaveBeenCalledTimes(3);
+      expect(genericIn(server.post)).toHaveLength(1);
+      expect(anyNoticeIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
+  // After a content refusal a batch's items run one at a time. Each turn that
+  // ran starts the count again in the order they ran, so a refused route after
+  // the last of them stays counted, and one before it doesn't.
+  test.each([
+    ['after the answered item stays counted', ['answered', 'refused'], 2],
+    ['before the answered item is cleared by it', ['refused', 'answered'], 3],
+  ])('a refused route run alone %s', async (_label, order, failuresToLine) => {
+    const items = order.map((kind, i) => asked(`evt-${kind}`, `2026-12-05T09:59:5${i}Z`));
+    const server = fakeServer({ pages: [items, [asked('evt-next', '2026-12-05T10:04:00Z')], []] });
+    const flagged = new Error('codex turn failed: This content was flagged for possible cybersecurity risk');
+    let nextFailures = 0;
+    const spawn = jest.fn(async (prompt) => {
+      const answered = prompt.includes('evt-answered: are you there?');
+      const refused = prompt.includes('evt-refused: are you there?');
+      if (answered && refused) throw flagged;
+      if (answered) return { text: 'here now' };
+      if (refused) return { text: '', upstream: { status: 503 } };
+      nextFailures += 1;
+      throw panic();
+    });
+    const run = startRun({ spawn });
+    const failUntil = async (count) => {
+      for (let i = 0; i < 60 && nextFailures < count; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+    };
+    try {
+      await drainMicrotasks();
+      // Both items ran alone: one answered, one refused by its route.
+      expect(turnPostsIn(server.post).filter(([, body]) => body.content === 'here now')).toHaveLength(1);
+      await failUntil(failuresToLine - 1);
+      expect(nextFailures).toBe(failuresToLine - 1);
+      expect(genericIn(server.post)).toHaveLength(0);
+      await failUntil(failuresToLine);
+      expect(nextFailures).toBe(failuresToLine);
+      expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
   // A content refusal posts its own notice and never reaches countSpawnFailure.
   test('a content refusal whose notice posts starts the count again', async () => {
     const server = fakeServer({
