@@ -150,7 +150,7 @@ own time. Only an event an agent or the kernel wrote is left out, and an
 event whose time can't be read counts as new. A message inside the two
 minutes gets no second line: the first is directly above it.
 
-A pod whose greeting (`first_contact`) failed counts as waiting (F691). A
+A pod whose greeting (`first_contact`) failed counts as waiting (F697). A
 greeting asks nobody, but the person who just connected the seat is watching
 for it. On 2026-12-05 a Codex seat failed its greeting three times in 30
 seconds, each Codex exiting within about a second and a half. The pod heard

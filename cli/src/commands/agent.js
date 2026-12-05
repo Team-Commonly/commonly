@@ -962,7 +962,7 @@ const someoneIsWaiting = (event) => ADDRESSED_EVENT_TYPES.has(event.type)
   || event.payload?.addressed === true
   || event.payload?.repliesToYourMessage === true
   || event.payload?.someoneWaiting === true;
-// F691: the pods told why this seat can't answer. A greeting asks nobody, but
+// F697: the pods told why this seat can't answer. A greeting asks nobody, but
 // the person who just connected the seat is watching for it, and a greeting
 // that fails in silence reads as a seat that never came. Only this line widens:
 // deferral and the bare-sentinel rule keep `someoneIsWaiting`.
@@ -3086,7 +3086,7 @@ export const performRun = ({
   // why, once per cause per pod per hour (persisted, so a restart does not
   // re-post), and again when a person writes after the last line (F689: one
   // "retry" met with silence was the end of a first try). A pod whose greeting
-  // failed counts as waiting (F691). A later pod the
+  // failed counts as waiting (F697). A later pod the
   // failed turn stopped before reaching is told too: a key or an allowance
   // fails every pod alike, and its own turn could be 45 minutes away. A notice
   // that fails to post is logged and tried at the next failure; the retry goes

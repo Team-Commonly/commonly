@@ -397,7 +397,7 @@ describe('performRun — a failure the seat can\'t retry its way out of tells th
     run.handle.stop();
   });
 
-  // F691: a seat whose greeting fails is watched by the person who just
+  // F697: a seat whose greeting fails is watched by the person who just
   // connected it. On 12-05 a Codex seat failed its greeting three times in 30 s,
   // the pod heard nothing, and its owner gave up on it.
   describe('a greeting the seat can\'t run', () => {
