@@ -463,7 +463,25 @@
         "checked": "已验证",
         "unverified": "未验证",
         "nothingUnverified": "智能体表示没有未验证的内容。",
-        "next": "接手：{{agent}}"
+        "next": "接手：{{agent}}",
+        "agentFor": "{{owner}} 的 {{agent}}",
+        "redo": "重做了之前的一次尝试",
+        "historyOne": "历史记录 · 1次尝试",
+        "historyOther": "历史记录 · {{count}}次尝试",
+        "historyPeople": "{{requester}} 提出需求，{{reviewer}} 负责审核。",
+        "attempt": "第{{attempt}}次尝试",
+        "redoAttempt": "重做，第{{attempt}}次尝试",
+        "thisCard": "当前卡片",
+        "stepAsked": "{{name}} 提出需求",
+        "stepPlanSent": "方案已交给 {{name}} 审核",
+        "stepPlanAccepted": "{{name}} 接受了方案",
+        "stepPlanRefused": "{{name}} 拒绝了方案",
+        "stepHandedBack": "{{name}} 交回了成果",
+        "stepWaiting": "等待 {{name}} 审核",
+        "stepAccepted": "{{name}} 接受了成果",
+        "stepRefused": "{{name}} 拒绝了成果",
+        "stepWithdrawn": "{{name}} 撤回了这次尝试",
+        "stepReason": "“{{reason}}”"
       }
     },
     "mention": {

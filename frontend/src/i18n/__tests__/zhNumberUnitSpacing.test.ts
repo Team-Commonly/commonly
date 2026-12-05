@@ -59,6 +59,8 @@ const OPAQUE_PLACEHOLDERS = [
   'dep',
   // board.detail.agentFor names the person an agent holding a task belongs to (F402).
   'owner',
+  // activity.decision.handBack.historyPeople names the person who reviews a hand-back (F687).
+  'reviewer',
   // agentHealth.status.offlineSince: a formatted time (13:05) or date (11月10日), not a count.
   'when',
   // Runtime ownership names the visible blocking Pods and installers.

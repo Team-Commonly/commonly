@@ -524,4 +524,31 @@ describeTier1('hand-back loop on real Mongo + PostgreSQL (ADR-037 Phase 1)', () 
     await request(app).get(`/api/pods/${pod._id}/hand-backs`).query({ ids: oldest })
       .set('Authorization', `Bearer ${jwtFor(outsider)}`).expect(404);
   });
+
+  // The history read on real PostgreSQL: findBySupersedes' ANY($2::text[])
+  // and the redo walk, a fork (two redos of one attempt) included.
+  test('GET /api/pods/:podId/hand-backs?ids=&chain=1 returns the whole redo history', async () => {
+    const at = Date.now() + 5000;
+    const insert = async (id, supersedes, offset) => repo.insertPlan({
+      id, podId: String(pod._id), threadRootId: null, taskId: null,
+      authorAgentUserId: String(agents.claude._id), agentName: 'claude', instanceId: 'default',
+      ownerInstalledBy: String(alice._id), ownerUserId: null,
+      asked: { text: 'history', requesterUserId: String(alice._id), provenance: 'owner' },
+      reviewerUserId: String(bob._id), plan: { text: `plan ${id}` }, next: null, supersedes,
+      now: new Date(at + offset),
+    });
+    const tag = String(pod._id).slice(-6);
+    const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((name) => `chain-${name}-${tag}`);
+    await insert(a, null, 0);
+    await insert(b, a, 10);
+    await insert(c, a, 20); // a second redo of a: the fork
+    await insert(d, b, 30);
+    const read = (ids, chain) => request(app).get(`/api/pods/${pod._id}/hand-backs`)
+      .query(chain ? { ids, chain: '1' } : { ids })
+      .set('Authorization', `Bearer ${jwtFor(carol)}`).expect(200);
+    const idsOf = (res) => res.body.handBacks.map((item) => item.id).sort();
+    expect(idsOf(await read(d, true))).toEqual([a, b, c, d].sort());
+    expect(idsOf(await read(c, true))).toEqual([a, b, c, d].sort());
+    expect(idsOf(await read(d, false))).toEqual([d]);
+  });
 });

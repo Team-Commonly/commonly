@@ -1,6 +1,6 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import V2DecisionCard from '../components/V2DecisionCard';
+import V2DecisionCard, { toHandBackView } from '../components/V2DecisionCard';
 
 const mockPost = jest.fn();
 
@@ -135,5 +135,177 @@ describe('V2DecisionCard', () => {
       handBack: { ...handBackCard.handBack, asked: { text: 'Do it', provenance: 'owner' as const, requesterName: 'alice' } },
     }} />);
     expect(screen.getByText("Requester: alice, the agent's owner. No source message.")).toBeInTheDocument();
+  });
+
+  // F687: a hand-back's history, chained by supersedes, and the names on it.
+  const ruling = (verdict: 'Accept' | 'Refuse', reason: string, byUserId = 'bea') => ({
+    verdict, reason, byUserId, at: '2026-12-01T10:00:00.000Z',
+  });
+  const attempt = (id: string, extra: Record<string, unknown>) => ({
+    id, status: 'plan_sent', supersedes: null, createdAt: '2026-12-01T09:00:00.000Z',
+    authorAgentUserId: 'agent-claude', agentName: 'claude-code', ownerInstalledBy: 'alice', ownerUserId: null,
+    reviewerUserId: 'bea', asked: { text: 'Fix the flaky login test', provenance: 'message', requesterUserId: 'carl' },
+    plan: { text: 'Pin the clock.' }, planRuling: null, handbackRuling: null, withdrawnBy: null, handedBackAt: null,
+    ...extra,
+  });
+  const names = {
+    'agent-claude': 'Scribe', alice: 'Alice Wu', bea: 'Bea', carl: 'Carl',
+  };
+  const first = attempt('hb-1', {
+    status: 'refused', planRuling: ruling('Accept', 'Pinning the clock is fine'),
+    handedBackAt: '2026-12-01T11:00:00.000Z', handbackRuling: ruling('Refuse', 'Fix the race, not the clock'),
+  });
+  const second = attempt('hb-2', {
+    status: 'accepted', supersedes: 'hb-1', createdAt: '2026-12-01T12:00:00.000Z',
+    planRuling: ruling('Accept', 'The race is the cause'),
+    handedBackAt: '2026-12-01T13:00:00.000Z', handbackRuling: ruling('Accept', 'Green 50 times'),
+  });
+  const byId = new Map([[first.id, first], [second.id, second]]);
+
+  test('toHandBackView chains attempts by supersedes and names every step', () => {
+    const view = toHandBackView(second, {}, 'result', { byId, names });
+    expect(view).toMatchObject({ agentName: 'Scribe', ownerName: 'Alice Wu', reviewerName: 'Bea', isRedo: true });
+    expect(view.asked.requesterName).toBe('Carl');
+    expect(view.history?.map((item) => item.id)).toEqual(['hb-1', 'hb-2']);
+    expect(view.history?.[1].current).toBe(true);
+    expect(view.history?.[0].steps).toEqual([
+      { kind: 'asked', name: 'Carl' },
+      { kind: 'planAccepted', name: 'Bea', reason: 'Pinning the clock is fine' },
+      { kind: 'handedBack', name: 'Scribe' },
+      { kind: 'refused', name: 'Bea', reason: 'Fix the race, not the clock' },
+    ]);
+    expect(view.history?.[1].steps.map((step) => step.kind)).toEqual(['asked', 'planAccepted', 'handedBack', 'accepted']);
+    // The older card sees the later redo too.
+    expect(toHandBackView(first, {}, 'result', { byId, names }).history?.map((item) => item.id)).toEqual(['hb-1', 'hb-2']);
+  });
+
+  test('a fork (two redos of one refused attempt) keeps both branches and their reasons', () => {
+    const left = attempt('hb-2a', {
+      status: 'plan_refused', supersedes: 'hb-1', createdAt: '2026-12-01T12:00:00.000Z',
+      planRuling: ruling('Refuse', 'Still pins the clock'),
+    });
+    const right = attempt('hb-2b', {
+      status: 'plan_sent', supersedes: 'hb-1', createdAt: '2026-12-01T12:30:00.000Z',
+    });
+    const forked = new Map([[first.id, first], [left.id, left], [right.id, right]]);
+    const fromFirst = toHandBackView(first, {}, 'result', { byId: forked, names });
+    expect(fromFirst.history?.map((item) => item.id)).toEqual(['hb-1', 'hb-2a', 'hb-2b']);
+    expect(fromFirst.history?.[1].steps).toContainEqual({ kind: 'planRefused', name: 'Bea', reason: 'Still pins the clock' });
+    // Asked from one branch, the other branch still shows.
+    expect(toHandBackView(right, {}, 'plan', { byId: forked, names }).history?.map((item) => item.id))
+      .toEqual(['hb-1', 'hb-2a', 'hb-2b']);
+  });
+
+  test('a waiting or withdrawn attempt says who it waits on or who withdrew it', () => {
+    const waiting = toHandBackView(attempt('hb-3', {}), {}, 'plan', { byId: new Map(), names });
+    expect(waiting.history?.[0].steps).toEqual([{ kind: 'asked', name: 'Carl' }, { kind: 'planSent', name: 'Bea' }]);
+    const withdrawn = toHandBackView(attempt('hb-4', {
+      status: 'withdrawn', withdrawnBy: { kind: 'owner', userId: 'alice', reason: 'Wrong reviewer' },
+    }), {}, 'plan', { byId: new Map(), names });
+    expect(withdrawn.history?.[0].steps).toEqual([
+      { kind: 'asked', name: 'Carl' },
+      { kind: 'withdrawn', name: 'Alice Wu', reason: 'Wrong reviewer' },
+    ]);
+    expect(withdrawn.isRedo).toBe(false);
+  });
+
+  test('a hand-back card names the agent and its owner, and marks a redo', () => {
+    const view = toHandBackView(second, {}, 'result', { byId, names });
+    render(<V2DecisionCard decision={{ ...handBackCard, handBack: view }} />);
+    expect(screen.getByText('Scribe for Alice Wu')).toBeInTheDocument();
+    expect(screen.getByText('Redo of an earlier attempt')).toBeInTheDocument();
+  });
+
+  test('the history view lists each attempt with the reviewer and the reason', () => {
+    const view = toHandBackView(second, {}, 'result', { byId, names });
+    render(<V2DecisionCard decision={{ ...handBackCard, handBack: view }} />);
+    const history = screen.getByTestId('handback-history');
+    // Two attempts: open from the start, so the chain is visible.
+    expect(history).toHaveAttribute('open');
+    expect(within(history).getByText('History · 2 attempts')).toBeInTheDocument();
+    expect(within(history).getByText('Asked by Carl, reviewed by Bea.')).toBeInTheDocument();
+    const attempts = within(history).getAllByRole('listitem').filter((item) => item.dataset.attempt);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0]).toHaveTextContent('Attempt 1');
+    expect(attempts[0]).toHaveTextContent('Refused by Bea');
+    expect(attempts[0]).toHaveTextContent('“Fix the race, not the clock”');
+    expect(attempts[1]).toHaveTextContent('Redo');
+    expect(attempts[1]).toHaveTextContent('This card');
+    expect(attempts[1]).toHaveTextContent('Accepted by Bea');
+  });
+
+  test('the agent label never falls back to the runtime name', () => {
+    const lone = attempt('hb-6', {});
+    // No user row for the agent: no label rather than "claude-code".
+    expect(toHandBackView(lone, {}, 'plan', { byId: new Map(), names: {} }).agentName).toBeUndefined();
+    // A named instance is the next best label.
+    expect(toHandBackView({ ...lone, instanceId: 'scout' }, {}, 'plan', { byId: new Map(), names: {} }).agentName).toBe('scout');
+    expect(toHandBackView({ ...lone, instanceId: 'default' }, {}, 'plan', { byId: new Map(), names: {} }).agentName).toBeUndefined();
+  });
+
+  test('a redo that arrives later opens a folded history, unless the reader closed it', () => {
+    const alone = toHandBackView(first, {}, 'result', { byId: new Map([[first.id, first]]), names });
+    const chained = toHandBackView(first, {}, 'result', { byId, names });
+    const { rerender, unmount } = render(<V2DecisionCard decision={{ ...handBackCard, handBack: alone }} />);
+    expect(screen.getByTestId('handback-history')).not.toHaveAttribute('open');
+    rerender(<V2DecisionCard decision={{ ...handBackCard, handBack: chained }} />);
+    expect(screen.getByTestId('handback-history')).toHaveAttribute('open');
+    unmount();
+
+    const second = render(<V2DecisionCard decision={{ ...handBackCard, handBack: alone }} />);
+    const history = screen.getByTestId('handback-history') as HTMLDetailsElement;
+    // The reader opens it and closes it again: their choice holds when the redo arrives.
+    history.open = true;
+    fireEvent(history, new Event('toggle'));
+    history.open = false;
+    fireEvent(history, new Event('toggle'));
+    second.rerender(<V2DecisionCard decision={{ ...handBackCard, handBack: chained }} />);
+    expect(screen.getByTestId('handback-history')).not.toHaveAttribute('open');
+    expect(screen.getByText('History · 2 attempts')).toBeInTheDocument();
+  });
+
+  test('a history the reader closed stays closed when the ruling and then a redo arrive', () => {
+    const view = toHandBackView(second, {}, 'result', { byId, names });
+    const { rerender } = render(<V2DecisionCard decision={{ ...handBackCard, handBack: view }} />);
+    const history = screen.getByTestId('handback-history') as HTMLDetailsElement;
+    expect(history).toHaveAttribute('open');
+    history.open = false;
+    fireEvent(history, new Event('toggle'));
+    rerender(<V2DecisionCard decision={{
+      ...handBackCard, handBack: view, ruling: { value: 'Accept', reason: 'Green 50 times', by: 'bea', byName: 'Bea' },
+    }} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Bea ruled: Accept. Green 50 times');
+    // The same element: a ruling never remounts the history.
+    expect(screen.getByTestId('handback-history')).toBe(history);
+    expect(history).not.toHaveAttribute('open');
+    const third = attempt('hb-3', { supersedes: 'hb-2', createdAt: '2026-12-01T15:00:00.000Z' });
+    const grown = toHandBackView(second, {}, 'result', { byId: new Map([...byId, [third.id, third]]), names });
+    rerender(<V2DecisionCard decision={{
+      ...handBackCard, handBack: grown, ruling: { value: 'Accept', reason: 'Green 50 times', by: 'bea', byName: 'Bea' },
+    }} />);
+    expect(screen.getByText('History · 3 attempts')).toBeInTheDocument();
+    expect(screen.getByTestId('handback-history')).not.toHaveAttribute('open');
+  });
+
+  test('a single attempt keeps its history folded', () => {
+    const view = toHandBackView(attempt('hb-5', {}), {}, 'plan', { byId: new Map(), names });
+    render(<V2DecisionCard decision={{ ...handBackCard, handBack: view }} />);
+    expect(screen.getByTestId('handback-history')).not.toHaveAttribute('open');
+    expect(screen.getByText('History · 1 attempt')).toBeInTheDocument();
+    expect(screen.queryByText('Redo of an earlier attempt')).not.toBeInTheDocument();
+  });
+
+  test('a ruled hand-back card keeps its record and shows the ruling with its reason', () => {
+    const view = toHandBackView(first, {}, 'result', { byId, names });
+    render(<V2DecisionCard decision={{
+      ...handBackCard,
+      handBack: view,
+      ruling: { value: 'Refuse', reason: 'Fix the race, not the clock', by: 'bea', byName: 'Bea' },
+    }} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Bea ruled: Refuse. Fix the race, not the clock');
+    expect(screen.getByText('Fix the flaky login test')).toBeInTheDocument();
+    expect(screen.getByText('Pin the clock.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Rule:/ })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Your reason (required)')).not.toBeInTheDocument();
   });
 });

@@ -1091,6 +1091,16 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     expect(handBack).toContain('min-width: 0');
     expect(handBack).toContain('overflow-wrap: anywhere');
     expect(ruleBody(v2, '.v2-decision-card__reason textarea')).toContain('min-width: 0');
+    // The agent-for and redo lines, and the attempt history, wrap the same way
+    // (a long agent name, owner name or reviewer reason never widens the card).
+    // The agent-for line shares its rule with the redo line.
+    expect(v2).toContain('.v2-decision-card__handback-for,\n.v2-decision-card__handback-redo {');
+    const forAndRedo = ruleBody(v2, '.v2-decision-card__handback-redo');
+    expect(forAndRedo).toContain('min-width: 0');
+    expect(forAndRedo).toContain('overflow-wrap: anywhere');
+    const history = ruleBody(v2, '.v2-decision-card__history');
+    expect(history).toContain('min-width: 0');
+    expect(history).toContain('overflow-wrap: anywhere');
     expect(thread).toContain("loadDecisionPages<T>(");
     expect(thread).toContain("'/api/activity/decision-queue'");
     expect(thread).toContain("'/api/activity/decision-history'");

@@ -465,7 +465,25 @@
         "checked": "Checked",
         "unverified": "Not verified",
         "nothingUnverified": "Nothing left unverified, says the agent.",
-        "next": "Next: {{agent}}"
+        "next": "Next: {{agent}}",
+        "agentFor": "{{agent}} for {{owner}}",
+        "redo": "Redo of an earlier attempt",
+        "historyOne": "History · 1 attempt",
+        "historyOther": "History · {{count}} attempts",
+        "historyPeople": "Asked by {{requester}}, reviewed by {{reviewer}}.",
+        "attempt": "Attempt {{attempt}}",
+        "redoAttempt": "Redo, attempt {{attempt}}",
+        "thisCard": "This card",
+        "stepAsked": "Asked by {{name}}",
+        "stepPlanSent": "Plan sent to {{name}} for review",
+        "stepPlanAccepted": "Plan accepted by {{name}}",
+        "stepPlanRefused": "Plan refused by {{name}}",
+        "stepHandedBack": "Handed back by {{name}}",
+        "stepWaiting": "Waiting on {{name}}",
+        "stepAccepted": "Accepted by {{name}}",
+        "stepRefused": "Refused by {{name}}",
+        "stepWithdrawn": "Withdrawn by {{name}}",
+        "stepReason": "“{{reason}}”"
       }
     },
     "mention": {
