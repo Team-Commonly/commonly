@@ -397,6 +397,70 @@ describe('performRun — a failure the seat can\'t retry its way out of tells th
     run.handle.stop();
   });
 
+  // F697: a seat whose greeting fails is watched by the person who just
+  // connected it. On 12-05 a Codex seat failed its greeting three times in 30 s,
+  // the pod heard nothing, and its owner gave up on it.
+  describe('a greeting the seat can\'t run', () => {
+    const greeting = () => makeEvent('evt-hi', 'Say hello to the pod.', { type: 'first_contact' });
+
+    test('tells the pod it was greeting why, once', async () => {
+      const server = fakeServer({ pages: [[greeting()]] });
+      const spawn = jest.fn().mockRejectedValue(publicCodexVersionError({ found: '0.149.1', required: '0.159.3' }));
+      const run = startRun({ spawn });
+      try {
+        await drainMicrotasks();
+        await fireUntilTurn(run, spawn);
+        expect(spawn).toHaveBeenCalledTimes(1);
+        const notices = noticesIn(server.post);
+        expect(notices).toHaveLength(1);
+        expect(notices[0][0]).toContain('pod-abc');
+        expect(notices[0][1].content).toContain('Codex 0.159.3 or newer');
+        await fireUntilTurn(run, spawn);
+        expect(spawn.mock.calls.length).toBeGreaterThan(1);
+        expect(noticesIn(server.post)).toHaveLength(1);
+      } finally { run.handle.stop(); }
+    });
+
+    test('a failure with no known cause still posts nothing', async () => {
+      const server = fakeServer({ pages: [[greeting()]] });
+      const spawn = jest.fn().mockRejectedValue(new Error('codex exited with code 1: something nobody has seen'));
+      const run = startRun({ spawn });
+      try {
+        await drainMicrotasks();
+        await fireUntilTurn(run, spawn);
+        expect(spawn).toHaveBeenCalledTimes(1);
+        expect(noticesIn(server.post)).toHaveLength(0);
+      } finally { run.handle.stop(); }
+    });
+
+    test('a greeting run alone after a content refusal still tells the pod a refused route', async () => {
+      const server = fakeServer({
+        pages: [[greeting(), makeEvent('evt-m', 'morning all', { type: 'message.posted' })]],
+      });
+      const spawn = jest.fn()
+        .mockRejectedValueOnce(new Error('codex turn failed: This content was flagged for possible cybersecurity risk'))
+        .mockResolvedValue({ text: '', upstream: { status: 401, detail: 'expired' } });
+      const run = startRun({ spawn });
+      try {
+        await drainMicrotasks();
+        expect(spawn.mock.calls.length).toBeGreaterThan(1);
+        expect(noticesIn(server.post)).toHaveLength(1);
+      } finally { run.handle.stop(); }
+    });
+
+    test('a message nobody addressed to the seat still gets no line', async () => {
+      const server = fakeServer({ pages: [[makeEvent('evt-m', 'morning all', { type: 'message.posted' })]] });
+      const spawn = jest.fn().mockRejectedValue(publicCodexVersionError({ found: '0.149.1', required: '0.159.3' }));
+      const run = startRun({ spawn });
+      try {
+        await drainMicrotasks();
+        await fireUntilTurn(run, spawn);
+        expect(spawn).toHaveBeenCalled();
+        expect(noticesIn(server.post)).toHaveLength(0);
+      } finally { run.handle.stop(); }
+    });
+  });
+
   test('a seat out of allowance says so, in its own words', async () => {
     const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
     const spawn = jest.fn().mockRejectedValue(new Error("claude exited with code 1: You've hit your weekly limit · resets Nov 3 at 5pm"));

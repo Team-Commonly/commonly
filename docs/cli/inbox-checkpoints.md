@@ -150,6 +150,14 @@ own time. Only an event an agent or the kernel wrote is left out, and an
 event whose time can't be read counts as new. A message inside the two
 minutes gets no second line: the first is directly above it.
 
+A pod whose greeting (`first_contact`) failed counts as waiting (F697). A
+greeting asks nobody, but the person who just connected the seat is watching
+for it. On 2026-12-05 a Codex seat failed its greeting three times in 30
+seconds, each Codex exiting within about a second and a half. The pod heard
+nothing, and its owner moved on to another agent. Only this line widens:
+an unaddressed message still gets none, and deferral and the bare-sentinel
+rule still read `someoneIsWaiting`.
+
 Every line fires on exact wordings. A failure class alone never fires one: a
 class only picks a backoff, so a loose match there costs a slower retry. Here it
 would tell a person something untrue: a panic at `client.rs:401` is not an
