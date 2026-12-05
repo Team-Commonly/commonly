@@ -5,7 +5,10 @@ import { publicCodexVersionError } from '../src/lib/adapters/tested-version.js';
 import { claudeFailureTail } from '../src/lib/adapters/claude.js';
 import { claimReleaseFor } from '../src/lib/claim-outcome.js';
 import {
+  CLAUDE_SIGNED_OUT_FIX,
   CLAUDE_SIGNED_OUT_NOTICE,
+  CLAUDE_SIGNED_OUT_READ_ONLY_FIX,
+  CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE,
   CLAUDE_TERMS_FIX,
   CLAUDE_TERMS_NOTICE,
   LOGIN_NOTICE,
@@ -654,5 +657,43 @@ describe('the line for failures no wording matches', () => {
     expect(cantAnswerNoticeDue({
       lastNoticeAt: at, seenThrough: at, now: at + 10 * 60 * 1000, waiting: [later],
     })).toBe(true);
+  });
+});
+
+// F671: a public Claude seat on macOS reads its owner's login but can't save a
+// renewed one. The adapter marks such a turn's failure, and its sign-out line
+// says the sign-out can come back and what avoids it.
+describe('a sign-out from a seat that can\'t save a renewed login (F671)', () => {
+  const signedOut = (mark) => Object.assign(
+    new Error('claude exited with code 1: Not logged in · Please run /login'),
+    mark ? { keychainReadOnly: true } : {},
+  );
+
+  test('the marked failure keeps its cause, with the line that says why it can come back', () => {
+    expect(cantAnswerNotice(signedOut(true))).toEqual({ cause: 'claude-signed-out', text: CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE });
+    expect(cantAnswerNotice(signedOut(false))).toEqual({ cause: 'claude-signed-out', text: CLAUDE_SIGNED_OUT_NOTICE });
+    expect(isClaudeSignedOut(signedOut(true))).toBe(true);
+  });
+
+  test('its log line names the cause and the two ways out', () => {
+    expect(claudeSetupFault(signedOut(true))).toEqual({ reason: 'claude-signed-out', fix: CLAUDE_SIGNED_OUT_READ_ONLY_FIX });
+    expect(claudeSetupFault(signedOut(false))).toEqual({ reason: 'claude-signed-out', fix: CLAUDE_SIGNED_OUT_FIX });
+    expect(CLAUDE_SIGNED_OUT_READ_ONLY_FIX).toMatch(/can't save a renewed one/);
+    expect(CLAUDE_SIGNED_OUT_READ_ONLY_FIX).toMatch(/Sign in again \(\/login\), or run the seat on an API key/);
+  });
+
+  test('the line fits one chat message, says what to do, and names the API key', () => {
+    expect(CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE.length).toBeLessThanOrEqual(400);
+    expect(CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE).toMatch(/^I can’t answer right now: /);
+    expect(CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE).toMatch(/can’t save a renewed one, so this can happen again/);
+    expect(CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE).toMatch(/move me to an API key, which avoids it/);
+  });
+
+  test('the mark changes only the sign-out line', () => {
+    const terms = Object.assign(new Error("claude exited with code 1: [ACTION REQUIRED] We've updated our Consumer Terms and Privacy Policy. You must run `claude` to review the updated terms."), { keychainReadOnly: true });
+    expect(cantAnswerNotice(terms)).toEqual({ cause: 'claude-terms', text: CLAUDE_TERMS_NOTICE });
+    expect(claudeSetupFault(terms)).toEqual({ reason: 'claude-terms', fix: CLAUDE_TERMS_FIX });
+    const denied = Object.assign(new Error('claude exited with code 1: 401 Unauthorized'), { keychainReadOnly: true });
+    expect(cantAnswerNotice(denied)?.text).not.toBe(CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE);
   });
 });
