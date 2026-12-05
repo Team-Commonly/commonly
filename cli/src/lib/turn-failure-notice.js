@@ -52,6 +52,15 @@ const LOGIN_FAILED_WORDINGS = [
 const CLAUDE_SIGNED_OUT_WORDINGS = [
   /^claude exited(?: with code)? \d+: (?:[^\n]*? \| )?Not logged in · Please run \/login/,
 ];
+// F694: what Claude Code prints at a -p start, and exits 1 on, while updated
+// Consumer Terms wait to be accepted (2.1.337, read from the binary). Three
+// wordings: run `claude` to review them, accept them on claude.ai (this one can
+// name the signed-in account, so it is never quoted), and the dated 2025 one.
+// The login works and nothing is spent: someone opens Claude Code there once and
+// accepts. Anchored as the signed-out line, for the same reason.
+const CLAUDE_TERMS_WORDINGS = [
+  /^claude exited(?: with code)? \d+: (?:[^\n]*? \| )?\[ACTION REQUIRED\] (?:We['’]ve updated our|An update to our) Consumer Terms and Privacy Policy\b/,
+];
 const WONT_START_WORDINGS = [
   /^spawn \S+ ENOENT/,
   // windows-command.js resolveLaunch: not on PATH, or a .cmd/.ps1 that only a
@@ -100,6 +109,12 @@ export const CLAUDE_SIGNED_OUT_NOTICE = 'I can’t answer right now: Claude Code
 // What the seat's own log says, for whoever runs it.
 export const CLAUDE_SIGNED_OUT_FIX = 'Claude Code is not signed in on this computer: open Claude Code here and sign in '
   + '(/login). The waiting message was acked, not held, so the next message starts a turn at once.';
+export const CLAUDE_TERMS_NOTICE = 'I can’t answer right now: Claude Code on the computer I run on is waiting for '
+  + 'someone to accept Anthropic’s updated terms. Whoever runs me needs to open Claude Code there once and accept them. '
+  + AGAIN;
+export const CLAUDE_TERMS_FIX = 'Claude Code is waiting for its updated Consumer Terms to be accepted on this computer: '
+  + 'run `claude` here once and accept them, or accept them at https://claude.ai/settings/data-privacy-controls. '
+  + 'The waiting message was acked, not held, so the next message starts a turn at once.';
 export const WONT_START_NOTICE = 'I can’t answer right now: the tool I run on wouldn’t start on my computer. '
   + `Whoever runs me needs to fix that and start me again. ${AGAIN}`;
 export const OUT_OF_ALLOWANCE_NOTICE = 'I can’t answer right now: the AI account I run on has used up its allowance. '
@@ -140,6 +155,7 @@ export const cantAnswerNotice = (error) => {
   const text = String(error?.message ?? '').split(/(?:^|: | \| |\n)\{"type":/)[0];
   // Before the general login line: this one names its own fix.
   if (matches(CLAUDE_SIGNED_OUT_WORDINGS, text)) return { cause: 'claude-signed-out', text: CLAUDE_SIGNED_OUT_NOTICE };
+  if (matches(CLAUDE_TERMS_WORDINGS, text)) return { cause: 'claude-terms', text: CLAUDE_TERMS_NOTICE };
   // Before the allowance check: a 401 is settled, whatever else its body says.
   if (matches(LOGIN_FAILED_WORDINGS, text)) return { cause: 'login', text: LOGIN_NOTICE };
   if (matches(WONT_START_WORDINGS, text)) return { cause: 'wont-start', text: WONT_START_NOTICE };
@@ -151,7 +167,9 @@ export const cantAnswerNotice = (error) => {
 
 // F370 rough spot #11: Settings said "spawn failed" and nothing more; the cause
 // was only in the seat's log. The runner reports one of these fixed codes with
-// a failed outcome, never the error text. The server stores the code alone.
+// a failed outcome, never the error text. The server stores the code alone, and
+// refuses the whole report when it doesn't know the code, so a new cause joins
+// this list only once a server that takes it is live (claude-terms isn't yet).
 export const SPAWN_FAILURE_REASONS = [
   'claude-signed-out', 'login', 'wont-start', 'out-of-allowance', 'tools-unavailable', 'codex-version', 'model-unavailable',
 ];
@@ -178,9 +196,26 @@ export const isClaudeSignedOut = (error) => cantAnswerNotice(error)?.cause === '
 
 /** The turn result a signed-out turn is acked with: a person's message is handed to another listener. */
 export const CLAUDE_SIGNED_OUT_REASON = 'claude-signed-out';
-export const claudeSignedOutResult = () => ({
+const setupFaultResult = (reason) => ({
   outcome: 'error',
   refused: { reason: 'delivery-refused' },
-  reason: CLAUDE_SIGNED_OUT_REASON,
+  reason,
   details: { failureClass: 'configuration' },
 });
+export const claudeSignedOutResult = () => setupFaultResult(CLAUDE_SIGNED_OUT_REASON);
+
+// The Claude Code faults acked as F436 is: retrying can't clear one, someone at
+// the computer can. Each carries the reason its ack names and its seat-log line.
+const CLAUDE_SETUP_FAULTS = {
+  'claude-signed-out': CLAUDE_SIGNED_OUT_FIX,
+  'claude-terms': CLAUDE_TERMS_FIX,
+};
+
+/** The Claude Code setup fault behind a failed turn, as { reason, fix }, or null. */
+export const claudeSetupFault = (error) => {
+  const cause = cantAnswerNotice(error)?.cause;
+  return Object.hasOwn(CLAUDE_SETUP_FAULTS, cause) ? { reason: cause, fix: CLAUDE_SETUP_FAULTS[cause] } : null;
+};
+
+/** The turn result a setup-fault turn is acked with, as claudeSignedOutResult. */
+export const claudeSetupFaultResult = (fault) => setupFaultResult(fault.reason);

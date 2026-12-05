@@ -6,11 +6,14 @@ import { claudeFailureTail } from '../src/lib/adapters/claude.js';
 import { claimReleaseFor } from '../src/lib/claim-outcome.js';
 import {
   CLAUDE_SIGNED_OUT_NOTICE,
+  CLAUDE_TERMS_FIX,
+  CLAUDE_TERMS_NOTICE,
   LOGIN_NOTICE,
   OUT_OF_ALLOWANCE_NOTICE,
   TOOLS_UNAVAILABLE_NOTICE,
   WONT_START_NOTICE,
   cantAnswerNotice,
+  claudeSetupFault,
   claudeSignedOutResult,
   codexVersionNotice,
   isClaudeSignedOut,
@@ -405,7 +408,7 @@ describe('cantAnswerNotice', () => {
   });
 
   test('every line fits one chat message and says what to do', () => {
-    [CLAUDE_SIGNED_OUT_NOTICE, LOGIN_NOTICE, WONT_START_NOTICE, OUT_OF_ALLOWANCE_NOTICE, TOOLS_UNAVAILABLE_NOTICE, codexVersionNotice('0.159.3')].forEach((line) => {
+    [CLAUDE_SIGNED_OUT_NOTICE, CLAUDE_TERMS_NOTICE, LOGIN_NOTICE, WONT_START_NOTICE, OUT_OF_ALLOWANCE_NOTICE, TOOLS_UNAVAILABLE_NOTICE, codexVersionNotice('0.159.3')].forEach((line) => {
       expect(line.length).toBeLessThanOrEqual(400);
       expect(line).toMatch(/^I can’t answer right now: /);
       expect(line).toContain('your message again');
@@ -430,7 +433,52 @@ describe('spawnFailureReason', () => {
 
   test('names nothing for a cause it does not know, or no error', () => {
     expect(spawnFailureReason(new Error('codex exited with code 1: something odd'))).toBeNull();
+    // F694: the server refuses a whole report whose code it doesn't know, so
+    // the terms cause stays out of the list until a server that takes it is live.
+    expect(spawnFailureReason(new Error("claude exited with code 1: [ACTION REQUIRED] We've updated our Consumer Terms and Privacy Policy. You must run `claude` to review the updated terms."))).toBeNull();
     expect(spawnFailureReason(adapterFailure('codex', 'boom', { exitCode: 2 }))).toBeNull();
     expect(spawnFailureReason(null)).toBeNull();
+  });
+});
+
+// F694: the three wordings Claude Code 2.1.337 prints, and exits 1 on, at a -p
+// start while its updated Consumer Terms wait to be accepted. The web one can
+// carry the signed-in account, so the line never quotes the text.
+describe('Claude Code waiting on its updated terms (F694)', () => {
+  const IN_TERMINAL = "[ACTION REQUIRED] We've updated our Consumer Terms and Privacy Policy. You must run `claude` to review the updated terms.";
+  const ON_WEB = "[ACTION REQUIRED] We've updated our Consumer Terms and Privacy Policy. You'll need to accept them at https://claude.ai/settings/data-privacy-controls as sam@example.test to continue.";
+  const DATED = '[ACTION REQUIRED] An update to our Consumer Terms and Privacy Policy has taken effect on October 8, 2025. You must run `claude` to review the updated terms.';
+
+  test.each([
+    ['the in-terminal wording', `claude exited with code 1: ${IN_TERMINAL}`],
+    ['the accept-on-the-web wording', `claude exited with code 1: ${ON_WEB}`],
+    ['the dated wording', `claude exited 1: ${DATED}`],
+    ['the wording after stderr, before the failed result', `claude exited with code 1: ${IN_TERMINAL} | ${IN_TERMINAL}`],
+    ['the wording as the failed result, after other stderr', `claude exited with code 1: (node:123) a warning | ${ON_WEB}`],
+    ['a curly apostrophe', `claude exited with code 1: ${IN_TERMINAL.replace("'", '’')}`],
+  ])('is its own cause on %s, and the line names the fix without quoting it', (_label, message) => {
+    const notice = cantAnswerNotice(new Error(message));
+    expect(notice).toEqual({ cause: 'claude-terms', text: CLAUDE_TERMS_NOTICE });
+    expect(notice.text).not.toContain('sam@example.test');
+    expect(notice.text).not.toContain('ACTION REQUIRED');
+    expect(claudeSetupFault(new Error(message))).toEqual({ reason: 'claude-terms', fix: CLAUDE_TERMS_FIX });
+  });
+
+  test('the same words from another harness, or inside a tool\'s output, are not this cause', () => {
+    expect(causeOf(new Error(`codex exited with code 1: ${IN_TERMINAL}`))).not.toBe('claude-terms');
+    expect(causeOf(new Error(`claude exited with code 1: the tool printed: ${IN_TERMINAL}`))).toBeNull();
+    expect(claudeSetupFault(new Error(`codex exited with code 1: ${IN_TERMINAL}`))).toBeNull();
+  });
+
+  test('the line says to open Claude Code there once, and the log says how', () => {
+    expect(CLAUDE_TERMS_NOTICE).toMatch(/open Claude Code there once/);
+    expect(CLAUDE_TERMS_FIX).toMatch(/run `claude` here once/);
+    expect(CLAUDE_TERMS_FIX).toMatch(/acked, not held/);
+  });
+
+  test('signed out stays its own cause and its own fix', () => {
+    const error = new Error('claude exited with code 1: Not logged in · Please run /login');
+    expect(claudeSetupFault(error)?.reason).toBe('claude-signed-out');
+    expect(isClaudeSignedOut(new Error(`claude exited with code 1: ${IN_TERMINAL}`))).toBe(false);
   });
 });
