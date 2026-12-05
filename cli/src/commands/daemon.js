@@ -61,6 +61,7 @@ import {
 import { installedCliVersion, startUpdateNotice, UPDATE_CHECK_OPT_OUT_ENV } from '../lib/update-check.js';
 import { machineHostReport } from '../lib/machine-host.js';
 import { npxInstallRefusal, orchestrateDaemonSetup } from '../lib/stable-install.js';
+import { createSetupReporter } from '../lib/setup-report.js';
 import { CLI } from '../lib/cli-hint.js';
 
 // Set on the steps `daemon setup` runs, so a step can leave a line to setup.
@@ -466,10 +467,14 @@ Examples:
     .option('--instance <url-or-key>', 'Target Commonly instance')
     .option(UNSANDBOXED_FLAG, `Native Windows only: the agents this daemon runs have no sandbox (see \`${CLI} daemon install\`). Forwarded to the install step.`)
     .option(REPLACE_FLAG, REPLACE_HELP)
+    .option('--code <code>', 'The code in the line the web app gave you: setup tells that page how far it got, before it has signed in (fixed stages only; DO_NOT_TRACK turns it off)')
     .action(async (opts) => {
+      let report = Object.assign(() => {}, { flush: async () => {} });
       try {
         const instanceUrl = resolveInstanceUrl(opts.instance);
+        report = createSetupReporter({ instanceUrl, code: opts.code });
         await orchestrateDaemonSetup({
+          report,
           version: installedCliVersion(),
           instanceUrl,
           unsandboxed: Boolean(opts.unsandboxed),
@@ -499,6 +504,9 @@ Examples:
       } catch (error) {
         console.error(`Daemon setup failed: ${error.message}`);
         process.exitCode = 1;
+      } finally {
+        // The last stage reaches the page before the process exits.
+        await report.flush();
       }
     });
 

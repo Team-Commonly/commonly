@@ -504,6 +504,42 @@ DELETE FROM schema_migrations WHERE version = '0030_message_actor.sql';
 Rolling forward again re-applies 0030 from scratch. The stored actors are
 lost, and nothing reads them yet.
 
+## Postgres-only tables: daemon setup codes and reports (0031)
+
+`0031_daemon_setup_codes.sql` adds two tables for `daemon setup --code`. They are
+new state, so there is no Mongo model, no store mode and no dual-write phase
+(ADR-034 D4).
+
+- `daemon_setup_codes`: `code` (the primary key), `user_id`, `created_at`.
+  Indexes: `(user_id, created_at DESC)` and `(created_at)`.
+- `daemon_setup_reports`: `id` (`BIGSERIAL`), `code`, `stage`, `reason`,
+  `platform`, `node_major`, `at`. Indexes: `(code, id)` and `(at)`.
+
+There is no foreign key between them. A report is written only for a code
+that is under a week old, the service keeps the newest 20 per code by `at`
+(when the request arrived; `id` breaks a tie), and a mint sweeps both tables
+of rows older than a week. A mint reads and inserts in one transaction under
+`pg_advisory_xact_lock(693, <hash of the person's id>)`, so two at once store
+one code. Only
+`repositories/daemonSetupCodeRepository.ts` reads and writes them. With no
+PostgreSQL, a mint answers 503 `setup_code_store_unavailable`, a report
+answers 204 and writes nothing, and a read answers 404. `0031` must be
+applied after `0030`, never before it.
+
+**Rollback across 0031.** An image without this file fails boot on the extra
+`schema_migrations` row (`PostgreSQL migration history mismatch`), and its PG
+routes stay unavailable (503) until the row is removed. So before rolling back
+to the previous image, run against its database:
+
+```sql
+DROP TABLE IF EXISTS daemon_setup_reports;
+DROP TABLE IF EXISTS daemon_setup_codes;
+DELETE FROM schema_migrations WHERE version = '0031_daemon_setup_codes.sql';
+```
+
+Rolling forward again re-applies 0031 from scratch. Codes and reports are
+lost.
+
 For the next aggregate, expose its domain operations, keep Mongoose queries
 inside its repository, and return plain values. Do not expose `find`, `save`,
 `populate`, or a generic query builder. Extract without changing storage first,

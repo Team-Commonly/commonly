@@ -100,8 +100,48 @@ to the npx cache, which npm can evict. If an install step fails, setup prints
 the exact stable-copy command to finish with (with a leading `&` on Windows, so
 PowerShell runs it as pasted).
 
+## Telling the page how far setup got (F693)
+
+`daemon setup --code <code>` reports each stage it reaches to the page that
+minted the code, before it has any key. The page mints it for the signed-in
+person (`POST /api/machines/setup-code`, one code per person for a day, the row
+gone after a week) and reads the reports back as their owner (`GET
+/api/machines/setup-code/:code`, 404 for anyone else, and for a code past its
+week). Two mints for one person at once get the same code: the second waits on
+the person's advisory lock, then reads the first one's.
+
+The CLI posts to `POST /api/machines/setup-report` with no auth. Only fixed
+values are kept:
+
+- `stage`: `started`, `signing-in`, `registering`, `installing`, `done` or
+  `stopped`. An update of a registered computer goes started, installing, done.
+- `reason`, only with `stopped`: `node-too-old`, `foreign-daemon`,
+  `cli-install-failed`, `login-failed`, `register-failed`,
+  `daemon-install-failed`, or `unknown` for anything else.
+- `platform` (`darwin`, `linux`, `win32`) and Node's major version.
+
+The route answers 204 before the write, so neither the answer nor its timing
+says whether a code exists, and it's IP-limited to 30 a minute. Anyone holding
+a code can write its reports, but only those values, which the page words
+itself. The last 20 reports are kept, ordered by when each request arrived:
+the 204 goes out before the write, so a later report can be stored first.
+Reports go one at a time, in order, each gives up after 3 s (the CLI cancels
+each answer's body, so a reply that stalls can't hold the connection), and
+none can fail setup. A failure outside the named steps, such as the
+registration read refusing a credential file, reports `stopped` with `unknown`,
+once. Any `DO_NOT_TRACK` value except
+`0` or `false`, or `COMMONLY_TELEMETRY=0`, turns them off.
+
+A stop before the CLI runs at all (no Node, so `npx` is not found) still sends
+nothing; the page reads no `started` as that.
+
+Ship order: an older CLI refuses an unknown `--code`, and the CLI reaches npm
+only when its change merges. So the page puts the code in the line only after
+a CLI that takes it is on npm.
+
 ## Code
 
+- `cli/src/lib/setup-report.js` — `createSetupReporter`, the `--code` reports; `backend/services/daemonSetupCode.ts` and `backend/repositories/daemonSetupCodeRepository.ts` — the code and its reports, in the Postgres tables `daemon_setup_codes` and `daemon_setup_reports` (migration `0031`; a new code sweeps both past the week, and without Postgres a mint answers 503 `setup_code_store_unavailable` so the page keeps the plain line); tests in `cli/__tests__/setup-report.test.mjs`, `backend/__tests__/service/daemonSetupCode.test.js` (pg-mem) and `backend/__tests__/service/daemonSetupCode.realPg.test.js` (real Postgres: the queries and the mint lock).
 - `cli/src/lib/stable-install.js` — `ensureStableCliInstall` (idempotent install
   under `$HOME`), `nodeTooOld`, `orchestrateDaemonSetup` (the login → register →
   install sequence, side effects injected for tests).
