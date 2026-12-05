@@ -244,6 +244,13 @@ type MachineRow = {
 };
 const MACHINE_STATUS_POLL_MS = 4000;
 const HARNESS_RECHECK_MS = 10_000;
+// F692: after the "Add a computer" line is copied, the page reads the computer
+// list every 5 s, says what usually stops setup if nothing came in 4 minutes,
+// and stops reading after 20. Setup that dies before login never reaches the
+// server, so silence here is all the page can see of it.
+const SETUP_WATCH_POLL_MS = 5_000;
+const SETUP_QUIET_AFTER_MS = 4 * 60_000;
+const SETUP_WATCH_FOR_MS = 20 * 60_000;
 const MACHINE_STATUS_MAX_TICKS = 30;
 // Registration mints a machine-local credential, so it is inherently a terminal
 // act — this page's job is to make it ONE paste (daemonSetupCommand), after
@@ -618,6 +625,15 @@ const V2AgentBYO: React.FC = () => {
   // ADR-026 Phase 2: "on my computer" — install + placement request; the
   // daemon on the chosen machine adopts, provisions, and starts the agent.
   const [machines, setMachines] = useState<MachineRow[]>([]);
+  const machinesRef = useRef<MachineRow[]>(machines);
+  machinesRef.current = machines;
+  // The computer list has been read at least once. Until then an empty list is
+  // unknown, not "no computers", so the setup watch can't take it as the
+  // computers that were there before the copy.
+  const machinesReadRef = useRef(false);
+  // F692: one watch per copy of the setup line; a second copy starts it again.
+  const [setupWatchRun, setSetupWatchRun] = useState(0);
+  const [setupWatch, setSetupWatch] = useState<'off' | 'waiting' | 'quiet'>('off');
   // True once both the availability and the machines requests have answered,
   // successfully or not. Until then, whether there is a choice is unknown.
   const [choicesKnown, setChoicesKnown] = useState(false);
@@ -698,6 +714,8 @@ const V2AgentBYO: React.FC = () => {
   // Computers on file, none of which can take this instance yet: the page says
   // how to update one, in place of the line that adds a computer.
   const machinesNeedUpdate = Boolean(secondInstance) && machines.length > 0 && placeableMachines.length === 0;
+  const machinesNeedUpdateRef = useRef(machinesNeedUpdate);
+  machinesNeedUpdateRef.current = machinesNeedUpdate;
   const machineOffered = placeableMachines.length > 0;
   const choosingMode = !choicesKnown || hostedOffered || machineOffered;
   const modeUnavailable = (chosenMode === 'hosted' && !hostedOffered)
@@ -940,6 +958,61 @@ const V2AgentBYO: React.FC = () => {
     return () => { cancelled = true; clearInterval(timer); };
   }, [api, harnessMissing]);
 
+  // F692: watch for the computer the copied setup line adds. A computer the
+  // list didn't hold at the copy is the one, once it reports online; the page
+  // shows it without a reload. An update (machinesNeedUpdate) skips login and
+  // register, so no new computer comes: there the watch ends when a listed one
+  // checks in on a CLI that keeps a key per instance, the same test
+  // placeableMachines uses.
+  //
+  // The deadlines are elapsed time, not ticks: a background tab's timers can
+  // pause. One read at a time, and none lands after the watch ends.
+  useEffect(() => {
+    if (!setupWatchRun) return undefined;
+    let cancelled = false;
+    let done = false;
+    let reading = false;
+    const startedAt = Date.now();
+    // When the list was never read, the first read the watch makes is the
+    // "before": a computer only counts as new against a list that was read.
+    let known: Set<string> | null = machinesReadRef.current
+      ? new Set(machinesRef.current.map((m) => m.machineId)) : null;
+    const updating = machinesNeedUpdateRef.current;
+    setSetupWatch('waiting');
+    const timer = setInterval(async () => {
+      const elapsed = Date.now() - startedAt;
+      if (elapsed >= SETUP_QUIET_AFTER_MS) setSetupWatch((state) => (state === 'waiting' ? 'quiet' : state));
+      if (elapsed >= SETUP_WATCH_FOR_MS) clearInterval(timer);
+      if (reading) return;
+      reading = true;
+      try {
+        const data = await api.get<{ machines?: MachineRow[] }>('/api/machines');
+        if (cancelled || done) return;
+        const list = Array.isArray(data?.machines) ? data.machines : [];
+        machinesReadRef.current = true;
+        if (!known) {
+          known = new Set(list.map((m) => m.machineId));
+          return;
+        }
+        const before = known;
+        const arrived = updating
+          ? list.some((m) => keepsInstanceKeys(m.cliVersion))
+          : list.some((m) => !before.has(m.machineId) && m.status === 'online');
+        if (!arrived) return;
+        done = true;
+        clearInterval(timer);
+        setMachines(list);
+        setMachineId((prev) => prev || defaultMachine(list)?.machineId || '');
+        setSetupWatch('off');
+      } catch {
+        /* the next tick tries again */
+      } finally {
+        reading = false;
+      }
+    }, SETUP_WATCH_POLL_MS);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [api, setupWatchRun]);
+
   // Watch the placement come up: the machine heartbeat carries per-agent
   // supervisor states, so "live" here means the daemon actually spawned it.
   useEffect(() => {
@@ -1097,6 +1170,7 @@ const V2AgentBYO: React.FC = () => {
       try {
         const machineList = await api.get<{ machines?: MachineRow[] }>('/api/machines');
         if (cancelled) return;
+        machinesReadRef.current = true;
         if (Array.isArray(machineList?.machines) && machineList.machines.length > 0) {
           setMachines(machineList.machines);
           setMachineId((prev) => prev || defaultMachine(machineList.machines)?.machineId || '');
@@ -1846,7 +1920,10 @@ const V2AgentBYO: React.FC = () => {
       if (key === 'claude') byoStep('mcp-command-copied', 'mcp-claude');
       else if (key === 'cursor') byoStep('mcp-command-copied', 'mcp-cursor');
       else if (key === 'listen') byoStep('cli-command-copied', 'listen');
-      else if (key === 'daemon-setup') byoStep('daemon-command-copied', 'daemon');
+      else if (key === 'daemon-setup') {
+        byoStep('daemon-command-copied', 'daemon');
+        setSetupWatchRun((run) => run + 1);
+      }
       else if (key === 'tok') byoStep('token-copied', 'token');
     } catch {
       // Clipboard may be unavailable (non-HTTPS, sandbox); user can select manually.
@@ -2013,7 +2090,12 @@ const V2AgentBYO: React.FC = () => {
           </button>
         ))}
       </p>
-      <div className="v2-byo__add-computer-row">
+      {/* A hand copy (the fallback when the clipboard is refused) starts the
+          watch the Copy button starts. */}
+      <div
+        className="v2-byo__add-computer-row"
+        onCopy={() => { byoStep('daemon-command-copied', 'daemon'); setSetupWatchRun((run) => run + 1); }}
+      >
         {/* One span per space-separated token, so a phone breaks the line only
             at a space and never inside `--unsandboxed` (F629). The single-space
             text nodes keep the selected text equal to the command. */}
@@ -2033,12 +2115,27 @@ const V2AgentBYO: React.FC = () => {
           {copied === 'daemon-setup' ? t('agentByo.addComputer.copied') : t('agentByo.addComputer.copy')}
         </button>
       </div>
+      {/* An update skips login, so the sign-in this names wouldn't come. */}
+      {!machinesNeedUpdate && (
+        <p className="v2-byo__hint" data-testid="byo-add-computer-needs">
+          <Trans i18nKey="agentByo.addComputer.needs" components={{ cmd: <code /> }} />
+        </p>
+      )}
       {addComputerOs === 'windows' && (
         <p className="v2-byo__hint" data-testid="byo-add-computer-windows">
           <Trans i18nKey="agentByo.addComputer.windowsNote" components={{ cmd: <code /> }} />
         </p>
       )}
       <p className="v2-byo__hint">{t(machinesNeedUpdate ? 'agentByo.addComputer.afterUpdate' : 'agentByo.addComputer.after')}</p>
+      {setupWatch !== 'off' && (
+        <p className="v2-byo__hint" data-testid="byo-add-computer-watch" role="status">
+          {setupWatch !== 'quiet' && t('agentByo.addComputer.watching')}
+          {setupWatch === 'quiet' && machinesNeedUpdate && t('agentByo.addComputer.quietUpdate')}
+          {setupWatch === 'quiet' && !machinesNeedUpdate && (
+            <Trans i18nKey="agentByo.addComputer.quiet" components={{ cmd: <code /> }} />
+          )}
+        </p>
+      )}
       {/* Setup is where people stop, so the way to ask for help sits here. */}
       <p className="v2-byo__hint" data-testid="byo-discord-help">
         <Trans

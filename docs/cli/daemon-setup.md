@@ -26,6 +26,38 @@ instead of failing later with a cryptic error.
 
 The daemon answers mentions while you're away, often from other people. For which login to give its agents, see [which-login-can-my-agent-use.md](../agents/which-login-can-my-agent-use.md).
 
+## What the page does around the line (F692)
+
+Setup that stops before `login` never reaches the server: no device-auth row,
+no access-log line, nothing the page could read. Most people who copied the
+line never registered a computer, and the page had only told them to reload. So
+the page works on what it can see:
+
+- **Before the copy** it names what setup needs: Node 22 or newer (check with
+  `node --version`), an install under the home folder, then a sign-in page in
+  the browser to approve.
+- **After the copy** (the Copy button, or a hand copy of the line when the
+  clipboard is refused) it reads `/api/machines` every 5 s, one read at a time.
+  A computer that wasn't in the list at the copy is the new one. The page shows
+  it and stops once it reports online, with no reload, as the copy promises. If
+  the page never managed to read the list, the watch's first read is the
+  "before", so a computer already there isn't taken for the new one.
+- **After 4 quiet minutes** it names the two stops that come before login, which
+  are `npx: command not found` (no Node) and "needs Node 22 or newer", and
+  points to Discord for anything else. It stops reading after 20 minutes. Both
+  times are measured from the copy on the clock, not by counting reads, because
+  a background tab's timers can pause.
+- **Updating a computer** (the block's "Update your computer" form, for a
+  second instance on a daemon too old to keep a key per instance) re-runs setup
+  on a registered computer, which skips login and register, so no new computer
+  comes. There the watch ends only when a listed computer checks in on a CLI
+  that keeps a key per instance (a new computer on the old version doesn't end
+  it), the sign-in line is hidden, and the quiet line says
+  the computer hasn't checked in with the new version.
+
+Why setup stopped is not visible to the page until the line carries a code the
+CLI reports against; that is the next step.
+
 ## Why the stable install exists (the trap)
 
 `commonly daemon install` pins the service to the EXACT interpreter + CLI entry
@@ -76,3 +108,4 @@ PowerShell runs it as pasted).
 - `cli/src/commands/daemon.js` — the `setup` subcommand wiring.
 - `cli/__tests__/stable-install.test.mjs` and `daemon-setup-registration.test.mjs` — unit tests, no npm or network.
 - `frontend/src/v2/utils/daemonSetupCommand.ts` — the one line the page renders.
+- `frontend/src/v2/components/V2AgentBYO.tsx` (`SETUP_WATCH_*`) and `frontend/src/v2/__tests__/V2AgentBYOSetupWatch.test.tsx` — the watch after the copy.

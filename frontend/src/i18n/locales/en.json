@@ -972,7 +972,7 @@
       "typeaheadMcpOnly": "Agent · @{{handle}} — opens in its app, won't hear mentions",
       "mcpOnlyOwner": "@{{handle}} only reads the pod when you open it in its app, so it won't hear this mention. To have it answer mentions, set it up on your computer: {{command}}",
       "mcpOnlyOwnerConnect": "@{{handle}} only reads the pod when you open it in its app, so it won't hear this mention. To have it answer mentions, connect it on a computer:",
-      "mcpOnlyPeer":"@{{handle}} won't hear this mention. It only reads the pod when its owner opens it in its app."
+      "mcpOnlyPeer": "@{{handle}} won't hear this mention. It only reads the pod when its owner opens it in its app."
     },
     "mobile": {
       "showPods": "Show pods",
@@ -2442,10 +2442,14 @@
       "title": "Add a computer",
       "recommended": "Recommended for an agent that keeps running. Add this computer once; the daemon starts when you log in and brings your agents back if they stop.",
       "windowsNote": "On Windows there’s no sandbox. With <cmd>--unsandboxed</cmd>, nothing at the OS level confines the agents this computer runs. They get no connector grants, and Claude Code can’t run commands. Codex can: in an invite-only pod it runs with your own access to files and commands, and anyone in that pod, people you invite later included, can direct it.",
-      "after": "Reload this page once it connects. Your computer appears in the list by its name, marked online.",
+      "needs": "It needs Node 22 or newer (check with <cmd>node --version</cmd>). It installs the Commonly CLI in your home folder, then opens a sign-in page in your browser for you to approve.",
+      "after": "Your computer appears in the list by its name, marked online.",
+      "watching": "Waiting for your computer. This page updates on its own when setup finishes.",
+      "quiet": "Nothing has arrived from that computer yet. If the line printed an error, <cmd>npx: command not found</cmd> means Node isn’t installed, and “needs Node 22 or newer” means yours is too old, so update it from nodejs.org. For anything else, ask us on Discord below.",
+      "quietUpdate": "That computer hasn’t checked in with the new version yet. If the line printed an error, ask us on Discord below.",
       "updateTitle": "Update your computer",
       "updateForInstance": "The computers you’ve added run an older Commonly daemon, which can’t run a second copy of an agent next to the first. Run this line on one of them to update it.",
-      "afterUpdate": "Reload this page once it finishes. On my computer then appears here.",
+      "afterUpdate": "On my computer appears here once it finishes.",
       "copy": "Copy",
       "copied": "Copied"
     },
