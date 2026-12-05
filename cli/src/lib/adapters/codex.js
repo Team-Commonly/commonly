@@ -99,7 +99,7 @@ import {
 } from '../sandbox/guest-home.js';
 import {
   GUEST_CODEX, GUEST_HOME, GUEST_PATH, GUEST_WORKSPACE, buildMicrovmRunArgs, checkMicrovmAttach,
-  ensureNoSeatVm, guestProxyBaseUrl, microvmSeatHome, microvmSeatLabel, msbHostEnv, prepareMicrovmHost,
+  ensureNoSeatVm, guestProxyBaseUrl, microvmFlagOn, microvmSeatHome, microvmSeatLabel, msbHostEnv, prepareMicrovmHost,
   refuseMicrovmMcpDeclarations,
   probeWhp, startMicrovmTurn, stopOrphanSeatMsb, withSeatLock, writeMicrovmTurn,
 } from '../sandbox/microsandbox.js';
@@ -2090,6 +2090,28 @@ export default {
   // exactly as spawn does. A Codex that can't be launched gives no notice here;
   // the run's detect() has already refused that. The probe is cached, so the
   // first turn doesn't ask again. `opts` carries spawn's version test seams.
+  // F689: the version a first run's preflight stops on: one it read, below the
+  // floor, for a seat the turn would refuse. Null for a tested version, for no
+  // Codex at all (detect() refuses that run), and for a version it couldn't
+  // read, which is left to the turn: a Codex that prints its version some new
+  // way must not stop every first run before it starts. A Windows computer with
+  // the microVM on runs a public seat on the guest's own Codex, and the first
+  // run doesn't know yet whether its pod is public, so it isn't floored there.
+  async versionShortfall({
+    env = process.env, unconfined = false, platform = process.platform, ...opts
+  } = {}) {
+    if (unconfined || codexTrustedPerimeter(env)) return null;
+    if (platform === 'win32' && microvmFlagOn(env)) return null;
+    let version;
+    try {
+      version = await readCodexVersion(opts, env);
+    } catch {
+      return null;
+    }
+    if (!version || meetsMinimumVersion(version, PUBLIC_CODEX_MIN_VERSION)) return null;
+    return { found: version, required: PUBLIC_CODEX_MIN_VERSION };
+  },
+
   async startNotice({ env = process.env, unconfined = false, ...opts } = {}) {
     if (unconfined || codexTrustedPerimeter(env)) return null;
     let version;

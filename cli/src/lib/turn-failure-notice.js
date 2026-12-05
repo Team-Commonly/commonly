@@ -23,6 +23,46 @@ import { modelUnavailableFailure } from './model-unavailable.js';
 /** How long one cause stays posted in a pod before the seat may post it again. */
 export const CANT_ANSWER_NOTICE_WINDOW_MS = 60 * 60 * 1000;
 
+/** Inside that hour, the least time between two posts for people who wrote again. */
+export const CANT_ANSWER_REPEAT_MIN_MS = 2 * 60 * 1000;
+
+/**
+ * The newest message an event carries, in ms on the server's clock: the row's
+ * own time, its message's, and any message the kernel joined to it later
+ * (`payload.coalesced`), which leaves the row's time alone. NaN when none reads.
+ */
+export const newestMessageAt = (event) => {
+  const times = [event?.createdAt, event?.payload?.createdAt]
+    .concat((Array.isArray(event?.payload?.coalesced) ? event.payload.coalesced : []).map((entry) => entry?.createdAt))
+    .map((value) => Date.parse(value))
+    .filter(Number.isFinite);
+  return times.length ? Math.max(...times) : NaN;
+};
+
+/**
+ * F689: whether a pod is owed the can't-answer line now. Once an hour as
+ * before, and also when a person wrote again after the last line (`waiting`
+ * is that pod's events a person may have written), so a "retry" isn't met
+ * with silence. A retry of the same held messages isn't new, and a burst
+ * right after the line waits out the spacing, which runs on the seat's clock.
+ * "New" runs on the server's: after `seenThrough`, the newest message the
+ * last line was posted over, or after the line's own time on a record from
+ * before that was kept. An event whose time can't be read counts as new.
+ * `lastNoticeAt` is NaN when never told.
+ */
+export const cantAnswerNoticeDue = ({
+  lastNoticeAt, seenThrough = NaN, now = Date.now(), waiting = [],
+}) => {
+  if (!Number.isFinite(lastNoticeAt) || lastNoticeAt > now) return true;
+  if (now - lastNoticeAt >= CANT_ANSWER_NOTICE_WINDOW_MS) return true;
+  if (now - lastNoticeAt < CANT_ANSWER_REPEAT_MIN_MS) return false;
+  const boundary = Number.isFinite(seenThrough) ? seenThrough : lastNoticeAt;
+  return waiting.some((event) => {
+    const at = newestMessageAt(event);
+    return !Number.isFinite(at) || at > boundary;
+  });
+};
+
 const LOGIN_FAILED_WORDINGS = [
   // Not `(upstream 401)` alone: adapterFailure writes that for any "status 401"
   // in a tail, including a tool's stderr. A failed Codex turn is its own report.

@@ -17,6 +17,9 @@ export const missingHarnessHint = (name) => {
   return `Install ${known.label} (${known.command}), sign in once by running ${known.signIn}, then run this line again.`;
 };
 
+/** The install command, which also updates an installed harness; null when we have none. */
+export const harnessUpdateCommand = (name) => INSTALL[name]?.command || null;
+
 /**
  * Tell the instance what this run looked for (a harness id, or null for none
  * of the ones it probes). Best effort: an older instance without the route, or

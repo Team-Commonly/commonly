@@ -107,6 +107,18 @@ describe('GET /api/pods/:podId/agent-states reads listener check-ins', () => {
     expect((await states())['signed-out']).not.toHaveProperty('listenReason');
   });
 
+  // F689: a first run that found its harness below the version its turns need.
+  it('a harness-too-old stop reaches the pod as its reason, with the harness', async () => {
+    await install('old-codex');
+    const seat = await botUser('old-codex', []);
+    await User.updateOne({ _id: seat._id }, {
+      $set: { 'botMetadata.listenBlocked': { reason: 'harness-too-old', harness: 'codex', at: new Date() } },
+    });
+    expect((await states())['old-codex']).toMatchObject({
+      state: 'never-connected', listenReason: { reason: 'harness-too-old', harness: 'codex' },
+    });
+  });
+
   // F571: the two sandbox stops ride the same field; the schema keeps them.
   it.each(['sandbox-unavailable', 'unsandboxed-refused'])('a %s stop reaches the pod as its reason', async (reason) => {
     await install(`sbx-${reason}`);

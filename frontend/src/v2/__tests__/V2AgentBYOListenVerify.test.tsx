@@ -172,6 +172,32 @@ describe('V2AgentBYO listening verification', () => {
     expect(screen.queryByTestId('byo-listen-harness-missing')).not.toBeInTheDocument();
   });
 
+  // F689: a first run with a Codex below the version its turns need stops, and
+  // the page says to update it, with the command, instead of waiting on a seat
+  // that would refuse every turn.
+  test('says the Codex on that computer is too old, and how to update it', async () => {
+    jest.useFakeTimers();
+    await issueToken();
+    const now = Date.now();
+    const read = (fields) => ({ data: { issued: true, connected: false, lastUsedAt: null, connectedAgent: null, ...fields } });
+    axios.get.mockResolvedValueOnce(read({
+      listenBlocked: [{ agentName: 'sam-claude', instanceId: 'default', reason: 'harness-too-old', harness: 'codex', at: new Date(now + 1000).toISOString() }],
+    }));
+    await act(async () => { jest.advanceTimersByTime(4000); });
+    expect(screen.getByTestId('byo-listen-harness-missing')).toHaveTextContent(
+      'sam-claude’s command stopped: the Codex on that computer is older than this agent needs. '
+        + 'Update it there with npm i -g @openai/codex, then run the last line again, and this page will confirm it.',
+    );
+    expect(screen.getByTestId('byo-listen-waiting')).toHaveClass('v2-byo__listen-note--stopped');
+
+    // A harness this build has no update command for says nothing rather than something wrong.
+    axios.get.mockResolvedValueOnce(read({
+      listenBlocked: [{ agentName: 'sam-claude', instanceId: 'default', reason: 'harness-too-old', harness: 'goose', at: new Date(now + 2000).toISOString() }],
+    }));
+    await act(async () => { jest.advanceTimersByTime(4000); });
+    expect(screen.queryByTestId('byo-listen-harness-missing')).not.toBeInTheDocument();
+  });
+
   // F571: a sandbox this computer can't start, --unsandboxed where it doesn't
   // apply, and a key the instance refused each stop the run; the page says
   // which, and what to do next. A refused key arrives as runStopped, since it
