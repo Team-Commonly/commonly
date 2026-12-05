@@ -208,7 +208,7 @@ export const TOOLS_UNAVAILABLE_NOTICE = 'I can’t answer right now: the tools I
 // names no cause and quotes nothing of the failure, whose text can carry a
 // path, an account or a tool's output; the seat's own log has all of it.
 export const UNRECOGNISED_FAILURES_BEFORE_NOTICE = 3;
-export const UNRECOGNISED_FAILURE_NOTICE = 'I can’t answer right now: my last few tries failed on the computer I run on. '
+export const UNRECOGNISED_FAILURE_NOTICE = 'I can’t answer right now: my last few tries to answer failed. '
   + 'Whoever runs me can see why in my log. If I still haven’t answered later, send your message again.';
 
 export const codexVersionNotice = (required) => 'I can’t answer right now: the computer I run on needs '
@@ -220,7 +220,8 @@ const matches = (wordings, text) => wordings.some((wording) => wording.test(text
 export const cantAnswerNotice = (error) => {
   // A public seat's withheld turn quotes a TOOL's error, not its own provider's.
   // A tool that failed mid-turn usually means Commonly itself was unreachable,
-  // so a line could not reach the pod either; it stays silent and retries.
+  // so a line could not reach the pod either; it names no cause and retries.
+  // Three in a row still get the line that names none, in the run loop.
   if (error?.code === PUBLIC_TOOL_FAILED_CODE) return null;
   // Tools that never started leave the API reachable, and a stranger waiting.
   if (error?.code === PUBLIC_MCP_NOT_READY_CODE) return { cause: 'tools-unavailable', text: TOOLS_UNAVAILABLE_NOTICE };

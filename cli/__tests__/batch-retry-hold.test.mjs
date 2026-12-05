@@ -700,7 +700,7 @@ describe('performRun — a failure the seat can\'t retry its way out of tells th
     run.handle.stop();
   });
 
-  test('a rate limit tells no one: the retry can clear it', async () => {
+  test('a single rate limit tells no one: the retry can clear it', async () => {
     const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
     const spawn = jest.fn().mockRejectedValue(new Error('unexpected status 429 Too Many Requests'));
     const run = startRun({ spawn });
@@ -1075,6 +1075,24 @@ describe('performRun — failures no wording matches get one line an hour', () =
       await failAgain(run, 61);
       expect(spawn).toHaveBeenCalledTimes(4);
       expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
+  // Not a failure, so it doesn't count toward the three either.
+  test('a turn cut off from outside between two failures leaves them two short of three', async () => {
+    const server = fakeServer({ pages: [[asked('evt-a', '2026-12-05T09:59:50Z')]] });
+    const cutOff = () => Object.assign(new Error('codex exited with code 143'), { externalSignal: true, signal: 'SIGTERM' });
+    const spawn = jest.fn()
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(cutOff())
+      .mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      await failAgain(run);
+      await failAgain(run);
+      expect(spawn).toHaveBeenCalledTimes(3);
+      expect(genericIn(server.post)).toHaveLength(0);
     } finally { run.handle.stop(); }
   });
 

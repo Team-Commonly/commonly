@@ -176,8 +176,7 @@ slower retry. Here it would tell a person something untrue: a panic at
 A failure no wording matches gets a line too, once it repeats. After three
 counted failures in a row that matched nothing (`UNRECOGNISED_FAILURES_BEFORE_NOTICE`),
 with a person waiting, the pod hears `UNRECOGNISED_FAILURE_NOTICE`: the seat's
-last few tries failed on its computer, and whoever runs it can see why in its
-log. It names no cause and quotes nothing of the failure, because that text can
+last few tries to answer failed, and whoever runs it can see why in its log. It names no cause and quotes nothing of the failure, because that text can
 carry a path, an account or a tool's output. It comes at most once an hour in a
 pod, with no early repeat for someone who writes again, since it has nothing new
 to say. A good spawn, or a failure that posted a line of its own (a matched
@@ -188,8 +187,7 @@ three in a row means the retry didn't clear it. The third failure is also where
 the carry lets the message go (`HELD_RETRY_MAX_FAILURES`), so the person hears
 something as the seat stops trying. Unmatched failures used to stay silent; in
 the week to 2026-12-05 three people left after their agents went quiet with no
-word. Tests:
-the "failures no wording matches" describe in
+word. Tests: the "failures no wording matches" describe in
 `cli/__tests__/batch-retry-hold.test.mjs`.
 
 The allowance line has two gates. The failure must class as QUOTA in
