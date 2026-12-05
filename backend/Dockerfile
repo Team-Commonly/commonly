@@ -50,7 +50,12 @@ COPY package*.json ./
 
 # Production dependencies only. Dev tooling (jest, eslint, ts-node, typescript,
 # mongodb-memory-server, ...) stays in the build stage and never reaches prod.
-RUN npm ci --omit=dev
+# npm itself goes once the install is done. Nothing in this image runs npm or
+# npx: start.sh and every compose command call node directly. npm's own bundled
+# packages carried a fixable CRITICAL the app never loads (cross-spawn 7.0.6,
+# CVE-2026-137199, nightly live-image scan from 2026-12-02 on).
+RUN npm ci --omit=dev && \
+    rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 COPY . .
 
