@@ -969,6 +969,26 @@ describe('performRun — a person who writes again after the line hears it again
   // The first line covered only a row whose joined message has no time. The
   // boundary still comes from the server's clock (the row's own time), so the
   // seat's clock running ahead doesn't swallow the person's next reply.
+  // No time reads at all on the first line's events: the boundary stored is 0,
+  // never nothing, so the next check doesn't fall back to the seat's clock.
+  test('with the seat\'s clock ahead and no time readable, a later reply still earns it again', async () => {
+    seatNow = Date.parse('2026-11-30T04:00:00Z');
+    const server = fakeServer({
+      pages: [
+        [from('evt-a', undefined, { senderIsHuman: true })],
+        [person('evt-b', '2026-11-30T03:50:05Z')],
+      ],
+    });
+    const run = startRun({ spawn: jest.fn().mockResolvedValue(refused()) });
+    try {
+      await drainMicrotasks();
+      expect(noticesIn(server.post)).toHaveLength(1);
+      seatNow += 3 * MIN;
+      await run.fireNext(5000);
+      expect(noticesIn(server.post)).toHaveLength(2);
+    } finally { run.handle.stop(); }
+  });
+
   test('with the seat\'s clock ahead and a joined time unreadable, a later reply still earns it again', async () => {
     seatNow = Date.parse('2026-11-30T04:00:00Z');
     const server = fakeServer({
