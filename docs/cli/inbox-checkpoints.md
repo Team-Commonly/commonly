@@ -191,7 +191,10 @@ that names a model the route doesn't have. A thrown failure saying that posts
 the model hint and starts the count again, but a refused route posts no hint, so
 its third gets this line. When a batch's items run one at a time after a content
 refusal, each item whose turn ran starts the count again in turn, so a refused
-route after the last of them stays counted. A turn cut off from outside, or a host deferral,
+route after the last of them stays counted. The refusal notice posts once they
+have all run, and it clears the count only as it stood at the last refused item
+it names. A refused private ask counts like any refused route, and the end of
+its turn doesn't clear the count: only a turn the model ran does. A turn cut off from outside, or a host deferral,
 inside its grace isn't counted and doesn't post it. A rate limit is counted:
 three in a row means the retry didn't clear it. The third failure is also where
 the carry lets the message go (`HELD_RETRY_MAX_FAILURES`), so the person hears

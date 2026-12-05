@@ -4107,7 +4107,10 @@ export const performRun = ({
   // hands a human's message to another listener. A notice that fails to post
   // is logged; the ack still happens, because retrying would only re-send the
   // refused content.
-  const postRefusalNotice = async (refusedEntries, eventPodId) => {
+  // `countAtRefusal`: for items run one at a time, the unmatched count when
+  // the last refused item ran. A posted notice clears only that much, so a
+  // failure counted after it stays counted. Without it, it clears the count.
+  const postRefusalNotice = async (refusedEntries, eventPodId, { countAtRefusal = null } = {}) => {
     for (const entry of refusedEntries) {
       log(`[${entry.event.type}] the model provider refused the content of event ${entry.event._id} (content_refused) — acked as refused, not retried`);
     }
@@ -4133,7 +4136,11 @@ export const performRun = ({
       posted = !delivery.skipped && !delivery.refused;
       // A line of its own: the unmatched count starts again, as for any
       // failure that told the pod why.
-      if (posted) unrecognisedFailureStreak = 0;
+      if (posted) {
+        unrecognisedFailureStreak = countAtRefusal === null
+          ? 0
+          : Math.max(0, unrecognisedFailureStreak - countAtRefusal);
+      }
       log(posted
         ? `[inbox.batch] refusal notice posted${mention ? `, handed off to @${handoffAgent}` : ''}`
         : `[inbox.batch] refusal notice not delivered (${delivery.reason})`);
@@ -4872,6 +4879,7 @@ export const performRun = ({
     // Items run one at a time after a content refusal reset the counts
     // themselves, so the batch leaves them alone.
     let isolated = false;
+    let countAtRefusal = 0;
     const firstTurn = {};
     try {
       try {
@@ -4971,11 +4979,20 @@ export const performRun = ({
               }
               entry.result = contentRefusedResult();
             }
+            // Where the refusal notice, posted after the loop, starts the
+            // count again: at the last refused item it names. A count cleared
+            // since leaves nothing before it to clear.
+            if (entry.result.reason === CONTENT_REFUSED_REASON && ADDRESSED_EVENT_TYPES.has(entry.event.type)) {
+              countAtRefusal = unrecognisedFailureStreak;
+            } else {
+              countAtRefusal = Math.min(countAtRefusal, unrecognisedFailureStreak);
+            }
           }
         }
         await postRefusalNotice(
           actionEntries.filter((entry) => entry.result?.reason === CONTENT_REFUSED_REASON),
           eventPodId,
+          isolated ? { countAtRefusal } : {},
         );
       }
       return { entries, isolated, ...(deferredError ? { deferredError } : {}) };
@@ -5580,7 +5597,12 @@ export const performRun = ({
           const stoodDown = result?.reason === 'cascade-cap' || result?.reason === 'claim-held';
           if (eventWillSpawn && !stoodDown) {
             consecutiveSpawnFailures = 0;
+            const unmatched = unrecognisedFailureStreak;
             resetFailureStreaks();
+            // As in the batch path: only a turn the model ran clears the
+            // unmatched count. A refused route already counted itself in its
+            // turn, and a refused private ask posts no line to clear it.
+            if (!ranModelTurn(result)) unrecognisedFailureStreak = unmatched;
           }
           // Record after successful processing but before ack. If the ack
           // fails, the next delivery is skipped and re-acked instead of
