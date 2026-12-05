@@ -159,13 +159,13 @@ describe('codexTurnCredential', () => {
   // F445: a Linux private seat runs from a Codex home of its own, which keeps
   // a file its Codex wrote there and links the rest from the shared home.
   describe('a Linux private seat, from its own home', () => {
-    let state;
+    let stateRoot;
     let ctx;
     let own;
     beforeEach(() => {
-      state = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-codex-state-'));
+      stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-codex-state-'));
       ctx = {
-        env: { CODEX_HOME: home, XDG_STATE_HOME: state },
+        env: { CODEX_HOME: home, XDG_STATE_HOME: stateRoot },
         platform: 'linux',
         seatKey: 'seat-a',
         environment: { sandbox: { trust: 'private' } },
@@ -174,7 +174,7 @@ describe('codexTurnCredential', () => {
       fs.mkdirSync(own, { recursive: true });
       write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
     });
-    afterEach(() => fs.rmSync(state, { recursive: true, force: true }));
+    afterEach(() => fs.rmSync(stateRoot, { recursive: true, force: true }));
 
     const writeOwn = (name, text) => fs.writeFileSync(path.join(own, name), text);
 
@@ -201,7 +201,7 @@ describe('codexTurnCredential', () => {
 
     test('a home that can\'t be placed reads as a login', async () => {
       // A state folder under ~/.commonly is refused (stateHomeUnderCommonly).
-      const placed = { ...ctx, _homeDir: state, env: { ...ctx.env, XDG_STATE_HOME: path.join(state, '.commonly', 'state') } };
+      const placed = { ...ctx, _homeDir: stateRoot, env: { ...ctx.env, XDG_STATE_HOME: path.join(stateRoot, '.commonly', 'state') } };
       await expect(codexTurnCredential(placed)).resolves.toBe('login');
     });
   });
