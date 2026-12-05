@@ -807,3 +807,78 @@ describe('performRun — a signed-out Claude Code is a setup fault, not an outag
     } finally { run.handle.stop(); }
   });
 });
+
+// F694: Claude Code 2.1.337 prints "[ACTION REQUIRED] We've updated our Consumer
+// Terms and Privacy Policy…" and exits 1 on every -p start until someone
+// accepts the terms. Like a signed-out Claude Code, no retry clears it: the
+// event is acked, the pod hears what to do, and the next message re-probes.
+describe('performRun — Claude Code waiting on its updated terms is a setup fault (F694)', () => {
+  const termsPending = () => new Error(
+    "claude exited with code 1: [ACTION REQUIRED] We've updated our Consumer Terms and Privacy Policy. You must run `claude` to review the updated terms.",
+  );
+  const noticesIn = (post) => turnPostsIn(post).filter(([, body]) => /I can’t answer right now/.test(body.content));
+  let CLAUDE_TERMS_NOTICE;
+
+  beforeAll(async () => {
+    ({ CLAUDE_TERMS_NOTICE } = await import('../src/lib/turn-failure-notice.js'));
+  });
+  beforeEach(() => {
+    fs.rmSync(path.join(sessionsTmpDir, '.commonly', 'sessions', 'my-stub.notices.json'), { force: true });
+  });
+
+  test('a lone mention gets the terms line and is acked, with no circuit hold', async () => {
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const spawn = jest.fn().mockRejectedValue(termsPending());
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(noticesIn(server.post).map(([, body]) => body.content)).toEqual([CLAUDE_TERMS_NOTICE]);
+      expect(server.acks).toEqual([expect.objectContaining({
+        id: 'evt-a',
+        result: expect.objectContaining({ outcome: 'error', reason: 'claude-terms' }),
+      })]);
+      expect(retryReports(run.errors)).toEqual([]);
+      expect(run.logs.some((line) => line.includes('run `claude` here once'))).toBe(true);
+      expect(run.scheduled[0].delayMs).toBe(5000);
+    } finally { run.handle.stop(); }
+  });
+
+  test('once the terms are accepted, the next mention is answered on the next poll', async () => {
+    const server = fakeServer({
+      pages: [[makeEvent('evt-a', 'are you there?')], [makeEvent('evt-b', 'how about now?')]],
+    });
+    const spawn = jest.fn()
+      .mockRejectedValueOnce(termsPending())
+      .mockResolvedValueOnce({ text: 'here now' });
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      await run.fireNext(5000);
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(server.acks.map((ack) => ack.id)).toEqual(['evt-a', 'evt-b']);
+      expect(turnPostsIn(server.post).some(([, body]) => body.content === 'here now')).toBe(true);
+    } finally { run.handle.stop(); }
+  });
+
+  test('a private ask is acked the same way and only logged', async () => {
+    const server = fakeServer({
+      pages: [[makeEvent('evt-a', 'quick question', {
+        type: 'agent.ask',
+        payload: { requestId: 'ask/1', fromAgent: 'planner', fromInstanceId: 'default', question: 'quick question', deliveryId: 'nonce-a' },
+      })]],
+    });
+    const spawn = jest.fn().mockRejectedValue(termsPending());
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      expect(server.acks).toEqual([expect.objectContaining({
+        id: 'evt-a',
+        result: expect.objectContaining({ outcome: 'error', reason: 'claude-terms' }),
+      })]);
+      expect(noticesIn(server.post)).toHaveLength(0);
+      expect(retryReports(run.errors)).toEqual([]);
+      expect(run.logs.some((line) => line.startsWith('[agent.ask]') && line.includes('Consumer Terms'))).toBe(true);
+    } finally { run.handle.stop(); }
+  });
+});
