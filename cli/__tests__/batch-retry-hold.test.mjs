@@ -946,3 +946,128 @@ describe('performRun — Claude Code waiting on its updated terms is a setup fau
     } finally { run.handle.stop(); }
   });
 });
+
+// F689 at the caller: the line comes again for a person who wrote after it,
+// read from the events the turn really held, on the server's clock. These run
+// performRun itself; the cantAnswerNoticeDue tests feed the decision directly
+// and would still pass if the run loop handed it the wrong events or clock.
+describe('performRun — a person who writes again after the line hears it again (F689)', () => {
+  const refused = () => ({ text: '', upstream: { status: 401, detail: 'expired' } });
+  const noticesIn = (post) => turnPostsIn(post).filter(([, body]) => /I can’t answer right now/.test(body.content));
+  const MIN = 60 * 1000;
+  const from = (id, iso, extra = {}) => makeEvent(id, `${id} says hi`, {
+    createdAt: iso,
+    payload: { content: `${id} says hi`, deliveryId: `nonce-${id}`, ...extra },
+  });
+  const person = (id, iso) => from(id, iso, { senderIsHuman: true });
+  const agentAsked = (id, iso) => from(id, iso, { senderIsHuman: false });
+  const kernelAsked = (id, iso) => from(id, iso, { triggerAuthor: 'kernel' });
+  let seatNow;
+  let clock;
+
+  beforeEach(() => {
+    fs.rmSync(path.join(sessionsTmpDir, '.commonly', 'sessions', 'my-stub.notices.json'), { force: true });
+    seatNow = Date.parse('2026-11-30T03:50:00Z');
+    clock = jest.spyOn(Date, 'now').mockImplementation(() => seatNow);
+  });
+  afterEach(() => clock.mockRestore());
+
+  test('a batch whose first event is old and whose later one is a person\'s new message is told again', async () => {
+    const server = fakeServer({
+      pages: [
+        [person('evt-a', '2026-11-30T03:49:37Z')],
+        [person('evt-a2', '2026-11-30T03:49:37Z'), person('evt-b', '2026-11-30T03:51:10Z')],
+      ],
+    });
+    const run = startRun({ spawn: jest.fn().mockResolvedValue(refused()) });
+    try {
+      await drainMicrotasks();
+      expect(noticesIn(server.post)).toHaveLength(1);
+      seatNow += 3 * MIN;
+      await run.fireNext(5000);
+      expect(noticesIn(server.post)).toHaveLength(2);
+    } finally { run.handle.stop(); }
+  });
+
+  test('newer events from an agent or the kernel in that batch don\'t repeat it early', async () => {
+    const server = fakeServer({
+      pages: [
+        [person('evt-a', '2026-11-30T03:49:37Z')],
+        [person('evt-a2', '2026-11-30T03:49:37Z'), agentAsked('evt-c', '2026-11-30T03:51:10Z'), kernelAsked('evt-d', '2026-11-30T03:51:20Z')],
+      ],
+    });
+    const run = startRun({ spawn: jest.fn().mockResolvedValue(refused()) });
+    try {
+      await drainMicrotasks();
+      seatNow += 3 * MIN;
+      await run.fireNext(5000);
+      expect(noticesIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
+  // The seat's clock runs ten minutes ahead of the server's. A reply the person
+  // sent while the first line was posting is newer than every message that line
+  // covered, but older than the seat's own clock said at the time.
+  test('with the seat\'s clock ahead, a reply sent while the line posted earns it again, and a retry of covered messages doesn\'t', async () => {
+    seatNow = Date.parse('2026-11-30T04:00:00Z');
+    const server = fakeServer({
+      pages: [
+        [person('evt-a', '2026-11-30T03:49:37Z')],
+        [person('evt-b', '2026-11-30T03:50:05Z')],
+        [person('evt-a3', '2026-11-30T03:49:37Z'), person('evt-b3', '2026-11-30T03:50:05Z')],
+      ],
+    });
+    const run = startRun({ spawn: jest.fn().mockResolvedValue(refused()) });
+    try {
+      await drainMicrotasks();
+      expect(noticesIn(server.post)).toHaveLength(1);
+      seatNow += 3 * MIN;
+      await run.fireNext(5000);
+      expect(noticesIn(server.post)).toHaveLength(2);
+      seatNow += 3 * MIN;
+      await run.fireNext(5000);
+      expect(noticesIn(server.post)).toHaveLength(2);
+    } finally { run.handle.stop(); }
+  });
+
+  // The first line covered only a row whose joined message has no time. The
+  // boundary still comes from the server's clock (the row's own time), so the
+  // seat's clock running ahead doesn't swallow the person's next reply.
+  // No time reads at all on the first line's events: the boundary stored is 0,
+  // never nothing, so the next check doesn't fall back to the seat's clock.
+  test('with the seat\'s clock ahead and no time readable, a later reply still earns it again', async () => {
+    seatNow = Date.parse('2026-11-30T04:00:00Z');
+    const server = fakeServer({
+      pages: [
+        [from('evt-a', undefined, { senderIsHuman: true })],
+        [person('evt-b', '2026-11-30T03:50:05Z')],
+      ],
+    });
+    const run = startRun({ spawn: jest.fn().mockResolvedValue(refused()) });
+    try {
+      await drainMicrotasks();
+      expect(noticesIn(server.post)).toHaveLength(1);
+      seatNow += 3 * MIN;
+      await run.fireNext(5000);
+      expect(noticesIn(server.post)).toHaveLength(2);
+    } finally { run.handle.stop(); }
+  });
+
+  test('with the seat\'s clock ahead and a joined time unreadable, a later reply still earns it again', async () => {
+    seatNow = Date.parse('2026-11-30T04:00:00Z');
+    const server = fakeServer({
+      pages: [
+        [from('evt-a', '2026-11-30T03:49:37Z', { senderIsHuman: true, coalesced: [{ messageId: 'm2' }] })],
+        [person('evt-b', '2026-11-30T03:50:05Z')],
+      ],
+    });
+    const run = startRun({ spawn: jest.fn().mockResolvedValue(refused()) });
+    try {
+      await drainMicrotasks();
+      expect(noticesIn(server.post)).toHaveLength(1);
+      seatNow += 3 * MIN;
+      await run.fireNext(5000);
+      expect(noticesIn(server.post)).toHaveLength(2);
+    } finally { run.handle.stop(); }
+  });
+});

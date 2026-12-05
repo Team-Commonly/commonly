@@ -185,7 +185,7 @@ import {
   CUT_OFF_NOTICE,
   cantAnswerNotice,
   cantAnswerNoticeDue,
-  newestMessageAt,
+  seenBoundaryOf,
   claudeSetupFault,
   claudeSetupFaultResult,
   spawnFailureReason,
@@ -3128,8 +3128,8 @@ export const performRun = ({
           recordNotice(stateKey, key);
           // The newest message this line was posted over, on the server's
           // clock, so the next "is anything new" never mixes the two clocks.
-          const seenThrough = Math.max(...inPod.map(newestMessageAt).filter(Number.isFinite));
-          if (Number.isFinite(seenThrough)) recordNotice(stateKey, seenKey, seenThrough);
+          // Always written: 0 when no time reads, which counts all as new.
+          recordNotice(stateKey, seenKey, seenBoundaryOf(inPod));
           log(`[inbox.batch] told pod ${waitingPod} why this agent can't answer (${notice.cause})`);
         }
       } catch (noticeError) {
