@@ -723,6 +723,14 @@ describe('registry install runtimeType fallback', () => {
         .toBe(0.5);
     });
 
+    it('keeps the stored cap through a non-admin round trip via a runtime the cap does not apply to', async () => {
+      const stored = { status: 'uninstalled', config: { spendCapUsdPerDay: 0.5, runtime: { runtimeType: 'native' } } };
+      const viaWebhook = await nativeInstall({ role: 'user', config: { runtime: { runtimeType: 'webhook' } }, stored });
+      expect(viaWebhook.spendCapUsdPerDay).toBe(0.5);
+      const back = await nativeInstall({ role: 'user', config: {}, stored: { status: 'uninstalled', config: viaWebhook } });
+      expect(back.spendCapUsdPerDay).toBe(0.5);
+    });
+
     it('lets an admin set it', async () => {
       const stored = { status: 'paused', config: { spendCapUsdPerDay: 0.5 } };
       expect((await nativeInstall({ role: 'admin', config: { spendCapUsdPerDay: 2 }, stored })).spendCapUsdPerDay)

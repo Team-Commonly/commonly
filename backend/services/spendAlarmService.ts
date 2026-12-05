@@ -215,14 +215,21 @@ export const turnCostUsd = (turn: PricedTurn | null | undefined): number => {
 /**
  * F695 (ADR-023 A4): one agent's priced spend for the UTC day containing
  * `now`, over the runs `match` selects. The caller passes the runs the
- * install's turn cap counts; the prices are the alarm's own.
+ * install's turn cap counts; the prices are the alarm's own. A run that started
+ * the day before counts its model calls from today (each turn's `returnedAt`), so a
+ * run still going at midnight isn't hidden from the others. Its sandbox
+ * seconds and searches stay with the day it started.
  */
+export const RUN_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 export const agentSpendForDay = async (match: Record<string, unknown>, now: Date = new Date()): Promise<number> => {
-  const window = { startedAt: { $gte: utcDayStart(now), $lte: now } };
+  const dayStart = utcDayStart(now);
+  const window = { startedAt: { $gte: dayStart, $lte: now } };
   const [byModel, byRun] = await Promise.all([
     AgentRun.aggregate([
-      { $match: { ...match, ...window } },
+      // A range on startedAt, so the run indexes still serve it.
+      { $match: { ...match, startedAt: { $gte: new Date(dayStart.getTime() - RUN_LOOKBACK_MS), $lte: now } } },
       { $unwind: '$turns' },
+      { $match: { $or: [{ startedAt: { $gte: dayStart } }, { 'turns.returnedAt': { $gte: dayStart, $lte: now } }] } },
       { $group: { _id: SERVED_MODEL, ...TOKEN_SUMS } },
     ]) as Promise<{ _id?: string; promptTokens: number; completionTokens: number; unsplitTokens: number }[]>,
     AgentRun.aggregate([

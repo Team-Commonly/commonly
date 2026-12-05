@@ -149,6 +149,15 @@ const spent = (usd, extra = {}) => AgentRun.create({
 const agentPosts = async () => (await Message.find({ podId: pod._id, userId: seat._id }).sort({ createdAt: 1 }).lean())
   .map((m) => m.content);
 const capRows = () => AttentionItem.find({ 'source.type': 'spend_cap' }).lean();
+// Fakes Date only; the model server and Mongo keep real timers.
+const fakeDateOnly = (now) => jest.useFakeTimers({
+  now,
+  doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate',
+    'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'],
+});
+const turnOf = (turnIndex, usd, at) => ({
+  turnIndex, model: MODEL, promptTokens: promptFor(usd), completionTokens: 0, totalTokens: promptFor(usd), returnedAt: at,
+});
 
 describe('no cap set', () => {
   test.each([undefined, 0, -1, '', 'lots', null])('a cap of %p counts nothing and changes nothing', async (value) => {
@@ -337,6 +346,8 @@ describe('during a run', () => {
     expect(await agentPosts()).toEqual([SPEND_CAP_LINE]);
     const saved = await AgentRun.findById(result.runId).lean();
     expect(saved.turns).toHaveLength(1);
+    // Each call records when it returned, so other runs count it on its day.
+    expect(saved.turns[0].returnedAt).toBeInstanceOf(Date);
     expect(saved.metered).toBe(false);
     expect(await capRows()).toHaveLength(1);
   });
@@ -369,12 +380,7 @@ describe('during a run', () => {
   });
 
   test('past midnight UTC, yesterday\'s spend and this run\'s calls from yesterday stop counting', async () => {
-    // Only Date is faked; the model server and Mongo keep real timers.
-    jest.useFakeTimers({
-      now: new Date('2030-01-01T23:59:50Z'),
-      doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate',
-        'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'],
-    });
+    fakeDateOnly(new Date('2030-01-01T23:59:50Z'));
     try {
       await spent(0.01);
       // The same run as the first case above, which stops before midnight.
@@ -388,6 +394,29 @@ describe('during a run', () => {
       const result = await runAgent(install({ spendCapUsdPerDay: 0.05 }), ask());
       expect(result.status).toBe('succeeded');
       expect(requests).toHaveLength(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('a run in another pod that started before midnight counts its calls since midnight', async () => {
+    fakeDateOnly(new Date('2030-01-02T00:10:00Z'));
+    try {
+      // Started at 23:50: $0.05 before midnight, which was yesterday's, then $0.03 after.
+      await spent(0, {
+        podId: elsewhere._id,
+        startedAt: new Date('2030-01-01T23:50:00Z'),
+        turns: [turnOf(0, 0.05, new Date('2030-01-01T23:55:00Z')), turnOf(1, 0.03, new Date('2030-01-02T00:05:00Z'))],
+      });
+      script = [
+        toolRound([call('c1', 'commonly_read_context')], promptFor(0.03)),
+        textRound('Never asked.', 10),
+      ];
+      // 0.03 + 0.03 + 0.03 would pass 0.07. Counting the $0.05 from before
+      // midnight would stop the run before any call.
+      const result = await runAgent(install({ spendCapUsdPerDay: 0.07 }), ask());
+      expect(result).toMatchObject({ status: 'failed', errorKind: 'spend_cap' });
+      expect(requests).toHaveLength(1);
     } finally {
       jest.useRealTimers();
     }

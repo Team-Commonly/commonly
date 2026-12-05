@@ -3738,6 +3738,8 @@ export async function runAgent(
         llmResponseText: (msg.content as string | null) || undefined,
         elapsedMs: 0,
         liteLLMCallId: extractCallId(llmResponse, responseHeaders),
+        // F695: when the call returned, so other runs count it on the right day.
+        returnedAt: new Date(),
         ...servedModelOf(llmResponse, responseHeaders),
       };
 
