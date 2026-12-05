@@ -1202,6 +1202,74 @@ describe('performRun — failures no wording matches get one line an hour', () =
     } finally { run.handle.stop(); }
   });
 
+  // A refused route is acked, not retried, so each refusal is a new message
+  // the pod hears nothing about. With no known wording, three in a row get the line.
+  test('a route that keeps refusing with no known wording is told from the third refusal', async () => {
+    const server = fakeServer({
+      pages: [
+        [asked('evt-a', '2026-12-05T09:59:50Z')],
+        [asked('evt-b', '2026-12-05T10:04:00Z')],
+        [asked('evt-c', '2026-12-05T10:09:00Z')],
+        [],
+      ],
+    });
+    const spawn = jest.fn().mockResolvedValue({ text: '', upstream: { status: 503 } });
+    const run = startRun({ spawn });
+    const refuseUntil = async (calls) => {
+      for (let i = 0; i < 60 && spawn.mock.calls.length < calls; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+    };
+    try {
+      await drainMicrotasks();
+      await refuseUntil(2);
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+      await refuseUntil(3);
+      expect(spawn).toHaveBeenCalledTimes(3);
+      expect(genericIn(server.post)).toHaveLength(1);
+      // Still acked as refused, never retried.
+      expect(server.acks).toHaveLength(3);
+    } finally { run.handle.stop(); }
+  });
+
+  // A content refusal posts its own notice and never reaches countSpawnFailure.
+  test('a content refusal whose notice posts starts the count again', async () => {
+    const server = fakeServer({
+      pages: [[asked('evt-a', '2026-12-05T09:59:50Z')], [], [], [asked('evt-b', '2026-12-05T10:16:00Z')], []],
+    });
+    const flagged = () => new Error('codex turn failed: This content was flagged for possible cybersecurity risk');
+    const refusalNoticesIn = (post) => turnPostsIn(post)
+      .filter(([, body]) => /^The model provider refused the content of/.test(body.content));
+    const spawn = jest.fn()
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(flagged())
+      .mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    const failUntil = async (calls) => {
+      for (let i = 0; i < 60 && spawn.mock.calls.length < calls; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+    };
+    try {
+      await drainMicrotasks();
+      await failUntil(3);
+      expect(refusalNoticesIn(server.post)).toHaveLength(1);
+      expect(genericIn(server.post)).toHaveLength(0);
+      // Two new unmatched failures: still short of three.
+      await failUntil(5);
+      expect(spawn).toHaveBeenCalledTimes(5);
+      expect(genericIn(server.post)).toHaveLength(0);
+      // The third new one posts it.
+      await failUntil(6);
+      expect(spawn).toHaveBeenCalledTimes(6);
+      expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
   // The line is for a person: an agent that asked learns nothing from it.
   test('an agent that asked hears nothing after three failures', async () => {
     const fromAgent = asked('evt-a', '2026-12-05T09:59:50Z', {

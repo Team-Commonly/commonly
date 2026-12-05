@@ -3932,10 +3932,16 @@ export const performRun = ({
     if (!delivered && upstream) {
       // pi exits 0 on a refused route, so no failure reaches the retry path.
       const refusal = new Error(describeUpstreamRefusal(upstream));
-      // Nor countSpawnFailure: a refusal with a line of its own starts the
-      // unmatched count again here (a batch turn doesn't count as spawned).
-      if (cantAnswerNotice(refusal)) unrecognisedFailureStreak = 0;
-      await noticeCantAnswer(refusal, event.turnEvents || [event]);
+      // Nor countSpawnFailure, and a batch turn that ended this way doesn't
+      // count as spawned, so the unmatched count is kept here. A refusal with
+      // a line of its own starts it again. Any other refused route counts, so
+      // a route that keeps refusing (a 429 or a 503) is told too. No model hint
+      // posts for a refused route, so only a cause line resets the count.
+      const ownLine = Boolean(cantAnswerNotice(refusal)) && !modelUnavailableFailure(refusal);
+      unrecognisedFailureStreak = ownLine ? 0 : unrecognisedFailureStreak + 1;
+      await noticeCantAnswer(refusal, event.turnEvents || [event], {
+        unrecognised: unrecognisedFailureStreak >= UNRECOGNISED_FAILURES_BEFORE_NOTICE,
+      });
       return {
         outcome: 'no_action',
         refused: {
@@ -4118,6 +4124,9 @@ export const performRun = ({
         log: (line) => log(`[inbox.batch] ${line}`),
       });
       posted = !delivery.skipped && !delivery.refused;
+      // A line of its own: the unmatched count starts again, as for any
+      // failure that told the pod why.
+      if (posted) unrecognisedFailureStreak = 0;
       log(posted
         ? `[inbox.batch] refusal notice posted${mention ? `, handed off to @${handoffAgent}` : ''}`
         : `[inbox.batch] refusal notice not delivered (${delivery.reason})`);
