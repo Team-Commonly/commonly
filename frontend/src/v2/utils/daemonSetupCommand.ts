@@ -31,6 +31,16 @@ export const daemonSetupCommandFor = (
   return unsandboxed ? `${line} --unsandboxed` : line;
 };
 
+// F693: the code setup reports its stages against, minted by the server for
+// the signed-in person. It goes into a line the person pastes into a shell, so
+// only the server's own shape is accepted (backend SETUP_CODE_PATTERN: 16
+// base64url characters); anything else leaves the line as it was.
+export const SETUP_CODE_PATTERN = /^[A-Za-z0-9_-]{16}$/;
+
+export const withSetupCode = (line: string, code: string | null | undefined): string => (
+  typeof code === 'string' && SETUP_CODE_PATTERN.test(code) ? `${line} --code ${code}` : line
+);
+
 // navigator.platform reads "Win32" on every Windows browser, 64-bit included.
 // Browser spellings only, case-sensitive: jsdom's user agent carries the host's
 // process.platform in lower case, which must not flip a page on a CI host.

@@ -24,7 +24,9 @@ import {
 import axios from '../../utils/axiosConfig';
 import { recordByoStep, type ByoCopyType, type ByoStallReason, type ByoStep } from '../utils/byoTelemetry';
 import getApiBaseUrl from '../../utils/apiBaseUrl';
-import { browserIsWindows, daemonSetupCommandFor } from '../utils/daemonSetupCommand';
+import {
+  browserIsWindows, daemonSetupCommandFor, SETUP_CODE_PATTERN, withSetupCode,
+} from '../utils/daemonSetupCommand';
 import { defaultMachine, machineDisplayName } from '../utils/machineLabel';
 import { keepsInstanceKeys } from '../utils/machineInstanceKeys';
 import V2FeaturePage from './V2FeaturePage';
@@ -250,6 +252,33 @@ const HARNESS_RECHECK_MS = 10_000;
 // server, so silence here is all the page can see of it.
 const SETUP_WATCH_POLL_MS = 5_000;
 const SETUP_QUIET_AFTER_MS = 4 * 60_000;
+// F693: a stage `daemon setup --code` reported, as GET /api/machines/setup-code/:code
+// returns it. The page words each fixed value itself.
+type SetupReport = { stage?: string; reason?: string; at?: string };
+const SETUP_REPORT_KEYS: Record<string, string> = {
+  started: 'agentByo.addComputer.report.started',
+  'signing-in': 'agentByo.addComputer.report.signingIn',
+  registering: 'agentByo.addComputer.report.registering',
+  installing: 'agentByo.addComputer.report.installing',
+  done: 'agentByo.addComputer.report.done',
+};
+const SETUP_STOP_KEYS: Record<string, string> = {
+  'node-too-old': 'agentByo.addComputer.report.stopped.nodeTooOld',
+  'foreign-daemon': 'agentByo.addComputer.report.stopped.foreignDaemon',
+  'cli-install-failed': 'agentByo.addComputer.report.stopped.cliInstallFailed',
+  'login-failed': 'agentByo.addComputer.report.stopped.loginFailed',
+  'register-failed': 'agentByo.addComputer.report.stopped.registerFailed',
+  'daemon-install-failed': 'agentByo.addComputer.report.stopped.daemonInstallFailed',
+  unknown: 'agentByo.addComputer.report.stopped.unknown',
+};
+// The key for a report, or null for a stage this page doesn't know, which
+// keeps the plain watching line. A stop with a reason it doesn't know reads as
+// unknown.
+const setupReportKey = (report: SetupReport | null): string | null => {
+  if (!report?.stage) return null;
+  if (report.stage === 'stopped') return SETUP_STOP_KEYS[report.reason || 'unknown'] || SETUP_STOP_KEYS.unknown;
+  return SETUP_REPORT_KEYS[report.stage] || null;
+};
 const SETUP_WATCH_FOR_MS = 20 * 60_000;
 const MACHINE_STATUS_MAX_TICKS = 30;
 // Registration mints a machine-local credential, so it is inherently a terminal
@@ -634,6 +663,16 @@ const V2AgentBYO: React.FC = () => {
   // F692: one watch per copy of the setup line; a second copy starts it again.
   const [setupWatchRun, setSetupWatchRun] = useState(0);
   const [setupWatch, setSetupWatch] = useState<'off' | 'waiting' | 'quiet'>('off');
+  // F693: the code the add-a-computer line carries, and the newest stage setup
+  // reported against it since the last copy.
+  const [setupCode, setSetupCode] = useState<string | null>(null);
+  const setupCodeAskedRef = useRef(false);
+  // The page's first read of the person's computers has answered: until then
+  // an empty list means "not read yet", not "no computer".
+  const [machinesRead, setMachinesRead] = useState(false);
+  // The add-a-computer block, while it is in the page.
+  const [addComputerEl, setAddComputerEl] = useState<HTMLDivElement | null>(null);
+  const [setupReport, setSetupReport] = useState<SetupReport | null>(null);
   // True once both the availability and the machines requests have answered,
   // successfully or not. Until then, whether there is a choice is unknown.
   const [choicesKnown, setChoicesKnown] = useState(false);
@@ -1013,6 +1052,80 @@ const V2AgentBYO: React.FC = () => {
     return () => { cancelled = true; clearInterval(timer); };
   }, [api, setupWatchRun]);
 
+  // F693: once the add-a-computer line is in view, mint the code it carries,
+  // so setup can say how far it got before it has signed in. In view, not
+  // merely in the page: the line also sits in closed Other ways folds, and a
+  // visit that never sees it writes nothing. Not before the computers are read
+  // either: a person who has one gets no line. The server keeps one code per
+  // person for a day, so a reload keeps the line. A refusal (an instance
+  // without Postgres answers 503), an error, or a browser without
+  // IntersectionObserver keeps the plain line.
+  useEffect(() => {
+    // isConnected: the commit that reads a computer can remove the block in the
+    // same pass, leaving this render the element it just unmounted.
+    if (!machinesRead || !addComputerEl?.isConnected || setupCodeAskedRef.current) return undefined;
+    if (typeof IntersectionObserver === 'undefined') return undefined;
+    const observer = new IntersectionObserver((entries) => {
+      if (setupCodeAskedRef.current || !entries.some((entry) => entry.isIntersecting)) return;
+      setupCodeAskedRef.current = true;
+      observer.disconnect();
+      api.post<{ code?: string }>('/api/machines/setup-code', {})
+        .then((data) => {
+          if (typeof data?.code === 'string' && SETUP_CODE_PATTERN.test(data.code)) setSetupCode(data.code);
+        })
+        .catch(() => { /* the plain line */ });
+    }, { rootMargin: '200px 0px' });
+    observer.observe(addComputerEl);
+    return () => observer.disconnect();
+  }, [api, machinesRead, addComputerEl]);
+
+  // F693: while the watch runs, read what setup reported against the copied
+  // line's code. The code lasts a day, so an earlier run's stages are still on
+  // it: the newest report read at the copy is the line between them, compared
+  // on the server's own times. The first read is that baseline; when it fails,
+  // the next read is.
+  const setupWatchOn = setupWatch !== 'off';
+  useEffect(() => {
+    if (!setupWatchRun || !setupWatchOn || !setupCode) return undefined;
+    let done = false;
+    let reading = false;
+    // undefined: no baseline yet; null: nothing was reported before the copy.
+    let since: number | null | undefined;
+    const startedAt = Date.now();
+    setSetupReport(null);
+    const read = async () => {
+      if (reading) return;
+      reading = true;
+      try {
+        const data = await api.get<{ reports?: SetupReport[] }>(
+          `/api/machines/setup-code/${encodeURIComponent(setupCode)}`,
+        );
+        if (done) return;
+        const reports = Array.isArray(data?.reports) ? data.reports : [];
+        if (since === undefined) {
+          since = reports.length ? Date.parse(String(reports[reports.length - 1].at)) : null;
+          return;
+        }
+        const baseline = since;
+        const fresh = reports.filter((r) => baseline === null || Date.parse(String(r.at)) > baseline);
+        if (fresh.length) setSetupReport(fresh[fresh.length - 1]);
+      } catch {
+        /* the next tick tries again */
+      } finally {
+        reading = false;
+      }
+    };
+    read();
+    const timer = setInterval(() => {
+      if (Date.now() - startedAt >= SETUP_WATCH_FOR_MS) {
+        clearInterval(timer);
+        return;
+      }
+      read();
+    }, SETUP_WATCH_POLL_MS);
+    return () => { done = true; clearInterval(timer); };
+  }, [api, setupWatchRun, setupWatchOn, setupCode]);
+
   // Watch the placement come up: the machine heartbeat carries per-agent
   // supervisor states, so "live" here means the daemon actually spawned it.
   useEffect(() => {
@@ -1171,6 +1284,7 @@ const V2AgentBYO: React.FC = () => {
         const machineList = await api.get<{ machines?: MachineRow[] }>('/api/machines');
         if (cancelled) return;
         machinesReadRef.current = true;
+        setMachinesRead(true);
         if (Array.isArray(machineList?.machines) && machineList.machines.length > 0) {
           setMachines(machineList.machines);
           setMachineId((prev) => prev || defaultMachine(machineList.machines)?.machineId || '');
@@ -2062,13 +2176,14 @@ const V2AgentBYO: React.FC = () => {
   const addComputerOs: SetupOs = revokedHost && !addComputerOsPicked
     ? (revokedHost.platform === 'win32' ? 'windows' : revokedHost.platform === 'darwin' ? 'mac' : 'linux')
     : setupOs;
-  const addComputerCommand = machineRevokedWithReason
+  const addComputerCommand = withSetupCode(machineRevokedWithReason
     ? daemonSetupCommandFor(addComputerOs === 'windows' ? 'windows' : 'unix', apiUrl, {
       unsandboxed: Boolean(revokedHost && !addComputerOsPicked && revokedHost.unsandboxedOptIn === true),
     })
-    : daemonCommand;
+    : daemonCommand, setupCode);
+  const setupReportText = setupReportKey(setupReport);
   const addComputerBlock = machines.length === 0 || machinesNeedUpdate || machineRevokedWithReason ? (
-    <div className="v2-byo__add-computer" data-testid="byo-add-computer">
+    <div className="v2-byo__add-computer" data-testid="byo-add-computer" ref={setAddComputerEl}>
       <span className="v2-byo__label">{t(machinesNeedUpdate ? 'agentByo.addComputer.updateTitle' : 'agentByo.addComputer.title')}</span>
       <p className="v2-byo__hint" data-testid="byo-add-computer-recommended">
         {t(machinesNeedUpdate ? 'agentByo.addComputer.updateForInstance' : 'agentByo.addComputer.recommended')}
@@ -2129,9 +2244,11 @@ const V2AgentBYO: React.FC = () => {
       <p className="v2-byo__hint">{t(machinesNeedUpdate ? 'agentByo.addComputer.afterUpdate' : 'agentByo.addComputer.after')}</p>
       {setupWatch !== 'off' && (
         <p className="v2-byo__hint" data-testid="byo-add-computer-watch" role="status">
-          {setupWatch !== 'quiet' && t('agentByo.addComputer.watching')}
-          {setupWatch === 'quiet' && machinesNeedUpdate && t('agentByo.addComputer.quietUpdate')}
-          {setupWatch === 'quiet' && !machinesNeedUpdate && (
+          {/* What setup reported wins over the generic lines: it says where it is. */}
+          {setupReportText && t(setupReportText)}
+          {!setupReportText && setupWatch !== 'quiet' && t('agentByo.addComputer.watching')}
+          {!setupReportText && setupWatch === 'quiet' && machinesNeedUpdate && t('agentByo.addComputer.quietUpdate')}
+          {!setupReportText && setupWatch === 'quiet' && !machinesNeedUpdate && (
             <Trans i18nKey="agentByo.addComputer.quiet" components={{ cmd: <code /> }} />
           )}
         </p>

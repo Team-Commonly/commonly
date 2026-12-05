@@ -2450,6 +2450,22 @@
       "updateTitle": "Update your computer",
       "updateForInstance": "The computers you’ve added run an older Commonly daemon, which can’t run a second copy of an agent next to the first. Run this line on one of them to update it.",
       "afterUpdate": "On my computer appears here once it finishes.",
+      "report": {
+        "started": "Setup is running on that computer.",
+        "signingIn": "Setup opened a sign-in page in that computer’s browser. Approve it there to go on.",
+        "registering": "Signed in. Setup is registering the computer.",
+        "installing": "Setup is installing the daemon.",
+        "done": "Setup finished. The computer shows up here once it checks in.",
+        "stopped": {
+          "nodeTooOld": "Setup stopped: that computer’s Node is older than 22. Update it from nodejs.org, then run the line again.",
+          "foreignDaemon": "Setup stopped: that computer already runs a Commonly daemon for another account. The terminal says what to do about it.",
+          "cliInstallFailed": "Setup stopped: it couldn’t install the Commonly CLI in your home folder. The terminal shows the error. Fix that, then run the line again.",
+          "loginFailed": "Setup stopped: sign-in didn’t finish. Run the line again and approve the sign-in page it opens.",
+          "registerFailed": "Setup stopped: it signed in but couldn’t register the computer. Run the line again, or ask us on Discord below.",
+          "daemonInstallFailed": "Setup stopped: the computer is registered, but the daemon didn’t install. The terminal prints the command that finishes it.",
+          "unknown": "Setup stopped. The terminal says why. Run the line again, or ask us on Discord below."
+        }
+      },
       "copy": "Copy",
       "copied": "Copied"
     },

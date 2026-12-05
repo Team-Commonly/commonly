@@ -2509,6 +2509,22 @@
       "updateTitle": "更新你的电脑",
       "updateForInstance": "你添加的电脑上 Commonly 守护进程版本较旧，同一个智能体已在运行时，没法再运行第二份。在其中一台电脑上运行下面这行命令即可更新。",
       "afterUpdate": "更新完成后，这里会出现「在我的电脑上」。",
+      "report": {
+        "started": "那台电脑上的设置正在运行。",
+        "signingIn": "设置已在那台电脑的浏览器里打开登录页，去那里确认后继续。",
+        "registering": "已登录，正在注册这台电脑。",
+        "installing": "正在安装守护进程。",
+        "done": "设置完成。那台电脑接入后会出现在这里。",
+        "stopped": {
+          "nodeTooOld": "设置停止了：那台电脑的 Node 低于 22。去 nodejs.org 更新后，再运行一次这行命令。",
+          "foreignDaemon": "设置停止了：那台电脑已经在为另一个账户运行 Commonly 守护进程。终端里写了怎么处理。",
+          "cliInstallFailed": "设置停止了：没能把 Commonly CLI 装到你的用户目录。终端里有报错，处理好后再运行一次这行命令。",
+          "loginFailed": "设置停止了：登录没有完成。再运行一次这行命令，并在它打开的登录页上确认。",
+          "registerFailed": "设置停止了：已登录，但没能注册这台电脑。再运行一次这行命令，或者到下面的 Discord 问我们。",
+          "daemonInstallFailed": "设置停止了：电脑已注册，但守护进程没装上。终端里打印了完成安装的命令。",
+          "unknown": "设置停止了，原因见终端。再运行一次这行命令，或者到下面的 Discord 问我们。"
+        }
+      },
       "copy": "复制",
       "copied": "已复制"
     },
