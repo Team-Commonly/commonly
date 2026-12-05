@@ -186,6 +186,8 @@ import {
   cantAnswerNotice,
   cantAnswerNoticeDue,
   seenBoundaryOf,
+  UNRECOGNISED_FAILURE_NOTICE,
+  UNRECOGNISED_FAILURES_BEFORE_NOTICE,
   claudeSetupFault,
   claudeSetupFaultResult,
   spawnFailureReason,
@@ -2541,6 +2543,9 @@ export const performRun = ({
   const MAX_AUTH_ERRORS = 3;
   let consecutivePollFailures = 0;
   let consecutiveSpawnFailures = 0;
+  // Counted failures in a row that no wording matched, so the pod has heard
+  // nothing about them. Any good spawn or matched failure starts it again.
+  let unrecognisedFailureStreak = 0;
   // F293: turns cut off by an outside signal since the last good spawn. The
   // first EXTERNAL_SIGNAL_GRACE of them retry without counting as failures, so
   // a walk that kills three turns doesn't open the circuit on the fourth ask.
@@ -2571,10 +2576,16 @@ export const performRun = ({
     }
     const externalSignal = isExternalSignal(err) && externalSignalStreak < EXTERNAL_SIGNAL_GRACE;
     if (isExternalSignal(err)) externalSignalStreak += 1;
-    if (!externalSignal) consecutiveSpawnFailures += 1;
+    if (!externalSignal) {
+      consecutiveSpawnFailures += 1;
+      unrecognisedFailureStreak = cantAnswerNotice(err) || modelUnavailableFailure(err)
+        ? 0
+        : unrecognisedFailureStreak + 1;
+    }
     return { graced: externalSignal, externalSignal, hostDeferrals: 0 };
   };
   const resetFailureStreaks = () => {
+    unrecognisedFailureStreak = 0;
     externalSignalStreak = 0;
     hostDeferralStreak = 0;
     hostDeferralSince = null;
@@ -3090,8 +3101,12 @@ export const performRun = ({
   // fails every pod alike, and its own turn could be 45 minutes away. A notice
   // that fails to post is logged and tried at the next failure; the retry goes
   // ahead either way.
-  const noticeCantAnswer = async (error, waitingEvents) => {
-    const notice = cantAnswerNotice(error);
+  // `unrecognised`: this failure counted, matched no wording, and closes a run
+  // of UNRECOGNISED_FAILURES_BEFORE_NOTICE, so the pod hears the line that names
+  // no cause, at most once an hour.
+  const noticeCantAnswer = async (error, waitingEvents, { unrecognised = false } = {}) => {
+    const notice = cantAnswerNotice(error)
+      || (unrecognised ? { cause: 'unrecognised', text: UNRECOGNISED_FAILURE_NOTICE } : null);
     if (!notice || modelUnavailableFailure(error)) return;
     const waiting = waitingEvents.filter(waitsOnCantAnswer);
     const waitingPods = new Set(waiting
@@ -3108,6 +3123,7 @@ export const performRun = ({
           lastNoticeAt: noticeRecordedAt(stateKey, key),
           seenThrough: noticeRecordedAt(stateKey, seenKey),
           waiting: inPod.filter((event) => !['agent', 'kernel'].includes(classifyTrigger(event))),
+          repeat: notice.cause !== 'unrecognised',
         });
         // eslint-disable-next-line no-continue
         if (!due) continue;
@@ -5339,7 +5355,9 @@ export const performRun = ({
             if (onError) onError(wrapped);
             else log(`[inbox.batch] ${wrapped.message}`);
             await noticeCutOff(hold.lost, { released: hold.released, part: hold.part });
-            await noticeCantAnswer(err, [...failedEvents, ...untriedAfter(groupIndex)]);
+            await noticeCantAnswer(err, [...failedEvents, ...untriedAfter(groupIndex)], {
+              unrecognised: !graced && unrecognisedFailureStreak >= UNRECOGNISED_FAILURES_BEFORE_NOTICE,
+            });
           };
           let batch;
           try {

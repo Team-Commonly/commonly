@@ -168,10 +168,28 @@ nothing, and its owner moved on to another agent. Only this line widens:
 an unaddressed message still gets none, and deferral and the bare-sentinel
 rule still read `someoneIsWaiting`.
 
-Every line fires on exact wordings. A failure class alone never fires one: a
-class only picks a backoff, so a loose match there costs a slower retry. Here it
-would tell a person something untrue: a panic at `client.rs:401` is not an
-expired key.
+Every line that names a cause fires on exact wordings. A failure class alone
+never fires one: a class only picks a backoff, so a loose match there costs a
+slower retry. Here it would tell a person something untrue: a panic at
+`client.rs:401` is not an expired key.
+
+A failure no wording matches gets a line too, once it repeats. After three
+counted failures in a row that matched nothing (`UNRECOGNISED_FAILURES_BEFORE_NOTICE`),
+with a person waiting, the pod hears `UNRECOGNISED_FAILURE_NOTICE`: the seat's
+last few tries failed on its computer, and whoever runs it can see why in its
+log. It names no cause and quotes nothing of the failure, because that text can
+carry a path, an account or a tool's output. It comes at most once an hour in a
+pod, with no early repeat for someone who writes again, since it has nothing new
+to say. A good spawn, or a failure that matched a wording and so posted its own
+line, starts the count again. A turn cut off from outside, or a host deferral,
+inside its grace isn't counted and doesn't post it. A rate limit is counted:
+three in a row means the retry didn't clear it. The third failure is also where
+the carry lets the message go (`HELD_RETRY_MAX_FAILURES`), so the person hears
+something as the seat stops trying. Unmatched failures used to stay silent; in
+the week to 2026-12-05 three people left after their agents went quiet with no
+word. Tests:
+the "failures no wording matches" describe in
+`cli/__tests__/batch-retry-hold.test.mjs`.
 
 The allowance line has two gates. The failure must class as QUOTA in
 `classifySpawnFailure`, and the text before any JSON tail must match an
@@ -219,7 +237,8 @@ seat off like any fault. SIGKILL is never marked, because the OOM killer sends
 it.
 
 A new wording goes in a list once a seat has logged it or the vendor publishes
-it, and anything unmatched stays silent in the pod, as it was before. An API key
+it. Until then an unmatched failure gets only the line above, after three in a
+row. An API key
 out of credit uses the allowance line as it stands, since whoever runs the seat
 holds the key and adds the credit. OpenAI's `insufficient_quota` and
 `credit_balance_exhausted`, Codex's `Quota exceeded.` and Anthropic's credit

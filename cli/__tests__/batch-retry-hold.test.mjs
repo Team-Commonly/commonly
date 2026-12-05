@@ -947,6 +947,163 @@ describe('performRun — Claude Code waiting on its updated terms is a setup fau
   });
 });
 
+// A failure no wording matches posted nothing, and people left after their
+// agents went quiet. After three in a row with a person waiting, the seat says
+// its tries failed and that whoever runs it can see why, once an hour, without
+// the failure's text.
+describe('performRun — failures no wording matches get one line an hour', () => {
+  const MIN = 60 * 1000;
+  // A real seat's crash text can carry a path or an account; none of it may reach the pod.
+  const panic = () => new Error('codex exited with code 101: thread main panicked at client.rs:401 reading /Users/someone/.codex/auth.json');
+  let UNRECOGNISED_FAILURE_NOTICE;
+  const genericIn = (post) => turnPostsIn(post).filter(([, body]) => body.content === UNRECOGNISED_FAILURE_NOTICE);
+  const anyNoticeIn = (post) => turnPostsIn(post).filter(([, body]) => /I can’t answer right now/.test(body.content));
+  const asked = (id, iso, extra = {}) => makeEvent(id, `${id}: are you there?`, { createdAt: iso, ...extra });
+  let seatNow;
+  let clock;
+
+  beforeAll(async () => {
+    ({ UNRECOGNISED_FAILURE_NOTICE } = await import('../src/lib/turn-failure-notice.js'));
+  });
+  beforeEach(() => {
+    seatNow = Date.parse('2026-12-05T10:00:00Z');
+    clock = jest.spyOn(Date, 'now').mockImplementation(() => seatNow);
+  });
+  afterEach(() => clock.mockRestore());
+
+  const failAgain = async (run, minutes = 5) => {
+    seatNow += minutes * MIN;
+    await run.fireNext();
+  };
+
+  test('the third in a row with a person waiting posts the line once, and it quotes nothing of the failure', async () => {
+    const server = fakeServer({ pages: [[asked('evt-a', '2026-12-05T09:59:50Z')]] });
+    const run = startRun({ spawn: jest.fn().mockRejectedValue(panic()) });
+    try {
+      await drainMicrotasks();
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+      await failAgain(run);
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+      await failAgain(run);
+      expect(genericIn(server.post)).toHaveLength(1);
+      expect(anyNoticeIn(server.post)).toHaveLength(1);
+      const posted = JSON.stringify(turnPostsIn(server.post));
+      expect(posted).not.toMatch(/client\.rs|auth\.json|panicked|101/);
+    } finally { run.handle.stop(); }
+  });
+
+  test('more failures inside the hour post nothing more, even for someone who writes again', async () => {
+    const server = fakeServer({
+      pages: [[asked('evt-a', '2026-12-05T09:59:50Z')], [], [], [asked('evt-b', '2026-12-05T10:16:00Z')], []],
+    });
+    const run = startRun({ spawn: jest.fn().mockRejectedValue(panic()) });
+    try {
+      await drainMicrotasks();
+      await failAgain(run);
+      await failAgain(run);
+      expect(genericIn(server.post)).toHaveLength(1);
+      await failAgain(run, 10);
+      await failAgain(run, 10);
+      expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
+  test('a good turn in between starts the count again', async () => {
+    const server = fakeServer({
+      pages: [[asked('evt-a', '2026-12-05T09:59:50Z')], [], [], [asked('evt-b', '2026-12-05T10:16:00Z')], []],
+    });
+    const spawn = jest.fn()
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(panic())
+      .mockResolvedValueOnce({ text: 'here now' })
+      .mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      await failAgain(run);
+      await failAgain(run);
+      await failAgain(run);
+      await failAgain(run);
+      expect(spawn).toHaveBeenCalledTimes(5);
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+    } finally { run.handle.stop(); }
+  });
+
+  test('a failure with its own line in between starts the count again', async () => {
+    const server = fakeServer({
+      pages: [[asked('evt-a', '2026-12-05T09:59:50Z')], [], [], [asked('evt-b', '2026-12-05T10:16:00Z')], []],
+    });
+    const expiredKey = () => adapterFailure('codex turn failed', 'unexpected status 401 Unauthorized: Authentication Error - Expired Key sk-walk-abc');
+    const spawn = jest.fn()
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(expiredKey())
+      .mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      // The expired key opens the circuit, whose wait is walked a minute at a
+      // time (F236); evt-b arrives during it and runs at the probe.
+      for (let i = 0; i < 60 && spawn.mock.calls.length < 5; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+      expect(spawn).toHaveBeenCalledTimes(5);
+      expect(anyNoticeIn(server.post).length).toBeGreaterThan(0);
+      expect(genericIn(server.post)).toHaveLength(0);
+    } finally { run.handle.stop(); }
+  });
+
+  // A turn cut off from outside (F293) isn't a failure: past the hour, a later
+  // person whose turn was killed that way hears nothing until a try really fails.
+  test('a turn cut off from outside after the line posts nothing more, even past the hour', async () => {
+    const server = fakeServer({
+      pages: [[asked('evt-a', '2026-12-05T09:59:50Z')], [], [], [asked('evt-b', '2026-12-05T11:05:00Z')]],
+    });
+    const cutOff = () => Object.assign(new Error('codex exited with code 143'), { externalSignal: true, signal: 'SIGTERM' });
+    const spawn = jest.fn()
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValue(cutOff());
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      await failAgain(run);
+      await failAgain(run);
+      expect(genericIn(server.post)).toHaveLength(1);
+      await failAgain(run, 61);
+      expect(spawn).toHaveBeenCalledTimes(4);
+      expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
+  test('with nobody waiting, three failures post nothing', async () => {
+    const server = fakeServer({ pages: [[asked('evt-a', '2026-12-05T09:59:50Z', { type: 'heartbeat' })]] });
+    const spawn = jest.fn().mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      await failAgain(run);
+      await failAgain(run);
+      expect(spawn).toHaveBeenCalledTimes(3);
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+    } finally { run.handle.stop(); }
+  });
+
+  test('a rate limit that keeps failing is told too, from the third try', async () => {
+    const server = fakeServer({ pages: [[asked('evt-a', '2026-12-05T09:59:50Z')]] });
+    const run = startRun({ spawn: jest.fn().mockRejectedValue(new Error('unexpected status 429 Too Many Requests')) });
+    try {
+      await drainMicrotasks();
+      await failAgain(run);
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+      await failAgain(run);
+      expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+});
+
 // F689 at the caller: the line comes again for a person who wrote after it,
 // read from the events the turn really held, on the server's clock. These run
 // performRun itself; the cantAnswerNoticeDue tests feed the decision directly

@@ -11,6 +11,8 @@ import {
   LOGIN_NOTICE,
   OUT_OF_ALLOWANCE_NOTICE,
   TOOLS_UNAVAILABLE_NOTICE,
+  UNRECOGNISED_FAILURE_NOTICE,
+  UNRECOGNISED_FAILURES_BEFORE_NOTICE,
   WONT_START_NOTICE,
   CANT_ANSWER_NOTICE_WINDOW_MS,
   CANT_ANSWER_REPEAT_MIN_MS,
@@ -413,7 +415,7 @@ describe('cantAnswerNotice', () => {
   });
 
   test('every line fits one chat message and says what to do', () => {
-    [CLAUDE_SIGNED_OUT_NOTICE, CLAUDE_TERMS_NOTICE, LOGIN_NOTICE, WONT_START_NOTICE, OUT_OF_ALLOWANCE_NOTICE, TOOLS_UNAVAILABLE_NOTICE, codexVersionNotice('0.159.3')].forEach((line) => {
+    [CLAUDE_SIGNED_OUT_NOTICE, CLAUDE_TERMS_NOTICE, LOGIN_NOTICE, WONT_START_NOTICE, OUT_OF_ALLOWANCE_NOTICE, TOOLS_UNAVAILABLE_NOTICE, UNRECOGNISED_FAILURE_NOTICE, codexVersionNotice('0.159.3')].forEach((line) => {
       expect(line.length).toBeLessThanOrEqual(400);
       expect(line).toMatch(/^I can’t answer right now: /);
       expect(line).toContain('your message again');
@@ -620,5 +622,37 @@ describe('Claude Code waiting on its updated terms (F694)', () => {
     const error = new Error('claude exited with code 1: Not logged in · Please run /login');
     expect(claudeSetupFault(error)?.reason).toBe('claude-signed-out');
     expect(isClaudeSignedOut(new Error(`claude exited with code 1: ${IN_TERMINAL}`))).toBe(false);
+  });
+});
+
+// A failure no wording matches used to post nothing, so a person waited on a
+// seat that had quietly stopped answering. After a few in a row the seat says
+// that much, once an hour, and never quotes the failure: its text can carry a
+// path, an account or a tool's output.
+describe('the line for failures no wording matches', () => {
+  test('waits for three in a row', () => {
+    expect(UNRECOGNISED_FAILURES_BEFORE_NOTICE).toBe(3);
+  });
+
+  test('says the tries failed and where to look, and nothing about why', () => {
+    expect(UNRECOGNISED_FAILURE_NOTICE).toMatch(/tries failed on the computer I run on/);
+    expect(UNRECOGNISED_FAILURE_NOTICE).toMatch(/can see why in my log/);
+    expect(UNRECOGNISED_FAILURE_NOTICE).not.toMatch(/exit|code \d|error/i);
+  });
+
+  test('comes at most once an hour, even for someone who writes again', () => {
+    const at = Date.parse('2026-12-05T10:00:00Z');
+    const later = { createdAt: '2026-12-05T10:05:00Z' };
+    const due = (now) => cantAnswerNoticeDue({
+      lastNoticeAt: at, seenThrough: at, now, waiting: [later], repeat: false,
+    });
+    expect(due(at + 10 * 60 * 1000)).toBe(false);
+    expect(due(at + CANT_ANSWER_NOTICE_WINDOW_MS - 1)).toBe(false);
+    expect(due(at + CANT_ANSWER_NOTICE_WINDOW_MS)).toBe(true);
+    expect(cantAnswerNoticeDue({ lastNoticeAt: NaN, waiting: [later], repeat: false })).toBe(true);
+    // The repeat other lines make for a person who writes again stays as it was.
+    expect(cantAnswerNoticeDue({
+      lastNoticeAt: at, seenThrough: at, now: at + 10 * 60 * 1000, waiting: [later],
+    })).toBe(true);
   });
 });
