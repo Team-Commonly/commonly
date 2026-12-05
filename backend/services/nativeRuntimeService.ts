@@ -3254,9 +3254,8 @@ export async function runAgent(
   );
   let finalMessage: string | undefined;
   // F695: the UTC day this run's spend is counted against, and where that
-  // day's share of its calls and searches starts.
+  // day's share of its searches starts. Its calls count by when they returned.
   let spendDay = new Date().toISOString().slice(0, 10);
-  let spendTurnsFrom = 0;
   let spendSearchesFrom = 0;
   let turnIndex = 0;
   let postedViaTool = false;
@@ -3546,26 +3545,28 @@ export async function runAgent(
       // pods count as they go; this run's own calls are added from memory. The
       // next call reads at least as much as the last one did, so it is priced
       // as the last one. Sandbox seconds are known only at the end. A failed
-      // read keeps the last count. Past midnight UTC, only this run's calls
-      // from the new day count.
+      // read keeps the last count. Past midnight UTC, this run's own calls
+      // count by when they returned, as other runs count them.
       if (spendCap !== null && run.turns.length) {
         // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
         const { agentSpendForDay, turnCostUsd, WEB_SEARCH_USD } = require('./spendAlarmService');
         const today = new Date().toISOString().slice(0, 10);
         if (today !== spendDay) {
           spendDay = today;
-          spendTurnsFrom = run.turns.length;
           spendSearchesFrom = dispatchCtx.webSearches || 0;
           spentToday = 0;
         }
+        const dayStartMs = Date.parse(`${today}T00:00:00.000Z`);
         try {
           spentToday = await agentSpendForDay({ ...spendScope, _id: { $ne: run._id } });
         } catch (err) {
           console.warn('[native-runtime] spend cap refresh failed, keeping the last count:', (err as Error).message);
         }
         const costs: number[] = run.turns.map((turn: any) => turnCostUsd(turn));
-        const runCost = costs.slice(spendTurnsFrom).reduce((sum, cost) => sum + cost, 0)
-          + ((dispatchCtx.webSearches || 0) - spendSearchesFrom) * WEB_SEARCH_USD;
+        // A turn with no stamp counts, rather than slip past the cap.
+        const runCost = run.turns.reduce((sum: number, turn: any, index: number) => (
+          !turn.returnedAt || new Date(turn.returnedAt).getTime() >= dayStartMs ? sum + costs[index] : sum
+        ), 0) + ((dispatchCtx.webSearches || 0) - spendSearchesFrom) * WEB_SEARCH_USD;
         if (spentToday + runCost + costs[costs.length - 1] > spendCap) {
           run.status = 'failed';
           run.errorKind = 'spend_cap';

@@ -98,6 +98,17 @@ describe('agent config PATCH — what an installer cannot write', () => {
     expect(row.save).not.toHaveBeenCalled();
   });
 
+  // F695: install carries a stored cap across a reinstall onto any runtime,
+  // so a cap written on a webhook install would arrive on a hosted one.
+  it.each([500, 0])('refuses the installer of a webhook agent setting its spend cap to %s', async (cap) => {
+    const row = installation({ runtime: { runtimeType: 'webhook', host: 'byo' }, spendCapUsdPerDay: 0.5 });
+    given(row);
+    const res = await patch({ spendCapUsdPerDay: cap });
+    expect(res.status).toBe(403);
+    expect(res.body).toMatchObject({ code: 'kernel_run_field', fields: ['config.spendCapUsdPerDay'] });
+    expect(row.save).not.toHaveBeenCalled();
+  });
+
   it('refuses the same on a hosted agent', async () => {
     const row = installation({ runtime: { runtimeType: 'hosted' } });
     given(row);

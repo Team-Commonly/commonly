@@ -36,13 +36,19 @@ const KERNEL_RUN_COMPUTE_KEYS: readonly string[] = [
   'tools',
   'systemPrompt',
   'dailyRunCap',
-  // F695 (ADR-023 A4): raising or lifting it spends Commonly's model account.
-  'spendCapUsdPerDay',
   'recentMessages',
   'maxTurns',
   'maxTokens',
   'maxWallClockMs',
 ];
+
+/**
+ * F695 (ADR-023 A4): keys only an admin writes, on every runtime. A spend cap
+ * is read only on runtimes Commonly runs, but install carries the stored value
+ * across a reinstall onto any runtime, so a value written on a webhook install
+ * would arrive on a hosted one.
+ */
+const ADMIN_ONLY_CONFIG_KEYS: readonly string[] = ['spendCapUsdPerDay'];
 
 interface ConfigWriteRefusal {
   code: 'invalid_config' | 'kernel_owned_field' | 'runtime_type_change' | 'kernel_run_field' | 'runtime_adapter_clear';
@@ -129,6 +135,16 @@ export const configWriteRefusal = ({
         fields: ['config.runtime.runtimeType'],
       };
     }
+  }
+
+  const adminOnly = ADMIN_ONLY_CONFIG_KEYS.filter((key) => key in body);
+  if (adminOnly.length) {
+    return {
+      code: 'kernel_run_field',
+      status: 403,
+      error: 'Only an admin of this Commonly instance can set an agent\'s spend cap.',
+      fields: adminOnly.map((key) => `config.${key}`),
+    };
   }
 
   const compute = KERNEL_RUN_COMPUTE_KEYS.filter((key) => key in body);

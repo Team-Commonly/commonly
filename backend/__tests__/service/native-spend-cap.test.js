@@ -379,21 +379,44 @@ describe('during a run', () => {
     expect(requests).toHaveLength(1);
   });
 
-  test('past midnight UTC, yesterday\'s spend and this run\'s calls from yesterday stop counting', async () => {
+  // A run that starts at 23:59:50 and crosses midnight during its second call.
+  // Only that call returned after midnight. Its calls count by when they
+  // returned: the first stays with yesterday, the second is today's.
+  const acrossMidnight = (first, second) => {
     fakeDateOnly(new Date('2030-01-01T23:59:50Z'));
+    script = [
+      toolRound([call('c1', 'commonly_read_context')], promptFor(first)),
+      {
+        ...toolRound([call('c2', 'commonly_read_context')], promptFor(second)),
+        before: () => { jest.setSystemTime(new Date('2030-01-02T00:00:05Z')); },
+      },
+      textRound('Here is the week.', 10),
+    ];
+  };
+
+  test('a call that returned after midnight counts toward the new day', async () => {
     try {
-      await spent(0.01);
-      // The same run as the first case above, which stops before midnight.
-      script = [
-        {
-          ...toolRound([call('c1', 'commonly_read_context')], promptFor(0.03)),
-          before: () => { jest.setSystemTime(new Date('2030-01-02T00:00:05Z')); },
-        },
-        textRound('Here is the week.', 10),
-      ];
-      const result = await runAgent(install({ spendCapUsdPerDay: 0.05 }), ask());
-      expect(result.status).toBe('succeeded');
+      acrossMidnight(0.003, 0.01);
+      await spent(0.003);
+      // Before midnight: 0.003 + 0.003 + 0.003 is under 0.015, so it goes on.
+      // After: 0.01 + 0.01 would pass it, so it stops before the third call.
+      const result = await runAgent(install({ spendCapUsdPerDay: 0.015 }), ask());
+      expect(result).toMatchObject({ status: 'failed', errorKind: 'spend_cap' });
       expect(requests).toHaveLength(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('yesterday\'s spend and a call that returned before midnight stop counting past it', async () => {
+    try {
+      acrossMidnight(0.01, 0.01);
+      await spent(0.004);
+      // Before midnight: 0.004 + 0.01 + 0.01 is under 0.025. After: 0.01 + 0.01
+      // is too. Counting the first call again would make 0.03, over it.
+      const result = await runAgent(install({ spendCapUsdPerDay: 0.025 }), ask());
+      expect(result.status).toBe('succeeded');
+      expect(requests).toHaveLength(3);
     } finally {
       jest.useRealTimers();
     }
