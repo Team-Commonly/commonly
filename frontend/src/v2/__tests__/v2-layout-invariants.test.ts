@@ -1560,13 +1560,18 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     expect(ruleBody(v2, '.v2-system-action-line time')).toContain('var(--v2-font-mono)');
   });
 
-  test('the feedback popover overrides the legacy dark MUI paper theme', () => {
-    // body.modern-ui .MuiPaper-root has enough specificity to beat a two-class
-    // selector and turn portaled v2 popovers dark. Keep the compound Paper
-    // selector that won the real-browser specificity check.
-    const rule = ruleBody(v2, '.v2-root .v2-feedback-menu__popover.MuiPaper-root');
+  test('the rail menus are v2 surfaces fixed beside their button, not MUI paper', () => {
+    // They used to be MUI Popovers, whose paper the legacy body.modern-ui
+    // .MuiPaper-root theme turned dark. V2RailMenu renders no MUI class, so
+    // the surface comes from its own rule.
+    const rule = ruleBody(v2, '.v2-rail-menu');
+    expect(rule).toContain('position: fixed');
     expect(rule).toContain('background: var(--v2-surface)');
     expect(rule).toContain('border: 1px solid var(--v2-border)');
+    expect(v2).not.toMatch(/(account|feedback)-menu__popover\.MuiPaper-root/);
+    ['V2AccountMenu', 'V2FeedbackMenu'].forEach((name) => {
+      expect(read(`../components/${name}.tsx`)).not.toContain('@mui/');
+    });
   });
 
   test('the first-run modal stays within the mobile viewport', () => {

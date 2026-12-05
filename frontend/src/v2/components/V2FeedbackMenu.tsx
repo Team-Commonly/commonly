@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
-import { Popover } from '@mui/material';
+import React, { useCallback, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { requestFirstRunGuide } from '../firstRunGuide';
 import { ShellGlyph } from '../icons/glyphs';
+import V2RailMenu from './V2RailMenu';
 import { trackUsage } from '../utils/usageEvents';
 import {
   buildBugReportUrl,
@@ -17,16 +17,15 @@ const V2FeedbackMenu: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const [anchorEl, setAnchorEl] = useState<HTMLButtonElement | null>(null);
-  const v2Root = anchorEl?.closest('.v2-root') as HTMLElement | null;
   const open = Boolean(anchorEl);
 
   const handleOpen = (event: React.MouseEvent<HTMLButtonElement>) => {
-    setAnchorEl(event.currentTarget);
+    setAnchorEl(anchorEl ? null : event.currentTarget);
   };
 
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     setAnchorEl(null);
-  };
+  }, []);
 
   return (
     <>
@@ -41,15 +40,7 @@ const V2FeedbackMenu: React.FC = () => {
       >
         <ShellGlyph name="feedback" />
       </button>
-      <Popover
-        open={open}
-        anchorEl={anchorEl}
-        onClose={handleClose}
-        container={v2Root || undefined}
-        anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
-        transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
-        PaperProps={{ className: 'v2-feedback-menu__popover', elevation: 0 }}
-      >
+      <V2RailMenu anchor={anchorEl} onClose={handleClose} className="v2-feedback-menu__popover">
         <nav id="v2-feedback-options" className="v2-feedback-menu__list" aria-label={t('feedbackMenu.optionsLabel')}>
           <button
             type="button"
@@ -107,7 +98,7 @@ const V2FeedbackMenu: React.FC = () => {
             <span>{t('feedbackMenu.actions.joinDiscord')}</span>
           </a>
         </nav>
-      </Popover>
+      </V2RailMenu>
     </>
   );
 };
