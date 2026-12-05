@@ -4304,6 +4304,30 @@ export async function runAgent(
     await run.save();
   } catch (saveErr) {
     console.error('[native-runtime] failed to persist AgentRun:', (saveErr as Error).message);
+    // F695: the model calls are what every spend count reads, so they are
+    // written again on their own: a plain update, without the document's
+    // validation, which is how a save fails for one run alone. If writes are
+    // down altogether, no run gets far enough to call the model.
+    try {
+      await AgentRun.updateOne({ _id: run._id }, {
+        $set: {
+          status: run.status,
+          completedAt: run.completedAt,
+          turns: run.turns.map((turn: any) => ({
+            turnIndex: turn.turnIndex,
+            model: turn.model,
+            promptTokens: turn.promptTokens,
+            completionTokens: turn.completionTokens,
+            totalTokens: turn.totalTokens,
+            servedModel: turn.servedModel,
+            returnedAt: turn.returnedAt,
+            toolCalls: [],
+          })),
+        },
+      });
+    } catch (spendErr) {
+      console.error('[native-runtime] model calls not recorded either:', (spendErr as Error).message);
+    }
   }
 
   const completedSilently = run.status === 'succeeded'

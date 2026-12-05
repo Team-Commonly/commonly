@@ -505,6 +505,29 @@ describe('during a run', () => {
       .toBeCloseTo(0.01, 6);
   });
 
+  test('when every save after the call fails, the call is still recorded for later runs to count', async () => {
+    // A save that fails for this run alone (a value its schema refuses, say),
+    // while counts and plain writes work: the early save and the last one both
+    // fail.
+    script = [
+      {
+        ...toolRound([call('c1', 'commonly_read_memory')], promptFor(0.01)),
+        before: () => { jest.spyOn(AgentRun.prototype, 'save').mockRejectedValue(new Error('validation failed')); },
+      },
+      textRound('Never asked.', 10),
+    ];
+    // The call (just under $0.01) passes a $0.009 cap only once it has run.
+    const result = await runAgent(install({ spendCapUsdPerDay: 0.009 }), ask());
+    expect(result).toMatchObject({ status: 'failed', errorKind: 'spend_cap_check_failed' });
+    AgentRun.prototype.save.mockRestore();
+    expect(await agentSpendForDay({ agentName: 'cap-agent', instanceId: 'default', userId: String(owner._id) }))
+      .toBeCloseTo(0.01, 6);
+    // The next capped run counts it and doesn't start.
+    expect(await runAgent(install({ spendCapUsdPerDay: 0.009 }), ask(owner, 'msg-2')))
+      .toMatchObject({ status: 'failed', errorKind: 'spend_cap' });
+    expect(requests).toHaveLength(1);
+  });
+
   test('a search counts toward the cap on the day its run started', async () => {
     mockSearch.on = true;
     // 0.01 + 0.01 for the next call, plus the search's 0.012, passes 0.03.
