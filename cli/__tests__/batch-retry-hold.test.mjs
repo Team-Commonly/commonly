@@ -421,7 +421,9 @@ describe('performRun — a failure the seat can\'t retry its way out of tells th
       } finally { run.handle.stop(); }
     });
 
-    test('a failure with no known cause still posts nothing', async () => {
+    // Its first try posts nothing; the third in a row gets the line below
+    // ("failures no wording matches").
+    test('a failure with no known cause posts nothing on its first try', async () => {
       const server = fakeServer({ pages: [[greeting()]] });
       const spawn = jest.fn().mockRejectedValue(new Error('codex exited with code 1: something nobody has seen'));
       const run = startRun({ spawn });
@@ -989,6 +991,36 @@ describe('performRun — failures no wording matches get one line an hour', () =
       expect(anyNoticeIn(server.post)).toHaveLength(1);
       const posted = JSON.stringify(turnPostsIn(server.post));
       expect(posted).not.toMatch(/client\.rs|auth\.json|panicked|101/);
+    } finally { run.handle.stop(); }
+  });
+
+  // F697 counts a failed greeting as someone waiting: its owner just connected
+  // the seat. A Codex that exits on every try with no known wording is exactly
+  // the 12-05 seat whose owner heard nothing.
+  test('a greeting that fails three times with no known cause gets it too', async () => {
+    const greeting = makeEvent('evt-hi', 'Say hello to the pod.', { type: 'first_contact', createdAt: '2026-12-05T09:59:50Z' });
+    const server = fakeServer({ pages: [[greeting]] });
+    const spawn = jest.fn().mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    // A greeting is carried briefly first, so a fire doesn't always spawn.
+    const failOnce = async () => {
+      const before = spawn.mock.calls.length;
+      for (let i = 0; i < 40 && spawn.mock.calls.length === before; i += 1) {
+        seatNow += MIN;
+        // eslint-disable-next-line no-await-in-loop
+        await run.fireNext();
+      }
+    };
+    try {
+      await drainMicrotasks();
+      if (spawn.mock.calls.length === 0) await failOnce();
+      await failOnce();
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+      await failOnce();
+      expect(spawn).toHaveBeenCalledTimes(3);
+      expect(genericIn(server.post)).toHaveLength(1);
+      expect(genericIn(server.post)[0][0]).toContain('pod-abc');
     } finally { run.handle.stop(); }
   });
 
