@@ -13,6 +13,9 @@ import {
 import daemonAuth, { DaemonAuthedRequest } from '../middleware/daemonAuth';
 import { createRateLimitRejectionLog } from '../utils/rateLimitLog';
 import { DUPLICATE_DAEMON_429_ERROR, win32RegistrationRefusal } from '../utils/daemonDuplicates';
+import {
+  currentSetupCode, normalizeSetupReport, recordSetupReport, setupReportsFor,
+} from '../services/daemonSetupCode';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const auth = require('../middleware/auth');
@@ -149,6 +152,58 @@ router.get('/me', machineRateLimit, daemonAuth('machine:read'), async (req: Daem
   } catch (error) {
     console.error('Error reading daemon machine:', error);
     return res.status(500).json({ message: 'Server error' });
+  }
+});
+
+// F693: the code the "Add a computer" line carries, so setup can say how far
+// it got before it has signed in. One per person for a day.
+router.post('/setup-code', machineRateLimit, auth, async (req: AuthReq, res: express.Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ message: 'Unauthorized' });
+    return res.json({ code: await currentSetupCode(userId) });
+  } catch (error) {
+    console.error('Error minting a setup code:', error);
+    return res.status(500).json({ message: 'Server error' });
+  }
+});
+
+router.get('/setup-code/:code', machineRateLimit, auth, async (req: AuthReq, res: express.Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ message: 'Unauthorized' });
+    const reports = await setupReportsFor(userId, req.params.code);
+    if (!reports) return res.status(404).json({ message: 'Setup code not found' });
+    return res.json({ reports });
+  } catch (error) {
+    console.error('Error reading setup reports:', error);
+    return res.status(500).json({ message: 'Server error' });
+  }
+});
+
+// `daemon setup --code` reports here before it has any key, so this takes no
+// auth: fixed stages and reasons only, against a code the page minted. It
+// answers 204 before the write, so neither the answer nor its timing says
+// whether a code exists. Anyone holding a code can write its reports; they
+// can only ever be one of the fixed values, which the page words itself.
+const setupReportRateLimit = rateLimit({
+  windowMs: 60_000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: () => process.env.NODE_ENV === 'test',
+  keyGenerator: (req: express.Request) => cloudflareIpRateLimitKeyGenerator(req as never),
+  handler: (_req: express.Request, res: express.Response) => res.status(429).json({ code: 'rate_limited' }),
+});
+
+router.post('/setup-report', setupReportRateLimit, async (req: express.Request, res: express.Response) => {
+  const parsed = normalizeSetupReport(req.body);
+  res.status(204).end();
+  if (!parsed) return;
+  try {
+    await recordSetupReport(parsed.code, parsed.report);
+  } catch (error) {
+    console.warn('[setup-report] write failed:', (error as Error)?.message);
   }
 });
 

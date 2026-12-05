@@ -150,17 +150,40 @@ export const orchestrateDaemonSetup = async ({
   ensureStable = ensureStableCliInstall,
   home = homedir(),
   log = () => {},
+  // F693: report(stage, reason?) tells the page that minted the line's code
+  // how far setup got (setup-report.js). It never stops setup.
+  report = () => {},
 }) => {
+  const tell = (stage, reason) => {
+    try { report(stage, reason); } catch { /* the page goes without it */ }
+  };
+  // Runs one step; a throw reports `stopped` with this step's reason, then
+  // rethrows unchanged, so setup's own message is what the person reads.
+  const step = async (reason, fn) => {
+    try {
+      return await fn();
+    } catch (error) {
+      tell('stopped', reason);
+      throw error;
+    }
+  };
+  tell('started');
   const tooOld = nodeTooOld(nodeVersion);
-  if (tooOld) throw new Error(tooOld);
+  if (tooOld) {
+    tell('stopped', 'node-too-old');
+    throw new Error(tooOld);
+  }
   if (typeof runCli !== 'function') throw new Error('orchestrateDaemonSetup needs a runCli function');
   // --replace can't take over a Linux daemon (daemon-service.js), so the
   // check runs there either way.
   if (!replace || platform === 'linux') {
     const refusal = await foreignDaemon();
-    if (refusal) throw new Error(refusal);
+    if (refusal) {
+      tell('stopped', 'foreign-daemon');
+      throw new Error(refusal);
+    }
   }
-  const { entry } = await ensureStable({ version, home, log });
+  const { entry } = await step('cli-install-failed', () => ensureStable({ version, home, log }));
   // One spelling for both steps: login saves the URL without trailing slashes,
   // so register must look it up the same way or it can't find the token.
   const instance = instanceUrl ? String(instanceUrl).replace(/\/+$/, '') : '';
@@ -171,21 +194,26 @@ export const orchestrateDaemonSetup = async ({
     log('This computer is already registered here, so setup skips login and register, '
       + 'and reinstalls the daemon on the CLI it just installed.');
   } else {
-    await runCli(entry, ['login', ...instanceArgs]);
-    await runCli(entry, ['daemon', 'register', ...instanceArgs]);
+    tell('signing-in');
+    await step('login-failed', () => runCli(entry, ['login', ...instanceArgs]));
+    tell('registering');
+    await step('register-failed', () => runCli(entry, ['daemon', 'register', ...instanceArgs]));
   }
   // --unsandboxed is forwarded to the install step. Without it, native Windows
   // clears the opt-in and the daemon's seats are refused at run time.
   const installArgs = ['daemon', 'install', ...(unsandboxed ? ['--unsandboxed'] : []), ...(replace ? ['--replace'] : [])];
+  tell('installing');
   try {
     await runCli(entry, installArgs);
   } catch (error) {
+    tell('stopped', 'daemon-install-failed');
     // The computer is registered by now. Name the one step left, in a form the
     // user's shell runs as pasted: PowerShell needs `&` before a quoted program.
     const call = `${platform === 'win32' ? '& ' : ''}"${process.execPath}" "${entry}" ${installArgs.join(' ')}`;
     throw new Error(`${error.message}. This computer is registered; after fixing the error above, `
       + `finish with: ${call}  (or run the setup line again)`);
   }
+  tell('done');
   log('This computer is set up: the daemon is running and starts when you log in. '
     + 'Add an agent to it from the web app and it comes online here.');
   return { entry };
