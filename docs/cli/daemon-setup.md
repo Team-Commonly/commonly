@@ -63,8 +63,9 @@ if that one fails), so an earlier run's stages from the same day stay hidden.
 A stage it doesn't know keeps the waiting line, a stop reason it doesn't know
 reads as `unknown`, and a report wins over the four-minute quiet line.
 
-The page mints the code only when the line comes into view, and only for a
-person with no computer yet. A browser without IntersectionObserver, a mint
+The page mints the code only when the line comes into view, once the
+computers are read: the line shows for a first computer, for an update, and
+for a computer whose key was revoked. A browser without IntersectionObserver, a mint
 that fails, or a code not in the server's shape (16 base64url characters) keeps
 the plain line, so nothing else reaches the shell the line is pasted into.
 

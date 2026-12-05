@@ -673,6 +673,12 @@ const V2AgentBYO: React.FC = () => {
   // The add-a-computer block, while it is in the page.
   const [addComputerEl, setAddComputerEl] = useState<HTMLDivElement | null>(null);
   const [setupReport, setSetupReport] = useState<SetupReport | null>(null);
+  // A copy starts a new watch. The last run's line goes in the same render,
+  // so it never shows over the new run.
+  const startSetupWatch = () => {
+    setSetupReport(null);
+    setSetupWatchRun((run) => run + 1);
+  };
   // True once both the availability and the machines requests have answered,
   // successfully or not. Until then, whether there is a choice is unknown.
   const [choicesKnown, setChoicesKnown] = useState(false);
@@ -1056,7 +1062,8 @@ const V2AgentBYO: React.FC = () => {
   // so setup can say how far it got before it has signed in. In view, not
   // merely in the page: the line also sits in closed Other ways folds, and a
   // visit that never sees it writes nothing. Not before the computers are read
-  // either: a person who has one gets no line. The server keeps one code per
+  // either: they decide whether the line shows (a first computer, an update,
+  // or a computer added again after its key was revoked). The server keeps one code per
   // person for a day, so a reload keeps the line. A refusal (an instance
   // without Postgres answers 503), an error, or a browser without
   // IntersectionObserver keeps the plain line.
@@ -2036,7 +2043,7 @@ const V2AgentBYO: React.FC = () => {
       else if (key === 'listen') byoStep('cli-command-copied', 'listen');
       else if (key === 'daemon-setup') {
         byoStep('daemon-command-copied', 'daemon');
-        setSetupWatchRun((run) => run + 1);
+        startSetupWatch();
       }
       else if (key === 'tok') byoStep('token-copied', 'token');
     } catch {
@@ -2209,7 +2216,7 @@ const V2AgentBYO: React.FC = () => {
           watch the Copy button starts. */}
       <div
         className="v2-byo__add-computer-row"
-        onCopy={() => { byoStep('daemon-command-copied', 'daemon'); setSetupWatchRun((run) => run + 1); }}
+        onCopy={() => { byoStep('daemon-command-copied', 'daemon'); startSetupWatch(); }}
       >
         {/* One span per space-separated token, so a phone breaks the line only
             at a space and never inside `--unsandboxed` (F629). The single-space

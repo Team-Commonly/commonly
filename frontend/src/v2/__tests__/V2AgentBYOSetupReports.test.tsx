@@ -72,7 +72,9 @@ class InViewObserver {
   observe(el) {
     this.els.push(el);
     observed.push(this);
-    if (inView) this.callback([{ isIntersecting: true, target: el }], this);
+    // As a real observer does: one callback on observe(), saying whether the
+    // element is in view.
+    this.callback([{ isIntersecting: inView, target: el }], this);
   }
   unobserve() {}
   disconnect() { this.els = []; }
@@ -235,6 +237,10 @@ describe('what setup reported', () => {
     renderPage();
     await copySetupLine();
     expect(watchText()).toContain('Waiting for your computer');
+    // Read again with nothing new: the morning's stop is not this run's.
+    await advance(5000);
+    expect(reportReads).toBeGreaterThan(1);
+    expect(watchText()).toContain('Waiting for your computer');
 
     reportAnswers = [[...earlier, { stage: 'started', at: at(10) }]];
     await advance(5000);
@@ -276,6 +282,18 @@ describe('what setup reported', () => {
       await advance(5000);
       expect(watchText()).toBe(en.agentByo.addComputer.report.stopped[key]);
     }
+  });
+
+  test('a second copy clears the last run\'s line until the new run reports', async () => {
+    renderPage();
+    await copySetupLine();
+    reportAnswers = [[{ stage: 'stopped', reason: 'login-failed', at: at(10) }]];
+    await advance(5000);
+    expect(watchText()).toBe(en.agentByo.addComputer.report.stopped.loginFailed);
+    await copySetupLine();
+    expect(watchText()).toContain('Waiting for your computer');
+    await advance(5000);
+    expect(watchText()).toContain('Waiting for your computer');
   });
 
   test('a stage it doesn\'t know keeps the waiting line', async () => {
