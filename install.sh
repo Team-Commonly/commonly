@@ -69,5 +69,5 @@ echo "  Logs:  $COMPOSE --env-file $ENV_FILE -f docker-compose.local.yml logs -f
 echo "  Stop:  $COMPOSE --env-file $ENV_FILE -f docker-compose.local.yml down"
 echo ""
 echo "  Upgrading from a MongoDB-only install? Copy old chat history into PostgreSQL:"
-echo "    $COMPOSE --env-file $ENV_FILE -f docker-compose.local.yml exec backend npm run backfill:local-messages -- --apply"
+echo "    $COMPOSE --env-file $ENV_FILE -f docker-compose.local.yml exec backend node dist/scripts/backfill-local-messages-to-pg.js --apply"
 echo ""
