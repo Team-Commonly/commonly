@@ -2578,7 +2578,10 @@ export const performRun = ({
     if (isExternalSignal(err)) externalSignalStreak += 1;
     if (!externalSignal) {
       consecutiveSpawnFailures += 1;
+      // A failure that posts a line of its own (a matched wording, a model the
+      // route doesn't have, no model set) has already told the pod.
       unrecognisedFailureStreak = cantAnswerNotice(err) || modelUnavailableFailure(err)
+        || err?.code === 'seat_model_missing'
         ? 0
         : unrecognisedFailureStreak + 1;
     }
