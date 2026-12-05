@@ -98,3 +98,47 @@ describe('the pasted connect command with a signed-out Claude Code (F515)', () =
     expect(existsSync(join(root, 'home', '.commonly', 'tokens', 'newbie.json'))).toBe(false);
   }, 90_000);
 });
+
+// F689: a first run with a Codex below the seat's floor started, listened, and
+// refused every turn; the person saw one line in the room and then silence.
+// It now stops before waiting, as a signed-out harness does.
+describe('the pasted connect command with a Codex below the floor (F689)', () => {
+  let root;
+  let stub;
+  beforeEach(async () => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'cli-f689-')));
+    mkdirSync(join(root, 'home'));
+    mkdirSync(join(root, 'bin'));
+    mkdirSync(join(root, 'work'));
+    // Installed, signed in (`codex login status` exits 0), and old.
+    const codex = join(root, 'bin', 'codex');
+    writeFileSync(codex, '#!/bin/sh\ncase "$1" in\n  --version) echo "codex-cli 0.149.1"; exit 0 ;;\n  login) exit 0 ;;\nesac\nexit 0\n');
+    chmodSync(codex, 0o755);
+    stub = await stubInstance();
+  });
+  afterEach(async () => {
+    await new Promise((done) => stub.server.close(done));
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  posixTest('stops before waiting, names both versions and the update, and reports harness-too-old', async () => {
+    const result = await run(['agent', 'run', 'newbie', '--adapter', 'codex'], {
+      cwd: join(root, 'work'),
+      env: {
+        HOME: join(root, 'home'),
+        PATH: `${join(root, 'bin')}:${dirname(process.execPath)}:/usr/bin:/bin`,
+        COMMONLY_API_URL: stub.url,
+        COMMONLY_AGENT_TOKEN: 'cm_agent_fake_f689',
+        NO_UPDATE_NOTIFIER: '1',
+      },
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/This computer has Codex 0\.149\.1, and this agent needs Codex 0\.159\.3 or later\. Update it \(npm i -g @openai\/codex\), then run this line again\./);
+    const report = stub.seen.find((r) => r.path === '/api/agents/runtime/listen-blocked');
+    expect(report).toEqual({
+      method: 'POST', path: '/api/agents/runtime/listen-blocked', body: { reason: 'harness-too-old', harness: 'codex' },
+    });
+    expect(stub.seen.some((r) => r.path === '/api/agents/runtime/events')).toBe(false);
+    expect(existsSync(join(root, 'home', '.commonly', 'tokens', 'newbie.json'))).toBe(false);
+  }, 90_000);
+});

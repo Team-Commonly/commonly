@@ -12,7 +12,11 @@ import {
   OUT_OF_ALLOWANCE_NOTICE,
   TOOLS_UNAVAILABLE_NOTICE,
   WONT_START_NOTICE,
+  CANT_ANSWER_NOTICE_WINDOW_MS,
+  CANT_ANSWER_REPEAT_MIN_MS,
   cantAnswerNotice,
+  cantAnswerNoticeDue,
+  newestMessageAt,
   claudeSetupFault,
   claudeSignedOutResult,
   codexVersionNotice,
@@ -438,6 +442,96 @@ describe('spawnFailureReason', () => {
     expect(spawnFailureReason(new Error("claude exited with code 1: [ACTION REQUIRED] We've updated our Consumer Terms and Privacy Policy. You must run `claude` to review the updated terms."))).toBeNull();
     expect(spawnFailureReason(adapterFailure('codex', 'boom', { exitCode: 2 }))).toBeNull();
     expect(spawnFailureReason(null)).toBeNull();
+  });
+});
+
+// F689: qq***12 was told once that the seat needed a newer Codex, then wrote
+// "retry" and "hello" and heard nothing for the rest of the hour. A person who
+// writes again after the line is told again; retries of the same held
+// messages, and a burst of messages, are not.
+describe('cantAnswerNoticeDue', () => {
+  const at = Date.parse('2026-11-30T03:50:24Z');
+  const asked = (iso) => ({ createdAt: iso });
+
+  test('a pod never told is due', () => {
+    expect(cantAnswerNoticeDue({ lastNoticeAt: NaN, now: at, waiting: [] })).toBe(true);
+  });
+
+  test('a person who writes again after the line is told again', () => {
+    expect(cantAnswerNoticeDue({
+      lastNoticeAt: at, now: Date.parse('2026-11-30T03:55:40Z'), waiting: [asked('2026-11-30T03:49:37Z'), asked('2026-11-30T03:55:38Z')],
+    })).toBe(true);
+  });
+
+  test('the same held messages retried later are not told again inside the hour', () => {
+    expect(cantAnswerNoticeDue({
+      lastNoticeAt: at, now: at + 30 * 60 * 1000, waiting: [asked('2026-11-30T03:49:37Z')],
+    })).toBe(false);
+  });
+
+  test('a burst right after the line waits for the spacing', () => {
+    expect(cantAnswerNoticeDue({
+      lastNoticeAt: at, now: at + CANT_ANSWER_REPEAT_MIN_MS - 1000, waiting: [asked('2026-11-30T03:50:50Z')],
+    })).toBe(false);
+  });
+
+  test('past the hour it is due whatever is waiting', () => {
+    expect(cantAnswerNoticeDue({ lastNoticeAt: at, now: at + CANT_ANSWER_NOTICE_WINDOW_MS, waiting: [] })).toBe(true);
+  });
+
+  test('a notice stamped in the future (a clock moved back) is due', () => {
+    expect(cantAnswerNoticeDue({ lastNoticeAt: at + 60_000, now: at, waiting: [] })).toBe(true);
+  });
+
+  // A guard that can't read its input lets the line through: one line too many
+  // beats a person met with silence. The spacing still holds.
+  test('an event with no readable time counts as new once the spacing has passed', () => {
+    expect(cantAnswerNoticeDue({ lastNoticeAt: at, now: at + 10 * 60 * 1000, waiting: [{}] })).toBe(true);
+    expect(cantAnswerNoticeDue({ lastNoticeAt: at, now: at + 60 * 1000, waiting: [{}] })).toBe(false);
+  });
+
+  // The kernel joins a later message to an earlier unanswered mention without
+  // changing the row's createdAt.
+  test('a message joined to an older event after the line counts as new', () => {
+    const joined = (iso) => ({ createdAt: '2026-11-30T03:49:37Z', payload: { coalesced: [{ createdAt: iso }] } });
+    const now = at + 10 * 60 * 1000;
+    expect(cantAnswerNoticeDue({ lastNoticeAt: at, now, waiting: [joined('2026-11-30T03:55:38Z')] })).toBe(true);
+    expect(cantAnswerNoticeDue({ lastNoticeAt: at, now, waiting: [joined('2026-11-30T03:49:50Z')] })).toBe(false);
+  });
+
+  // `seenThrough` is the newest message the line was posted over, on the
+  // server's clock, so "new" never compares the server's time to the seat's.
+  describe('with the newest message the line was posted over', () => {
+    const seenThrough = Date.parse('2026-11-30T03:49:37Z');
+    const now = at + 10 * 60 * 1000;
+
+    test('a message after it is new, even when the server clock runs behind the seat\'s', () => {
+      expect(cantAnswerNoticeDue({ lastNoticeAt: at, seenThrough, now, waiting: [asked('2026-11-30T03:49:58Z')] })).toBe(true);
+    });
+
+    test('a reply written while the line was being posted is new', () => {
+      expect(cantAnswerNoticeDue({ lastNoticeAt: at, seenThrough, now, waiting: [asked('2026-11-30T03:50:23Z')] })).toBe(true);
+    });
+
+    test('the messages the line was posted over are not', () => {
+      expect(cantAnswerNoticeDue({
+        lastNoticeAt: at, seenThrough, now, waiting: [asked('2026-11-30T03:41:02Z'), asked('2026-11-30T03:49:37Z')],
+      })).toBe(false);
+    });
+  });
+});
+
+describe('newestMessageAt', () => {
+  test('is the latest of the row, its message and the messages joined to it', () => {
+    expect(newestMessageAt({
+      createdAt: '2026-11-30T03:49:37Z',
+      payload: { createdAt: '2026-11-30T03:49:36Z', coalesced: [{ createdAt: '2026-11-30T03:52:00Z' }, { createdAt: 'garbage' }] },
+    })).toBe(Date.parse('2026-11-30T03:52:00Z'));
+  });
+
+  test('is NaN when no time can be read', () => {
+    expect(newestMessageAt({ payload: { coalesced: [{}] } })).toBeNaN();
+    expect(newestMessageAt(undefined)).toBeNaN();
   });
 });
 

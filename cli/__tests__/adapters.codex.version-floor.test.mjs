@@ -331,3 +331,45 @@ describe('agent run names a Codex below the floor when it starts', () => {
     expect(await codex.startNotice({ _codexVersion: '0.149.1', ...opts })).toBeNull();
   });
 });
+
+// F689: what a first run's preflight reads, so it can stop before listening.
+describe('versionShortfall', () => {
+  test('an older Codex on PATH names the version found and the floor', async () => {
+    const { path } = await fakeCodex('echo "codex-cli 0.149.1"');
+    expect(await codex.versionShortfall({ env: { PATH: path } }))
+      .toEqual({ found: '0.149.1', required: PUBLIC_CODEX_MIN_VERSION });
+  });
+
+  test('a tested Codex has no shortfall', async () => {
+    const { path } = await fakeCodex('echo "codex-cli 0.162.1"');
+    expect(await codex.versionShortfall({ env: { PATH: path } })).toBeNull();
+  });
+
+  // An unreadable version is left to the turn, which refuses and says so in the
+  // pod: a future Codex that prints its version differently must not stop
+  // every first run here.
+  test('an unreadable version, or no Codex at all, is no shortfall', async () => {
+    const { path } = await fakeCodex('exit 1');
+    expect(await codex.versionShortfall({ env: { PATH: path } })).toBeNull();
+    expect(await codex.versionShortfall({ env: { PATH: '/nonexistent' } })).toBeNull();
+  });
+
+  test.each([
+    ['an unconfined run', { unconfined: true }],
+    ['a cloud-codex pod', { env: { PATH: '/nonexistent', COMMONLY_CODEX_TRUSTED_PERIMETER: '1' } }],
+  ])('%s is not floored', async (_label, opts) => {
+    expect(await codex.versionShortfall({ _codexVersion: '0.149.1', ...opts })).toBeNull();
+  });
+
+  // A public Windows seat with the microVM on runs the guest's own Codex, so
+  // this computer's Codex can't stop its first run. A private seat there still
+  // runs on the host, and its turn refuses as it did before the first-run check.
+  test('Windows with the microVM on is not floored; without it, or elsewhere, it is', async () => {
+    const microvm = { PATH: '/nonexistent', COMMONLY_SANDBOX_MICROVM: '1' };
+    expect(await codex.versionShortfall({ _codexVersion: '0.149.1', env: microvm, platform: 'win32' })).toBeNull();
+    expect(await codex.versionShortfall({ _codexVersion: '0.149.1', env: { PATH: '/nonexistent' }, platform: 'win32' }))
+      .toEqual({ found: '0.149.1', required: PUBLIC_CODEX_MIN_VERSION });
+    expect(await codex.versionShortfall({ _codexVersion: '0.149.1', env: microvm, platform: 'darwin' }))
+      .toEqual({ found: '0.149.1', required: PUBLIC_CODEX_MIN_VERSION });
+  });
+});

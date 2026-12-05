@@ -104,6 +104,19 @@ Walked on the one-file lines exactly as printed (11-08, the workflow ran them an
     upgrade to. A later version runs. A seat in a cloud-codex pod, or opted out
     with `--unsandboxed` on native Windows, has no gate
     ([codex-private-seats.md](../cli/codex-private-seats.md)).
+    - **A first run (the pasted connect command) stops on a Codex it read below
+      the floor** before it starts waiting, prints the version found, the floor
+      and the update command, and reports `harness-too-old` with harness `codex`
+      on `POST /api/agents/runtime/listen-blocked`, so the BYO page and the pod's
+      "isn't connected yet" line say to update (F689). Before this, the run
+      listened and refused every turn: on 11-30 a newcomer saw one "needs Codex"
+      line, wrote "retry", heard nothing, and left. A version it couldn't read is
+      left to the turn, so a Codex that prints its version some new way doesn't
+      stop every first run.
+    - A seat with a saved record only warns at start (`startNotice`). Its turns
+      refuse and post the can't-answer line once an hour per pod, and again when
+      a person writes after the last line, at most every two minutes
+      (`cantAnswerNoticeDue`, `cli/src/lib/turn-failure-notice.js`).
   - Claude Code has no version gate.
 - **Connector grants.** No seat on native Windows gets the grant broker
   (`cli/src/lib/grant-broker-guard.js`). The server refuses grant use for every
