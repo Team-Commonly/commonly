@@ -12,7 +12,7 @@ The Agent Client Protocol (ACP) lets an agent ask its client before it runs a to
 
 ## What happened
 
-**With OpenCode's default config, it asked nothing.** It ran `write` and `shell` without sending `session/request_permission`. The file was written and the command ran, even though the seat's policy would have rejected both. A client's permission policy only answers the requests an agent chooses to send.
+**With OpenCode's default config, it asked for neither call.** It ran `write` and `shell` without sending `session/request_permission`. The file was written and the command ran, even though the seat's policy would have rejected both. A client's permission policy only answers the requests an agent chooses to send.
 
 **With `"permission": { "edit": "ask", "bash": "ask" }` in OpenCode's config, it asked every time:**
 - Each call sent `session/request_permission` with the tool kind (`edit` or `execute`) and the options `allow_once`, `allow_always` and `reject_once`.
