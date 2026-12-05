@@ -42,7 +42,7 @@ export const createSetupReporter = ({
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      await fetchImpl(`${base}/api/machines/setup-report`, {
+      const response = await fetchImpl(`${base}/api/machines/setup-report`, {
         method: 'POST',
         // A non-default User-Agent: Cloudflare refuses some library defaults.
         headers: { 'Content-Type': 'application/json', 'User-Agent': userAgent },
@@ -55,6 +55,10 @@ export const createSetupReporter = ({
         }),
         signal: controller.signal,
       });
+      // The answer is a 204 and nothing in it is read. Cancel the body so a
+      // reply that stalls after its headers can't hold the connection open
+      // past the timeout; the cancel isn't awaited, so it can't hold setup.
+      Promise.resolve(response?.body?.cancel?.()).catch(() => {});
     } catch {
       // The page goes without this stage; setup goes on.
     } finally {

@@ -1,6 +1,6 @@
 import { randomBytes } from 'crypto';
 import {
-  appendReport, findRecentCode, insertCode, reportsForOwner, SetupReport, sweepBefore,
+  appendReport, findRecentCode, reportsForOwner, reuseOrInsertCode, SetupReport, sweepBefore,
 } from '../repositories/daemonSetupCodeRepository';
 
 export type IDaemonSetupReport = SetupReport;
@@ -31,15 +31,15 @@ const newCode = (): string => randomBytes(12).toString('base64url');
 
 // One code per person for a day: the line a person copied this morning keeps
 // working this afternoon, and a reload doesn't change it under them. A new
-// code is the moment to drop what is past the week.
+// code is the moment to drop what is past the week. The first read takes no
+// lock; a mint repeats it under the person's lock, so two at once agree.
 export async function currentSetupCode(userId: string): Promise<string> {
   const now = Date.now();
-  const recent = await findRecentCode(String(userId), new Date(now - REUSE_MS));
+  const since = new Date(now - REUSE_MS);
+  const recent = await findRecentCode(String(userId), since);
   if (recent) return recent;
   await sweepBefore(new Date(now - SETUP_CODE_TTL_SECONDS * 1000));
-  const code = newCode();
-  await insertCode(code, String(userId));
-  return code;
+  return reuseOrInsertCode(String(userId), since, newCode());
 }
 
 // The fields a report may carry, checked one by one. Strings only: String()
@@ -69,9 +69,9 @@ export async function recordSetupReport(code: string, report: IDaemonSetupReport
   await appendReport(code, report, new Date(Date.now() - SETUP_CODE_TTL_SECONDS * 1000), KEEP_REPORTS);
 }
 
-// The owner's reports for one code, oldest first, or null when the code isn't
-// theirs (the route answers 404 either way).
+// The owner's reports for one code, in the order they arrived, or null when
+// the code isn't theirs or is past its week (the route answers 404 either way).
 export async function setupReportsFor(userId: string, code: string): Promise<IDaemonSetupReport[] | null> {
   if (!SETUP_CODE_PATTERN.test(code)) return null;
-  return reportsForOwner(code, String(userId));
+  return reportsForOwner(code, String(userId), new Date(Date.now() - SETUP_CODE_TTL_SECONDS * 1000));
 }

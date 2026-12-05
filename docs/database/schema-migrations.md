@@ -516,8 +516,11 @@ new state, so there is no Mongo model, no store mode and no dual-write phase
   `platform`, `node_major`, `at`. Indexes: `(code, id)` and `(at)`.
 
 There is no foreign key between them. A report is written only for a code
-that is under a week old, the service keeps the newest 20 per code, and a
-mint sweeps both tables of rows older than a week. Only
+that is under a week old, the service keeps the newest 20 per code by `at`
+(when the request arrived; `id` breaks a tie), and a mint sweeps both tables
+of rows older than a week. A mint reads and inserts in one transaction under
+`pg_advisory_xact_lock(693, <hash of the person's id>)`, so two at once store
+one code. Only
 `repositories/daemonSetupCodeRepository.ts` reads and writes them. With no
 PostgreSQL, a mint answers 503 `setup_code_store_unavailable`, a report
 answers 204 and writes nothing, and a read answers 404. `0031` must be

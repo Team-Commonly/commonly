@@ -100,9 +100,29 @@ describe('createSetupReporter', () => {
     hung('started');
     await expect(hung.flush()).resolves.toBeUndefined();
 
-    const none = createSetupReporter({ instanceUrl: 'https://api.example.test', code: CODE, env: {}, fetchImpl: undefined });
-    none('started');
-    await expect(none.flush()).resolves.toBeUndefined();
+    // No fetch at all (null, so the global default isn't taken): nothing is
+    // sent, and nothing throws.
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = jest.fn(async () => ({ ok: true }));
+    try {
+      const none = createSetupReporter({ instanceUrl: 'https://api.example.test', code: CODE, env: {}, fetchImpl: null });
+      expect(() => none('started')).not.toThrow();
+      await expect(none.flush()).resolves.toBeUndefined();
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it('cancels each answer\'s body, and a cancel that never settles holds nothing up', async () => {
+    const cancel = jest.fn(() => new Promise(() => {}));
+    const report = createSetupReporter({
+      instanceUrl: 'https://api.example.test', code: CODE, env: {}, fetchImpl: jest.fn(async () => ({ status: 204, body: { cancel } })),
+    });
+    report('started');
+    report('done');
+    await expect(report.flush()).resolves.toBeUndefined();
+    expect(cancel).toHaveBeenCalledTimes(2);
   });
 
   it('accepts the code shape the page mints', () => {
@@ -159,6 +179,22 @@ describe('the stages setup reports', () => {
       expect(stages).toEqual(expected);
       expect(error.message).toMatch(message);
     }
+  });
+
+  // A check outside the named steps: the registration read throws when the
+  // daemon record's credential file has loose permissions.
+  it('a check outside the named steps that throws still reports one stop, with its own message', async () => {
+    const refused = new Error('~/.commonly/daemon.json is readable by others; run chmod 600 on it');
+    const { stages, error } = await run({ alreadyRegistered: async () => { throw refused; } });
+    expect(stages).toEqual(['started', 'stopped:unknown']);
+    expect(error).toBe(refused);
+    const foreignCheckBroke = await run({ foreignDaemon: async () => { throw new Error('launchctl not found'); } });
+    expect(foreignCheckBroke.stages).toEqual(['started', 'stopped:unknown']);
+  });
+
+  it('a step that already said why it stopped is not reported twice', async () => {
+    const { stages } = await run({ runCli: failOn('daemon register') });
+    expect(stages.filter((stage) => stage.startsWith('stopped'))).toEqual(['stopped:register-failed']);
   });
 
   it('a report that throws never stops setup', async () => {

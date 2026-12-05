@@ -10,8 +10,17 @@
  */
 jest.mock('../../config/db-pg', () => {
   // eslint-disable-next-line global-require
-  const { newDb } = require('pg-mem');
-  const { Pool } = newDb().adapters.createPg();
+  const { newDb, DataType } = require('pg-mem');
+  const db = newDb();
+  // A mint holds the person's advisory lock; pg-mem runs one query at a time,
+  // so the lock itself is real-Postgres only (daemonSetupCode.realPg.test.js).
+  db.public.registerFunction({
+    name: 'pg_advisory_xact_lock',
+    args: [DataType.integer, DataType.integer],
+    returns: DataType.integer,
+    implementation: () => 1,
+  });
+  const { Pool } = db.adapters.createPg();
   return { pool: new Pool() };
 });
 
@@ -198,5 +207,60 @@ describe('reading the reports', () => {
     await report({ code, stage: 'started' });
     expect((await read(await person(), code)).status).toBe(404);
     expect((await request(app).get(`/api/machines/setup-code/${code}`)).status).toBe(401);
+  });
+
+  it('a code past its week reads as gone, even with no mint since to sweep it', async () => {
+    const sam = await person();
+    const { code } = (await mint(sam)).body;
+    await report({ code, stage: 'started' });
+    expect((await read(sam, code)).status).toBe(200);
+    await age(code, 8 * DAY);
+    expect((await read(sam, code)).status).toBe(404);
+  });
+
+  // The route answers 204 before it writes, so a report that arrived later can
+  // be stored first. The owner still reads them in the order they arrived.
+  it('keeps the order reports arrived in when a later one is stored first', async () => {
+    const sam = await person();
+    const { code } = (await mint(sam)).body;
+    const { recordSetupReport, setupReportsFor } = require('../../services/daemonSetupCode');
+    const realQuery = pool.query.bind(pool);
+    let releaseFirst;
+    const firstHeld = new Promise((resolve) => { releaseFirst = resolve; });
+    let held = false;
+    const spy = jest.spyOn(pool, 'query').mockImplementation(async (text, values) => {
+      if (!held && String(text).startsWith('SELECT 1 AS ok FROM daemon_setup_codes')) {
+        held = true;
+        await firstHeld;
+      }
+      return realQuery(text, values);
+    });
+    try {
+      const started = recordSetupReport(code, { stage: 'started', at: new Date(Date.now() - 1000) });
+      await recordSetupReport(code, { stage: 'done', at: new Date() });
+      releaseFirst();
+      await started;
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await realQuery('SELECT stage FROM daemon_setup_reports WHERE code = $1 ORDER BY id', [code])).rows
+      .map((row) => row.stage)).toEqual(['done', 'started']);
+    expect((await setupReportsFor(String(sam._id), code)).map((r) => r.stage)).toEqual(['started', 'done']);
+  });
+
+  it('trims to the newest 20 by arrival, not by when each was stored', async () => {
+    const sam = await person();
+    const { code } = (await mint(sam)).body;
+    const { recordSetupReport, setupReportsFor } = require('../../services/daemonSetupCode');
+    const base = Date.now() - 60_000;
+    // Stored newest first: the oldest by arrival get the highest ids.
+    for (let i = 24; i >= 0; i -= 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await recordSetupReport(code, { stage: i === 24 ? 'done' : 'started', at: new Date(base + i * 1000) });
+    }
+    const reports = await setupReportsFor(String(sam._id), code);
+    expect(reports).toHaveLength(20);
+    expect(reports[0].at.getTime()).toBe(base + 5 * 1000);
+    expect(reports[19].stage).toBe('done');
   });
 });

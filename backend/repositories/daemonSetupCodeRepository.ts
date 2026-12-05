@@ -6,10 +6,23 @@
  * `setup_code_store_unavailable`, a report is dropped, and a read finds nothing.
  */
 /* eslint-disable @typescript-eslint/no-require-imports, global-require */
+import { createHash } from 'crypto';
+
+interface PgClient {
+  query: (text: string, values?: unknown[]) => Promise<{ rows: any[]; rowCount: number }>;
+  release: (destroy?: boolean) => void;
+}
 
 interface PgPool {
   query: (text: string, values?: unknown[]) => Promise<{ rows: any[]; rowCount: number }>;
+  connect: () => Promise<PgClient>;
 }
+
+// A person's mint lock: (F693's number, a 32-bit hash of their id). The
+// two-key advisory space never overlaps the one-key one, and the other
+// two-key locks here use other first keys.
+const MINT_LOCK_SPACE = 693;
+const mintLockKey = (userId: string): number => createHash('sha256').update(userId).digest().readInt32BE(0);
 
 const loadPool = (): PgPool | null => (require('../config/db-pg') as { pool: PgPool | null }).pool;
 
@@ -39,11 +52,35 @@ export async function findRecentCode(userId: string, since: Date): Promise<strin
   return rows[0]?.code ?? null;
 }
 
-/** Stores a new code for the person. A duplicate code throws, as the primary key does. */
-export async function insertCode(code: string, userId: string): Promise<void> {
+/**
+ * The person's newest code created after `since`, or else `code`, stored as
+ * theirs. Two mints for one person at once would each read no code and store
+ * two, so the read and the insert run in one transaction under the person's
+ * advisory lock: the second waits, then reads the first one's code.
+ */
+export async function reuseOrInsertCode(userId: string, since: Date, code: string): Promise<string> {
   const pool = loadPool();
   if (!pool) throw storeUnavailable();
-  await pool.query('INSERT INTO daemon_setup_codes (code, user_id) VALUES ($1, $2)', [code, userId]);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      'SELECT pg_advisory_xact_lock($1::integer, $2::integer)', [MINT_LOCK_SPACE, mintLockKey(userId)],
+    );
+    const { rows } = await client.query(
+      'SELECT code FROM daemon_setup_codes WHERE user_id = $1 AND created_at > $2 ORDER BY created_at DESC LIMIT 1',
+      [userId, since],
+    );
+    const current = rows[0]?.code ?? null;
+    if (!current) await client.query('INSERT INTO daemon_setup_codes (code, user_id) VALUES ($1, $2)', [code, userId]);
+    await client.query('COMMIT');
+    return current ?? code;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 /** Removes codes created at or before `cutoff`, and reports that old. */
@@ -58,6 +95,10 @@ export async function sweepBefore(cutoff: Date): Promise<void> {
  * Appends a report to a code created after `liveSince`, keeping its newest
  * `keep`. A code that is unknown or older is skipped. Two reports for one code
  * at the same moment can each trim; the CLI sends them one at a time.
+ *
+ * Order is the report's `at`, the moment the request arrived (id breaks a
+ * tie). The route answers 204 before it writes, so a later report can be
+ * inserted first; the row id would put it first, and its arrival time doesn't.
  */
 export async function appendReport(code: string, report: SetupReport, liveSince: Date, keep: number): Promise<boolean> {
   const pool = loadPool();
@@ -72,23 +113,34 @@ export async function appendReport(code: string, report: SetupReport, liveSince:
     [code, report.stage, report.reason ?? null, report.platform ?? null, report.nodeMajor ?? null, report.at],
   );
   const oldestKept = await pool.query(
-    'SELECT id FROM daemon_setup_reports WHERE code = $1 ORDER BY id DESC LIMIT 1 OFFSET $2',
+    'SELECT id, at FROM daemon_setup_reports WHERE code = $1 ORDER BY at DESC, id DESC LIMIT 1 OFFSET $2',
     [code, keep - 1],
   );
   if (oldestKept.rows.length) {
-    await pool.query('DELETE FROM daemon_setup_reports WHERE code = $1 AND id < $2', [code, oldestKept.rows[0].id]);
+    const { id, at } = oldestKept.rows[0];
+    await pool.query(
+      'DELETE FROM daemon_setup_reports WHERE code = $1 AND (at < $2 OR (at = $2 AND id < $3))',
+      [code, at, id],
+    );
   }
   return true;
 }
 
-/** The code's reports, oldest first, when it is the person's; otherwise null. */
-export async function reportsForOwner(code: string, userId: string): Promise<SetupReport[] | null> {
+/**
+ * The code's reports in the order they arrived, when it is the person's and
+ * was created after `liveSince`; otherwise null. A code past its week reads as
+ * gone even before a mint sweeps it.
+ */
+export async function reportsForOwner(code: string, userId: string, liveSince: Date): Promise<SetupReport[] | null> {
   const pool = loadPool();
   if (!pool) return null;
-  const owned = await pool.query('SELECT 1 AS ok FROM daemon_setup_codes WHERE code = $1 AND user_id = $2', [code, userId]);
+  const owned = await pool.query(
+    'SELECT 1 AS ok FROM daemon_setup_codes WHERE code = $1 AND user_id = $2 AND created_at > $3',
+    [code, userId, liveSince],
+  );
   if (!owned.rows.length) return null;
   const { rows } = await pool.query(
-    'SELECT stage, reason, platform, node_major, at FROM daemon_setup_reports WHERE code = $1 ORDER BY id',
+    'SELECT stage, reason, platform, node_major, at FROM daemon_setup_reports WHERE code = $1 ORDER BY at, id',
     [code],
   );
   return rows.map((row) => ({
