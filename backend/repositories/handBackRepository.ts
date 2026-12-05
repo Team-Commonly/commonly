@@ -283,14 +283,24 @@ export const listOverdue = async (
   return rows.map(toRecord);
 };
 
-/** Records by id in any pod, for the sweep's own bookkeeping. Never a read path. */
+/**
+ * Records by id in any pod, for the sweep's own bookkeeping. Never a read path.
+ * Every id is looked up, in chunks: a caller reads a missing record as one that
+ * moved on, so dropping an id would close rows for a card still waiting.
+ */
 export const findAnyByIds = async (ids: string[]): Promise<HandBackRecord[]> => {
   const pool = loadPool();
-  const wanted = [...new Set(ids.filter((id) => typeof id === 'string' && id))].slice(0, MAX_LOOKUP);
+  const wanted = [...new Set(ids.filter((id) => typeof id === 'string' && id))];
   if (!pool || !wanted.length) return [];
-  const params = wanted.map((_, index) => `$${index + 1}`).join(', ');
-  const { rows } = await pool.query(`SELECT * FROM hand_backs WHERE id IN (${params})`, wanted);
-  return rows.map(toRecord);
+  const found: HandBackRecord[] = [];
+  for (let start = 0; start < wanted.length; start += MAX_LOOKUP) {
+    const chunk = wanted.slice(start, start + MAX_LOOKUP);
+    const params = chunk.map((_, index) => `$${index + 1}`).join(', ');
+    // eslint-disable-next-line no-await-in-loop
+    const { rows } = await pool.query(`SELECT * FROM hand_backs WHERE id IN (${params})`, chunk);
+    found.push(...rows.map(toRecord));
+  }
+  return found;
 };
 
 /**

@@ -219,6 +219,13 @@ describe('overdue hand-back cards (ADR-037 §3)', () => {
     expect(await overdueRows({ status: 'open' })).toHaveLength(0);
   });
 
+  test('the stale-row lookup reads every id it is given, past the per-query cap', async () => {
+    const team = await teamPod();
+    const { id } = await sendPlan(team);
+    const ids = [...Array.from({ length: 250 }, (_, index) => `missing-${index}`), id];
+    expect((await repo.findAnyByIds(ids)).map((record) => record.id)).toEqual([id]);
+  });
+
   test('only people still in the pod are told, and the record says who was', async () => {
     const team = await teamPod();
     const { id } = await sendPlan(team);
