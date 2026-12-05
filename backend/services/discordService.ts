@@ -914,7 +914,8 @@ class DiscordService {
         .filter((name) => !globalNames.has(name));
       if (missingGlobal.length) {
         throw new Error(`The global commands are not all registered (missing: ${missingGlobal.join(', ')}), `
-          + "so this guild's commands were kept. Run npm run discord:deploy first.");
+          + "so this guild's commands were kept. Run node scripts/deploy-discord-commands.js deploy first "
+          + '(npm run discord:deploy from a backend/ checkout).');
       }
 
       const url = `https://discord.com/api/v10/applications/${config.clientId}/guilds/${targetGuildId}/commands`;
