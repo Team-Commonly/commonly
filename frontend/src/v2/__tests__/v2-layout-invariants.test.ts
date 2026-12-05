@@ -7138,3 +7138,17 @@ describe('pod context inspector layout', () => {
     expect(ruleBody(css, '.v2-pod-context__split', { within: phone })).toContain('grid-template-columns: minmax(0, 1fr);');
   });
 });
+
+// The rail's account and feedback menus (V2RailMenu) keep their top edge 16px
+// inside the viewport. On a viewport shorter than the menu plus 32px, the
+// lower items fell off the bottom with no way to scroll (#4423 review). The
+// cap and the scroll are what keep every item reachable.
+describe('the rail menu fits a short viewport', () => {
+  it('caps its height at the viewport less both edges, and scrolls past it', () => {
+    const rule = ruleBody(readV2Css(), '.v2-rail-menu');
+    expect(rule).toContain('max-height: calc(100vh - 32px);');
+    expect(rule).toContain('max-height: calc(100dvh - 32px);');
+    expect(rule).toContain('overflow-y: auto;');
+    expect(rule).not.toMatch(/overflow:\s*hidden/);
+  });
+});
