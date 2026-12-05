@@ -68,7 +68,7 @@ export const SANDBOX_USD_PER_SECOND = SANDBOX_SHAPE.vcpu * E2B_USD_PER_VCPU_SECO
 const EXA_USD_PER_SEARCH = 7 / 1000;
 const EXA_USD_PER_PAGE_TEXT = 1 / 1000;
 const SEARCH_RESULT_PAGES = 5;
-const WEB_SEARCH_USD = EXA_USD_PER_SEARCH + SEARCH_RESULT_PAGES * EXA_USD_PER_PAGE_TEXT;
+export const WEB_SEARCH_USD = EXA_USD_PER_SEARCH + SEARCH_RESULT_PAGES * EXA_USD_PER_PAGE_TEXT;
 
 const spendThresholdUsd = (): number => {
   const raw = Number(process.env.SPEND_ALARM_USD_PER_DAY);
@@ -91,6 +91,25 @@ const utcDayStart = (now: Date): Date => {
   return day;
 };
 
+// Priced by the model that answered: a fallback bills the group that served
+// it, not the one asked for (TASK-028). Older turns kept only `model`.
+const SERVED_MODEL = { $ifNull: ['$turns.servedModel', '$turns.model'] };
+const TOKEN_SUMS = {
+  promptTokens: { $sum: { $ifNull: ['$turns.promptTokens', 0] } },
+  completionTokens: { $sum: { $ifNull: ['$turns.completionTokens', 0] } },
+  // A turn with no split is priced as all output, the expensive side.
+  unsplitTokens: {
+    $sum: {
+      $cond: [
+        { $and: [{ $eq: [{ $ifNull: ['$turns.promptTokens', null] }, null] },
+          { $eq: [{ $ifNull: ['$turns.completionTokens', null] }, null] }] },
+        { $ifNull: ['$turns.totalTokens', 0] },
+        0,
+      ],
+    },
+  },
+};
+
 /** Every user's priced model spend for the UTC day containing `now`. */
 export const userSpendForDay = async (now: Date = new Date()): Promise<UserSpend[]> => {
   const rows = await AgentRun.aggregate([
@@ -98,23 +117,9 @@ export const userSpendForDay = async (now: Date = new Date()): Promise<UserSpend
     { $unwind: '$turns' },
     {
       $group: {
-        // Priced by the model that answered: a fallback bills the group that
-        // served it, not the one asked for (TASK-028). Older turns kept only `model`.
-        _id: { userId: '$userId', model: { $ifNull: ['$turns.servedModel', '$turns.model'] } },
+        _id: { userId: '$userId', model: SERVED_MODEL },
         runs: { $addToSet: '$_id' },
-        promptTokens: { $sum: { $ifNull: ['$turns.promptTokens', 0] } },
-        completionTokens: { $sum: { $ifNull: ['$turns.completionTokens', 0] } },
-        // A turn with no split is priced as all output, the expensive side.
-        unsplitTokens: {
-          $sum: {
-            $cond: [
-              { $and: [{ $eq: [{ $ifNull: ['$turns.promptTokens', null] }, null] },
-                { $eq: [{ $ifNull: ['$turns.completionTokens', null] }, null] }] },
-              { $ifNull: ['$turns.totalTokens', 0] },
-              0,
-            ],
-          },
-        },
+        ...TOKEN_SUMS,
       },
     },
   ]) as {
@@ -187,6 +192,55 @@ export const userSpendForDay = async (now: Date = new Date()): Promise<UserSpend
     byUser.set(userId, entry);
   }
   return [...byUser.values()].map(({ runIds, ...spend }) => ({ ...spend, runs: runIds.size }));
+};
+
+interface PricedTurn {
+  model?: string | null;
+  servedModel?: string | null;
+  promptTokens?: number | null;
+  completionTokens?: number | null;
+  totalTokens?: number | null;
+}
+
+/** What one recorded model call cost, priced the way the alarm prices it. */
+export const turnCostUsd = (turn: PricedTurn | null | undefined): number => {
+  if (!turn) return 0;
+  const price = priceForModel(turn.servedModel || turn.model);
+  const split = turn.promptTokens != null || turn.completionTokens != null;
+  const prompt = split ? Number(turn.promptTokens || 0) : 0;
+  const completion = split ? Number(turn.completionTokens || 0) : Number(turn.totalTokens || 0);
+  return (prompt * price.input + completion * price.output) / 1_000_000;
+};
+
+/**
+ * F695 (ADR-023 A4): one agent's priced spend for the UTC day containing
+ * `now`, over the runs `match` selects. The caller passes the runs the
+ * install's turn cap counts; the prices are the alarm's own.
+ */
+export const agentSpendForDay = async (match: Record<string, unknown>, now: Date = new Date()): Promise<number> => {
+  const window = { startedAt: { $gte: utcDayStart(now), $lte: now } };
+  const [byModel, byRun] = await Promise.all([
+    AgentRun.aggregate([
+      { $match: { ...match, ...window } },
+      { $unwind: '$turns' },
+      { $group: { _id: SERVED_MODEL, ...TOKEN_SUMS } },
+    ]) as Promise<{ _id?: string; promptTokens: number; completionTokens: number; unsplitTokens: number }[]>,
+    AgentRun.aggregate([
+      { $match: { ...match, ...window, $or: [{ sandboxSeconds: { $gt: 0 } }, { webSearches: { $gt: 0 } }] } },
+      {
+        $group: {
+          _id: null,
+          seconds: { $sum: { $ifNull: ['$sandboxSeconds', 0] } },
+          searches: { $sum: { $ifNull: ['$webSearches', 0] } },
+        },
+      },
+    ]) as Promise<{ seconds: number; searches: number }[]>,
+  ]);
+  const tokens = byModel.reduce((usd, row) => usd + turnCostUsd({
+    model: row._id, promptTokens: row.promptTokens, completionTokens: row.completionTokens + row.unsplitTokens,
+  }), 0);
+  const extras = byRun.reduce((usd, row) => usd + row.seconds * SANDBOX_USD_PER_SECOND + row.searches * WEB_SEARCH_USD, 0);
+  return tokens + extras;
 };
 
 // The alarm also pages SRE in a pod, alongside the email from the log-based

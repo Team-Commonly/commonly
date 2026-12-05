@@ -30,6 +30,14 @@
 - **The 200-turn cap is the tail,** at $14–44.
 - **The model sets the price, not the sandbox:** about $0.0004 per 20-second turn on E2B.
 
+**A4. An opt-in daily spend cap per install (amendment, 2026-12).** A3's alarm only reports: it logs a line and pages, and the turn caps count turns, not dollars. An admin can now put a daily dollar cap on one install, and a run that would pass it stops.
+- **The setting.** `spendCapUsdPerDay` in the install's config, on an agent Commonly runs (native or hosted). Only a positive number sets a cap. Absent, empty, zero, negative or not a number means no cap, and nothing changes: no count and no check. Like `dailyRunCap` and the other compute keys, only an admin may write it (`configWriteGuard`), because the money is Commonly's model account.
+- **What counts.** The agent's spend for the UTC day, priced the way the alarm prices it: model tokens at the price of the model that served them, sandbox seconds and web searches. It counts the runs the install's turn cap counts: a hosted agent's runs for its owner across its pods, and any other native agent's runs in its pod. A run counts even when it cost the person no turn.
+- **When it stops.** Before a run, if the day's spend has reached the cap. During a run, before each model call, if the day's spend plus the run's cost so far plus the cost of its last model call would pass the cap, because the next call reads at least as much as the last one did. A run can pass the cap by at most one model call, and two runs at once each count the day from before they started, so each can pass it by one call. Mid-run, sandbox seconds aren't counted: they're known only when the sandbox closes, at about $0.0004 a turn.
+- **Who is told.** The person who asked gets one line in the pod, as with the other stop lines: once per person and thread in any ten minutes. It says the cap was hit, that an instance admin can raise it, and that it resets at midnight UTC. It names no amount, and it posts even when the run had already said something, so a half-finished answer isn't taken for the whole one. The install's owner, if a person and a listed pod member, gets one Needs-you row a day for that install, with its email. The row names the agent, the pod and the cap. Writing a new day's row closes that install's older open ones, so a cap hit every day leaves one row.
+- **When the count fails.** With a cap set, a failed count stops the run, as a failed count stops the per-user ceiling: a spend bound fails closed, unlike a runaway guard. The run posts the generic failed line and costs no turn.
+- **Not in this amendment:** a cap owners set on their own agents, a monthly cap, a settings screen, and one cap across all of an owner's agents.
+
 ## Context
 
 Four things converged on 2026-08-15.

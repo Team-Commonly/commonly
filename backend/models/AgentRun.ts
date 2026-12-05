@@ -37,6 +37,9 @@ type AgentRunErrorKind =
   | 'llm_error'
   | 'guardrail_blocked'
   | 'config'
+  // F695 (ADR-023 A4): stopped before a model call that would pass the
+  // install's daily spend cap.
+  | 'spend_cap'
   | 'unknown';
 
 export interface IAgentRunTurnToolCall {
@@ -199,7 +202,8 @@ const AgentRunSchema = new Schema<IAgentRun>(
     completedAt: { type: Date },
     errorKind: {
       type: String,
-      enum: ['turn_cap', 'token_cap', 'timeout', 'tool_error', 'llm_error', 'guardrail_blocked', 'config', 'unknown'],
+      enum: ['turn_cap', 'token_cap', 'timeout', 'tool_error', 'llm_error', 'guardrail_blocked', 'config', 'spend_cap',
+        'unknown'],
     },
     errorMessage: { type: String },
     // Set when the content window unset this run's text and tool args/results

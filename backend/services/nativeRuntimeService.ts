@@ -366,6 +366,24 @@ export const HOSTED_TURNS_USED_LINE = 'There are no turns left today, so I can\'
 export const ROOM_TURNS_USED_LINE = 'There are no turns left in this room today, so I can\'t answer this one. '
   + 'They reset at midnight UTC.';
 
+// F695 (ADR-023 A4): what an agent posts when its install's daily spend cap
+// stops a turn, before it starts or partway through. Fixed text with no
+// amount: the person asking may not be the owner. Only an admin may change the
+// cap (configWriteGuard), so the line names who can.
+export const SPEND_CAP_LINE = 'I\'ve hit the daily spend cap set for me, so I can\'t finish this one. '
+  + 'An admin of this Commonly instance can raise it, and it resets at midnight UTC.';
+
+/**
+ * F695: the install's daily spend cap in USD, or null for none. Only a
+ * positive number (or numeric string) sets one; anything else, absent
+ * included, is no cap, so nothing is counted.
+ */
+export const spendCapOf = (cfg: Record<string, unknown> | null | undefined): number | null => {
+  const raw = cfg?.spendCapUsdPerDay;
+  const value = typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '') ? Number(raw) : NaN;
+  return Number.isFinite(value) && value > 0 ? value : null;
+};
+
 // What an agent posts when a person addressed it and no turn can run at all:
 // no model is reachable, or hosted turns are switched off. The person can't fix
 // either, and this text doesn't say which it was.
@@ -2841,6 +2859,78 @@ export async function runAgent(
     }
   }
 
+  // F695 (ADR-023 A4): an opt-in daily spend cap. It counts the runs the turn
+  // cap above counts, priced the way the spend alarm prices them. Unlike the
+  // turn cap, a failed count fails closed: it is a spend bound, like the
+  // per-user ceiling. With no cap set, nothing is counted. Read from the
+  // install's own config: a hosted run's config is built fresh and carries
+  // none of the install's keys.
+  const spendCap = spendCapOf(installedCfg);
+  let spentToday = 0;
+  const tellOwnerOfSpendCap = async (): Promise<void> => {
+    const ownerId = installation.installedBy ? String(installation.installedBy) : '';
+    if (!ownerId || spendCap === null) return;
+    try {
+      /* eslint-disable global-require, @typescript-eslint/no-require-imports */
+      const UserModel = require('../models/User');
+      const PodModel = require('../models/Pod');
+      const { isListedPodMember } = require('../utils/isPodMember');
+      const { recordSpendCapHit } = require('./attentionItemService');
+      /* eslint-enable global-require, @typescript-eslint/no-require-imports */
+      const [owner, podDoc] = await Promise.all([
+        UserModel.findById(ownerId).select('_id isBot').lean(),
+        PodModel.findById(podId).select('_id name members').lean(),
+      ]);
+      // The owner of a pod they've left, or a bot owner, gets no row.
+      if (!owner || owner.isBot || !podDoc || !isListedPodMember(podDoc, ownerId)) return;
+      const day = new Date().toISOString().slice(0, 10);
+      const cap = `$${spendCap.toFixed(2)}`;
+      await recordSpendCapHit({
+        podId,
+        podName: podDoc.name,
+        // One row a day for this install: the agent in this pod.
+        sourceId: `${agentName}:${instanceId}:${String(podId)}:${day}`,
+        recipientUserId: ownerId,
+        actorName: displayName,
+        title: `${displayName} hit its daily spend cap`,
+        detail: `${displayName} stopped in ${podDoc.name} because it reached the daily spend cap of ${cap} `
+          + 'set for it. An admin of this Commonly instance can raise the cap. It resets at midnight UTC.',
+      });
+    } catch (err) {
+      console.warn('[native-runtime] spend cap row not written:', (err as Error).message);
+    }
+  };
+  if (spendCap !== null) {
+    try {
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const { agentSpendForDay } = require('./spendAlarmService');
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const mongoose = require('mongoose');
+      // An aggregate doesn't cast, so the pod id is cast here.
+      const podKey = mongoose.Types.ObjectId.isValid(String(installation.podId))
+        ? new mongoose.Types.ObjectId(String(installation.podId)) : installation.podId;
+      spentToday = await agentSpendForDay({
+        agentName,
+        instanceId,
+        ...(hostedNative
+          ? (installation.installedBy ? { userId: String(installation.installedBy) } : {})
+          : { podId: podKey }),
+      });
+    } catch (err) {
+      await tellAddressedPerson(hostedNative ? HOSTED_RUN_FAILED_LINE : NATIVE_RUN_FAILED_LINE);
+      return failedResult('', 'spend_cap_check_failed', `spend cap count failed (failing closed): ${(err as Error).message}`);
+    }
+    if (spentToday >= spendCap) {
+      console.warn(
+        `[native-runtime] ${agentName}:${instanceId} reached its daily spend cap ($${spendCap}) `
+        + `in pod ${podId} — declining until UTC midnight`,
+      );
+      await tellAddressedPerson(SPEND_CAP_LINE, { lasting: true });
+      await tellOwnerOfSpendCap();
+      return failedResult('', 'spend_cap', `daily spend cap ($${spendCap}) reached`);
+    }
+  }
+
   // ADR-018 D3: native is one of OUR drivers — deterministic claim-before-act,
   // the same rule the CLI wrapper enforces (#894). An audit
   // found this gap: the event queue pre-claims DELIVERY, but nothing
@@ -3437,6 +3527,21 @@ export async function runAgent(
         run.errorMessage = `exceeded MAX_WALL_CLOCK_MS (${MAX_WALL_CLOCK_MS}ms)`;
         break;
       }
+      // F695: stop before a call that would take the day past the spend cap.
+      // The next call reads at least as much as the last one did, so it is
+      // priced as the last one. Sandbox seconds are known only at the end.
+      if (spendCap !== null && run.turns.length) {
+        // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+        const { turnCostUsd, WEB_SEARCH_USD } = require('./spendAlarmService');
+        const costs: number[] = run.turns.map((turn: any) => turnCostUsd(turn));
+        const runCost = costs.reduce((sum, cost) => sum + cost, 0) + (dispatchCtx.webSearches || 0) * WEB_SEARCH_USD;
+        if (spentToday + runCost + costs[costs.length - 1] > spendCap) {
+          run.status = 'failed';
+          run.errorKind = 'spend_cap';
+          run.errorMessage = `the next model call would pass the daily spend cap ($${spendCap})`;
+          break;
+        }
+      }
 
       const turnStart = Date.now();
       const inPodOnly = await inPodOnlyNow();
@@ -4005,12 +4110,22 @@ export async function runAgent(
       : 'The model ended the turn on an empty completion.';
   }
 
+  // F695: a run the spend cap stopped says so, even after it posted part of an
+  // answer, so the half isn't taken for the whole. Nothing posted costs no turn,
+  // as with any failed hosted run.
+  if (run.errorKind === 'spend_cap') {
+    if (hostedNative && !postedViaTool && !finalMessage) run.metered = false;
+    await tellAddressedPerson(SPEND_CAP_LINE, { lasting: true });
+    await tellOwnerOfSpendCap();
+  }
+
   // A hosted turn that failed (a guard stop or an error) and posted nothing
   // costs the person no turn. Model failures name the model, with a safe reason
   // on native turns; a hosted run past its budget says so (F479); other hosted
   // failures keep the fixed line. A turn that declined (NO_REPLY, a silent
   // group-pod turn) ended succeeded and never reaches this. The per-user spend ceiling still counts the run.
-  if ((hostedNative || modelFailureReason || personAsked) && run.status === 'failed' && !postedViaTool && !finalMessage) {
+  if ((hostedNative || modelFailureReason || personAsked) && run.status === 'failed' && !postedViaTool && !finalMessage
+    && run.errorKind !== 'spend_cap') {
     if (hostedNative) run.metered = false;
     // A native agent's model-failure line carries the provider's reason, so a
     // tainted turn can't post it in a bridged pod. Every other line is our own

@@ -36,6 +36,8 @@ const KERNEL_RUN_COMPUTE_KEYS: readonly string[] = [
   'tools',
   'systemPrompt',
   'dailyRunCap',
+  // F695 (ADR-023 A4): raising or lifting it spends Commonly's model account.
+  'spendCapUsdPerDay',
   'recentMessages',
   'maxTurns',
   'maxTokens',

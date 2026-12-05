@@ -25,7 +25,7 @@ const { humansAnsweredBy } = require('./agentAnswerService');
 const { isListedPodMember } = require('../utils/isPodMember');
 
 type SourceType = 'message' | 'approval' | 'approval_action' | 'decision_request' | 'task' | 'initiative'
-  | 'hosted_mcp' | 'stalled_connect' | 'hand_back';
+  | 'hosted_mcp' | 'stalled_connect' | 'hand_back' | 'spend_cap';
 type Kind = 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
 type MentionOptions = {
   isAlreadyAcknowledged?: (recipientUserId: unknown, legacyMentionId: string) => boolean;
@@ -785,6 +785,50 @@ export const recordHostedMcpDrift = async (drift: {
 // week-old work and a poller's window never sees it come back. An uninstall
 // does not close the row here: several write paths uninstall, so the
 // stalled-connect pass closes it on its next run.
+/**
+ * F695 (ADR-023 A4): tell an install's owner its agent stopped at the daily
+ * spend cap. One row a day per install (the source id carries the day), with
+ * its email on first insert. Writing today's row closes the install's older
+ * open ones, so a cap hit every day leaves one row, not a pile. Throws rather
+ * than logs; the caller logs.
+ */
+export const recordSpendCapHit = async (input: {
+  podId: unknown;
+  podName?: string;
+  sourceId: string;
+  recipientUserId: unknown;
+  title: string;
+  detail: string;
+  actorName?: string;
+}): Promise<void> => {
+  const sourceId = sourceKey('spend_cap', input.sourceId);
+  await recordForRecipients([{ _id: input.recipientUserId }], {
+    kind: 'blocked',
+    sourceType: 'spend_cap',
+    sourceId,
+    podId: input.podId,
+    podName: input.podName,
+    title: compact(input.title, 200),
+    detail: compact(input.detail, 1000),
+    actorName: input.actorName,
+    sourceCreatedAt: new Date(),
+    emailRecipientId: String(input.recipientUserId),
+  });
+  // The same install's earlier days: everything up to the last ':'.
+  const install = sourceId.slice(0, sourceId.lastIndexOf(':') + 1);
+  if (!install) return;
+  const escaped = install.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  await AttentionItem.updateMany(
+    {
+      recipientUserId: input.recipientUserId,
+      'source.type': 'spend_cap',
+      'source.id': { $regex: new RegExp(`^${escaped}`), $ne: sourceId },
+      status: 'open',
+    },
+    { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'missed' } },
+  );
+};
+
 export const recordStalledConnect = async (notice: {
   recipientUserId: unknown; podId: unknown; installationId: unknown; agentUserId?: unknown;
   episodeId: unknown; tokenIssuedAt: Date | string; title: string; detail: string;
@@ -1261,6 +1305,6 @@ export const hasEverHadAttention = async (recipientUserId: unknown): Promise<boo
 // excluding true decisions and approvals.
 export const acknowledgeMention = acknowledgeAttention;
 
-export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
+export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };
+module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };
