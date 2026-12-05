@@ -4882,6 +4882,9 @@ export const performRun = ({
         // F694: terms waiting to be accepted are the same kind of fault.
         const setupFault = claudeSetupFault(err);
         if (setupFault) {
+          // A matched cause with its own line, which countSpawnFailure never
+          // sees: the unmatched count starts again here too.
+          unrecognisedFailureStreak = 0;
           for (const entry of actionEntries) entry.result = claudeSetupFaultResult(setupFault);
           log(`[inbox.batch] ${setupFault.fix}`);
           await noticeCantAnswer(err, actionEntries.map((entry) => entry.event));
@@ -5456,6 +5459,7 @@ export const performRun = ({
               // F436 and F694, as in the batch path. A pod-less or private item
               // has no pod to tell, so the log line is the whole notice.
               const setupFault = claudeSetupFault(err);
+              unrecognisedFailureStreak = 0;
               result = claudeSetupFaultResult(setupFault);
               log(`[${event.type}] ${setupFault.fix}`);
             } else {

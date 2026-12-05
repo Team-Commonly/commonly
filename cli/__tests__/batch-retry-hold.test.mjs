@@ -1086,6 +1086,41 @@ describe('performRun — failures no wording matches get one line an hour', () =
     } finally { run.handle.stop(); }
   });
 
+  // A signed-out Claude Code (F436) is acked with its own line and never
+  // reaches countSpawnFailure, so it starts the count again where it's handled.
+  test('a Claude setup fault in between starts the count again', async () => {
+    const server = fakeServer({
+      pages: [[asked('evt-a', '2026-12-05T09:59:50Z')], [], [], [asked('evt-b', '2026-12-05T10:16:00Z')], []],
+    });
+    const signedOut = () => new Error('claude exited with code 1: Not logged in · Please run /login');
+    const spawn = jest.fn()
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(signedOut())
+      .mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    const failUntil = async (calls) => {
+      for (let i = 0; i < 60 && spawn.mock.calls.length < calls; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+    };
+    try {
+      await drainMicrotasks();
+      await failUntil(3);
+      expect(anyNoticeIn(server.post).length).toBeGreaterThan(0);
+      expect(genericIn(server.post)).toHaveLength(0);
+      // Two new unmatched failures: still short of three.
+      await failUntil(5);
+      expect(spawn).toHaveBeenCalledTimes(5);
+      expect(genericIn(server.post)).toHaveLength(0);
+      // The third new one posts it.
+      await failUntil(6);
+      expect(spawn).toHaveBeenCalledTimes(6);
+      expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
   // A turn cut off from outside (F293) isn't a failure: past the hour, a later
   // person whose turn was killed that way hears nothing until a try really fails.
   test('a turn cut off from outside after the line posts nothing more, even past the hour', async () => {

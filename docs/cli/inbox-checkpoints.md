@@ -192,9 +192,11 @@ word. Tests: the "failures no wording matches" describe in
 
 The allowance line has two gates. The failure must class as QUOTA in
 `classifySpawnFailure`, and the text before any JSON tail must match an
-`OUT_OF_ALLOWANCE_WORDINGS` entry. A word in only one of them posts nothing:
-`billing` is QUOTA with no wording, and a wording that classes as something else
-stays silent too, so a new allowance failure needs an entry in both. The key and
+`OUT_OF_ALLOWANCE_WORDINGS` entry. A word in only one of them posts no allowance
+line: `billing` is QUOTA with no wording, and a wording that classes as something
+else gets none either, so a new allowance failure needs an entry in both. Like
+any unmatched failure, it can still get the line that names no cause, after
+three in a row. The key and
 wouldn't-start lines have the wording gate only.
 
 A signed-out Claude Code is its own cause (F436). Claude Code exits 1 with `Not
@@ -243,15 +245,17 @@ holds the key and adds the credit. OpenAI's `insufficient_quota` and
 `credit_balance_exhausted`, Codex's `Quota exceeded.` and Anthropic's credit
 balance errors all fire it, but only right after the adapter's own label or the
 ` | ` join, directly or through a known CLI wrapper. The same words later in a
-log line post nothing, so a form wrapped some other way, such as `Error: Your
-credit balance...`, stays silent too.
+log line post no allowance line, and neither does a form wrapped some other way,
+such as `Error: Your credit balance...`. Those get only the line that names no
+cause, after three in a row.
 
 `credit_balance_exhausted` is QUOTA only while the code is in the error text. A
 body the keep-list reduces keeps its message and moves the code to
 `error.providerCode`, which neither the class nor the line reads, because that
-field can come from a tool's JSON. Such a refusal keeps the rate-limit class,
-probes after 60 seconds and posts nothing, unless its message carries a published
-wording.
+field can come from a tool's JSON. Such a refusal keeps the rate-limit class and
+probes after 60 seconds. It posts no allowance line unless its message carries a
+published wording, but three in a row with a person waiting get the line that
+names no cause.
 
 What a crashed Claude turn feeds these checks comes from `claudeFailureTail`, which
 keeps only the CLI's own words: prose lines, a bare API body, and the text of a
