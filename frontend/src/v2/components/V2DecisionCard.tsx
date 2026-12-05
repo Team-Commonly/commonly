@@ -244,8 +244,9 @@ export const withCardRuling = (
   ));
   steps.push({
     kind: verdict === 'accept' ? kinds.accept : kinds.refuse,
-    // The same name the card's status line shows.
-    name: ruling?.byName || ruling?.by || reviewerName || '',
+    // The ruler's name, then the reviewer's, as stepsOf names it; the handle
+    // only when neither is known.
+    name: ruling?.byName || reviewerName || ruling?.by || '',
     ...(ruling?.reason ? { reason: ruling.reason } : {}),
   });
   return history.map((attempt, at) => (at === index ? { ...attempt, steps } : attempt));

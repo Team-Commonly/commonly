@@ -231,7 +231,7 @@ describe('V2DecisionCard', () => {
     ]);
   });
 
-  test('a ruled plan replaces its waiting step; a ruling the poll already shows is not added twice', () => {
+  test('a ruled plan drops its sent step only when nothing follows it; a ruling the poll shows is not added twice', () => {
     const sent = toHandBackView(attempt('hb-12', {}), {}, 'plan', { byId: new Map(), names });
     expect(withCardRuling(sent.history || [], 'plan', { value: 'Refuse', byName: 'Bea', reason: 'Too broad' }, 'Bea')[0].steps)
       .toEqual([{ kind: 'asked', name: 'Carl' }, { kind: 'planRefused', name: 'Bea', reason: 'Too broad' }]);
@@ -243,6 +243,35 @@ describe('V2DecisionCard', () => {
     expect(settled[0].steps).toEqual(withCardRuling(sent.history || [], 'plan', {
       value: 'Refuse', byName: 'Bea', reason: 'Too broad',
     }, 'Bea')[0].steps);
+    // A sent step with a later step after it (a wait that was noted) stays.
+    const noted = [{ id: 'hb-13', current: true, steps: [
+      { kind: 'asked' as const, name: 'Carl' }, { kind: 'planSent' as const, name: 'Bea' },
+      { kind: 'handedBack' as const, name: 'Scribe' },
+    ] }];
+    expect(withCardRuling(noted, 'plan', { value: 'Accept', byName: 'Bea' }, 'Bea')[0].steps.map((step) => step.kind))
+      .toEqual(['asked', 'planSent', 'handedBack', 'planAccepted']);
+    // A result's waiting step goes on a refusal too, with the reason.
+    const waiting = toHandBackView(attempt('hb-16', {
+      status: 'handed_back', planRuling: ruling('Accept', 'Fine'), handedBackAt: '2026-12-01T11:00:00.000Z',
+    }), {}, 'result', { byId: new Map(), names });
+    expect(withCardRuling(waiting.history || [], 'result', { value: 'Refuse', byName: 'Bea', reason: 'Still flaky' }, 'Bea')[0]
+      .steps.slice(-2)).toEqual([{ kind: 'handedBack', name: 'Scribe' }, { kind: 'refused', name: 'Bea', reason: 'Still flaky' }]);
+  });
+
+  test('a ruling that lost to another tab puts the standing ruling in the history', async () => {
+    mockPost.mockRejectedValue({ response: { status: 409, data: { decision: { ruling: {
+      value: 'Refuse', by: 'bea', byName: 'Bea', reason: 'Already refused',
+    } } } } });
+    const waiting = toHandBackView(attempt('hb-17', {
+      status: 'handed_back', planRuling: ruling('Accept', 'Fine'), handedBackAt: '2026-12-01T11:00:00.000Z',
+    }), {}, 'result', { byId: new Map(), names });
+    render(<V2DecisionCard decision={{ ...handBackCard, handBack: { ...handBackCard.handBack, ...waiting } }} />);
+    fireEvent.change(screen.getByLabelText('Your reason (required)'), { target: { value: 'Looks good' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Bea ruled: Refuse. Already refused');
+    const steps = stepTexts(screen.getByTestId('handback-history'), 'hb-17');
+    expect(steps).not.toContain('Waiting on Bea');
+    expect(steps[steps.length - 1]).toBe('Refused by Bea \u201cAlready refused\u201d');
   });
 
   test('only the current attempt takes the ruling, and a value that is neither Accept nor Refuse changes nothing', () => {
@@ -256,7 +285,10 @@ describe('V2DecisionCard', () => {
     const ruled = withCardRuling(view.history || [], 'result', { value: 'accept', by: 'bea' }, 'Bea');
     expect(ruled[0]).toBe(view.history?.[0]);
     expect(ruled[1].steps.map((step) => step.kind)).toEqual(['asked', 'planAccepted', 'handedBack', 'accepted']);
-    expect(ruled[1].steps[3]).toEqual({ kind: 'accepted', name: 'bea' });
+    // No display name on the ruling: the reviewer's name, never the handle.
+    expect(ruled[1].steps[3]).toEqual({ kind: 'accepted', name: 'Bea' });
+    expect(withCardRuling(view.history || [], 'result', { value: 'Accept', by: 'bea' })[1].steps[3])
+      .toEqual({ kind: 'accepted', name: 'bea' });
     expect(withCardRuling(view.history || [], 'result', { value: 'Ship it anyway' }, 'Bea')).toBe(view.history);
     expect(withCardRuling(view.history || [], 'result', null, 'Bea')).toBe(view.history);
     // A withdrawn attempt takes no ruling.
