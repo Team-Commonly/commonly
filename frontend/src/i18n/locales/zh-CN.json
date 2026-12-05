@@ -2484,9 +2484,10 @@
       "after": "你的电脑会以名称出现在列表中，并标记为在线。",
       "watching": "正在等你的电脑接入。设置完成后，这个页面会自动更新。",
       "quiet": "还没收到那台电脑的消息。如果命令打印了报错：<cmd>npx: command not found</cmd> 表示没装 Node；“needs Node 22 or newer” 表示版本太旧，去 nodejs.org 更新一下。其他问题，到下面的 Discord 问我们。",
+      "quietUpdate": "那台电脑还没用新版本接入。如果命令打印了报错，到下面的 Discord 问我们。",
       "updateTitle": "更新你的电脑",
       "updateForInstance": "你添加的电脑上 Commonly 守护进程版本较旧，同一个智能体已在运行时，没法再运行第二份。在其中一台电脑上运行下面这行命令即可更新。",
-      "afterUpdate": "更新完成后刷新页面，这里就会出现「在我的电脑上」。",
+      "afterUpdate": "更新完成后，这里会出现「在我的电脑上」。",
       "copy": "复制",
       "copied": "已复制"
     },

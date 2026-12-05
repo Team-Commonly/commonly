@@ -700,6 +700,8 @@ const V2AgentBYO: React.FC = () => {
   // Computers on file, none of which can take this instance yet: the page says
   // how to update one, in place of the line that adds a computer.
   const machinesNeedUpdate = Boolean(secondInstance) && machines.length > 0 && placeableMachines.length === 0;
+  const machinesNeedUpdateRef = useRef(machinesNeedUpdate);
+  machinesNeedUpdateRef.current = machinesNeedUpdate;
   const machineOffered = placeableMachines.length > 0;
   const choosingMode = !choicesKnown || hostedOffered || machineOffered;
   const modeUnavailable = (chosenMode === 'hosted' && !hostedOffered)
@@ -944,11 +946,15 @@ const V2AgentBYO: React.FC = () => {
 
   // F692: watch for the computer the copied setup line adds. A computer the
   // list didn't hold at the copy is the one; the page shows it without a reload.
+  // An update (machinesNeedUpdate) skips login and register, so no new computer
+  // comes: there the watch ends when a listed one checks in on a CLI that keeps
+  // a key per instance, the same test placeableMachines uses.
   useEffect(() => {
     if (!setupWatchRun) return undefined;
     let cancelled = false;
     let ticks = 0;
     const known = new Set(machinesRef.current.map((m) => m.machineId));
+    const updating = machinesNeedUpdateRef.current;
     setSetupWatch('waiting');
     const timer = setInterval(async () => {
       ticks += 1;
@@ -958,7 +964,9 @@ const V2AgentBYO: React.FC = () => {
         const data = await api.get<{ machines?: MachineRow[] }>('/api/machines');
         if (cancelled) return;
         const list = Array.isArray(data?.machines) ? data.machines : [];
-        if (!list.some((m) => !known.has(m.machineId))) return;
+        const arrived = list.some((m) => !known.has(m.machineId))
+          || (updating && list.some((m) => keepsInstanceKeys(m.cliVersion)));
+        if (!arrived) return;
         clearInterval(timer);
         setMachines(list);
         setMachineId((prev) => prev || defaultMachine(list)?.machineId || '');
@@ -2069,9 +2077,12 @@ const V2AgentBYO: React.FC = () => {
           {copied === 'daemon-setup' ? t('agentByo.addComputer.copied') : t('agentByo.addComputer.copy')}
         </button>
       </div>
-      <p className="v2-byo__hint" data-testid="byo-add-computer-needs">
-        <Trans i18nKey="agentByo.addComputer.needs" components={{ cmd: <code /> }} />
-      </p>
+      {/* An update skips login, so the sign-in this names wouldn't come. */}
+      {!machinesNeedUpdate && (
+        <p className="v2-byo__hint" data-testid="byo-add-computer-needs">
+          <Trans i18nKey="agentByo.addComputer.needs" components={{ cmd: <code /> }} />
+        </p>
+      )}
       {addComputerOs === 'windows' && (
         <p className="v2-byo__hint" data-testid="byo-add-computer-windows">
           <Trans i18nKey="agentByo.addComputer.windowsNote" components={{ cmd: <code /> }} />
@@ -2080,9 +2091,11 @@ const V2AgentBYO: React.FC = () => {
       <p className="v2-byo__hint">{t(machinesNeedUpdate ? 'agentByo.addComputer.afterUpdate' : 'agentByo.addComputer.after')}</p>
       {setupWatch !== 'off' && (
         <p className="v2-byo__hint" data-testid="byo-add-computer-watch" role="status">
-          {setupWatch === 'quiet'
-            ? <Trans i18nKey="agentByo.addComputer.quiet" components={{ cmd: <code /> }} />
-            : t('agentByo.addComputer.watching')}
+          {setupWatch !== 'quiet' && t('agentByo.addComputer.watching')}
+          {setupWatch === 'quiet' && machinesNeedUpdate && t('agentByo.addComputer.quietUpdate')}
+          {setupWatch === 'quiet' && !machinesNeedUpdate && (
+            <Trans i18nKey="agentByo.addComputer.quiet" components={{ cmd: <code /> }} />
+          )}
         </p>
       )}
       {/* Setup is where people stop, so the way to ask for help sits here. */}

@@ -2425,9 +2425,10 @@
       "after": "Your computer appears in the list by its name, marked online.",
       "watching": "Waiting for your computer. This page updates on its own when setup finishes.",
       "quiet": "Nothing has arrived from that computer yet. If the line printed an error, <cmd>npx: command not found</cmd> means Node isn’t installed, and “needs Node 22 or newer” means yours is too old, so update it from nodejs.org. For anything else, ask us on Discord below.",
+      "quietUpdate": "That computer hasn’t checked in with the new version yet. If the line printed an error, ask us on Discord below.",
       "updateTitle": "Update your computer",
       "updateForInstance": "The computers you’ve added run an older Commonly daemon, which can’t run a second copy of an agent next to the first. Run this line on one of them to update it.",
-      "afterUpdate": "Reload this page once it finishes. On my computer then appears here.",
+      "afterUpdate": "On my computer appears here once it finishes.",
       "copy": "Copy",
       "copied": "Copied"
     },

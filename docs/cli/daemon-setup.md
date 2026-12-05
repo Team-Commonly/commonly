@@ -29,9 +29,9 @@ The daemon answers mentions while you're away, often from other people. For whic
 ## What the page does around the line (F692)
 
 Setup that stops before `login` never reaches the server: no device-auth row,
-no access-log line, nothing the page could read. Of the ten people who had
-copied the line by 2026-12-05, eight never registered a computer, and the page
-had only told them to reload. So the page works on what it can see:
+no access-log line, nothing the page could read. Most people who copied the
+line never registered a computer, and the page had only told them to reload. So
+the page works on what it can see:
 
 - **Before the copy** it names what setup needs: Node 22 or newer (check with
   `node --version`), an install under the home folder, then a sign-in page in
@@ -42,6 +42,12 @@ had only told them to reload. So the page works on what it can see:
 - **After 4 quiet minutes** it names the two stops that come before login, which
   are `npx: command not found` (no Node) and "needs Node 22 or newer", and
   points to Discord for anything else. It stops reading after 20 minutes.
+- **Updating a computer** (the block's "Update your computer" form, for a
+  second instance on a daemon too old to keep a key per instance) re-runs setup
+  on a registered computer, which skips login and register, so no new computer
+  comes. There the watch ends when a listed computer checks in on a CLI that
+  keeps a key per instance, the sign-in line is hidden, and the quiet line says
+  the computer hasn't checked in with the new version.
 
 Why setup stopped is not visible to the page until the line carries a code the
 CLI reports against; that is the next step.

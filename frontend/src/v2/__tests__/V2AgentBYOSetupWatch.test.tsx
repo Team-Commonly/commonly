@@ -1,8 +1,8 @@
 // @ts-nocheck
-// F692: of ten people who copied the "Add a computer" line, eight never got a
-// computer registered. The page never named what setup needs, said "reload this
-// page" instead of watching, and stayed silent when nothing came. One of them
-// copied it on 12-04 and setup never reached the server.
+// F692: most people who copied the "Add a computer" line never got a computer
+// registered. The page never named what setup needs, said "reload this page"
+// instead of watching, and stayed silent when nothing came, while setup that
+// stops before login never reaches the server at all.
 import React from 'react';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -133,6 +133,32 @@ test('when nothing arrives in four minutes, it says what usually stops setup', a
   expect(quiet).toHaveTextContent('Nothing has arrived from that computer yet');
   expect(quiet).toHaveTextContent('npx: command not found');
   expect(quiet).toHaveTextContent('Node 22 or newer');
+});
+
+// An update of a registered computer skips login and register, so no new
+// computer appears. The watch ends when a listed one checks in on a version
+// that keeps a key per instance, and says nothing about sign-in or Node.
+test('updating a computer for a second instance: the watch ends when it checks in on the new version', async () => {
+  machines = [{ ...machineRow, cliVersion: '0.1.327' }];
+  window.history.pushState({}, '', '/v2/agents/byo?pod=p1&name=sam-claude&instanceId=nova&reconnect=1');
+  renderPage();
+  expect(await screen.findByText('Update your computer')).toBeInTheDocument();
+  expect(screen.queryByTestId('byo-add-computer-needs')).toBeNull();
+  expect(screen.getByTestId('byo-add-computer')).not.toHaveTextContent('Reload this page');
+
+  await copySetupLine();
+  expect(screen.getByTestId('byo-add-computer-watch')).toHaveTextContent('Waiting for your computer');
+  await advance(4 * 60_000);
+  const quiet = screen.getByTestId('byo-add-computer-watch');
+  expect(quiet).toHaveTextContent('hasn’t checked in with the new version yet');
+  expect(quiet).not.toHaveTextContent('npx: command not found');
+
+  machines = [{ ...machineRow, cliVersion: '0.1.328' }];
+  await advance(5000);
+  expect(screen.queryByTestId('byo-add-computer')).toBeNull();
+  const reads = machineReads();
+  await advance(60_000);
+  expect(machineReads()).toBe(reads);
 });
 
 test('the watch stops after twenty minutes', async () => {
