@@ -473,7 +473,9 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
     const kept = keepStoredConfig.map((key) => [key, storedValue(key)] as const);
     let rowConfig: any = config;
     if (kept.length) {
-      rowConfig = config instanceof Map ? new Map(config) : { ...(config || {}) };
+      // The type says Map; the install route passes a plain object.
+      const passed: unknown = config;
+      rowConfig = passed instanceof Map ? new Map(passed) : { ...((passed || {}) as Record<string, unknown>) };
       kept.forEach(([key, value]) => {
         if (rowConfig instanceof Map) {
           if (value === undefined) rowConfig.delete(key); else rowConfig.set(key, value);
