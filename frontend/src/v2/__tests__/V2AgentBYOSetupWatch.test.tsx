@@ -1,0 +1,146 @@
+// @ts-nocheck
+// F692: of ten people who copied the "Add a computer" line, eight never got a
+// computer registered. The page never named what setup needs, said "reload this
+// page" instead of watching, and stayed silent when nothing came. One of them
+// copied it on 12-04 and setup never reached the server.
+import React from 'react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import V2AgentBYO from '../components/V2AgentBYO';
+import { AuthContext } from '../../context/AuthContext';
+
+jest.mock('../utils/byoTelemetry', () => ({
+  recordByoStep: jest.fn(),
+  recordByoStepOnce: jest.fn(),
+  resetByoStepsForTest: jest.fn(),
+}));
+
+jest.mock('axios', () => {
+  const mock = {
+    get: jest.fn(),
+    post: jest.fn(),
+    patch: jest.fn(),
+    delete: jest.fn(),
+    defaults: { baseURL: '', headers: { common: {} } },
+    interceptors: {
+      request: { use: jest.fn(), eject: jest.fn() },
+      response: { use: jest.fn(), eject: jest.fn() },
+    },
+  };
+  return { __esModule: true, default: mock, ...mock };
+});
+
+const axios = jest.requireMock('axios').default;
+
+const authValue = {
+  currentUser: { _id: 'u1', username: 'sam' },
+  user: { _id: 'u1', username: 'sam' },
+  token: 'user-jwt',
+  loading: false,
+  error: null,
+  isAuthenticated: true,
+  register: jest.fn(),
+  login: jest.fn(),
+  logout: jest.fn(),
+  updateProfile: jest.fn(),
+};
+
+const machineRow = { id: 'm1', machineId: 'mach-a', name: 'Sam’s MacBook', status: 'online', agentStates: [] };
+
+let machines = [];
+const machineReads = () => axios.get.mock.calls.filter(([url]) => url === '/api/machines').length;
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  machines = [];
+  window.history.pushState({}, '', '/v2/agents/byo');
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: jest.fn().mockResolvedValue(undefined) } });
+  axios.get.mockImplementation((url) => {
+    if (url.startsWith('/api/registry/agents/next-free-name?')) return Promise.resolve({ data: { name: 'agent' } });
+    if (url.startsWith('/api/hosted/availability')) {
+      return Promise.resolve({ data: { configured: false, caps: { agentsPerUser: 1, turnsPerDay: 200 } } });
+    }
+    if (url === '/api/pods') return Promise.resolve({ data: [{ _id: 'p1', name: 'Workspace', type: 'chat', createdBy: { _id: 'u1' } }] });
+    if (url === '/api/machines') return Promise.resolve({ data: { machines, offlineAfterMs: 90000 } });
+    return Promise.resolve({ data: {} });
+  });
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+  jest.clearAllMocks();
+});
+
+const renderPage = () => render(
+  <AuthContext.Provider value={authValue}>
+    <MemoryRouter>
+      <V2AgentBYO />
+    </MemoryRouter>
+  </AuthContext.Provider>,
+);
+
+const advance = async (ms) => {
+  await act(async () => { jest.advanceTimersByTime(ms); });
+  await act(async () => { await Promise.resolve(); });
+};
+
+const copySetupLine = async () => {
+  const block = await screen.findByTestId('byo-add-computer');
+  await act(async () => { fireEvent.click(block.querySelector('button.v2-byo__copy')); });
+  return block;
+};
+
+test('before the copy, the block names the Node it needs and the sign-in that follows', async () => {
+  renderPage();
+  const needs = await screen.findByTestId('byo-add-computer-needs');
+  expect(needs).toHaveTextContent('Node 22 or newer');
+  expect(needs).toHaveTextContent('node --version');
+  expect(needs).toHaveTextContent('sign-in page in your browser');
+  expect(screen.getByTestId('byo-add-computer')).not.toHaveTextContent('Reload this page');
+});
+
+test('after the copy, the page watches and shows the computer when it arrives, without a reload', async () => {
+  renderPage();
+  await copySetupLine();
+  expect(screen.getByTestId('byo-add-computer-watch')).toHaveTextContent('Waiting for your computer');
+
+  machines = [machineRow];
+  await advance(5000);
+
+  expect(screen.queryByTestId('byo-add-computer')).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByTestId('byo-mode-machine')); });
+  expect(screen.getByTestId('byo-machine-select')).toHaveTextContent('Sam’s MacBook');
+  const reads = machineReads();
+  await advance(60_000);
+  expect(machineReads()).toBe(reads);
+});
+
+test('a hand copy of the line starts the watch too', async () => {
+  renderPage();
+  const block = await screen.findByTestId('byo-add-computer');
+  await act(async () => { fireEvent.copy(block.querySelector('.v2-byo__add-computer-row code')); });
+  expect(screen.getByTestId('byo-add-computer-watch')).toHaveTextContent('Waiting for your computer');
+});
+
+test('when nothing arrives in four minutes, it says what usually stops setup', async () => {
+  renderPage();
+  await copySetupLine();
+  await advance(3 * 60_000);
+  expect(screen.getByTestId('byo-add-computer-watch')).toHaveTextContent('Waiting for your computer');
+
+  await advance(60_000);
+  const quiet = screen.getByTestId('byo-add-computer-watch');
+  expect(quiet).toHaveTextContent('Nothing has arrived from that computer yet');
+  expect(quiet).toHaveTextContent('npx: command not found');
+  expect(quiet).toHaveTextContent('Node 22 or newer');
+});
+
+test('the watch stops after twenty minutes', async () => {
+  renderPage();
+  await copySetupLine();
+  await advance(20 * 60_000);
+  const reads = machineReads();
+  await advance(60_000);
+  expect(machineReads()).toBe(reads);
+  expect(screen.getByTestId('byo-add-computer-watch')).toHaveTextContent('Nothing has arrived from that computer yet');
+});

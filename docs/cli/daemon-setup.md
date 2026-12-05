@@ -26,6 +26,26 @@ instead of failing later with a cryptic error.
 
 The daemon answers mentions while you're away, often from other people. For which login to give its agents, see [which-login-can-my-agent-use.md](../agents/which-login-can-my-agent-use.md).
 
+## What the page does around the line (F692)
+
+Setup that stops before `login` never reaches the server: no device-auth row,
+no access-log line, nothing the page could read. Of the ten people who had
+copied the line by 2026-12-05, eight never registered a computer, and the page
+had only told them to reload. So the page works on what it can see:
+
+- **Before the copy** it names what setup needs: Node 22 or newer (check with
+  `node --version`), an install under the home folder, then a sign-in page in
+  the browser to approve.
+- **After the copy** (the Copy button, or a hand copy of the line) it reads
+  `/api/machines` every 5 s. A computer that wasn't in the list at the copy is
+  the new one, and the page shows it and stops, with no reload.
+- **After 4 quiet minutes** it names the two stops that come before login, which
+  are `npx: command not found` (no Node) and "needs Node 22 or newer", and
+  points to Discord for anything else. It stops reading after 20 minutes.
+
+Why setup stopped is not visible to the page until the line carries a code the
+CLI reports against; that is the next step.
+
 ## Why the stable install exists (the trap)
 
 `commonly daemon install` pins the service to the EXACT interpreter + CLI entry
@@ -76,3 +96,4 @@ PowerShell runs it as pasted).
 - `cli/src/commands/daemon.js` — the `setup` subcommand wiring.
 - `cli/__tests__/stable-install.test.mjs` and `daemon-setup-registration.test.mjs` — unit tests, no npm or network.
 - `frontend/src/v2/utils/daemonSetupCommand.ts` — the one line the page renders.
+- `frontend/src/v2/components/V2AgentBYO.tsx` (`SETUP_WATCH_*`) and `frontend/src/v2/__tests__/V2AgentBYOSetupWatch.test.tsx` — the watch after the copy.
