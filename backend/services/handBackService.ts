@@ -83,6 +83,12 @@ const OVERDUE_MIN_HOURS = 1;
 const OVERDUE_MAX_HOURS = 720;
 // The status each stage waits in. A record anywhere else has moved on.
 const OVERDUE_WAITS_IN: Record<OverdueStage, HandBackStatus> = { plan: 'plan_sent', result: 'handed_back' };
+// A stage that had already waited this long past the overdue time when the
+// sweep first saw it is left alone: the first sweep after this ships would
+// otherwise mail about every long-abandoned card at once.
+const OVERDUE_LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
+// How many open overdue rows the stale-row pass reads per sweep.
+const STALE_OVERDUE_BATCH = 200;
 // How long a record may wait for its card's id before recovery treats the
 // card post as failed. A post is one chat write and one Mongo insert, each
 // bounded by its driver's timeouts (well under a minute together), so five
@@ -1104,7 +1110,10 @@ const waitedFor = (since: Date, now: Date): string => {
  * before the stamp, or a second sweep racing this one, re-writes the same rows
  * and emails nobody twice. True when this call stamped the stage.
  */
-const tellOverdue = async (record: HandBackRecord, stage: OverdueStage, now: Date): Promise<boolean> => {
+const tellOverdue = async (listed: HandBackRecord, stage: OverdueStage, now: Date): Promise<boolean> => {
+  // Read it again: a ruling or withdraw since the list means nobody is told.
+  const record: HandBackRecord | null = await repo.findById(listed.id);
+  if (!record || record.status !== OVERDUE_WAITS_IN[stage]) return false;
   const since = stage === 'plan' ? record.createdAt : record.handedBackAt;
   if (!since) return false;
   const pod = await Pod.findById(record.podId).select('_id members').lean();
@@ -1136,7 +1145,8 @@ const tellOverdue = async (record: HandBackRecord, stage: OverdueStage, now: Dat
         title: isReviewer ? `Still waiting on your review: ${asked}` : `Waiting on ${reviewerName}: ${asked}`,
         detail: isReviewer
           ? `${sent}, and nobody has ruled it. Accept or refuse the ${verb} on its card.`
-          : `${sent}, and ${reviewerName} hasn't ruled it. The agent can withdraw it and send it to another reviewer.`,
+          : `${sent}, and ${reviewerName} hasn't ruled it. `
+            + 'The agent or its owner can withdraw it and send it to another reviewer.',
         actorName: agent,
         actorUserId: record.authorAgentUserId,
         messageId: card?.messageId ? String(card.messageId) : undefined,
@@ -1150,22 +1160,33 @@ const tellOverdue = async (record: HandBackRecord, stage: OverdueStage, now: Dat
 
 /**
  * Overdue rows left open for a record that moved on: a ruling or withdraw
- * whose own resolve failed, or ran before this sweep wrote the rows.
+ * whose own resolve failed, or ran before this sweep wrote the rows. Cards
+ * never close on their own, so open rows for cards still waiting pile up: a
+ * cursor walks them a batch per sweep, so every row is looked at in turn.
  */
+let staleOverdueCursor: string | null = null;
 const closeStaleOverdue = async (): Promise<void> => {
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const AttentionItem = require('../models/AttentionItem');
-  const rows = await AttentionItem.find({ kind: 'blocked', status: 'open', 'source.type': 'hand_back' })
-    .select('source.id').limit(500).lean();
-  const sourceIds: string[] = [...new Set<string>(rows.map((row: any) => String(row.source?.id || '')))];
-  for (const sourceId of sourceIds) {
-    const [recordId, stage] = sourceId.split(':') as [string, OverdueStage];
-    if (!recordId || !OVERDUE_WAITS_IN[stage]) continue;
+  const rows = await AttentionItem.find({
+    kind: 'blocked', status: 'open', 'source.type': 'hand_back',
+    ...(staleOverdueCursor ? { _id: { $gt: staleOverdueCursor } } : {}),
+  }).select('_id source.id').sort({ _id: 1 }).limit(STALE_OVERDUE_BATCH).lean();
+  staleOverdueCursor = rows.length === STALE_OVERDUE_BATCH ? String(rows[rows.length - 1]._id) : null;
+  const stages = new Map<string, OverdueStage>();
+  rows.forEach((row: any) => {
+    const [recordId, stage] = String(row.source?.id || '').split(':') as [string, OverdueStage];
+    if (recordId && OVERDUE_WAITS_IN[stage]) stages.set(`${recordId}:${stage}`, stage);
+  });
+  if (!stages.size) return;
+  const records: HandBackRecord[] = await repo.findAnyByIds([...stages.keys()].map((key) => key.split(':')[0]));
+  const statusOf = new Map(records.map((record) => [record.id, record.status]));
+  for (const [key, stage] of stages) {
+    const recordId = key.split(':')[0];
+    if (statusOf.get(recordId) === OVERDUE_WAITS_IN[stage]) continue;
     try {
       // eslint-disable-next-line no-await-in-loop
-      const record: HandBackRecord | null = await repo.findById(recordId);
-      // eslint-disable-next-line no-await-in-loop
-      if (record?.status !== OVERDUE_WAITS_IN[stage]) await resolveOverdue(recordId, [stage]);
+      await resolveOverdue(recordId, [stage]);
     } catch (error) {
       console.warn('[hand-back] closing a stale overdue row failed; the next sweep retries:', (error as Error).message);
     }
@@ -1174,10 +1195,11 @@ const closeStaleOverdue = async (): Promise<void> => {
 
 const sweepOverdue = async (now: Date): Promise<number> => {
   const startedBefore = new Date(now.getTime() - overdueHours() * 60 * 60 * 1000);
+  const startedAfter = new Date(startedBefore.getTime() - OVERDUE_LOOKBACK_MS);
   let stamped = 0;
   for (const stage of ['plan', 'result'] as OverdueStage[]) {
     // eslint-disable-next-line no-await-in-loop
-    const waiting: HandBackRecord[] = await repo.listOverdue(stage, startedBefore);
+    const waiting: HandBackRecord[] = await repo.listOverdue(stage, startedBefore, startedAfter);
     for (const record of waiting) {
       try {
         // eslint-disable-next-line no-await-in-loop

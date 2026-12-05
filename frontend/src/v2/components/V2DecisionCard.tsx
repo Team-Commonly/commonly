@@ -587,8 +587,8 @@ const overdueStepOf = (
     name: nameOf(reviewerId),
     ...(hours ? { waited: hours < 24 ? { unit: 'hours', count: hours } : { unit: 'days', count: Math.floor(hours / 24) } } : {}),
     told: {
-      ...(reviewerId && told.has(reviewerId) ? { reviewer: nameOf(reviewerId) || reviewerId } : {}),
-      ...(requesterId && told.has(requesterId) ? { requester: nameOf(requesterId) || requesterId } : {}),
+      ...(reviewerId && told.has(reviewerId) ? { reviewer: nameOf(reviewerId) || '?' } : {}),
+      ...(requesterId && told.has(requesterId) ? { requester: nameOf(requesterId) || '?' } : {}),
     },
   } as V2HandBackStep;
 };
@@ -607,9 +607,13 @@ const stepsOf = (record: HandBackRecordWire, nameOf: (id?: string | null) => str
     name: nameOf(ruling.byUserId) || reviewer,
     ...(ruling.reason ? { reason: ruling.reason } : {}),
   });
-  // An overdue stage sits after the wait it ended and before any ruling that came later.
+  // An overdue stage sits after the wait it ended and before any ruling that
+  // came later. A plan that went overdue keeps its "sent" step once ruled, so
+  // the wait has something to hang on.
   steps.push({ kind: 'asked', name: nameOf(record.asked?.requesterUserId) });
-  if (record.status === 'plan_sent' && !record.planRuling?.verdict) steps.push({ kind: 'planSent', name: reviewer });
+  if ((record.status === 'plan_sent' && !record.planRuling?.verdict) || planOverdue) {
+    steps.push({ kind: 'planSent', name: reviewer });
+  }
   if (planOverdue) steps.push(planOverdue);
   if (record.planRuling?.verdict) steps.push(ruled('planAccepted', 'planRefused', record.planRuling));
   if (record.handedBackAt || RESULT_STATUSES.has(record.status)) steps.push({ kind: 'handedBack', name: agent });

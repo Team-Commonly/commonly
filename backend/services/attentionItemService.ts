@@ -287,10 +287,12 @@ export const resolveMentionAttentionForReply = async ({
         recipientUserId,
         podId,
         // F648: an agent's [BLOCKED] post is answered the way a mention is, so
-        // the person's reply in its thread clears it too. Only message-sourced
-        // blocked rows carry a thread or message id (task and hosted-MCP rows
-        // have neither), so no other blocked row can match.
+        // the person's reply in its thread clears it too. Task and hosted-MCP
+        // rows carry no thread or message id, so they can't match. An overdue
+        // hand-back row does carry its card's ids, but a reply doesn't rule the
+        // card: only a ruling or a withdraw closes it (ADR-037 §3).
         kind: { $in: ['mention', 'blocked'] },
+        'source.type': { $ne: 'hand_back' },
         status: 'open',
         $and: [{ $or: targets }],
         // sourceCreatedAt is written on all new rows. The createdAt fallback

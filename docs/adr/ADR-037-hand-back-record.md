@@ -256,20 +256,26 @@ Without `chain=1` the read is unchanged. Tests: `backend/__tests__/service/handB
 closes or disappears on its own, and the reviewer can still rule it. Once it has waited past the overdue
 time, the requester and the reviewer are each told once, and the record says when:
 - **The time.** `HAND_BACK_OVERDUE_HOURS`, default 48, clamped to 1–720. A plan is timed from when it
-  was sent (`created_at`), a result from `handed_back_at`. Each stage is timed, and told, once.
+  was sent (`created_at`), a result from `handed_back_at`. Each stage is timed, and told, once. A stage
+  that had already waited more than 14 days past that time when the sweep first saw it is left alone,
+  so the first sweep after this ships doesn't mail about every long-abandoned card at once.
 - **Who is told.** The requester and the reviewer, each with one Needs-you row (kind `blocked`, source
   `hand_back`, id `<record id>:<stage>`) and the Needs-you email that a row's first insert sends. Only
   people are told, and only while they are listed members of the pod. The reviewer's row says the card
-  waits on them. The requester's row names who it waits on, and says the agent can withdraw it and
-  send it to another reviewer.
+  waits on them. The requester's row names who it waits on, and says the agent or its owner can
+  withdraw it and send it to another reviewer.
 - **Delivery.** The five-minute `schedulerService` sweep finds `plan_sent` and `handed_back` records
-  past the time whose stamp is empty. It writes the rows first, then stamps `plan_overdue_at` or
+  past the time whose stamp is empty, and reads each one again just before telling anyone. A ruling
+  that lands in the moment between that read and the rows can still send one stale notice; the same
+  sweep closes those rows. It writes the rows first, then stamps `plan_overdue_at` or
   `handback_overdue_at` by compare-and-set (`WHERE status = $stage AND <stamp> IS NULL`). The rows are
   upserts keyed on recipient and source, and only a first insert emails. So a crash between the two
   writes, or two overlapping sweeps, re-writes the same rows and emails nobody twice. Delivery is at
   least once, the same as `handback.received`.
-- **Closing.** A ruling or a withdraw resolves the card's overdue rows. The sweep resolves any it finds
-  open for a record that has moved on.
+- **Closing.** A ruling or a withdraw resolves the card's overdue rows, and the person can mark their
+  own row handled. A reply in the card's thread does not: the rows carry the card's message and thread
+  ids so Open lands on the card, and the reply path that clears a blocked message skips them. The sweep
+  resolves any row it finds open for a record that has moved on.
 - **History.** The attempt's history shows how long it waited, and who was told, at the stage where it
   happened.
 

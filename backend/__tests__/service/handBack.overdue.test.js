@@ -242,6 +242,52 @@ describe('overdue hand-back cards (ADR-037 §3)', () => {
     expect((await repo.findById(id)).planOverdueAt).toBeInstanceOf(Date);
   });
 
+  test('a reply in the card\'s thread leaves the row open: only a ruling or withdraw closes it', async () => {
+    const team = await teamPod();
+    await sendPlan(team);
+    await handBacks.sweepHandBacks(hoursFromNow(49));
+    const toBob = (await overdueRows()).find((row) => String(row.recipientUserId) === String(team.bob._id));
+    const { resolveMentionAttentionForReply } = require('../../services/attentionItemService');
+    const closed = await resolveMentionAttentionForReply({
+      recipientUserId: team.bob._id, podId: team.pod._id, repliedAt: hoursFromNow(50),
+      threadRootId: toBob.threadRootId, replyToMessageId: toBob.messageId,
+    });
+    expect(closed).toBe(0);
+    expect((await AttentionItem.findById(toBob._id).lean()).status).toBe('open');
+  });
+
+  test('a ruling that lands after the sweep lists the record tells nobody', async () => {
+    const team = await teamPod();
+    const { id, decisionId } = await sendPlan(team);
+    const listed = await repo.findById(id);
+    expect((await choose(team, decisionId)).status).toBe(200);
+    jest.spyOn(repo, 'listOverdue').mockImplementation(async (stage) => (stage === 'plan' ? [listed] : []));
+    expect((await handBacks.sweepHandBacks(hoursFromNow(49))).overdue).toBe(0);
+    expect(await overdueRows()).toHaveLength(0);
+    expect(overdueEmails()).toHaveLength(0);
+  });
+
+  test('a row marked handled before the retry stamps stays handled, and sends nothing', async () => {
+    const team = await teamPod();
+    await sendPlan(team);
+    jest.spyOn(repo, 'stampOverdue').mockRejectedValueOnce(new Error('pg blip'));
+    await handBacks.sweepHandBacks(hoursFromNow(49));
+    const toBob = (await overdueRows()).find((row) => String(row.recipientUserId) === String(team.bob._id));
+    const { acknowledgeAttention } = require('../../services/attentionItemService');
+    expect(await acknowledgeAttention(String(team.bob._id), String(toBob._id))).toEqual({ success: true });
+    expect((await handBacks.sweepHandBacks(hoursFromNow(50))).overdue).toBe(1);
+    expect((await AttentionItem.findById(toBob._id).lean()).status).toBe('resolved');
+    expect(overdueEmails()).toHaveLength(2);
+  });
+
+  test('a card that had waited more than 14 days past the overdue time is left alone', async () => {
+    const team = await teamPod();
+    const { id } = await sendPlan(team);
+    expect((await handBacks.sweepHandBacks(hoursFromNow(48 + 14 * 24 + 1))).overdue).toBe(0);
+    expect(await overdueRows()).toHaveLength(0);
+    expect((await repo.findById(id)).planOverdueAt).toBeNull();
+  });
+
   test('HAND_BACK_OVERDUE_HOURS sets the time, clamped to 1-720, and anything else means 48', async () => {
     expect(handBacks.overdueHours()).toBe(48);
     process.env.HAND_BACK_OVERDUE_HOURS = '6';

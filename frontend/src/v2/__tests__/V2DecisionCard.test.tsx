@@ -327,6 +327,7 @@ describe('V2DecisionCard', () => {
     }), {}, 'result', { byId: new Map(), names });
     expect(ruledLate.history?.[0].steps).toEqual([
       { kind: 'asked', name: 'Carl' },
+      { kind: 'planSent', name: 'Bea' },
       {
         kind: 'overdue', name: 'Bea', waited: { unit: 'hours', count: 6 }, told: { requester: 'Carl' },
       },
@@ -337,6 +338,14 @@ describe('V2DecisionCard', () => {
         kind: 'overdue', name: 'Bea', waited: { unit: 'days', count: 2 }, told: {},
       },
     ]);
+  });
+
+  test('a told person with no readable name shows as ?, never a raw id', () => {
+    const view = toHandBackView(attempt('hb-10', {
+      reviewerUserId: 'dee', planOverdueAt: '2026-12-03T09:00:00.000Z', planOverdueTold: ['dee'],
+    }), {}, 'plan', { byId: new Map(), names });
+    const overdue = view.history?.[0].steps.find((step) => step.kind === 'overdue');
+    expect(overdue?.told).toEqual({ reviewer: '?' });
   });
 
   test('the history says how long the card waited and who was told', () => {
