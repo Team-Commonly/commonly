@@ -1215,18 +1215,18 @@ export const codexAuthKind = async (operatorHome, source = {}) => {
 
 // F662: what this seat's turns run on, for the account guard, which keeps its
 // warning off a seat on an API key. 'key' only when codexAuthKind says
-// 'apikey' and no keyring login can win over it: a login Codex keeps in the
-// keyring leaves no auth.json, and codex prefers a stored login to an
-// OPENAI_API_KEY in the env, so with no auth.json and a keyring store that
-// reads as a login. A public seat's CODEX_API_KEY proxy route is not read
-// here, so such a seat with a ChatGPT auth.json still reads as a login. A
-// warning said on a key costs one line, and one left out on a login is the
-// case the guard is for.
+// 'apikey' and no keyring login can win over it: with a keyring or auto
+// store codex reads the keyring first, and a login kept there leaves no
+// auth.json (or leaves an older one beside it), so that store reads as a
+// login whatever auth.json says. Known gaps, both read as a login and so
+// keep the warning: a public seat's CODEX_API_KEY proxy route beside a
+// ChatGPT auth.json, and an auth.json a Linux private seat's Codex wrote in
+// its own home, which this reads past for the operator's. A warning said on a
+// key costs one line, and one left out on a login is the case the guard is for.
 export const codexTurnCredential = async (ctx = {}) => {
   const source = ctx.env || process.env;
   const home = operatorCodexHome(ctx);
   if (await codexAuthKind(home, source) !== 'apikey') return 'login';
-  if (await statOrNull(join(home, 'auth.json'))) return 'key';
   const config = await readFile(join(home, 'config.toml'), 'utf8').catch(() => '');
   return KEYRING_STORE.test(topLevelToml(config)) ? 'login' : 'key';
 };

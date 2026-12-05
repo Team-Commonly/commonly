@@ -41,6 +41,34 @@ describe('claudeTurnCredential', () => {
     expect(claudeTurnCredential({ env: { ANTHROPIC_AUTH_TOKEN: 'g-test' } })).toBe('login');
   });
 
+  describe('a confined seat a Windows host runs without a jail', () => {
+    const env = { ANTHROPIC_API_KEY: 'k-test' };
+    const seat = (trust) => ({ model: 'm', sandbox: { trust } });
+
+    test('never gets the key, so it is a login', () => {
+      for (const trust of ['public', 'workspace', 'internal']) {
+        expect(claudeTurnCredential({
+          env, environment: seat(trust), hostUnconfined: true, platform: 'win32',
+        })).toBe('login');
+      }
+    });
+
+    test('an unconfined seat there keeps its whole environment, so the key is used', () => {
+      expect(claudeTurnCredential({
+        env, environment: { model: 'm' }, hostUnconfined: true, platform: 'win32',
+      })).toBe('key');
+    });
+
+    test('a jailed seat elsewhere reaches the key through its proxy', () => {
+      expect(claudeTurnCredential({
+        env, environment: seat('public'), hostUnconfined: true, platform: 'linux',
+      })).toBe('key');
+      expect(claudeTurnCredential({
+        env, environment: seat('public'), hostUnconfined: false, platform: 'win32',
+      })).toBe('key');
+    });
+  });
+
   test('the adapter answers the guard with it', () => {
     expect(claude.default.turnCredential).toBe(claudeTurnCredential);
   });
@@ -80,6 +108,16 @@ describe('codexTurnCredential', () => {
     await expect(kind({ OPENAI_API_KEY: 'k-test' })).resolves.toBe('login');
     write('config.toml', 'cli_auth_credentials_store = "auto"\n');
     await expect(kind({ OPENAI_API_KEY: 'k-test' })).resolves.toBe('login');
+  });
+
+  test('a keyring or auto store wins over an auth.json in API key mode, so it is a login', async () => {
+    write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
+    write('config.toml', 'cli_auth_credentials_store = "keyring"\n');
+    await expect(kind()).resolves.toBe('login');
+    write('config.toml', 'cli_auth_credentials_store = "auto"\n');
+    await expect(kind()).resolves.toBe('login');
+    write('config.toml', 'cli_auth_credentials_store = "file"\n');
+    await expect(kind()).resolves.toBe('key');
   });
 
   test('a keyring store set only inside a table is not the top-level store', async () => {

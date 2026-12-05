@@ -268,6 +268,17 @@ describe('a seat on an API key', () => {
     expect(out.notices).toHaveLength(1);
   });
 
+  test('asks the adapter with the seat\'s environment and whether the host runs it unconfined', async () => {
+    const turnCredential = jest.fn(() => 'key');
+    await run({ events: [mention({ pod: TEAM })], turnCredential });
+    expect(turnCredential).toHaveBeenCalledWith(expect.objectContaining({
+      env: process.env,
+      environment: expect.objectContaining({ sandbox: { trust: 'public' } }),
+      hostUnconfined: false,
+      platform: process.platform,
+    }));
+  });
+
   test('reads the credential once for a page of warned events, and not at all for the owner', async () => {
     const turnCredential = jest.fn(() => 'key');
     await run({ events: [mention({ from: OWNER })], turnCredential });

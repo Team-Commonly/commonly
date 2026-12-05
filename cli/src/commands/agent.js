@@ -4129,7 +4129,12 @@ export const performRun = ({
     const runsOnKey = async () => {
       if (onKey === null) {
         try {
-          onKey = (await adapter.turnCredential?.({ env: process.env })) === 'key';
+          onKey = (await adapter.turnCredential?.({
+            env: process.env,
+            environment: seatEnvironment,
+            hostUnconfined: hostUnconfined === true || codexUnconfined === true,
+            platform: process.platform,
+          })) === 'key';
         } catch {
           onKey = false;
         }

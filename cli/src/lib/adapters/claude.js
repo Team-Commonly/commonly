@@ -589,8 +589,19 @@ const ownClaudeToken = (source = {}) => (
 // the token, so that reads as a login, as does anything else (the keychain
 // login, a gateway's ANTHROPIC_AUTH_TOKEN alone): a warning said on a key
 // costs one line, and one left out on a login is the case the guard is for.
-export const claudeTurnCredential = ({ env } = {}) => {
+// One confined seat has no jail: on a Windows host that runs it unconfined
+// (policyOnlyHost) its environment is cut to the safe list and no proxy puts a
+// key back, so Claude Code signs in with the person's own login. `environment`
+// is the seat's; a workspace seat placed public stays confined either way.
+// Legacy `internal` reads as public there too.
+export const claudeTurnCredential = ({
+  env, environment, hostUnconfined = false, platform = process.platform,
+} = {}) => {
   const source = env || process.env;
+  const trust = environment?.sandbox?.trust;
+  if (hostUnconfined === true && platform === 'win32' && (isConfinedTrust(trust) || trust === 'internal')) {
+    return 'login';
+  }
   if (ownClaudeToken(source)) return 'login';
   return typeof source.ANTHROPIC_API_KEY === 'string' && source.ANTHROPIC_API_KEY.trim() ? 'key' : 'login';
 };
