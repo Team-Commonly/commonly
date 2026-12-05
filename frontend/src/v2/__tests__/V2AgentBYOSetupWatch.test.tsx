@@ -101,7 +101,8 @@ test('before the copy, the block names the Node it needs and the sign-in that fo
   const needs = await screen.findByTestId('byo-add-computer-needs');
   expect(needs).toHaveTextContent('Node 22 or newer');
   expect(needs).toHaveTextContent('node --version');
-  expect(needs).toHaveTextContent('sign-in page in your browser');
+  // Login prints the link and opens a browser only on `o` (device-login.js).
+  expect(needs).toHaveTextContent('prints a sign-in link');
   expect(screen.getByTestId('byo-add-computer')).not.toHaveTextContent('Reload this page');
 });
 

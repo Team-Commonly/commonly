@@ -1099,7 +1099,9 @@ const V2AgentBYO: React.FC = () => {
     // undefined: no baseline yet; null: nothing was reported before the copy.
     let since: number | null | undefined;
     const startedAt = Date.now();
-    setSetupReport(null);
+    // The last run's line was cleared by the copy that started this watch
+    // (startSetupWatch), in the same render. A code minted later starts no
+    // new run, and its first reads only set the baseline.
     const read = async () => {
       if (reading) return;
       reading = true;

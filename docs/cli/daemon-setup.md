@@ -34,8 +34,8 @@ line never registered a computer, and the page had only told them to reload. So
 the page works on what it can see:
 
 - **Before the copy** it names what setup needs: Node 22 or newer (check with
-  `node --version`), an install under the home folder, then a sign-in page in
-  the browser to approve.
+  `node --version`), an install under the home folder, then a sign-in link
+  the terminal prints (`o` opens it) to approve in the browser.
 - **After the copy** (the Copy button, or a hand copy of the line when the
   clipboard is refused) it reads `/api/machines` every 5 s, one read at a time.
   A computer that wasn't in the list at the copy is the new one. The page shows
