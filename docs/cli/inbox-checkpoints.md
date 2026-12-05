@@ -145,7 +145,10 @@ then held every later mention in silence, and the person gave up after one
 retry. "Again" means a message newer than the newest one the last line was
 posted over, compared on the server's clock (`seenThrough`, stored beside the
 notice), so a skewed seat clock or a reply sent while the line was posting
-still counts. A message the kernel joined to an older mention counts by its
+still counts. Every posted line writes it: the newest time the held events
+read, skipping a joined time that can't be read, or 0 when no time reads,
+which counts every later message as new. The line's own time, on the seat's
+clock, is never the boundary. A message the kernel joined to an older mention counts by its
 own time, and one whose time can't be read makes the whole event count as
 new. The kernel copies that time from the message's payload, which can lack
 one, and dropping it read the event as old. Only an event an agent or the

@@ -45,6 +45,22 @@ export const newestMessageAt = (event) => {
 };
 
 /**
+ * The boundary a posted line covers, on the server's clock: the newest time
+ * any of these events reads. An unreadable joined time is skipped here; it
+ * still counts as new at the next check. 0 when no time reads at all, so the
+ * next check counts every message as new instead of comparing the server's
+ * times with the seat's clock.
+ */
+export const seenBoundaryOf = (events) => {
+  const times = (Array.isArray(events) ? events : []).flatMap((event) => [
+    event?.createdAt,
+    event?.payload?.createdAt,
+    ...(Array.isArray(event?.payload?.coalesced) ? event.payload.coalesced.map((entry) => entry?.createdAt) : []),
+  ]).map((value) => Date.parse(value)).filter(Number.isFinite);
+  return times.length ? Math.max(...times) : 0;
+};
+
+/**
  * F689: whether a pod is owed the can't-answer line now. Once an hour as
  * before, and also when a person wrote again after the last line (`waiting`
  * is that pod's events a person may have written), so a "retry" isn't met

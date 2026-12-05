@@ -17,6 +17,7 @@ import {
   cantAnswerNotice,
   cantAnswerNoticeDue,
   newestMessageAt,
+  seenBoundaryOf,
   claudeSetupFault,
   claudeSignedOutResult,
   codexVersionNotice,
@@ -551,6 +552,29 @@ describe('newestMessageAt', () => {
     expect(due(row([{ createdAt: 'garbage' }]))).toBe(true);
     expect(due(row([{ createdAt: '2026-11-30T03:49:30Z' }]))).toBe(false);
     expect(due(row([{ createdAt: '2026-11-30T03:51:00Z' }]))).toBe(true);
+  });
+});
+
+describe('seenBoundaryOf', () => {
+  test('is the newest readable time across the events, an unreadable joined time skipped', () => {
+    expect(seenBoundaryOf([
+      { createdAt: '2026-11-30T03:49:37Z', payload: { coalesced: [{ messageId: 'm2' }, { createdAt: '2026-11-30T03:49:50Z' }] } },
+      { createdAt: '2026-11-30T03:49:40Z', payload: { createdAt: '2026-11-30T03:49:41Z' } },
+    ])).toBe(Date.parse('2026-11-30T03:49:50Z'));
+    expect(seenBoundaryOf([{ createdAt: '2026-11-30T03:49:37Z', payload: { coalesced: [{ createdAt: 'garbage' }] } }]))
+      .toBe(Date.parse('2026-11-30T03:49:37Z'));
+  });
+
+  // Never NaN: a missing boundary sent the next check to the line's own time,
+  // which is on the seat's clock.
+  test('is 0 when no time reads, so every message after it counts as new', () => {
+    expect(seenBoundaryOf([{ payload: { coalesced: [{}] } }])).toBe(0);
+    expect(seenBoundaryOf([])).toBe(0);
+    expect(seenBoundaryOf(undefined)).toBe(0);
+    const at = Date.parse('2026-11-30T04:00:00Z');
+    expect(cantAnswerNoticeDue({
+      lastNoticeAt: at, seenThrough: 0, now: at + 3 * 60 * 1000, waiting: [{ createdAt: '2026-11-30T03:50:05Z' }],
+    })).toBe(true);
   });
 });
 

@@ -965,4 +965,25 @@ describe('performRun — a person who writes again after the line hears it again
       expect(noticesIn(server.post)).toHaveLength(2);
     } finally { run.handle.stop(); }
   });
+
+  // The first line covered only a row whose joined message has no time. The
+  // boundary still comes from the server's clock (the row's own time), so the
+  // seat's clock running ahead doesn't swallow the person's next reply.
+  test('with the seat\'s clock ahead and a joined time unreadable, a later reply still earns it again', async () => {
+    seatNow = Date.parse('2026-11-30T04:00:00Z');
+    const server = fakeServer({
+      pages: [
+        [from('evt-a', '2026-11-30T03:49:37Z', { senderIsHuman: true, coalesced: [{ messageId: 'm2' }] })],
+        [person('evt-b', '2026-11-30T03:50:05Z')],
+      ],
+    });
+    const run = startRun({ spawn: jest.fn().mockResolvedValue(refused()) });
+    try {
+      await drainMicrotasks();
+      expect(noticesIn(server.post)).toHaveLength(1);
+      seatNow += 3 * MIN;
+      await run.fireNext(5000);
+      expect(noticesIn(server.post)).toHaveLength(2);
+    } finally { run.handle.stop(); }
+  });
 });
