@@ -4,7 +4,6 @@ import V2FeedbackMenu from './V2FeedbackMenu';
 import V2AccountMenu from './V2AccountMenu';
 import V2ThemeSwitch from './V2ThemeSwitch';
 import { useTranslation } from 'react-i18next';
-import Badge from '@mui/material/Badge';
 import { useV2PodAttention } from '../hooks/useV2PodAttention';
 
 interface NavItem {
@@ -107,9 +106,11 @@ const V2NavRail: React.FC<V2NavRailProps> = ({ onPodsMobileNav, needsYouCount })
               >
                 <span className="v2-rail__item-icon">
                   {item.key === 'activity' && count !== null && count > 0 ? (
-                    <Badge className="v2-rail__badge--activity" badgeContent={count} max={Number.MAX_SAFE_INTEGER} title={String(count)} aria-label={t('activity.needsYou.countLabel', { count })}>
+                    // The button's label carries the count; the number is what the eye reads.
+                    <span className="v2-rail__badge v2-rail__badge--activity" title={String(count)}>
                       {item.icon}
-                    </Badge>
+                      <span className="v2-rail__badge-count" aria-hidden="true">{count}</span>
+                    </span>
                   ) : item.icon}
                 </span>
                 <span className="v2-rail__item-label">{navLabel(item)}</span>

@@ -1522,11 +1522,15 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     // edge, and the nav scrolled sideways. The fix is the offset, not a cap:
     // the full count stays visible (see V2CommunityNav "not a capped ... 99+").
     expect(navRail).toContain('title={String(count)}');
-    expect(navRail).toContain('className="v2-rail__badge--activity"');
+    expect(navRail).toContain('className="v2-rail__badge v2-rail__badge--activity"');
+    // MUI's Badge left the rail; the count is plain markup on the v2 tokens.
+    expect(navRail).not.toContain('@mui/material/Badge');
+    expect(ruleBody(v2, '.v2-rail__badge')).toContain('position: relative');
+    expect(ruleBody(v2, '.v2-rail__item-icon .v2-rail__badge-count')).toContain('position: absolute');
     // Only the Activity badge takes the inward offset. The base rule keeps -14px,
     // and the Activity selector outranks it (0,3,0 against 0,2,0).
-    expect(ruleBody(v2, '.v2-rail__item-icon .v2-rail__badge--activity .MuiBadge-badge')).toContain('right: -6px');
-    expect(ruleBody(v2, '.v2-rail__item-icon .MuiBadge-badge')).toContain('right: -14px');
+    expect(ruleBody(v2, '.v2-rail__item-icon .v2-rail__badge--activity .v2-rail__badge-count')).toContain('right: -6px');
+    expect(ruleBody(v2, '.v2-rail__item-icon .v2-rail__badge-count')).toContain('right: -14px');
   });
 
   test('team-card actions wrap on narrow screens so the agent name keeps width', () => {
@@ -2605,7 +2609,7 @@ describe('v2 layout invariants (CSS rule presence)', () => {
         '.v2-rail__brand-icon',
         // (TASK-735): the rail's needs-you count is the artboard's filled
         // cobalt badge.
-        '.v2-rail__item-icon .MuiBadge-badge',
+        '.v2-rail__item-icon .v2-rail__badge-count',
         '.v2-root button.v2-decision-card__choice--primary',
         // Direction C (walk-3 miss 62, ux-lead 64476 (1)): an agent's transcript
         // avatar is a flat cobalt square with white initials — the mark that
@@ -3238,7 +3242,7 @@ describe('v2 layout invariants (CSS rule presence)', () => {
       // The rail badge is the exact count at any width, in mono and never clipped.
       // (TASK-735): the artboard's .nav .bd, a filled cobalt count ringed
       // by the shell ground, replaced the bordered surface badge.
-      const badge = ruleBody(v2, '.v2-rail__item-icon .MuiBadge-badge');
+      const badge = ruleBody(v2, '.v2-rail__item-icon .v2-rail__badge-count');
       expect(badge).toContain('var(--v2-font-mono)');
       expect(badge).toContain('background: var(--v2-accent)');
       expect(badge).toContain('box-shadow: 0 0 0 2px var(--v2-shell-bg)');
@@ -6953,7 +6957,7 @@ test('small text on the raw accent uses on-ink, so it reads in dark too', () => 
   [
     '.v2-root button.v2-pods__row--selected .v2-pods__row-mark:not(.v2-avatar)',
     '.v2-mobile-tabs__count',
-    '.v2-rail__item-icon .MuiBadge-badge',
+    '.v2-rail__item-icon .v2-rail__badge-count',
   ].forEach((selector) => expect(ruleBody(css, selector)).toContain('color: var(--v2-on-ink)'));
   expect(ruleBody(read('../components/V2YourTeamPage.css'), '.v2-team .v2-team-card__mark--needsYou'))
     .toContain('color: var(--v2-on-ink)');
