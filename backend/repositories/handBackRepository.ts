@@ -305,16 +305,53 @@ export const findAnyByIds = async (ids: string[]): Promise<HandBackRecord[]> => 
 
 /**
  * Stamp `stage` overdue with the people told, once and only while the record
- * still waits at that stage. False when it was already stamped or moved on.
+ * still waits at that stage. A result stamps only the attempt the sweep read
+ * (`attempt`, its hand-back time). False when it was already stamped, moved
+ * on, or is another attempt.
  */
-export const stampOverdue = async (id: string, stage: OverdueStage, told: string[], now: Date): Promise<boolean> => {
+export const stampOverdue = async (
+  id: string, stage: OverdueStage, told: string[], now: Date, attempt: Date | null = null,
+): Promise<boolean> => {
   const { status, at, told: toldColumn } = OVERDUE[stage];
+  const params: unknown[] = [id, status, now, JSON.stringify(told)];
+  let sameAttempt = '';
+  if (stage === 'result') {
+    if (!attempt) return false;
+    params.push(attempt);
+    sameAttempt = ' AND handed_back_at = $5';
+  }
   const { rows } = await requirePool().query(
     `UPDATE hand_backs SET ${at} = $3, ${toldColumn} = $4
-      WHERE id = $1 AND status = $2 AND ${at} IS NULL RETURNING id`,
-    [id, status, now, JSON.stringify(told)],
+      WHERE id = $1 AND status = $2 AND ${at} IS NULL${sameAttempt} RETURNING id`,
+    params,
   );
   return rows.length > 0;
+};
+
+/**
+ * Add people to a stage another sweep stamped first, keeping its time. The list
+ * only grows: a compare-and-set on the list as read, retried a few times.
+ */
+export const addOverdueTold = async (id: string, stage: OverdueStage, told: string[]): Promise<void> => {
+  const { at, told: toldColumn } = OVERDUE[stage];
+  const pool = requirePool();
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const { rows } = await pool.query(
+      `SELECT ${toldColumn} AS told FROM hand_backs WHERE id = $1 AND ${at} IS NOT NULL`, [id],
+    );
+    if (!rows.length) return;
+    const current: string[] = Array.isArray(rows[0].told) ? rows[0].told.map(String) : [];
+    const merged = [...new Set([...current, ...told])];
+    if (merged.length === current.length) return;
+    // eslint-disable-next-line no-await-in-loop
+    const { rows: updated } = await pool.query(
+      `UPDATE hand_backs SET ${toldColumn} = $2
+        WHERE id = $1 AND ${at} IS NOT NULL AND ${toldColumn} = $3::jsonb RETURNING id`,
+      [id, JSON.stringify(merged), JSON.stringify(rows[0].told)],
+    );
+    if (updated.length) return;
+  }
 };
 
 // The columns a transition may set, and how each is written.
@@ -410,11 +447,11 @@ export const attachHandbackDecision = async (
 
 export default {
   isAvailable, insertPlan, deleteUnposted, findById, findByIds, findBySupersedes, listForPod, listForReconcile,
-  listReceivedPending, listOverdue, stampOverdue, findAnyByIds,
+  listReceivedPending, listOverdue, stampOverdue, addOverdueTold, findAnyByIds,
   markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
 };
 module.exports = {
   isAvailable, insertPlan, deleteUnposted, findById, findByIds, findBySupersedes, listForPod, listForReconcile,
-  listReceivedPending, listOverdue, stampOverdue, findAnyByIds,
+  listReceivedPending, listOverdue, stampOverdue, addOverdueTold, findAnyByIds,
   markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
 };

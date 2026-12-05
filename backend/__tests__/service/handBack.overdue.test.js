@@ -304,6 +304,57 @@ describe('overdue hand-back cards (ADR-037 §3)', () => {
     expect((await repo.findById(id)).handbackOverdueAt).toBeNull();
   });
 
+  test('a sweep whose stamp loses to another adds its people to the record, keeping the first time', async () => {
+    const team = await teamPod();
+    const { id } = await sendPlan(team);
+    // Another sweep, which saw only Alice, stamps between this sweep's rows and
+    // its own stamp.
+    const realStamp = repo.stampOverdue;
+    const first = hoursFromNow(48.5);
+    jest.spyOn(repo, 'stampOverdue').mockImplementationOnce(async (recordId, stage, told, now, attempt) => {
+      await realStamp(recordId, stage, [String(team.alice._id)], first, attempt);
+      return realStamp(recordId, stage, told, now, attempt);
+    });
+    expect((await handBacks.sweepHandBacks(hoursFromNow(49))).overdue).toBe(0);
+    const record = await repo.findById(id);
+    expect([...record.planOverdueTold].sort()).toEqual(ids([team.alice, team.bob]));
+    expect(record.planOverdueAt.getTime()).toBe(first.getTime());
+    expect(await overdueRows()).toHaveLength(2);
+  });
+
+  test('a result stamps only the attempt the sweep read', async () => {
+    const team = await teamPod();
+    const { id, decisionId } = await sendPlan(team);
+    expect((await choose(team, decisionId)).status).toBe(200);
+    await handBack(team, id);
+    const { handedBackAt } = await repo.findById(id);
+    expect(await repo.stampOverdue(id, 'result', [String(team.bob._id)], hoursFromNow(49), hoursFromNow(1))).toBe(false);
+    expect(await repo.stampOverdue(id, 'result', [String(team.bob._id)], hoursFromNow(49), null)).toBe(false);
+    expect((await repo.findById(id)).handbackOverdueAt).toBeNull();
+    expect(await repo.stampOverdue(id, 'result', [String(team.bob._id)], hoursFromNow(49), handedBackAt)).toBe(true);
+  });
+
+  test('a result whose card is not attached yet is neither told nor stamped; once attached, it is', async () => {
+    const team = await teamPod();
+    const { id, decisionId } = await sendPlan(team);
+    expect((await choose(team, decisionId)).status).toBe(200);
+    await handBack(team, id);
+    // The card post or its attach failed and recovery hasn't run: the record
+    // carries no card id. Stamped now, an undo and a new attempt would never be
+    // listed again.
+    const realFind = repo.findById;
+    const spy = jest.spyOn(repo, 'findById').mockImplementation(async (recordId) => {
+      const found = await realFind(recordId);
+      return found && { ...found, handbackDecisionId: null };
+    });
+    expect((await handBacks.sweepHandBacks(hoursFromNow(49))).overdue).toBe(0);
+    expect(await overdueRows({ 'source.id': `${id}:result` })).toHaveLength(0);
+    spy.mockRestore();
+    expect((await repo.findById(id)).handbackOverdueAt).toBeNull();
+    expect((await handBacks.sweepHandBacks(hoursFromNow(49))).overdue).toBe(1);
+    expect(await overdueRows({ 'source.id': `${id}:result` })).toHaveLength(2);
+  });
+
   test('a row marked handled before the retry stamps stays handled, and sends nothing', async () => {
     const team = await teamPod();
     await sendPlan(team);

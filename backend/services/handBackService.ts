@@ -1117,6 +1117,11 @@ const tellOverdue = async (listed: HandBackRecord, stage: OverdueStage, now: Dat
   // A result undone and handed back again since the list is a new attempt,
   // timed from its own hand-back: this pass must not tell or stamp it.
   if (stage === 'result' && record.handedBackAt?.getTime() !== listed.handedBackAt?.getTime()) return false;
+  // A stage whose card isn't attached has nothing to rule on yet. Recovery
+  // attaches the card or undoes the submission, and only an unattached result
+  // can be undone, so an attempt this pass tells is never replaced.
+  const cardId = stage === 'plan' ? record.planDecisionId : record.handbackDecisionId;
+  if (!cardId) return false;
   const since = stage === 'plan' ? record.createdAt : record.handedBackAt;
   if (!since) return false;
   const pod = await Pod.findById(record.podId).select('_id members').lean();
@@ -1125,8 +1130,7 @@ const tellOverdue = async (listed: HandBackRecord, stage: OverdueStage, now: Dat
     .filter((id): id is string => Boolean(id))
     .filter((id) => pod && users.get(id) && !users.get(id).isBot && isListedPodMember(pod, id));
   if (told.length) {
-    const cardId = stage === 'plan' ? record.planDecisionId : record.handbackDecisionId;
-    const card = cardId ? (await decisionsById([cardId])).get(cardId) : null;
+    const card = (await decisionsById([cardId])).get(cardId) || null;
     const bot = users.get(record.authorAgentUserId);
     const agent = bot ? resolveAgentDisplayLabel(bot, String(bot.username || record.agentName)) : record.agentName;
     const reviewer = users.get(record.reviewerUserId);
@@ -1165,7 +1169,11 @@ const tellOverdue = async (listed: HandBackRecord, stage: OverdueStage, now: Dat
   const rows = await AttentionItem.find({ 'source.type': 'hand_back', 'source.id': overdueSourceId(record.id, stage) })
     .select('recipientUserId').lean();
   const holders = [...new Set<string>([...told, ...rows.map((row: any) => String(row.recipientUserId))])];
-  return repo.stampOverdue(record.id, stage, holders, now);
+  const stamped = await repo.stampOverdue(record.id, stage, holders, now, stage === 'result' ? since : null);
+  // Another sweep stamped first, perhaps before this one wrote its rows: add
+  // this pass's holders to its list, keeping its time.
+  if (!stamped) await repo.addOverdueTold(record.id, stage, holders);
+  return stamped;
 };
 
 /**
