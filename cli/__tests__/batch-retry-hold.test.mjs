@@ -1504,6 +1504,63 @@ describe('performRun — failures no wording matches get one line an hour', () =
   });
 });
 
+// A seat with no machine row reports how each turn ended, on its own token:
+// harness, version, outcome and a fixed code. The failure's text, which can
+// carry a path, an account or a key, must reach the server by no route at all.
+describe('performRun — a seat with no machine row reports its turns by code only', () => {
+  // Stands for anything private in a failure's text; it must never reach the server.
+  const MARKER = 'ZEBRA-LANTERN-0451';
+  const crash = () => new Error(`codex exited with code 101: thread main panicked reading /Users/someone/.codex/auth.json (${MARKER})`);
+  const expiredKey = () => adapterFailure('codex turn failed', `unexpected status 401 Unauthorized: Authentication Error - Expired Key (${MARKER})`);
+  const reportsIn = (post) => post.mock.calls
+    .filter(([route]) => route === '/api/agents/runtime/turn-report')
+    .map(([, body]) => body);
+  const everythingSent = (server) => JSON.stringify([server.post.mock.calls, server.get.mock.calls]);
+
+  test('a failed turn sends harness, version, outcome and no code, and none of its text reaches the server', async () => {
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const run = startRun({ spawn: jest.fn().mockRejectedValue(crash()), reportTurns: true });
+    try {
+      await drainMicrotasks();
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: null }]);
+      expect(everythingSent(server)).not.toContain(MARKER);
+      expect(everythingSent(server)).not.toMatch(/auth\.json|panicked|exited with code/);
+    } finally { run.handle.stop(); }
+  });
+
+  test('a failure the seat can name sends its code, and still none of its text', async () => {
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const run = startRun({ spawn: jest.fn().mockRejectedValue(expiredKey()), reportTurns: true });
+    try {
+      await drainMicrotasks();
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: 'login' }]);
+      expect(everythingSent(server)).not.toContain(MARKER);
+      expect(everythingSent(server)).not.toMatch(/Expired Key|Unauthorized/);
+    } finally { run.handle.stop(); }
+  });
+
+  test('a turn that completes after a failure says so', async () => {
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const spawn = jest.fn().mockRejectedValueOnce(crash()).mockResolvedValue({ text: 'here now' });
+    const run = startRun({ spawn, reportTurns: true });
+    try {
+      await drainMicrotasks();
+      await run.fireNext();
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(reportsIn(server.post).map((body) => body.outcome)).toEqual(['failed', 'completed']);
+    } finally { run.handle.stop(); }
+  });
+
+  test('a seat that reports as a machine runner, or isn\'t asked to, sends no turn report', async () => {
+    const quiet = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const run = startRun({ spawn: jest.fn().mockRejectedValue(crash()) });
+    try {
+      await drainMicrotasks();
+      expect(reportsIn(quiet.post)).toEqual([]);
+    } finally { run.handle.stop(); }
+  });
+});
+
 // F689 at the caller: the line comes again for a person who wrote after it,
 // read from the events the turn really held, on the server's clock. These run
 // performRun itself; the cantAnswerNoticeDue tests feed the decision directly

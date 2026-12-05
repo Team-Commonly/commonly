@@ -193,6 +193,7 @@ import {
   spawnFailureReason,
 } from '../lib/turn-failure-notice.js';
 import { missingHarnessHint, reportMissingHarness } from '../lib/missing-harness.js';
+import { createTurnReporter } from '../lib/turn-report.js';
 import {
   ADDRESSED_EVENT_TYPES,
   pickAdmissionEntry,
@@ -2354,6 +2355,9 @@ export const performRun = ({
   // The agent to @mention when the model provider refuses a request's content
   // (lib/content-refusal.js). Null: the refusal notice names no one.
   reportRuntime = false,
+  // A seat with no machine row (`agent attach`, a quick try) reports each turn's
+  // end on its own token instead, by code only (lib/turn-report.js).
+  reportTurns = false,
   // A listener seat (no daemon) reads the model and effort its owner
   // saved on the server before each turn. Off for daemon seats, whose daemon
   // projects the same values into `environment`.
@@ -2416,6 +2420,9 @@ export const performRun = ({
     harness: adapter.name, detect: () => adapter.detect(),
   });
   const runtimeConnected = reportRuntime ? runtimeReporter.connect() : Promise.resolve();
+  const turnReporter = !reportRuntime && reportTurns && adapter?.name
+    ? createTurnReporter({ client, harness: adapter.name, detect: () => adapter.detect?.() })
+    : null;
   const missingModelNotices = new Set();
   const handoffAgent = sanitizeHandoffAgent(refusalHandoff);
   if (refusalHandoff && !handoffAgent) {
@@ -3528,6 +3535,8 @@ export const performRun = ({
     // How long the runtime ran, for the reply receipt.
     let spawnDurationMs;
     let observedSpawn = false;
+    // The harness was started, for a seat that reports its own turns.
+    let spawnStarted = false;
     // What a failed spawn threw, read only for its fixed reason code (F370 #11).
     let spawnFailure = null;
     let commitAttribution = null;
@@ -3613,6 +3622,7 @@ export const performRun = ({
       const spawnStartedAt = Date.now();
       turn.resumedSession = Boolean(spawnCtx.sessionId);
       try {
+        spawnStarted = true;
         result = await turn.run(adapter, spawnPrompt, spawnCtx);
       } catch (spawnError) {
         spawnFailure = spawnError;
@@ -3638,6 +3648,13 @@ export const performRun = ({
         if (reportRuntime) {
           await runtimeReporter.settled(observedSpawn ? spawnCompleted ? 'completed' : 'failed' : null,
             observedSpawn && !spawnCompleted ? spawnFailureReason(spawnFailure) : null);
+        } else if (turnReporter && spawnStarted) {
+          // Fired, not awaited: a slow instance never holds the turn. The code
+          // is the only thing read from the failure.
+          turnReporter.settled({
+            outcome: spawnCompleted ? 'completed' : 'failed',
+            reason: spawnCompleted ? null : spawnFailureReason(spawnFailure),
+          });
         }
         commitAttribution?.cleanup();
       } finally {
@@ -6770,6 +6787,7 @@ Docs:
         resolveOwnProviderKey: createOwnKeyResolver({ instanceUrl: record.instanceUrl,
           machineId: record.machineId, agentName: record.agentName, instanceId: record.instanceId }),
         reportRuntime: Boolean(record.machineId || process.env.COMMONLY_MANAGED_RUNNER === '1'),
+        reportTurns: !record.machineId && process.env.COMMONLY_MANAGED_RUNNER !== '1',
         readSavedControls: !record.machineId && process.env.COMMONLY_MANAGED_RUNNER !== '1',
         standaloneMachineRun: Boolean(record.machineId) && process.env.COMMONLY_MANAGED_RUNNER !== '1',
         readGrantBrokers: !record.machineId && process.env.COMMONLY_MANAGED_RUNNER !== '1',

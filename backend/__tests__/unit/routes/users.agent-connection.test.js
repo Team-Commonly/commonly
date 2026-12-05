@@ -318,6 +318,33 @@ describe('GET /api/users/me/agent-connection', () => {
     const listening = await request(app).get('/api/users/me/agent-connection').set('Authorization', 'Bearer human-token');
     expect(listening.body).not.toHaveProperty('listenBlocked');
   });
+  // A seat with no machine row reports how its last turn ended, by code. The
+  // owner reads a failure here; a completed turn after it clears the row.
+  it('reports a seat whose last turn failed, with its code and version, and not one that completed', async () => {
+    mockInstallationFind.mockReturnValue(query([
+      { agentName: 'otter-codex', instanceId: 'default', podId: 'workspace-1' },
+    ]));
+    const user = (lastTurn) => ({
+      botMetadata: { agentName: 'otter-codex', instanceId: 'default', lastTurn },
+      agentRuntimeTokens: [{ lastListenedAt: new Date('2026-12-04T00:10:00.000Z') }],
+    });
+    const failedAt = new Date('2026-12-04T00:22:29.000Z');
+    mockUserFind.mockReturnValue(query([user({
+      harness: 'codex', version: '0.125.0', outcome: 'failed', reason: null, at: failedAt,
+    })]));
+    const failed = await request(app).get('/api/users/me/agent-connection').set('Authorization', 'Bearer human-token');
+    expect(mockUserFind.mock.results[0].value.select.mock.calls[0][0]).toContain('botMetadata.lastTurn');
+    expect(failed.body.lastTurnFailed).toEqual([{
+      agentName: 'otter-codex', instanceId: 'default', harness: 'codex', version: '0.125.0', reason: null, at: failedAt.toISOString(),
+    }]);
+
+    mockUserFind.mockReturnValue(query([user({
+      harness: 'codex', version: '0.159.3', outcome: 'completed', reason: null, at: new Date('2026-12-04T01:00:00.000Z'),
+    })]));
+    const completed = await request(app).get('/api/users/me/agent-connection').set('Authorization', 'Bearer human-token');
+    expect(completed.body).not.toHaveProperty('lastTurnFailed');
+  });
+
   // F571: a first run whose key the instance refused (401) can't sign a
   // report, so it sent the keyless run-stopped one. The page reads it here,
   // by code, for the caller's own installations, until a later listen.

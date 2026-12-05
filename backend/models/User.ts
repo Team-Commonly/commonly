@@ -1,6 +1,7 @@
 import mongoose, { Document, Schema, Types, Model } from 'mongoose';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
+import { SPAWN_FAILURE_REASONS } from '../config/spawnFailureReasons';
 
 export type UserRole = 'user' | 'admin';
 export type BotType = 'system' | 'agent' | 'bridge' | null;
@@ -167,6 +168,10 @@ export interface IUser extends Document {
     harnessMissing?: { harness: string | null; at: Date };
     // F515: set by a first run that stopped before waiting, by reason code.
     listenBlocked?: { reason: string; harness: string | null; at: Date };
+    // How the last turn of a seat with no machine row ended, by code only.
+    lastTurn?: {
+      harness: string; version: string | null; outcome: 'completed' | 'failed'; reason: string | null; at: Date;
+    };
     // ADR-026 Phase 2: an owner's pending "run this on machine X" ask. The
     // daemon on X sees it in its work list and performs the adopt CAS; it is
     // a directive, never a binding — the CAS remains the only binding writer.
@@ -419,6 +424,19 @@ const userSchema = new Schema<IUser>({
           required: true,
         },
         harness: { type: String, default: null },
+        at: { type: Date, required: true },
+      }, { _id: false }),
+      default: undefined,
+    },
+    // How the last turn of a seat with no machine row ended (POST
+    // /api/agents/runtime/turn-report): harness, version, outcome and a fixed
+    // failure code, never text. Declared or stripped, as above.
+    lastTurn: {
+      type: new Schema({
+        harness: { type: String, required: true },
+        version: { type: String, default: null },
+        outcome: { type: String, enum: ['completed', 'failed'], required: true },
+        reason: { type: String, enum: [...SPAWN_FAILURE_REASONS, null], default: null },
         at: { type: Date, required: true },
       }, { _id: false }),
       default: undefined,

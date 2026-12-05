@@ -188,7 +188,7 @@ router.get('/me/agent-connection', agentConnectionReadLimit, auth, async (req: a
       .select(
         'botMetadata.agentName botMetadata.instanceId '
         + 'agentRuntimeTokens.lastUsedAt agentRuntimeTokens.lastListenedAt botMetadata.harnessMissing '
-        + 'botMetadata.listenBlocked',
+        + 'botMetadata.listenBlocked botMetadata.lastTurn',
       )
       .lean();
 
@@ -213,6 +213,11 @@ router.get('/me/agent-connection', agentConnectionReadLimit, auth, async (req: a
     const listenBlocked: {
       agentName: string; instanceId: string; reason: string; harness: string | null; at: string;
     }[] = [];
+    // A seat with no machine row whose last turn failed, by code and version
+    // (POST /api/agents/runtime/turn-report). A completed turn replaces it.
+    const lastTurnFailed: {
+      agentName: string; instanceId: string; harness: string; version: string | null; reason: string | null; at: string;
+    }[] = [];
     // F571: each identity's latest listen, for the run-stopped rows below.
     const listenByIdentity = new Map<string, Date>();
     for (const agentUser of agentUsers || []) {
@@ -235,6 +240,19 @@ router.get('/me/agent-connection', agentConnectionReadLimit, auth, async (req: a
           instanceId: (identity as any).instanceId,
           harness: typeof missing.harness === 'string' ? missing.harness : null,
           at: missingAt.toISOString(),
+        });
+      }
+      const lastTurn = (agentUser.botMetadata as any)?.lastTurn;
+      const lastTurnAt = lastTurn?.at ? new Date(lastTurn.at) : null;
+      if (lastTurn?.outcome === 'failed' && typeof lastTurn.harness === 'string'
+        && lastTurnAt && !Number.isNaN(lastTurnAt.getTime())) {
+        lastTurnFailed.push({
+          agentName: (identity as any).agentName,
+          instanceId: (identity as any).instanceId,
+          harness: lastTurn.harness,
+          version: typeof lastTurn.version === 'string' ? lastTurn.version : null,
+          reason: typeof lastTurn.reason === 'string' ? lastTurn.reason : null,
+          at: lastTurnAt.toISOString(),
         });
       }
       const blocked = (agentUser.botMetadata as any)?.listenBlocked;
@@ -305,6 +323,7 @@ router.get('/me/agent-connection', agentConnectionReadLimit, auth, async (req: a
       ...(harnessMissing.length ? { harnessMissing } : {}),
       ...(listenBlocked.length ? { listenBlocked } : {}),
       ...(runStopped.length ? { runStopped } : {}),
+      ...(lastTurnFailed.length ? { lastTurnFailed } : {}),
     });
   } catch (error) {
     console.error('Error reading agent connection status:', error);

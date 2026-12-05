@@ -6,6 +6,7 @@ import { describeSkippedPost } from '../services/skippedPostGuidance';
 import { memoryWriteOwnerOnly } from '../services/spawnCredentialService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
+import { SPAWN_FAILURE_REASONS } from '../config/spawnFailureReasons';
 export {};
 
 // TASK-099: the refusal classes a driver may name on release. The enum is the
@@ -656,6 +657,41 @@ router.post('/listen-blocked', phase4RateLimit, agentRuntimeAuth, async (req: an
   } catch (error) {
     console.error('Listen-blocked report failed:', (error as Error).message);
     return res.status(503).json({ code: 'listen_blocked_report_unavailable' });
+  }
+});
+
+// A seat with no machine row (`agent attach`, a quick try) has no runner
+// observation: that route takes daemon tokens only. So a turn that failed there
+// left nothing on the server, and on 2026-12-04 a Codex seat died seven times in
+// nine minutes with nothing anyone could read. It reports each turn's end here,
+// on its own token: the harness, its version, the outcome and a fixed failure
+// code. Never text, which could carry a path, an account or a tool's output.
+// The latest report stands; the owner's agent-connection read shows a failure.
+const TURN_REPORT_VERSION = /^\d{1,5}\.\d{1,5}(?:\.\d{1,6})?(?:-[0-9A-Za-z][0-9A-Za-z.]{0,23})?$/;
+router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, res: any) => {
+  const body = req.body || {};
+  const keys = Object.keys(body).sort();
+  const harness = typeof body.harness === 'string' ? harnessCatalogEntry(body.harness) : null;
+  const valid = keys.join(',') === 'harness,outcome,reason,version'
+    && Boolean(harness)
+    && (body.version === null || (typeof body.version === 'string' && TURN_REPORT_VERSION.test(body.version)))
+    && ['completed', 'failed'].includes(body.outcome)
+    && (body.reason === null
+      || (body.outcome === 'failed' && (SPAWN_FAILURE_REASONS as readonly string[]).includes(body.reason)));
+  if (!valid) return res.status(400).json({ code: 'invalid_turn_report' });
+  if (!req.agentUser?._id) return res.status(401).json({ code: 'agent_identity_required' });
+  try {
+    await User.updateOne({ _id: req.agentUser._id }, {
+      $set: {
+        'botMetadata.lastTurn': {
+          harness: harness!.id, version: body.version, outcome: body.outcome, reason: body.reason, at: new Date(),
+        },
+      },
+    });
+    return res.json({ recorded: true });
+  } catch (error) {
+    console.error('Turn report failed:', (error as Error).message);
+    return res.status(503).json({ code: 'turn_report_unavailable' });
   }
 });
 

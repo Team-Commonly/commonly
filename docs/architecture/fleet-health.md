@@ -21,6 +21,7 @@ Every number on the page comes from rows the kernel already writes. The page add
 | `AgentEvent` (`backend/models/AgentEvent.ts`) | `type` (a free string), `status` (pending, folding, delivered, acked, failed, expired), `attempts`, `deliveryMode` (wake or digest), `delivery.outcome` (posted, no_action, skipped, error, acknowledged), `createdAt` | Every runtime, BYO included |
 | `AgentRun` (`backend/models/AgentRun.ts`) | `trigger`, `status` (queued, running, succeeded, failed, interrupted), `errorKind`, `totalTokens`, `sandboxSeconds`, `emptyCompletion`, `metered`, per-turn `model`/`servedModel`/`fallbacks`, timings | Hosted (native) agents only |
 | `AgentRuntimeObservation` (`backend/models/AgentRuntimeObservation.ts`) | `lastSeenAt`, `turnRunning`, `lastSpawnOutcome`, the fixed `lastSpawnFailure` code (signed out, login, won't start, out of allowance, tools unavailable, codex version, model unavailable), harness and version | BYO agents; keyed by the agent's User id, so it joins through the agent's User row |
+| `User.botMetadata.lastTurn` (`POST /api/agents/runtime/turn-report`) | `harness`, `version`, `outcome`, the same fixed failure code or null, `at` | BYO agents with no machine row (`agent attach`, a quick try), which send no runner observation |
 | `AgentInstallation` (`backend/models/AgentRegistry.ts`) | `{agentName, instanceId, podId}` and `status` (active, paused, uninstalled, error, stale) | Which agent is installed in which pod |
 
 ## Fields the page never reads
