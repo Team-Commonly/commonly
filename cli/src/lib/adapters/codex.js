@@ -1213,6 +1213,24 @@ export const codexAuthKind = async (operatorHome, source = {}) => {
   return mode === 'apikey' ? 'apikey' : 'login';
 };
 
+// F662: what this seat's turns run on, for the account guard, which keeps its
+// warning off a seat on an API key. 'key' only when codexAuthKind says
+// 'apikey' and no keyring login can win over it: a login Codex keeps in the
+// keyring leaves no auth.json, and codex prefers a stored login to an
+// OPENAI_API_KEY in the env, so with no auth.json and a keyring store that
+// reads as a login. A public seat's CODEX_API_KEY proxy route is not read
+// here, so such a seat with a ChatGPT auth.json still reads as a login. A
+// warning said on a key costs one line, and one left out on a login is the
+// case the guard is for.
+export const codexTurnCredential = async (ctx = {}) => {
+  const source = ctx.env || process.env;
+  const home = operatorCodexHome(ctx);
+  if (await codexAuthKind(home, source) !== 'apikey') return 'login';
+  if (await statOrNull(join(home, 'auth.json'))) return 'key';
+  const config = await readFile(join(home, 'config.toml'), 'utf8').catch(() => '');
+  return KEYRING_STORE.test(topLevelToml(config)) ? 'login' : 'key';
+};
+
 // The F188 route leaves the key in codex's own environment. With
 // CODEX_API_KEY in the seat's environment (codex's own name for an exec key),
 // the key stays on the host behind the per-turn loopback proxy, as a Claude
@@ -2080,6 +2098,8 @@ export default {
   // attached Codex agent and a cloud-hosted Codex agent share the same
   // `runtimeType` and differ only on `host`.
   runtimeType: 'codex',
+  // F662: 'key' or 'login', for the account guard's warning.
+  turnCredential: codexTurnCredential,
 
   inventory: codexRuntimeInventory,
 

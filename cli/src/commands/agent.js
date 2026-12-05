@@ -4120,6 +4120,22 @@ export const performRun = ({
   const judgeAccountUse = async (events, eventPodId, { settled = new Set() } = {}) => {
     if (!ACCOUNT_BOUND_ADAPTERS.has(adapter.name)) return events.map(() => ({ verdict: 'run', facts: null }));
     let fallback = null;
+    // A seat on an API key already runs the way the warning advises, so it
+    // isn't warned. Its refusals stand: a stranger's turn on the owner's key
+    // is still the owner's bill (docs/agents/byo-account-use.md). Read once per
+    // call, only when a verdict warns; an adapter that can't say, or a read
+    // that fails, keeps the warning.
+    let onKey = null;
+    const runsOnKey = async () => {
+      if (onKey === null) {
+        try {
+          onKey = (await adapter.turnCredential?.({ env: process.env })) === 'key';
+        } catch {
+          onKey = false;
+        }
+      }
+      return onKey;
+    };
     const judged = [];
     for (const event of events) {
       let facts = factsFromStamp(event);
@@ -4139,6 +4155,8 @@ export const performRun = ({
       }
       let verdict = accountUseVerdict({ event, adapterName: adapter.name, facts });
       if (verdict === 'defer' && settled.has(event)) verdict = 'refuse';
+      // eslint-disable-next-line no-await-in-loop
+      if (verdict === 'warn' && await runsOnKey()) verdict = 'run';
       if (verdict === 'defer') {
         const cause = fallback?.readError;
         throw Object.assign(
