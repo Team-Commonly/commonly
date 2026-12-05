@@ -959,11 +959,16 @@ body.modern-ui.v2-canvas {
 }
 
 /* The rail's account and feedback menus (V2RailMenu): fixed beside their
-   button, placed by the component and kept inside the viewport. */
+   button, placed by the component and kept inside the viewport. On a viewport
+   shorter than the menu, the cap (16px from each edge, as the placement keeps)
+   and the scroll keep the lower items reachable. 100vh, then 100dvh. */
 .v2-rail-menu {
   position: fixed;
   z-index: 130;
-  overflow: hidden;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow-x: hidden;
+  overflow-y: auto;
   border: 1px solid var(--v2-border);
   border-radius: var(--v2-radius-lg);
   background: var(--v2-surface);
