@@ -4134,6 +4134,9 @@ export const performRun = ({
             environment: seatEnvironment,
             hostUnconfined: hostUnconfined === true || codexUnconfined === true,
             platform: process.platform,
+            // Where a Linux private Codex seat's own home is (F450).
+            agentName,
+            seatKey: stateKey,
           })) === 'key';
         } catch {
           onKey = false;

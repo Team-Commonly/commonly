@@ -504,7 +504,8 @@ export const privateCodexHomePath = (ctx) => {
 // path and leaves no auth.json, so a seat in a home of its own can't reach it.
 // Said once per process per home, at the first turn.
 const keyringLoginNoted = new Set();
-const KEYRING_STORE = /^\s*cli_auth_credentials_store\s*=\s*["'](keyring|auto)["']/m;
+// TOML lets the key be quoted too ("cli_auth_credentials_store" = "keyring").
+const KEYRING_STORE = /^\s*(["']?)cli_auth_credentials_store\1\s*=\s*["'](?<store>keyring|auto)["']/m;
 // Only the keys above the first table header are the top level.
 const topLevelToml = (text) => text.split(/^\s*\[/m)[0];
 const noteKeyringLogin = async (source, home) => {
@@ -512,7 +513,7 @@ const noteKeyringLogin = async (source, home) => {
   keyringLoginNoted.add(home);
   if (await statOrNull(join(source, 'auth.json'))) return;
   const config = await readFile(join(source, 'config.toml'), 'utf8').catch(() => '');
-  const store = topLevelToml(config).match(KEYRING_STORE)?.[1];
+  const store = topLevelToml(config).match(KEYRING_STORE)?.groups?.store;
   if (!store) return;
   process.stderr.write(`[codex] this agent runs from a Codex home of its own (${home}). Your config.toml `
     + `sets cli_auth_credentials_store = "${store}" and there is no auth.json to link, so a login kept in `
@@ -1218,17 +1219,48 @@ export const codexAuthKind = async (operatorHome, source = {}) => {
 // 'apikey' and no keyring login can win over it: with a keyring or auto
 // store codex reads the keyring first, and a login kept there leaves no
 // auth.json (or leaves an older one beside it), so that store reads as a
-// login whatever auth.json says. Known gaps, both read as a login and so
-// keep the warning: a public seat's CODEX_API_KEY proxy route beside a
-// ChatGPT auth.json, and an auth.json a Linux private seat's Codex wrote in
-// its own home, which this reads past for the operator's. A warning said on a
-// key costs one line, and one left out on a login is the case the guard is for.
+// login whatever auth.json says.
+//
+// Each file is read where the seat's Codex will read it. A Linux private seat
+// runs from a home of its own (F445, the spawn's `ownPrivateHome`): a file its
+// Codex wrote there is kept, and every link there is pointed back at the
+// shared home before the turn (preparePrivateCodexHome). So its own file wins,
+// and a link or no entry means the shared home's file.
+//
+// Anything that can't be settled reads as a login and keeps the warning: a
+// read that fails for any reason but absence, and a private seat whose home
+// can't be placed. So does one known case on a key: a seat on CODEX_API_KEY
+// alone (the proxy route), which leaves no auth.json. A warning said on a key
+// costs one line, and one left out on a login is the case the guard is for.
+const ABSENT = new Set(['ENOENT', 'ENOTDIR']);
 export const codexTurnCredential = async (ctx = {}) => {
   const source = ctx.env || process.env;
-  const home = operatorCodexHome(ctx);
-  if (await codexAuthKind(home, source) !== 'apikey') return 'login';
-  const config = await readFile(join(home, 'config.toml'), 'utf8').catch(() => '');
-  return KEYRING_STORE.test(topLevelToml(config)) ? 'login' : 'key';
+  const platform = ctx.platform || ctx._platform || process.platform;
+  const shared = operatorCodexHome(ctx);
+  let own = null;
+  if (platform === 'linux' && normalizeSandboxTrust(ctx.environment?.sandbox)?.trust !== 'public'
+    && !codexTrustedPerimeter(source) && ctx.hostUnconfined !== true) {
+    try {
+      own = privateCodexHomePath({ ...ctx, _platform: platform });
+    } catch {
+      return 'login';
+    }
+  }
+  try {
+    const homeOf = async (name) => {
+      if (!own) return shared;
+      const stat = await statOrNull(join(own, name));
+      return stat && !stat.isSymbolicLink() ? own : shared;
+    };
+    if (await codexAuthKind(await homeOf('auth.json'), source) !== 'apikey') return 'login';
+    const config = await readFile(join(await homeOf('config.toml'), 'config.toml'), 'utf8').catch((error) => {
+      if (ABSENT.has(error?.code)) return '';
+      throw error;
+    });
+    return KEYRING_STORE.test(topLevelToml(config)) ? 'login' : 'key';
+  } catch {
+    return 'login';
+  }
 };
 
 // The F188 route leaves the key in codex's own environment. With

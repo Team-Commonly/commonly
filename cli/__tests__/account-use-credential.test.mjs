@@ -12,7 +12,7 @@ const claude = await import('../src/lib/adapters/claude.js');
 const codex = await import('../src/lib/adapters/codex.js');
 
 const { claudeTurnCredential } = claude;
-const { codexTurnCredential } = codex;
+const { codexTurnCredential, privateCodexHomePath } = codex;
 
 describe('claudeTurnCredential', () => {
   test('an ANTHROPIC_API_KEY alone is a key', () => {
@@ -82,7 +82,9 @@ describe('codexTurnCredential', () => {
   afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
 
   const write = (name, text) => fs.writeFileSync(path.join(home, name), text);
-  const kind = (env = {}) => codexTurnCredential({ env: { CODEX_HOME: home, ...env } });
+  // A Mac seat runs from the shared home whatever its trust, so these read it
+  // on any CI host; the Linux private home has its own describe below.
+  const kind = (env = {}) => codexTurnCredential({ env: { CODEX_HOME: home, ...env }, platform: 'darwin' });
 
   test('an auth.json in API key mode is a key', async () => {
     write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
@@ -120,6 +122,22 @@ describe('codexTurnCredential', () => {
     await expect(kind()).resolves.toBe('key');
   });
 
+  test('a quoted store key counts too', async () => {
+    write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
+    write('config.toml', '"cli_auth_credentials_store" = "keyring"\n');
+    await expect(kind()).resolves.toBe('login');
+    write('config.toml', "'cli_auth_credentials_store' = 'auto'\n");
+    await expect(kind()).resolves.toBe('login');
+  });
+
+  test('a config.toml that can\'t be read is a login, and a missing one is no store', async () => {
+    write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
+    await expect(kind()).resolves.toBe('key');
+    // A folder where the file should be: the read fails, but not as absence.
+    fs.mkdirSync(path.join(home, 'config.toml'));
+    await expect(kind()).resolves.toBe('login');
+  });
+
   test('a keyring store set only inside a table is not the top-level store', async () => {
     write('config.toml', '[profiles.other]\ncli_auth_credentials_store = "keyring"\n');
     await expect(kind({ OPENAI_API_KEY: 'k-test' })).resolves.toBe('key');
@@ -136,5 +154,55 @@ describe('codexTurnCredential', () => {
 
   test('the adapter answers the guard with it', () => {
     expect(codex.default.turnCredential).toBe(codexTurnCredential);
+  });
+
+  // F445: a Linux private seat runs from a Codex home of its own, which keeps
+  // a file its Codex wrote there and links the rest from the shared home.
+  describe('a Linux private seat, from its own home', () => {
+    let state;
+    let ctx;
+    let own;
+    beforeEach(() => {
+      state = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-codex-state-'));
+      ctx = {
+        env: { CODEX_HOME: home, XDG_STATE_HOME: state },
+        platform: 'linux',
+        seatKey: 'seat-a',
+        environment: { sandbox: { trust: 'private' } },
+      };
+      own = privateCodexHomePath({ ...ctx, _platform: 'linux' });
+      fs.mkdirSync(own, { recursive: true });
+      write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
+    });
+    afterEach(() => fs.rmSync(state, { recursive: true, force: true }));
+
+    const writeOwn = (name, text) => fs.writeFileSync(path.join(own, name), text);
+
+    test('a ChatGPT login its Codex kept there wins over the shared home\'s API key', async () => {
+      writeOwn('auth.json', JSON.stringify({ auth_mode: 'chatgpt' }));
+      await expect(codexTurnCredential(ctx)).resolves.toBe('login');
+    });
+
+    test('a keyring store in its own config.toml wins too', async () => {
+      writeOwn('config.toml', 'cli_auth_credentials_store = "keyring"\n');
+      await expect(codexTurnCredential(ctx)).resolves.toBe('login');
+    });
+
+    test('with no file of its own, or a link, the shared home\'s key counts', async () => {
+      await expect(codexTurnCredential(ctx)).resolves.toBe('key');
+      fs.symlinkSync(path.join(home, 'auth.json'), path.join(own, 'auth.json'));
+      await expect(codexTurnCredential(ctx)).resolves.toBe('key');
+    });
+
+    test('a public seat runs from the shared home, so its key counts', async () => {
+      writeOwn('auth.json', JSON.stringify({ auth_mode: 'chatgpt' }));
+      await expect(codexTurnCredential({ ...ctx, environment: { sandbox: { trust: 'public' } } })).resolves.toBe('key');
+    });
+
+    test('a home that can\'t be placed reads as a login', async () => {
+      // A state folder under ~/.commonly is refused (stateHomeUnderCommonly).
+      const placed = { ...ctx, _homeDir: state, env: { ...ctx.env, XDG_STATE_HOME: path.join(state, '.commonly', 'state') } };
+      await expect(codexTurnCredential(placed)).resolves.toBe('login');
+    });
   });
 });

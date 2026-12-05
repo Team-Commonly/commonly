@@ -96,7 +96,7 @@ const mention = ({
 const run = async ({
   events, adapterName = 'claude', installations = null, claimed = true,
   environment = { model: 'm', sandbox: { trust: 'public' } }, workspacePath, podMessages = false, failAcks = false,
-  detectBwrapImpl, inboxBatchLimit, turnCredential,
+  detectBwrapImpl, inboxBatchLimit, turnCredential, hostUnconfined, codexUnconfined,
 }) => {
   let polls = 0;
   let reads = 0;
@@ -137,6 +137,8 @@ const run = async ({
     },
     agentName: 'seat',
     environment,
+    ...(hostUnconfined !== undefined ? { hostUnconfined } : {}),
+    ...(codexUnconfined !== undefined ? { codexUnconfined } : {}),
     ...(workspacePath ? { workspacePath } : {}),
     log: (line) => logs.push(String(line)),
     retryJitterRatio: 0,
@@ -276,7 +278,19 @@ describe('a seat on an API key', () => {
       environment: expect.objectContaining({ sandbox: { trust: 'public' } }),
       hostUnconfined: false,
       platform: process.platform,
+      agentName: 'seat',
+      seatKey: 'seat',
     }));
+  });
+
+  test('tells the adapter when the host runs the seat unconfined, either way it was opted out', async () => {
+    for (const opts of [{ hostUnconfined: true }, { codexUnconfined: true }]) {
+      const turnCredential = jest.fn(() => 'key');
+      // eslint-disable-next-line no-await-in-loop
+      await run({ events: [mention({ pod: TEAM })], turnCredential, ...opts });
+      expect(turnCredential).toHaveBeenCalledWith(expect.objectContaining({ hostUnconfined: true }));
+      fs.rmSync(path.join(sessionsTmpDir, '.commonly'), { recursive: true, force: true });
+    }
   });
 
   test('reads the credential once for a page of warned events, and not at all for the owner', async () => {
