@@ -4798,6 +4798,9 @@ export const performRun = ({
           ...entry.event,
           _id: `batch-${entry.event._id}`,
           type: 'inbox.batch',
+          // The one event this turn carries, so a line that judges each event
+          // judges this one by its own type: a greeting counts as waiting (F697).
+          turnEvents: [entry.event],
           payload: {
             ...entry.event.payload,
             batchEventIds: [String(entry.event._id)],

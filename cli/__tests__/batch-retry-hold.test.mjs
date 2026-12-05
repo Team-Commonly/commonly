@@ -433,6 +433,21 @@ describe('performRun — a failure the seat can\'t retry its way out of tells th
       } finally { run.handle.stop(); }
     });
 
+    test('a greeting run alone after a content refusal still tells the pod a refused route', async () => {
+      const server = fakeServer({
+        pages: [[greeting(), makeEvent('evt-m', 'morning all', { type: 'message.posted' })]],
+      });
+      const spawn = jest.fn()
+        .mockRejectedValueOnce(new Error('codex turn failed: This content was flagged for possible cybersecurity risk'))
+        .mockResolvedValue({ text: '', upstream: { status: 401, detail: 'expired' } });
+      const run = startRun({ spawn });
+      try {
+        await drainMicrotasks();
+        expect(spawn.mock.calls.length).toBeGreaterThan(1);
+        expect(noticesIn(server.post)).toHaveLength(1);
+      } finally { run.handle.stop(); }
+    });
+
     test('a message nobody addressed to the seat still gets no line', async () => {
       const server = fakeServer({ pages: [[makeEvent('evt-m', 'morning all', { type: 'message.posted' })]] });
       const spawn = jest.fn().mockRejectedValue(publicCodexVersionError({ found: '0.149.1', required: '0.159.3' }));
