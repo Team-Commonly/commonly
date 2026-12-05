@@ -5270,8 +5270,21 @@ body.modern-ui.v2-canvas {
 /* Mention token: wash + cobalt (ux-lead 64476 (7)); the row tint stays. */
 
 /* Jump pill: white, #dde0e6 border, r14, ink 13/600, cobalt count (walk-3 miss 58). */
-/* Rail badge (66390): the exact count at any size — 118 reads as 118. Mono, bordered, cobalt, no clip. */
-.v2-rail__item-icon .MuiBadge-badge {
+/* Rail badge (66390): the exact count at any size — 118 reads as 118. Mono, bordered, cobalt, no clip.
+   Plain markup since MUI's Badge left the rail: the wrapper anchors the count to the icon. */
+.v2-rail__badge {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+.v2-rail__item-icon .v2-rail__badge-count {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
   top: -7px;
   right: -14px;
   height: 15px;
@@ -5283,12 +5296,11 @@ body.modern-ui.v2-canvas {
   box-shadow: 0 0 0 2px var(--v2-shell-bg);
   color: var(--v2-on-ink);
   font: 600 11px/15px var(--v2-font-mono);
-  transform: none;
   white-space: nowrap;
 }
 /* TASK-363: only the Activity badge is offset inward. Three-digit counts (230,
    1234) overflowed the rail at -14px; the other rail badges keep the base offset. */
-.v2-rail__item-icon .v2-rail__badge--activity .MuiBadge-badge {
+.v2-rail__item-icon .v2-rail__badge--activity .v2-rail__badge-count {
   right: -6px;
 }
 /* Public Privacy and Terms pages (TASK-530). Outside .v2-root, so no root-scoped selectors. */
