@@ -291,7 +291,7 @@ describe('requirePgConfigured (ADR-034 D6)', () => {
   it('refuses to start an instance with no PG_HOST, and says how to fix it', () => {
     expect(() => requirePgConfigured({})).toThrow(/PostgreSQL is required/);
     expect(() => requirePgConfigured({ PG_HOST: '' })).toThrow(/PG_HOST/);
-    expect(() => requirePgConfigured({ PG_HOST: '   ' })).toThrow(/backfill:local-messages/);
+    expect(() => requirePgConfigured({ PG_HOST: '   ' })).toThrow(/node dist\/scripts\/backfill-local-messages-to-pg\.js/);
   });
 
   it('lets an instance with PG_HOST start', () => {
