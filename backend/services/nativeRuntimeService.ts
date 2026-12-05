@@ -3746,11 +3746,20 @@ export async function runAgent(
         ...servedModelOf(llmResponse, responseHeaders),
       };
       // F695: the call counts against the spend cap now, not when its tools
-      // finish. Without its text: a refusal keeps none.
+      // finish. Without its text: a refusal keeps none. If it can't be saved,
+      // a capped run stops here rather than go on unseen by other runs' counts
+      // (it fails closed, as a failed count does); the run's last save records
+      // the call.
       run.turns.push({ ...turn, llmResponseText: undefined, toolCalls: [] });
       try {
         await run.save();
       } catch (err) {
+        if (spendCap !== null) {
+          run.status = 'failed';
+          run.errorKind = 'spend_cap_check_failed';
+          run.errorMessage = `returned model call not recorded (failing closed): ${(err as Error).message}`;
+          break;
+        }
         console.warn('[native-runtime] returned call not saved yet; its round saves it:', (err as Error).message);
       }
 

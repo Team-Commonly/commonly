@@ -461,6 +461,31 @@ describe('during a run', () => {
     expect(saved.turns[0].toolCalls.map((tc) => tc.name)).toEqual(['commonly_read_memory']);
   });
 
+  test('a returned call that cannot be saved stops a capped run before its tools run', async () => {
+    // eslint-disable-next-line global-require
+    const AgentMemory = require('../../models/AgentMemory');
+    const tool = jest.spyOn(AgentMemory, 'findOne');
+    // The save right after the call returns fails, while a count by another run
+    // would succeed: the call can't be left unseen while the run goes on.
+    script = [
+      {
+        ...toolRound([call('c1', 'commonly_read_memory')], promptFor(0.01)),
+        before: () => { jest.spyOn(AgentRun.prototype, 'save').mockRejectedValueOnce(new Error('mongo blip')); },
+      },
+      textRound('Never asked.', 10),
+    ];
+    const result = await runAgent(install({ spendCapUsdPerDay: 5 }), ask());
+    expect(result).toMatchObject({ status: 'failed', errorKind: 'spend_cap_check_failed' });
+    expect(tool).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(1);
+    expect(await agentPosts()).toEqual([HOSTED_RUN_FAILED_LINE]);
+    // The run's last save records the call, so other runs count it from then.
+    const saved = await AgentRun.findById(result.runId).lean();
+    expect(saved.turns).toHaveLength(1);
+    expect(await agentSpendForDay({ agentName: 'cap-agent', instanceId: 'default', userId: String(owner._id) }))
+      .toBeCloseTo(0.01, 6);
+  });
+
   test('a search counts toward the cap on the day its run started', async () => {
     mockSearch.on = true;
     // 0.01 + 0.01 for the next call, plus the search's 0.012, passes 0.03.
