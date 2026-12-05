@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
-import { Popover } from '@mui/material';
+import React, { useCallback, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../../context/AuthContext';
 import V2Avatar from './V2Avatar';
+import V2RailMenu from './V2RailMenu';
 import { ShellGlyph } from '../icons/glyphs';
 
 const V2AccountMenu: React.FC = () => {
@@ -11,10 +11,9 @@ const V2AccountMenu: React.FC = () => {
   const navigate = useNavigate();
   const { currentUser, logout } = useAuth();
   const [anchorEl, setAnchorEl] = useState<HTMLButtonElement | null>(null);
-  const v2Root = anchorEl?.closest('.v2-root') as HTMLElement | null;
   const open = Boolean(anchorEl);
 
-  const close = () => setAnchorEl(null);
+  const close = useCallback(() => setAnchorEl(null), []);
   const go = (path: string) => {
     navigate(path);
     close();
@@ -28,7 +27,7 @@ const V2AccountMenu: React.FC = () => {
         aria-label={t('common.account.open')}
         aria-expanded={open}
         aria-controls={open ? 'v2-account-options' : undefined}
-        onClick={(event) => setAnchorEl(event.currentTarget)}
+        onClick={(event) => setAnchorEl(anchorEl ? null : event.currentTarget)}
         title={t('common.account.label')}
       >
         <V2Avatar
@@ -39,15 +38,7 @@ const V2AccountMenu: React.FC = () => {
           seed={currentUser?._id || currentUser?.id}
         />
       </button>
-      <Popover
-        open={open}
-        anchorEl={anchorEl}
-        onClose={close}
-        container={v2Root || undefined}
-        anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
-        transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
-        PaperProps={{ className: 'v2-account-menu__popover', elevation: 0 }}
-      >
+      <V2RailMenu anchor={anchorEl} onClose={close} className="v2-account-menu__popover">
         <nav id="v2-account-options" className="v2-account-menu__list" aria-label={t('common.account.label')}>
           <button type="button" className="v2-account-menu__item" onClick={() => go('/v2/settings')}>
             <ShellGlyph name="person" />
@@ -62,7 +53,7 @@ const V2AccountMenu: React.FC = () => {
             <span>{t('common.account.signOut')}</span>
           </button>
         </nav>
-      </Popover>
+      </V2RailMenu>
     </>
   );
 };

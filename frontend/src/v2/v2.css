@@ -958,15 +958,21 @@ body.modern-ui.v2-canvas {
   pointer-events: none;
 }
 
-.v2-root .v2-account-menu__popover.MuiPaper-root {
-  min-width: 190px;
-  margin-left: 8px;
+/* The rail's account and feedback menus (V2RailMenu): fixed beside their
+   button, placed by the component and kept inside the viewport. */
+.v2-rail-menu {
+  position: fixed;
+  z-index: 130;
   overflow: hidden;
   border: 1px solid var(--v2-border);
   border-radius: var(--v2-radius-lg);
   background: var(--v2-surface);
   color: var(--v2-text-primary);
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+}
+
+.v2-account-menu__popover {
+  min-width: 190px;
 }
 
 .v2-account-menu__list {
@@ -1009,15 +1015,8 @@ body.modern-ui.v2-canvas {
   color: var(--v2-text-tertiary);
 }
 
-.v2-root .v2-feedback-menu__popover.MuiPaper-root {
+.v2-feedback-menu__popover {
   min-width: 210px;
-  margin-left: 8px;
-  overflow: hidden;
-  border: 1px solid var(--v2-border);
-  border-radius: var(--v2-radius-lg);
-  background: var(--v2-surface);
-  color: var(--v2-text-primary);
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
 }
 
 .v2-feedback-menu__list {
