@@ -93,6 +93,10 @@ const NATIVE_RUNNER_LEASE_ID = 'native-turn-runner';
 // (TASK-656). 686 retirements of every type took 7 days, so 50 per 10-minute
 // pass keeps up with any realistic backlog.
 const UNANSWERED_MENTION_BATCH = 50;
+// F690: pages of requeued rows read per pass looking for a stopped agent's.
+// Rows of a live seat, a push webhook or an agent gone from the pod are read
+// and skipped, so ten pages keep a few busy agents from hiding a stopped one.
+const REQUEUED_NOTICE_PAGES = 10;
 // Agents read per pass when retiring MCP-only first_contacts (a few dozen today).
 const MCP_ONLY_AGENT_BATCH = 500;
 const ABANDONED_RUN_MINUTES = 30;
@@ -1357,9 +1361,18 @@ class AgentEventService {
     };
     const released = await AgentEvent.find({ ...unclaimed, releasedAt: { $ne: null } })
       .sort({ updatedAt: 1 }).limit(UNANSWERED_MENTION_BATCH).lean() as EventDoc[];
-    const requeued = await AgentEvent.find({ ...unclaimed, releasedAt: null })
-      .sort({ updatedAt: 1 }).limit(UNANSWERED_MENTION_BATCH).lean() as EventDoc[];
-    const waiting = [...released, ...await this.abandonedByStoppedListeners(requeued)];
+    const abandoned: EventDoc[] = [];
+    const stopped = new Map<string, boolean>();
+    for (let page = 0; page < REQUEUED_NOTICE_PAGES && abandoned.length < UNANSWERED_MENTION_BATCH; page += 1) {
+      // eslint-disable-next-line no-await-in-loop -- pages in order, bounded above
+      const rows = await AgentEvent.find({ ...unclaimed, releasedAt: null })
+        .sort({ updatedAt: 1, _id: 1 }).skip(page * UNANSWERED_MENTION_BATCH)
+        .limit(UNANSWERED_MENTION_BATCH).lean() as EventDoc[];
+      // eslint-disable-next-line no-await-in-loop
+      abandoned.push(...await this.abandonedByStoppedListeners(rows, stopped));
+      if (rows.length < UNANSWERED_MENTION_BATCH) break;
+    }
+    const waiting = [...released, ...abandoned.slice(0, UNANSWERED_MENTION_BATCH)];
     let noticed = 0;
     for (const event of waiting) {
       // eslint-disable-next-line no-await-in-loop -- bounded by UNANSWERED_MENTION_BATCH
@@ -1398,14 +1411,17 @@ class AgentEventService {
 
   /**
    * F690: the requeued rows whose agent has stopped listening in that pod, one
-   * reach read per agent and pod. A read that fails counts as still listening:
-   * the row waits for the next pass rather than draw a line that may be false.
+   * reach read per agent and pod (`stopped` carries them across a pass's
+   * pages). A read that fails counts as still listening: the row waits for the
+   * next pass rather than draw a line that may be false.
    */
-  private static async abandonedByStoppedListeners(rows: EventDoc[]): Promise<EventDoc[]> {
+  private static async abandonedByStoppedListeners(
+    rows: EventDoc[],
+    stopped: Map<string, boolean>,
+  ): Promise<EventDoc[]> {
     if (!rows.length) return [];
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     const { agentReach } = require('./neverConnectedMentionService');
-    const stopped = new Map<string, boolean>();
     const abandoned: EventDoc[] = [];
     for (const row of rows) {
       const agentName = String(row.agentName || '');

@@ -95,7 +95,8 @@ terminal, a killed laptop) leaves the row `delivered`. The requeue puts it back
 to `pending` and clears any release stamp, so before F690 the pass above never
 read it. On 2026-11-30 three mentions to a Codex seat that had stopped sat with
 no line, due for one only at the 168-hour expiry. The notice pass now reads
-these rows in a batch of their own, with the same filters (a person's message,
+these rows in batches of their own, paging past the rows it skips (up to ten
+pages a pass, so a busy agent's rows can't hide a stopped one's), with the same filters (a person's message,
 within 24 hours, claimed at least once and below the cap, unclaimed for the
 window). It tells the person once only when the agent's reach in that pod reads
 `gone-dark` (`agentReach`). A live seat reclaims the row on its next poll, and

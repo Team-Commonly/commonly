@@ -496,4 +496,22 @@ describe('(3) a requeued row (claimed, never acked, put back by the timeout) bel
     expect((await AgentEvent.findById(handedBack._id).lean()).unansweredNoticeAt).toBeInstanceOf(Date);
     expect(await lines()).toHaveLength(1);
   });
+
+  test('older requeued rows that get no line never hide a stopped agent\'s row behind them', async () => {
+    await installAs();
+    await lastListened(40);
+    const elsewhere = new mongoose.Types.ObjectId();
+    await Promise.all(Array.from({ length: 60 }, (_, i) => requeued({
+      podId: elsewhere,
+      idleMinutes: 60,
+      payload: { messageId: String(200 + i), userId: String(person._id), content: `@otto ${i}` },
+    })));
+    const stranded = await requeued();
+
+    await collect();
+
+    expect((await AgentEvent.findById(stranded._id).lean()).unansweredNoticeAt).toBeInstanceOf(Date);
+    expect(await lines()).toHaveLength(1);
+    expect(await AgentEvent.countDocuments({ podId: elsewhere, unansweredNoticeAt: { $ne: null } })).toBe(0);
+  });
 });
