@@ -50,8 +50,11 @@ COPY package*.json ./
 
 # Production dependencies only. Dev tooling (jest, eslint, ts-node, typescript,
 # mongodb-memory-server, ...) stays in the build stage and never reaches prod.
-# npm itself goes once the install is done. Nothing in this image runs npm or
-# npx: start.sh and every compose command call node directly. npm's own bundled
+# npm itself goes once the install is done. Nothing that runs in this image
+# needs npm or npx: start.sh and the compose/k8s commands call node directly,
+# and the operator commands documented for it (docs/deployment/SELF_HOSTED.md,
+# install.sh, the server's own hints) run `node dist/scripts/<name>.js`. So a
+# new hint or doc step for this image must not say `npm run`. npm's bundled
 # packages carried a fixable CRITICAL the app never loads (cross-spawn 7.0.6,
 # CVE-2026-137199, nightly live-image scan from 2026-12-02 on).
 RUN npm ci --omit=dev && \

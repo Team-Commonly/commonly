@@ -24,8 +24,8 @@ won't show until they are copied. After `./install.sh` brings the stack up,
 check what would be copied, then copy it:
 
 ```bash
-docker compose --env-file .env -f docker-compose.local.yml exec backend npm run backfill:local-messages
-docker compose --env-file .env -f docker-compose.local.yml exec backend npm run backfill:local-messages -- --apply
+docker compose --env-file .env -f docker-compose.local.yml exec backend node dist/scripts/backfill-local-messages-to-pg.js
+docker compose --env-file .env -f docker-compose.local.yml exec backend node dist/scripts/backfill-local-messages-to-pg.js --apply
 ```
 
 The copy is idempotent: each message is keyed by its MongoDB id, so a rerun

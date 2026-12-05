@@ -628,9 +628,9 @@ router.post('/:podId', rateLimit({
           || duplicate.message?.includes('podId_1_sourceRef_1_title_1_partial')
         );
       if (legacySourceRefIndex) {
-        console.error('POST /tasks: tasks index is still podId_1_sourceRef_1_partial — run `npm run migrate:task-source-ref-identity`');
+        console.error('POST /tasks: tasks index is still podId_1_sourceRef_1_partial — run `node dist/scripts/migrate-task-source-ref-identity.js`');
         return res.status(503).json({
-          error: 'task sourceRef index migration pending: run `npm run migrate:task-source-ref-identity`',
+          error: 'task sourceRef index migration pending: run `node dist/scripts/migrate-task-source-ref-identity.js`',
           code: 'task_source_ref_index_migration_pending',
         });
       }
