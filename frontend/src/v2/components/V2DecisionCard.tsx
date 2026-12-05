@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { useV2Api } from '../hooks/useV2Api';
 import { notifyAttentionChanged } from '../hooks/useV2PodAttention';
 import { renderPlainWithMentions } from './V2MentionChip';
@@ -17,10 +18,15 @@ export interface V2DecisionAllowedValue {
 
 /** F687: one step of a hand-back attempt, in the order it happened. */
 export interface V2HandBackStep {
-  kind: 'asked' | 'planSent' | 'planAccepted' | 'planRefused' | 'handedBack' | 'waiting' | 'accepted' | 'refused' | 'withdrawn';
+  kind: 'asked' | 'planSent' | 'planAccepted' | 'planRefused' | 'handedBack' | 'waiting' | 'accepted' | 'refused'
+    | 'withdrawn' | 'overdue';
   /** Who took the step, or who it waits on. */
   name: string;
   reason?: string;
+  /** ADR-037 §3, an `overdue` step: how long the stage had waited when the people below were told. */
+  waited?: { unit: 'hours' | 'days'; count: number };
+  /** The reviewer and the requester, by name, when each was told. */
+  told?: { reviewer?: string; requester?: string };
 }
 
 /** F687: one attempt in a chain of hand-backs linked by `supersedes`. */
@@ -142,6 +148,21 @@ const STEP_KEY: Record<V2HandBackStep['kind'], string> = {
   accepted: 'activity.decision.handBack.stepAccepted',
   refused: 'activity.decision.handBack.stepRefused',
   withdrawn: 'activity.decision.handBack.stepWithdrawn',
+  overdue: 'activity.decision.handBack.stepOverdue',
+};
+
+/** ADR-037 §3: "No ruling after 2 days · told Bea and Carl". */
+const overdueText = (step: V2HandBackStep, t: TFunction): string => {
+  const waited = step.waited
+    ? t(step.waited.unit === 'days'
+      ? 'activity.decision.handBack.stepOverdueDays'
+      : 'activity.decision.handBack.stepOverdueHours', { count: step.waited.count })
+    : t('activity.decision.handBack.stepOverdueLate');
+  const { reviewer, requester } = step.told || {};
+  let told = t('activity.decision.handBack.overdueToldNobody');
+  if (reviewer && requester) told = t('activity.decision.handBack.overdueToldBoth', { reviewer, requester });
+  else if (reviewer || requester) told = t('activity.decision.handBack.overdueToldOne', { name: reviewer || requester });
+  return t('activity.decision.handBack.stepOverdue', { waited, told });
 };
 
 /**
@@ -194,7 +215,7 @@ const HandBackHistory: React.FC<{ handBack: V2HandBackView; history: V2HandBackA
               {attempt.steps.map((step, stepIndex) => (
                 // eslint-disable-next-line react/no-array-index-key
                 <li key={`${step.kind}-${stepIndex}`} data-step={step.kind}>
-                  {t(STEP_KEY[step.kind], { name: step.name || unknown })}
+                  {step.kind === 'overdue' ? overdueText(step, t) : t(STEP_KEY[step.kind], { name: step.name || unknown })}
                   {step.reason ? (
                     <>
                       {' '}
@@ -507,6 +528,11 @@ interface HandBackRecordWire {
   handbackRuling?: HandBackRulingWire | null;
   handedBackAt?: string | null;
   withdrawnBy?: { kind?: string; userId?: string; reason?: string } | null;
+  // ADR-037 §3 overdue cards: when each stage went overdue, and the people told.
+  planOverdueAt?: string | null;
+  planOverdueTold?: string[] | null;
+  handbackOverdueAt?: string | null;
+  handbackOverdueTold?: string[] | null;
 }
 
 /** F687: what toHandBackView needs to draw the chain: the records it read, and the names people read. */
@@ -543,22 +569,53 @@ const chainOf = (record: HandBackRecordWire, byId: Map<string, HandBackRecordWir
 
 const RESULT_STATUSES = new Set(['handed_back', 'accepted', 'refused']);
 
+const HOUR_MS = 60 * 60 * 1000;
+
+/** ADR-037 §3: a stage that waited past the overdue time, or null when it never did. */
+const overdueStepOf = (
+  record: HandBackRecordWire, since: string | null | undefined, at: string | null | undefined,
+  toldIds: string[] | null | undefined, nameOf: (id?: string | null) => string,
+): V2HandBackStep | null => {
+  if (!at) return null;
+  const elapsed = Date.parse(at) - Date.parse(since || '');
+  const hours = Number.isFinite(elapsed) ? Math.max(1, Math.floor(elapsed / HOUR_MS)) : null;
+  const told = new Set(toldIds || []);
+  const reviewerId = record.reviewerUserId;
+  const requesterId = record.asked?.requesterUserId;
+  return {
+    kind: 'overdue',
+    name: nameOf(reviewerId),
+    ...(hours ? { waited: hours < 24 ? { unit: 'hours', count: hours } : { unit: 'days', count: Math.floor(hours / 24) } } : {}),
+    told: {
+      ...(reviewerId && told.has(reviewerId) ? { reviewer: nameOf(reviewerId) || reviewerId } : {}),
+      ...(requesterId && told.has(requesterId) ? { requester: nameOf(requesterId) || requesterId } : {}),
+    },
+  } as V2HandBackStep;
+};
+
 /** F687: what happened to one attempt, in order, with the person who did each step. */
 const stepsOf = (record: HandBackRecordWire, nameOf: (id?: string | null) => string): V2HandBackStep[] => {
   const steps: V2HandBackStep[] = [];
   const agent = nameOf(record.authorAgentUserId) || '';
   const reviewer = nameOf(record.reviewerUserId);
+  const planOverdue = overdueStepOf(record, record.createdAt, record.planOverdueAt, record.planOverdueTold, nameOf);
+  const resultOverdue = overdueStepOf(
+    record, record.handedBackAt, record.handbackOverdueAt, record.handbackOverdueTold, nameOf,
+  );
   const ruled = (accept: V2HandBackStep['kind'], refuse: V2HandBackStep['kind'], ruling: HandBackRulingWire) => ({
     kind: ruling.verdict === 'Accept' ? accept : refuse,
     name: nameOf(ruling.byUserId) || reviewer,
     ...(ruling.reason ? { reason: ruling.reason } : {}),
   });
+  // An overdue stage sits after the wait it ended and before any ruling that came later.
   steps.push({ kind: 'asked', name: nameOf(record.asked?.requesterUserId) });
+  if (record.status === 'plan_sent' && !record.planRuling?.verdict) steps.push({ kind: 'planSent', name: reviewer });
+  if (planOverdue) steps.push(planOverdue);
   if (record.planRuling?.verdict) steps.push(ruled('planAccepted', 'planRefused', record.planRuling));
-  else if (record.status === 'plan_sent') steps.push({ kind: 'planSent', name: reviewer });
   if (record.handedBackAt || RESULT_STATUSES.has(record.status)) steps.push({ kind: 'handedBack', name: agent });
+  if (record.status === 'handed_back' && !record.handbackRuling?.verdict) steps.push({ kind: 'waiting', name: reviewer });
+  if (resultOverdue) steps.push(resultOverdue);
   if (record.handbackRuling?.verdict) steps.push(ruled('accepted', 'refused', record.handbackRuling));
-  else if (record.status === 'handed_back') steps.push({ kind: 'waiting', name: reviewer });
   if (record.status === 'withdrawn') {
     const by = record.withdrawnBy;
     steps.push({

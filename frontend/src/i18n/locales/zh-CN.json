@@ -481,6 +481,15 @@
         "stepAccepted": "{{name}} 接受了成果",
         "stepRefused": "{{name}} 拒绝了成果",
         "stepWithdrawn": "{{name}} 撤回了这次尝试",
+        "stepOverdue": "{{waited}} · {{told}}",
+        "stepOverdueHours_one": "等了{{count}}小时仍无人审核",
+        "stepOverdueHours_other": "等了{{count}}小时仍无人审核",
+        "stepOverdueDays_one": "等了{{count}}天仍无人审核",
+        "stepOverdueDays_other": "等了{{count}}天仍无人审核",
+        "stepOverdueLate": "超时仍无人审核",
+        "overdueToldBoth": "已通知 {{reviewer}} 和 {{requester}}",
+        "overdueToldOne": "已通知 {{name}}",
+        "overdueToldNobody": "Pod 里已没有可通知的人",
         "stepReason": "“{{reason}}”"
       }
     },

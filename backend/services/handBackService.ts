@@ -21,7 +21,9 @@
 import crypto from 'crypto';
 import { registerDecisionSubject } from './decisionSubjectRegistry';
 import { resolveAgentDisplayLabel } from '../utils/agentDisplayLabel';
-import type { HandBackRecord, HandBackRuling, HandBackStatus } from '../repositories/handBackRepository';
+import type {
+  HandBackRecord, HandBackRuling, HandBackStatus, OverdueStage,
+} from '../repositories/handBackRepository';
 
 /* eslint-disable @typescript-eslint/no-require-imports, global-require */
 const repo = require('../repositories/handBackRepository');
@@ -73,6 +75,14 @@ const WITHDRAWN_RECHECK_MS = 7 * 24 * 60 * 60 * 1000;
 // The sweep retries an unstamped handback.received only after this long, so
 // the ruling's own writer has time to enqueue and stamp it first.
 const RECEIVED_GRACE_MS = 2 * 60 * 1000;
+// ADR-037 §3 overdue cards: how long a plan or result card may wait for its
+// ruling before the requester and the reviewer are told. HAND_BACK_OVERDUE_HOURS,
+// clamped to 1-720; unset or unreadable means 48.
+const OVERDUE_DEFAULT_HOURS = 48;
+const OVERDUE_MIN_HOURS = 1;
+const OVERDUE_MAX_HOURS = 720;
+// The status each stage waits in. A record anywhere else has moved on.
+const OVERDUE_WAITS_IN: Record<OverdueStage, HandBackStatus> = { plan: 'plan_sent', result: 'handed_back' };
 // How long a record may wait for its card's id before recovery treats the
 // card post as failed. A post is one chat write and one Mongo insert, each
 // bounded by its driver's timeouts (well under a minute together), so five
@@ -607,6 +617,7 @@ export const applyRuling = async (decision: any): Promise<{ handBack: { id: stri
       }
     }
   }
+  if (moved) await resolveOverdue(moved.id, [subject.stage === 'plan' ? 'plan' : 'result']);
   const current = moved || await repo.findById(String(subject.id));
   return current ? { handBack: { id: current.id, status: current.status } } : null;
 };
@@ -999,6 +1010,7 @@ export const withdraw = async (input: {
         console.warn('[hand-back] closing the withdrawn card failed; the sweep retries:', (error as Error).message);
       }
     }
+    await resolveOverdue(moved.id, ['plan', 'result']);
     return moved;
   };
 
@@ -1063,10 +1075,132 @@ const closeOrphanCards = async (now: Date, closeDecision: (id: string) => Promis
   return closedCount;
 };
 
+export const overdueHours = (): number => {
+  const raw = String(process.env.HAND_BACK_OVERDUE_HOURS ?? '').trim();
+  const hours = raw ? Number(raw) : NaN;
+  if (!Number.isFinite(hours)) return OVERDUE_DEFAULT_HOURS;
+  return Math.min(OVERDUE_MAX_HOURS, Math.max(OVERDUE_MIN_HOURS, hours));
+};
+
+const overdueSourceId = (recordId: string, stage: OverdueStage) => `${recordId}:${stage}`;
+
+const resolveOverdue = async (recordId: string, stages: OverdueStage[]): Promise<void> => {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { resolve: resolveAttention } = require('./attentionItemService');
+  await Promise.all(stages.map((stage) => resolveAttention('hand_back', overdueSourceId(recordId, stage))));
+};
+
+const waitedFor = (since: Date, now: Date): string => {
+  const hours = Math.max(1, Math.floor((now.getTime() - since.getTime()) / (60 * 60 * 1000)));
+  if (hours < 24) return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
+  const days = Math.floor(hours / 24);
+  return `${days} ${days === 1 ? 'day' : 'days'}`;
+};
+
+/**
+ * Tell the requester and the reviewer that one record's stage has waited past
+ * the overdue time, then stamp the stage. The rows go first: they are upserts
+ * keyed on recipient and source, and only a first insert emails, so a crash
+ * before the stamp, or a second sweep racing this one, re-writes the same rows
+ * and emails nobody twice. True when this call stamped the stage.
+ */
+const tellOverdue = async (record: HandBackRecord, stage: OverdueStage, now: Date): Promise<boolean> => {
+  const since = stage === 'plan' ? record.createdAt : record.handedBackAt;
+  if (!since) return false;
+  const pod = await Pod.findById(record.podId).select('_id members').lean();
+  const users = await usersById([record.asked?.requesterUserId, record.reviewerUserId, record.authorAgentUserId]);
+  const told = [...new Set([record.asked?.requesterUserId, record.reviewerUserId])]
+    .filter((id): id is string => Boolean(id))
+    .filter((id) => pod && users.get(id) && !users.get(id).isBot && isListedPodMember(pod, id));
+  if (told.length) {
+    const cardId = stage === 'plan' ? record.planDecisionId : record.handbackDecisionId;
+    const card = cardId ? (await decisionsById([cardId])).get(cardId) : null;
+    const bot = users.get(record.authorAgentUserId);
+    const agent = bot ? resolveAgentDisplayLabel(bot, String(bot.username || record.agentName)) : record.agentName;
+    const reviewer = users.get(record.reviewerUserId);
+    const reviewerName = String(reviewer?.displayName || reviewer?.username || 'the reviewer');
+    const asked = String(record.asked?.text || 'a hand-back').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const sent = stage === 'plan'
+      ? `${agent} sent this plan ${waitedFor(since, now)} ago`
+      : `${agent} handed this back ${waitedFor(since, now)} ago`;
+    const verb = stage === 'plan' ? 'plan' : 'result';
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { recordHandBackOverdue } = require('./attentionItemService');
+    for (const userId of told) {
+      const isReviewer = userId === record.reviewerUserId;
+      // eslint-disable-next-line no-await-in-loop
+      await recordHandBackOverdue({
+        podId: record.podId,
+        sourceId: overdueSourceId(record.id, stage),
+        recipientUserId: userId,
+        title: isReviewer ? `Still waiting on your review: ${asked}` : `Waiting on ${reviewerName}: ${asked}`,
+        detail: isReviewer
+          ? `${sent}, and nobody has ruled it. Accept or refuse the ${verb} on its card.`
+          : `${sent}, and ${reviewerName} hasn't ruled it. The agent can withdraw it and send it to another reviewer.`,
+        actorName: agent,
+        actorUserId: record.authorAgentUserId,
+        messageId: card?.messageId ? String(card.messageId) : undefined,
+        threadRootId: card ? String(card.threadRootId || card.messageId || '') : undefined,
+        sourceCreatedAt: since,
+      });
+    }
+  }
+  return repo.stampOverdue(record.id, stage, told, now);
+};
+
+/**
+ * Overdue rows left open for a record that moved on: a ruling or withdraw
+ * whose own resolve failed, or ran before this sweep wrote the rows.
+ */
+const closeStaleOverdue = async (): Promise<void> => {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const AttentionItem = require('../models/AttentionItem');
+  const rows = await AttentionItem.find({ kind: 'blocked', status: 'open', 'source.type': 'hand_back' })
+    .select('source.id').limit(500).lean();
+  const sourceIds: string[] = [...new Set<string>(rows.map((row: any) => String(row.source?.id || '')))];
+  for (const sourceId of sourceIds) {
+    const [recordId, stage] = sourceId.split(':') as [string, OverdueStage];
+    if (!recordId || !OVERDUE_WAITS_IN[stage]) continue;
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const record: HandBackRecord | null = await repo.findById(recordId);
+      // eslint-disable-next-line no-await-in-loop
+      if (record?.status !== OVERDUE_WAITS_IN[stage]) await resolveOverdue(recordId, [stage]);
+    } catch (error) {
+      console.warn('[hand-back] closing a stale overdue row failed; the next sweep retries:', (error as Error).message);
+    }
+  }
+};
+
+const sweepOverdue = async (now: Date): Promise<number> => {
+  const startedBefore = new Date(now.getTime() - overdueHours() * 60 * 60 * 1000);
+  let stamped = 0;
+  for (const stage of ['plan', 'result'] as OverdueStage[]) {
+    // eslint-disable-next-line no-await-in-loop
+    const waiting: HandBackRecord[] = await repo.listOverdue(stage, startedBefore);
+    for (const record of waiting) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        if (await tellOverdue(record, stage, now)) stamped += 1;
+      } catch (error) {
+        console.warn('[hand-back] overdue notice failed; the next sweep retries:', (error as Error).message);
+      }
+    }
+  }
+  try {
+    await closeStaleOverdue();
+  } catch (error) {
+    console.warn('[hand-back] stale overdue pass failed:', (error as Error).message);
+  }
+  return stamped;
+};
+
 export const sweepHandBacks = async (now: Date = new Date()): Promise<{
-  applied: number; closed: number; delivered: number; orphansClosed: number;
+  applied: number; closed: number; delivered: number; orphansClosed: number; overdue: number;
 }> => {
-  if (!repo.isAvailable()) return { applied: 0, closed: 0, delivered: 0, orphansClosed: 0 };
+  if (!repo.isAvailable()) return {
+    applied: 0, closed: 0, delivered: 0, orphansClosed: 0, overdue: 0,
+  };
   const records: HandBackRecord[] = await repo.listForReconcile(new Date(now.getTime() - WITHDRAWN_RECHECK_MS));
   const cards = await decisionsById(records.flatMap((record) => [record.planDecisionId, record.handbackDecisionId]));
   let applied = 0;
@@ -1110,17 +1244,23 @@ export const sweepHandBacks = async (now: Date = new Date()): Promise<{
       console.warn('[hand-back] handback.received retry failed:', (error as Error).message);
     }
   }
+  let overdue = 0;
+  try {
+    overdue = await sweepOverdue(now);
+  } catch (error) {
+    console.warn('[hand-back] overdue pass failed:', (error as Error).message);
+  }
   return {
-    applied, closed, delivered, orphansClosed,
+    applied, closed, delivered, orphansClosed, overdue,
   };
 };
 
 export default {
   sendPlan, handBack, getForAgent, listForPod, withdraw, applyRuling, checkStage, reconcile, sweepHandBacks,
-  registerHandBackSubject, HandBackError, SUBJECT_TYPE, CAPS,
+  overdueHours, registerHandBackSubject, HandBackError, SUBJECT_TYPE, CAPS,
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 module.exports = {
   sendPlan, handBack, getForAgent, listForPod, withdraw, applyRuling, checkStage, reconcile, sweepHandBacks,
-  registerHandBackSubject, HandBackError, SUBJECT_TYPE, CAPS,
+  overdueHours, registerHandBackSubject, HandBackError, SUBJECT_TYPE, CAPS,
 };

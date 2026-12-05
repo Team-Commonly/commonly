@@ -1,0 +1,276 @@
+/**
+ * ADR-037 §3, overdue cards: a plan or result card nobody rules stays open,
+ * and once it has waited past HAND_BACK_OVERDUE_HOURS (default 48) the
+ * requester and the reviewer are each told once, with a Needs-you row and its
+ * email. The record stamps when, and who was told, so the history view can say.
+ *
+ * Real hand-back service, real decision cards and attention rows on real
+ * Mongo, the shipped hand_backs migrations on pg-mem. The chat message store
+ * and the Needs-you email sender are stubbed.
+ */
+jest.mock('../../config/db-pg', () => {
+  // eslint-disable-next-line global-require
+  const { newDb } = require('pg-mem');
+  const { Pool } = newDb().adapters.createPg();
+  return { pool: new Pool() };
+});
+jest.mock('../../services/needsYouEmailService', () => ({ sendNeedsYouEmail: jest.fn(async () => {}) }));
+
+const fs = require('fs');
+const path = require('path');
+const express = require('express');
+const request = require('supertest');
+const jwt = require('jsonwebtoken');
+const { pool } = require('../../config/db-pg');
+const User = require('../../models/User');
+const Pod = require('../../models/Pod');
+const DecisionRequest = require('../../models/DecisionRequest');
+const AttentionItem = require('../../models/AttentionItem');
+const { AgentInstallation } = require('../../models/AgentRegistry');
+const PGPod = require('../../models/pg/Pod');
+const PGMessage = require('../../models/pg/Message');
+const AgentMessageService = require('../../services/agentMessageService');
+const threadRootResolver = require('../../services/threadRootResolver');
+const decisions = require('../../services/decisionRequestService');
+const handBacks = require('../../services/handBackService');
+const { sendNeedsYouEmail } = require('../../services/needsYouEmailService');
+const { hash } = require('../../utils/secret');
+const repo = require('../../repositories/handBackRepository');
+const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
+
+const migration = (file) => fs.readFileSync(path.join(__dirname, '../../config/migrations', file), 'utf8');
+const HOUR = 60 * 60 * 1000;
+
+describe('overdue hand-back cards (ADR-037 §3)', () => {
+  let app;
+  let seq = 0;
+  let messageSeq = 5000;
+
+  beforeAll(async () => {
+    await setupMongoDb();
+    await pool.query(migration('0029_hand_backs.sql'));
+    await pool.query(migration('0031_hand_back_overdue.sql'));
+    app = express();
+    app.use(express.json());
+    app.use('/api/agents/runtime', require('../../routes/agentsRuntime'));
+    app.use('/api/pods', require('../../routes/handBacks').podHandBacksRouter);
+    handBacks.registerHandBackSubject();
+  });
+  afterAll(async () => { await closeMongoDb(); });
+
+  beforeEach(() => {
+    jest.spyOn(AgentMessageService, 'postMessage').mockImplementation(async () => {
+      messageSeq += 1;
+      return { success: true, message: { id: String(messageSeq) } };
+    });
+    jest.spyOn(PGPod, 'findById').mockResolvedValue({ id: 'pg-pod' });
+    jest.spyOn(PGMessage, 'create').mockImplementation(async () => { messageSeq += 1; return { id: messageSeq }; });
+    jest.spyOn(PGMessage, 'findById').mockImplementation(async (id) => ({ id, content: 'ruling' }));
+    jest.spyOn(threadRootResolver, 'resolveThreadRoot').mockResolvedValue(1);
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    sendNeedsYouEmail.mockClear();
+    delete process.env.HAND_BACK_OVERDUE_HOURS;
+  });
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await clearMongoDb();
+    await pool.query('DELETE FROM hand_backs');
+    delete process.env.HAND_BACK_OVERDUE_HOURS;
+  });
+
+  const person = async (name) => {
+    seq += 1;
+    return User.create({ username: `${name}-${seq}`, email: `${name}-${seq}@example.com`, password: 'unused' });
+  };
+  const agent = async (name) => {
+    seq += 1;
+    const raw = `cm_agent_${String(seq).padStart(4, '0')}${'f'.repeat(60)}`;
+    const bot = await User.create({
+      username: `bot${seq}${name}`, email: `bot${seq}${name}@agents.example.com`, password: 'unused', isBot: true,
+      botMetadata: { agentName: name, instanceId: 'default', displayName: 'Scribe' },
+      agentRuntimeTokens: [{ tokenHash: hash(raw), label: 'test', createdAt: new Date() }],
+    });
+    return { bot, raw };
+  };
+  /** alice owns claude and is the requester; bob reviews. */
+  const teamPod = async () => {
+    const alice = await person('alice');
+    const bob = await person('bob');
+    const claude = await agent('claude');
+    const pod = await Pod.create({
+      name: `Team ${seq}`, type: 'team', createdBy: alice._id, members: [alice._id, bob._id, claude.bot._id],
+    });
+    await AgentInstallation.create({
+      agentName: 'claude', instanceId: 'default', podId: pod._id, installedBy: alice._id,
+      version: '1.0.0', status: 'active',
+    });
+    return {
+      alice, bob, claude, pod,
+    };
+  };
+  const sendPlan = async (team) => {
+    const res = await request(app)
+      .post(`/api/agents/runtime/pods/${team.pod._id}/hand-backs`)
+      .set('Authorization', `Bearer ${team.claude.raw}`)
+      .send({
+        reviewerUserId: String(team.bob._id), asked: { text: 'Fix the flaky login test' }, plan: 'Pin the clock.',
+      });
+    if (res.status !== 201) throw new Error(`plan-send: ${res.status} ${JSON.stringify(res.body)}`);
+    return res.body.handBack;
+  };
+  const handBack = async (team, id) => {
+    const res = await request(app)
+      .post(`/api/agents/runtime/hand-backs/${id}/hand-back`)
+      .set('Authorization', `Bearer ${team.claude.raw}`)
+      .send({ changed: [{ kind: 'pr', ref: 'https://example.com/pull/7' }], checked: [], unverified: [] });
+    if (res.status !== 200) throw new Error(`hand-back: ${res.status} ${JSON.stringify(res.body)}`);
+    return res.body.handBack;
+  };
+  const choose = (team, decisionId, value = 'Accept') => decisions.chooseDecision({
+    decisionId: String(decisionId), callerUserId: String(team.bob._id), value, reason: 'Reviewed it',
+  });
+  const hoursFromNow = (hours) => new Date(Date.now() + hours * HOUR);
+  const overdueRows = (filter = {}) => AttentionItem.find({ 'source.type': 'hand_back', ...filter }).lean();
+  const ids = (users) => users.map((user) => String(user._id)).sort();
+  // The plan card emails its reviewer on its own; count only the overdue notices.
+  const overdueEmails = () => sendNeedsYouEmail.mock.calls
+    .map(([email]) => email).filter((email) => /^(Still waiting on your review|Waiting on [^:]+): /.test(email.title));
+
+  test('a plan left unruled past 48 hours tells the requester and the reviewer once, and stays open', async () => {
+    const team = await teamPod();
+    const { id, decisionId } = await sendPlan(team);
+
+    expect((await handBacks.sweepHandBacks(hoursFromNow(47))).overdue).toBe(0);
+    expect(await overdueRows()).toHaveLength(0);
+
+    const result = await handBacks.sweepHandBacks(hoursFromNow(49));
+    expect(result.overdue).toBe(1);
+    const rows = await overdueRows();
+    expect(rows.map((row) => String(row.recipientUserId)).sort()).toEqual(ids([team.alice, team.bob]));
+    const card = await DecisionRequest.findById(decisionId).lean();
+    rows.forEach((row) => {
+      expect(row).toMatchObject({ kind: 'blocked', status: 'open', source: { type: 'hand_back', id: `${id}:plan` } });
+      expect(row.messageId).toBe(String(card.messageId));
+      expect(row.actorName).toBe('Scribe');
+    });
+    const toBob = rows.find((row) => String(row.recipientUserId) === String(team.bob._id));
+    const toAlice = rows.find((row) => String(row.recipientUserId) === String(team.alice._id));
+    expect(toBob.title).toBe('Still waiting on your review: Fix the flaky login test');
+    expect(toBob.detail).toContain('Scribe sent this plan 2 days ago');
+    expect(toAlice.title).toBe(`Waiting on ${team.bob.username}: Fix the flaky login test`);
+    expect(toAlice.detail).toContain('withdraw it and send it to another reviewer');
+    expect(overdueEmails().map((email) => String(email.recipientUserId)).sort()).toEqual(ids([team.alice, team.bob]));
+
+    const record = await repo.findById(id);
+    expect(record.status).toBe('plan_sent');
+    expect(record.planOverdueAt).toBeInstanceOf(Date);
+    expect([...record.planOverdueTold].sort()).toEqual(ids([team.alice, team.bob]));
+    expect(card.status).toBe('pending');
+
+    // A later sweep tells nobody again.
+    expect((await handBacks.sweepHandBacks(hoursFromNow(60))).overdue).toBe(0);
+    expect(await overdueRows()).toHaveLength(2);
+    expect(overdueEmails()).toHaveLength(2);
+  });
+
+  test('a ruling resolves the rows; the result stage is timed from the hand-back and told on its own', async () => {
+    const team = await teamPod();
+    const { id, decisionId } = await sendPlan(team);
+    await handBacks.sweepHandBacks(hoursFromNow(49));
+    expect((await choose(team, decisionId)).status).toBe(200);
+    expect(await overdueRows({ status: 'open' })).toHaveLength(0);
+
+    const handed = await handBack(team, id);
+    expect((await handBacks.sweepHandBacks(hoursFromNow(47))).overdue).toBe(0);
+    expect((await handBacks.sweepHandBacks(hoursFromNow(49))).overdue).toBe(1);
+    const open = await overdueRows({ status: 'open' });
+    expect(open).toHaveLength(2);
+    open.forEach((row) => expect(row.source.id).toBe(`${id}:result`));
+    expect(open.find((row) => String(row.recipientUserId) === String(team.bob._id)).detail)
+      .toContain('Scribe handed this back 2 days ago');
+    const record = await repo.findById(id);
+    expect(record.status).toBe('handed_back');
+    expect(record.handbackOverdueAt).toBeInstanceOf(Date);
+    expect(handed.decisionId).toBeTruthy();
+  });
+
+  test('a withdraw resolves the rows', async () => {
+    const team = await teamPod();
+    const { id } = await sendPlan(team);
+    await handBacks.sweepHandBacks(hoursFromNow(49));
+    expect(await overdueRows({ status: 'open' })).toHaveLength(2);
+    await handBacks.withdraw({
+      id, caller: { kind: 'agent', agentUserId: String(team.claude.bot._id), authorizedPod: () => true },
+    });
+    expect(await overdueRows({ status: 'open' })).toHaveLength(0);
+  });
+
+  test('the sweep resolves rows left open for a record that moved on', async () => {
+    const team = await teamPod();
+    const { id, decisionId } = await sendPlan(team);
+    await handBacks.sweepHandBacks(hoursFromNow(49));
+    // The ruling landed but its resolve never ran (a crash between the two).
+    await DecisionRequest.updateOne({ _id: decisionId }, {
+      $set: { status: 'ruled', ruling: { value: 'Accept', reason: 'ok', byUserId: team.bob._id, at: new Date() } },
+    });
+    await pool.query("UPDATE hand_backs SET status = 'plan_accepted' WHERE id = $1", [id]);
+    expect(await overdueRows({ status: 'open' })).toHaveLength(2);
+    await handBacks.sweepHandBacks(hoursFromNow(50));
+    expect(await overdueRows({ status: 'open' })).toHaveLength(0);
+  });
+
+  test('only people still in the pod are told, and the record says who was', async () => {
+    const team = await teamPod();
+    const { id } = await sendPlan(team);
+    await Pod.updateOne({ _id: team.pod._id }, { $pull: { members: team.bob._id } });
+    expect((await handBacks.sweepHandBacks(hoursFromNow(49))).overdue).toBe(1);
+    const rows = await overdueRows();
+    expect(rows.map((row) => String(row.recipientUserId))).toEqual([String(team.alice._id)]);
+    expect((await repo.findById(id)).planOverdueTold).toEqual([String(team.alice._id)]);
+  });
+
+  test('a crash between the rows and the stamp: the next sweep stamps, and nobody gets a second email', async () => {
+    const team = await teamPod();
+    const { id } = await sendPlan(team);
+    jest.spyOn(repo, 'stampOverdue').mockRejectedValueOnce(new Error('pg blip'));
+    expect((await handBacks.sweepHandBacks(hoursFromNow(49))).overdue).toBe(0);
+    expect(await overdueRows()).toHaveLength(2);
+    expect((await repo.findById(id)).planOverdueAt).toBeNull();
+    expect((await handBacks.sweepHandBacks(hoursFromNow(50))).overdue).toBe(1);
+    expect(await overdueRows()).toHaveLength(2);
+    expect(overdueEmails()).toHaveLength(2);
+    expect((await repo.findById(id)).planOverdueAt).toBeInstanceOf(Date);
+  });
+
+  test('HAND_BACK_OVERDUE_HOURS sets the time, clamped to 1-720, and anything else means 48', async () => {
+    expect(handBacks.overdueHours()).toBe(48);
+    process.env.HAND_BACK_OVERDUE_HOURS = '6';
+    expect(handBacks.overdueHours()).toBe(6);
+    process.env.HAND_BACK_OVERDUE_HOURS = '0';
+    expect(handBacks.overdueHours()).toBe(1);
+    process.env.HAND_BACK_OVERDUE_HOURS = '100000';
+    expect(handBacks.overdueHours()).toBe(720);
+    process.env.HAND_BACK_OVERDUE_HOURS = 'soon';
+    expect(handBacks.overdueHours()).toBe(48);
+
+    process.env.HAND_BACK_OVERDUE_HOURS = '1';
+    const team = await teamPod();
+    await sendPlan(team);
+    expect((await handBacks.sweepHandBacks(hoursFromNow(2))).overdue).toBe(1);
+    expect((await overdueRows())[0].detail).toContain('2 hours ago');
+  });
+
+  test('the pod read returns when a stage went overdue and who was told', async () => {
+    const team = await teamPod();
+    const { id } = await sendPlan(team);
+    await handBacks.sweepHandBacks(hoursFromNow(49));
+    const res = await request(app).get(`/api/pods/${team.pod._id}/hand-backs`).query({ ids: id })
+      .set('Authorization', `Bearer ${jwt.sign({ id: String(team.alice._id) }, process.env.JWT_SECRET)}`)
+      .expect(200);
+    const [record] = res.body.handBacks;
+    expect(record.planOverdueAt).toBeTruthy();
+    expect([...record.planOverdueTold].sort()).toEqual(ids([team.alice, team.bob]));
+    expect(record.handbackOverdueAt).toBeNull();
+    expect(res.body.people[String(team.bob._id)]).toBe(team.bob.username);
+  });
+});

@@ -483,6 +483,15 @@
         "stepAccepted": "Accepted by {{name}}",
         "stepRefused": "Refused by {{name}}",
         "stepWithdrawn": "Withdrawn by {{name}}",
+        "stepOverdue": "{{waited}} · {{told}}",
+        "stepOverdueHours_one": "No ruling after {{count}} hour",
+        "stepOverdueHours_other": "No ruling after {{count}} hours",
+        "stepOverdueDays_one": "No ruling after {{count}} day",
+        "stepOverdueDays_other": "No ruling after {{count}} days",
+        "stepOverdueLate": "No ruling in time",
+        "overdueToldBoth": "told {{reviewer}} and {{requester}}",
+        "overdueToldOne": "told {{name}}",
+        "overdueToldNobody": "nobody left in the pod to tell",
         "stepReason": "“{{reason}}”"
       }
     },

@@ -308,6 +308,59 @@ describe('V2DecisionCard', () => {
     expect(withCardRuling(gone.history || [], 'plan', { value: 'Accept' }, 'Bea')).toBe(gone.history);
   });
 
+  // ADR-037 §3 overdue cards: the stage that waited past the overdue time, and who was told.
+  test('an overdue stage sits where it happened: after the wait it ended, before the ruling that came later', () => {
+    const waiting = toHandBackView(attempt('hb-6', {
+      planOverdueAt: '2026-12-03T09:05:00.000Z', planOverdueTold: ['carl', 'bea'],
+    }), {}, 'plan', { byId: new Map(), names });
+    expect(waiting.history?.[0].steps).toEqual([
+      { kind: 'asked', name: 'Carl' },
+      { kind: 'planSent', name: 'Bea' },
+      {
+        kind: 'overdue', name: 'Bea', waited: { unit: 'days', count: 2 }, told: { reviewer: 'Bea', requester: 'Carl' },
+      },
+    ]);
+    const ruledLate = toHandBackView(attempt('hb-7', {
+      status: 'handed_back', planRuling: ruling('Accept', 'Fine'), planOverdueAt: '2026-12-01T15:00:00.000Z',
+      planOverdueTold: ['carl'], handedBackAt: '2026-12-02T09:00:00.000Z',
+      handbackOverdueAt: '2026-12-04T09:00:00.000Z', handbackOverdueTold: [],
+    }), {}, 'result', { byId: new Map(), names });
+    expect(ruledLate.history?.[0].steps).toEqual([
+      { kind: 'asked', name: 'Carl' },
+      {
+        kind: 'overdue', name: 'Bea', waited: { unit: 'hours', count: 6 }, told: { requester: 'Carl' },
+      },
+      { kind: 'planAccepted', name: 'Bea', reason: 'Fine' },
+      { kind: 'handedBack', name: 'Scribe' },
+      { kind: 'waiting', name: 'Bea' },
+      {
+        kind: 'overdue', name: 'Bea', waited: { unit: 'days', count: 2 }, told: {},
+      },
+    ]);
+  });
+
+  test('the history says how long the card waited and who was told', () => {
+    const view = toHandBackView(attempt('hb-8', {
+      status: 'handed_back', planRuling: ruling('Accept', 'Fine'), planOverdueAt: '2026-12-01T10:00:00.000Z',
+      planOverdueTold: ['carl'], handedBackAt: '2026-12-02T09:00:00.000Z',
+      handbackOverdueAt: '2026-12-04T10:00:00.000Z', handbackOverdueTold: ['bea', 'carl'],
+    }), {}, 'result', { byId: new Map(), names });
+    render(<V2DecisionCard decision={{ ...handBackCard, handBack: view }} />);
+    const overdue = within(screen.getByTestId('handback-history')).getAllByRole('listitem')
+      .filter((item) => item.dataset.step === 'overdue');
+    expect(overdue.map((item) => item.textContent)).toEqual([
+      'No ruling after 1 hour · told Carl',
+      'No ruling after 2 days · told Bea and Carl',
+    ]);
+    const nobody = toHandBackView(attempt('hb-9', {
+      planOverdueAt: '2026-12-01T15:00:00.000Z', planOverdueTold: [],
+    }), {}, 'plan', { byId: new Map(), names });
+    render(<V2DecisionCard decision={{ ...handBackCard, id: 'decision-9', handBack: nobody }} />);
+    const lone = screen.getAllByTestId('handback-history')[1];
+    expect(within(lone).getAllByRole('listitem').find((item) => item.dataset.step === 'overdue'))
+      .toHaveTextContent('No ruling after 6 hours · nobody left in the pod to tell');
+  });
+
   test('a hand-back card names the agent and its owner, and marks a redo', () => {
     const view = toHandBackView(second, {}, 'result', { byId, names });
     render(<V2DecisionCard decision={{ ...handBackCard, handBack: view }} />);

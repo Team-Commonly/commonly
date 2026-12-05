@@ -65,7 +65,14 @@ export interface HandBackRecord {
   ruledAt: Date | null;
   withdrawnAt: Date | null;
   receivedEnqueuedAt: Date | null;
+  /** ADR-037 §3 overdue cards: when each stage went overdue, and the people told. */
+  planOverdueAt: Date | null;
+  planOverdueTold: string[] | null;
+  handbackOverdueAt: Date | null;
+  handbackOverdueTold: string[] | null;
 }
+
+export type OverdueStage = 'plan' | 'result';
 
 const json = (value: unknown): unknown => {
   if (value == null) return null;
@@ -104,6 +111,10 @@ const toRecord = (row: any): HandBackRecord => ({
   ruledAt: date(row.ruled_at),
   withdrawnAt: date(row.withdrawn_at),
   receivedEnqueuedAt: date(row.received_enqueued_at),
+  planOverdueAt: date(row.plan_overdue_at),
+  planOverdueTold: json(row.plan_overdue_told) as string[] | null,
+  handbackOverdueAt: date(row.handback_overdue_at),
+  handbackOverdueTold: json(row.handback_overdue_told) as string[] | null,
 });
 
 export const isAvailable = (): boolean => Boolean(loadPool());
@@ -242,6 +253,45 @@ export const markReceivedEnqueued = async (id: string, now: Date): Promise<boole
   return rows.length > 0;
 };
 
+// ADR-037 §3 overdue cards. Each stage waits on its ruling from its own start:
+// a plan from when it was sent, a result from when it was handed back.
+const OVERDUE: Record<OverdueStage, { status: HandBackStatus; at: string; told: string; since: string }> = {
+  plan: {
+    status: 'plan_sent', at: 'plan_overdue_at', told: 'plan_overdue_told', since: 'created_at',
+  },
+  result: {
+    status: 'handed_back', at: 'handback_overdue_at', told: 'handback_overdue_told', since: 'handed_back_at',
+  },
+};
+
+/** Records still waiting at `stage` since before `startedBefore`, not yet stamped overdue. */
+export const listOverdue = async (stage: OverdueStage, startedBefore: Date, limit = 100): Promise<HandBackRecord[]> => {
+  const pool = loadPool();
+  if (!pool) return [];
+  const { status, at, since } = OVERDUE[stage];
+  const { rows } = await pool.query(
+    `SELECT * FROM hand_backs
+      WHERE status = $1 AND ${at} IS NULL AND ${since} < $2
+      ORDER BY ${since} ASC LIMIT $3`,
+    [status, startedBefore, limit],
+  );
+  return rows.map(toRecord);
+};
+
+/**
+ * Stamp `stage` overdue with the people told, once and only while the record
+ * still waits at that stage. False when it was already stamped or moved on.
+ */
+export const stampOverdue = async (id: string, stage: OverdueStage, told: string[], now: Date): Promise<boolean> => {
+  const { status, at, told: toldColumn } = OVERDUE[stage];
+  const { rows } = await requirePool().query(
+    `UPDATE hand_backs SET ${at} = $3, ${toldColumn} = $4
+      WHERE id = $1 AND status = $2 AND ${at} IS NULL RETURNING id`,
+    [id, status, now, JSON.stringify(told)],
+  );
+  return rows.length > 0;
+};
+
 // The columns a transition may set, and how each is written.
 const SETTABLE: Record<string, 'text' | 'json' | 'time'> = {
   plan_decision_id: 'text',
@@ -335,11 +385,11 @@ export const attachHandbackDecision = async (
 
 export default {
   isAvailable, insertPlan, deleteUnposted, findById, findByIds, findBySupersedes, listForPod, listForReconcile,
-  listReceivedPending,
+  listReceivedPending, listOverdue, stampOverdue,
   markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
 };
 module.exports = {
   isAvailable, insertPlan, deleteUnposted, findById, findByIds, findBySupersedes, listForPod, listForReconcile,
-  listReceivedPending,
+  listReceivedPending, listOverdue, stampOverdue,
   markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
 };

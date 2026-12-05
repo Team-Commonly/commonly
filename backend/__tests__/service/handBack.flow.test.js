@@ -551,4 +551,20 @@ describeTier1('hand-back loop on real Mongo + PostgreSQL (ADR-037 Phase 1)', () 
     expect(idsOf(await read(c, true))).toEqual([a, b, c, d].sort());
     expect(idsOf(await read(d, false))).toEqual([d]);
   });
+
+  test('an unruled plan past the overdue time is stamped once; the requester and reviewer are told', async () => {
+    const { id } = (await sendPlan()).body.handBack;
+    const twoDaysOn = new Date(Date.now() + 49 * 60 * 60 * 1000);
+    await handBacks.sweepHandBacks(twoDaysOn);
+    const stamped = await record(id);
+    expect(stamped.status).toBe('plan_sent');
+    expect(stamped.planOverdueAt).toBeInstanceOf(Date);
+    const people = [String(alice._id), String(bob._id)].sort();
+    expect([...stamped.planOverdueTold].sort()).toEqual(people);
+    const rows = await AttentionItem.find({ 'source.type': 'hand_back', 'source.id': `${id}:plan` }).lean();
+    expect(rows.map((row) => String(row.recipientUserId)).sort()).toEqual(people);
+    // The compare-and-set holds on real PostgreSQL: a later sweep leaves the stamp alone.
+    await handBacks.sweepHandBacks(new Date(twoDaysOn.getTime() + 60 * 60 * 1000));
+    expect((await record(id)).planOverdueAt).toEqual(stamped.planOverdueAt);
+  });
 });

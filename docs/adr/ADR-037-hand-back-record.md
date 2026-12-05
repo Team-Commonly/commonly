@@ -252,6 +252,30 @@ The response adds `names`: the label people read for each user id the records me
 Without `chain=1` the read is unchanged. Tests: `backend/__tests__/service/handBack.history.test.js`
 (pg-mem) and the real-PostgreSQL case in `handBack.flow.test.js`.
 
+**Overdue cards (amendment, 2026-12).** A plan or result card that nobody rules stays open. It never
+closes or disappears on its own, and the reviewer can still rule it. Once it has waited past the overdue
+time, the requester and the reviewer are each told once, and the record says when:
+- **The time.** `HAND_BACK_OVERDUE_HOURS`, default 48, clamped to 1–720. A plan is timed from when it
+  was sent (`created_at`), a result from `handed_back_at`. Each stage is timed, and told, once.
+- **Who is told.** The requester and the reviewer, each with one Needs-you row (kind `blocked`, source
+  `hand_back`, id `<record id>:<stage>`) and the Needs-you email that a row's first insert sends. Only
+  people are told, and only while they are listed members of the pod. The reviewer's row says the card
+  waits on them. The requester's row names who it waits on, and says the agent can withdraw it and
+  send it to another reviewer.
+- **Delivery.** The five-minute `schedulerService` sweep finds `plan_sent` and `handed_back` records
+  past the time whose stamp is empty. It writes the rows first, then stamps `plan_overdue_at` or
+  `handback_overdue_at` by compare-and-set (`WHERE status = $stage AND <stamp> IS NULL`). The rows are
+  upserts keyed on recipient and source, and only a first insert emails. So a crash between the two
+  writes, or two overlapping sweeps, re-writes the same rows and emails nobody twice. Delivery is at
+  least once, the same as `handback.received`.
+- **Closing.** A ruling or a withdraw resolves the card's overdue rows. The sweep resolves any it finds
+  open for a record that has moved on.
+- **History.** The attempt's history shows how long it waited, and who was told, at the stage where it
+  happened.
+
+Not in this amendment: telling the author agent (a new `AgentEvent` type), repeat reminders, and
+closing a card automatically.
+
 ## 4. The reviewer rule
 
 The reviewer is one named person who is:
@@ -396,6 +420,10 @@ The walk is the five steps above, plus the one-human refusal, done by someone ot
   so an agent picks one before a refusal. It's cheap, but it puts workflow-specific data in a kernel
   read. Considered, not decided.
 - **Whether a plan review is always worth its wait.** Phase 1 has no skip path.
+- **Whether 48 hours is the right overdue time, and whether one notice is enough.** The overdue
+  amendment (§3) tells the requester and reviewer once per stage and leaves the card open. Neither the
+  time nor the single notice is measured yet. The weekly read should count overdue stamps and how
+  long overdue cards then take to be ruled.
 - **Whether agents fill `checked` and `unverified` truthfully.** The record makes the claim attributable,
   not true. Nothing checks it against CI or the PR.
 - **Text caps.** The card reuses `DecisionRequest`'s 1000-character question and 2000-character context
