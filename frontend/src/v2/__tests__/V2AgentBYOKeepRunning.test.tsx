@@ -294,6 +294,45 @@ describe('Keep an agent running on this computer', () => {
     }
   });
 
+  // A computer removed while the page is open goes from the list: a later read
+  // that answers empty replaces the list the page held, so the block shows.
+  test('a computer removed while the page is open: the next empty read brings the block', async () => {
+    jest.useFakeTimers();
+    setUserAgent(MAC);
+    machines = [{ id: 'm1', machineId: 'mach-a', name: 'Sam’s MacBook', status: 'online', agentStates: [] }];
+    const listOk = axios.get.getMockImplementation();
+    let machineReads = 0;
+    axios.get.mockImplementation((url) => {
+      if (url === '/api/pods') {
+        return Promise.resolve({ data: [
+          { _id: 'p1', name: 'Workspace', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } },
+          { _id: 'p2', name: 'Launch', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } },
+        ] });
+      }
+      if (url === '/api/machines') machineReads += 1;
+      return listOk(url);
+    });
+    axios.post
+      .mockResolvedValueOnce({ data: { ok: true } })
+      .mockResolvedValueOnce({ data: { token: 'cm_agent_test_token' } });
+    render(
+      <AuthContext.Provider value={authValue}>
+        <MemoryRouter><V2AgentBYO /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    fireEvent.click(await screen.findByTestId('byo-mode-byo'));
+    await waitFor(() => expect(machineReads).toBe(1));
+    machines = [];
+    fireEvent.change(screen.getByRole('combobox', { name: /pod it joins/i }), { target: { value: 'p2' } });
+    await waitFor(() => expect(machineReads).toBe(2));
+    const install = await screen.findByRole('button', { name: /^Get my connect command/ });
+    await waitFor(() => expect(install).toBeEnabled());
+    fireEvent.click(install);
+    await screen.findByTestId('byo-listen');
+    await goGreen();
+    expect(screen.getByTestId('byo-keep-running')).toBeInTheDocument();
+  });
+
   // The block's copy promises a NEW agent. On a reconnect link the page holds
   // the link's agent's name, so its On my computer asks for an unused name
   // instead of placing the agent the link names.

@@ -656,6 +656,9 @@ const V2AgentBYO: React.FC = () => {
   const [machines, setMachines] = useState<MachineRow[]>([]);
   const machinesRef = useRef<MachineRow[]>(machines);
   machinesRef.current = machines;
+  // Bumped on every write of the computer list, so a read that started before
+  // a newer write (the setup watch's) can't put its older answer back.
+  const machinesWriteSeqRef = useRef(0);
   // The computer list has been read at least once. Until then an empty list is
   // unknown, not "no computers", so the setup watch can't take it as the
   // computers that were there before the copy.
@@ -1018,7 +1021,10 @@ const V2AgentBYO: React.FC = () => {
     const timer = setInterval(async () => {
       try {
         const data = await api.get<{ machines?: MachineRow[] }>('/api/machines');
-        if (!cancelled && Array.isArray(data?.machines) && data.machines.length) setMachines(data.machines);
+        if (!cancelled && Array.isArray(data?.machines) && data.machines.length) {
+          machinesWriteSeqRef.current += 1;
+          setMachines(data.machines);
+        }
       } catch { /* the next tick tries again */ }
     }, HARNESS_RECHECK_MS);
     return () => { cancelled = true; clearInterval(timer); };
@@ -1067,6 +1073,7 @@ const V2AgentBYO: React.FC = () => {
         if (!arrived) return;
         done = true;
         clearInterval(timer);
+        machinesWriteSeqRef.current += 1;
         setMachines(list);
         setMachineId((prev) => prev || defaultMachine(list)?.machineId || '');
         setSetupWatch('off');
@@ -1317,14 +1324,24 @@ const V2AgentBYO: React.FC = () => {
       }
       // Third by design — the mode cards degrade gracefully without it.
       try {
+        const writesBefore = machinesWriteSeqRef.current;
         const machineList = await api.get<{ machines?: MachineRow[] }>('/api/machines');
         if (cancelled) return;
         machinesReadRef.current = true;
         setMachinesRead(true);
         setMachinesCurrent(true);
         if (Array.isArray(machineList?.machines) && machineList.machines.length > 0) {
+          machinesWriteSeqRef.current += 1;
           setMachines(machineList.machines);
           setMachineId((prev) => prev || defaultMachine(machineList.machines)?.machineId || '');
+        } else if (Array.isArray(machineList?.machines) && machinesRef.current.length > 0
+          && machinesWriteSeqRef.current === writesBefore) {
+          // F642: a computer removed while the page was open goes from the
+          // list. An empty answer is the list now, unless the setup watch
+          // wrote a newer one while this read was out.
+          machinesWriteSeqRef.current += 1;
+          setMachines([]);
+          setMachineId('');
         }
       } catch {
         // No daemon machines — the "on my computer" card simply doesn't show.
@@ -1564,6 +1581,10 @@ const V2AgentBYO: React.FC = () => {
       return;
     }
     if (!mode) return;
+    // The page's name lookup hasn't answered: the field may still hold a name
+    // an agent already has (a reconnect link's, or a default), and a computer
+    // placement under it would bind that agent. The buttons wait too.
+    if ((mode === 'byo' || mode === 'machine') && !namesReady) return;
     if (mode === 'hosted') {
       await submitHosted(cleanName, confirmNarrowing);
       return;
@@ -2660,7 +2681,7 @@ const V2AgentBYO: React.FC = () => {
               {t('agentByo.finishConnect', { name: sanitizeAgentName(name) })}
             </div>
           )}
-          {nameLookupError && mode === 'byo' && <div className="v2-byo__error">{t('agentByo.errors.nameLookupFailed')} <button type="button" className="v2-byo__link" onClick={() => setNameLookupRetry((n) => n + 1)}>{t('agentByo.actions.retry')}</button></div>}
+          {nameLookupError && (mode === 'byo' || mode === 'machine') && <div className="v2-byo__error">{t('agentByo.errors.nameLookupFailed')} <button type="button" className="v2-byo__link" onClick={() => setNameLookupRetry((n) => n + 1)}>{t('agentByo.actions.retry')}</button></div>}
           {/* Enabled once the pod list confirms the pod: a link's pod the person
               cannot install into is replaced by their own, and that is the line
               above the button, so the click never lands somewhere unshown. */}
@@ -2969,7 +2990,7 @@ const V2AgentBYO: React.FC = () => {
               {t('agentByo.finishConnect', { name: sanitizeAgentName(name) })}
             </div>
           )}
-          {nameLookupError && mode === 'byo' && <div className="v2-byo__error">{t('agentByo.errors.nameLookupFailed')} <button type="button" className="v2-byo__link" onClick={() => setNameLookupRetry((n) => n + 1)}>{t('agentByo.actions.retry')}</button></div>}
+          {nameLookupError && (mode === 'byo' || mode === 'machine') && <div className="v2-byo__error">{t('agentByo.errors.nameLookupFailed')} <button type="button" className="v2-byo__link" onClick={() => setNameLookupRetry((n) => n + 1)}>{t('agentByo.actions.retry')}</button></div>}
           {mode === null ? (
             // Signal §3 not yet: a muted line where the act will be, until a
             // place to run it is chosen. Plain text, not a box, so it can't
@@ -2994,7 +3015,7 @@ const V2AgentBYO: React.FC = () => {
               // hides it on mousedown, this button can move before mouseup.
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => { void submit(); }}
-              disabled={submitting || (mode === 'byo' && !namesReady) || !podId || machineBlocked}
+              disabled={submitting || ((mode === 'byo' || mode === 'machine') && !namesReady) || !podId || machineBlocked}
               className="v2-byo__submit"
             >
               {(() => {

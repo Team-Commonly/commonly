@@ -298,6 +298,8 @@ describe('BYO on-my-computer mode', () => {
     await waitFor(() => expect(screen.getByText('Add to this computer')).toBeEnabled());
 
     fireEvent.change(screen.getByPlaceholderText('my-mcp-agent'), { target: { value: '   ' } });
+    // A typed name re-runs the name lookup once; the button waits for it, as in Bring your own.
+    await waitFor(() => expect(screen.getByText('Add to this computer')).toBeEnabled());
     fireEvent.click(screen.getByText('Add to this computer'));
 
     const nameField = screen.getByPlaceholderText('my-mcp-agent').closest('label');
@@ -398,6 +400,57 @@ describe('BYO on-my-computer mode', () => {
     }, expect.anything());
     // Honest until the daemon reports it: waiting, not live.
     expect(screen.getByTestId('byo-machine-waiting')).toBeInTheDocument();
+  });
+
+  // F642: the field holds the default name until the name lookup answers, and
+  // an agent may already have it. A placement under it would bind that agent,
+  // so Add waits for the lookup, and the placement uses the unused name.
+  test('a placement waits for the name lookup and uses the unused name it returns', async () => {
+    mockGet();
+    const listOk = axios.get.getMockImplementation();
+    let answerName;
+    axios.get.mockImplementation((url) => (url.startsWith('/api/registry/agents/next-free-name?')
+      ? new Promise((resolve) => { answerName = resolve; }) : listOk(url)));
+    axios.post.mockResolvedValue({ data: {} });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('byo-mode-machine')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('byo-mode-machine'));
+    await waitFor(() => expect(answerName).toBeDefined());
+    expect(screen.getByPlaceholderText('my-mcp-agent')).toHaveValue('sam-local');
+    const add = screen.getByText('Add to this computer');
+    expect(add).toBeDisabled();
+    fireEvent.click(add);
+    await act(async () => { await Promise.resolve(); });
+    expect(axios.post).not.toHaveBeenCalledWith('/api/registry/install', expect.anything(), expect.anything());
+    expect(axios.post).not.toHaveBeenCalledWith('/api/agent-binding/request', expect.anything(), expect.anything());
+
+    await act(async () => { answerName({ data: { name: 'sam-local-2' } }); });
+    await waitFor(() => expect(screen.getByText('Add to this computer')).toBeEnabled());
+    expect(screen.getByPlaceholderText('my-mcp-agent')).toHaveValue('sam-local-2');
+    fireEvent.click(screen.getByText('Add to this computer'));
+    await waitFor(() => expect(screen.getByTestId('byo-machine-result')).toBeInTheDocument());
+    expect(axios.post).toHaveBeenCalledWith('/api/registry/install', expect.objectContaining({ agentName: 'sam-local-2' }), expect.anything());
+    expect(axios.post).toHaveBeenCalledWith('/api/agent-binding/request', {
+      agentName: 'sam-local-2', instanceId: 'default', machineId: 'mach-a',
+    }, expect.anything());
+  });
+
+  // A failed lookup says so with a retry in this mode too, and Add waits.
+  test('a failed name lookup offers a retry and Add waits for it', async () => {
+    mockGet();
+    const listOk = axios.get.getMockImplementation();
+    let failing = true;
+    axios.get.mockImplementation((url) => (url.startsWith('/api/registry/agents/next-free-name?') && failing
+      ? Promise.reject(new Error('offline')) : listOk(url)));
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('byo-mode-machine')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('byo-mode-machine'));
+    expect(await screen.findByText(/Couldn.t check existing agent names/)).toBeInTheDocument();
+    expect(screen.getByText('Add to this computer')).toBeDisabled();
+    failing = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry name check' }));
+    await waitFor(() => expect(screen.getByText('Add to this computer')).toBeEnabled());
+    expect(screen.queryByText(/Couldn.t check existing agent names/)).not.toBeInTheDocument();
   });
 
   // F164: a placement an outside-writable grant would narrow is answered 409
