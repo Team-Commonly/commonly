@@ -175,13 +175,16 @@ const run = async ({
     },
   });
   await drain();
-  // Further ticks run one after another, each with real I/O, so a busy host
-  // can need more than one drain: wait until the last one has asked for its
-  // successor (bounded).
-  for (let i = 0; ticks > 1 && !lastTickDone && i < 50; i += 1) {
+  // A tick can wait on real I/O (the notices file, a real credential reader's
+  // files), which a busy CI runner can make outlast any fixed number of
+  // event-loop rounds. So wait, in real time and bounded, until the last tick
+  // has asked for its successor, which it does only once its work is done.
+  const deadline = Date.now() + 5000;
+  while (!lastTickDone && Date.now() < deadline) {
     // eslint-disable-next-line no-await-in-loop
-    await drain();
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
   }
+  await drain();
   handle.stop();
   const podPosts = post.mock.calls
     .filter(([route]) => route === `/api/agents/runtime/pods/${POD}/messages`)
