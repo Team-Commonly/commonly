@@ -65,7 +65,14 @@ export interface HandBackRecord {
   ruledAt: Date | null;
   withdrawnAt: Date | null;
   receivedEnqueuedAt: Date | null;
+  /** ADR-037 §3 overdue cards: when each stage went overdue, and the people told. */
+  planOverdueAt: Date | null;
+  planOverdueTold: string[] | null;
+  handbackOverdueAt: Date | null;
+  handbackOverdueTold: string[] | null;
 }
+
+export type OverdueStage = 'plan' | 'result';
 
 const json = (value: unknown): unknown => {
   if (value == null) return null;
@@ -104,6 +111,10 @@ const toRecord = (row: any): HandBackRecord => ({
   ruledAt: date(row.ruled_at),
   withdrawnAt: date(row.withdrawn_at),
   receivedEnqueuedAt: date(row.received_enqueued_at),
+  planOverdueAt: date(row.plan_overdue_at),
+  planOverdueTold: json(row.plan_overdue_told) as string[] | null,
+  handbackOverdueAt: date(row.handback_overdue_at),
+  handbackOverdueTold: json(row.handback_overdue_told) as string[] | null,
 });
 
 export const isAvailable = (): boolean => Boolean(loadPool());
@@ -242,6 +253,116 @@ export const markReceivedEnqueued = async (id: string, now: Date): Promise<boole
   return rows.length > 0;
 };
 
+// ADR-037 §3 overdue cards. Each stage waits on its ruling from its own start:
+// a plan from when it was sent, a result from when it was handed back.
+// `card` is the stage's card: a stage without one has nothing to rule on yet.
+const OVERDUE: Record<OverdueStage, { status: HandBackStatus; at: string; told: string; since: string; card: string }> = {
+  plan: {
+    status: 'plan_sent', at: 'plan_overdue_at', told: 'plan_overdue_told', since: 'created_at', card: 'plan_decision_id',
+  },
+  result: {
+    status: 'handed_back',
+    at: 'handback_overdue_at',
+    told: 'handback_overdue_told',
+    since: 'handed_back_at',
+    card: 'handback_decision_id',
+  },
+};
+
+/**
+ * Records still waiting at `stage`, not yet stamped overdue, whose stage
+ * started between `startedAfter` and `startedBefore`. A stage whose card isn't
+ * attached is left out before the limit, so a backlog of them can't keep an
+ * attached one off the list.
+ */
+export const listOverdue = async (
+  stage: OverdueStage, startedBefore: Date, startedAfter: Date, limit = 100,
+): Promise<HandBackRecord[]> => {
+  const pool = loadPool();
+  if (!pool) return [];
+  const {
+    status, at, since, card,
+  } = OVERDUE[stage];
+  const { rows } = await pool.query(
+    `SELECT * FROM hand_backs
+      WHERE status = $1 AND ${at} IS NULL AND ${card} IS NOT NULL AND ${since} < $2 AND ${since} > $3
+      ORDER BY ${since} ASC LIMIT $4`,
+    [status, startedBefore, startedAfter, limit],
+  );
+  return rows.map(toRecord);
+};
+
+/**
+ * Records by id in any pod, for the sweep's own bookkeeping. Never a read path.
+ * Every id is looked up, in chunks: a caller reads a missing record as one that
+ * moved on, so dropping an id would close rows for a card still waiting.
+ */
+export const findAnyByIds = async (ids: string[]): Promise<HandBackRecord[]> => {
+  const pool = loadPool();
+  const wanted = [...new Set(ids.filter((id) => typeof id === 'string' && id))];
+  if (!pool || !wanted.length) return [];
+  const found: HandBackRecord[] = [];
+  for (let start = 0; start < wanted.length; start += MAX_LOOKUP) {
+    const chunk = wanted.slice(start, start + MAX_LOOKUP);
+    const params = chunk.map((_, index) => `$${index + 1}`).join(', ');
+    // eslint-disable-next-line no-await-in-loop
+    const { rows } = await pool.query(`SELECT * FROM hand_backs WHERE id IN (${params})`, chunk);
+    found.push(...rows.map(toRecord));
+  }
+  return found;
+};
+
+/**
+ * Stamp `stage` overdue with the people told, once and only while the record
+ * still waits at that stage. A result stamps only the attempt the sweep read
+ * (`attempt`, its hand-back time). False when it was already stamped, moved
+ * on, or is another attempt.
+ */
+export const stampOverdue = async (
+  id: string, stage: OverdueStage, told: string[], now: Date, attempt: Date | null = null,
+): Promise<boolean> => {
+  const { status, at, told: toldColumn } = OVERDUE[stage];
+  const params: unknown[] = [id, status, now, JSON.stringify(told)];
+  let sameAttempt = '';
+  if (stage === 'result') {
+    if (!attempt) return false;
+    params.push(attempt);
+    sameAttempt = ' AND handed_back_at = $5';
+  }
+  const { rows } = await requirePool().query(
+    `UPDATE hand_backs SET ${at} = $3, ${toldColumn} = $4
+      WHERE id = $1 AND status = $2 AND ${at} IS NULL${sameAttempt} RETURNING id`,
+    params,
+  );
+  return rows.length > 0;
+};
+
+/**
+ * Add people to a stage another sweep stamped first, keeping its time. The list
+ * only grows: a compare-and-set on the list as read, retried a few times.
+ */
+export const addOverdueTold = async (id: string, stage: OverdueStage, told: string[]): Promise<void> => {
+  const { at, told: toldColumn } = OVERDUE[stage];
+  const pool = requirePool();
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const { rows } = await pool.query(
+      `SELECT ${toldColumn} AS told FROM hand_backs WHERE id = $1 AND ${at} IS NOT NULL`, [id],
+    );
+    if (!rows.length) return;
+    const current: string[] = Array.isArray(rows[0].told) ? rows[0].told.map(String) : [];
+    const merged = [...new Set([...current, ...told])];
+    if (merged.length === current.length) return;
+    // eslint-disable-next-line no-await-in-loop
+    const { rows: updated } = await pool.query(
+      `UPDATE hand_backs SET ${toldColumn} = $2
+        WHERE id = $1 AND ${at} IS NOT NULL AND ${toldColumn} = $3::jsonb RETURNING id`,
+      [id, JSON.stringify(merged), JSON.stringify(rows[0].told)],
+    );
+    if (updated.length) return;
+  }
+};
+
 // The columns a transition may set, and how each is written.
 const SETTABLE: Record<string, 'text' | 'json' | 'time'> = {
   plan_decision_id: 'text',
@@ -335,11 +456,11 @@ export const attachHandbackDecision = async (
 
 export default {
   isAvailable, insertPlan, deleteUnposted, findById, findByIds, findBySupersedes, listForPod, listForReconcile,
-  listReceivedPending,
+  listReceivedPending, listOverdue, stampOverdue, addOverdueTold, findAnyByIds,
   markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
 };
 module.exports = {
   isAvailable, insertPlan, deleteUnposted, findById, findByIds, findBySupersedes, listForPod, listForReconcile,
-  listReceivedPending,
+  listReceivedPending, listOverdue, stampOverdue, addOverdueTold, findAnyByIds,
   markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
 };

@@ -551,4 +551,90 @@ describeTier1('hand-back loop on real Mongo + PostgreSQL (ADR-037 Phase 1)', () 
     expect(idsOf(await read(c, true))).toEqual([a, b, c, d].sort());
     expect(idsOf(await read(d, false))).toEqual([d]);
   });
+
+  test('an unruled plan past the overdue time is stamped once; the requester and reviewer are told', async () => {
+    const { id } = (await sendPlan()).body.handBack;
+    const twoDaysOn = new Date(Date.now() + 49 * 60 * 60 * 1000);
+    await handBacks.sweepHandBacks(twoDaysOn);
+    const stamped = await record(id);
+    expect(stamped.status).toBe('plan_sent');
+    expect(stamped.planOverdueAt).toBeInstanceOf(Date);
+    const people = [String(alice._id), String(bob._id)].sort();
+    expect([...stamped.planOverdueTold].sort()).toEqual(people);
+    const rows = await AttentionItem.find({ 'source.type': 'hand_back', 'source.id': `${id}:plan` }).lean();
+    expect(rows.map((row) => String(row.recipientUserId)).sort()).toEqual(people);
+    // The compare-and-set itself, on real PostgreSQL: a second stamp is refused
+    // and leaves the first alone.
+    expect(await repo.stampOverdue(id, 'plan', ['someone-else'], new Date(twoDaysOn.getTime() + 60 * 60 * 1000)))
+      .toBe(false);
+    expect(await record(id)).toMatchObject({
+      planOverdueAt: stamped.planOverdueAt, planOverdueTold: stamped.planOverdueTold,
+    });
+  });
+
+  test('a plan stamp on a plan already ruled is refused, and the stage stays unstamped', async () => {
+    // The SQL's status check: the record has left plan_sent with no stamp.
+    const { id, decisionId } = (await sendPlan()).body.handBack;
+    await choose(bob, decisionId, { value: 'Accept', reason: 'go' }).expect(200);
+    expect(await repo.stampOverdue(id, 'plan', [String(alice._id)], new Date(Date.now() + 49 * 60 * 60 * 1000)))
+      .toBe(false);
+    expect(await record(id)).toMatchObject({ planOverdueAt: null, planOverdueTold: null });
+  });
+
+  test('the overdue list leaves out a stage whose card is not attached, before its limit', async () => {
+    const waiting = (await sendPlan()).body.handBack;
+    const attached = (await sendPlan()).body.handBack;
+    // A window of their own, far back, so other tests' records stay out of it.
+    await pg.query('UPDATE hand_backs SET plan_decision_id = NULL, created_at = $2 WHERE id = $1',
+      [waiting.id, new Date('2001-01-05T00:00:00Z')]);
+    await pg.query('UPDATE hand_backs SET created_at = $2 WHERE id = $1', [attached.id, new Date('2001-01-06T00:00:00Z')]);
+    const listed = await repo.listOverdue('plan', new Date('2001-01-09T00:00:00Z'), new Date('2001-01-01T00:00:00Z'), 1);
+    expect(listed.map((row) => row.id)).toEqual([attached.id]);
+  });
+
+  test('a result stamp lands only on the attempt it read', async () => {
+    const { id } = await acceptedHandBack();
+    const { handedBackAt } = await record(id);
+    const at = new Date(Date.now() + 49 * 60 * 60 * 1000);
+    // Another attempt's time: the SQL refuses it and leaves the stage unstamped.
+    expect(await repo.stampOverdue(id, 'result', [String(bob._id)], at, new Date(handedBackAt.getTime() + 1)))
+      .toBe(false);
+    expect((await record(id)).handbackOverdueAt).toBeNull();
+    expect(await repo.stampOverdue(id, 'result', [String(bob._id)], at, handedBackAt)).toBe(true);
+    expect((await record(id)).handbackOverdueAt.getTime()).toBe(at.getTime());
+  });
+
+  test('two sweeps that lost the stamp and merge at once keep both their people and the first time', async () => {
+    const { id } = (await sendPlan()).body.handBack;
+    const first = new Date(Date.now() + 49 * 60 * 60 * 1000);
+    expect(await repo.stampOverdue(id, 'plan', [String(alice._id)], first)).toBe(true);
+    // Both read the list before either writes; only the compare-and-set on the
+    // list as read keeps the second write from dropping the first one's person.
+    const { pool } = require('../../config/db-pg');
+    const real = pool.query.bind(pool);
+    let reads = 0;
+    let bothRead;
+    const gate = new Promise((resolve) => { bothRead = resolve; });
+    const spy = jest.spyOn(pool, 'query').mockImplementation(async (text, params) => {
+      const sql = String(text).trim();
+      if (sql.startsWith('UPDATE hand_backs SET plan_overdue_told')) await gate;
+      const result = await real(text, params);
+      if (sql.startsWith('SELECT plan_overdue_told')) {
+        reads += 1;
+        if (reads === 2) bothRead();
+      }
+      return result;
+    });
+    try {
+      await Promise.all([
+        repo.addOverdueTold(id, 'plan', [String(bob._id)]),
+        repo.addOverdueTold(id, 'plan', [String(carol._id)]),
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+    const merged = await record(id);
+    expect([...merged.planOverdueTold].sort()).toEqual([String(alice._id), String(bob._id), String(carol._id)].sort());
+    expect(merged.planOverdueAt.getTime()).toBe(first.getTime());
+  });
 });

@@ -25,7 +25,7 @@ const { humansAnsweredBy } = require('./agentAnswerService');
 const { isListedPodMember } = require('../utils/isPodMember');
 
 type SourceType = 'message' | 'approval' | 'approval_action' | 'decision_request' | 'task' | 'initiative'
-  | 'hosted_mcp' | 'stalled_connect';
+  | 'hosted_mcp' | 'stalled_connect' | 'hand_back';
 type Kind = 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
 type MentionOptions = {
   isAlreadyAcknowledged?: (recipientUserId: unknown, legacyMentionId: string) => boolean;
@@ -287,10 +287,12 @@ export const resolveMentionAttentionForReply = async ({
         recipientUserId,
         podId,
         // F648: an agent's [BLOCKED] post is answered the way a mention is, so
-        // the person's reply in its thread clears it too. Only message-sourced
-        // blocked rows carry a thread or message id (task and hosted-MCP rows
-        // have neither), so no other blocked row can match.
+        // the person's reply in its thread clears it too. Task and hosted-MCP
+        // rows carry no thread or message id, so they can't match. An overdue
+        // hand-back row does carry its card's ids, but a reply doesn't rule the
+        // card: only a ruling or a withdraw closes it (ADR-037 §3).
         kind: { $in: ['mention', 'blocked'] },
+        'source.type': { $ne: 'hand_back' },
         status: 'open',
         $and: [{ $or: targets }],
         // sourceCreatedAt is written on all new rows. The createdAt fallback
@@ -520,6 +522,27 @@ export const auditRepliedMentionAttention = async (
     }
   }
   return { scanned: rows.length, kept, contradicted, reopened, undecidable, unavailable };
+};
+
+/**
+ * ADR-037 §3 overdue cards: one person's Needs-you row for a hand-back stage
+ * nobody has ruled in time (source `hand_back`, id `<record id>:<stage>`). It
+ * throws rather than logs, so the sweep stamps the stage only once the row is
+ * written. A rewrite is an upsert on recipient and source and emails nobody.
+ */
+export const recordHandBackOverdue = async (input: {
+  podId: unknown; sourceId: string; recipientUserId: unknown; title: string; detail: string;
+  actorName?: string; actorUserId?: string; messageId?: string; threadRootId?: string; sourceCreatedAt?: Date;
+}): Promise<void> => {
+  const pod = await Pod.findById(input.podId).select('name').lean();
+  await recordForRecipients([{ _id: input.recipientUserId }], {
+    podId: input.podId, kind: 'blocked' as Kind, sourceType: 'hand_back' as SourceType,
+    sourceId: sourceKey('hand_back', input.sourceId),
+    title: compact(input.title, 200), detail: compact(input.detail, 1000),
+    actorName: input.actorName, actorUserId: input.actorUserId, podName: pod?.name || 'Pod',
+    messageId: input.messageId, threadRootId: input.threadRootId, sourceCreatedAt: input.sourceCreatedAt,
+    emailRecipientId: String(input.recipientUserId),
+  });
 };
 
 export const recordApproval = async (approval: any, options: RecordOptions = {}): Promise<void> => {
@@ -1238,6 +1261,6 @@ export const hasEverHadAttention = async (recipientUserId: unknown): Promise<boo
 // excluding true decisions and approvals.
 export const acknowledgeMention = acknowledgeAttention;
 
-export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
+export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };
+module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };
