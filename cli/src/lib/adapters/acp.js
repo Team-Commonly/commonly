@@ -45,6 +45,7 @@
  * credential FILE, the same channel the other adapters use.
  */
 import { spawn as childSpawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { killProcessTree, spawnInOwnGroup, wantsOwnProcessGroup } from '@commonlyai/seats/process-group';
 import { describeTurnReap, markTurn } from '@commonlyai/seats/turn-processes';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -57,7 +58,9 @@ import { writeCredentialFile } from '../credential-file.js';
 import { deliverSeatCredential, withholdRuntimeCredential } from '../mcp-credential-delivery.js';
 import { prepareMcpSpawn } from '../mcp-home.js';
 import { resolveOnPath } from '../resolve-on-path.js';
-import { adapterFailure, redactKnownCredentials, spawnCredentials } from '../upstream-refusal.js';
+import {
+  adapterFailure, MIN_CREDENTIAL_LENGTH, redactKnownCredentials, spawnCredentials,
+} from '../upstream-refusal.js';
 import { observeSpawn } from '../runtime-observation.js';
 
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
@@ -217,9 +220,20 @@ const runTurn = async ({
   // and its surviving part would reach the error. What is kept runs past the
   // tail by the longest credential, so one split across chunks is still whole
   // when its end arrives, even one longer than the tail.
+  //
+  // Each value becomes a marker the agent can't know, never plain
+  // `[redacted]`, and the marker is handed to adapterFailure as one more
+  // credential. A structured body whose message echoed a key then still
+  // reads as an echo and is dropped whole, with any encoded copy of the key
+  // beside it (upstream-refusal.js, rule 2). Plain `[redacted]` would read
+  // as clean text and keep that copy.
+  const stderrMarker = `[redacted ${randomUUID()}]`;
+  const markCredentials = (text) => credentials.reduce((out, value) => (
+    typeof value === 'string' && value.length >= MIN_CREDENTIAL_LENGTH ? out.split(value).join(stderrMarker) : out
+  ), text);
   const stderrKeep = STDERR_TAIL_CHARS + Math.max(0, ...credentials.map((value) => String(value).length));
   child.stderr?.on('data', (chunk) => {
-    stderr = redactKnownCredentials(stderr + String(chunk), credentials).slice(-stderrKeep);
+    stderr = markCredentials(stderr + String(chunk)).slice(-stderrKeep);
   });
   // Text the agent chose (a protocol version, an auth method id, a stop
   // reason) can echo a key it was given. It is scrubbed before clamp cuts
@@ -278,7 +292,7 @@ const runTurn = async ({
     if (spawnError) return new Error(`acp adapter: the agent could not start (${spawnError.code || spawnError.name})`);
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, EXIT_WAIT_MS).unref?.())]);
     return adapterFailure('acp', stderr.slice(-STDERR_TAIL_CHARS).trim() || 'the agent closed its connection mid-turn', {
-      credentials, exitCode: exitInfo ? exitInfo.code : null, limit: 500,
+      credentials: [...credentials, stderrMarker], exitCode: exitInfo ? exitInfo.code : null, limit: 500,
       ...(exitInfo?.signal ? { signal: exitInfo.signal } : {}),
     });
   };

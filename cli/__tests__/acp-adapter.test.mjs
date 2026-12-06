@@ -468,7 +468,7 @@ describe('acp adapter: a turn', () => {
   test('a key in stderr that the tail cut runs through leaves no part of it in the error', async () => {
     const secret = 'pk-live-SECRET-provider-value-0123456789-and-then-some-more-characters';
     const turn = await runTurn({
-      steps: [{ stderr: secret }, { stderr: 'x'.repeat(8123) }, { exit: 5 }],
+      steps: [{ stderr: `${secret}${'x'.repeat(8123)}` }, { exit: 5 }],
     }, {
       env: { PATH: process.env.PATH, HOME: root, FAKE_PROVIDER_KEY: secret },
       environment: {
@@ -495,6 +495,42 @@ describe('acp adapter: a turn', () => {
     });
     expect(turn.failure?.message).toMatch(/exited with code 7/);
     expect(turn.failure.message).not.toMatch(/(0123456789abcdef){2}/);
+    expectNoLeftovers(turn);
+  });
+
+  // The stream scrub must not hide an echo from the structured-body rule:
+  // a body whose message echoed a key is dropped whole, so an encoded copy of
+  // the key in the same message goes with it (CodeRabbit on #4396).
+  test('a structured stderr body that echoes a key is dropped whole, its encoded copy with it', async () => {
+    const secret = 'pk-example-1234567890';
+    const encoded = Buffer.from(secret).toString('base64');
+    const body = JSON.stringify({ error: { message: `Authorization failed: ${secret} (${encoded})` } });
+    const turn = await runTurn({ steps: [{ stderr: body }, { exit: 8 }] }, {
+      env: { PATH: process.env.PATH, HOME: root, FAKE_PROVIDER_KEY: secret },
+      environment: {
+        acp: { command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')], passEnv: ['FAKE_PROVIDER_KEY'] },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure?.message).toMatch(/exited with code 8/);
+    expect(turn.failure.message).not.toContain(encoded);
+    expect(turn.failure.message).not.toContain(secret);
+    expect(turn.failure.message).not.toContain('Authorization failed');
+    expect(turn.failure.message).not.toMatch(/redacted [0-9a-f-]{36}/);
+    expectNoLeftovers(turn);
+  });
+
+  test('plain stderr that echoes a key shows it as [redacted], never the marker', async () => {
+    const secret = 'pk-example-1234567890';
+    const turn = await runTurn({ steps: [{ stderr: `could not reach the model with ${secret}` }, { exit: 9 }] }, {
+      env: { PATH: process.env.PATH, HOME: root, FAKE_PROVIDER_KEY: secret },
+      environment: {
+        acp: { command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')], passEnv: ['FAKE_PROVIDER_KEY'] },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure?.message).toContain('could not reach the model with [redacted]');
+    expect(turn.failure.message).not.toMatch(/redacted [0-9a-f-]{36}/);
     expectNoLeftovers(turn);
   });
 
