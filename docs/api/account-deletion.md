@@ -72,14 +72,16 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     before any pod is checked, and the first list written wins, so a retry, or a
     sweep running beside the request, works from it rather than from memberships
     that may be gone, and a check that fails can't lose a pod.
-  - **Each pod on its own.** `deleteSoloPod` checks each listed pod just before
-    deleting it, so a shared pod, or one someone joined or wrote in since, stays,
-    and every pod comes off the list once it's deleted, already gone or shared. A pod that fails
-    stays on the list for the next round without stopping the others, and a
-    failure in the request doesn't hold back revoking access. When the list is
-    empty the receipt is stamped `soloPodsDeletedAt` and the pass doesn't run
-    again, so a pod that becomes solo later, because the other person left, is
-    never deleted by it.
+  - **Each pod on its own.** `deleteSoloPod` checks each listed pod when it's
+    about to be deleted, not when it was listed, so a shared pod, or one someone
+    joined or wrote in since, stays. Every pod comes off the list once it's
+    deleted, already gone or shared. A pod that fails stays on the list for the
+    next round without stopping the others, and a failure in the request doesn't
+    hold back revoking access. A pod still on the list after a failure is checked
+    again on the retry, so if the other person left it in between without ever
+    writing, the retry deletes it. Once the list is empty the receipt is stamped
+    `soloPodsDeletedAt` and the pass never runs again, so a pod that becomes solo
+    after that is never deleted by it.
 - The deleted human is removed from ordinary pods' `Pod.members` and PG
   `pod_members` mirror. A strict 1:1 `agent-room` or `agent-dm` pod whose other
   member is an agent is deleted with the account (above). One whose other member
