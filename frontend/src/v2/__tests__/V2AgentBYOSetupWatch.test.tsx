@@ -168,6 +168,40 @@ test('updating a computer for a second instance: the watch ends when it checks i
   expect(machineReads()).toBe(reads);
 });
 
+// The page's API client changes with the sign-in token. Only a copy starts a
+// watch: a renewed token neither starts one over nor brings back one that
+// ended.
+const withToken = (token) => (
+  <AuthContext.Provider value={{ ...authValue, token }}>
+    <MemoryRouter>
+      <V2AgentBYO />
+    </MemoryRouter>
+  </AuthContext.Provider>
+);
+
+test('a renewed sign-in token mid-watch does not start the watch over', async () => {
+  const view = renderPage();
+  await copySetupLine();
+  await advance(3 * 60_000);
+  view.rerender(withToken('renewed-jwt'));
+  await advance(60_000);
+  // Four minutes from the copy, not from the new token.
+  expect(screen.getByTestId('byo-add-computer-watch')).toHaveTextContent('Nothing has arrived from that computer yet');
+});
+
+test('a renewed sign-in token after the computer arrived starts no watch', async () => {
+  const view = renderPage();
+  await copySetupLine();
+  machines = [machineRow];
+  await advance(5000);
+  expect(screen.queryByTestId('byo-add-computer')).toBeNull();
+  view.rerender(withToken('renewed-jwt'));
+  await advance(5000);
+  const reads = machineReads();
+  await advance(60_000);
+  expect(machineReads()).toBe(reads);
+});
+
 test('the watch stops after twenty minutes', async () => {
   renderPage();
   await copySetupLine();

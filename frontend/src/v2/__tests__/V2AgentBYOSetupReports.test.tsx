@@ -55,7 +55,7 @@ const machineRow = { id: 'm1', machineId: 'mach-a', name: 'Sam’s MacBook', sta
 let machines = [];
 let mint;
 // Each read of the reports takes the next answer; the last one repeats. An
-// Error answer rejects.
+// Error answer rejects; a promise answers when it settles.
 let reportAnswers;
 let reportReads;
 
@@ -110,7 +110,9 @@ beforeEach(() => {
     if (url === REPORTS_URL) {
       const answer = reportAnswers[Math.min(reportReads, reportAnswers.length - 1)];
       reportReads += 1;
-      return answer instanceof Error ? Promise.reject(answer) : Promise.resolve({ data: { reports: answer } });
+      if (answer instanceof Error) return Promise.reject(answer);
+      if (typeof answer?.then === 'function') return answer.then((reports) => ({ data: { reports } }));
+      return Promise.resolve({ data: { reports: answer } });
     }
     return Promise.resolve({ data: {} });
   });
@@ -294,6 +296,55 @@ describe('what setup reported', () => {
     expect(watchText()).toContain('Waiting for your computer');
     await advance(5000);
     expect(watchText()).toContain('Waiting for your computer');
+  });
+
+  // A read the last run sent can answer after the copy that starts the next
+  // run, before that run's effect has replaced the last one. Its report is
+  // the last run's, so it writes nothing.
+  test('a read from the last run that answers just after a copy writes nothing over the new run', async () => {
+    renderPage();
+    await copySetupLine();
+    let answer;
+    reportAnswers = [new Promise((resolve) => { answer = resolve; })];
+    await advance(5000);
+    // A copy starts the next run, and the last run's read answers inside the
+    // same act, so before React has rendered or cleaned up the last run's
+    // effect.
+    const code = screen.getByTestId('byo-add-computer').querySelector('.v2-byo__add-computer-row code');
+    await act(async () => {
+      fireEvent.copy(code);
+      answer([{ stage: 'stopped', reason: 'login-failed', at: at(10) }]);
+      for (let i = 0; i < 10; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await Promise.resolve();
+      }
+    });
+    await flush();
+    expect(watchText()).toContain('Waiting for your computer');
+    await advance(5000);
+    expect(watchText()).toContain('Waiting for your computer');
+  });
+
+  // The page's API client changes with the sign-in token. The watch keeps its
+  // baseline across it, so a stage reported just before the renewal still
+  // shows.
+  test('a renewed sign-in token mid-watch keeps what setup reported since the copy', async () => {
+    const view = renderPage();
+    await copySetupLine();
+    reportAnswers = [[{ stage: 'started', at: at(10) }]];
+    await advance(5000);
+    expect(watchText()).toBe(en.agentByo.addComputer.report.started);
+    reportAnswers = [[{ stage: 'started', at: at(10) }, { stage: 'stopped', reason: 'login-failed', at: at(11) }]];
+    view.rerender(
+      <AuthContext.Provider value={{ ...authValue, token: 'renewed-jwt' }}>
+        <MemoryRouter>
+          <V2AgentBYO />
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    await flush();
+    await advance(5000);
+    expect(watchText()).toBe(en.agentByo.addComputer.report.stopped.loginFailed);
   });
 
   test('a stage it doesn\'t know keeps the waiting line', async () => {

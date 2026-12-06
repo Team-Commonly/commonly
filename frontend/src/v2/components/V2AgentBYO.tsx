@@ -673,9 +673,19 @@ const V2AgentBYO: React.FC = () => {
   // The add-a-computer block, while it is in the page.
   const [addComputerEl, setAddComputerEl] = useState<HTMLDivElement | null>(null);
   const [setupReport, setSetupReport] = useState<SetupReport | null>(null);
+  // The watch run, counted at the copy itself. A report read from an earlier
+  // run that lands before its effect is cleaned up checks this and writes
+  // nothing, so it can't put the last run's line back over the new run.
+  const setupRunRef = useRef(0);
+  // The watches read through this, so a new token reaches a watch in progress
+  // without restarting it: only a copy starts one, and one that finished stays
+  // finished.
+  const setupApiRef = useRef(api);
+  setupApiRef.current = api;
   // A copy starts a new watch. The last run's line goes in the same render,
   // so it never shows over the new run.
   const startSetupWatch = () => {
+    setupRunRef.current += 1;
     setSetupReport(null);
     setSetupWatchRun((run) => run + 1);
   };
@@ -1031,7 +1041,7 @@ const V2AgentBYO: React.FC = () => {
       if (reading) return;
       reading = true;
       try {
-        const data = await api.get<{ machines?: MachineRow[] }>('/api/machines');
+        const data = await setupApiRef.current.get<{ machines?: MachineRow[] }>('/api/machines');
         if (cancelled || done) return;
         const list = Array.isArray(data?.machines) ? data.machines : [];
         machinesReadRef.current = true;
@@ -1056,7 +1066,7 @@ const V2AgentBYO: React.FC = () => {
       }
     }, SETUP_WATCH_POLL_MS);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [api, setupWatchRun]);
+  }, [setupWatchRun]);
 
   // F693: once the add-a-computer line is in view, mint the code it carries,
   // so setup can say how far it got before it has signed in. In view, not
@@ -1094,6 +1104,7 @@ const V2AgentBYO: React.FC = () => {
   const setupWatchOn = setupWatch !== 'off';
   useEffect(() => {
     if (!setupWatchRun || !setupWatchOn || !setupCode) return undefined;
+    const run = setupRunRef.current;
     let done = false;
     let reading = false;
     // undefined: no baseline yet; null: nothing was reported before the copy.
@@ -1106,10 +1117,11 @@ const V2AgentBYO: React.FC = () => {
       if (reading) return;
       reading = true;
       try {
-        const data = await api.get<{ reports?: SetupReport[] }>(
+        const data = await setupApiRef.current.get<{ reports?: SetupReport[] }>(
           `/api/machines/setup-code/${encodeURIComponent(setupCode)}`,
         );
-        if (done) return;
+        // A copy since this read began started another run.
+        if (done || setupRunRef.current !== run) return;
         const reports = Array.isArray(data?.reports) ? data.reports : [];
         if (since === undefined) {
           since = reports.length ? Date.parse(String(reports[reports.length - 1].at)) : null;
@@ -1133,7 +1145,7 @@ const V2AgentBYO: React.FC = () => {
       read();
     }, SETUP_WATCH_POLL_MS);
     return () => { done = true; clearInterval(timer); };
-  }, [api, setupWatchRun, setupWatchOn, setupCode]);
+  }, [setupWatchRun, setupWatchOn, setupCode]);
 
   // Watch the placement come up: the machine heartbeat carries per-agent
   // supervisor states, so "live" here means the daemon actually spawned it.
