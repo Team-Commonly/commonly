@@ -127,6 +127,10 @@ export interface IPod extends Document {
   // revision, for the same compare-and-swap as focus.
   conventions?: { text: string; updatedAt: Date; updatedBy: Types.ObjectId } | null;
   conventionsRevision?: number;
+  // F718: set when account deletion first finds the pod is one person's
+  // alone. It's deleted on a later pass, once any write already under way
+  // has landed and a fresh check still agrees (soloPodService.deleteSoloPod).
+  soloCheck?: { personId: string; at: Date; version: number | null } | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -222,6 +226,11 @@ const PodSchema = new Schema<IPod>(
       updatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     },
     conventionsRevision: { type: Number },
+    soloCheck: {
+      personId: { type: String },
+      at: { type: Date },
+      version: { type: Number },
+    },
     createdAt: { type: Date, default: Date.now },
     updatedAt: { type: Date, default: Date.now },
   },

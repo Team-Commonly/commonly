@@ -27,6 +27,7 @@ const SchedulerLease = require('../../models/SchedulerHeartbeatLease');
 const { issueRuntimeTokenForAgent } = require('../../routes/registry/tokens');
 const agentRuntimeAuth = require('../../middleware/agentRuntimeAuth');
 const { sweepAccountDeletions } = require('../../services/accountDeletionService');
+const { soloPodSettle } = require('../../services/soloPodService');
 const AccountDeletion = require('../../models/AccountDeletion');
 const { issueSessionToken } = require('../../services/sessionTokenService');
 const { getObjectStore } = require('../../services/objectStore');
@@ -63,6 +64,9 @@ describe('Self-serve account deletion', () => {
   };
   const openingsOf = async (subject) => (await mockPg.query('SELECT 1 FROM record_openings WHERE subject = $1', [subject])).rows.length;
   beforeAll(async () => {
+    // One pass checks and deletes a solo pod here; the wait between its two
+    // checks is covered in accountDeletionSoloPods.test.js.
+    soloPodSettle.ms = 0;
     process.env.JWT_SECRET = 'account-deletion-service-test';
     await setupMongoDb();
     mockPg = await setupPgDb();

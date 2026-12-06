@@ -51,7 +51,7 @@ const { AgentInstallation } = require('../../models/AgentRegistry');
 const { issueSessionToken } = require('../../services/sessionTokenService');
 const { sweepAccountDeletions } = require('../../services/accountDeletionService');
 const {
-  usedOnlyBy, soloPodIdsOf, soloVerdict, AGENT_ROOM_ONE_TO_ONE_SINCE,
+  usedOnlyBy, soloPodIdsOf, soloVerdict, deleteSoloPod, soloPodSettle, SoloPodChangedError, AGENT_ROOM_ONE_TO_ONE_SINCE,
 } = require('../../services/soloPodService');
 const podDeletionService = require('../../services/podDeletionService');
 const routes = require('../../routes/users');
@@ -64,7 +64,11 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
   let seq = 0;
   let ip = 0;
 
+  const SETTLE = soloPodSettle.ms;
   beforeAll(async () => {
+    // Every case but the last block checks and deletes in one pass; that block
+    // runs with the real wait between the two checks.
+    soloPodSettle.ms = 0;
     process.env.JWT_SECRET = 'account-deletion-solo-pods-test';
     await setupMongoDb();
     mockPg = await setupPgDb();
@@ -658,5 +662,130 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
     expect(await Pod.findById(workspace._id)).not.toBeNull();
     const receipt = await AccountDeletion.findById(human._id).lean();
     expect({ list: receipt.soloPodIds, done: receipt.soloPodsDeletedAt }).toEqual({ list: undefined, done: undefined });
+  });
+
+  // A write is let in when its request starts and stored when it finishes, and
+  // its author can leave the pod in between. A pod found solo is checked again
+  // after a wait longer than any request, and deleted only if it still is.
+  describe('a pod found solo waits for a second check', () => {
+    beforeEach(() => { soloPodSettle.ms = SETTLE; });
+    afterEach(() => { soloPodSettle.ms = 0; });
+    const check = (where, human) => deleteSoloPod(String(where._id), String(human._id));
+    const waitOut = (where) => Pod.updateOne({ _id: where._id },
+      { $set: { 'soloCheck.at': new Date(Date.now() - SETTLE - 1000) } }, { timestamps: false });
+    const leave = async (where, who) => {
+      await Pod.updateOne({ _id: where._id }, { $pull: { members: who._id } });
+      await mockPg.query('DELETE FROM pod_members WHERE pod_id = $1 AND user_id = $2',
+        [String(where._id), String(who._id)]);
+    };
+
+    test('a message let in before its author left, and stored after the first check, keeps the pod', async () => {
+      const human = await person();
+      const other = await person();
+      const visited = await pod(human, [human, other]);
+      await say(visited, human, 'mine');
+      // Their message has been let in; they leave, and the check runs before it's stored.
+      await leave(visited, other);
+      expect(await check(visited, human)).toBe('waiting');
+      await say(visited, other, 'sent as I left');
+      await waitOut(visited);
+
+      expect(await check(visited, human)).toBe('kept');
+
+      expect(await Pod.findById(visited._id)).not.toBeNull();
+      expect((await pgRows('SELECT content FROM messages WHERE pod_id = $1', visited)).map((row) => row.content))
+        .toEqual(expect.arrayContaining(['mine', 'sent as I left']));
+      // A pod that stays drops its mark.
+      expect((await Pod.findById(visited._id).lean()).soloCheck).toBeUndefined();
+    });
+
+    test('a pod still solo after the wait is deleted, its announcements and leftovers too', async () => {
+      const human = await person();
+      const scout = await agent();
+      const workspace = await pod(human, [human, scout]);
+      await say(workspace, human, 'my notes');
+      await Announcement.collection.insertOne({ podId: workspace._id, createdBy: human._id, title: 'Mine' });
+      await addLeftovers(workspace);
+
+      expect(await check(workspace, human)).toBe('waiting');
+      expect(await check(workspace, human)).toBe('waiting');
+      expect(await Pod.findById(workspace._id)).not.toBeNull();
+      await waitOut(workspace);
+      expect(await check(workspace, human)).toBe('deleted');
+
+      expect(await Pod.findById(workspace._id)).toBeNull();
+      expect(await pgRows('SELECT 1 FROM messages WHERE pod_id = $1', workspace)).toHaveLength(0);
+      expect(await Announcement.countDocuments({ podId: workspace._id })).toBe(0);
+      expect(await leftoversIn(workspace)).toEqual([...LEFTOVERS.map(() => 0), 0]);
+    });
+
+    test('marking a pod moves neither its version nor its place in anyone\'s list', async () => {
+      const human = await person();
+      const workspace = await pod(human, [human]);
+      const before = await Pod.findById(workspace._id).lean();
+
+      await check(workspace, human);
+
+      const after = await Pod.findById(workspace._id).lean();
+      expect(after.__v).toBe(before.__v);
+      expect(after.updatedAt.getTime()).toBe(before.updatedAt.getTime());
+      expect(after.soloCheck).toEqual(expect.objectContaining({ personId: String(human._id), version: before.__v }));
+    });
+
+    test('a join after the mark starts the wait again, even if they left', async () => {
+      const human = await person();
+      const other = await person();
+      const workspace = await pod(human, [human]);
+      expect(await check(workspace, human)).toBe('waiting');
+      // Every member add bumps the version.
+      await Pod.updateOne({ _id: workspace._id }, { $push: { members: other._id }, $inc: { __v: 1 } });
+      await leave(workspace, other);
+      await waitOut(workspace);
+
+      expect(await check(workspace, human)).toBe('waiting');
+
+      const after = await Pod.findById(workspace._id).lean();
+      expect(after.soloCheck.at.getTime()).toBeGreaterThan(Date.now() - 60_000);
+      expect(after.soloCheck.version).toBe(after.__v);
+    });
+
+    test('a join between the check and the mark leaves the pod unmarked, for a retry', async () => {
+      const human = await person();
+      const other = await person();
+      const workspace = await pod(human, [human]);
+      const realUpdateOne = Pod.updateOne.bind(Pod);
+      jest.spyOn(Pod, 'updateOne').mockImplementationOnce(async (...args) => {
+        await Pod.collection.updateOne({ _id: workspace._id }, { $push: { members: other._id }, $inc: { __v: 1 } });
+        return realUpdateOne(...args);
+      });
+
+      await expect(check(workspace, human)).rejects.toBeInstanceOf(SoloPodChangedError);
+
+      const after = await Pod.findById(workspace._id).lean();
+      expect(after.soloCheck).toBeUndefined();
+      expect(after.members.map(String)).toContain(String(other._id));
+    });
+
+    test('the deletion pass keeps a waiting pod on its list, and finishes once it goes', async () => {
+      const human = await person();
+      const scout = await agent();
+      const workspace = await pod(human, [human, scout]);
+
+      await deleteAccount(human).expect(204);
+      expect(await Pod.findById(workspace._id)).not.toBeNull();
+      await sweepAccountDeletions();
+      expect(await Pod.findById(workspace._id)).not.toBeNull();
+      let receipt = await AccountDeletion.findById(human._id).lean();
+      expect({ list: receipt.soloPodIds, done: receipt.soloPodsDeletedAt })
+        .toEqual({ list: [String(workspace._id)], done: undefined });
+
+      await waitOut(workspace);
+      await sweepAccountDeletions();
+
+      expect(await Pod.findById(workspace._id)).toBeNull();
+      receipt = await AccountDeletion.findById(human._id).lean();
+      expect(receipt.soloPodIds).toEqual([]);
+      expect(receipt.soloPodsDeletedAt).toBeInstanceOf(Date);
+    });
   });
 });

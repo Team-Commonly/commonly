@@ -125,9 +125,10 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
  * the admin delete), so the list exists before revokeOwnedAccess takes them
  * out of their pods. A retry, or a sweep running beside the request, works
  * from that list. deleteSoloPod deletes a pod only if nobody else used it; a
- * shared or unclear pod just comes off the list. One pod that fails doesn't
- * stop the rest; it stays on the list for the next round, and the pass is
- * marked done only when the list is empty.
+ * shared or unclear pod just comes off the list. A solo pod waits for a second
+ * check on a later round (soloPodSettle) and stays on the list meanwhile. One
+ * pod that fails doesn't stop the rest; it stays on the list for the next
+ * round, and the pass is marked done only when the list is empty.
  */
 const deleteSoloPods = async (userId: string): Promise<void> => {
   const receipt = await AccountDeletion.findById(userId).select('soloPodsDue soloPodIds soloPodsDeletedAt').lean();
@@ -145,7 +146,7 @@ const deleteSoloPods = async (userId: string): Promise<void> => {
   for (const podId of podIds) {
     try {
       // eslint-disable-next-line no-await-in-loop
-      await deleteSoloPod(podId, userId);
+      if (await deleteSoloPod(podId, userId) === 'waiting') continue; // eslint-disable-line no-continue
       // eslint-disable-next-line no-await-in-loop
       await AccountDeletion.updateOne({ _id: userId }, { $pull: { soloPodIds: podId } });
     } catch {

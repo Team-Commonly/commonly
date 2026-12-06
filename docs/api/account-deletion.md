@@ -72,9 +72,10 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     `AGENT_ROOM_ONE_TO_ONE_SINCE` (2026-05-10) is solo by type once its members
     are the person and agents; an older one takes the content check.
   - **What goes.** Each pod first loses the rows keyed to it that its cascade
-    doesn't remove: tasks, agent events (a mention's payload holds message text),
-    agent runs, approvals, first-message and silence marks, and PG message claims.
-    This is the same list the synthetic-account purge removes beside the cascade.
+    doesn't remove: tasks, announcements, agent events (a mention's payload holds
+    message text), agent runs, approvals, first-message and silence marks, and PG
+    message claims. The synthetic-account purge removes the same list beside the
+    cascade, less announcements.
     Then `deletePodCascade` removes the pod, its messages in both stores, its
     installations, posts, assets and summaries. Its decision cards, attention rows
     and hand-back records go with the cascade since F714. Agent `User` rows and
@@ -93,14 +94,24 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     list is saved. A failed read leaves no receipt and revokes nothing: the
     request fails, and the sweep's stranded recovery tries again with every
     membership still in place.
-  - **The check and the delete.** `deleteSoloPod` checks each listed pod when
-    it's about to be deleted, not when it was listed. The pod record then goes
-    only if its members and its version (`__v`) are still the ones checked.
-    Every member add bumps the version, so a join and the delete can't both
-    succeed, even when the person joins, writes and leaves in between: a join
-    that lands first makes the delete throw, and the retry finds what they
-    left. A join that lands after finds no pod, and `joinPod` answers 404
-    without writing the PG mirror.
+  - **Two checks, a wait apart.** `deleteSoloPod` checks each listed pod when
+    it's about to be deleted, not when it was listed. A write is let in when
+    its request starts and stored when it finishes, and its author can leave
+    the pod in between, so one check can miss a message already on its way.
+    The first check that finds the pod solo marks it (`Pod.soloCheck`: the
+    person, the time and the version) without moving its version or
+    `updatedAt`, and the pod stays on the list. A check on a pass at least
+    `soloPodSettle` (15 minutes) later deletes it if it's still solo and its
+    version hasn't moved; by then any such message has landed, and a pod it
+    lands in stays and drops its mark. The sweep runs every minute over a batch
+    of receipts, so a solo pod goes 15 minutes or more after the request: on
+    its receipt's first turn after the wait.
+  - **The delete.** The pod record goes only if its members, its version
+    (`__v`) and its mark are still the ones checked. Every member add bumps the
+    version, so a join and the delete can't both succeed, even when the person
+    joins, writes and leaves in between: a join before the mark leaves the pod
+    shared, one after the mark starts the wait again, and one after the delete
+    finds no pod, and `joinPod` answers 404 without writing the PG mirror.
   - **Every part, or it stays listed.** The rest is keyed to the pod's id and
     runs after the record goes, with `deletePodCascade(podId, { requireAll:
     true })`: a part that fails throws once every part has been tried. The pod

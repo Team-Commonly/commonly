@@ -70,7 +70,18 @@ export const AGENT_ROOM_ONE_TO_ONE_SINCE = new Date('2026-05-10T00:00:00Z');
 
 type PodRow = {
   _id: unknown; type?: unknown; members?: unknown[]; createdBy?: unknown; createdAt?: unknown; __v?: unknown;
+  soloCheck?: { personId?: unknown; at?: unknown; version?: unknown } | null;
 };
+
+/**
+ * How long a pod found solo waits before it's checked again and deleted.
+ * A write is let in when its request starts and stored when it finishes, and
+ * its author can leave the pod in between, so a check can miss a message that
+ * was already on its way. Once this has passed since the first check, every
+ * such write has landed and the second check sees it. Comfortably longer than
+ * any request runs. An object, so a test can shorten it.
+ */
+export const soloPodSettle = { ms: 15 * 60 * 1000 };
 
 /**
  * 'solo', 'shared' or 'unclear', and for the last two the kind of record that
@@ -78,7 +89,7 @@ type PodRow = {
  */
 export type SoloVerdict = { verdict: 'solo' | 'shared' | 'unclear'; because?: string };
 
-const POD_FIELDS = '_id type members createdBy createdAt __v';
+const POD_FIELDS = '_id type members createdBy createdAt __v soloCheck';
 
 /** One kind of record: who made its rows, and whether a person-made row names nobody. */
 type Makers = { kind: string; ids: unknown[]; unnamed?: boolean };
@@ -230,14 +241,15 @@ export const soloPodIdsOf = async (personId: string): Promise<string[]> => {
 };
 
 /**
- * The rows keyed to a pod that its cascade doesn't remove: its tasks, agent
- * events (a mention's payload holds the message text), agent runs, approvals,
- * first-message and silence marks, and Postgres message claims. The same list
- * the synthetic-account purge removes beside the cascade
- * (syntheticAccountPurgeService); keep the two in step.
+ * The rows keyed to a pod that its cascade doesn't remove: its tasks,
+ * announcements, agent events (a mention's payload holds the message text),
+ * agent runs, approvals, first-message and silence marks, and Postgres message
+ * claims. The synthetic-account purge (syntheticAccountPurgeService) removes
+ * the same list beside the cascade, less announcements; keep the two in step.
  */
 const deletePodLeftovers = async (podId: string): Promise<void> => {
   await Task.deleteMany({ podId });
+  await Announcement.deleteMany({ podId });
   await AgentEvent.deleteMany({ podId });
   await AgentRun.deleteMany({ podId });
   await ApprovalAction.deleteMany({ podId });
@@ -254,35 +266,62 @@ export class SoloPodChangedError extends Error {
   }
 }
 
+/** What deleteSoloPod did: deleted it, kept it (shared or unclear), or it's waiting to be checked again. */
+export type SoloPodOutcome = 'deleted' | 'kept' | 'waiting';
+
 /**
- * Deletes one pod from a person's list, if it's still theirs alone. Resolves
- * when there's nothing left to do: deleted, shared, or unclear. Throws while
- * work remains, so the caller keeps the pod on its list and retries.
+ * Deletes one pod from a person's list, if it's still theirs alone. 'deleted'
+ * and 'kept' mean there's nothing left to do; 'waiting' means call again on a
+ * later pass. Throws while work remains, so the caller keeps the pod on its
+ * list and retries.
  *
- * - The check runs here, just before the delete, and the pod record goes only
- *   if its members and its version are still the ones checked. Every way into
- *   a pod (join, invite, an agent's install) adds to that list and bumps the
- *   version, so a join and this delete can't both succeed, even if the person
- *   joins, writes and leaves in between: a join that lands first makes this
- *   throw, and the retry sees what they left; one that lands after finds no
- *   pod (joinPod answers 404).
+ * - Two checks, at least soloPodSettle apart. The first that finds the pod
+ *   solo marks it with the time and its version, and the pod waits. A check
+ *   after the wait deletes it if it's still solo and its version hasn't moved.
+ *   A message let in before its author left lands within the wait, so the
+ *   second check sees it and the pod stays.
+ * - The pod record goes only if its members, its version and its mark are
+ *   still the ones checked. Every way into a pod (join, invite, an agent's
+ *   install) adds to that list and bumps the version, so a join and this
+ *   delete can't both succeed, even if the person joins, writes and leaves in
+ *   between: a join before the mark leaves the pod shared, one after the mark
+ *   starts the wait again, and one after the delete finds no pod (joinPod
+ *   answers 404).
  * - The rest is keyed to the pod's id and runs after, every part required. A
  *   part that fails throws, and the retry finds the record gone and runs the
  *   rest again. So does a pod someone else deleted; every step is idempotent.
  */
-export const deleteSoloPod = async (podId: string, personId: string): Promise<void> => {
+export const deleteSoloPod = async (podId: string, personId: string): Promise<SoloPodOutcome> => {
   const pod = await Pod.findById(podId).select(POD_FIELDS).lean() as PodRow | null;
   if (pod) {
-    if ((await soloVerdict(pod, personId)).verdict !== 'solo') return;
+    const version = typeof pod.__v === 'number' ? pod.__v : null;
+    const atVersion = { __v: version ?? { $exists: false } };
+    const mark = pod.soloCheck;
+    const markedAt = mark?.at instanceof Date ? mark.at : null;
+    if ((await soloVerdict(pod, personId)).verdict !== 'solo') {
+      // A pod that stays drops its mark, so a later check starts the wait again.
+      if (mark) await Pod.updateOne({ _id: podId }, { $unset: { soloCheck: 1 } }, { timestamps: false });
+      return 'kept';
+    }
+    let since = markedAt && String(mark?.personId) === String(personId) && (mark?.version ?? null) === version
+      ? markedAt : null;
+    if (!since) {
+      since = new Date();
+      // Not a version bump, and not activity: the pod's lists don't move.
+      const marked = await Pod.updateOne({ _id: podId, ...atVersion },
+        { $set: { soloCheck: { personId: String(personId), at: since, version } } }, { timestamps: false });
+      if (marked.matchedCount !== 1) throw new SoloPodChangedError();
+    }
+    if (Date.now() - since.getTime() < soloPodSettle.ms) return 'waiting';
     const removed = await Pod.deleteOne({
       _id: podId,
       members: Array.isArray(pod.members) ? pod.members : { $exists: false },
-      // Every member add bumps the version, so a join that left again before
-      // this point still makes the delete match nothing.
-      __v: typeof pod.__v === 'number' ? pod.__v : { $exists: false },
+      ...atVersion,
+      'soloCheck.at': since,
     });
     if (removed.deletedCount !== 1) throw new SoloPodChangedError();
   }
   await deletePodLeftovers(podId);
   await deletePodCascade(podId, { requireAll: true });
+  return 'deleted';
 };
