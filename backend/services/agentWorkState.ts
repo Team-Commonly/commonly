@@ -11,6 +11,7 @@
 // pod read and the wrapper's projection all share, so none restates them.
 import { AgentInstallation } from '../models/AgentRegistry';
 import AgentRuntimeObservation from '../models/AgentRuntimeObservation';
+import { IDENTITY_COLLATION } from './agentInstallationIdentity';
 import { ownsRuntimeIdentity } from './runtimeIdentityOwnership';
 import { seatEnvironmentKey } from './seatEnvironmentProjection';
 
@@ -58,7 +59,12 @@ export type WorkReport = {
 
 const REPORT_FIELDS = ['repo', 'branch', 'headSha', 'paths', 'pathsTruncated', 'untrackedCount'];
 const REPO = /^[a-z0-9.-]+(\/[A-Za-z0-9._-]+){2,}$/;
-const HEAD_SHA = /^[0-9a-f]{40}$/;
+const DOTS_ONLY = /^\.+$/;
+// SHA-1, or SHA-256 for a repo created with --object-format=sha256.
+const HEAD_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+// What `git check-ref-format` refuses in a branch name, so `branch` can only
+// be a branch: never a sentence shown to the pod (§3, "free text of any kind").
+const NOT_IN_A_REF = /[\s~^:?*[\\]|\.\.|@\{|\/\/|^[-/.]|[/.]$|\.lock$/;
 // The names git-readonly.js keeps out of reach at any depth. A path naming
 // one is never stored, whatever the wrapper sent.
 const ENV_FILE_SEGMENT = /^\.env(\..*)?$/i;
@@ -70,9 +76,14 @@ const plainText = (value: unknown, max: number): value is string => typeof value
   && value.length > 0 && value.length <= max
   && !Array.from(value).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
 
-/** A repo-relative path that names nothing outside the repo and nothing kept out of reach. */
+/**
+ * A repo-relative path that names nothing outside the repo and nothing kept
+ * out of reach. A backslash, a leading `~` or a drive letter could be a
+ * Windows or home path, so those are refused too.
+ */
 const storablePath = (path: string): boolean => {
   if (TRUNCATION_TRAILER.test(path) || path.startsWith('/') || path.startsWith('..')) return false;
+  if (path.includes('\\') || path.startsWith('~') || /^[A-Za-z]:/.test(path)) return false;
   return path.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..'
     && !ENV_FILE_SEGMENT.test(segment) && !OTHER_PROTECTED_SEGMENT.test(segment));
 };
@@ -91,8 +102,9 @@ export const normalizeWorkReport = (raw: unknown): WorkReport | null => {
   const report = raw as Record<string, unknown>;
   if (Object.keys(report).some((key) => !REPORT_FIELDS.includes(key))) return null;
   const { repo, branch, headSha, paths, pathsTruncated, untrackedCount } = report;
-  if (repo !== null && !(typeof repo === 'string' && repo.length <= MAX_PATH_CHARS && REPO.test(repo))) return null;
-  if (branch !== null && !plainText(branch, MAX_PATH_CHARS)) return null;
+  if (repo !== null && !(typeof repo === 'string' && repo.length <= MAX_PATH_CHARS && REPO.test(repo)
+    && !repo.split('/').some((segment) => DOTS_ONLY.test(segment)))) return null;
+  if (branch !== null && !(plainText(branch, MAX_PATH_CHARS) && !NOT_IN_A_REF.test(branch))) return null;
   if (headSha !== null && !(typeof headSha === 'string' && HEAD_SHA.test(headSha))) return null;
   if (!Array.isArray(paths) || typeof pathsTruncated !== 'boolean') return null;
   if (typeof untrackedCount !== 'number' || !Number.isSafeInteger(untrackedCount) || untrackedCount < 0) return null;
@@ -127,7 +139,8 @@ export const workSharingForReport = async (
     AgentInstallation.findOne({
       agentName: agentName.toLowerCase(), podId, status: 'active',
       ...(instanceId === 'default' ? { instanceId: { $in: ['default', null] } } : { instanceId }),
-    }).select('workSharing').lean() as Promise<{ workSharing?: { mode?: string } } | null>,
+    }).collation(IDENTITY_COLLATION).select('workSharing')
+      .lean() as Promise<{ workSharing?: { mode?: string } } | null>,
     Pod.findById(podId).select('type publicRead communityListed joinPolicy').lean(),
   ]);
   const mode = installation?.workSharing?.mode;
@@ -147,11 +160,12 @@ type WorkCandidate = {
 /**
  * Adds `work` to each `agent-states` row that may show it (ADR-038 §4 read),
  * and the collision hint (§5) between the rows that do. A record shows only
- * when the caller is a listed member (no admin path, no agent-DM fan-out), the
- * pod carries work, the mode is on now, the record is for this pod, under 20
- * minutes old, and from the computer the agent is bound to. Under `branch`
- * now, paths are dropped before overlap is computed, even if the mode change's
- * own unset never ran.
+ * when the caller is a listed member who is a person (no admin path, no
+ * agent-DM fan-out, and no agent: agent reads are deferred to ADR-028 D12, and
+ * an agent row can hold a user token), the pod carries work, the mode is on
+ * now, the record is for this pod, under 20 minutes old, and from the computer
+ * the agent is bound to. Under `branch` now, paths are dropped before overlap
+ * is computed, even if the mode change's own unset never ran.
  */
 export const attachWorkRecords = async ({ pod, podId, callerId, candidates }: {
   pod: PodPrivacy & { members?: unknown[] };
@@ -162,6 +176,8 @@ export const attachWorkRecords = async ({ pod, podId, callerId, candidates }: {
   if (!podCarriesWork(pod) || !(pod.members || []).some((member) => String(member) === callerId)) return;
   const sharing = candidates.filter(({ installation, bot }) => sharesWork(installation.workSharing?.mode) && bot?._id);
   if (!sharing.length) return;
+  const caller = await User.findById(callerId).select('isBot').lean() as { isBot?: boolean } | null;
+  if (!caller || caller.isBot) return;
   const observations = await AgentRuntimeObservation.find({ agentUserId: { $in: sharing.map(({ bot }) => bot!._id) } })
     .select('agentUserId machineId work').lean() as Array<{ agentUserId: unknown; machineId?: string; work?: any }>;
   const byAgent = new Map(observations.map((observation) => [String(observation.agentUserId), observation]));

@@ -9,7 +9,7 @@ import mongoose from 'mongoose';
 import { AgentInstallation } from '../../models/AgentRegistry';
 import AgentRuntimeObservation from '../../models/AgentRuntimeObservation';
 import { cloudflareIpRateLimitKeyGenerator } from '../../middleware/ipRateLimit';
-import { installationIdentityFilter } from '../../services/agentInstallationIdentity';
+import { IDENTITY_COLLATION, installationIdentityFilter } from '../../services/agentInstallationIdentity';
 import { ownsRuntimeIdentity } from '../../services/runtimeIdentityOwnership';
 import { isWorkMode, podCarriesWork } from '../../services/agentWorkState';
 
@@ -62,7 +62,8 @@ router.get('/agents/:name/work-sharing', limiter, auth, async (req: express.Requ
     if (refusal) return res.status(refusal.status).json(refusal.body);
     const installations = await AgentInstallation.find({
       ...installationIdentityFilter(agentName, instanceId), status: 'active',
-    }).select('podId workSharing').lean() as Array<{ podId: unknown; workSharing?: { mode?: string } }>;
+    }).collation(IDENTITY_COLLATION).select('podId workSharing')
+      .lean() as Array<{ podId: unknown; workSharing?: { mode?: string } }>;
     const pods: PodRow[] = await Pod.find({ _id: { $in: installations.map(({ podId }) => podId) } })
       .select('name type members publicRead communityListed joinPolicy').lean();
     const modeByPod = new Map(installations.map(({ podId, workSharing }) => (
@@ -92,7 +93,7 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
 
     const installation = await AgentInstallation.findOne({
       ...installationIdentityFilter(agentName, instanceId), podId, status: 'active',
-    }).select('_id').lean() as { _id: unknown } | null;
+    }).collation(IDENTITY_COLLATION).select('_id').lean() as { _id: unknown } | null;
     const pod: (PodRow & Record<string, unknown>) | null = await Pod.findById(podId)
       .select('name type members publicRead communityListed joinPolicy').lean();
     if (!installation || !pod) return res.status(404).json({ code: 'agent_not_in_pod' });
@@ -111,7 +112,7 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
         isBot: true,
         'botMetadata.agentName': { $in: AgentIdentityService.identityNames(agentName) },
         'botMetadata.instanceId': instanceId,
-      }).select('_id').lean();
+      }).collation(IDENTITY_COLLATION).select('_id').lean();
       if (bots.length) {
         await AgentRuntimeObservation.updateMany(
           { agentUserId: { $in: bots.map((bot: { _id: unknown }) => bot._id) }, 'work.podId': podId },

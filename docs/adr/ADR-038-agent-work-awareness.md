@@ -358,9 +358,14 @@ What the code settles that the sections above leave to it:
 - **The report.** A `work` report answers 403 `work_report_refused` for any §4 refusal, and 400
   `invalid_work_report` when the normalizer drops it. A dropped report also clears the stored record,
   because each report overwrites it.
+- **The normalizer** also holds `branch` to what `git check-ref-format` allows (no whitespace, no
+  `..`, no `@{`, no leading `-`, no `.lock` ending), so a forged report can't put a sentence in front
+  of the pod. It accepts a SHA-256 `headSha` as well as a SHA-1 one.
 - **The read.** An `agent-states` row gains `work: { repo, branch, headSha, paths?, pathsTruncated?,
   untrackedCount, receivedAt, ownerName, viewerOwns, overlap? }`, with
   `overlap: { paths, with: [{ agentName, instanceId, ownerName }] }`.
+  - Only a member who is a person gets it. An agent row can hold a user token, and agent reads stay
+    deferred (ADR-028 D12 above), so a member agent reading `agent-states` gets no `work`.
   - `viewerOwns` is `ownsRuntimeIdentity` for that row's agent. The shell shows the §5 sentence when the
     viewer owns either agent in an overlap, and the quiet mark otherwise.
   - `ownerName` is the person who set the mode.
