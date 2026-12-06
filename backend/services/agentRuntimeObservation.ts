@@ -64,8 +64,13 @@ export const recordRuntimeObservation = async (req: Request, res: Response): Pro
  * past a change of mode. The consent is read again after the write too: a
  * change that lands between the two reads ran its own cleanup before this
  * record existed, so the second read sees the new grant and removes this
- * record here, by this write's own id. A newer report's record is never
- * touched. A change after the second read cleans up after this write itself.
+ * record here, by this write's own id. A change after the second read cleans
+ * up after this write itself.
+ *
+ * A report that read an older consent can still arrive after one that read
+ * the newer consent. So the write itself keeps a record written under a
+ * consent set later than the one this report read, and that report answers
+ * `recorded: false`. The same consent always replaces: the later report wins.
  */
 const recordWorkReport = async (
   res: Response, agentUserId: unknown, machineId: unknown, body: Record<string, any>, now: Date,
@@ -75,30 +80,54 @@ const recordWorkReport = async (
   if (!consent) return res.status(403).json({ code: 'work_report_refused' });
   const report = body.work === null ? null : normalizeWorkReport(body.work);
   const filter = { agentUserId };
+  const grantId = consent.grantId ? new mongoose.Types.ObjectId(consent.grantId) : null;
+  const podId = new mongoose.Types.ObjectId(String(body.podId));
+  const readAt = consent.setAt || new Date(0);
+  // The stored record is for this pod, under another consent set after the
+  // one this report read. Evaluated inside the write, so nothing lands in
+  // between. A record for another pod is always replaced (the latest report
+  // wins, ADR-038 §7): consents in different pods aren't ordered.
+  const newerStored = {
+    $and: [
+      { $eq: ['$work.podId', podId] },
+      { $ne: [{ $ifNull: ['$work.grantId', null] }, grantId] },
+      { $gt: [{ $ifNull: ['$work.grantAt', new Date(0)] }, readAt] },
+    ],
+  };
+  type Stored = { work?: { podId?: unknown; grantId?: unknown; grantAt?: unknown } } | null;
+  const keptNewer = (before: Stored) => Boolean(before?.work)
+    && String(before!.work!.podId) === String(podId)
+    && String(before!.work!.grantId ?? '') !== String(grantId ?? '')
+    && new Date((before!.work!.grantAt as string) || 0).getTime() > readAt.getTime();
+  // A pipeline update stores its values as given, so every value from the
+  // report goes in through $literal and a string can't be read as a field.
+  const write = (work: unknown) => AgentRuntimeObservation.findOneAndUpdate(filter, [{
+    $set: {
+      machineId: { $literal: machineId },
+      lastSeenAt: now,
+      connectedAt: { $ifNull: ['$connectedAt', now] },
+      // A pipeline write applies no schema defaults or createdAt on insert.
+      createdAt: { $ifNull: ['$createdAt', now] },
+      work: { $cond: [newerStored, '$work', work] },
+    },
+  }], { upsert: true, new: false, projection: { work: 1 } }).lean() as Promise<Stored>;
   if (!report) {
-    await AgentRuntimeObservation.updateOne(filter, {
-      $set: { machineId, lastSeenAt: now }, $unset: { work: 1 }, $setOnInsert: { connectedAt: now },
-    }, { upsert: true });
+    await write('$$REMOVE');
     return body.work === null ? res.json({ recorded: true }) : res.status(400).json({ code: 'invalid_work_report' });
   }
   const { paths, pathsTruncated, ...rest } = report;
   const writeId = new mongoose.Types.ObjectId();
-  await AgentRuntimeObservation.updateOne(filter, {
-    $set: {
-      machineId,
-      lastSeenAt: now,
-      work: {
-        ...rest,
-        ...(consent.mode === 'files' ? { paths, pathsTruncated } : {}),
-        podId: body.podId,
-        machineId,
-        receivedAt: now,
-        grantId: consent.grantId,
-        writeId,
-      },
-    },
-    $setOnInsert: { connectedAt: now },
-  }, { upsert: true });
+  const record = Object.fromEntries(Object.entries({
+    ...rest,
+    ...(consent.mode === 'files' ? { paths, pathsTruncated } : {}),
+    podId,
+    machineId,
+    receivedAt: now,
+    grantId,
+    grantAt: consent.setAt,
+    writeId,
+  }).filter(([, value]) => value !== undefined));
+  if (keptNewer(await write({ $literal: record }))) return res.json({ recorded: false });
   const after = await workSharingForReport(body.agentName, instanceId, body.podId);
   if (!after || after.grantId !== consent.grantId) {
     // Only this write's record: a newer report's may have replaced it since.

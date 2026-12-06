@@ -255,17 +255,21 @@ the wrapper runs no git at all.
 With `branch` mode, the server strips `paths` before storing.
 
 **Every change of mode is a new consent.** The installation's `workSharing.grantId` is new on each
-change of mode, and the same mode again keeps it. A record carries the `grantId` it was written
+change of mode, and the same mode again keeps it. Either write is conditional on the grant the
+request read; one that misses reads again and decides again, so two of the same request at once keep
+one grant rather than rotating twice. A record carries the `grantId` it was written
 under and shows only while that is the current one. So off hides at once, and so does narrowing: a
 record from `files` doesn't show once the mode is `branch`, and nor does a record from before a mode
-went off and came back, or from before an uninstall and a reinstall. The write also unsets the
-records in that pod from withdrawn grants, in two steps that can't reach a grant written after it:
-- before the write, every grant but the one the request read: each is one an earlier change
-  replaced (or an uninstall reset), or one written since the read, which this write replaces;
-- after it, the grant it replaced, which the write hands back from the row as it was.
-
-So the records written under a change that lands while it runs stay. If the write then fails because
-the install changed, the worst case is a record removed early, and the next report sends it again.
+went off and came back, or from before an uninstall and a reinstall. After the write, it unsets
+the records in that pod from withdrawn grants, in one step that can't reach a grant written after
+it: the grant it replaced (which the write hands back from the row as it was), and any record
+written under a consent set before this one (each record carries `grantAt`, its consent's set
+time). A grant written after this one is set later, so its records stay, and its own write clears
+this one's. A keep writes back the consent's stored set time rather than a new one: a change that
+read the same grant took its time after that, so a keep that lands first can't date itself after
+the change. That ordering assumes the backend nodes' clocks agree to well under the time between
+two changes of mode. Past that, a skewed clock can leave a withdrawn record stored (the read still
+hides it) or remove a newer one early (the agent's next report sends it again).
 Nothing waits for a report; after narrowing, the branch shows again with the agent's next report. The read also checks the current mode, so a
 record shows no paths under `branch` even with the same grant.
 
@@ -275,7 +279,9 @@ record shows no paths under `branch` even with the same grant.
 - the caller is in `pod.members`.
 
 When the mode is `branch` now, the read drops `paths` before it returns the record, and before §5
-computes overlap from it.
+computes overlap from it. The read takes the consent again after it reads the records, and shows a
+record only while the grant it was written under is still the one standing then, so a change that
+lands between the two reads, before its cleanup has run, still hides the record.
 
 `DMService.canViewPod` is not the test, because it also admits instance admins and the ADR-001 §3.7
 agent-dm fan-out. Neither of those gets `work`. The read has no admin bypass.
@@ -395,9 +401,14 @@ What the code settles that the sections above leave to it:
     observation its own but leaves the old computer's record hidden.
   - The report reads the consent before its write and again after it. A change of mode that lands
     between the two ran its cleanup before this record existed, so when the second read finds a
-    different `grantId`, the report removes its own record by its `writeId`. A newer report's record
-    is never touched. A change after the second read cleans up after the write itself, and the read
-    hides the record either way.
+    different `grantId`, the report removes its own record by its `writeId`. A change after the second
+    read cleans up after the write itself, and the read hides the record either way.
+  - A report that read the older consent can still land after one that read the newer. The record
+    carries when its consent was set (`grantAt`), and the write itself keeps a stored record for the
+    same pod written under another consent set later than the one this report read. That report
+    answers `recorded: false`, and a `work: null` report clears nothing in that case. The same
+    consent always replaces: the later report wins. So does a report for another pod: consents in
+    different pods aren't ordered, and the latest report wins (§7).
 - **The normalizer** also holds `branch` to what `git check-ref-format` allows (no whitespace, no
   `..`, no `@{`, no leading `-`, and no `/` component that starts with `.` or ends in `.lock`), so a
   forged report can't put a sentence in front of the pod. It accepts a SHA-256 `headSha` as well as a SHA-1 one.

@@ -207,6 +207,51 @@ describe('admin agent installations', () => {
     expect(AgentProfile.deleteOne).not.toHaveBeenCalled();
   });
 
+  // Another request uninstalled this very install (one generation on): its
+  // cleanup may not have finished, so this one finishes it too.
+  it('a write that loses to another uninstall of the same install finishes its cleanup', async () => {
+    AgentInstallation.findById
+      .mockReturnValueOnce(Promise.resolve({
+        _id: 'install-7', agentName: 'openclaw', instanceId: 'default', podId: 'pod-1', status: 'active',
+        installGeneration: 3,
+      }))
+      .mockReturnValueOnce(reread({
+        status: 'uninstalled', agentName: 'openclaw', instanceId: 'default', podId: 'pod-1', installGeneration: 4,
+      }));
+    AgentInstallation.updateOne.mockResolvedValue({ matchedCount: 0 });
+    AgentProfile.deleteOne.mockResolvedValue(true);
+    AgentIdentityService.removeAgentFromPod.mockResolvedValue(true);
+
+    const res = await request(app).delete('/api/registry/admin/installations/install-7');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true, alreadyUninstalled: true });
+    expect(mockRevokeAfterLastUninstall).toHaveBeenCalledWith('openclaw', 'default');
+    expect(AgentProfile.deleteOne).toHaveBeenCalledWith(expect.objectContaining({ podId: 'pod-1' }));
+    expect(AgentIdentityService.removeAgentFromPod).toHaveBeenCalledWith('openclaw', 'pod-1');
+  });
+
+  // Two generations on, a reinstall came in between: the agent may be back
+  // in the pod, so nothing is taken out of it here.
+  it('a write that loses to a later uninstall, after a reinstall, only revokes', async () => {
+    AgentInstallation.findById
+      .mockReturnValueOnce(Promise.resolve({
+        _id: 'install-8', agentName: 'openclaw', instanceId: 'default', podId: 'pod-1', status: 'active',
+        installGeneration: 3,
+      }))
+      .mockReturnValueOnce(reread({
+        status: 'uninstalled', agentName: 'openclaw', instanceId: 'default', podId: 'pod-1', installGeneration: 6,
+      }));
+    AgentInstallation.updateOne.mockResolvedValue({ matchedCount: 0 });
+
+    const res = await request(app).delete('/api/registry/admin/installations/install-8');
+
+    expect(res.status).toBe(200);
+    expect(mockRevokeAfterLastUninstall).toHaveBeenCalledWith('openclaw', 'default');
+    expect(AgentProfile.deleteOne).not.toHaveBeenCalled();
+    expect(AgentIdentityService.removeAgentFromPod).not.toHaveBeenCalled();
+  });
+
   it('a write that misses because a reinstall overtook it answers 409 and changes nothing else', async () => {
     AgentInstallation.findById
       .mockReturnValueOnce(Promise.resolve({

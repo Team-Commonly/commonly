@@ -545,6 +545,7 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
     // overtook (a second install, an uninstall and return in between) would
     // otherwise write a generation the row has already passed.
     const readGeneration = existing.installGeneration || 0;
+    const previousWhere = existing.$where;
     existing.$where = {
       ...Object.fromEntries(kept.map(([key, value]) => (
         [`config.${key}`, value === undefined ? { $exists: false } : value]
@@ -577,6 +578,11 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
       const missed = ['DocumentNotFoundError', 'VersionError'].includes(String((err as Error)?.name));
       if (missed && attempt < 3) continue;
       throw err;
+    } finally {
+      // The fence is for this save alone. The row goes back to the caller, and
+      // a later save of it (recordUsage, say) must not still require the
+      // status and generation it had before this install.
+      existing.$where = previousWhere;
     }
     // eslint-disable-next-line no-await-in-loop
     await reviveDmRows(this, agentName, instanceId, rowConfig);

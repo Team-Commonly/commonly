@@ -176,6 +176,8 @@ export const normalizeWorkReport = (raw: unknown): WorkReport | null => {
   };
 };
 
+type ConsentRow = { mode?: string; setBy?: unknown; grantId?: unknown; setAt?: unknown };
+
 /**
  * The consent this agent's owner set for this pod, when a report for it may
  * land: the agent is installed (active) there, the mode is on, and the pod
@@ -185,7 +187,7 @@ export const normalizeWorkReport = (raw: unknown): WorkReport | null => {
  */
 export const workSharingForReport = async (
   agentName: unknown, instanceId: unknown, podId: unknown,
-): Promise<{ mode: 'branch' | 'files'; grantId: string | null } | null> => {
+): Promise<{ mode: 'branch' | 'files'; grantId: string | null; setAt: Date | null } | null> => {
   // Only plain strings reach the queries. The route checks these as well, but
   // an operator object here would turn a lookup into a match-anything query.
   if (typeof agentName !== 'string' || !agentName || typeof instanceId !== 'string' || !instanceId
@@ -198,19 +200,24 @@ export const workSharingForReport = async (
       agentName: name, podId: podKey, status: 'active',
       ...(instance === 'default' ? { instanceId: { $in: ['default', null] } } : { instanceId: instance }),
     }).collation(IDENTITY_COLLATION).select('workSharing')
-      .lean() as Promise<{ workSharing?: { mode?: string; setBy?: unknown; grantId?: unknown } } | null>,
+      .lean() as Promise<{ workSharing?: ConsentRow } | null>,
     Pod.findById(podKey).select('type publicRead communityListed joinPolicy members').lean(),
   ]);
   if (!installation || !consentStands(installation.workSharing, pod as never)) return null;
   if (!(await giverOwnsAgent(name, instance, installation.workSharing))) return null;
-  const { grantId } = installation.workSharing!;
-  return { mode: installation.workSharing!.mode as 'branch' | 'files', grantId: grantId ? String(grantId) : null };
+  const { grantId, setAt } = installation.workSharing!;
+  const at = setAt ? new Date(setAt as string) : null;
+  return {
+    mode: installation.workSharing!.mode as 'branch' | 'files',
+    grantId: grantId ? String(grantId) : null,
+    setAt: at && Number.isFinite(at.getTime()) ? at : null,
+  };
 };
 
 type ShownRecord = Record<string, unknown> & { repo: string | null; paths?: string[] };
 type WorkCandidate = {
   installation: {
-    agentName?: string; instanceId?: string; installedBy?: unknown;
+    _id?: unknown; agentName?: string; instanceId?: string; installedBy?: unknown;
     workSharing?: { mode?: string; setBy?: unknown; grantId?: unknown };
   };
   row: Record<string, unknown>;
@@ -229,6 +236,11 @@ type WorkCandidate = {
  * own cleanup did: a mode that went off and came back, or an uninstall and a
  * reinstall, starts with nothing. Under `branch` now, paths are dropped before
  * overlap is computed as well.
+ *
+ * The consent is read again after the records: a change that lands between
+ * the caller's installation read and the record read may not have cleaned up
+ * yet, so a record shows only when the consent it was written under is still
+ * the one standing at the second read.
  */
 export const attachWorkRecords = async ({ pod, podId, callerId, candidates }: {
   pod: PodPrivacy & { members?: unknown[] };
@@ -252,21 +264,30 @@ export const attachWorkRecords = async ({ pod, podId, callerId, candidates }: {
   const observations = await AgentRuntimeObservation.find({ agentUserId: { $in: sharing.map(({ bot }) => bot!._id) } })
     .select('agentUserId machineId work').lean() as Array<{ agentUserId: unknown; machineId?: string; work?: any }>;
   const byAgent = new Map(observations.map((observation) => [String(observation.agentUserId), observation]));
+  const fresh = new Map((await AgentInstallation.find({
+    _id: { $in: sharing.map(({ installation }) => installation._id).filter(Boolean) }, status: 'active',
+  }).select('workSharing').lean() as Array<{ _id: unknown; workSharing?: ConsentRow }>)
+    .map((row) => [String(row._id), row.workSharing]));
   const now = Date.now();
   const shown: Array<WorkCandidate & { record: ShownRecord }> = [];
   sharing.forEach((candidate) => {
     const observation = byAgent.get(String(candidate.bot!._id));
     const work = observation?.work;
     if (!work || String(work.podId) !== String(podId)) return;
-    const grantNow = candidate.installation.workSharing?.grantId;
-    if (!work.grantId || !grantNow || String(work.grantId) !== String(grantNow)) return;
+    // The grant names the mode and its giver, so the same grant at both reads
+    // means the ownership check above still holds.
+    const standing = fresh.get(String(candidate.installation._id));
+    const grantNow = standing?.grantId;
+    if (!consentStands(standing, pod) || !grantNow
+      || String(grantNow) !== String(candidate.installation.workSharing?.grantId)) return;
+    if (!work.grantId || String(work.grantId) !== String(grantNow)) return;
     const receivedAt = work.receivedAt ? new Date(work.receivedAt).getTime() : NaN;
     if (!Number.isFinite(receivedAt) || now - receivedAt > WORK_RECORD_TTL_MS) return;
     // The computer that sent this report, not the one that last reported
     // anything: after a move, the new computer's spawn or settled event
     // mustn't make the old computer's record show.
     if (!work.machineId || work.machineId !== candidate.bot!.botMetadata?.machineId) return;
-    const files = candidate.installation.workSharing!.mode === 'files' && Array.isArray(work.paths);
+    const files = standing!.mode === 'files' && Array.isArray(work.paths);
     shown.push({
       ...candidate,
       record: {
