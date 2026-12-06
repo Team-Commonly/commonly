@@ -216,7 +216,9 @@ For a wrapped Claude Code or Codex agent (the full contract is in
   `OPENAI_API_KEY` with no `auth.json`, either way with no config (the home's
   `config.toml`, the system's, or a project's) naming a credential store but
   `file`, and no `CODEX_ACCESS_TOKEN` set, since Codex
-  may otherwise sign in with the stored login. A Codex agent set to
+  may otherwise sign in with the stored login. A Linux private agent with
+  a Codex home of its own always runs on the file store, so there no
+  config's store counts unless an admin policy sets it. A Codex agent set to
   `workspace` trust, whose turns can move to the shared login, is treated as
   on a login.
 

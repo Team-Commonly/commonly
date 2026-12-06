@@ -225,6 +225,9 @@ describe('codexTurnCredential', () => {
       await expect(envKey()).resolves.toBe('login');
       write('auth.json', '{ not json');
       await expect(envKey()).resolves.toBe('login');
+      // An empty file is there but unreadable as a login, not absent.
+      write('auth.json', '');
+      await expect(envKey()).resolves.toBe('login');
       write('auth.json', chatgptAuth('plus'));
       await expect(envKey({ CODEX_ACCESS_TOKEN: 't-test' })).resolves.toBe('login');
       write('config.toml', 'cli_auth_credentials_store = "keyring"\n');
@@ -260,6 +263,26 @@ describe('codexTurnCredential', () => {
       fs.writeFileSync(systemConfig, '');
       fs.writeFileSync(projectConfig, 'cli_auth_credentials_store = "auto"\n');
       await expect(envKey({ CODEX_API_KEY: '' })).resolves.toBe('login');
+    });
+
+    // The spawned Codex finds its project from its own working folder, the
+    // physical path, so an ancestor of the turn folder's real path counts.
+    test('a project config above the turn folder\'s real path counts when the folder is reached through a link', async () => {
+      const real = path.join(root, 'work', 'repo', 'sub');
+      fs.mkdirSync(real, { recursive: true });
+      const alias = path.join(root, 'alias');
+      fs.symlinkSync(real, alias);
+      const projectConfig = path.join(root, 'work', 'repo', '.codex', 'config.toml');
+      fs.mkdirSync(path.dirname(projectConfig));
+      await expect(envKey({}, { at: alias })).resolves.toBe('key');
+      fs.writeFileSync(projectConfig, 'forced_login_method = "chatgpt"\n');
+      await expect(envKey({}, { at: alias })).resolves.toBe('login');
+      // And on the files' own path, a keyring store there.
+      fs.writeFileSync(projectConfig, 'cli_auth_credentials_store = "keyring"\n');
+      write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
+      await expect(envKey({ CODEX_API_KEY: '' }, { at: alias })).resolves.toBe('login');
+      fs.writeFileSync(projectConfig, '');
+      await expect(envKey({ CODEX_API_KEY: '' }, { at: alias })).resolves.toBe('key');
     });
 
     test('a managed requirements source leaves it to its files', async () => {
@@ -458,9 +481,45 @@ describe('codexTurnCredential', () => {
       await expect(codexTurnCredential(ctx)).resolves.toBe('login');
     });
 
-    test('a keyring store in its own config.toml wins too', async () => {
+    // Its spawn passes `-c cli_auth_credentials_store="file"` (loginFileStore),
+    // which every config layer yields to and only a managed source outranks.
+    test('it runs on the file store, so a keyring store in a config layer counts only beside a managed source', async () => {
+      const etc = path.join(stateRoot, 'etc');
+      fs.mkdirSync(etc);
+      const system = { configs: [path.join(etc, 'config.toml')], managed: [path.join(etc, 'requirements.toml')] };
+      const seat = { ...ctx, _codexSystemPolicy: system };
       writeOwn('config.toml', 'cli_auth_credentials_store = "keyring"\n');
-      await expect(codexTurnCredential(ctx)).resolves.toBe('login');
+      await expect(codexTurnCredential(seat)).resolves.toBe('key');
+      fs.writeFileSync(system.configs[0], 'cli_auth_credentials_store = "auto"\n');
+      await expect(codexTurnCredential(seat)).resolves.toBe('key');
+      fs.writeFileSync(system.managed[0], '');
+      await expect(codexTurnCredential(seat)).resolves.toBe('login');
+      fs.rmSync(system.managed[0]);
+      // A cached cloud bundle in its own home outranks the flag too.
+      writeOwn('cloud-config-bundle-cache.json', '{}');
+      await expect(codexTurnCredential(seat)).resolves.toBe('login');
+    });
+
+    test('on CODEX_API_KEY, a keyring store in a config layer can\'t fetch a bundle on the file store', async () => {
+      const etc = path.join(stateRoot, 'etc');
+      const turn = path.join(stateRoot, 'turn');
+      fs.mkdirSync(etc);
+      fs.mkdirSync(turn);
+      const system = { configs: [path.join(etc, 'config.toml')], managed: [path.join(etc, 'requirements.toml')] };
+      const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+      const claims = { 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' } };
+      write('auth.json', JSON.stringify({ auth_mode: 'chatgpt', tokens: { id_token: `${part({ alg: 'none' })}.${part(claims)}.sig` } }));
+      const seat = {
+        ...ctx, cwd: turn, env: { ...ctx.env, CODEX_API_KEY: 'k-test' }, _codexSystemPolicy: system,
+      };
+      writeOwn('config.toml', 'cli_auth_credentials_store = "keyring"\n');
+      await expect(codexTurnCredential(seat)).resolves.toBe('key');
+      fs.writeFileSync(system.managed[0], '');
+      await expect(codexTurnCredential(seat)).resolves.toBe('login');
+      fs.rmSync(system.managed[0]);
+      // A Mac seat runs from the shared home with no flag, so the store counts.
+      write('config.toml', 'cli_auth_credentials_store = "keyring"\n');
+      await expect(codexTurnCredential({ ...seat, platform: 'darwin' })).resolves.toBe('login');
     });
 
     test('with no file of its own, or a link, the shared home\'s key counts', async () => {
