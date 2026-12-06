@@ -200,8 +200,14 @@ router.get('/decision-history', auth, async (req: Req, res: Res) => {
     const rawMessageIds = req.query?.messageIds;
     const rawLimit = req.query?.limit;
     const rawOffset = req.query?.offset;
+    // F711: `include=closed` adds cards withdrawn before anyone ruled, so the pod
+    // thread keeps showing a withdrawn card after a reload. Nothing else is accepted.
+    const rawInclude = req.query?.include;
     if (podId !== undefined && typeof podId !== 'string') {
       return res.status(400).json({ error: 'podId must be a string' });
+    }
+    if (rawInclude !== undefined && rawInclude !== 'closed') {
+      return res.status(400).json({ error: "include must be 'closed'" });
     }
     if (rawMessageIds !== undefined && typeof rawMessageIds !== 'string') {
       return res.status(400).json({ error: 'messageIds must be a comma-separated string' });
@@ -226,6 +232,7 @@ router.get('/decision-history', auth, async (req: Req, res: Res) => {
       ...(messageIds ? { messageIds } : rawMessageIds !== undefined ? { messageIds: [] } : {}),
       ...(limit === undefined ? {} : { limit }),
       ...(offset === undefined ? {} : { offset }),
+      ...(rawInclude === 'closed' ? { includeClosed: true } : {}),
     };
     return res.json(await ActivityService.getDecisionHistory(userId, options));
   } catch (error) {

@@ -69,6 +69,8 @@ export interface V2DecisionCardData {
   handBack?: V2HandBackView;
   /** F687: a card already ruled, shown settled with its record. */
   ruling?: V2DecisionRuling | null;
+  /** F711: `closed` is a card withdrawn before anyone ruled (ADR-037 §2), read back from history. */
+  status?: 'pending' | 'ruled' | 'closed';
   /**
    * F655: false when this viewer may not rule the card. `owner`: it approves
    * the viewer's own agent's work, so a teammate decides it.
@@ -345,7 +347,10 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
     && typeof decision.readStartedAt === 'number'
     && decision.readStartedAt > ownerRefusedAt
   );
-  const [closed, setClosed] = useState(false);
+  const [closedHere, setClosed] = useState(false);
+  // F711: a card the server already closed reads closed, so a reload reads the
+  // same as the moment it was withdrawn.
+  const closed = closedHere || decision.status === 'closed';
   // The hand-back is withdrawn but its card's close hasn't landed (the sweep
   // closes it): nothing left to do here.
   const [closePending, setClosePending] = useState(false);

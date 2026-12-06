@@ -40,10 +40,11 @@ export const kernelLineText = (message: KernelLineMessage): string | null => {
   if (typeof template !== 'string' || template === MISSING) return null;
   const needed = Array.from(template.matchAll(PLACEHOLDER), (match) => match[1]);
   if (needed.some((name) => !params[name])) return null;
-  // Only the names the label uses, so a param can never act as an i18next
-  // option (lng, count, context, ns).
+  // Only the names the label uses, and under `replace`, which i18next reads
+  // for interpolation alone: a param is never an option (lng, count, context,
+  // ns), even one a label names.
   const values = Object.fromEntries(needed.map((name) => [name, params[name]]));
-  return i18n.t(key, { ...values, defaultValue: MISSING }) as string;
+  return i18n.t(key, { replace: values, defaultValue: MISSING }) as string;
 };
 
 export default kernelLineText;

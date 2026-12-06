@@ -95,4 +95,15 @@ describe('kernelLineText', () => {
     expect(line({ lng: 'en' })).toMatch(/^我今天的花费已达到设定的每日上限/);
     expect(line({ ns: 'nope', context: 'x' })).toMatch(/^我今天的花费已达到设定的每日上限/);
   });
+
+  // Even a label that names an option's word gets it as text only: the
+  // value fills the placeholder and never picks the language.
+  // (A probe key, only in this file's i18n instance.)
+  it('a param a label names is only ever a value, never an option', () => {
+    i18n.addResource('en', 'translation', 'kernelLine.probeOption', 'Stopped in {{lng}}');
+    i18n.addResource('zh-CN', 'translation', 'kernelLine.probeOption', '停在 {{lng}}');
+    expect(kernelLineText({
+      author_kind: 'kernel', payload: { kind: 'kernel-line', line: 'probeOption', params: { lng: 'zh-CN' } },
+    })).toBe('Stopped in zh-CN');
+  });
 });

@@ -153,6 +153,20 @@ describe('V2DecisionCard', () => {
     }
   });
 
+  // F711: a card the server already closed, read back from history, opens closed.
+  test('a card the server closed opens closed, with nothing to rule', () => {
+    const { unmount } = render(<V2DecisionCard decision={{ ...decision, status: 'closed' as const }} />);
+    expect(screen.getByRole('status')).toHaveTextContent('This card was withdrawn. Nothing to rule.');
+    expect(screen.queryByRole('button', { name: 'Ship the rebuilt workspace' })).not.toBeInTheDocument();
+    unmount();
+    // An open card that the next read finds closed turns closed in place.
+    const { rerender } = render(<V2DecisionCard decision={{ ...decision, id: 'decision-2', status: 'pending' as const }} />);
+    expect(screen.getByRole('button', { name: 'Ship the rebuilt workspace' })).toBeInTheDocument();
+    rerender(<V2DecisionCard decision={{ ...decision, id: 'decision-2', status: 'closed' as const }} />);
+    expect(screen.getByRole('status')).toHaveTextContent('This card was withdrawn. Nothing to rule.');
+    expect(screen.queryByRole('button', { name: 'Ship the rebuilt workspace' })).not.toBeInTheDocument();
+  });
+
   test('the owner fallback is labelled as such', () => {
     render(<V2DecisionCard decision={{
       ...handBackCard,

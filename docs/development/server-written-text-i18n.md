@@ -43,7 +43,9 @@ the pod inspector's Needs you list, Your Team).
 
 The native runtime's stop lines (no turns left, the spend cap, a reply it
 couldn't finish, a model that failed) are pod messages, and every member reads
-them in their own language. F704 keys them in the message itself.
+them in their own language. F704 keys them in the message itself, all but one:
+a native agent's model-failure line that carries the provider's reason posts
+plain (below).
 
 - **The English stays the message content.** Agents read it, and so does any
   client that doesn't know the key.
@@ -59,8 +61,9 @@ them in their own language. F704 keys them in the message itself.
   (`frontend/src/v2/utils/kernelLineText.ts`), in the pod row, the thread and a
   thread chip's preview, and re-reads it when the language changes. A key this
   build doesn't know, or a line missing a param its label uses, shows the
-  stored English. Only the params a label names reach i18next, so a param can't
-  act as an i18next option.
+  stored English. Only the params a label names reach i18next, and they go in
+  its `replace` field, which it reads for interpolation only, so a param can't
+  act as an i18next option even when a label names one (`{{lng}}`).
 
 ## Not covered yet
 

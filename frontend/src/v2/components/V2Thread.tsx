@@ -149,7 +149,7 @@ interface ThreadDecision extends V2DecisionCardData {
   kind: 'decision';
   podId: string;
   messageId: string;
-  status?: 'pending' | 'ruled';
+  status?: 'pending' | 'ruled' | 'closed';
   ruling?: V2DecisionRuling | null;
   subject?: { type?: string; id?: string; stage?: string };
 }
@@ -192,6 +192,7 @@ export const loadDecisionPagesForMessageIds = async <T,>(
   endpoint: string,
   podId: string,
   messageIds: string[],
+  extraParams: Record<string, string> = {},
 ): Promise<{ items: T[] }> => {
   const uniqueMessageIds = [...new Set(messageIds.filter(Boolean))];
   const batches: string[][] = [];
@@ -206,7 +207,7 @@ export const loadDecisionPagesForMessageIds = async <T,>(
     api,
     endpoint,
     podId,
-    { messageIds: batch.join(',') },
+    { messageIds: batch.join(','), ...extraParams },
   )));
   return { items: pages.flatMap((page) => page.items) };
 };
@@ -655,6 +656,8 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   // F709: open cards behind loaded messages that this person can't rule (a
   // hand-back's requester), shown read-only with who they wait on.
   const [readOnlyCards, setReadOnlyCards] = useState<ThreadDecision[]>([]);
+  // F711: cards closed without a ruling, read back from history.
+  const [closedDecisions, setClosedDecisions] = useState<ThreadDecision[]>([]);
   const loadedMessageIdsRef = useRef<string[]>([]);
   loadedMessageIdsRef.current = [...new Set(messages
     .map((message) => String(message.id || ''))
@@ -669,6 +672,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       setQueueDecisions([]);
       setWaitingDecisions([]);
       setSettledDecisionByMessageId(new Map());
+      setClosedDecisions([]);
       return undefined;
     }
     let active = true;
@@ -690,7 +694,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       try {
         const [queueData, historyData, waitingData, readOnlyData] = await Promise.all([
           loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-queue', podId, askedMessageIds).catch(() => null),
-          loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-history', podId, askedMessageIds).catch(() => null),
+          // F711: closed cards too, so a card withdrawn before anyone ruled still
+          // reads withdrawn after a reload instead of turning back into prose.
+          loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-history', podId, askedMessageIds, { include: 'closed' }).catch(() => null),
           // F655: approval cards of the viewer's own agent wait on a teammate.
           // The viewer has no queue row for them, so they are read here and
           // shown with their options disabled. A failed read keeps what this
@@ -784,6 +790,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
             settled.map((item) => [String(item.messageId), item.ruling as V2DecisionRuling]),
           ));
           setSettledHandBacks(settled.filter((item) => item.subject?.type === 'hand_back' && Array.isArray(item.options)));
+          setClosedDecisions(openCards((historyData.items || []).filter((item) => item.status === 'closed' && !item.ruling)));
         }
         // F709: a failed read keeps the read-only cards already shown, as the
         // queue does; a successful one replaces them. A card shows only for a
@@ -843,13 +850,19 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     const watching = readOnlyCards
       .filter((decision) => !pendingIds.has(String(decision.messageId)) && !ruledIds.has(String(decision.messageId)))
       .map(withRecord);
-    return new Map([...watching, ...decisions.map(withRecord), ...ruled]);
-  }, [decisions, settledHandBacks, handBacks, readOnlyCards]);
+    // A closed card stays a card, closed, with its record when it has one. The
+    // order below is the precedence: an open (read-only or the viewer's own)
+    // or ruled card for the same message comes later in the list, so it
+    // replaces the closed one.
+    const closed = closedDecisions.map(withRecord);
+    return new Map([...closed, ...watching, ...decisions.map(withRecord), ...ruled]);
+  }, [decisions, settledHandBacks, closedDecisions, handBacks, readOnlyCards]);
 
   useEffect(() => {
     setSettledDecisionByMessageId(new Map());
     setSettledHandBacks([]);
     setReadOnlyCards([]);
+    setClosedDecisions([]);
     setHandBacks({ byId: new Map(), people: {}, names: {} });
   }, [pod?._id]);
 

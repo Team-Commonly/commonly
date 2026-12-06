@@ -767,6 +767,10 @@ describe('V2ActivityPage', () => {
     unmount();
     renderPage();
     expect(await screen.findByText('Bob ruled: Refuse. Fix the race, not the clock')).toBeInTheDocument();
+    // F711: Activity history is rulings only. Only the pod thread asks for closed cards.
+    const historyCalls = mockGet.mock.calls.filter(([url]) => url === '/api/activity/decision-history');
+    expect(historyCalls.length).toBeGreaterThan(0);
+    historyCalls.forEach(([, config]) => expect(config?.params).not.toHaveProperty('include'));
   });
 
   test('a ruling that lost to another tab shows the standing reason', async () => {
