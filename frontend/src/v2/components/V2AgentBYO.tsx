@@ -1565,6 +1565,12 @@ const V2AgentBYO: React.FC = () => {
   };
 
   const submit = async (confirmNarrowing = false) => {
+    // The page's name lookup hasn't answered: the field may still hold a name
+    // an agent already has (a reconnect link's, or a default), and a computer
+    // placement under it would bind that agent. The buttons wait too. Checked
+    // first, so a refused click leaves an open notice (the narrowing confirm)
+    // where it was.
+    if ((mode === 'byo' || mode === 'machine') && !namesReady) return;
     setError(null);
     setErrorField(null);
     setPendingReplacement(null);
@@ -1581,10 +1587,6 @@ const V2AgentBYO: React.FC = () => {
       return;
     }
     if (!mode) return;
-    // The page's name lookup hasn't answered: the field may still hold a name
-    // an agent already has (a reconnect link's, or a default), and a computer
-    // placement under it would bind that agent. The buttons wait too.
-    if ((mode === 'byo' || mode === 'machine') && !namesReady) return;
     if (mode === 'hosted') {
       await submitHosted(cleanName, confirmNarrowing);
       return;
