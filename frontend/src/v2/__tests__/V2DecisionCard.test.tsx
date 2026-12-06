@@ -244,6 +244,20 @@ describe('V2DecisionCard', () => {
     expect(toHandBackView(b, {}, 'plan', { byId: looped, names }).history?.map((item) => item.id)).toEqual(['hb-a', 'hb-b']);
   });
 
+  // Equal times sort the descendant's redo first by id; it still waits for
+  // the attempt it redoes once the cycle is broken.
+  test('attempts that descend from a cycle still follow the attempt they redo', () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const cycleA = attempt('cycle-a', { supersedes: 'cycle-b', createdAt: at });
+    const cycleB = attempt('cycle-b', { supersedes: 'cycle-a', createdAt: at });
+    const parent = attempt('z-parent', { supersedes: 'cycle-a', createdAt: at });
+    const child = attempt('a-child', { supersedes: 'z-parent', createdAt: at });
+    const looped = new Map([cycleA, cycleB, parent, child].map((item) => [item.id, item]));
+    const order = ['cycle-a', 'cycle-b', 'z-parent', 'a-child'];
+    expect(toHandBackView(child, {}, 'plan', { byId: looped, names }).history?.map((item) => item.id)).toEqual(order);
+    expect(toHandBackView(cycleB, {}, 'plan', { byId: looped, names }).history?.map((item) => item.id)).toEqual(order);
+  });
+
   test('an attempt that names itself as the one it redoes still comes before its own redo', () => {
     const self = attempt('hb-s', { supersedes: 'hb-s', createdAt: '2026-12-01T10:00:00.000Z' });
     const redo = attempt('hb-r', { supersedes: 'hb-s', createdAt: '2026-12-01T09:00:00.000Z' });
