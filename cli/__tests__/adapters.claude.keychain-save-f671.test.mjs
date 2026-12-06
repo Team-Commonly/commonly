@@ -132,6 +132,29 @@ describe('a Seatbelt-confined Claude login seat saving a renewed login (F671)', 
     expect(error.keychainReadOnly).toBe(true);
   });
 
+  // A resumed session the CLI has lost is retried on a fresh one, and that
+  // retry's own failure is marked the same way.
+  test.each([
+    ['public', true],
+    ['workspace', undefined],
+  ])('a %s login seat\'s fresh-session retry that is signed out carries the same mark', async (trust, marked) => {
+    const calls = [];
+    const impl = (cmd, args, opts) => {
+      calls.push({ cmd, args, opts });
+      return fakeChild(calls.length === 1
+        ? { stdout: 'Error: No conversation found with session ID', code: 1 }
+        : signedOut);
+    };
+    const error = await seatbeltSpawn(impl, {
+      trust, extra: { sessionId: '11111111-1111-4111-8111-111111111111' },
+    }).catch((err) => err);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].args.join(' ')).not.toContain('11111111-1111-4111-8111-111111111111');
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toMatch(/Not logged in/);
+    expect(error.keychainReadOnly).toBe(marked);
+  });
+
   test('a workspace login seat\'s failure, and a public key seat\'s, are not', async () => {
     const workspace = await seatbeltSpawn(spawnImpl(signedOut).impl, { trust: 'workspace' }).catch((err) => err);
     expect(workspace).toBeInstanceOf(Error);

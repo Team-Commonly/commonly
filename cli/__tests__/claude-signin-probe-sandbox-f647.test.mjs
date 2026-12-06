@@ -100,6 +100,45 @@ describe('the Claude sign-in probe runs inside the seat\'s sandbox (F647)', () =
     expect(calls[0].options.env.HOME).toBe(state);
   });
 
+  // F671: the probe's profile admits saving a renewed login only where the
+  // turn's does, a workspace seat. A public seat, and a saved legacy
+  // `internal` one (run as public), keep the keychain read-only. The platform
+  // is set to darwin, so these run on every host; the spawn stays a fake.
+  describe('saving a renewed login (F671)', () => {
+    const SENTINEL = 'security.mac.sandbox.sentinel';
+    const SAVE_RULE = /\(allow file-read\* file-write\* \(regex #"\^[^"]*Keychains\/login\\\.keychain-db/;
+    const originalPlatform = process.platform;
+    beforeEach(() => { Object.defineProperty(process, 'platform', { value: 'darwin' }); });
+    afterEach(() => { Object.defineProperty(process, 'platform', { value: originalPlatform }); });
+
+    test.each([
+      ['a workspace seat\'s probe may save it', { trust: 'workspace', mode: 'workspace' }, true],
+      ['a public seat\'s probe may not', { trust: 'public' }, false],
+      ['a saved legacy internal seat\'s probe may not', { trust: 'internal' }, false],
+    ])('%s', async (_name, sandbox, saves) => {
+      const { calls, spawnFn } = recordingSpawn(0);
+      await runHarnessLoginStatus('claude', ARGS, {
+        env,
+        environment: { sandbox },
+        agentName: 'f671-probe',
+        platform: 'darwin',
+        spawnFn,
+        _prepareClaudeState: prepareState,
+      });
+      expect(calls).toHaveLength(1);
+      expect(calls[0].command).toBe('/usr/bin/sandbox-exec');
+      const profile = calls[0].args[1];
+      expect(profile).toContain('login.keychain-db');
+      if (saves) {
+        expect(profile).toContain(SENTINEL);
+        expect(profile).toMatch(SAVE_RULE);
+      } else {
+        expect(profile).not.toContain(SENTINEL);
+        expect(profile).not.toMatch(SAVE_RULE);
+      }
+    });
+  });
+
   test('an unconfined seat keeps the plain probe', async () => {
     const { calls, spawnFn } = recordingSpawn(0);
     const code = await runHarnessLoginStatus('claude', ARGS, {
