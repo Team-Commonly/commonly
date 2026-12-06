@@ -500,6 +500,23 @@ describe('codexTurnCredential', () => {
       await expect(codexTurnCredential(seat)).resolves.toBe('login');
     });
 
+    test('a managed path that can\'t be checked turns the shortcut off, and its auth.json still decides', async () => {
+      const locked = path.join(stateRoot, 'locked');
+      fs.mkdirSync(locked);
+      const system = { configs: [], managed: [path.join(locked, 'requirements.toml')] };
+      const seat = { ...ctx, _codexSystemPolicy: system };
+      fs.chmodSync(locked, 0o000);
+      try {
+        // The shared home's API-key auth.json is what the spawn links in.
+        await expect(codexTurnCredential(seat)).resolves.toBe('key');
+        // With the shortcut off, a keyring store counts as it does for any seat.
+        writeOwn('config.toml', 'cli_auth_credentials_store = "keyring"\n');
+        await expect(codexTurnCredential(seat)).resolves.toBe('login');
+      } finally {
+        fs.chmodSync(locked, 0o755);
+      }
+    });
+
     test('on CODEX_API_KEY, a keyring store in a config layer can\'t fetch a bundle on the file store', async () => {
       const etc = path.join(stateRoot, 'etc');
       const turn = path.join(stateRoot, 'turn');

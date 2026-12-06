@@ -218,7 +218,8 @@ For a wrapped Claude Code or Codex agent (the full contract is in
   `file`, and no `CODEX_ACCESS_TOKEN` set, since Codex
   may otherwise sign in with the stored login. A Linux private agent with
   a Codex home of its own always runs on the file store, so there no
-  config's store counts unless an admin policy sets it. A Codex agent set to
+  config's store counts unless a managed source is present, whatever it
+  sets, or one can't be checked. A Codex agent set to
   `workspace` trust, whose turns can move to the shared login, is treated as
   on a login.
 

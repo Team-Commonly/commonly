@@ -1504,8 +1504,12 @@ export const codexTurnCredential = async (ctx = {}) => {
     // A seat with a home of its own runs on the file store: its spawn passes
     // `-c cli_auth_credentials_store="file"` (loginFileStore), which every
     // config layer yields to and only a managed source outranks. While none
-    // is present, no layer's keyring or auto store counts for it.
-    const fileStore = Boolean(own) && !await codexManagedSourcePresent(ctx, { platform, source, homes });
+    // is present, no layer's keyring or auto store counts for it. A managed
+    // path that can't be checked can't be ruled out: the shortcut is off and
+    // the checks below run as for any seat, so a readable auth.json still
+    // decides rather than the turn failing as unknown.
+    const fileStore = Boolean(own) && await codexManagedSourcePresent(ctx, { platform, source, homes })
+      .then((present) => !present, () => false);
     if (envSet(source, 'CODEX_API_KEY') && await codexEnvKeyWins(ctx, {
       platform,
       source,
