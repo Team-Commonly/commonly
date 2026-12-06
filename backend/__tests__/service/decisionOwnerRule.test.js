@@ -316,6 +316,12 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       expect(refused.status).toBe(403);
       expect(refused.body.code).toBe('not_a_decider');
 
+      // An Activity row the owner holds for it (an older card, or a failed
+      // owner lookup at ask time) reads the same: waiting, not rulable.
+      const rows = [{ sourceType: 'decision_request', id: String(card._id) }];
+      await require('../../services/activityService').withDecisionCardRules(rows, alice._id);
+      expect(rows[0].viewerMayRule).toBe(false);
+
       const closed = await closeCard(alice, card._id);
       expect(closed.status).toBe(200);
       expect((await DecisionRequest.findById(card._id).lean()).status).toBe('closed');

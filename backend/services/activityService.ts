@@ -527,7 +527,7 @@ class ActivityService {
       // eslint-disable-next-line global-require
       const DecisionRequest = require('../models/DecisionRequest');
       const rows = await DecisionRequest.find({ _id: { $in: cards.map((item: any) => String(item.id)) } })
-        .select('_id podId agentUserId agentName instanceId allowedValues subject independentReview owners').lean();
+        .select('_id podId agentUserId agentName instanceId allowedValues subject independentReview owners deciders deciderFallback').lean();
       const byId = new Map(rows.map((row: any) => [String(row._id), row]));
       // F655: an approval card says whether this viewer may rule it. A row
       // can outlive the viewer's right (a teammate joined after the ask).
