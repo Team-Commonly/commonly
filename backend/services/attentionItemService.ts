@@ -782,6 +782,36 @@ export const recordDecision = async (decision: any, options: RecordOptions = {})
   }
 };
 
+// F675: the most pending cards one membership change re-asks, newest first.
+const RECOMPUTE_DECISION_LIMIT = 200;
+
+/**
+ * F675: a pending card's rows follow the pod's people. Rows are written when a
+ * card is asked, so when someone leaves or is removed, a card that waited on
+ * them (a named decider, or the teammate on a shared approval card) can wait on
+ * people who were never told. This re-records each pending card in the pod.
+ * Rows are upserts keyed on card and recipient (`$setOnInsert`), so anyone who
+ * already holds one keeps it as it is, a resolved row stays resolved, and
+ * nobody is emailed. Never throws; returns how many cards it re-recorded.
+ */
+export const recomputeDecisionRowsForPod = async (podId: unknown): Promise<number> => {
+  try {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const DecisionRequest = require('../models/DecisionRequest');
+    const pending = await DecisionRequest.find({ podId, status: 'pending' })
+      .sort({ createdAt: -1 }).limit(RECOMPUTE_DECISION_LIMIT).lean();
+    for (const card of pending) {
+      // One at a time: each reads the pod's people and the card's owners.
+      // eslint-disable-next-line no-await-in-loop
+      await recordDecision(card, { suppressEmail: true });
+    }
+    return pending.length;
+  } catch (error) {
+    console.warn('[attention] decision rows not re-asked after a membership change:', (error as Error).message);
+    return 0;
+  }
+};
+
 // A task may be ordinary board history, or it may state a concrete blocked /
 // handoff fact. Capture only the latter at the write boundary; no reader
 // should parse arbitrary historic task prose into a queue card.
@@ -1378,6 +1408,6 @@ export const hasEverHadAttention = async (recipientUserId: unknown): Promise<boo
 // excluding true decisions and approvals.
 export const acknowledgeMention = acknowledgeAttention;
 
-export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
+export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };
+module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };

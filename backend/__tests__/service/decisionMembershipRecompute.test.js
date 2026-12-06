@@ -1,0 +1,216 @@
+/**
+ * F675: a pending decision card's Needs-you rows follow the pod's people.
+ *
+ * Rows are written when a card is asked. When someone leaves the pod or is
+ * removed, a card that waited on them (a named decider, or the teammate on a
+ * shared approval card) can now wait on people who were never told. The leave
+ * and remove paths re-record each pending card in the pod. Rows are upserts
+ * keyed on card and recipient: people who already hold one keep it as it is,
+ * and nobody is emailed.
+ *
+ * Real Mongo (users, pods, installs, cards, attention rows), with the real pod,
+ * agent-runtime and activity routes and their auth. The message store is
+ * stubbed at its edges.
+ */
+jest.mock('../../config/db-pg', () => {
+  // eslint-disable-next-line global-require
+  const { newDb } = require('pg-mem');
+  const { Pool } = newDb().adapters.createPg();
+  return { pool: new Pool() };
+});
+// Plain functions, not jest.fn(): the config's restoreMocks resets mocks before each test.
+const mockEmails = [];
+jest.mock('../../services/needsYouEmailService', () => ({
+  sendNeedsYouEmail: async (item) => { mockEmails.push(String(item.recipientUserId)); },
+}));
+jest.mock('../../services/messageAgentDeliveryService', () => ({
+  deliverMessageToAgents: async () => ({}),
+}));
+jest.mock('../../config/socket', () => ({ getIO: () => null }));
+
+const express = require('express');
+const request = require('supertest');
+const jwt = require('jsonwebtoken');
+const User = require('../../models/User');
+const Pod = require('../../models/Pod');
+const DecisionRequest = require('../../models/DecisionRequest');
+const AttentionItem = require('../../models/AttentionItem');
+const { AgentInstallation } = require('../../models/AgentRegistry');
+const AgentMessageService = require('../../services/agentMessageService');
+const PGMessage = require('../../models/pg/Message');
+const PGPod = require('../../models/pg/Pod');
+const attention = require('../../services/attentionItemService');
+const { hash } = require('../../utils/secret');
+const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
+
+describe('decision rows follow the pod\'s people (F675)', () => {
+  let app;
+  let seq = 0;
+  let messageSeq = 9000;
+
+  beforeAll(async () => {
+    await setupMongoDb();
+    app = express();
+    app.use(express.json());
+    app.use('/api/agents/runtime', require('../../routes/agentsRuntime'));
+    app.use('/api/activity', require('../../routes/activity'));
+    app.use('/api/pods', require('../../routes/pods'));
+  });
+  afterAll(async () => { await closeMongoDb(); });
+  beforeEach(() => {
+    mockEmails.length = 0;
+    jest.spyOn(AgentMessageService, 'postMessage').mockImplementation(async () => {
+      messageSeq += 1;
+      return { success: true, message: { _id: String(messageSeq) } };
+    });
+    jest.spyOn(PGPod, 'findById').mockImplementation(async (id) => ({ id }));
+    jest.spyOn(PGMessage, 'create').mockImplementation(async (podId, userId, content) => {
+      messageSeq += 1;
+      return { id: messageSeq, content };
+    });
+    jest.spyOn(PGMessage, 'findById').mockImplementation(async (id) => ({ id, content: 'ruling' }));
+  });
+  afterEach(async () => { await clearMongoDb(); });
+
+  const person = async (name) => {
+    seq += 1;
+    return User.create({ username: `${name}-${seq}`, email: `${name}-${seq}@example.com`, password: 'unused' });
+  };
+  const jwtFor = (user) => jwt.sign({ id: String(user._id) }, process.env.JWT_SECRET);
+  const agent = async (name) => {
+    seq += 1;
+    const raw = `cm_agent_${String(seq).padStart(4, '0')}${'f'.repeat(60)}`;
+    const bot = await User.create({
+      username: `bot${seq}${name}`, email: `bot${seq}${name}@agents.example.com`, password: 'unused', isBot: true,
+      botMetadata: { agentName: name, instanceId: 'default' },
+      agentRuntimeTokens: [{ tokenHash: hash(raw), label: 'test', createdAt: new Date() }],
+    });
+    return { bot, raw };
+  };
+
+  /** alice made the pod and installed claude; bob and carol are teammates. */
+  const teamPod = async ({ withCarol = true } = {}) => {
+    const alice = await person('alice');
+    const bob = await person('bob');
+    const carol = withCarol ? await person('carol') : null;
+    const claude = await agent('claude');
+    const pod = await Pod.create({
+      name: `Team ${seq}`, type: 'team', createdBy: alice._id,
+      members: [alice._id, bob._id, ...(carol ? [carol._id] : []), claude.bot._id],
+    });
+    await AgentInstallation.create({
+      agentName: 'claude', instanceId: 'default', podId: pod._id, installedBy: alice._id, version: '1.0.0', status: 'active',
+    });
+    return { alice, bob, carol, claude, pod };
+  };
+
+  const ask = (claude, pod, body = {}) => request(app)
+    .post('/api/agents/runtime/decisions')
+    .set('Authorization', `Bearer ${claude.raw}`)
+    .send({
+      podId: String(pod._id),
+      decisionClass: 'implementation',
+      title: `Ship it? ${messageSeq}`,
+      question: `Is the migration ready to merge? ${messageSeq}`,
+      options: [{ label: 'Merge' }, { label: 'Hold' }],
+      ...body,
+    });
+  const leave = (user, pod) => request(app)
+    .post(`/api/pods/${pod._id}/leave`)
+    .set('Authorization', `Bearer ${jwtFor(user)}`)
+    .send({});
+  const removeMember = (by, pod, member) => request(app)
+    .delete(`/api/pods/${pod._id}/members/${member._id}`)
+    .set('Authorization', `Bearer ${jwtFor(by)}`);
+  const choose = (user, decisionId, body = { value: 'Merge' }) => request(app)
+    .post(`/api/activity/decisions/${decisionId}/choose`)
+    .set('Authorization', `Bearer ${jwtFor(user)}`)
+    .send(body);
+  const openRowsFor = async (decisionId) => (await AttentionItem.find({
+    'source.type': 'decision_request', 'source.id': String(decisionId), status: 'open',
+  }).lean()).map((row) => String(row.recipientUserId)).sort();
+  const sorted = (...users) => users.map((user) => String(user._id)).sort();
+
+  test('a named decider who leaves hands the card to the rest of the pod, with no email', async () => {
+    const { alice, bob, carol, claude, pod } = await teamPod();
+    const asked = await ask(claude, pod, { deciderUserIds: [String(bob._id)] });
+    expect(asked.status).toBe(201);
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(bob));
+    mockEmails.length = 0;
+
+    expect((await leave(bob, pod)).status).toBe(200);
+
+    // Advisory card: with its named decider gone it falls back to everyone,
+    // the same fallback a ruling uses. Bob's own row is his to keep.
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(alice, bob, carol));
+    expect(mockEmails).toEqual([]);
+    // And the people it now waits on can rule it.
+    expect((await choose(carol, asked.body.decisionId)).status).toBe(200);
+  });
+
+  test('a teammate who leaves a shared approval card hands it to the owner', async () => {
+    const { alice, bob, claude, pod } = await teamPod({ withCarol: false });
+    const asked = await ask(claude, pod, { independentReview: true });
+    expect(asked.status).toBe(201);
+    // The owner can't approve their own agent's work while a teammate can.
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(bob));
+
+    expect((await leave(bob, pod)).status).toBe(200);
+
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(alice, bob));
+    expect(mockEmails).toEqual([]);
+  });
+
+  test('removing a named decider re-asks the rest of the pod the same way', async () => {
+    const { alice, bob, carol, claude, pod } = await teamPod();
+    const asked = await ask(claude, pod, { deciderUserIds: [String(bob._id)] });
+    mockEmails.length = 0;
+
+    expect((await removeMember(alice, pod, bob)).status).toBe(200);
+
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(alice, bob, carol));
+    expect(mockEmails).toEqual([]);
+  });
+
+  test('a card already ruled or closed asks nobody new', async () => {
+    const { bob, carol, claude, pod } = await teamPod();
+    const ruled = await ask(claude, pod, { deciderUserIds: [String(bob._id)] });
+    expect((await choose(bob, ruled.body.decisionId)).status).toBe(200);
+    const closed = await ask(claude, pod, { deciderUserIds: [String(carol._id)] });
+    await DecisionRequest.updateOne({ _id: closed.body.decisionId }, { $set: { status: 'closed' } });
+    const before = await AttentionItem.countDocuments({ 'source.type': 'decision_request' });
+
+    expect((await leave(bob, pod)).status).toBe(200);
+    expect((await leave(carol, pod)).status).toBe(200);
+
+    expect(await AttentionItem.countDocuments({ 'source.type': 'decision_request' })).toBe(before);
+  });
+
+  test('a card that still waits on someone in the pod keeps its rows as they were', async () => {
+    const { alice, bob, carol, claude, pod } = await teamPod();
+    const asked = await ask(claude, pod, { deciderUserIds: [String(bob._id)] });
+
+    expect((await leave(carol, pod)).status).toBe(200);
+
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(bob));
+    expect(await openRowsFor(asked.body.decisionId)).not.toContain(String(alice._id));
+  });
+
+  test('a failed re-ask never fails the leave', async () => {
+    const { bob, claude, pod } = await teamPod();
+    await ask(claude, pod, { deciderUserIds: [String(bob._id)] });
+    jest.spyOn(DecisionRequest, 'find').mockImplementation(() => { throw new Error('mongo away'); });
+
+    const res = await leave(bob, pod);
+
+    expect(res.status).toBe(200);
+    expect((await Pod.findById(pod._id).lean()).members.map(String)).not.toContain(String(bob._id));
+  });
+
+  test('the re-ask returns how many pending cards it re-recorded', async () => {
+    const { bob, claude, pod } = await teamPod();
+    await ask(claude, pod, { deciderUserIds: [String(bob._id)] });
+    await ask(claude, pod, {});
+    expect(await attention.recomputeDecisionRowsForPod(pod._id)).toBe(2);
+  });
+});
