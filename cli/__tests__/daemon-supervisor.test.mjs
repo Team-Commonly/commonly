@@ -1363,9 +1363,9 @@ describe('the work-sharing list', () => {
       expect(children).toHaveLength(2);
     });
 
-    // The other order: the hold lifts while the stopped child is still exiting,
-    // so its exit schedules a respawn. The respawn mustn't start a seat whose
-    // last check refused, any more than the review may.
+    // The other order: the hold lifts while the stopped child is still exiting.
+    // Its exit mustn't arm a respawn for a seat whose last check refused, any
+    // more than the review may start it.
     test('a refused seat whose hold lifts before its child exits isn\'t respawned', async () => {
       const runtime = { adapter: 'claude' };
       const {
@@ -1386,10 +1386,32 @@ describe('the work-sharing list', () => {
       await supervisor.tick();
       const before = timers.length;
       children[0].child.emit('exit', 0);
-      const respawns = timers.slice(before);
-      expect(respawns).toHaveLength(1);
-      respawns.forEach(({ fn }) => fn());
+      expect(timers.length).toBe(before);
       expect(children).toHaveLength(1);
+    });
+
+    // A respawn armed while the check passed, then a work list whose check
+    // refuses before it fires: startChild itself refuses the start.
+    test('a respawn armed before a refused check doesn\'t start the seat', async () => {
+      const runtime = { adapter: 'claude' };
+      const { supervisor, children, timers } = makeHarness({
+        rows: () => [boundRow({ runtime: { runtimeType: 'wrapper', ...runtime } })],
+        tokens: seatTokens(),
+        resolveAdapter: async () => 'claude',
+      });
+      await supervisor.tick();
+      const before = timers.length;
+      children[0].child.emit('exit', 1);
+      const respawn = timers.slice(before);
+      expect(respawn).toHaveLength(1);
+      runtime.adapter = 'codex';
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+      respawn[0].fn();
+      expect(children).toHaveLength(1);
+      runtime.adapter = 'claude';
+      await supervisor.tick();
+      expect(children).toHaveLength(2);
     });
 
     // The same rule outside a hold: a seat keeps running through a refused
@@ -1408,8 +1430,11 @@ describe('the work-sharing list', () => {
       expect(children[0].child.kill).not.toHaveBeenCalled();
       const before = timers.length;
       children[0].child.emit('exit', 1);
-      expect(timers.length).toBe(before + 1);
-      timers.slice(before).forEach(({ fn }) => fn());
+      // No respawn is armed or promised; the seat says what it waits for.
+      expect(timers.length).toBe(before);
+      expect(supervisor.agentStates()[0]).toEqual(expect.objectContaining({
+        state: 'crashed', restarts: 0, lastError: 'waiting for a work list whose token check passes',
+      }));
       expect(children).toHaveLength(1);
       runtime.adapter = 'claude';
       await supervisor.tick();

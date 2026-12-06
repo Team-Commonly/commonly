@@ -243,6 +243,15 @@ export const createDaemonSupervisor = ({
       }
       seat.state = code === 0 ? 'stopped' : 'crashed';
       seat.lastError = code === 0 ? null : `child exited with code ${code}`;
+      // The last token check refused (startChild would do nothing), so say
+      // what it waits for instead of promising a respawn. A work list that
+      // passes the check starts it.
+      if (!seat.tokenReady) {
+        seat.lastError = 'waiting for a work list whose token check passes';
+        log(`[${seat.recordKey || seat.agentName}] exited (code ${code}); not respawning until a work list passes its token check`);
+        persist();
+        return;
+      }
       seat.restarts += 1;
       const delay = backoffMs(seat.restarts - 1);
       log(`[${seat.recordKey || seat.agentName}] exited (code ${code}) — respawn in ${Math.round(delay / 1000)}s`);
