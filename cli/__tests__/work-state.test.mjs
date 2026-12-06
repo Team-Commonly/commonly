@@ -15,6 +15,7 @@ import { join } from 'path';
 import {
   MAX_WORK_PATHS,
   WORK_SHARING_LEASE_MS,
+  acceptedWorkSharing,
   clearWorkSharing,
   createWorkReporter,
   loadWorkSharing,
@@ -315,14 +316,21 @@ process.stdout.write(JSON.stringify(result));`;
 
   // With no absolute entry, an empty PATH would send the lookup to the home
   // folder on Linux, so nothing is looked up and the read skips. On macOS an
-  // empty PATH finds nothing either way; this guards Linux, where CI runs.
+  // empty PATH finds nothing either way; this guards Linux, where CI runs. The
+  // planted git marks itself with shell builtins only: with PATH=. a `touch`
+  // wouldn't be found, and the marker would never show even if git ran.
   test('with no absolute PATH entry, git is not looked up at all', () => {
     const dir = workspace();
     const home = join(root, 'home-with-git-only');
     mkdirSync(home);
     const marker = join(root, 'home-git-ran-dot-path');
-    writeFileSync(join(home, 'git'), `#!/bin/sh\ntouch '${marker}'\necho /tmp\nexit 0\n`);
+    writeFileSync(join(home, 'git'), `#!/bin/sh\n: > '${marker}'\necho /tmp\nexit 0\n`);
     chmodSync(join(home, 'git'), 0o755);
+    // Control: run by path with the same PATH, the planted git does leave
+    // the marker, so its absence below means it never ran.
+    spawnSync(join(home, 'git'), ['--exec-path'], { cwd: home, env: { PATH: '.' } });
+    expect(existsSync(marker)).toBe(true);
+    rmSync(marker);
     const script = `import { readWorkState } from ${JSON.stringify(join(process.cwd(), 'src/lib/work-state.js'))};
 const result = await readWorkState({ root: ${JSON.stringify(dir)}, mode: 'branch', confined: false });
 process.stdout.write(JSON.stringify(result));`;
@@ -643,6 +651,32 @@ describe('the sharing list a seat reads', () => {
     expect(loadWorkSharing('wren', { home, now: () => saved })).toEqual({});
     writeFileSync(file, JSON.stringify({ savedAt: 'soon', modes: { a: 'files' } }));
     expect(loadWorkSharing('wren', { home, now: () => saved })).toEqual({});
+  });
+
+  // The daemon's view of a list it can't save or remove: what a seat would
+  // take from it now, by the same rule, or null when it is there but unreadable.
+  test('the daemon reads what a seat would accept, and an unreadable list as unknown', () => {
+    const home = join(root, 'home-accepted');
+    const saved = 1_000_000;
+    expect(acceptedWorkSharing('wren', { home, now: () => saved })).toEqual({});
+    saveWorkSharing('wren', { a: 'files' }, { home, now: () => saved });
+    expect(acceptedWorkSharing('wren', { home, now: () => saved + WORK_SHARING_LEASE_MS })).toEqual({ a: 'files' });
+    expect(acceptedWorkSharing('wren', { home, now: () => saved + WORK_SHARING_LEASE_MS + 1 })).toEqual({});
+    // A clock behind the stamp still takes it while a seat would.
+    expect(acceptedWorkSharing('wren', { home, now: () => saved - 60_000 })).toEqual({ a: 'files' });
+    const file = join(home, '.commonly', 'work-sharing', 'wren.json');
+    writeFileSync(file, 'not json');
+    expect(acceptedWorkSharing('wren', { home, now: () => saved })).toEqual({});
+    if (process.getuid?.() !== 0) {
+      saveWorkSharing('wren', { a: 'files' }, { home, now: () => saved });
+      chmodSync(file, 0o000);
+      try {
+        expect(acceptedWorkSharing('wren', { home, now: () => saved })).toBeNull();
+        expect(loadWorkSharing('wren', { home, now: () => saved })).toEqual({});
+      } finally {
+        chmodSync(file, 0o600);
+      }
+    }
   });
 
   test('clearing removes the list, and clearing a missing one is fine', () => {

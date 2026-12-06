@@ -63,7 +63,7 @@ import { machineHostReport } from '../lib/machine-host.js';
 import { npxInstallRefusal, orchestrateDaemonSetup } from '../lib/stable-install.js';
 import { createSetupReporter } from '../lib/setup-report.js';
 import { CLI } from '../lib/cli-hint.js';
-import { clearWorkSharing, saveWorkSharing } from '../lib/work-state.js';
+import { acceptedWorkSharing, clearWorkSharing, saveWorkSharing } from '../lib/work-state.js';
 
 // Set on the steps `daemon setup` runs, so a step can leave a line to setup.
 const SETUP_CHILD_ENV = 'COMMONLY_DAEMON_SETUP_STEP';
@@ -873,6 +873,7 @@ Examples:
           saveToken: saveAgentToken,
           saveWorkSharing,
           clearWorkSharing,
+          readAcceptedWorkSharing: acceptedWorkSharing,
           machineReport: daemonMachineReport,
           runtimeInventory,
           resolveAdapter: (runtime) => resolveAdapterForRuntime(runtime),

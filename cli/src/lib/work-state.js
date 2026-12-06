@@ -528,16 +528,40 @@ export const saveWorkSharing = (key, map, { home = homedir(), now = Date.now } =
   }
 };
 
-export const loadWorkSharing = (key, { home = homedir(), now = Date.now, leaseMs = WORK_SHARING_LEASE_MS } = {}) => {
+// What a seat accepts from its list's text at `at`.
+const acceptedModes = (text, at, leaseMs) => {
   try {
-    const saved = JSON.parse(readFileSync(workSharingFile(key, home), 'utf8'));
-    const age = now() - Number(saved?.savedAt);
+    const saved = JSON.parse(text);
+    const age = at - Number(saved?.savedAt);
     // No confirmation, an old one, or one from the future: no sharing.
     if (typeof saved?.savedAt !== 'number' || !(Math.abs(age) <= leaseMs)) return {};
     return onlyModes(saved.modes);
   } catch {
     return {};
   }
+};
+
+export const loadWorkSharing = (key, { home = homedir(), now = Date.now, leaseMs = WORK_SHARING_LEASE_MS } = {}) => {
+  try {
+    return acceptedModes(readFileSync(workSharingFile(key, home), 'utf8'), now(), leaseMs);
+  } catch {
+    return {};
+  }
+};
+
+// For the daemon: what a seat would accept from its list right now, judged by
+// the same rule and clock as loadWorkSharing, so a clock that moved between
+// daemon runs can't make an old list look expired while a seat still takes
+// it. `{}` when there is no list. null when the list is there but can't be
+// read, since a seat might still read it.
+export const acceptedWorkSharing = (key, { home = homedir(), now = Date.now, leaseMs = WORK_SHARING_LEASE_MS } = {}) => {
+  let text;
+  try {
+    text = readFileSync(workSharingFile(key, home), 'utf8');
+  } catch (error) {
+    return error?.code === 'ENOENT' ? {} : null;
+  }
+  return acceptedModes(text, now(), leaseMs);
 };
 
 /** Take a seat's list away. A missing list is fine; a bad key throws. */
