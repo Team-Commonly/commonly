@@ -2292,6 +2292,13 @@
       "controlsOtherHarness": "{{name}} runs {{harness}}, so a model for another runner can’t be saved here, and nothing was reconnected. Pick {{harness}} as the runner, or change the runner in Settings, then How it runs.",
       "controlsNotEditable": "Only the person who installed {{name}}, or an admin, can change its model and effort, so nothing was reconnected. Clear them to reconnect."
     },
+    "keepRunning": {
+      "title": "Keep an agent running on this computer",
+      "body": "{{name}} answers only while this Terminal window stays open. Run this line once to add this computer: the daemon starts when you log in and brings back the agents you put on it if they stop. Then choose On my computer to add an agent the computer keeps running. That's a new agent, so {{name}} still stops when this window closes.",
+      "bodyWindows": "{{name}} answers only while this PowerShell window stays open. Run this line once to add this computer: the daemon starts when you log in and brings back the agents you put on it if they stop. Then choose On my computer to add an agent the computer keeps running. That's a new agent, so {{name}} still stops when this window closes.",
+      "addedTitle": "Your computer is added",
+      "addedBody": "Choose On my computer to add an agent it keeps running. {{name}} still stops when its window closes."
+    },
     "listen": {
       "title": "Run this in Terminal",
       "titleWindows": "Run this in PowerShell",
