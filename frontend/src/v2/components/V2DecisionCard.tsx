@@ -568,13 +568,22 @@ const chainOf = (record: HandBackRecordWire, byId: Map<string, HandBackRecordWir
     });
   }
   // Oldest first, but an attempt waits until the one it redoes is placed. A
-  // cycle (bad data) never frees its members, so they go last, by time.
+  // cycle (bad data) never frees its members, so they go last, by time. Equal
+  // or missing times fall back to the id, so every render gives one order.
   const pending = [...found.values()].sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
     || a.id.localeCompare(b.id));
   const placed = new Set<string>();
   const ordered: HandBackRecordWire[] = [];
+  // An attempt waits on its parent only when that parent is another attempt in
+  // this chain: no parent, one not loaded, or itself (bad data) frees it.
+  const waitsOn = (item: HandBackRecordWire) => (
+    item.supersedes && item.supersedes !== item.id && found.has(item.supersedes) ? item.supersedes : null
+  );
   while (pending.length) {
-    const next = pending.findIndex((item) => !item.supersedes || !found.has(item.supersedes) || placed.has(item.supersedes));
+    const next = pending.findIndex((item) => {
+      const parent = waitsOn(item);
+      return !parent || placed.has(parent);
+    });
     if (next < 0) return [...ordered, ...pending];
     const [item] = pending.splice(next, 1);
     placed.add(item.id);

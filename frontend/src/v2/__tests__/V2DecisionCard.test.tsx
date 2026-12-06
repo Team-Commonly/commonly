@@ -222,11 +222,27 @@ describe('V2DecisionCard', () => {
       .toEqual(['hb-1', 'hb-2a', 'hb-3', 'hb-2b', 'hb-4']);
   });
 
-  test('a supersedes cycle still lists every attempt, once', () => {
+  test('a supersedes cycle still lists every attempt, once, by time', () => {
     const a = attempt('hb-a', { supersedes: 'hb-b', createdAt: '2026-12-01T10:00:00.000Z' });
     const b = attempt('hb-b', { supersedes: 'hb-a', createdAt: '2026-12-01T11:00:00.000Z' });
     const looped = new Map([[a.id, a], [b.id, b]]);
     expect(toHandBackView(a, {}, 'plan', { byId: looped, names }).history?.map((item) => item.id)).toEqual(['hb-a', 'hb-b']);
+    // Asked from the later one, which the walk finds first: still by time.
+    expect(toHandBackView(b, {}, 'plan', { byId: looped, names }).history?.map((item) => item.id)).toEqual(['hb-a', 'hb-b']);
+  });
+
+  test('an attempt that names itself as the one it redoes still comes before its own redo', () => {
+    const self = attempt('hb-s', { supersedes: 'hb-s', createdAt: '2026-12-01T10:00:00.000Z' });
+    const redo = attempt('hb-r', { supersedes: 'hb-s', createdAt: '2026-12-01T09:00:00.000Z' });
+    const odd = new Map([[self.id, self], [redo.id, redo]]);
+    expect(toHandBackView(redo, {}, 'plan', { byId: odd, names }).history?.map((item) => item.id)).toEqual(['hb-s', 'hb-r']);
+  });
+
+  test('an attempt whose original is not loaded starts the chain, and its redo follows it', () => {
+    const orphan = attempt('hb-m', { supersedes: 'hb-gone', createdAt: '2026-12-01T10:00:00.000Z' });
+    const redo = attempt('hb-n', { supersedes: 'hb-m', createdAt: '2026-12-01T09:00:00.000Z' });
+    const partial = new Map([[orphan.id, orphan], [redo.id, redo]]);
+    expect(toHandBackView(redo, {}, 'plan', { byId: partial, names }).history?.map((item) => item.id)).toEqual(['hb-m', 'hb-n']);
   });
 
   test('a waiting or withdrawn attempt says who it waits on or who withdrew it', () => {
