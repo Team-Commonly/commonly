@@ -2086,7 +2086,17 @@ const V2AgentBYO: React.FC = () => {
   // listener is green, the result leads with the same setup line the CLI prints
   // from npx. Someone who already added a computer places the agent there
   // instead, so they get no second setup line.
-  const showKeepRunning = Boolean(issued) && listenerAvailable && listenState === 'listening' && machines.length === 0;
+  // machinesRead: an empty list means no computer only once the list was read.
+  // A reconnect can go green before the first read answers, and a failed read
+  // never answers at all; either way, no block for someone who has a computer.
+  const showKeepRunning = Boolean(issued) && listenerAvailable && listenState === 'listening'
+    && machinesRead && machines.length === 0;
+  // Once the block has shown and a computer arrives, the block goes; its next
+  // step (On my computer) takes its place, not the closed Other ways fold.
+  const [keepRunningSeen, setKeepRunningSeen] = useState(false);
+  useEffect(() => { if (showKeepRunning) setKeepRunningSeen(true); }, [showKeepRunning]);
+  useEffect(() => { if (!issued) setKeepRunningSeen(false); }, [issued]);
+  const placeAfterKeepRunning = keepRunningSeen && !showKeepRunning && machineOffered;
   // F641: a computer revoked with a reason gets ITS line (its OS, its sandbox
   // choice), not this browser's; with no OS on record, the browser's.
   const revokedSetup = hasDaemonRevokedReasonText(selectedMachine?.revokedReason)
@@ -2231,6 +2241,18 @@ const V2AgentBYO: React.FC = () => {
       )}
     </p>
   ));
+  // A computer on file: the machine choice is the start form's mode picker,
+  // which the result page does not show, so the result offers it.
+  const onMyComputerAction = (
+    <button
+      type="button"
+      className="v2-byo__secondary"
+      data-testid="byo-result-on-my-computer"
+      onClick={() => { setIssued(null); chooseMode('machine'); }}
+    >
+      {t('agentByo.mode.machine')}
+    </button>
+  );
   const addComputerWatchLine = setupWatchLine('byo-add-computer-watch', 'v2-byo__hint');
   const keepRunningWatchLine = setupWatchLine('byo-keep-running-watch', 'v2-byo__listen-note');
   const addComputerBlock = machines.length === 0 || machinesNeedUpdate || machineRevokedWithReason ? (
@@ -3116,6 +3138,14 @@ const V2AgentBYO: React.FC = () => {
         <div className="v2-byo__result" data-testid="byo-issued-result" ref={resultRef}>
           <h2>{t('agentByo.result.heading')} <code>{issued.agentName}</code></h2>
 
+          {placeAfterKeepRunning && (
+            <div className="v2-byo__snippet" data-testid="byo-keep-running-added">
+              <h3 className="v2-byo__snippet-head">{t('agentByo.keepRunning.addedTitle')}</h3>
+              <p className="v2-byo__needs">{t('agentByo.keepRunning.addedBody', { name: issued.agentName })}</p>
+              {onMyComputerAction}
+            </div>
+          )}
+
           {showKeepRunning && (
             <div className="v2-byo__snippet" data-testid="byo-keep-running" ref={setKeepRunningEl}>
               <h3 className="v2-byo__snippet-head">{t('agentByo.keepRunning.title')}</h3>
@@ -3562,18 +3592,7 @@ const V2AgentBYO: React.FC = () => {
           <details className="v2-byo__more" data-testid="byo-result-more-ways">
             <summary>{t('agentByo.otherWays.title')}</summary>
             {addComputerBlock}
-            {machineOffered && (
-              // A computer on file: the machine choice is the start form's mode
-              // picker, which this result page does not show, so offer it here.
-              <button
-                type="button"
-                className="v2-byo__secondary"
-                data-testid="byo-result-on-my-computer"
-                onClick={() => { setIssued(null); chooseMode('machine'); }}
-              >
-                {t('agentByo.mode.machine')}
-              </button>
-            )}
+            {machineOffered && !placeAfterKeepRunning && onMyComputerAction}
             {/* Both carry the key, which a restored line doesn't have (F572). */}
             {!issued.restored && (<>
             <div className="v2-byo__snippet">

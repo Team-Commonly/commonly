@@ -97,6 +97,39 @@ test('a turn that answered NO_REPLY does not', async () => {
   expect(onAnswered).not.toHaveBeenCalled();
 });
 
+// A mention already handled, redelivered in the same batch as a heartbeat, is
+// re-acked and kept out of the turn: the heartbeat's post answers nobody.
+test('a handled mention redelivered beside a heartbeat is not an answer', async () => {
+  const mention = makeEvent({ _id: 'evt-redelivered' });
+  await turn(mention, 'the answer', jest.fn());
+  const onAnswered = jest.fn();
+  const get = jest.fn(async (route) => (
+    route.endsWith('/messages')
+      ? { messages: [] }
+      : { events: [mention, makeEvent({ _id: 'evt-hb-2', type: 'heartbeat', payload: {} })], inboxCount: 2 }
+  ));
+  const post = jest.fn(async () => ({}));
+  createClient.mockReturnValue({ get, post });
+  const spawn = jest.fn(async () => ({ text: 'Board looks clear today.' }));
+  const { stop } = performRun({
+    instanceUrl: 'http://localhost:5000',
+    token: 'cm_agent_test',
+    adapter: { name: 'stub', detect: stubAdapter.detect, spawn },
+    agentName: 'my-stub',
+    setTimeoutImpl: noopTimeout,
+    onAnswered,
+  });
+  await drain();
+  stop();
+  expect(spawn).toHaveBeenCalledTimes(1);
+  expect(post.mock.calls.filter(([route]) => route === '/api/agents/runtime/pods/pod-abc/messages')).toHaveLength(1);
+  expect(post).toHaveBeenCalledWith(
+    '/api/agents/runtime/events/evt-redelivered/ack',
+    { result: { outcome: 'no_action', reason: 'duplicate-delivery' } },
+  );
+  expect(onAnswered).not.toHaveBeenCalled();
+});
+
 test('a heartbeat that posted is not an answer to a person', async () => {
   const onAnswered = jest.fn();
   const posts = await turn(makeEvent({ _id: 'evt-hb', type: 'heartbeat', payload: {} }), 'Board looks clear today.', onAnswered);
@@ -187,6 +220,22 @@ test('under the daemon the block never prints', async () => {
   });
   await turn(makeEvent(), 'an answer', onAnswered);
   expect(lines).toEqual([]);
+});
+
+// From npx's cache with no daemon here, the notice names `daemon setup`, and
+// that line must carry this run's instance.
+test('a foreground run from npx with no daemon prints the setup line for this instance', async () => {
+  const lines = [];
+  const onAnswered = foregroundAnswerNotice({
+    env: {},
+    instanceUrl: 'https://api.commonly.me',
+    daemonRegistered: () => false,
+    platform: 'darwin',
+    entry: '/Users/sam/.npm/_npx/0a1b2c/node_modules/@commonlyai/cli/src/index.js',
+    log: (line) => lines.push(line),
+  });
+  await turn(makeEvent(), 'an answer', onAnswered);
+  expect(lines.join('\n')).toContain('npx -y @commonlyai/cli@latest daemon setup --instance https://api.commonly.me');
 });
 
 test('a foreground run with no daemon prints it with this instance', async () => {

@@ -109,7 +109,7 @@ afterEach(async () => {
   await act(async () => { await i18n.changeLanguage('en'); });
 });
 
-describe('Keep it running on this computer', () => {
+describe('Keep an agent running on this computer', () => {
   test('is absent while the page waits for the listener', async () => {
     jest.useFakeTimers();
     setUserAgent(MAC);
@@ -123,7 +123,9 @@ describe('Keep it running on this computer', () => {
     await issue();
     await goGreen();
     const block = screen.getByTestId('byo-keep-running');
-    expect(within(block).getByRole('heading')).toHaveTextContent('Keep it running on this computer');
+    expect(within(block).getByRole('heading')).toHaveTextContent('Keep an agent running on this computer');
+    // On my computer adds a new agent; the block doesn't promise this one keeps running.
+    expect(block).toHaveTextContent("That's a new agent, so sam-claude still stops when this window closes.");
     const line = `npx -y @commonlyai/cli@latest daemon setup --instance ${API}`;
     expect(block.querySelector('pre')).toHaveTextContent(line);
     expect(block.querySelector('pre').textContent).not.toContain('--unsandboxed');
@@ -143,6 +145,19 @@ describe('Keep it running on this computer', () => {
     await goGreen();
     expect(screen.getByTestId('byo-keep-running').querySelector('pre'))
       .toHaveTextContent(`npx.cmd -y @commonlyai/cli@latest daemon setup --instance ${API} --unsandboxed`);
+  });
+
+  // A failed machine read leaves the list empty without saying there is no
+  // computer, the same as a read that hasn't answered yet (a reconnect can go
+  // green first): the block waits for a list that was read.
+  test('is absent while the machine list has not been read', async () => {
+    jest.useFakeTimers();
+    setUserAgent(MAC);
+    const listOk = axios.get.getMockImplementation();
+    axios.get.mockImplementation((url) => (url === '/api/machines' ? Promise.reject(new Error('offline')) : listOk(url)));
+    await issue();
+    await goGreen();
+    expect(screen.queryByTestId('byo-keep-running')).toBeNull();
   });
 
   test('is absent for a person who already added a computer', async () => {
@@ -176,7 +191,11 @@ describe('Keep it running on this computer', () => {
     expect(within(block).getByTestId('byo-keep-running-watch')).toHaveTextContent('Waiting for your computer');
     await arrive();
     expect(screen.queryByTestId('byo-keep-running')).toBeNull();
-    expect(screen.getByTestId('byo-result-on-my-computer')).toBeInTheDocument();
+    // The next step takes the block's place, outside the closed Other ways fold.
+    const added = screen.getByTestId('byo-keep-running-added');
+    expect(within(added).getByRole('heading')).toHaveTextContent('Your computer is added');
+    expect(within(added).getByTestId('byo-result-on-my-computer')).toBeVisible();
+    expect(screen.getAllByTestId('byo-result-on-my-computer')).toHaveLength(1);
   });
 
   test('a hand copy of the line, when the clipboard is refused, watches too', async () => {
@@ -214,8 +233,12 @@ describe('Keep it running on this computer', () => {
     try {
       await issue(/^Get my connect command/, { queue: false });
       await goGreen();
-      const line = screen.getByTestId('byo-keep-running').querySelector('pre').textContent;
+      const block = screen.getByTestId('byo-keep-running');
+      const line = block.querySelector('pre').textContent;
       expect(line).toContain(`--code ${CODE}`);
+      // Copy writes the line the block shows, code included.
+      await act(async () => { fireEvent.click(within(block).getByRole('button', { name: 'Copy' })); });
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(line);
     } finally {
       global.IntersectionObserver = StockObserver;
       axios.post.mockReset();
@@ -229,7 +252,8 @@ describe('Keep it running on this computer', () => {
     await issue(/^获取/);
     await goGreen();
     const block = screen.getByTestId('byo-keep-running');
-    expect(within(block).getByRole('heading')).toHaveTextContent('让它在这台电脑上一直运行');
+    expect(within(block).getByRole('heading')).toHaveTextContent('让智能体在这台电脑上一直运行');
+    expect(block).toHaveTextContent('那是一个新的智能体');
     expect(block).toHaveTextContent('守护进程');
     expect(within(block).getByRole('button', { name: '复制' })).toBeInTheDocument();
   });

@@ -3933,7 +3933,12 @@ export const performRun = ({
       }
     }
     turn.finish(turnOutcome);
-    if (onAnswered && delivered && (event.type === 'agent.ask' || someoneIsWaiting(event))) {
+    // A batch answers someone only through the items it acted on: a handled
+    // mention redelivered beside a heartbeat is no one waiting on this turn.
+    const answeredSomeone = event.type === 'inbox.batch'
+      ? event.payload?.answersSomeone === true
+      : (event.type === 'agent.ask' || someoneIsWaiting(event));
+    if (onAnswered && delivered && answeredSomeone) {
       try { onAnswered(); } catch { /* a notice never fails the turn */ }
     }
     if (result.memorySummary && !memoryWriteWithheld) {
@@ -4914,6 +4919,10 @@ export const performRun = ({
         onlyHeartbeat: entries.filter(inThisTurn)
           .every((entry) => entry.event.type === 'heartbeat'),
         someoneWaiting: entries.some((entry) => inThisTurn(entry) && someoneIsWaiting(entry.event)),
+        // F642: who this turn can answer, for the first-answer notice. Only the
+        // items it acts on: not a handled item redelivered, not one past the cap.
+        answersSomeone: actionEntries.some((entry) => inThisTurn(entry)
+          && (entry.event.type === 'agent.ask' || someoneIsWaiting(entry.event))),
       },
     };
     // One item, run as its own turn. Used only after the provider refused a
@@ -4935,6 +4944,7 @@ export const performRun = ({
             hasHeartbeat: entry.event.type === 'heartbeat',
             onlyHeartbeat: entry.event.type === 'heartbeat',
             someoneWaiting: someoneIsWaiting(entry.event),
+            answersSomeone: entry.event.type === 'agent.ask' || someoneIsWaiting(entry.event),
           },
         },
         eventPodId,
@@ -6048,10 +6058,13 @@ const hasDaemonRecord = () => { try { return Boolean(loadDaemonRecord()); } catc
 // COMMONLY_MANAGED_RUNNER=1 (commands/daemon.js); such a seat is already kept
 // running, so it never prints.
 export const foregroundAnswerNotice = ({
-  env = process.env, instanceUrl, log, daemonRegistered = hasDaemonRecord,
+  env = process.env, instanceUrl, log, daemonRegistered = hasDaemonRecord, platform, entry,
 }) => createFirstAnswerNotice({
   managed: env.COMMONLY_MANAGED_RUNNER === '1',
-  hintArgs: () => ({ daemonRegistered: daemonRegistered(), instanceUrl }),
+  // platform and entry default inside the hint (this process's); a test pins them.
+  hintArgs: () => ({
+    daemonRegistered: daemonRegistered(), instanceUrl, ...(platform ? { platform } : {}), ...(entry ? { entry } : {}),
+  }),
   log,
 });
 
