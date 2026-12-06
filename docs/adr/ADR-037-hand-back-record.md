@@ -292,8 +292,13 @@ closing a card automatically.
 
 **A deleted pod takes its records with it (F714).** `deletePodCascade`
 (`backend/services/podDeletionService.ts`) deletes the pod's `hand_backs` rows, its decision cards and
-every attention row raised in it, along with its messages. Before this, they outlived the pod, with
-nothing left that could show or close them. Test: `backend/__tests__/service/podDeletionRemovesDecisions.test.js`.
+the attention rows raised in it, along with its messages. Before this, they outlived the pod, with
+nothing left that could show or close them. The one attention row it keeps is an agent's spend-cap row
+(`source.type: 'spend_cap'`): that is the agent's one row for the day, moved to whichever pod the last
+cap hit was in, and its email goes out only when it is first written, so deleting it would send that
+day's email again. The synthetic-account purge keeps it too. Tests:
+`backend/__tests__/service/podDeletionRemovesDecisions.test.js`, and
+`backend/__tests__/service/handBackDeleteForPod.realPg.test.js` for the hand-back delete on real Postgres.
 
 ## 4. The reviewer rule
 

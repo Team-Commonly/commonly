@@ -18,9 +18,11 @@ import { withAdminUserMutationLock } from './adminUserMutationService';
  *                             cover (tasks, agent events/runs, approvals,
  *                             first-message and silence marks, PG message
  *                             claims). Attention rows are removed here too,
- *                             before the cascade (which since F714 also deletes
- *                             them, and the pod's decision cards and hand-backs,
- *                             none of which the dry-run tally counts).
+ *                             before the cascade, except an agent's spend-cap
+ *                             row, which the cascade keeps as well (F714). The
+ *                             cascade also deletes the pod's decision cards and
+ *                             hand-backs; the dry-run tally doesn't count those
+ *                             two.
  *     Scout's per-user bot  → its User (Mongo + PG), memory, events
  *     seats H approved      → the ephemeral registry row, its bot User if one
  *                             was ever minted, its memory and installations
@@ -250,7 +252,9 @@ const purgeSyntheticAccountsUnlocked = async (
       await remove('agentevents', AgentEvent, { podId });
       await remove('agentruns', AgentRun, { podId });
       await remove('approvalactions', ApprovalAction, { podId });
-      await remove('attentionitems', AttentionItem, { podId });
+      // An agent's spend-cap row stays, as in the cascade: it is the agent's one
+      // row for the day, and deleting it would send that day's email again.
+      await remove('attentionitems', AttentionItem, { podId, 'source.type': { $ne: 'spend_cap' } });
       await remove('podmemberfirstmessages', PodMemberFirstMessage, { podId });
       await remove('onboardingsilenceepisodes', OnboardingSilenceEpisode, { podId });
       await pgRemove('pg.message_claims', 'DELETE FROM message_claims WHERE pod_id = $1', [podId]);
