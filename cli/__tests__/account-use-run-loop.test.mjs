@@ -255,14 +255,36 @@ describe('a seat on a login', () => {
     expect(out.acks.find((ack) => ack.id === theirs._id).result).toEqual(REFUSED_ACK);
   });
 
-  test('a credential read that fails counts as a login, and the log says why', async () => {
-    const out = await run({
-      events: [mention({ pod: TEAM })],
-      turnCredential: async () => { throw new Error('unreadable'); },
-    });
+  // A read that throws is unknown, not a login: the teammate's request waits,
+  // unacked, as a failed pod read does, so a passing fault doesn't refuse it
+  // for good. Nothing runs meanwhile, so the login still answers only its owner.
+  const throwing = async () => { throw new Error('unreadable'); };
+
+  test('a credential read that throws leaves a teammate\'s request unacked to retry, and the log says why', async () => {
+    const out = await run({ events: [mention({ pod: TEAM })], turnCredential: throwing });
     expect(out.spawn).not.toHaveBeenCalled();
-    expect(out.acks[0].result).toEqual(REFUSED_ACK);
+    expect(out.acks).toEqual([]);
+    expect(out.notices).toEqual([]);
     expect(out.logs.some((line) => line.includes('Could not tell whether this agent runs on a login or an API key (unreadable)'))).toBe(true);
+    expect(out.logs.some((line) => /turn deferred, because whether this agent runs on a login or an API key could not be read: unreadable/.test(line))).toBe(true);
+  });
+
+  test('once the read works, the same request is settled by it', async () => {
+    const onLogin = await run({ events: [mention({ pod: TEAM })], turnCredential: async () => 'login' });
+    expect(onLogin.acks[0].result).toEqual(REFUSED_ACK);
+    fs.rmSync(path.join(sessionsTmpDir, '.commonly'), { recursive: true, force: true });
+    const keyed = await run({ events: [mention({ pod: TEAM })], turnCredential: onKey });
+    expect(keyed.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  test('a read that throws still refuses a stranger in a listed pod, with the login line, and never holds up the owner', async () => {
+    const stranger = await run({ events: [mention({ pod: LISTED })], turnCredential: throwing });
+    expect(stranger.spawn).not.toHaveBeenCalled();
+    expect(stranger.acks[0].result).toEqual(REFUSED_ACK);
+    expect(stranger.notices).toEqual([expect.stringMatching(LOGIN_LINE)]);
+    fs.rmSync(path.join(sessionsTmpDir, '.commonly'), { recursive: true, force: true });
+    const owner = await run({ events: [mention({ from: OWNER, pod: TEAM })], turnCredential: throwing });
+    expect(owner.spawn).toHaveBeenCalledTimes(1);
   });
 });
 
