@@ -1035,6 +1035,40 @@ describe('codex adapter — spawn()', () => {
     });
   });
 
+  // The account guard reads a relative CODEX_HOME in the turn's folder, so the
+  // public home's login link is made from there too, and absolute: a relative
+  // link would resolve from inside the public home and dangle.
+  test('a public seat links the login a relative CODEX_HOME names in its turn folder, by an absolute path', async () => {
+    const processDir = await mkdtemp(join(tmpdir(), 'commonly-codex-proc-'));
+    const turnDir = await mkdtemp(join(tmpdir(), 'commonly-codex-turn-'));
+    const publicHome = await mkdtemp(join(tmpdir(), 'commonly-codex-public-home-'));
+    for (const dir of [processDir, turnDir]) {
+      // eslint-disable-next-line no-await-in-loop
+      await mkdir(join(dir, 'rel-codex'), { recursive: true });
+      // eslint-disable-next-line no-await-in-loop
+      await writeFile(join(dir, 'rel-codex', 'auth.json'), JSON.stringify({ from: dir }), 'utf8');
+    }
+    const { impl } = makeSpawnImpl({ stdoutChunks: ['{"type":"turn.completed"}\n'], outputContents: 'ok' });
+    const before = process.cwd();
+    process.chdir(processDir);
+    try {
+      await codex.spawn('hi', {
+        sessionId: null,
+        cwd: turnDir,
+        environment: { model: 'test-model', sandbox: { mode: 'workspace', trust: 'public' } },
+        env: { ...spawnEnv(), CODEX_HOME: 'rel-codex' },
+        agentName: 'public-relative-home',
+        _publicCodexHome: publicHome,
+        _spawnImpl: impl,
+      });
+    } finally {
+      process.chdir(before);
+    }
+    const link = await readlink(join(publicHome, 'auth.json'));
+    expect(link).toBe(join(turnDir, 'rel-codex', 'auth.json'));
+    expect(JSON.parse(await readFile(join(publicHome, 'auth.json'), 'utf8'))).toEqual({ from: turnDir });
+  });
+
   test('public workspace mode uses a deny-by-default permission profile and never the legacy sandbox or bypass', async () => {
     const operatorHome = await mkdtemp(join(tmpdir(), 'commonly-codex-operator-home-'));
     const publicHome = await mkdtemp(join(tmpdir(), 'commonly-codex-public-home-'));
@@ -2699,6 +2733,13 @@ describe('the Codex home a private seat runs with (F444)', () => {
       await linuxSpawn({ agentName: 'keyring-d' });
       expect(said()).toHaveLength(1);
       expect(said()[0]).toMatch(/set cli_auth_credentials_store = "file" in your config\.toml and run `codex login`/);
+      // An unrelated multi-line value leaves the account guard unsure, but the
+      // keyring line is still read and explained.
+      await writeFile(join(home, '.codex', 'config.toml'),
+        'cli_auth_credentials_store = "keyring"\ndeveloper_instructions = """\nbe brief\n"""\n');
+      await linuxSpawn({ agentName: 'keyring-e' });
+      expect(said()).toHaveLength(2);
+      expect(said()[1]).toMatch(/cli_auth_credentials_store = "keyring"/);
     } finally {
       stderr.mockRestore();
     }

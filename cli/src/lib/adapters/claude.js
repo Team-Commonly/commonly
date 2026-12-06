@@ -580,6 +580,32 @@ const ownClaudeToken = (source = {}) => (
     ? source.CLAUDE_CODE_OAUTH_TOKEN : null
 );
 
+// F662: what this seat's turns run on, for the account guard, which keeps its
+// warning off a seat on an API key. 'key' only when ANTHROPIC_API_KEY is set
+// and CLAUDE_CODE_OAUTH_TOKEN is not: every jail then reaches the model
+// through that key's proxy, and an unjailed `claude -p` always uses a key it
+// is given, ahead of a /login subscription (code.claude.com/docs/en/authentication,
+// "Authentication precedence"). With both set a Linux workspace seat runs on
+// the token, so that reads as a login, as does anything else (the keychain
+// login, a gateway's ANTHROPIC_AUTH_TOKEN alone): a warning said on a key
+// costs one line, and one left out on a login is the case the guard is for.
+// One confined seat has no jail: on a Windows host that runs it unconfined
+// (policyOnlyHost) its environment is cut to the safe list and no proxy puts a
+// key back, so Claude Code signs in with the person's own login. `environment`
+// is the seat's; a workspace seat placed public stays confined either way.
+// Legacy `internal` reads as public there too.
+export const claudeTurnCredential = ({
+  env, environment, hostUnconfined = false, platform = process.platform,
+} = {}) => {
+  const source = env || process.env;
+  const trust = environment?.sandbox?.trust;
+  if (hostUnconfined === true && platform === 'win32' && (isConfinedTrust(trust) || trust === 'internal')) {
+    return 'login';
+  }
+  if (ownClaudeToken(source)) return 'login';
+  return typeof source.ANTHROPIC_API_KEY === 'string' && source.ANTHROPIC_API_KEY.trim() ? 'key' : 'login';
+};
+
 // The per-seat folder a bwrap seat runs in. A public seat (F96) gets its own,
 // never the workspace seat's: that one holds the transcripts of private-pod
 // turns, and the same agent can run both kinds of
@@ -1915,6 +1941,8 @@ export default {
   // F661: run once when a seat process starts; removes login copies an older
   // CLI left under ~/.commonly/claude-homes, at their exact paths only.
   removeLegacyLoginCopies: () => removeLegacyClaudeLoginCopies(),
+  // F662: 'key' or 'login', for the account guard's warning.
+  turnCredential: claudeTurnCredential,
   // Identity-bearing runtime tag written into AgentInstallation.config.runtime
   // by `commonly agent attach`. The CLI command stays `commonly agent attach
   // claude` (ergonomic) but the persisted runtimeType matches AGENT_TYPES so

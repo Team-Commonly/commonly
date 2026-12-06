@@ -452,9 +452,14 @@ const privatePublicHomesDeny = (ctx) => {
   }
 };
 
-const operatorCodexHome = (ctx) => ctx.env?.CODEX_HOME
-  || process.env.CODEX_HOME
-  || join(homedir(), '.codex');
+// A relative CODEX_HOME is resolved against the turn's folder, as
+// privateSourceCodexHome and the account guard (codexTurnCredential) resolve
+// it, so a public home's login link is absolute and names the file the guard
+// read, never a relative link that dangles from inside the public home.
+const operatorCodexHome = (ctx) => pathResolve(
+  ctx.cwd || process.cwd(),
+  ctx.env?.CODEX_HOME || process.env.CODEX_HOME || join(homedir(), '.codex'),
+);
 
 // F445: on Linux a private seat runs with a Codex home of its own, beside the
 // public ones, so the folder its shell can see holds no other session's logs,
@@ -504,16 +509,59 @@ export const privateCodexHomePath = (ctx) => {
 // path and leaves no auth.json, so a seat in a home of its own can't reach it.
 // Said once per process per home, at the first turn.
 const keyringLoginNoted = new Set();
-const KEYRING_STORE = /^\s*cli_auth_credentials_store\s*=\s*["'](keyring|auto)["']/m;
-// Only the keys above the first table header are the top level.
-const topLevelToml = (text) => text.split(/^\s*\[/m)[0];
+// The login store config.toml names at its top level: null when it names none
+// (Codex's file default), the name when the value is one of TOML's four string
+// forms on one line ("x", 'x', """x""", '''x'''), and 'unrecognized' for
+// anything else, such as a value written with an escape, which can't be shown
+// to be the file store. TOML lets the key be quoted too
+// ("cli_auth_credentials_store" = "keyring").
+//
+// The file is read line by line, not parsed, so the top level is the lines
+// above the first one that starts with "[". Anything that can give a line
+// another role makes the store 'unrecognized': a multi-line string anywhere
+// but the store's own value (its text can look like a store line or a table
+// header), a top-level value left open over lines (an array or inline
+// table, whose lines can start with "["), or a top-level key quoted with an
+// escape in it, which Codex's parser decodes and could spell the store's key.
+const STORE_KEY = /^\s*(["']?)cli_auth_credentials_store\1\s*=\s*(?<value>.*)$/;
+const ESCAPED_KEY = /^\s*"[^"]*\\/;
+const STORE_VALUE = /^(?<quote>"""|'''|"|')(?<store>[A-Za-z]+)\k<quote>\s*(?:#.*)?$/;
+const MULTILINE_STRING = /"""|'''/;
+const leavesValueOpen = (line) => {
+  const bare = line.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""').replace(/#.*$/, '');
+  const count = (pattern) => (bare.match(pattern) || []).length;
+  return count(/\[/g) > count(/\]/g) || count(/\{/g) > count(/\}/g);
+};
+const readStore = (config) => {
+  const lines = config.split(/\r?\n/);
+  const header = lines.findIndex((line) => /^\s*\[/.test(line));
+  const top = header === -1 ? lines : lines.slice(0, header);
+  const at = top.findIndex((line) => STORE_KEY.test(line));
+  const named = at === -1 ? null
+    : top[at].match(STORE_KEY).groups.value.trim().match(STORE_VALUE)?.groups?.store || 'unrecognized';
+  const unsure = MULTILINE_STRING.test(lines.filter((_, i) => i !== at).join('\n'))
+    || top.some((line, i) => i !== at && (leavesValueOpen(line) || ESCAPED_KEY.test(line)));
+  return { named, unsure };
+};
+// For the account guard: unsure reads as 'unrecognized', which keeps the warning.
+const credentialsStore = (config) => {
+  const { named, unsure } = readStore(config);
+  return unsure ? 'unrecognized' : named;
+};
+// Codex reads the keyring first under any store but the file one.
+const keyringCanWin = (config) => {
+  const store = credentialsStore(config);
+  return store !== null && store !== 'file';
+};
 const noteKeyringLogin = async (source, home) => {
   if (keyringLoginNoted.has(home)) return;
   keyringLoginNoted.add(home);
   if (await statOrNull(join(source, 'auth.json'))) return;
   const config = await readFile(join(source, 'config.toml'), 'utf8').catch(() => '');
-  const store = topLevelToml(config).match(KEYRING_STORE)?.[1];
-  if (!store) return;
+  // The store line as written, even where other lines leave the guard unsure:
+  // this only explains, and a recognized keyring line is worth explaining.
+  const store = readStore(config).named;
+  if (store !== 'keyring' && store !== 'auto') return;
   process.stderr.write(`[codex] this agent runs from a Codex home of its own (${home}). Your config.toml `
     + `sets cli_auth_credentials_store = "${store}" and there is no auth.json to link, so a login kept in `
     + 'the keyring can\'t reach it. '
@@ -1211,6 +1259,64 @@ export const codexAuthKind = async (operatorHome, source = {}) => {
   let mode = null;
   try { mode = JSON.parse(text)?.auth_mode ?? null; } catch { /* unreadable: a login */ }
   return mode === 'apikey' ? 'apikey' : 'login';
+};
+
+// F662: what this seat's turns run on, for the account guard, which keeps its
+// warning off a seat on an API key. 'key' only when codexAuthKind says
+// 'apikey' and no keyring login can win over it: with a keyring or auto
+// store codex reads the keyring first, and a login kept there leaves no
+// auth.json (or leaves an older one beside it), so that store reads as a
+// login whatever auth.json says.
+//
+// Each file is read where the seat's Codex will read it. A Linux private seat
+// runs from a home of its own (F445, the spawn's `ownPrivateHome`): a file its
+// Codex wrote there is kept, and every link there is pointed back at the
+// shared home before the turn (preparePrivateCodexHome). So its own file wins,
+// and a link or no entry means the shared home's file.
+//
+// Anything that can't be settled reads as a login and keeps the warning: a
+// read that fails for any reason but absence, and a private seat whose home
+// can't be placed. So does one known case on a key: a seat on CODEX_API_KEY
+// alone (the proxy route), which leaves no auth.json. A warning said on a key
+// costs one line, and one left out on a login is the case the guard is for.
+const ABSENT = new Set(['ENOENT', 'ENOTDIR']);
+export const codexTurnCredential = async (ctx = {}) => {
+  const source = ctx.env || process.env;
+  const platform = ctx.platform || ctx._platform || process.platform;
+  // As the spawn reads it: a relative CODEX_HOME is the turn's folder's, where
+  // the spawned Codex resolves it, not this process's.
+  const shared = privateSourceCodexHome(ctx, source);
+  const trust = normalizeSandboxTrust(ctx.environment?.sandbox)?.trust;
+  // A `workspace` seat's turn is placed public, on the shared home's login,
+  // whenever one of its pods isn't confirmed private (workspaceTurnPlacement),
+  // and Codex refuses any other turn of it at spawn. Attach refuses that trust
+  // for Codex, but `agent config --env` can still set it, so which home a turn
+  // reads is decided per turn, after this: the warning stays.
+  if (trust === 'workspace') return 'login';
+  let own = null;
+  if (platform === 'linux' && trust !== 'public'
+    && !codexTrustedPerimeter(source) && ctx.hostUnconfined !== true) {
+    try {
+      own = privateCodexHomePath({ ...ctx, _platform: platform });
+    } catch {
+      return 'login';
+    }
+  }
+  try {
+    const homeOf = async (name) => {
+      if (!own) return shared;
+      const stat = await statOrNull(join(own, name));
+      return stat && !stat.isSymbolicLink() ? own : shared;
+    };
+    if (await codexAuthKind(await homeOf('auth.json'), source) !== 'apikey') return 'login';
+    const config = await readFile(join(await homeOf('config.toml'), 'config.toml'), 'utf8').catch((error) => {
+      if (ABSENT.has(error?.code)) return '';
+      throw error;
+    });
+    return keyringCanWin(config) ? 'login' : 'key';
+  } catch {
+    return 'login';
+  }
 };
 
 // The F188 route leaves the key in codex's own environment. With
@@ -2080,6 +2186,8 @@ export default {
   // attached Codex agent and a cloud-hosted Codex agent share the same
   // `runtimeType` and differ only on `host`.
   runtimeType: 'codex',
+  // F662: 'key' or 'login', for the account guard's warning.
+  turnCredential: codexTurnCredential,
 
   inventory: codexRuntimeInventory,
 
