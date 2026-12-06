@@ -399,6 +399,56 @@ describe('V2Inspector', () => {
     expect(screen.queryByText('u1a9e5ecede')).not.toBeInTheDocument();
   });
 
+  // F713: a person's row named the person, not "Agent".
+  test.each([
+    ['their id', { actorName: 'Someone', actorUserId: 'u-bea' }],
+    ['their handle', { actorName: 'walk-core-b' }],
+  ])('names a person in the pod by the name they chose, matched by %s', (_label, actor) => {
+    renderInspector({ detail: { ...detail, members: [
+      { _id: 'u-bea', username: 'walk-core-b', displayName: 'Bea Ruiz' },
+    ] } as any, attentionItems: [{
+      id: 'msg-1', kind: 'mention', title: 'walk-core-b mentioned you', podId: 'pod-1', ...actor,
+    }] });
+
+    expect(document.querySelector('.v2-workspace-inspector__actor')?.textContent).toBe('Bea Ruiz');
+  });
+
+  test('names a person with no chosen name by their handle', () => {
+    renderInspector({ detail: { ...detail, members: [{ _id: 'u-dan', username: 'dan' }] } as any, attentionItems: [{
+      id: 'msg-2', kind: 'mention', title: 'dan mentioned you', actorName: 'dan', actorUserId: 'u-dan', podId: 'pod-1',
+    }] });
+
+    expect(document.querySelector('.v2-workspace-inspector__actor')?.textContent).toBe('dan');
+  });
+
+  // An author who left: the id matches nobody, and a member who happens to
+  // share the row's name isn't named for them.
+  test.each([
+    ['an uninstalled agent\'s name', 'scout'],
+    ['the fallback author name', 'Someone'],
+  ])('a row whose author left never names a member who shares %s', (_label, actorName) => {
+    renderInspector({ detail: { ...detail, members: [
+      { _id: 'u-other', username: actorName.toLowerCase(), displayName: 'Not The Author' },
+    ] } as any, attentionItems: [{
+      id: 'gone-1', kind: 'decision', title: 'Request', actorName, actorUserId: 'u-left', podId: 'pod-1',
+    }] });
+
+    expect(document.querySelector('.v2-workspace-inspector__actor')?.textContent).toBe('Agent');
+    expect(screen.queryByText('Not The Author')).not.toBeInTheDocument();
+  });
+
+  // A bot member isn't a person: an agent the roster doesn't list stays generic.
+  test('a bot member the roster does not list keeps the generic label', () => {
+    renderInspector({ detail: { ...detail, members: [
+      { _id: 'u-bot', username: 'u1a9e5ecede', isBot: true },
+    ] } as any, attentionItems: [{
+      id: 'orphan-2', kind: 'decision', title: 'Orphan request', actorName: 'u1a9e5ecede', actorUserId: 'u-bot', podId: 'pod-1',
+    }] });
+
+    expect(document.querySelector('.v2-workspace-inspector__actor')?.textContent).toBe('Agent');
+    expect(screen.queryByText('u1a9e5ecede')).not.toBeInTheDocument();
+  });
+
   test('labels an agent whose profile name is only its agentName generically', () => {
     renderInspector({ detail: { ...detail, agents: [{
       agentName: 'scout', instanceId: 'ubd1004e0d7', profile: { displayName: 'scout' },
