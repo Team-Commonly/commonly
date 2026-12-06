@@ -290,6 +290,11 @@ time, the requester and the reviewer are each told once, and the record says whe
 Not in this amendment: telling the author agent (a new `AgentEvent` type), repeat reminders, and
 closing a card automatically.
 
+**A deleted pod takes its records with it (F714).** `deletePodCascade`
+(`backend/services/podDeletionService.ts`) deletes the pod's `hand_backs` rows, its decision cards and
+every attention row raised in it, along with its messages. Before this, they outlived the pod, with
+nothing left that could show or close them. Test: `backend/__tests__/service/podDeletionRemovesDecisions.test.js`.
+
 ## 4. The reviewer rule
 
 The reviewer is one named person who is:

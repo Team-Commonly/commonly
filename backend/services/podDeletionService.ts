@@ -12,6 +12,9 @@ const ExternalLink = require('../models/ExternalLink');
 import { getObjectStore } from './objectStore';
 const { AgentInstallation } = require('../models/AgentRegistry');
 const AgentProfile = require('../models/AgentProfile');
+const DecisionRequest = require('../models/DecisionRequest');
+const AttentionItem = require('../models/AttentionItem');
+const handBackRepository = require('../repositories/handBackRepository');
 const { retireHostedRoomRows } = require('./hostedRuntimeService');
 const { retireDmRowsWithAgent } = require('./agentDmRowService');
 
@@ -65,6 +68,12 @@ export const deletePodCascade = async (podId: string): Promise<void> => {
     AgentProfile.deleteMany({ podId }),
     // F406: a pod's links go with it, and so do the QR images they stored.
     ExternalLink.deleteMany({ podId }),
+    // F714: its decision cards, the attention rows they and its messages
+    // raised, and its hand-back records. Left behind, they outlived the pod
+    // with nothing that could show or close them.
+    DecisionRequest.deleteMany({ podId }),
+    AttentionItem.deleteMany({ podId }),
+    handBackRepository.deleteForPod(String(podId)),
     ...(/^[0-9a-f]{24}$/i.test(String(podId)) ? [getObjectStore().deletePrefix(`qr/${podId}/`)] : []),
   ]);
 
