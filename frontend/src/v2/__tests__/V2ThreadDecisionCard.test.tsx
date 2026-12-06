@@ -861,6 +861,59 @@ describe('V2Thread decision cards', () => {
     }
   });
 
+  // Polls overlap when a read is slow, and can land out of order. Here a read
+  // that began before the refusal is still out while two newer ones land:
+  // one says the owner may not rule, the next that they may. When the old read
+  // lands last it is stale, so it changes nothing and the card stays live.
+  test('a read that began before a newer one already shown is dropped when it lands', async () => {
+    const mayRule = { ...waitingCard, viewerMayRule: true, viewerReason: undefined };
+    let queueReads = 0;
+    let answerSlowRead;
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') {
+        queueReads += 1;
+        if (queueReads === 2) return new Promise((resolve) => { answerSlowRead = resolve; });
+        const item = queueReads === 3 ? waitingCard : mayRule;
+        return Promise.resolve({ data: { items: [item], hasMore: false } });
+      }
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-waiting') return Promise.resolve({ data: { items: [], hasMore: false } });
+      return Promise.resolve({ data: {} });
+    });
+    mockPost.mockRejectedValueOnce({ response: { status: 403, data: { code: 'owner_cannot_rule' } } });
+    jest.useFakeTimers();
+    const nextPoll = async (reads) => {
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(queueReads).toBe(reads));
+    };
+    try {
+      render(
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      expect(await screen.findByRole('button', { name: 'Merge' })).toBeEnabled();
+      await nextPoll(2);
+      // The ruling is refused while the second read is still out.
+      await act(async () => { jest.advanceTimersByTime(1000); });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Merge' })); });
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Merge' })).toBeDisabled());
+      await nextPoll(3);
+      expect(screen.getByRole('button', { name: 'Merge' })).toBeDisabled();
+      await nextPoll(4);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Merge' })).toBeEnabled());
+      await act(async () => { answerSlowRead({ data: { items: [mayRule], hasMore: false } }); });
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.getByRole('button', { name: 'Merge' })).toBeEnabled();
+      expect(screen.queryByText(/so someone else in the pod rules it/)).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('the owner sees their own agent\'s approval card from decision-waiting, options disabled', async () => {
     mockGet.mockImplementation((url) => {
       if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });

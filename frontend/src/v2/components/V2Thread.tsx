@@ -345,6 +345,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   const sentMessageIdRef = useRef<string | null>(null);
   const [sendFollowVersion, setSendFollowVersion] = useState(0);
   const activePodIdRef = useRef<string | null>(pod?._id || null);
+  // Start time of the newest decision read applied in this pod (see the
+  // decision poll below).
+  const newestDecisionReadRef = useRef(0);
   const starterHostedGenerationRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -658,10 +661,15 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       return undefined;
     }
     let active = true;
+    newestDecisionReadRef.current = 0;
     const load = async () => {
       // Stamped on the open cards: a refused ruling clears only on a read that
       // began after it (V2DecisionCard).
       const readStartedAt = Date.now();
+      // A slow read can overlap the next poll and land after it. A read that
+      // began before the newest one already applied is stale: it changes
+      // nothing, so the cards only ever move forward in time.
+      const stale = () => !active || readStartedAt < newestDecisionReadRef.current;
       try {
         const [queueData, historyData, waitingData] = await Promise.all([
           loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-queue', podId, loadedMessageIdsRef.current).catch(() => null),
@@ -672,7 +680,8 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
           // read last showed.
           loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-waiting', podId, loadedMessageIdsRef.current).catch(() => null),
         ]);
-        if (!active) return;
+        if (stale()) return;
+        newestDecisionReadRef.current = readStartedAt;
         // A failed queue or waiting read is not authoritative. Preserve the
         // cards it last gave in this mount rather than making an open decision
         // disappear during a transient 429/network failure.
@@ -697,7 +706,8 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
             `/api/pods/${encodeURIComponent(podId)}/hand-backs`,
             { params: { ids: ids.join(','), chain: '1' } },
           ).catch(() => null)));
-          if (!active) return;
+          // A newer read may have landed while the hand-back records were out.
+          if (stale()) return;
           if (pages.every(Boolean)) {
             const fresh = {
               byId: new Map(pages.flatMap((page) => page?.handBacks || []).map((record) => [String(record.id), record])),
@@ -744,7 +754,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         // A queue read is additive decoration: preserve a working thread when
         // attention is temporarily unavailable rather than inventing cards.
         // Keep any durable settled map already rendered during this mount.
-        if (active) {
+        if (!stale()) {
           setQueueDecisions([]);
           setWaitingDecisions([]);
         }
