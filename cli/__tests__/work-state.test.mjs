@@ -15,9 +15,9 @@ import { join } from 'path';
 import {
   MAX_WORK_PATHS,
   WORK_SHARING_LEASE_MS,
-  acceptedWorkSharing,
   clearWorkSharing,
   createWorkReporter,
+  listedWorkSharing,
   loadWorkSharing,
   normalizeOriginUrl,
   parseStatusV2,
@@ -247,6 +247,14 @@ describe('reading a workspace (outside a sandbox)', () => {
     expect(work.headSha).toBe(git(dir, 'rev-parse', 'HEAD'));
   });
 
+  // `@` alone can't be a branch (`git check-ref-format --branch` refuses it),
+  // but a HEAD written by hand can name it and git reads it back.
+  test('a HEAD naming the branch `@` is sent with a null branch', async () => {
+    const dir = workspace();
+    writeFileSync(join(dir, '.git/HEAD'), 'ref: refs/heads/@\n');
+    expect((await read(dir, { mode: 'branch' })).work).toEqual(expect.objectContaining({ branch: null }));
+  });
+
   test('a missing merge base falls through to the next, and with none only local changes are sent', async () => {
     const dir = workspace();
     git(dir, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
@@ -355,6 +363,21 @@ process.stdout.write(JSON.stringify(result));`;
     });
     expect(existsSync(marker)).toBe(false);
     expect(JSON.parse(child.stdout)).toEqual({ skip: 'git is not installed' });
+  });
+
+  // Control for the test above, on Linux: the lookup the guard skips (git by
+  // name, an empty PATH, the home folder as the working folder) does run the
+  // planted git there, so the guard is what kept it from running.
+  (process.platform === 'linux' ? test : test.skip)('on Linux, a lookup with an empty PATH runs a git in the working folder', () => {
+    const home = join(root, 'home-empty-path-control');
+    mkdirSync(home);
+    const marker = join(root, 'home-git-ran-empty-path');
+    writeFileSync(join(home, 'git'), `#!/bin/sh\n: > '${marker}'\necho /tmp\nexit 0\n`);
+    chmodSync(join(home, 'git'), 0o755);
+    const script = `import { execFile } from 'child_process';
+execFile('git', ['--exec-path'], { cwd: ${JSON.stringify(home)}, env: { PATH: '' } }, () => {});`;
+    spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: home, env: { PATH: '' } });
+    expect(existsSync(marker)).toBe(true);
   });
 
   test('the repository check is given the resolved git', async () => {
@@ -675,29 +698,25 @@ describe('the sharing list a seat reads', () => {
     expect(loadWorkSharing('wren', { home, now: () => saved })).toEqual({});
   });
 
-  // The daemon's view of a list it can't save or remove: what a seat would
-  // take from it now or before it expires, by the same rule, or null when it
-  // is there but unreadable.
-  test('the daemon reads what a seat would accept, and an unreadable list as unknown', () => {
-    const home = join(root, 'home-accepted');
-    const saved = 1_000_000;
-    expect(acceptedWorkSharing('wren', { home, now: () => saved })).toEqual({});
-    saveWorkSharing('wren', { a: 'files' }, { home, now: () => saved });
-    expect(acceptedWorkSharing('wren', { home, now: () => saved + WORK_SHARING_LEASE_MS })).toEqual({ a: 'files' });
-    expect(acceptedWorkSharing('wren', { home, now: () => saved + WORK_SHARING_LEASE_MS + 1 })).toEqual({});
-    // A clock behind the stamp: the seat refuses the list now but takes it
-    // once the clock reaches the stamp, so the daemon counts it.
-    expect(loadWorkSharing('wren', { home, now: () => saved - 60_000 })).toEqual({});
-    expect(acceptedWorkSharing('wren', { home, now: () => saved - 60_000 })).toEqual({ a: 'files' });
+  // The daemon's view of a list it can't save or remove: what it names,
+  // whatever its date, or null when it is there but unreadable.
+  test('the daemon reads what a list names whatever its date, and an unreadable list as unknown', () => {
+    const home = join(root, 'home-listed');
+    expect(listedWorkSharing('wren', { home })).toEqual({});
+    saveWorkSharing('wren', { a: 'files', 'not a pod': 'files' }, { home, now: () => 1_000_000 });
+    // Dated decades ago, long past any lease: still what it names.
+    expect(loadWorkSharing('wren', { home })).toEqual({});
+    expect(listedWorkSharing('wren', { home })).toEqual({ a: 'files' });
     const file = join(home, '.commonly', 'work-sharing', 'wren.json');
     writeFileSync(file, 'not json');
-    expect(acceptedWorkSharing('wren', { home, now: () => saved })).toEqual({});
+    expect(listedWorkSharing('wren', { home })).toEqual({});
+    writeFileSync(file, JSON.stringify({ modes: { a: 'branch' } }));
+    expect(listedWorkSharing('wren', { home })).toEqual({ a: 'branch' });
     if (process.getuid?.() !== 0) {
-      saveWorkSharing('wren', { a: 'files' }, { home, now: () => saved });
       chmodSync(file, 0o000);
       try {
-        expect(acceptedWorkSharing('wren', { home, now: () => saved })).toBeNull();
-        expect(loadWorkSharing('wren', { home, now: () => saved })).toEqual({});
+        expect(listedWorkSharing('wren', { home })).toBeNull();
+        expect(loadWorkSharing('wren', { home })).toEqual({});
       } finally {
         chmodSync(file, 0o600);
       }

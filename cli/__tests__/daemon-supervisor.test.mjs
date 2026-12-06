@@ -17,7 +17,7 @@ import {
   sharesMore,
 } from '../src/lib/daemon-supervisor.js';
 import {
-  WORK_SHARING_LEASE_MS, acceptedWorkSharing, loadWorkSharing as loadRealWorkSharing,
+  WORK_SHARING_LEASE_MS, listedWorkSharing, loadWorkSharing as loadRealWorkSharing,
   saveWorkSharing as saveRealWorkSharing,
 } from '../src/lib/work-state.js';
 import { assertSandboxSupported } from '../src/lib/adapters/pi.js';
@@ -49,7 +49,7 @@ const boundRow = (over = {}) => ({
 
 const makeHarness = ({
   rows, tokens = {}, mintResponses = [], resolveAdapter = async () => 'claude', persistState = jest.fn(), log = () => {}, machineReport,
-  saveWorkSharing, clearWorkSharing, readAcceptedWorkSharing, now,
+  saveWorkSharing, clearWorkSharing, readListedWorkSharing, now,
 } = {}) => {
   const children = [];
   const timers = [];
@@ -81,7 +81,7 @@ const makeHarness = ({
     ...(machineReport ? { machineReport } : {}),
     ...(saveWorkSharing ? { saveWorkSharing } : {}),
     ...(clearWorkSharing ? { clearWorkSharing } : {}),
-    ...(readAcceptedWorkSharing ? { readAcceptedWorkSharing } : {}),
+    ...(readListedWorkSharing ? { readListedWorkSharing } : {}),
     ...(now ? { now } : {}),
     setTimeoutFn: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimeoutFn: jest.fn(),
@@ -1191,19 +1191,19 @@ describe('the work-sharing list', () => {
     const seatTokens = () => ({ 'wren-test': { agentName: 'wren-test', runtimeToken: 'cm_agent_x', adapter: 'claude' } });
     const readOnly = () => { throw new Error('read-only file system'); };
     const setUp = (first, extra = {}) => {
-      const state = { workSharing: first, accepted: first };
+      const state = { workSharing: first, listed: first };
       const saveWorkSharing = jest.fn();
       const clearWorkSharing = jest.fn();
       const log = jest.fn();
-      const readAcceptedWorkSharing = jest.fn(() => state.accepted);
+      const readListedWorkSharing = jest.fn(() => state.listed);
       const harness = makeHarness({
         rows: () => [boundRow({ workSharing: state.workSharing })], tokens: seatTokens(),
-        saveWorkSharing, clearWorkSharing, log, readAcceptedWorkSharing,
+        saveWorkSharing, clearWorkSharing, log, readListedWorkSharing,
         ...extra,
       });
       const breakDisk = () => { saveWorkSharing.mockImplementation(readOnly); clearWorkSharing.mockImplementation(readOnly); };
       return {
-        ...harness, state, saveWorkSharing, clearWorkSharing, readAcceptedWorkSharing, log, breakDisk,
+        ...harness, state, saveWorkSharing, clearWorkSharing, readListedWorkSharing, log, breakDisk,
       };
     };
 
@@ -1245,7 +1245,7 @@ describe('the work-sharing list', () => {
       expect(children[0].child.kill).toHaveBeenCalledWith('SIGTERM');
     });
 
-    test('the seat starts again once it would no longer accept the old list, even while saves keep failing', async () => {
+    test('the seat starts again once its list names nothing wider, even while saves keep failing', async () => {
       const { supervisor, children, state, breakDisk } = setUp({ [POD]: 'files' });
       await supervisor.tick();
       state.workSharing = {};
@@ -1254,7 +1254,7 @@ describe('the work-sharing list', () => {
       children[0].child.emit('exit', 0);
       await supervisor.tick();
       expect(children).toHaveLength(1);
-      state.accepted = {};
+      state.listed = {};
       await supervisor.tick();
       expect(children).toHaveLength(2);
     });
@@ -1276,25 +1276,25 @@ describe('the work-sharing list', () => {
       ['a list that can\'t be read', () => null],
       ['a reader that throws', () => { throw new Error('EIO'); }],
     ])('%s could hold anything, so the seat waits', async (_label, reader) => {
-      const { supervisor, children, breakDisk } = setUp({ [POD]: 'branch' }, { readAcceptedWorkSharing: jest.fn(reader) });
+      const { supervisor, children, breakDisk } = setUp({ [POD]: 'branch' }, { readListedWorkSharing: jest.fn(reader) });
       breakDisk();
       await supervisor.tick();
       expect(children).toHaveLength(0);
     });
 
     test('a clear that works leaves nothing to hold for, and the file is never read', async () => {
-      const { supervisor, children, state, saveWorkSharing, readAcceptedWorkSharing } = setUp({ [POD]: 'files' });
+      const { supervisor, children, state, saveWorkSharing, readListedWorkSharing } = setUp({ [POD]: 'files' });
       await supervisor.tick();
       state.workSharing = { [POD]: 'branch' };
       saveWorkSharing.mockImplementation(readOnly);
       await supervisor.tick();
       expect(children[0].child.kill).not.toHaveBeenCalled();
-      expect(readAcceptedWorkSharing).not.toHaveBeenCalled();
+      expect(readListedWorkSharing).not.toHaveBeenCalled();
     });
 
     // A tick that gets no work list still looks at a held seat, so it starts
-    // once the old list can't be accepted, without a save: nothing is
-    // confirmed without a work list.
+    // once its list names no more than the owner allowed, without a save:
+    // nothing is confirmed without a work list.
     test.each([
       ['a failed fetch', (error) => error],
       ['a rate-limit cooldown', (error) => Object.assign(error, { status: 429, retryAfterMs: 600_000 })],
@@ -1315,7 +1315,7 @@ describe('the work-sharing list', () => {
       await supervisor.tick();
       expect(children).toHaveLength(1);
       // No wider than what the owner allowed at the last work list.
-      state.accepted = { [POD]: 'branch' };
+      state.listed = { [POD]: 'branch' };
       clock.at += 1_000;
       await supervisor.tick();
       expect(children).toHaveLength(2);
@@ -1331,38 +1331,37 @@ describe('the work-sharing list', () => {
       children[0].child.emit('exit', 0);
       client.get.mockImplementation(async () => { throw new Error('no work list'); });
       delete tokens['wren-test'];
-      state.accepted = {};
+      state.listed = {};
       await supervisor.tick();
       expect(children).toHaveLength(1);
     });
 
-    // The old daemon saved a `files` list; the clock then moved back before
-    // this daemon started. A rule based on this daemon's start time would let
-    // the seat run while it still accepts that list, or will once the clock
-    // reaches the list's date. Real files, one clock.
-    test('a clock that moved back across a restart keeps the seat held while it would still take the old list', async () => {
+    // The list's date plays no part in the hold. The seat's own answers
+    // below show why: a clock that moves back can make a list current again
+    // for the seat, before it starts or after, so a list the daemon can't
+    // replace keeps the seat held while it names more than the owner allows,
+    // past its lease and through any clock. Real files; a list dated long ago,
+    // so a hold that looked at the lease would let the seat go.
+    test('a list that can\'t be replaced keeps the seat held whatever the clock does, until a write works', async () => {
       const home = fs.mkdtempSync(path.join(os.tmpdir(), 'commonly-rollback-'));
       try {
         const start = 1_000_000_000;
-        let at = start;
         saveRealWorkSharing('wren-test', { [POD]: 'files' }, { home, now: () => start + 60_000 });
-        const { supervisor, children, breakDisk } = setUp({ [POD]: 'branch' }, {
-          readAcceptedWorkSharing: (key) => acceptedWorkSharing(key, { home, now: () => at }),
-        });
-        breakDisk();
-        await supervisor.tick();
-        expect(children).toHaveLength(0);
-        // The seat refuses the list now, since it's dated ahead of the clock,
-        // and takes it once the clock gets there: the daemon holds for both.
         expect(loadRealWorkSharing('wren-test', { home, now: () => start })).toEqual({});
         expect(loadRealWorkSharing('wren-test', { home, now: () => start + 60_000 })).toEqual({ [POD]: 'files' });
-        at = start + 150_000;
-        await supervisor.tick();
-        expect(children).toHaveLength(0);
-        at = start + 60_000 + WORK_SHARING_LEASE_MS;
-        await supervisor.tick();
-        expect(children).toHaveLength(0);
-        at += 1;
+        expect(loadRealWorkSharing('wren-test', { home, now: () => start + 60_001 + WORK_SHARING_LEASE_MS })).toEqual({});
+        expect(loadRealWorkSharing('wren-test', { home, now: () => start + 150_000 })).toEqual({ [POD]: 'files' });
+
+        const { supervisor, children, saveWorkSharing, breakDisk } = setUp({ [POD]: 'branch' }, {
+          readListedWorkSharing: (key) => listedWorkSharing(key, { home }),
+        });
+        breakDisk();
+        for (let tick = 0; tick < 3; tick += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          await supervisor.tick();
+          expect(children).toHaveLength(0);
+        }
+        saveWorkSharing.mockImplementation(() => {});
         await supervisor.tick();
         expect(children).toHaveLength(1);
       } finally {
@@ -1374,7 +1373,7 @@ describe('the work-sharing list', () => {
 
 describe('sharesMore', () => {
   test.each([
-    ['nothing a seat would accept', {}, {}, false],
+    ['nothing on disk', {}, {}, false],
     ['a list that couldn\'t be read', null, { p: 'files' }, true],
     ['files narrowed to branch', { p: 'files' }, { p: 'branch' }, true],
     ['branch turned off', { p: 'branch' }, { p: 'off' }, true],
@@ -1382,8 +1381,8 @@ describe('sharesMore', () => {
     ['a pod dropped while another is on wider', { p: 'branch' }, { q: 'files' }, true],
     ['the same', { p: 'branch' }, { p: 'branch' }, false],
     ['widened', { p: 'branch' }, { p: 'files' }, false],
-  ])('%s', (_label, accepted, next, expected) => {
-    expect(sharesMore(accepted, next)).toBe(expected);
+  ])('%s', (_label, listed, next, expected) => {
+    expect(sharesMore(listed, next)).toBe(expected);
   });
 });
 

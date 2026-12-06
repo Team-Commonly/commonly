@@ -94,10 +94,10 @@ export const RATE_LIMIT_NOTICE = "the server is rate-limiting this computer's da
 
 const SHARING_RANK = Object.freeze({ branch: 1, files: 2 });
 
-// ADR-038: whether the list a seat would accept from disk (`accepted`, from
-// work-state.js acceptedWorkSharing) shares more than `next` allows. null
-// means the list couldn't be read, so it could hold anything.
-export const sharesMore = (accepted, next) => accepted === null || Object.entries(accepted || {})
+// ADR-038: whether the list on disk (`listed`, from work-state.js
+// listedWorkSharing) shares more than `next` allows. null means the list
+// couldn't be read, so it could hold anything.
+export const sharesMore = (listed, next) => listed === null || Object.entries(listed || {})
   .some(([podId, mode]) => (SHARING_RANK[mode] || 0) > (SHARING_RANK[next?.[podId]] || 0));
 
 export const createDaemonSupervisor = ({
@@ -117,10 +117,10 @@ export const createDaemonSupervisor = ({
   saveWorkSharing = () => {},
   // (recordKey) => void: takes a seat's list away when a save fails.
   clearWorkSharing = () => {},
-  // (recordKey) => { podId: mode } | null: what the seat would accept from
-  // its list right now (work-state.js acceptedWorkSharing); null when it
+  // (recordKey) => { podId: mode } | null: what the seat's list on disk
+  // names, whatever its date (work-state.js listedWorkSharing); null when it
   // can't be read. Read only when neither a save nor a clear worked.
-  readAcceptedWorkSharing = () => null,
+  readListedWorkSharing = () => null,
   log = () => {},
   isTerminalAuthError = () => false,
   onTerminalAuthError = () => {},
@@ -254,10 +254,11 @@ export const createDaemonSupervisor = ({
   // can be neither saved nor removed, a running seat would read under it, and
   // a read already running would post under it. So the seat stops (a stopping
   // seat reads and posts no work, agent.js) and doesn't start again until
-  // nothing a seat would accept from disk shares more: a save or a clear
-  // works, or the seat would no longer take the old list. Nothing here depends
-  // on a write succeeding, and the check is the file's content against the
-  // seat's own rule and clock, so no guess about when it was written.
+  // the list on disk names no more than the owner allows: a save or a clear
+  // works, or the owner's choice widens to cover it. Nothing here depends on a
+  // write succeeding, or on the clock: the list's date is left out, because a
+  // clock that moves back, before the seat starts or after, can make an old
+  // list current again for the seat.
   const holdForSharing = (seat, hold) => {
     const name = seat.recordKey || seat.agentName;
     if (!hold) {
@@ -587,10 +588,11 @@ export const createDaemonSupervisor = ({
   };
 
   // ADR-038: a tick that gets no work list (a cooldown, a failed fetch) still
-  // looks at each held seat again, so it starts once its old list can't be
-  // accepted without waiting for the server. Nothing is saved here, because a
-  // list is confirmed only from a work list just fetched; the seat is weighed
-  // against what its owner allowed at the last one.
+  // looks at each held seat again, so it starts once a clear works or its
+  // list names no more than allowed, without waiting for the server. Nothing
+  // is saved here, because a list is confirmed only from a work list just
+  // fetched; the seat is weighed against what its owner allowed at the last
+  // one.
   const reviewHolds = () => {
     for (const seat of seats.values()) {
       if (!seat.sharingHeld || !seat.desired || !seat.recordKey) continue;
@@ -598,9 +600,9 @@ export const createDaemonSupervisor = ({
       try {
         clearWorkSharing(seat.recordKey);
       } catch {
-        let accepted = null;
-        try { accepted = readAcceptedWorkSharing(seat.recordKey); } catch { /* unknown: could hold anything */ }
-        hold = sharesMore(accepted, seat.sharingAllowed);
+        let listed = null;
+        try { listed = readListedWorkSharing(seat.recordKey); } catch { /* unknown: could hold anything */ }
+        hold = sharesMore(listed, seat.sharingAllowed);
       }
       holdForSharing(seat, hold);
       let record = null;
@@ -685,8 +687,8 @@ export const createDaemonSupervisor = ({
       // while the daemon keeps confirming it (work-state.js
       // WORK_SHARING_LEASE_MS). A save that fails takes the old list away at
       // once, so a narrowed or revoked grant can't stay readable. If that
-      // fails too and the old list shares more than the owner now allows, the
-      // seat is held (holdForSharing) until it doesn't.
+      // fails too and the list on disk names more than the owner now allows,
+      // whatever its date, the seat is held (holdForSharing) until it doesn't.
       const modes = onlyModes(row.workSharing);
       seat.sharingAllowed = modes;
       let hold = false;
@@ -701,9 +703,9 @@ export const createDaemonSupervisor = ({
         try {
           clearWorkSharing(recordKey);
         } catch {
-          let accepted = null;
-          try { accepted = readAcceptedWorkSharing(recordKey); } catch { /* unknown: could hold anything */ }
-          hold = sharesMore(accepted, modes);
+          let listed = null;
+          try { listed = readListedWorkSharing(recordKey); } catch { /* unknown: could hold anything */ }
+          hold = sharesMore(listed, modes);
         }
       }
       holdForSharing(seat, hold);

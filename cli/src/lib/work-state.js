@@ -223,9 +223,11 @@ export const parseStatusV2 = (text) => {
 };
 
 // What the server takes as a branch (agentWorkState.ts): a git ref name, at
-// most 256 characters, no control characters. Git allows a longer one, so such
-// a branch is sent as null rather than making the server drop the report.
-const NOT_IN_A_REF = /[\s~^:?*[\\]|\.\.|@\{|\/\/|^[-/.]|[/.]$|\.lock$/;
+// most 256 characters, no control characters. Git allows a longer one, and a
+// hand-written HEAD can name `@`, so such a branch is sent as null rather than
+// making the server drop the report. The component rules (no `/.`, no
+// `.lock/`) match the server's; git itself refuses those.
+const NOT_IN_A_REF = /[\s~^:?*[\\]|\.\.|@\{|\/\/|^[-/.]|[/.]$|\.lock$|\/\.|\.lock\/|^@$/;
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const sendableBranch = (branch) => (typeof branch === 'string' && branch.length <= MAX_FIELD_CHARS
@@ -533,14 +535,12 @@ export const saveWorkSharing = (key, map, { home = homedir(), now = Date.now } =
 
 // What a seat accepts from its list's text at `at`: a list confirmed at most
 // `leaseMs` ago. No confirmation, an old one, or one dated after `at` (the
-// clock moved back since the save) is no sharing. With `orLater`, a list dated
-// after `at` counts too, since the seat will take it once the clock reaches it:
-// that is the daemon's question (acceptedWorkSharing).
-const acceptedModes = (text, at, leaseMs, { orLater = false } = {}) => {
+// clock moved back since the save) is no sharing.
+const acceptedModes = (text, at, leaseMs) => {
   try {
     const saved = JSON.parse(text);
     const age = at - Number(saved?.savedAt);
-    if (typeof saved?.savedAt !== 'number' || !(age <= leaseMs) || (!orLater && !(age >= 0))) return {};
+    if (typeof saved?.savedAt !== 'number' || !(age >= 0 && age <= leaseMs)) return {};
     return onlyModes(saved.modes);
   } catch {
     return {};
@@ -555,20 +555,24 @@ export const loadWorkSharing = (key, { home = homedir(), now = Date.now, leaseMs
   }
 };
 
-// For the daemon: what a seat would accept from its list now or at any time
-// before the list expires, judged by the same rule and clock as
-// loadWorkSharing. So a clock that moved between daemon runs can't make an
-// old list look expired while a seat takes it, or will take it once the clock
-// catches up with a list dated ahead of it. `{}` when there is no list. null
-// when the list is there but can't be read, since a seat might still read it.
-export const acceptedWorkSharing = (key, { home = homedir(), now = Date.now, leaseMs = WORK_SHARING_LEASE_MS } = {}) => {
+// For the daemon: what a seat's list on disk names, whatever its date. `{}`
+// when there is no list, or the file isn't one. null when it is there but
+// can't be read, since a seat might still read it. When the daemon can
+// neither save nor remove a list, it holds the seat on this, not on the
+// lease, so no move of the clock, before the seat starts or after, can make
+// a list it can't replace grant more than the owner allows.
+export const listedWorkSharing = (key, { home = homedir() } = {}) => {
   let text;
   try {
     text = readFileSync(workSharingFile(key, home), 'utf8');
   } catch (error) {
     return error?.code === 'ENOENT' ? {} : null;
   }
-  return acceptedModes(text, now(), leaseMs, { orLater: true });
+  try {
+    return onlyModes(JSON.parse(text)?.modes);
+  } catch {
+    return {};
+  }
 };
 
 /** Take a seat's list away. A missing list is fine; a bad key throws. */
