@@ -4084,10 +4084,19 @@ export const performRun = ({
     // F685: the batch is one pod, so the facts of an item whose body the turn
     // renders say whether it is open. An item held past the cap, or settled
     // context the body limit hides, may carry an older stamp, so it doesn't decide.
-    // A seat on a login is told in every pod (F700).
-    const ownerCue = [...shownEntries, ...digestEntries]
-      .map((entry) => ownerOnlyCue({ adapterName: adapter.name, facts: entry.accountFacts, credential }))
-      .find(Boolean)
+    // A seat on a login is told in every pod (F700). There every item gives
+    // the cue, so an item that names the owner is preferred to one that
+    // doesn't, wherever it sits in the batch.
+    const rendered = [...shownEntries, ...digestEntries];
+    const namesOwner = credential === 'login'
+      ? rendered.find((entry) => entry.accountFacts?.ownerName)
+      : null;
+    const ownerCue = (namesOwner
+      ? ownerOnlyCue({ adapterName: adapter.name, facts: namesOwner.accountFacts, credential })
+      : null)
+      || rendered
+        .map((entry) => ownerOnlyCue({ adapterName: adapter.name, facts: entry.accountFacts, credential }))
+        .find(Boolean)
       || ownerOnlyCue({ adapterName: adapter.name, facts: null, credential });
     return [
       `[Inbox batch: ${inboxCount} new event${inboxCount === 1 ? '' : 's'} in this pod. `

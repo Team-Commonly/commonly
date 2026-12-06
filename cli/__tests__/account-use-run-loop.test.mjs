@@ -962,9 +962,16 @@ describe('the owner-only cue on a login', () => {
   test('the real Codex reader: a config.toml read that fails for the cue keeps the admitted key', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-codex-cue-read-'));
     fs.writeFileSync(path.join(home, 'auth.json'), JSON.stringify({ auth_mode: 'apikey' }));
-    const saved = { CODEX_HOME: process.env.CODEX_HOME, CODEX_API_KEY: process.env.CODEX_API_KEY };
+    // A CODEX_ACCESS_TOKEN the host exports would read as a login before
+    // the key file, so it is cleared with the other credential names.
+    const saved = {
+      CODEX_HOME: process.env.CODEX_HOME,
+      CODEX_API_KEY: process.env.CODEX_API_KEY,
+      CODEX_ACCESS_TOKEN: process.env.CODEX_ACCESS_TOKEN,
+    };
     process.env.CODEX_HOME = home;
     delete process.env.CODEX_API_KEY;
+    delete process.env.CODEX_ACCESS_TOKEN;
     let reads = 0;
     const turnCredential = async (ctx) => {
       reads += 1;
@@ -983,6 +990,17 @@ describe('the owner-only cue on a login', () => {
       }
       fs.rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  // On a login every item gives the cue; the one that names the owner wins,
+  // though an item whose stamp carries no name comes first.
+  test('on a login, the cue names the owner when any rendered item does', async () => {
+    const unnamed = mention({ from: OWNER, pod: TEAM, content: '@seat first' });
+    delete unnamed.payload.accountUse.ownerName;
+    const named = mention({ from: OWNER, pod: TEAM, content: '@seat second' });
+    const out = await run({ events: [unnamed, named], turnCredential: async () => 'login' });
+    expect(out.spawn).toHaveBeenCalledTimes(1);
+    expect(promptOf(out)).toContain(loginCue('Claude Code'));
   });
 
   // A cue read that works wins over the guard's: a seat its owner moved to a
