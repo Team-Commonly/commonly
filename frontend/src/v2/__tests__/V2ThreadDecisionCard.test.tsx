@@ -821,6 +821,46 @@ describe('V2Thread decision cards', () => {
     }
   });
 
+  // The teammate joins, the owner's ruling is refused, and the teammate leaves
+  // before the next poll, so every read says the owner may rule. The next read
+  // still began after the refusal, so it clears it.
+  test('a refused ruling clears on the next poll that lets the owner rule, with no false read between', async () => {
+    const ownCard = { ...waitingCard, viewerMayRule: true, viewerReason: undefined };
+    let queueReads = 0;
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') {
+        queueReads += 1;
+        return Promise.resolve({ data: { items: [ownCard], hasMore: false } });
+      }
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-waiting') return Promise.resolve({ data: { items: [], hasMore: false } });
+      return Promise.resolve({ data: {} });
+    });
+    mockPost.mockRejectedValueOnce({ response: { status: 403, data: { code: 'owner_cannot_rule' } } });
+    jest.useFakeTimers();
+    try {
+      render(
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      const merge = await screen.findByRole('button', { name: 'Merge' });
+      expect(merge).toBeEnabled();
+      await act(async () => { fireEvent.click(merge); });
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Merge' })).toBeDisabled());
+      const before = queueReads;
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(queueReads).toBeGreaterThan(before));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Merge' })).toBeEnabled());
+      expect(screen.queryByText(/so someone else in the pod rules it/)).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('the owner sees their own agent\'s approval card from decision-waiting, options disabled', async () => {
     mockGet.mockImplementation((url) => {
       if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });

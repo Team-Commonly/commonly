@@ -77,6 +77,11 @@ export interface V2DecisionCardData {
   // F655: the viewer owns the asking agent, so they may close the card (or
   // withdraw its hand-back) whether or not they may also rule it.
   viewerIsOwner?: boolean;
+  /**
+   * When the read that gave this card began (ms). A refused ruling clears only
+   * on a read that began after the refusal and lets the viewer rule.
+   */
+  readStartedAt?: number;
   /** What the card decides; a hand-back card's close withdraws the hand-back. */
   subject?: { type?: string; id?: string; stage?: string };
 }
@@ -310,16 +315,26 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
   const [reason, setReason] = useState('');
   // F655: the server says the viewer owns the asking agent (on the card, or
   // as the 403 a ruling gets), so the card waits on a teammate.
-  const [ownerRefused, setOwnerRefused] = useState(false);
+  const [ownerRefusedAt, setOwnerRefusedAt] = useState<number | null>(null);
   // A read that now lets the viewer rule (the teammate left) overturns an
-  // earlier refusal. Only a change counts: the value the card held when the
-  // ruling was refused is the stale one.
+  // earlier refusal. A read stamped with its start time counts when it began
+  // after the refusal, even if the value never read false in between. Without
+  // a stamp, only a change counts: the value the card held when the ruling was
+  // refused is the stale one.
   const lastMayRule = useRef(decision.viewerMayRule);
   useEffect(() => {
-    if (decision.viewerMayRule === true && lastMayRule.current !== true) setOwnerRefused(false);
+    if (decision.viewerMayRule === true && lastMayRule.current !== true) setOwnerRefusedAt(null);
     lastMayRule.current = decision.viewerMayRule;
   }, [decision.viewerMayRule]);
+  const ownerRefused = ownerRefusedAt !== null && !(
+    decision.viewerMayRule === true
+    && typeof decision.readStartedAt === 'number'
+    && decision.readStartedAt > ownerRefusedAt
+  );
   const [closed, setClosed] = useState(false);
+  // The hand-back is withdrawn but its card's close hasn't landed (the sweep
+  // closes it): nothing left to do here.
+  const [closePending, setClosePending] = useState(false);
   const waitsOnTeammate = ownerRefused || (decision.viewerMayRule === false && decision.viewerReason === 'owner');
   const ownerMayClose = waitsOnTeammate || decision.viewerIsOwner === true;
   const waitingId = `${decision.id}-waiting`.replace(/[^a-zA-Z0-9_-]/g, '-');
@@ -397,7 +412,7 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
         onRuled?.(decision.id, next);
         notifyAttentionChanged();
       } else if (code === 'owner_cannot_rule') {
-        setOwnerRefused(true);
+        setOwnerRefusedAt(Date.now());
       } else if (code === 'decision_closed') {
         setError(t('activity.decision.closed'));
       } else if (code === 'subject_stage_mismatch' || code === 'subject_check_missing') {
@@ -415,7 +430,7 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
   // F655: the owner's way out when the teammate is away. The server closes
   // only a pending card, and never one a ruling is posting.
   const closeOwn = async () => {
-    if (saving || ruling || closed) return;
+    if (saving || ruling || closed || closePending) return;
     if (isHandBack && !(await confirm({
       message: t('activity.decision.withdrawHandBackConfirm'),
       confirmLabel: t('activity.decision.withdrawHandBack'),
@@ -423,8 +438,14 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
     setSaving(true);
     setError(null);
     try {
-      await api.post(`/api/activity/decisions/${encodeURIComponent(decision.id)}/close`, {});
-      setClosed(true);
+      const result = await api.post<{ decision?: { status?: string } }>(
+        `/api/activity/decisions/${encodeURIComponent(decision.id)}/close`,
+        {},
+      );
+      // Only a card the server says closed reads closed. A withdrawn hand-back
+      // whose card close failed answers pending, and the sweep closes it.
+      if (result?.decision?.status === 'pending') setClosePending(true);
+      else setClosed(true);
       notifyAttentionChanged();
     } catch (caught) {
       const response = (caught as {
@@ -493,11 +514,16 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
         </p>
       )}
       {!ruling && closed && <p className="v2-decision-card__settled" role="status">{t('activity.decision.closed')}</p>}
+      {!ruling && !closed && closePending && (
+        <p className="v2-decision-card__settled" role="status">{t('activity.decision.withdrawnClosing')}</p>
+      )}
       {history}
-      {!ruling && !closed && (
+      {!ruling && !closed && !closePending && (
         <div className="v2-decision-card__options">
           {waitsOnTeammate && (
-            <p id={waitingId} className="v2-decision-card__waiting" role="status">{t('activity.decision.ownerCannotRule')}</p>
+            <p id={waitingId} className="v2-decision-card__waiting" role="status">
+              {t(isHandBack ? 'activity.decision.ownerCannotRuleHandBack' : 'activity.decision.ownerCannotRule')}
+            </p>
           )}
           {asksReason && !waitsOnTeammate && (
             <label className="v2-decision-card__reason">
@@ -552,7 +578,7 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
                 {t('activity.decision.other')}
               </button>
             )}
-            {ownerMayClose && (
+            {ownerMayClose && !closePending && (
               <button type="button" className="v2-decision-card__other" onClick={() => { void closeOwn(); }} disabled={saving}>
                 {t(isHandBack ? 'activity.decision.withdrawHandBack' : 'activity.decision.ownerClose')}
               </button>

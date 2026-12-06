@@ -659,6 +659,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     }
     let active = true;
     const load = async () => {
+      // Stamped on the open cards: a refused ruling clears only on a read that
+      // began after it (V2DecisionCard).
+      const readStartedAt = Date.now();
       try {
         const [queueData, historyData, waitingData] = await Promise.all([
           loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-queue', podId, loadedMessageIdsRef.current).catch(() => null),
@@ -719,7 +722,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
           && item.messageId.length > 0
           && Array.isArray(item.options)
           && item.options.length > 0
-        ));
+        )).map((item) => ({ ...item, readStartedAt }));
         if (queueData) setQueueDecisions(openCards(queueData.items));
         if (waitingData) setWaitingDecisions(openCards(waitingData.items || []));
         // A successful empty history page is authoritative and clears rows

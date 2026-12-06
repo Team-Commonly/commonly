@@ -57,7 +57,7 @@ describe('V2ActivityPage and the owner rule (F655)', () => {
     expect(screen.getByRole('button', { name: 'Rule: Hold' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Other…' })).not.toBeInTheDocument();
     expect(merge).toHaveAccessibleDescription(
-      "This card approves your agent's work, so someone else in the pod rules it, not you. If nobody here can, close the card.",
+      "This card approves your agent's work, so someone else in the pod rules it, not you. If nobody can, open it in the pod and close it there.",
     );
   });
 
@@ -75,6 +75,8 @@ describe('V2ActivityPage and the owner rule (F655)', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Rule: Merge' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Rule: Merge' })).toBeDisabled());
     expect(screen.getByText(/so someone else in the pod rules it/)).toBeInTheDocument();
+    // The row has no close of its own, so it points at the pod.
+    expect(screen.getByText(/open it in the pod and close it there/)).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 

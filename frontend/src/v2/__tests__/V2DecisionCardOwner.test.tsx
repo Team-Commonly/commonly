@@ -115,6 +115,42 @@ describe('V2DecisionCard for the agent\'s owner (F655)', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 
+  // The teammate joins, the ruling is refused, and the teammate leaves before
+  // the next poll: no read in between says false. A read stamped as starting
+  // after the refusal still clears it; one that started before doesn't.
+  test('a refusal clears on a read that began after it, even with no false read in between', async () => {
+    mockPost.mockRejectedValueOnce({ response: { status: 403, data: { code: 'owner_cannot_rule' } } });
+    const live = { ...card, viewerMayRule: true, viewerIsOwner: true };
+    const view = render(<V2DecisionCard decision={{ ...live, readStartedAt: Date.now() - 60000 }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('so someone else in the pod rules it');
+    view.rerender(<V2DecisionCard decision={{ ...live, readStartedAt: Date.now() - 30000 }} />);
+    expect(screen.getByRole('button', { name: 'Merge' })).toBeDisabled();
+    view.rerender(<V2DecisionCard decision={{ ...live, readStartedAt: Date.now() + 1000 }} />);
+    expect(screen.getByRole('button', { name: 'Merge' })).toBeEnabled();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  test('on a hand-back card the waiting line says to withdraw it', () => {
+    render(<V2DecisionCard decision={handBackCard} />);
+    expect(screen.getByRole('status')).toHaveTextContent(
+      "This card approves your agent's work, so someone else in the pod rules it, not you. If nobody here can, withdraw the hand-back.",
+    );
+  });
+
+  // The withdraw commits, but the card's own close fails: the server answers
+  // pending (the sweep closes the card), so the card doesn't claim it closed.
+  test('a withdraw whose card close is still pending says so, and offers nothing more', async () => {
+    mockPost.mockResolvedValue({ decision: { id: 'decision-hb', status: 'pending' } });
+    render(<V2DecisionCard decision={handBackCard} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw hand-back' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Withdraw hand-back' }));
+    expect(await screen.findByText('The hand-back is withdrawn. The card closes in a moment.')).toBeInTheDocument();
+    expect(screen.queryByText('This card was withdrawn. Nothing to rule.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Withdraw hand-back' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Merge' })).not.toBeInTheDocument();
+  });
+
   // Alone in the pod, the owner may rule their own agent's card, and may still
   // close it, or withdraw its hand-back, without ruling.
   test('an owner who may rule keeps the close beside the live choices; a teammate never sees it', () => {

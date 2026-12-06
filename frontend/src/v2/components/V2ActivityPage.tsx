@@ -1653,7 +1653,7 @@ const V2ActivityPage: React.FC = () => {
                             {choosing && (
                               <>
                                 {waitsOnTeammate && (
-                                  <p id={waitingId} className="v2-activity__decision-waiting" role="status">{t('activity.decision.ownerCannotRule')}</p>
+                                  <p id={waitingId} className="v2-activity__decision-waiting" role="status">{t('activity.decision.ownerCannotRuleRow')}</p>
                                 )}
                                 {decisionAsksReason(item) && !waitsOnTeammate && (
                                   <label className="v2-activity__editor v2-activity__decision-reason">
