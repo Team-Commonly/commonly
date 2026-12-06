@@ -1,23 +1,33 @@
-// F718: the pods only one person used. Deleting that person's account deletes
-// them (accountDeletionService), through the same cascade as a pod delete.
+// F718: the pods with nothing in them from anyone else. Deleting a person's
+// account deletes them (accountDeletionService), through the same cascade as a
+// pod delete.
 //
-// A pod counts as theirs alone when, besides them, nobody who could be a
-// person created it, is a member (in Mongo or in the Postgres mirror, which can
-// drift), ever wrote there or ever opened it: a chat message other than a
-// system line (Postgres, or the Mongo fallback), a post, a comment on a post,
-// an asset they made, a first-message mark, or a read point. Agents don't
-// count.
+// What's protected is another person's content that still exists, not the
+// fact that they once used the pod. A pod is theirs alone ('solo') when:
+// - its current human members (in Mongo and in the Postgres mirror, which can
+//   drift) are only them, and nobody else created it; and
+// - nothing still stored in it was made by another person: a chat message
+//   other than a system line (Postgres, or the Mongo fallback), a reaction, a
+//   post or a comment, a file, a pod asset (memory, notes), a task or a task
+//   note, an announcement, a link, a decision ruling, or a hand-back's request
+//   or ruling.
+// So a former member whose messages have since expired (pgRetentionService)
+// leaves nothing behind, and the pod can go.
+//
 // Only an id that resolves to an agent's account is set aside. Anything else,
-// including someone whose account is already gone, counts as a person, so a pod
-// is deleted only on positive evidence that nobody else used it. When in doubt
-// the pod stays: a delete can't be undone.
+// including someone whose account is gone, counts as a person ('shared').
+// A person-made record that names no maker (a user-made asset with no maker, a
+// task from before tasks recorded their creator, a task note with no author
+// id) is the only case where we can't tell: the pod is 'unclear' and stays,
+// since a delete can't be undone.
 //
-// Chat messages are deleted after 30 days (pgRetentionService), so a person
-// who wrote and left can vanish from the messages. The first-message mark
-// (PodMemberFirstMessage) and the read point (pod_read_points) outlive that,
-// but the mark only exists since FIRST_MESSAGE_MARK_SINCE. A pod older than
-// that can't be told apart from one where someone wrote before the mark and
-// left, so it's 'unclear' and stays.
+// An agent-room is 1:1 by the DM guard (agentIdentityService), so one created
+// after the guard covered every join path is solo by type, once its members
+// are them and agents.
+//
+// Not anyone's content, so not counted: settings (integrations, agent installs
+// and profiles, invites, pod links), agent plumbing (events, runs, claims,
+// marks, read points, attention rows) and the summarizer's summaries.
 import mongoose from 'mongoose';
 import Pod from '../models/Pod';
 import User from '../models/User';
@@ -31,6 +41,14 @@ const Post = require('../models/Post');
 const PodAsset = require('../models/PodAsset');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Task = require('../models/Task');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const File = require('../models/File');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const Announcement = require('../models/Announcement');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const ExternalLink = require('../models/ExternalLink');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const DecisionRequest = require('../models/DecisionRequest');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AgentEvent = require('../models/AgentEvent');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -46,66 +64,140 @@ const { pool } = require('../config/db-pg');
 
 const OBJECT_ID = /^[0-9a-f]{24}$/i;
 
-// The first-message mark merged on 2026-08-04 (#838); a week's margin covers
-// its deploy. Pods created before this are 'unclear'.
-export const FIRST_MESSAGE_MARK_SINCE = new Date('2026-08-11T00:00:00Z');
+// The DM guard covered every way into an agent-room from #277 (merged
+// 2026-05-03); a week's margin covers its deploy.
+export const AGENT_ROOM_ONE_TO_ONE_SINCE = new Date('2026-05-10T00:00:00Z');
 
-type PodRow = { _id: unknown; members?: unknown[]; createdBy?: unknown; createdAt?: unknown };
-export type SoloVerdict = 'solo' | 'shared' | 'unclear';
-
-const POD_FIELDS = '_id members createdBy createdAt';
-
-/** Everyone besides `personId` who created the pod, is a member or wrote in it. */
-const othersIn = async (pod: PodRow, personId: string): Promise<Set<string>> => {
-  const podId = String(pod._id);
-  const others = new Set<string>((pod.members || []).map(String));
-  if (pod.createdBy) others.add(String(pod.createdBy));
-  if (pool) {
-    const members = await pool.query('SELECT user_id FROM pod_members WHERE pod_id = $1', [podId]);
-    const writers = await pool.query(
-      "SELECT DISTINCT user_id FROM messages WHERE pod_id = $1 AND message_type <> 'system'",
-      [podId],
-    );
-    // Anyone who ever opened the pod, a former member included: kept on leave.
-    const readers = await pool.query('SELECT user_id FROM pod_read_points WHERE pod_id = $1', [podId]);
-    [...members.rows, ...writers.rows, ...readers.rows]
-      .forEach((row: { user_id: unknown }) => others.add(String(row.user_id)));
-  }
-  if (mongoose.isValidObjectId(podId)) {
-    const writers = await Message.distinct('userId', { podId, messageType: { $ne: 'system' } });
-    const posters = await Post.distinct('userId', { podId });
-    const commenters = await Post.distinct('comments.userId', { podId });
-    const assetMakers = await PodAsset.distinct('createdBy', { podId, createdBy: { $ne: null } });
-    // Everyone who ever spoke here, after their messages have expired.
-    const spoke = await PodMemberFirstMessage.distinct('userId', { podId, userId: { $ne: null } });
-    [...writers, ...posters, ...commenters, ...assetMakers, ...spoke]
-      .forEach((id: unknown) => others.add(String(id)));
-  }
-  others.delete(personId);
-  return others;
+type PodRow = {
+  _id: unknown; type?: unknown; members?: unknown[]; createdBy?: unknown; createdAt?: unknown; __v?: unknown;
 };
 
 /**
- * 'solo' when nobody but `personId`, apart from agents, is in the pod or used
- * it; 'shared' when someone else did; 'unclear' when retention may have erased
- * the evidence (a pod older than the first-message mark, or with no creation
- * date). Only 'solo' is ever deleted.
+ * 'solo', 'shared' or 'unclear', and for the last two the kind of record that
+ * decided it ('members', 'messages', 'tasks', …). Only 'solo' is deleted.
+ */
+export type SoloVerdict = { verdict: 'solo' | 'shared' | 'unclear'; because?: string };
+
+const POD_FIELDS = '_id type members createdBy createdAt __v';
+
+/** One kind of record: who made its rows, and whether a person-made row names nobody. */
+type Makers = { kind: string; ids: unknown[]; unnamed?: boolean };
+
+const createdAtOf = (pod: PodRow): number => {
+  const at = pod.createdAt instanceof Date ? pod.createdAt : new Date(String(pod.createdAt ?? ''));
+  return Number.isNaN(at.getTime()) ? 0 : at.getTime();
+};
+
+const isOneToOneRoom = (pod: PodRow): boolean => (
+  pod.type === 'agent-room' && createdAtOf(pod) >= AGENT_ROOM_ONE_TO_ONE_SINCE.getTime()
+);
+
+/** A field of a JSONB column, whichever way the driver hands it back. */
+const jsonField = (value: unknown, key: string): unknown => {
+  let parsed = value;
+  if (typeof value === 'string') {
+    try { parsed = JSON.parse(value); } catch { parsed = null; }
+  }
+  return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>)[key] : undefined;
+};
+
+type Row = Record<string, unknown>;
+
+/** The people in the pod, and, unless it's a 1:1 room, who made each kind of content in it. */
+const makersIn = async (pod: PodRow): Promise<Makers[]> => {
+  const podId = String(pod._id);
+  const found: Makers[] = [
+    { kind: 'members', ids: pod.members || [] },
+    { kind: 'creator', ids: pod.createdBy ? [pod.createdBy] : [] },
+  ];
+  const content = !isOneToOneRoom(pod);
+  if (pool) {
+    const read = async (sql: string): Promise<Row[]> => (await pool.query(sql, [podId])).rows;
+    const userIds = (rows: Row[]) => rows.map((row) => row.user_id);
+    found.push({ kind: 'members', ids: userIds(await read('SELECT user_id FROM pod_members WHERE pod_id = $1')) });
+    if (content) {
+      found.push({
+        kind: 'messages',
+        ids: userIds(await read(
+          "SELECT DISTINCT user_id FROM messages WHERE pod_id = $1 AND message_type <> 'system'",
+        )),
+      });
+      found.push({
+        kind: 'reactions',
+        ids: userIds(await read(
+          'SELECT DISTINCT r.user_id FROM message_reactions r JOIN messages m ON m.id = r.message_id'
+          + ' WHERE m.pod_id = $1',
+        )),
+      });
+      const handBacks = await read('SELECT asked, plan_ruling, handback_ruling FROM hand_backs WHERE pod_id = $1');
+      found.push({
+        kind: 'hand-backs',
+        ids: handBacks.flatMap((row) => [
+          jsonField(row.asked, 'requesterUserId'),
+          jsonField(row.plan_ruling, 'byUserId'),
+          jsonField(row.handback_ruling, 'byUserId'),
+        ]),
+        unnamed: handBacks.some((row) => !jsonField(row.asked, 'requesterUserId')),
+      });
+    }
+  }
+  if (content && mongoose.isValidObjectId(podId)) {
+    found.push({ kind: 'messages', ids: await Message.distinct('userId', { podId, messageType: { $ne: 'system' } }) });
+    found.push({ kind: 'posts', ids: await Post.distinct('userId', { podId }) });
+    found.push({ kind: 'comments', ids: await Post.distinct('comments.userId', { podId }) });
+    found.push({ kind: 'files', ids: await File.distinct('uploadedBy', { podId }) });
+    found.push({
+      kind: 'pod assets',
+      ids: await PodAsset.distinct('createdBy', { podId }),
+      unnamed: Boolean(await PodAsset.exists({ podId, createdBy: null, createdByType: 'user' })),
+    });
+    // A task from a person before tasks stamped their creator names nobody;
+    // starter and agent tasks carry their own source.
+    found.push({
+      kind: 'tasks',
+      ids: await Task.distinct('createdByUserId', { podId }),
+      unnamed: Boolean(await Task.exists({ podId, createdByUserId: null, source: { $in: ['human', null] } })),
+    });
+    found.push({
+      kind: 'task notes',
+      ids: await Task.distinct('updates.authorId', { podId }),
+      unnamed: Boolean(await Task.exists({ podId, updates: { $elemMatch: { authorId: null } } })),
+    });
+    found.push({ kind: 'announcements', ids: await Announcement.distinct('createdBy', { podId }) });
+    found.push({ kind: 'links', ids: await ExternalLink.distinct('createdBy', { podId }) });
+    found.push({ kind: 'rulings', ids: await DecisionRequest.distinct('ruling.byUserId', { podId }) });
+  }
+  return found;
+};
+
+/**
+ * Whether the pod is `personId`'s alone: 'shared' as soon as anything in it
+ * is someone else's, else 'unclear' if a record names no maker, else 'solo'.
  */
 export const soloVerdict = async (pod: PodRow, personId: string): Promise<SoloVerdict> => {
-  const others = [...await othersIn(pod, personId)];
-  if (others.length) {
-    if (!others.every((id) => OBJECT_ID.test(id))) return 'shared';
-    const agents = await User.countDocuments({ _id: { $in: others }, isBot: true });
-    if (agents !== others.length) return 'shared';
+  const found = await makersIn(pod);
+  // Each id with the first kind it turned up in.
+  const kindOf = new Map<string, string>();
+  found.forEach(({ kind, ids }) => ids.forEach((id) => {
+    const key = id == null ? '' : String(id);
+    if (key && key !== personId && !kindOf.has(key)) kindOf.set(key, kind);
+  }));
+  const ids = [...kindOf.keys()];
+  if (ids.length) {
+    const named = ids.filter((id) => OBJECT_ID.test(id));
+    const agents = new Set((await User.find({ _id: { $in: named }, isBot: true }).select('_id').lean())
+      .map((user) => String(user._id)));
+    const person = ids.find((id) => !agents.has(id));
+    if (person) return { verdict: 'shared', because: kindOf.get(person) };
   }
-  const createdAt = pod.createdAt instanceof Date ? pod.createdAt : new Date(String(pod.createdAt ?? ''));
-  if (Number.isNaN(createdAt.getTime()) || createdAt < FIRST_MESSAGE_MARK_SINCE) return 'unclear';
-  return 'solo';
+  const unnamed = found.find((makers) => makers.unnamed);
+  if (unnamed) return { verdict: 'unclear', because: unnamed.kind };
+  return { verdict: 'solo' };
 };
 
 /** Whether the pod is theirs alone, beyond doubt (soloVerdict is 'solo'). */
 export const usedOnlyBy = async (pod: PodRow, personId: string): Promise<boolean> => (
-  (await soloVerdict(pod, personId)) === 'solo'
+  (await soloVerdict(pod, personId)).verdict === 'solo'
 );
 
 /**
@@ -121,7 +213,7 @@ export const candidatePodIdsOf = async (personId: string): Promise<string[]> => 
 };
 
 /**
- * The pods a person created or is a member of that only they used. Called
+ * The pods a person created or is a member of that are theirs alone. Called
  * before their memberships are removed, so it finds the pods they joined as
  * well as the ones they created.
  */
@@ -168,10 +260,12 @@ export class SoloPodChangedError extends Error {
  * work remains, so the caller keeps the pod on its list and retries.
  *
  * - The check runs here, just before the delete, and the pod record goes only
- *   if its members are still exactly the ones checked. Every way into a pod
- *   (join, invite, an agent's install) adds to that list, so a join and this
- *   delete can't both succeed: a join that lands first changes the list and
- *   this throws; one that lands after finds no pod.
+ *   if its members and its version are still the ones checked. Every way into
+ *   a pod (join, invite, an agent's install) adds to that list and bumps the
+ *   version, so a join and this delete can't both succeed, even if the person
+ *   joins, writes and leaves in between: a join that lands first makes this
+ *   throw, and the retry sees what they left; one that lands after finds no
+ *   pod (joinPod answers 404).
  * - The rest is keyed to the pod's id and runs after, every part required. A
  *   part that fails throws, and the retry finds the record gone and runs the
  *   rest again. So does a pod someone else deleted; every step is idempotent.
@@ -179,10 +273,13 @@ export class SoloPodChangedError extends Error {
 export const deleteSoloPod = async (podId: string, personId: string): Promise<void> => {
   const pod = await Pod.findById(podId).select(POD_FIELDS).lean() as PodRow | null;
   if (pod) {
-    if ((await soloVerdict(pod, personId)) !== 'solo') return;
+    if ((await soloVerdict(pod, personId)).verdict !== 'solo') return;
     const removed = await Pod.deleteOne({
       _id: podId,
       members: Array.isArray(pod.members) ? pod.members : { $exists: false },
+      // Every member add bumps the version, so a join that left again before
+      // this point still makes the delete match nothing.
+      __v: typeof pod.__v === 'number' ? pod.__v : { $exists: false },
     });
     if (removed.deletedCount !== 1) throw new SoloPodChangedError();
   }

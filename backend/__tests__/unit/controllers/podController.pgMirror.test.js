@@ -114,6 +114,17 @@ describe('podController PG mirror writes (F183)', () => {
     expect(r.json).toHaveBeenCalledWith(pod);
   });
 
+  // F718: an account deletion can delete a solo pod after joinPod read it.
+  it('joinPod answers 404 and mirrors nothing when the pod went before its write', async () => {
+    const pod = openPod(['creator-id']);
+    Pod.findById.mockResolvedValueOnce(pod);
+    Pod.updateOne.mockResolvedValueOnce({ matchedCount: 0, modifiedCount: 0 });
+    const r = res();
+    await podController.joinPod({ params: { id: 'chat-1' }, userId: 'new-user-id', user: {} }, r);
+    expect(r.status).toHaveBeenCalledWith(404);
+    expect(mirrorMemberAdded).not.toHaveBeenCalled();
+  });
+
   it('joinPod writes no mirror row when the join is refused', async () => {
     const pod = { ...openPod(['creator-id']), joinPolicy: 'invite-only', communityListed: false };
     Pod.findById.mockResolvedValueOnce(pod);

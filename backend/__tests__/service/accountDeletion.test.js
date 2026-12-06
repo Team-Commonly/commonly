@@ -72,8 +72,9 @@ describe('Self-serve account deletion', () => {
     // A deleted pod's claims go with it (F718).
     await mockPg.query(`CREATE TABLE IF NOT EXISTS message_claims (message_id TEXT PRIMARY KEY,
       pod_id TEXT NOT NULL, claimed_by TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL)`);
-    await mockPg.query(`CREATE TABLE IF NOT EXISTS pod_read_points (pod_id VARCHAR(255) NOT NULL,
-      user_id VARCHAR(255) NOT NULL, last_read_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (pod_id, user_id))`);
+    // The solo-pod check reads reactions (F718).
+    await mockPg.query(`CREATE TABLE IF NOT EXISTS message_reactions (id SERIAL PRIMARY KEY,
+      message_id TEXT NOT NULL, user_id VARCHAR(24) NOT NULL, emoji VARCHAR(32) NOT NULL)`);
     // A solo pod's cascade must finish every part (requireAll), and since F714
     // one part deletes its hand-back records, so pg-mem needs that table too.
     if (process.env.INTEGRATION_TEST !== 'true') {
@@ -99,11 +100,10 @@ describe('Self-serve account deletion', () => {
     app = app.listen(0);
   });
   afterEach(async () => {
-    await clearMongoDb(); await clearPgDb();
+    await clearMongoDb(); await mockPg.query('DELETE FROM message_reactions'); await clearPgDb();
     await mockPg.query('DELETE FROM record_openings');
     await mockPg.query("DELETE FROM record_chains WHERE run_id = 'run'");
     await mockPg.query('DELETE FROM users');
-    await mockPg.query('DELETE FROM pod_read_points');
   });
   afterAll(async () => { await new Promise((resolve) => app.close(resolve)); await closeMongoDb(); await closePgDb(); });
 
@@ -294,7 +294,8 @@ describe('Self-serve account deletion', () => {
 
   // F718: a DM between them and an agent is a pod only they used, so it goes
   // with them. The agent's User row and memory stay; only the membership goes.
-  it.each(['agent-room', 'agent-dm'])('a deleted human’s %s with an agent goes with them, and the agent stays', async (type) => {
+  const goesWithThem = 'a deleted human’s %s with an agent goes with them, and the agent stays';
+  it.each(['agent-room', 'agent-dm'])(goesWithThem, async (type) => {
     const human = await makeUser();
     const agent = await makeUser({ isBot: true });
     const pod = await Pod.create({ name: 'Private DM', type, createdBy: agent._id,
@@ -342,7 +343,9 @@ describe('Self-serve account deletion', () => {
     const DMService = require('../../services/dmService');
     const podController = require('../../controllers/podController');
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
-    await podController.getPodById({ params: { id: String(pod._id), type: 'agent-dm' }, userId: String(other._id) }, res);
+    await podController.getPodById(
+      { params: { id: String(pod._id), type: 'agent-dm' }, userId: String(other._id) }, res,
+    );
     expect(res.status).not.toHaveBeenCalled();
     const readPod = res.json.mock.calls[0][0];
     expect(readPod.members.find((member) => String(member._id) === String(human._id)).username).toBe('Deleted user');

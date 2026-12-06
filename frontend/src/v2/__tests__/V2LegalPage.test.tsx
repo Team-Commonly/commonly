@@ -30,7 +30,7 @@ describe('public legal pages (TASK-530)', () => {
     expect(screen.getByText("Page counts for visitors who aren't signed in, which hold no identifier, are kept for 13 months.")).toBeInTheDocument();
     expect(screen.getByText('Deleting your account also deletes your setup-step and product usage records.')).toBeInTheDocument();
     // F718: what happens to the private workspace and shared messages, as the delete screen says.
-    expect(screen.getByText('Pods nobody else used are deleted too, including your private workspace and your chats with agents, and messages you posted in pods shared with others stay there but no longer show you as their author. A name typed inside a message stays as written.')).toBeInTheDocument();
+    expect(screen.getByText("Pods that no one else is in and that hold nothing from anyone else are deleted too. That usually includes your private workspace and your chats with agents. If we can't tell whether someone else added something to a pod, we keep it. In pods that are kept, your messages stay but no longer show you as their author. A name typed inside a message stays as written.")).toBeInTheDocument();
     // The GroupMe bot ID is the one connector credential kept outside the encrypted envelope.
     expect(screen.getByText(/A GroupMe bot ID, which lets its bot post to that group, is stored on the integration without that encryption\./)).toBeInTheDocument();
   });

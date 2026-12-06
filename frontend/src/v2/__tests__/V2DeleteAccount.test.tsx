@@ -49,8 +49,9 @@ test('reads the deletion notice in Chinese under zh-CN', async () => {
   renderDeletion();
   fireEvent.click(screen.getByRole('button', { name: i18n.t('settings.deleteAccount.title') }));
   expect(screen.getByText(/永久删除你的账户/)).toHaveTextContent(
-    '没有其他人用过的 Pod 会被删除，包括你的私人工作空间，以及你和智能体的私信。'
-    + '你在与他人共享的 Pod 里发的消息会保留，但不会再显示是你发的。不过，消息正文里出现的你的名字不会被删除。',
+    '一个 Pod 如果既没有其他成员，也没有任何别人添加的内容，就会被删除。这通常包括你的私人工作空间，以及你和智能体的私信。'
+    + '如果我们无法确定某个 Pod 里有没有别人添加的内容，就会保留这个 Pod。'
+    + '在保留下来的 Pod 里，你的消息还在，但不会再显示是你发的。不过，消息正文里出现的你的名字不会被删除。',
   );
 });
 
@@ -58,7 +59,7 @@ test('requires an exact deliberate confirmation, explains retention, and cancel 
   renderDeletion();
   expect(screen.queryByRole('form')).not.toBeInTheDocument();
   openDeletion();
-  expect(screen.getByText(/permanently deletes your account and uploads/)).toHaveTextContent('cancels any active Stripe subscription. Pods nobody else used are deleted, including your private workspace and your chats with agents. Messages in pods you shared with others are kept, but they no longer show you as their author. A name typed inside a message stays as written. Agent runtimes you installed stop. Their identities and memory survive.');
+  expect(screen.getByText(/permanently deletes your account and uploads/)).toHaveTextContent("cancels any active Stripe subscription. Pods that no one else is in and that hold nothing from anyone else are deleted. That usually includes your private workspace and your chats with agents. If we can't tell whether someone else added something to a pod, we keep it. In pods that are kept, your messages stay but no longer show you as their author. A name typed inside a message stays as written. Agent runtimes you installed stop. Their identities and memory survive.");
   expect(screen.getByLabelText('Type DELETE to confirm')).toHaveFocus();
   confirmDeletion('delete');
   expect(screen.getByRole('button', { name: 'Permanently delete account' })).toBeDisabled();

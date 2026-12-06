@@ -35,6 +35,10 @@ const Message = require('../../models/Message');
 const Post = require('../../models/Post');
 const PodAsset = require('../../models/PodAsset');
 const Task = require('../../models/Task');
+const File = require('../../models/File');
+const Announcement = require('../../models/Announcement');
+const ExternalLink = require('../../models/ExternalLink');
+const DecisionRequest = require('../../models/DecisionRequest');
 const AgentEvent = require('../../models/AgentEvent');
 const AgentRun = require('../../models/AgentRun');
 const ApprovalAction = require('../../models/ApprovalAction');
@@ -47,7 +51,7 @@ const { AgentInstallation } = require('../../models/AgentRegistry');
 const { issueSessionToken } = require('../../services/sessionTokenService');
 const { sweepAccountDeletions } = require('../../services/accountDeletionService');
 const {
-  usedOnlyBy, soloPodIdsOf, soloVerdict, FIRST_MESSAGE_MARK_SINCE,
+  usedOnlyBy, soloPodIdsOf, soloVerdict, AGENT_ROOM_ONE_TO_ONE_SINCE,
 } = require('../../services/soloPodService');
 const podDeletionService = require('../../services/podDeletionService');
 const routes = require('../../routes/users');
@@ -55,7 +59,7 @@ const adminRoutes = require('../../routes/admin/users');
 
 const password = 'Delete-this-account-123!';
 
-describe('account deletion takes the pods only that person used (F718)', () => {
+describe('account deletion takes the pods with nothing from anyone else (F718)', () => {
   let app;
   let seq = 0;
   let ip = 0;
@@ -70,8 +74,8 @@ describe('account deletion takes the pods only that person used (F718)', () => {
     // pg-mem only; with INTEGRATION_TEST the real migrations make both.
     await mockPg.query(`CREATE TABLE IF NOT EXISTS message_claims (message_id TEXT PRIMARY KEY,
       pod_id TEXT NOT NULL, claimed_by TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL)`);
-    await mockPg.query(`CREATE TABLE IF NOT EXISTS pod_read_points (pod_id VARCHAR(255) NOT NULL,
-      user_id VARCHAR(255) NOT NULL, last_read_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (pod_id, user_id))`);
+    await mockPg.query(`CREATE TABLE IF NOT EXISTS message_reactions (id SERIAL PRIMARY KEY,
+      message_id TEXT NOT NULL, user_id VARCHAR(24) NOT NULL, emoji VARCHAR(32) NOT NULL)`);
     // A solo pod's cascade must finish every part (requireAll), and since F714
     // one part deletes its hand-back records, so pg-mem needs that table too.
     if (process.env.INTEGRATION_TEST !== 'true') {
@@ -90,10 +94,12 @@ describe('account deletion takes the pods only that person used (F718)', () => {
   afterEach(async () => {
     jest.restoreAllMocks();
     await clearMongoDb();
+    await mockPg.query('DELETE FROM message_reactions');
     await clearPgDb();
     await mockPg.query('DELETE FROM users');
     await mockPg.query('DELETE FROM message_claims');
-    await mockPg.query('DELETE FROM pod_read_points');
+    await mockPg.query('DELETE FROM message_reactions');
+    await mockPg.query('DELETE FROM hand_backs');
   });
   afterAll(async () => {
     await new Promise((resolve) => app.close(resolve));
@@ -133,14 +139,31 @@ describe('account deletion takes the pods only that person used (F718)', () => {
       [String(seq), String(where._id), String(who?._id ?? who), content, type]);
   };
   const pgRows = async (sql, podDoc) => (await mockPg.query(sql, [String(podDoc._id)])).rows;
+  const react = async (where, who) => {
+    const [{ id }] = await pgRows('SELECT id FROM messages WHERE pod_id = $1 LIMIT 1', where);
+    await mockPg.query('INSERT INTO message_reactions (message_id, user_id, emoji) VALUES ($1, $2, $3)',
+      [id, String(who._id), '+1']);
+  };
+  /** A hand-back record in the pod; `asked` is its request. */
+  const handBack = (where, asked, agentUser) => {
+    seq += 1;
+    return mockPg.query(
+      `INSERT INTO hand_backs (id, pod_id, author_agent_user_id, agent_name, instance_id, asked,
+        reviewer_user_id, plan, status) VALUES ($1, $2, $3, 'scout', 'default', $4, $5, $6, 'planned')`,
+      [`hb-${seq}`, String(where._id), String(agentUser._id), JSON.stringify(asked), String(agentUser._id),
+        JSON.stringify({ steps: [] })],
+    );
+  };
   // The rows keyed to a pod that its cascade doesn't remove (deletePodLeftovers).
   const LEFTOVERS = [Task, AgentEvent, AgentRun, ApprovalAction, PodMemberFirstMessage, OnboardingSilenceEpisode];
   // Stored the way each model stores it (OnboardingSilenceEpisode keeps a string).
   const podIdFor = (model, where) => (model.schema.path('podId').instance === 'String' ? String(where._id) : where._id);
   const addLeftovers = async (where) => {
     for (const model of LEFTOVERS) {
+      // A task as signup seeds it: its source says who made it.
+      const extra = model === Task ? { source: 'onboarding' } : {};
       // eslint-disable-next-line no-await-in-loop
-      await model.collection.insertOne({ podId: podIdFor(model, where) });
+      await model.collection.insertOne({ podId: podIdFor(model, where), ...extra });
     }
     seq += 1;
     await mockPg.query(
@@ -246,14 +269,47 @@ describe('account deletion takes the pods only that person used (F718)', () => {
       await Pod.updateOne({ _id: p._id }, { $set: { createdBy: other._id } });
     }, false],
     ['an agent that wrote', async ({ p, scout }) => { await say(p, scout); }, true],
-    // Chat messages expire after 30 days; these marks outlive them.
-    ['a person whose messages expired but who spoke there once', async ({ p, other }) => {
+    // What's protected is content that still exists: a former member whose
+    // messages expired (30 days) leaves only marks, and those don't count.
+    ['a former member whose messages expired', async ({ p, other }) => {
       await PodMemberFirstMessage.create({ podId: p._id, userId: other._id });
+    }, true],
+    ['a person who reacted', async ({ p, other }) => { await react(p, other); }, false],
+    ['an agent that reacted', async ({ p, scout }) => { await react(p, scout); }, true],
+    ['a person who uploaded a file', async ({ p, other }) => {
+      await File.collection.insertOne({ podId: p._id, uploadedBy: other._id, fileName: 'f.png' });
     }, false],
-    ['a former member who opened it once', async ({ p, other }) => {
-      await mockPg.query('INSERT INTO pod_read_points (pod_id, user_id, last_read_at) VALUES ($1, $2, NOW())',
-        [String(p._id), String(other._id)]);
+    ['a person who made a task', async ({ p, other }) => {
+      await Task.collection.insertOne({ podId: p._id, source: 'human', createdByUserId: String(other._id) });
     }, false],
+    ['a person who left a note on an agent\'s task', async ({ p, other, scout }) => {
+      await Task.collection.insertOne({
+        podId: p._id, source: 'agent', createdByUserId: String(scout._id),
+        updates: [{ text: 'on it', author: other.username, authorId: String(other._id) }],
+      });
+    }, false],
+    ['starter and agent tasks', async ({ p, scout }) => {
+      await Task.collection.insertOne({ podId: p._id, taskId: 'TASK-001', source: 'onboarding' });
+      await Task.collection.insertOne({
+        podId: p._id, taskId: 'TASK-002', source: 'agent', createdByUserId: String(scout._id),
+        updates: [{ text: 'done', author: scout.username, authorId: String(scout._id) }],
+      });
+    }, true],
+    ['a person who posted an announcement', async ({ p, other }) => {
+      await Announcement.collection.insertOne({ podId: p._id, createdBy: other._id, title: 'Hi' });
+    }, false],
+    ['a person who added a link', async ({ p, other }) => {
+      await ExternalLink.collection.insertOne({ podId: p._id, createdBy: other._id, url: 'https://example.test' });
+    }, false],
+    ['a person who ruled a decision', async ({ p, other }) => {
+      await DecisionRequest.collection.insertOne({ podId: p._id, status: 'ruled', ruling: { byUserId: other._id } });
+    }, false],
+    ['a person who asked for a hand-back', async ({ p, other, scout }) => {
+      await handBack(p, { text: 'fix it', requesterUserId: String(other._id) }, scout);
+    }, false],
+    ['a hand-back they asked for', async ({ p, human, scout }) => {
+      await handBack(p, { text: 'fix it', requesterUserId: String(human._id) }, scout);
+    }, true],
     ['someone whose account is gone', async ({ p }) => { await say(p, new mongoose.Types.ObjectId()); }, false],
     ['an author id that isn\'t an account id', async ({ p }) => { await say(p, 'bridge-user-1'); }, false],
   ])('%s', async (_label, arrange, solo) => {
@@ -263,7 +319,7 @@ describe('account deletion takes the pods only that person used (F718)', () => {
     const p = await pod(human, [human, scout]);
     await say(p, human);
     await arrange({ p, other, scout, human });
-    const read = await Pod.findById(p._id).select('_id members createdBy createdAt').lean();
+    const read = await Pod.findById(p._id).select('_id type members createdBy createdAt').lean();
     expect(await usedOnlyBy(read, String(human._id))).toBe(solo);
     expect(await soloPodIdsOf(String(human._id))).toEqual(solo ? [String(p._id)] : []);
   });
@@ -380,19 +436,25 @@ describe('account deletion takes the pods only that person used (F718)', () => {
     const scout = await agent();
     const workspace = await pod(human, [human, scout]);
     jest.spyOn(console, 'warn').mockImplementation(() => {});
-    const realCount = User.countDocuments.bind(User);
+    const realFind = User.find.bind(User);
     let joined = false;
-    // The last read of the check: someone joins right after it.
-    jest.spyOn(User, 'countDocuments').mockImplementation(async (...args) => {
-      const counted = await realCount(...args);
-      if (!joined) {
+    let joining = Promise.resolve();
+    // The last read of the check, which tells agents from people: someone
+    // joins while it runs, after the pod's members were read.
+    jest.spyOn(User, 'find').mockImplementation((filter, ...rest) => {
+      const query = realFind(filter, ...rest);
+      if (filter?.isBot === true && !joined) {
         joined = true;
-        await Pod.updateOne({ _id: workspace._id }, { $addToSet: { members: other._id } });
+        joining = Pod.updateOne({ _id: workspace._id }, { $addToSet: { members: other._id } }).exec();
+        // The lookup answers only once the join has landed.
+        const then = query.then.bind(query);
+        query.then = (resolve, reject) => joining.then(() => then(resolve, reject), reject);
       }
-      return counted;
+      return query;
     });
 
     await deleteAccount(human).expect(204);
+    await joining;
     expect(joined).toBe(true);
     expect((await Pod.findById(workspace._id)).members.map(String)).toEqual([String(scout._id), String(other._id)]);
     expect((await AccountDeletion.findById(human._id).lean()).soloPodIds).toEqual([String(workspace._id)]);
@@ -402,29 +464,111 @@ describe('account deletion takes the pods only that person used (F718)', () => {
     expect((await AccountDeletion.findById(human._id).lean()).soloPodIds).toEqual([]);
   });
 
-  // Retention may have erased who wrote in a pod older than the first-message
-  // mark, so it's kept, and so is one with no creation date.
-  test('a pod older than the first-message mark, or undated, is unclear and stays', async () => {
+  // A person-made record that names no maker is the only "can't tell": the
+  // pod stays, and the verdict names the kind of record. Anything that is
+  // someone else's still makes it shared first.
+  test.each([
+    ['pod assets', async ({ p }) => {
+      await PodAsset.collection.insertOne({ podId: p._id, createdBy: null, createdByType: 'user' });
+    }],
+    ['tasks', async ({ p }) => { await Task.collection.insertOne({ podId: p._id }); }],
+    ['task notes', async ({ p, scout }) => {
+      await Task.collection.insertOne({
+        podId: p._id, source: 'agent', createdByUserId: String(scout._id), updates: [{ text: 'hm', author: 'someone' }],
+      });
+    }],
+    ['hand-backs', async ({ p, scout }) => { await handBack(p, { text: 'fix it' }, scout); }],
+  ])('a record with no maker leaves the pod unclear: %s', async (kind, arrange) => {
+    const human = await person();
+    const scout = await agent();
+    const p = await pod(human, [human, scout]);
+    await say(p, human);
+    await arrange({ p, scout });
+    const read = () => Pod.findById(p._id).select('_id type members createdBy createdAt').lean();
+    expect(await soloVerdict(await read(), String(human._id))).toEqual({ verdict: 'unclear', because: kind });
+
+    const other = await person();
+    await say(p, other);
+    expect(await soloVerdict(await read(), String(human._id))).toEqual({ verdict: 'shared', because: 'messages' });
+  });
+
+  // No date cutoff: an old pod with nothing of anyone else's goes, and an
+  // unclear one stays and comes off the list.
+  test('an old pod with nothing from anyone else goes, and an unclear one stays', async () => {
     const human = await person();
     const scout = await agent();
     const old = await pod(human, [human, scout]);
-    const undated = await pod(human, [human, scout]);
-    const fresh = await pod(human, [human, scout]);
-    await Pod.collection.updateOne({ _id: old._id },
-      { $set: { createdAt: new Date(FIRST_MESSAGE_MARK_SINCE.getTime() - 1000) } });
-    await Pod.collection.updateOne({ _id: undated._id }, { $unset: { createdAt: 1 } });
-    const read = (p) => Pod.findById(p._id).select('_id members createdBy createdAt').lean();
-    expect(await soloVerdict(await read(old), String(human._id))).toBe('unclear');
-    expect(await soloVerdict(await read(undated), String(human._id))).toBe('unclear');
-    expect(await soloVerdict(await read(fresh), String(human._id))).toBe('solo');
+    const unclear = await pod(human, [human, scout]);
+    await Pod.collection.updateOne({ _id: old._id }, { $set: { createdAt: new Date('2026-01-05T00:00:00Z') } });
+    await PodAsset.collection.insertOne({ podId: unclear._id, createdBy: null, createdByType: 'user' });
 
     await deleteAccount(human).expect(204);
-    expect(await Pod.findById(old._id)).not.toBeNull();
-    expect(await Pod.findById(undated._id)).not.toBeNull();
-    expect(await Pod.findById(fresh._id)).toBeNull();
+    expect(await Pod.findById(old._id)).toBeNull();
+    expect(await Pod.findById(unclear._id)).not.toBeNull();
     const receipt = await AccountDeletion.findById(human._id).lean();
     expect(receipt.soloPodIds).toEqual([]);
     expect(receipt.soloPodsDeletedAt).toBeInstanceOf(Date);
+  });
+
+  // An agent-room is 1:1 by the DM guard, so one made after the guard covered
+  // every join path is solo by type; an older one takes the content check.
+  test('an agent-room since the 1:1 guard is solo by type; an older one is checked', async () => {
+    const human = await person();
+    const scout = await agent();
+    const room = async (createdAt) => {
+      const r = await pod(human, [human, scout]);
+      await Pod.collection.updateOne({ _id: r._id }, { $set: { type: 'agent-room', createdAt } });
+      await PodAsset.collection.insertOne({ podId: r._id, createdBy: null, createdByType: 'user' });
+      return Pod.findById(r._id).select('_id type members createdBy createdAt').lean();
+    };
+    const recent = await room(AGENT_ROOM_ONE_TO_ONE_SINCE);
+    const older = await room(new Date(AGENT_ROOM_ONE_TO_ONE_SINCE.getTime() - 1000));
+    expect(await soloVerdict(recent, String(human._id))).toEqual({ verdict: 'solo' });
+    expect(await soloVerdict(older, String(human._id))).toEqual({ verdict: 'unclear', because: 'pod assets' });
+
+    // Its members are still checked.
+    const other = await person();
+    await Pod.updateOne({ _id: recent._id }, { $push: { members: other._id } });
+    const joined = await Pod.findById(recent._id).select('_id type members createdBy createdAt').lean();
+    expect(await soloVerdict(joined, String(human._id))).toEqual({ verdict: 'shared', because: 'members' });
+  });
+
+  // Someone joins, writes and leaves between the check and the delete: the
+  // members are back to what was checked, but the version moved, so the
+  // delete matches nothing and the retry finds what they wrote.
+  test('a person who joins, writes and leaves while the pod is checked keeps it', async () => {
+    const human = await person();
+    const other = await person();
+    const scout = await agent();
+    const workspace = await pod(human, [human, scout]);
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const realFind = User.find.bind(User);
+    let visited = false;
+    let visit = Promise.resolve();
+    jest.spyOn(User, 'find').mockImplementation((filter, ...rest) => {
+      const query = realFind(filter, ...rest);
+      if (filter?.isBot === true && !visited) {
+        visited = true;
+        visit = (async () => {
+          await Pod.updateOne({ _id: workspace._id }, { $addToSet: { members: other._id }, $inc: { __v: 1 } });
+          await say(workspace, other, 'hi, just passing');
+          await Pod.updateOne({ _id: workspace._id }, { $pull: { members: other._id } });
+        })();
+        const then = query.then.bind(query);
+        query.then = (resolve, reject) => visit.then(() => then(resolve, reject), reject);
+      }
+      return query;
+    });
+
+    await deleteAccount(human).expect(204);
+    await visit;
+    expect(visited).toBe(true);
+    expect((await Pod.findById(workspace._id)).members.map(String)).toEqual([String(scout._id)]);
+    expect((await AccountDeletion.findById(human._id).lean()).soloPodIds).toEqual([String(workspace._id)]);
+
+    await sweepAccountDeletions();
+    expect(await Pod.findById(workspace._id)).not.toBeNull();
+    expect((await AccountDeletion.findById(human._id).lean()).soloPodIds).toEqual([]);
   });
 
   // The list goes in with the receipt, in one write. A read that fails leaves
