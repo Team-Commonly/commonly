@@ -592,7 +592,8 @@ export const createDaemonSupervisor = ({
   // list names no more than allowed, without waiting for the server. Nothing
   // is saved here, because a list is confirmed only from a work list just
   // fetched; the seat is weighed against what its owner allowed at the last
-  // one.
+  // one, and starts only if that work list's token check let it (a refused
+  // adapter change, say, keeps it down as a normal tick would).
   const reviewHolds = () => {
     for (const seat of seats.values()) {
       if (!seat.sharingHeld || !seat.desired || !seat.recordKey) continue;
@@ -607,7 +608,7 @@ export const createDaemonSupervisor = ({
       holdForSharing(seat, hold);
       let record = null;
       try { record = loadToken(seat.recordKey); } catch { /* no record: wait for a work list */ }
-      if (!hold && record) startChild(seat);
+      if (!hold && record && seat.tokenReady) startChild(seat);
     }
     persist();
   };
@@ -709,8 +710,13 @@ export const createDaemonSupervisor = ({
         }
       }
       holdForSharing(seat, hold);
+      // Kept for reviewHolds, which starts a held seat between work lists only
+      // when this check let it start. Cleared first, so a check that throws
+      // counts as not ready.
+      seat.tokenReady = false;
       // eslint-disable-next-line no-await-in-loop
       const ready = await ensureToken(row, recordKey);
+      seat.tokenReady = Boolean(ready);
       // Report what the seat actually RUNS, which is the record: `agent run`
       // reads it once at boot, and ensureToken above may have just rewritten it
       // (a mint, or a config change). Reading it AFTER ensureToken is the point

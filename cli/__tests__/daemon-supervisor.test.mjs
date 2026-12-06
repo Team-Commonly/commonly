@@ -1182,11 +1182,10 @@ describe('the work-sharing list', () => {
   });
 
   // Neither a save nor a clear works, so the old list can still be read. The
-  // hold follows what a seat would accept from that file right now (its
-  // content, by the seat's own rule and clock): a seat that could act on a
-  // wider grant than the owner now allows is stopped (a stopping seat reads
-  // and posts no work, see run-loop.test.mjs), and starts again once it
-  // couldn't.
+  // hold follows what that file names, whatever its date: a seat whose list
+  // names a wider grant than the owner now allows is stopped (a stopping seat
+  // reads and posts no work, see run-loop.test.mjs), and starts again once a
+  // write works or the list names nothing wider.
   describe('when the list can be neither saved nor removed', () => {
     const seatTokens = () => ({ 'wren-test': { agentName: 'wren-test', runtimeToken: 'cm_agent_x', adapter: 'claude' } });
     const readOnly = () => { throw new Error('read-only file system'); };
@@ -1320,6 +1319,68 @@ describe('the work-sharing list', () => {
       await supervisor.tick();
       expect(children).toHaveLength(2);
       expect(saveWorkSharing.mock.calls.length).toBe(saves);
+    });
+
+    // The owner asked for an adapter this machine doesn't have, so the token
+    // check refused the change and a normal tick wouldn't start the seat. A
+    // recovery between work lists mustn't start it either; the next work list
+    // that passes the check does.
+    test('a held seat whose last token check refused stays down on a tick with no work list', async () => {
+      const runtime = { adapter: 'codex' };
+      const clock = { at: 1_000_000 };
+      const {
+        supervisor, client, children, state, clearWorkSharing, breakDisk,
+      } = setUp({ [POD]: 'files' }, {
+        rows: () => [boundRow({ workSharing: state.workSharing, runtime: { runtimeType: 'wrapper', ...runtime } })],
+        // This machine has only claude, whatever is asked for.
+        resolveAdapter: async () => 'claude',
+        now: () => clock.at,
+      });
+      runtime.adapter = 'claude';
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+
+      runtime.adapter = 'codex';
+      state.workSharing = { [POD]: 'branch' };
+      breakDisk();
+      await supervisor.tick();
+      expect(children[0].child.kill).toHaveBeenCalledWith('SIGTERM');
+      children[0].child.emit('exit', 0);
+
+      client.get.mockImplementation(async () => { throw new Error('no work list'); });
+      clearWorkSharing.mockImplementation(() => {});
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+
+      // Past the reconnect wait, a work list asking for claude again passes
+      // the check, and that tick starts the seat.
+      runtime.adapter = 'claude';
+      client.get.mockImplementation(async () => ({
+        agents: [boundRow({ workSharing: state.workSharing, runtime: { runtimeType: 'wrapper', ...runtime } })],
+      }));
+      clock.at += 3_600_000;
+      await supervisor.tick();
+      expect(children).toHaveLength(2);
+    });
+
+    test('a token check that throws counts as not ready for a recovery start', async () => {
+      let fail = false;
+      const {
+        supervisor, client, children, state, clearWorkSharing, breakDisk,
+      } = setUp({ [POD]: 'files' }, {
+        rows: () => [boundRow({ workSharing: state.workSharing, runtime: { runtimeType: 'wrapper', adapter: 'claude' } })],
+        resolveAdapter: async () => { if (fail) throw new Error('adapter probe failed'); return 'claude'; },
+      });
+      await supervisor.tick();
+      state.workSharing = { [POD]: 'branch' };
+      breakDisk();
+      fail = true;
+      await expect(supervisor.tick()).rejects.toThrow('adapter probe failed');
+      children[0].child.emit('exit', 0);
+      client.get.mockImplementation(async () => { throw new Error('no work list'); });
+      clearWorkSharing.mockImplementation(() => {});
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
     });
 
     test('with no record, a held seat waits for a work list before it starts', async () => {
