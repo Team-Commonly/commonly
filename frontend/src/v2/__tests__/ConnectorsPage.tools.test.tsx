@@ -520,11 +520,11 @@ describe('Connectors page: tools', () => {
     }
   });
 
-  // F707: the grant, seat commit and seat push codes a call can record. Each
-  // reads as words on the owner's trail, in both languages.
+  // F707: the grant, approval, seat commit and seat push codes a call can
+  // record. Each reads as words on the owner's trail, in both languages.
   const OTHER_FAILURE_LABELS = [
     ['grant_owner_not_member', 'the person who shared this grant is no longer in the pod', '共享此授权的人已不在这个 Pod 中'],
-    ['grant_owner_deleted', 'the person who shared this grant no longer has an account', '共享此授权的人已没有账号'],
+    ['grant_owner_deleted', 'the person who shared this grant no longer has an account', '共享此授权的人的账号已不存在'],
     ['grant_invalid_lineage', "the grant's chain of parent grants is broken", '此授权的上级授权链已损坏'],
     ['audience_context_required', "the pod's member list was missing, so who may use the grant couldn't be checked", '缺少 Pod 成员名单，无法核对谁可以使用此授权'],
     ['invalid_target', "the grant doesn't name a valid pod or seat", '授权没有指向有效的 Pod 或席位'],
@@ -532,7 +532,7 @@ describe('Connectors page: tools', () => {
     ['hosted_no_shared_owner', "no one who hosts this agent shares a pod with the connection's owner, so approval couldn't be asked", '托管此智能体的人与连接所有者没有共同的 Pod，无法请求审批'],
     ['not_a_pull_request', 'that number is not a pull request in the connected repository', '这个编号在已连接的仓库中不是 PR'],
     ['connection_cannot_write_issues', "this GitHub connection can read issues but can't create, close or comment on them", '这个 GitHub 连接只能读取 Issue，不能创建、关闭或评论'],
-    ['branch_not_owned_by_seat', "the branch doesn't belong to this seat", '该分支不属于此席位'],
+    ['branch_not_owned_by_seat', "the branch doesn't belong to this seat", '此分支不属于这个席位'],
     ['invalid_path', 'a file path holds an invisible or direction-changing character', '文件路径中有不可见或会改变文字方向的字符'],
     ['invalid_content', "a file holds a NUL byte, so it isn't text", '文件含有 NUL 字节，不是纯文本'],
     ['push_protected_path', "seats can't write to that path", '席位不能写入该路径'],
@@ -540,15 +540,15 @@ describe('Connectors page: tools', () => {
     ['provider_default_branch_missing', 'the connected repository reports no default branch', '已连接的仓库没有默认分支'],
     ['stale_branch', 'the branch moved after approval was asked for, so it needs asking again', '分支在申请审批后有变动，需要重新审批'],
     ['push_args_invalid', 'the push request was malformed', '推送请求的格式不正确'],
-    ['bundle_base_not_in_provider', "the pushed commits start from a commit GitHub doesn't have", '推送的提交基于 GitHub 上没有的提交'],
+    ['bundle_base_not_in_provider', "the pushed commits don't start from the default branch or this branch's last accepted commit", '推送的提交不是从默认分支或此分支上次接受的提交开始的'],
     ['bundle_ref_invalid', "the pushed bundle doesn't match the branch it names", '推送的 bundle 与它声明的分支不符'],
     ['bundle_invalid', 'the pushed bundle is damaged or incomplete', '推送的 bundle 已损坏或不完整'],
     ['non_fast_forward', 'the push would overwrite commits already on the branch', '这次推送会覆盖分支上已有的提交'],
-    ['protected_path_behind_default', 'the branch is missing changes the default branch made to a protected path, so it needs rebasing first', '分支缺少默认分支对受保护路径的改动，需要先变基'],
+    ['protected_path_behind_default', "the branch's workflow or CODEOWNERS files differ from the default branch's, so merge the default branch in or start a new branch from it", '分支的工作流或 CODEOWNERS 文件与默认分支不一致，需要合入默认分支，或从默认分支新建分支'],
     ['provider_git_failed', "GitHub's git server failed", 'GitHub 的 git 服务出错'],
     ['stale_ref', 'the branch moved while the push ran', '推送过程中分支有变动'],
     ['repository_invalid', "the connected repository's name isn't valid", '已连接仓库的名称无效'],
-    ['provider_ref_invalid', 'GitHub returned a branch head that could not be read', 'GitHub 返回的分支头无法识别'],
+    ['provider_ref_invalid', "GitHub returned a branch's latest commit that could not be read", 'GitHub 返回的分支最新提交无法识别'],
     ['connection_unproven', "the connection owner's GitHub access couldn't be confirmed", '无法确认连接所有者的 GitHub 访问权限'],
     ['connection_untracked', 'the grant or its connection is missing its creation date', '授权或其连接缺少创建时间'],
     ['connection_superseded', 'the connection was replaced after this grant was made', '此授权签发后，连接已被替换'],
@@ -556,7 +556,6 @@ describe('Connectors page: tools', () => {
     ['github_app_not_configured', "whoever runs this Commonly instance hasn't set up its GitHub app", '本实例的管理员还没有配置 GitHub 应用'],
     ['pr_write_not_granted', "this grant doesn't include pull request access", '此授权不包含 PR 权限'],
     ['write_tool_not_permitted', 'opening a pull request is the only GitHub write this grant allows', '此授权在 GitHub 上只允许发起 PR'],
-    ['limited_use_native_only', 'this connector is used only by Commonly-hosted agents', '这个连接器只供 Commonly 托管的智能体使用'],
     ['args_too_long_for_card', 'the arguments are too long to show on an approval card', '参数太长，无法显示在审批卡片上'],
     ['approver_not_in_pod', "the connection's owner, who approves this call, is no longer in the pod", '负责审批的连接所有者已不在这个 Pod 中'],
     ['approval_queue_full', 'too many approvals are already waiting for the owner', '等待所有者审批的请求太多'],
@@ -566,7 +565,23 @@ describe('Connectors page: tools', () => {
     ['base_not_default', 'a new seat branch has to start from the default branch', '席位的新分支必须从默认分支开始'],
     ['protected_path_unverifiable', 'the repository is too large to check its protected files', '仓库太大，无法核对受保护的文件'],
     ['invalid_grant', "the grant's stored record is malformed", '授权记录的格式有误'],
-    ['invalid_task_binding', "the grant's task binding is malformed", '授权的任务绑定有误'],
+    ['invalid_task_binding', "the grant's task binding is malformed", '授权的任务绑定格式有误'],
+    ['grant_broker_unconfined', "Commonly couldn't confirm the agent runs in a sandbox it can enforce", 'Commonly 无法确认智能体运行在它能约束的沙箱里'],
+    ['host_github_push_rate_limited', "too many pushes in the last minute, or the grant's call budget is spent", '一分钟内推送次数太多，或授权的调用次数已用完'],
+    ['pr_attribution_trailer', "the pull request body credits someone (Co-authored-by:, Signed-off-by:), which a seat can't add", 'PR 描述里有署名尾注（Co-authored-by:、Signed-off-by:），席位不能添加'],
+    ['merge_attribution_trailer', "the merge commit message credits someone (Co-authored-by:, Signed-off-by:), which a seat can't add", '合并提交说明里有署名尾注（Co-authored-by:、Signed-off-by:），席位不能添加'],
+    ['connection_owner_banned', 'the person who connected it is suspended', '连接它的人已被封禁'],
+    ['connection_owner_missing', 'the person who connected it no longer has an account', '连接它的人的账号已不存在'],
+    ['connection_owner_bot', "it was connected by a bot account, which can't grant it", '它由机器人账号连接，机器人账号不能授权'],
+    ['connection_owner_restricted', 'the person who connected it is no longer allowed on this instance', '连接它的人已不能使用本实例'],
+    ['connection_owner_deleting', 'the person who connected it is deleting their account', '连接它的人正在注销账号'],
+    ['outsider_grant_pod_required', 'a connector outsiders can write to needs a grant to a pod', '外部人员可写入的连接器只能授权给 Pod'],
+    ['outsider_grant_pod_not_private', 'this pod is public, and a connector outsiders can write to needs a private one', '这个 Pod 是公开的，外部人员可写入的连接器需要私有 Pod'],
+    ['outsider_grant_pod_joinable', 'agents can join this pod on their own, and a connector outsiders can write to needs an invite-only one', '智能体可以自行加入这个 Pod，外部人员可写入的连接器需要邀请制 Pod'],
+    ['outsider_grant_pod_bridged', 'this pod is bridged to an outside channel, and a connector outsiders can write to needs an unbridged one', '这个 Pod 桥接了外部频道，外部人员可写入的连接器需要未桥接的 Pod'],
+    ['outsider_grant_non_native_agent', "this pod has an agent outside Commonly's restricted hosted runtime", '这个 Pod 里有智能体不在 Commonly 托管的受限运行时中'],
+    ['outsider_grant_write_mode_unconfined', 'the grant allows writes without asking, and a connector outsiders can write to needs ask-first writes', '此授权允许不经确认就写入，外部人员可写入的连接器需要先确认再写入'],
+    ['github_repository_required', "the GitHub connection doesn't name a single repository", '这个 GitHub 连接没有指定唯一的仓库'],
   ];
   it.each([['en', 1], ['zh-CN', 2]])('F707: every grant and seat failure reads as words, in %s', async (language, column) => {
     await i18nReady;
