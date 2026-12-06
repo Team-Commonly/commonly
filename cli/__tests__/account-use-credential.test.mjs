@@ -101,6 +101,43 @@ describe('codexTurnCredential', () => {
     await expect(kind({ OPENAI_API_KEY: 'k-test' })).resolves.toBe('login');
   });
 
+  // F700: the proxy route (publicProviderRoute) runs a public seat's turns on
+  // CODEX_API_KEY through the host proxy, with no auth.json linked and every
+  // Codex auth name removed, so a stored login can't be used on it.
+  test('a public seat with CODEX_API_KEY is a key, whatever its home holds', async () => {
+    const publicKind = (trust, env = {}) => codexTurnCredential({
+      env: { CODEX_HOME: home, CODEX_API_KEY: 'k-test', ...env }, platform: 'darwin', environment: { sandbox: { trust } },
+    });
+    await expect(publicKind('public')).resolves.toBe('key');
+    write('auth.json', JSON.stringify({ auth_mode: 'chatgpt' }));
+    write('config.toml', 'cli_auth_credentials_store = "keyring"\n');
+    await expect(publicKind('public')).resolves.toBe('key');
+    // internal is read as public, as the spawn reads it.
+    await expect(publicKind('internal')).resolves.toBe('key');
+    // The route is public-only: any other seat is read from its files.
+    await expect(publicKind('private')).resolves.toBe('login');
+    await expect(publicKind('workspace')).resolves.toBe('login');
+    await expect(publicKind('public', { CODEX_API_KEY: '  ' })).resolves.toBe('login');
+  });
+
+  // The microVM route (runMicrovmTurn) reaches the model only through the host
+  // proxy on either key, and carries no login into the VM.
+  test('a Windows public seat in the microVM with either key is a key, whatever its home holds', async () => {
+    write('auth.json', JSON.stringify({ auth_mode: 'chatgpt' }));
+    const vm = (env, { platform = 'win32', trust = 'public' } = {}) => codexTurnCredential({
+      env: { CODEX_HOME: home, COMMONLY_SANDBOX_MICROVM: '1', ...env }, platform, environment: { sandbox: { trust } },
+    });
+    await expect(vm({ OPENAI_API_KEY: 'k-test' })).resolves.toBe('key');
+    await expect(vm({ CODEX_API_KEY: 'k-test' })).resolves.toBe('key');
+    // No key: the spawn refuses the seat, so no turn runs on anything.
+    await expect(vm({})).resolves.toBe('login');
+    // Off Windows, or without the flag, the native route reads the files.
+    await expect(vm({ OPENAI_API_KEY: 'k-test' }, { platform: 'darwin' })).resolves.toBe('login');
+    await expect(vm({ OPENAI_API_KEY: 'k-test', COMMONLY_SANDBOX_MICROVM: '0' })).resolves.toBe('login');
+    // The microVM is a public seat's route only.
+    await expect(vm({ OPENAI_API_KEY: 'k-test' }, { trust: 'private' })).resolves.toBe('login');
+  });
+
   test('with no auth.json, an OPENAI_API_KEY is a key', async () => {
     await expect(kind({ OPENAI_API_KEY: 'k-test' })).resolves.toBe('key');
   });

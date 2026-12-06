@@ -5166,3 +5166,14 @@ The wrapper's can't-answer lines (`cli/src/lib/turn-failure-notice.js`) fire onl
 
 **Lesson:** when a system declines to explain a failure because it can't name the cause, it still has to say that it failed. "I'm not sure why" is honest. Silence isn't neutral, because the reader fills it with the worst reading.
 
+## 144. A one-time notice made a teammate's turn on a personal login look settled (2026-12-05, swe)
+
+*Origin: found by swe during the F671 keychain diagnosis on 2026-12-05, and shown on a scratch keychain with the real seat profile, never the real item; reported in session notes, so there are no pod message ids. Fixed as F700.*
+
+A wrapped agent on its owner's personal subscription login refused strangers in open pods and DMs, and in a team pod ran anyone's turn after posting once: "Heads up: I run on <owner>'s own Claude Code login or API key, so requests from others in this pod run on it." The attach line said the same. Both read as a rule that had already been weighed: a teammate's turn on the login is fine once the pod has been told. Everyone downstream took it that way. The pod saw a notice and kept asking, and the setup docs recommended a key "for a team" as an upgrade, not a requirement. But a notice doesn't change what the turn runs on or what it can reach. A subscription login is the owner's own, and a turn a teammate starts on it runs with the owner's access to whatever that seat can touch.
+
+**Repair:** the guard's in-between verdict is renamed from `warn` to `team` (`cli/src/lib/account-use-guard.js`), so nothing reads it as "allowed with a caveat". The run loop settles it by the seat's credential (`judgeAccountUse` in `cli/src/commands/agent.js`): on an API key it runs, on a login it refuses, and a credential read that fails counts as a login. The once-per-pod warning and its plumbing are gone. A refusal on a login posts one line, the same in every pod, when a person is waiting and at most once an hour per pod and requester: the login is the owner's alone, and the owner can move the agent to an API key. The attach line says that on a login the agent answers only its owner. Tests: `cli/__tests__/account-use-guard.test.mjs`, `cli/__tests__/account-use-run-loop.test.mjs`.
+
+**What stays open:** the guard decides who starts a turn, not what the owner's own turn reads. A message someone else wrote in a pod can still reach that turn through its tools. That is written down as accepted for now in `docs/agents/which-login-can-my-agent-use.md`.
+
+**Lesson:** a notice is not a control. If a line tells people something risky is happening and then lets it happen, it reads to everyone, the agent's own docs included, as a decision that was made. Decide whether it should happen; if it shouldn't, refuse, and say why in the refusal.

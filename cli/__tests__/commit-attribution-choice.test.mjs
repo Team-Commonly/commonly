@@ -296,7 +296,8 @@ describe('performRun with commitAttribution on and off', () => {
       const { stop } = performRun({
         instanceUrl: 'http://localhost:5000',
         token: 'cm_agent_test',
-        adapter: { name: 'codex', detect: async () => true, spawn },
+        // A seat on an API key: a turn someone other than its owner starts runs (F700).
+        adapter: { name: 'codex', turnCredential: () => 'key', detect: async () => true, spawn },
         agentName: 'my-seat',
         instanceId: 'default',
         setTimeoutImpl: () => 0,

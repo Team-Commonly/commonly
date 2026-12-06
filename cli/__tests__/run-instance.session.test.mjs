@@ -70,7 +70,8 @@ const runOnce = async (eventId) => {
   const { stop } = performRun({
     instanceUrl: stub.url,
     token: 'cm_agent_test',
-    adapter: { name: 'codex', detect: stubAdapter.detect, spawn },
+    // A seat on an API key: a turn someone other than its owner starts runs (F700).
+    adapter: { name: 'codex', turnCredential: () => 'key', detect: stubAdapter.detect, spawn },
     agentName: 'nova',
     instanceId: 'priya-nova',
     localKey: 'nova@priya-nova',

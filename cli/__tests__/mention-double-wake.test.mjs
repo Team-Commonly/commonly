@@ -79,6 +79,8 @@ const run = async (pages) => {
     token: 'cm_agent_test',
     adapter: {
       name: 'codex',
+      // A seat on an API key: a turn someone other than its owner starts runs (F700).
+      turnCredential: () => 'key',
       detect: stubAdapter.detect,
       spawn: jest.fn(async (prompt) => {
         prompts.push(prompt);

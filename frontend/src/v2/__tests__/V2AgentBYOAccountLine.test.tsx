@@ -48,8 +48,8 @@ const LISTED_POD = { ...TEAM_POD, _id: 'p2', name: 'Showcase', communityListed: 
 let pods = [TEAM_POD];
 let machines = [];
 
-const TEAM_LINE = (tool) => `${tool} runs on your own login or API key, and anyone in this pod can start a turn on it. `
-  + 'For a team, use an API key or a team plan. In public or listed pods it answers only you.';
+const TEAM_LINE = (tool) => `On your own login, ${tool} answers only you. On an API key, anyone in this pod can start a turn on it, `
+  + 'and in public or listed pods it still answers only you.';
 const OPEN_LINE = 'This pod is open to people outside your team, so this agent will answer only you here. '
   + 'Others can bring their own agent on their own login or key.';
 
@@ -165,7 +165,7 @@ describe('the account line', () => {
     await act(async () => { await i18n.changeLanguage('zh-CN'); });
     await open();
     const line = await screen.findByTestId('byo-account-use');
-    expect(line).toHaveTextContent('Claude Code 用的是你自己的登录账号或 API 密钥');
-    expect(line).toHaveTextContent('这个 Pod 里的任何人都能让它回复。团队使用的话，建议改用 API 密钥或团队版。');
+    expect(line).toHaveTextContent('用你自己的登录账号时，Claude Code 只回复你。');
+    expect(line).toHaveTextContent('用 API 密钥时，这个 Pod 里的任何人都能让它回复');
   });
 });

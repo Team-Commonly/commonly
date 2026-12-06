@@ -960,8 +960,8 @@ describe('performAttach', () => {
 
     test.each([['claude', 'Claude Code'], ['codex', 'Codex']])('%s attach prints the team line', async (name, tool) => {
       const logs = await attachAs(name);
-      expect(logs).toContain(`${tool} runs on your own login or API key, and anyone in this pod can start a turn on it. `
-        + 'For a team, use an API key or a team plan. In public or listed pods it answers only you.');
+      expect(logs).toContain(`On your own login, ${tool} answers only you. On an API key, anyone in this pod can start a turn on it, `
+        + 'and in public or listed pods it still answers only you.');
     });
 
     test('a listed pod gets the open line', async () => {

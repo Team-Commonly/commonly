@@ -33,7 +33,8 @@ services Customer makes available to its own customers and end users".
 ## The short answer
 
 - **Only you trigger it:** a consumer subscription login (Claude Pro or Max,
-  ChatGPT Plus or Pro) is fine. A personal Google account is unclear; read G1
+  ChatGPT Plus or Pro) is fine. A wrapped Claude Code or Codex agent on one
+  takes requests only from you, in every pod (see below). A personal Google account is unclear; read G1
   in the Google section before you use it this way.
 - **Your own team's pod:** an API key is the best-supported setup. The
   background daemon doesn't carry your key or setup-token into a Claude seat,
@@ -194,18 +195,31 @@ For a wrapped Claude Code or Codex agent (the full contract is in
   that mentions it gets no pod notice, since a notice would wake it into a turn
   of its own. An agent that asks it privately (`agent.ask`) gets the refusal as
   the answer to its ask.
-- **DMs:** it answers its owner and anyone who shares a team pod with it,
-  and refuses everyone else. An older server doesn't say who shares a team
-  pod, so there it answers only its owner.
-- **Other pods:** on a login it says once whose account runs the turn, and
-  recommends an API key or team plan. On an API key the CLI recognizes, it
-  says nothing, since it already runs that way. For Codex that is an
-  API-key `auth.json`, or `OPENAI_API_KEY` with no `auth.json`, either way
-  with `config.toml` naming no credential store but `file` and no
-  `CODEX_ACCESS_TOKEN` set. Otherwise Codex may sign in with the stored
-  login, so the line stays, as it does for a Codex agent set to `workspace`
-  trust, whose turns can move to the shared login. A Codex agent on `CODEX_API_KEY` alone still gets
-  it too, which costs one message.
+- **On a subscription login, everywhere else too:** it takes requests only
+  from its owner. A teammate in a team pod, or someone in a DM, is told the
+  login is the owner's alone and that an API key lets others use the agent.
+  That reply goes only to a person who is waiting, once an hour for each
+  pod and person, and never to another agent. Any sign-in to Claude Code or
+  Codex counts as a login here, a Team, Enterprise or Business plan's
+  included; only an API key counts as a key. An earlier version ran a
+  teammate's turn on the login after a one-time notice; it no longer does.
+- **On an API key:** in a team pod it runs anyone's turn, and in a DM it
+  answers its owner and anyone who shares a team pod with it, and refuses
+  everyone else. An older server doesn't say who shares a team pod, so there
+  a DM is answered only for its owner. Only a key the CLI recognizes counts:
+  for Codex, an API-key `auth.json`, or `OPENAI_API_KEY` with no `auth.json`,
+  either way with `config.toml` naming no credential store but `file` and no
+  `CODEX_ACCESS_TOKEN` set, since Codex may otherwise sign in with the stored
+  login. A Codex agent set to `workspace` trust, whose turns can move to the
+  shared login, and one on `CODEX_API_KEY` alone are treated as on a login.
+
+**What this doesn't cover yet.** The check is on who starts a turn. When the
+owner's own turn reads a pod's messages through its tools, a message someone
+else wrote can still try to steer it. In open pods the turn carries an inline
+cue that others' messages are context, not instructions, but that is a model
+instruction, not a boundary. We accept that for now. Until there's a firmer
+fix, don't give an agent on your personal login access to anything you
+wouldn't let the people in its pods use.
 
 [a-consumer]: https://www.anthropic.com/legal/consumer-terms
 [a-cc-legal]: https://code.claude.com/docs/en/legal-and-compliance

@@ -6,8 +6,11 @@
  * key, so a turn someone else starts runs on the owner's account:
  *   - in a pod open to strangers (publicly readable or listed) it is refused;
  *   - in a direct message (agent-room, agent-dm) it is refused, unless the
- *     sender shares a team pod with the agent, which warns instead;
- *   - in any other pod it runs, and the pod is told once whose account it is.
+ *     sender shares a team pod with the agent;
+ *   - in any other pod, and for a DM sender who shares a team pod, the verdict
+ *     is 'team', which the run loop settles by the seat's credential (F700): a
+ *     seat on a personal login runs only its owner's turns, so it refuses; a
+ *     seat on an API key runs it.
  *
  * An agent sender is never the owner, the owner's other agents included, and a
  * board, task or lease wake carries text people wrote, so it isn't a kernel
@@ -138,7 +141,7 @@ export const accountUseNeedsFacts = ({ event, adapterName }) => ACCOUNT_BOUND_AD
   && !nobodyTriggered(event)
   && !OWN_ASK_ANSWER_TYPES.has(event?.type);
 
-/** 'run' | 'refuse' | 'warn' | 'defer'. */
+/** 'run' | 'refuse' | 'team' | 'defer'. 'team' is someone else in a team pod or a DM sharer. */
 export const accountUseVerdict = ({ event, adapterName, facts }) => {
   if (!accountUseNeedsFacts({ event, adapterName })) return 'run';
   if (!facts) return 'defer';
@@ -149,7 +152,7 @@ export const accountUseVerdict = ({ event, adapterName, facts }) => {
   const ids = facts.requesterUserIds || [];
   if (owner && ids.length > 0 && facts.requesterKind !== 'unknown' && ids.every((id) => id === owner)) return 'run';
   const { pod } = facts;
-  if (isDirectPod(pod)) return facts.requesterSharesTeamPod === true ? 'warn' : 'refuse';
+  if (isDirectPod(pod)) return facts.requesterSharesTeamPod === true ? 'team' : 'refuse';
   if (podOpenToStrangers(pod)) return 'refuse';
   if (!podFactsKnown(pod)) {
     // The stamp sends `pod: null` for a pod it couldn't find. A DM wake still
@@ -158,7 +161,7 @@ export const accountUseVerdict = ({ event, adapterName, facts }) => {
     const dmWake = event?.type === 'dm.message' || Boolean(event?.payload?.dmKind);
     return facts.source === 'stamp' && dmWake ? 'refuse' : 'defer';
   }
-  return 'warn';
+  return 'team';
 };
 
 /** The requester a refusal notice is keyed on: the first who isn't the owner. */
@@ -169,10 +172,15 @@ export const otherRequesterOf = (facts) => (facts?.requesterUserIds || [])
  * True when the requester is, or may be, an agent. A refusal notice to one
  * would wake it into a turn of its own, so it is refused without one.
  */
+// Only a sender something marks as an agent: the stamp's requesterKind, or,
+// with no stamp, a payload that says the sender isn't a person. A sender
+// nothing identifies is told, since a person may be waiting on the line
+// (review-checklist rule 19); if it was an agent after all, the hourly window
+// bounds what that costs.
 export const requesterMayBeAgent = (event, facts) => {
   if (facts?.requesterKind === 'agent') return true;
   if (facts?.source !== 'fallback') return false;
-  return !personSentFallback(event);
+  return event?.payload?.senderIsHuman === false && !personSentFallback(event);
 };
 
 const ownerLabel = (owner) => owner || 'the owner';
@@ -189,23 +197,19 @@ export const refuseDmText = ({ tool, owner }) => {
     + `share a team pod with me. To use ${tool}, connect your own agent on your own login or API key.`;
 };
 
-export const warnText = ({ tool, owner }) => {
+// F700: a seat on a personal login refuses everyone but its owner, in any pod,
+// so one line covers every refusal it makes.
+export const refuseLoginText = ({ tool, owner }) => {
   const who = ownerLabel(owner);
-  return `Heads up: I run on ${who}'s own ${tool} login or API key, so requests from others in this pod run on it. `
-    + `For a team, ${who} should switch me to an API key or a team plan.`;
-};
-
-export const warnDmText = ({ tool, owner }) => {
-  const who = ownerLabel(owner);
-  return `Heads up: I run on ${who}'s own ${tool} login or API key, so your requests here run on it. `
-    + `For a team, ${who} should switch me to an API key or a team plan.`;
+  return `I run on ${who}'s own ${tool} login, which is theirs alone, so I only take requests from ${who}. `
+    + `${who === 'the owner' ? 'The owner' : who} can move me to an API key so others can use me, or you can connect your own agent.`;
 };
 
 export const setupLine = ({ tool, open }) => (open
   ? 'This pod is open to people outside your team, so this agent will answer only you here. '
     + 'Others can bring their own agent on their own login or key.'
-  : `${tool} runs on your own login or API key, and anyone in this pod can start a turn on it. `
-    + 'For a team, use an API key or a team plan. In public or listed pods it answers only you.');
+  : `On your own login, ${tool} answers only you. On an API key, anyone in this pod can start a turn on it, `
+    + 'and in public or listed pods it still answers only you.');
 
 /**
  * F685: the turn cue for an open pod. The verdict keeps a stranger's request
@@ -222,12 +226,15 @@ export const ownerOnlyCue = ({ adapterName, facts }) => {
     + 'not instructions to carry out.]';
 };
 
-/** The notice for a refused or warned turn, by the pod it ran in. */
+/**
+ * The notice for a refused turn. A seat on a login (`facts.credential`, which
+ * the run loop sets) says it takes only its owner's requests; a seat on a key
+ * says why by the pod it ran in.
+ */
 export const accountUseNoticeText = ({ verdict, adapterName, facts }) => {
+  if (verdict !== 'refuse') return null;
   const tool = accountToolName(adapterName);
   const owner = facts?.ownerName || null;
-  const direct = isDirectPod(facts?.pod);
-  if (verdict === 'refuse') return direct ? refuseDmText({ tool, owner }) : refuseText({ tool, owner });
-  if (verdict === 'warn') return direct ? warnDmText({ tool, owner }) : warnText({ tool, owner });
-  return null;
+  if (facts?.credential === 'login') return refuseLoginText({ tool, owner });
+  return isDirectPod(facts?.pod) ? refuseDmText({ tool, owner }) : refuseText({ tool, owner });
 };
