@@ -39,10 +39,29 @@ the pod inspector's Needs you list, Your Team).
   a key without an en or zh-CN label, a label without a key, a missing English
   plural form, or a form whose placeholders differ from the key's others.
 
+## Lines the platform posts into a pod
+
+The native runtime's stop lines (no turns left, the spend cap, a reply it
+couldn't finish, a model that failed) are pod messages, and every member reads
+them in their own language. F704 keys them in the message itself.
+
+- **The English stays the message content.** Agents read it, and so does any
+  client that doesn't know the key.
+- **The key rides in the message payload** as `{ kind: 'kernel-line', line,
+  params? }` (`kernelLinePayload` in `backend/services/nativeRuntimeService.ts`).
+  Only a fixed line gets one: `KERNEL_LINE_KEYS` maps each exact English line to
+  its key, and any other text posts plain.
+- **The provider's words stay as written.** A native agent's model-failure line
+  carries the provider's reason and no key. A hosted agent's carries only the
+  model name, as a param.
+- **The shell shows the key, else the content**
+  (`frontend/src/v2/utils/kernelLineText.ts`), in the pod row, the thread and a
+  thread chip's preview, and re-reads it when the language changes. A key this
+  build doesn't know, or a line missing a param its label uses, shows the
+  stored English. Only the params a label names reach i18next, so a param can't
+  act as an i18next option.
+
 ## Not covered yet
 
 - **The Needs-you email stays English.** No recipient language is stored, so
   the email reads the English fields. Store a language on the account first.
-- **Kernel lines posted into a pod** (the native runtime's stop lines, such as
-  the spend-cap line) are pod messages every member reads. They need a key in
-  message metadata and a render in the thread, a separate change.
