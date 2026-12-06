@@ -266,6 +266,11 @@ describe('a refusal notice whose post fails', () => {
     expect(out.noticeTries).toBe(1);
     expect(out.notices).toHaveLength(1);
     expect(out.logs.some((line) => line.includes('account notice posted, but when could not be saved'))).toBe(true);
+    // The run keeps the time itself, so a second refusal from the same
+    // person inside the hour is still not told again.
+    const twice = await run({ events: [mention(), mention()] });
+    expect(twice.acks.map((ack) => ack.result)).toEqual([REFUSED_ACK, REFUSED_ACK]);
+    expect(twice.noticeTries).toBe(1);
   });
 
   test('queues one line for two refused items from one person', async () => {

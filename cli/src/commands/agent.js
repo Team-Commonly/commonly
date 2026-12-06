@@ -4323,6 +4323,10 @@ export const performRun = ({
   // in a pod queue one line. Held in memory, like the run's other carries: a
   // stop drops it.
   const queuedRefusalNotices = new Map();
+  // When each line posted in this run, so the hourly window holds even when
+  // the disk refuses its record. Across a restart only the saved record
+  // counts.
+  const refusalNoticePostedAt = new Map();
   const retryableNoticeFailure = (err) => {
     const status = Number(err?.status);
     return !status || status >= 500 || status === 408 || status === 429;
@@ -4331,6 +4335,8 @@ export const performRun = ({
   const sendRefusalNotice = async ({ type, key, podId, text }) => {
     let delivery;
     try {
+      const postedAt = refusalNoticePostedAt.get(key);
+      if (postedAt !== undefined && Date.now() - postedAt < CANT_ANSWER_NOTICE_WINDOW_MS) return true;
       if (!noticeDue(stateKey, key, CANT_ANSWER_NOTICE_WINDOW_MS)) return true;
       delivery = await deliverTurnNotice({
         client,
@@ -4347,6 +4353,7 @@ export const performRun = ({
     // Posted, so settled even if its time can't be saved: a record the disk
     // refuses must never post the line again.
     if (!delivery.skipped && !delivery.refused) {
+      refusalNoticePostedAt.set(key, Date.now());
       try {
         recordNotice(stateKey, key);
       } catch (err) {
