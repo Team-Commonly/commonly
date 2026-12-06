@@ -111,13 +111,19 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = 
         updateRows((rows) => rows.filter((row) => row.podId !== pod.podId));
         setError(t('agentSettings.workSharing.refusedGone', { pod: pod.podName }));
       } else if (status === 409 && code === 'work_sharing_install_changed') {
-        // The agent was removed from the pod or added back while this saved,
-        // so nothing was stored. The list is read again, so the row shows what
-        // is stored now, or goes if the agent is no longer there.
+        // The agent was removed from the pod, or removed and added back, while
+        // this saved, so nothing was stored. The list is read again, so this
+        // pod's row shows what is stored now, or goes if the agent is no longer
+        // there. Only this row: another pod's save may land after the read.
         setError(t('agentSettings.workSharing.refusedReinstalled', { pod: pod.podName }));
         try {
           const { data } = await axios.get(`${base}?instanceId=${encodeURIComponent(instanceId)}`);
-          if (identityRef.current === requested) updateRows(() => rowsFrom(data));
+          const fresh = rowsFrom(data).find((row) => row.podId === pod.podId);
+          if (identityRef.current === requested) {
+            updateRows((rows) => (fresh
+              ? rows.map((row) => (row.podId === pod.podId ? fresh : row))
+              : rows.filter((row) => row.podId !== pod.podId)));
+          }
         } catch {
           // The rows stay as they were; the line above already says to retry.
         }

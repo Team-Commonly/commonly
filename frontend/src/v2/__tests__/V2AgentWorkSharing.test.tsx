@@ -170,13 +170,27 @@ describe('where the agent is working, shared per pod', () => {
     await turnOnBranch(row);
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'This agent was removed from Launch or added back while saving, so nothing changed. Try again.',
+      'This agent was removed from Launch, or removed and added back, while you were saving, so your change wasn\'t saved. Try again.',
     );
     expect(client.get).toHaveBeenCalledTimes(2);
     expect(client.get).toHaveBeenLastCalledWith('/api/registry/agents/codex/work-sharing?instanceId=laptop');
     // The row shows what the second read says is stored, and isn't locked to Off.
     await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
     expect(choice(row, 'Branch and files')).not.toBeDisabled();
+  });
+
+  it('after a reinstall race, the second read changes only the refused pod\'s row', async () => {
+    client.put.mockRejectedValue(refusal(409, 'work_sharing_install_changed'));
+    renderSharing();
+    const row = await rowFor('Launch');
+    // Another pod's save landed after this read was served, so its row on
+    // screen is newer than the read.
+    client.get.mockResolvedValue({ data: { pods: [{ ...POD, mode: 'branch' }, { ...PUBLIC_POD, podName: 'Old name' }] } });
+    await turnOnBranch(row);
+
+    await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
+    expect(await rowFor('Lobby')).toBeInTheDocument();
+    expect(screen.queryByText('Old name')).not.toBeInTheDocument();
   });
 
   it('after a reinstall race, a pod the agent is no longer in goes', async () => {

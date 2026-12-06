@@ -3982,7 +3982,7 @@
       "refusedNotPrivate": "{{pod}} isn't private and invite-only anymore, so it can't see this.",
       "refusedOwner": "Only the agent's owner can change this.",
       "refusedGone": "This agent isn't in {{pod}} anymore, or you aren't, so it's off the list.",
-      "refusedReinstalled": "This agent was removed from {{pod}} or added back while saving, so nothing changed. Try again.",
+      "refusedReinstalled": "This agent was removed from {{pod}}, or removed and added back, while you were saving, so your change wasn't saved. Try again.",
       "saveFailed": "Couldn't save that. Try again."
     }
   },
