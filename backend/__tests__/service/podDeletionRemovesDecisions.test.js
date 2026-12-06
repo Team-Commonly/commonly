@@ -74,4 +74,18 @@ describe('deleting a pod removes its decision records (F714)', () => {
     expect(await countFor(doomed)).toEqual({ decisions: 0, attention: 0, handBacks: 0 });
     expect(await countFor(kept)).toEqual({ decisions: 2, attention: 2, handBacks: 1 });
   });
+
+  // The agent's one spend-cap row for the day moves between pods, and its
+  // email goes out only on first write: deleting it would send it again.
+  test('an agent\'s spend-cap row stays', async () => {
+    const doomed = await makePod('Doomed');
+    await AttentionItem.collection.insertOne({
+      podId: doomed._id, status: 'open', kind: 'blocked', recipientUserId: ownerId,
+      source: { type: 'spend_cap', id: 'spend_cap_agent-1' },
+    });
+
+    await deletePodCascade(String(doomed._id));
+
+    expect(await AttentionItem.countDocuments({ 'source.type': 'spend_cap' })).toBe(1);
+  });
 });

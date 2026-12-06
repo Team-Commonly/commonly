@@ -16,8 +16,11 @@ import { withAdminUserMutationLock } from './adminUserMutationService';
  *   not a bot) and older than minAgeMs:
  *     disposable pods by H → deletePodCascade + the pod-keyed rows it does not
  *                             cover (tasks, agent events/runs, approvals,
- *                             attention items, first-message and silence marks,
- *                             PG message claims)
+ *                             first-message and silence marks, PG message
+ *                             claims). Attention rows are removed here too,
+ *                             before the cascade (which since F714 also deletes
+ *                             them, and the pod's decision cards and hand-backs,
+ *                             none of which the dry-run tally counts).
  *     Scout's per-user bot  → its User (Mongo + PG), memory, events
  *     seats H approved      → the ephemeral registry row, its bot User if one
  *                             was ever minted, its memory and installations
