@@ -178,6 +178,16 @@ export const CLAUDE_SIGNED_OUT_NOTICE = 'I can’t answer right now: Claude Code
 // What the seat's own log says, for whoever runs it.
 export const CLAUDE_SIGNED_OUT_FIX = 'Claude Code is not signed in on this computer: open Claude Code here and sign in '
   + '(/login). The waiting message was acked, not held, so the next message starts a turn at once.';
+// F671: a public Claude seat on macOS reads its owner's login but can't save a
+// renewed one (adapters/claude.js marks its failure keychainReadOnly), so a
+// renewal during a turn can sign it out, and can again after the next sign-in.
+export const CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE = 'I can’t answer right now: Claude Code isn’t signed in on the computer '
+  + 'I run on. My sandbox there can read its login but can’t save a renewed one, so this can happen again. Whoever runs '
+  + `me can sign in to Claude Code there again, or move me to an API key, which avoids it. ${AGAIN}`;
+export const CLAUDE_SIGNED_OUT_READ_ONLY_FIX = 'Claude Code is not signed in on this computer. This seat runs with public '
+  + 'trust, so its sandbox reads the login but can\'t save a renewed one, and a renewal during a turn can sign it out. '
+  + 'Sign in again (/login), or run the seat on an API key. The waiting message was acked, not held, so the next message '
+  + 'starts a turn at once.';
 export const CLAUDE_TERMS_NOTICE = 'I can’t answer right now: Claude Code on the computer I run on is waiting for '
   + 'someone to accept Anthropic’s updated terms. Whoever runs me needs to open Claude Code there once and accept them. '
   + AGAIN;
@@ -232,7 +242,12 @@ export const cantAnswerNotice = (error) => {
   // still arrive: a torn stream line, or an error event after stderr.
   const text = String(error?.message ?? '').split(/(?:^|: | \| |\n)\{"type":/)[0];
   // Before the general login line: this one names its own fix.
-  if (matches(CLAUDE_SIGNED_OUT_WORDINGS, text)) return { cause: 'claude-signed-out', text: CLAUDE_SIGNED_OUT_NOTICE };
+  if (matches(CLAUDE_SIGNED_OUT_WORDINGS, text)) {
+    return {
+      cause: 'claude-signed-out',
+      text: error?.keychainReadOnly === true ? CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE : CLAUDE_SIGNED_OUT_NOTICE,
+    };
+  }
   if (matches(CLAUDE_TERMS_WORDINGS, text)) return { cause: 'claude-terms', text: CLAUDE_TERMS_NOTICE };
   // Before the allowance check: a 401 is settled, whatever else its body says.
   if (matches(LOGIN_FAILED_WORDINGS, text)) return { cause: 'login', text: LOGIN_NOTICE };
@@ -292,7 +307,9 @@ const CLAUDE_SETUP_FAULTS = {
 /** The Claude Code setup fault behind a failed turn, as { reason, fix }, or null. */
 export const claudeSetupFault = (error) => {
   const cause = cantAnswerNotice(error)?.cause;
-  return Object.hasOwn(CLAUDE_SETUP_FAULTS, cause) ? { reason: cause, fix: CLAUDE_SETUP_FAULTS[cause] } : null;
+  if (!Object.hasOwn(CLAUDE_SETUP_FAULTS, cause)) return null;
+  const readOnly = cause === 'claude-signed-out' && error?.keychainReadOnly === true;
+  return { reason: cause, fix: readOnly ? CLAUDE_SIGNED_OUT_READ_ONLY_FIX : CLAUDE_SETUP_FAULTS[cause] };
 };
 
 /** The turn result a setup-fault turn is acked with, as claudeSignedOutResult. */

@@ -802,6 +802,24 @@ describe('performRun — a signed-out Claude Code is a setup fault, not an outag
     } finally { run.handle.stop(); }
   });
 
+  // F671: the adapter marks a failure from a jail that couldn't save a renewed
+  // login; the pod hears why it may come back, and the ack is the same.
+  test('a marked sign-out posts the line that says it can come back, and is acked the same', async () => {
+    const { CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE } = await import('../src/lib/turn-failure-notice.js');
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const spawn = jest.fn().mockRejectedValue(Object.assign(signedOut(), { keychainReadOnly: true }));
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      expect(noticesIn(server.post).map(([, body]) => body.content)).toEqual([CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE]);
+      expect(server.acks).toEqual([expect.objectContaining({
+        id: 'evt-a',
+        result: expect.objectContaining({ outcome: 'error', reason: 'claude-signed-out' }),
+      })]);
+      expect(run.logs.some((line) => line.includes('or run the seat on an API key'))).toBe(true);
+    } finally { run.handle.stop(); }
+  });
+
   test('once someone signs in, the next mention is answered on the next poll', async () => {
     const server = fakeServer({
       pages: [[makeEvent('evt-a', 'are you there?')], [makeEvent('evt-b', 'how about now?')]],

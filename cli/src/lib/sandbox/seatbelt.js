@@ -455,6 +455,24 @@ const linkedLoginKeychain = (seatHome, personHome) => {
   return resolved;
 };
 
+// F671: what a login keychain save touches, modeled on Apple's own apsd.sb. The
+// save takes a `.fl<hex>` lock file beside the keychain, names its temp file
+// from the sandbox sentinel (login.keychain-db.sb-<sentinel>-<suffix>), and
+// renames it over login.keychain-db. A rule names a folder by its real path,
+// as Seatbelt checks it. An SBPL regex literal takes no escapes, so a folder
+// whose path holds a quote or a line break gets no rule and the save fails
+// closed, as it did before.
+const KEYCHAIN_SAVE_SENTINEL = '(allow sysctl-read (sysctl-name "security.mac.sandbox.sentinel"))';
+const keychainSaveRules = (folders) => [...new Set(folders)]
+  .filter((folder) => folder && !/["\r\n]/.test(folder))
+  .flatMap((folder) => {
+    const pattern = folder.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&');
+    return [
+      `(allow file-read* file-write* (regex #"^${pattern}/\\.fl[0-9A-F]+$"))`,
+      `(allow file-read* file-write* (regex #"^${pattern}/login\\.keychain-db([-.][^/]+)?$"))`,
+    ];
+  });
+
 // The two xcode-select links. The xcrun shim reads developer_dir; both name
 // the same folder on a normal install, and a turn admits each target.
 const XCODE_SELECT_LINKS = Object.freeze(['/private/var/select/developer_dir', '/private/var/db/xcode_select_link']);
@@ -693,6 +711,10 @@ export const buildSeatbeltProfile = ({
   keychainHome = homedir(),
   loopbackNetworkPorts = [],
   allowClaudeRuntimeAccess = false,
+  // F671: a Claude login seat may save a renewed login back to the keychain it
+  // reads. Only with allowClaudeRuntimeAccess. The Claude adapter sets it for a
+  // workspace seat; a public seat's keychain stays read-only.
+  allowKeychainSave = false,
   // 'open' (the default) or 'loopback': only the listed loopback ports.
   network = 'open',
   // Names directly inside a writable workspace that stay read-only. A
@@ -856,12 +878,17 @@ export const buildSeatbeltProfile = ({
     const loginKeychain = join(keychainHome, 'Library', 'Keychains', LOGIN_KEYCHAIN);
     const textEncoding = join(keychainHome, '.CFUserTextEncoding');
     const linked = linkedLoginKeychain(resolvedState, keychainHome);
+    const keychains = dirname(loginKeychain);
     return [
       `(allow file-read* file-test-existence ${literal(loginKeychain)} ${literal(textEncoding)})`,
       `(allow file-read-metadata file-test-existence (path-ancestors "${escapeSbplString(loginKeychain)}"))`,
       ...(linked && linked !== loginKeychain ? [
         `(allow file-read* file-test-existence ${literal(linked)})`,
         `(allow file-read-metadata file-test-existence (path-ancestors "${escapeSbplString(linked)}"))`,
+      ] : []),
+      ...(allowKeychainSave ? [
+        KEYCHAIN_SAVE_SENTINEL,
+        ...keychainSaveRules([keychains, realpathOrSelf(keychains), linked && dirname(linked)]),
       ] : []),
     ];
   })() : [];
