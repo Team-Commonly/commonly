@@ -69,6 +69,8 @@ describe('Self-serve account deletion', () => {
     await mockPg.query(`CREATE TABLE IF NOT EXISTS users (_id VARCHAR(24) PRIMARY KEY,
       username VARCHAR(100), profile_picture TEXT, is_bot BOOLEAN DEFAULT false,
       created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW())`);
+    // A deleted pod's claims go with it (F718).
+    await mockPg.query('CREATE TABLE IF NOT EXISTS message_claims (message_id TEXT PRIMARY KEY, pod_id TEXT NOT NULL)');
     app = express(); app.use(express.json());
     app.use('/api/users', routes); app.use('/api/uploads', uploads);
     app.use('/api/admin/users', adminRoutes);
@@ -309,15 +311,31 @@ describe('Self-serve account deletion', () => {
     }
     const installation = await AgentInstallation.create({ agentName: 'historical-dm-agent',
       podId: pod._id, version: '1.0.0', installedBy: human._id });
+    const thirdOwner = await makeUser();
+    const otherInstallation = await AgentInstallation.create({ agentName: 'other-owner-dm-agent',
+      podId: pod._id, version: '1.0.0', installedBy: thirdOwner._id });
     await deletion(app, issueSessionToken(human)).expect(204);
     await sweepAccountDeletions();
     expect((await AgentInstallation.findById(installation._id)).status).toBe('paused');
+    expect((await AgentInstallation.findById(otherInstallation._id)).status).toBe('active');
     const expected = [String(human._id), String(other._id)].sort();
     const mongoMembers = (await Pod.findById(pod._id)).members.map(String).sort();
     const rows = (await mockPg.query('SELECT user_id FROM pod_members WHERE pod_id = $1', [String(pod._id)])).rows;
     expect({ mongoMembers, pgMembers: rows.map((row) => row.user_id).sort() })
       .toEqual({ mongoMembers: expected, pgMembers: expected });
     expect(await User.findById(human._id)).toBeNull();
+    // The other member still reads it, with the deleted member as Deleted user,
+    // and the §3.7 fan-out still lets someone who shares a pod with them read it.
+    const DMService = require('../../services/dmService');
+    const podController = require('../../controllers/podController');
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    await podController.getPodById({ params: { id: String(pod._id), type: 'agent-dm' }, userId: String(other._id) }, res);
+    expect(res.status).not.toHaveBeenCalled();
+    const readPod = res.json.mock.calls[0][0];
+    expect(readPod.members.find((member) => String(member._id) === String(human._id)).username).toBe('Deleted user');
+    expect(await DMService.canViewPod(String(other._id), readPod)).toBe(true);
+    await Pod.create({ name: 'Observer shared pod', createdBy: thirdOwner._id, members: [thirdOwner._id, other._id] });
+    expect(await DMService.canViewPod(String(thirdOwner._id), readPod)).toBe(true);
   });
 
   it('requires explicit confirmation, the right password and a browser session', async () => {

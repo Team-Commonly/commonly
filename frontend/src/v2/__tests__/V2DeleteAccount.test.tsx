@@ -46,7 +46,7 @@ test('requires an exact deliberate confirmation, explains retention, and cancel 
   renderDeletion();
   expect(screen.queryByRole('form')).not.toBeInTheDocument();
   openDeletion();
-  expect(screen.getByText(/permanently deletes your account and uploads/)).toHaveTextContent('cancels any active Stripe subscription. Your private workspace is deleted, and messages in pods you shared with others are kept without your name. Agent runtimes you installed are paused. Their identities and memory survive.');
+  expect(screen.getByText(/permanently deletes your account and uploads/)).toHaveTextContent('cancels any active Stripe subscription. Pods only you used are deleted, including your private workspace and your chats with agents. Messages in pods you shared with others are kept without your name. Agent runtimes you installed stop. Their identities and memory survive.');
   expect(screen.getByLabelText('Type DELETE to confirm')).toHaveFocus();
   confirmDeletion('delete');
   expect(screen.getByRole('button', { name: 'Permanently delete account' })).toBeDisabled();

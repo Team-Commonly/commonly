@@ -42,24 +42,44 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   independent agent `User` identities, memory and pod memberships survive
   (ADR-001). Installations made by other humans remain active. Legacy agent
   tokens that carry no human ownership are not reclassified as the human's token.
-- **Pods only they used are deleted (F718)** through `deletePodCascade`, the same
-  cascade as a pod delete: the pod, its messages in both stores, its installations,
-  posts, assets and decision records. A pod counts when, besides the deleting
-  person, nobody who could be a person is a member (`Pod.members` or the PG
-  `pod_members` mirror) or ever wrote there (a PG or Mongo chat message other than
-  a system line, or a post). Only an id that resolves to an agent `User`
-  (`isBot`) is set aside. An unknown, deleted or non-ObjectId author counts as a
-  person, so a pod is deleted only on positive evidence that nobody else used it.
-  Agent `User` rows and memory stay; only their membership goes with the pod.
-  - `soloPodService.soloPodIdsOf` finds them by `createdBy` or membership, so the
-    pass runs before memberships are removed: in the delete request, and first in
-    each sweep round (an admin delete leaves all of it to the sweep).
-  - It stamps `soloPodsDeletedAt` on the receipt and runs once, so a pod that
-    becomes solo later, because the other person left, is never deleted by it.
-  - A failed pass in the request doesn't hold back revocation. The next sweep
-    tries again, but by then the memberships are gone, so it finds only pods they
-    created and DMs. A non-DM pod they only joined is then left for the backfill.
-  - Accounts deleted before this shipped need that separate backfill.
+- **Pods only they used are deleted (F718)**, their private workspace and their
+  DMs with agents included. A pod counts when, besides the deleting person, nobody
+  who could be a person created it, is a member (`Pod.members` or the PG
+  `pod_members` mirror) or ever wrote there: a PG or Mongo chat message other
+  than a system line, a post, a comment on a post, or a pod asset they made.
+  Only an id that resolves to an agent `User` (`isBot`) is set aside. An unknown,
+  deleted or non-ObjectId id counts as a person, so a pod is deleted only on
+  positive evidence that nobody else used it (`soloPodService.usedOnlyBy`).
+  - **What goes.** Each pod first loses the rows keyed to it that its cascade
+    doesn't remove: tasks, agent events (a mention's payload holds message text),
+    agent runs, approvals, first-message and silence marks, and PG message claims.
+    This is the same list the synthetic-account purge removes beside the cascade.
+    Then `deletePodCascade` removes the pod, its messages in both stores, its
+    installations, posts, assets and summaries. Its decision cards, attention rows
+    and hand-back records go with the cascade since F714. Agent `User` rows and
+    memory stay; only their membership goes with the pod. An installation in a
+    deleted pod is removed, not paused, and an agent's runtime token is revoked
+    when that was its last active installation.
+  - **Which deletions.** Only a receipt written since this change carries
+    `soloPodsDue` (both receipt writers set it on insert: the delete request and
+    the admin delete). A receipt from an earlier deletion never runs the pass.
+    Those accounts saw a screen that promised nothing about their pods, and their
+    pods are a separate, gated backfill.
+  - **Finding them once.** `soloPodService.soloPodIdsOf` finds pods by `createdBy`
+    or membership, so it runs before memberships are removed: in the delete
+    request, and first in each sweep round, which is where an admin delete's
+    cleanup happens. The list is saved on the receipt (`soloPodIds`) before any
+    pod is deleted, and the first list written wins, so a retry, or a sweep
+    running beside the request, works from it rather than from memberships that
+    may be gone.
+  - **Each pod on its own.** Each pod is checked again just before it's deleted,
+    so someone who joined or wrote since keeps it, and it comes off the list
+    once it's deleted, already gone or no longer theirs alone. A pod that fails
+    stays on the list for the next round without stopping the others, and a
+    failure in the request doesn't hold back revoking access. When the list is
+    empty the receipt is stamped `soloPodsDeletedAt` and the pass doesn't run
+    again, so a pod that becomes solo later, because the other person left, is
+    never deleted by it.
 - The deleted human is removed from ordinary pods' `Pod.members` and PG
   `pod_members` mirror. A strict 1:1 `agent-room` or `agent-dm` pod whose other
   member is an agent is deleted with the account (above). One whose other member

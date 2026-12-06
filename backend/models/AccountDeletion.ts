@@ -7,14 +7,25 @@ interface IAccountDeletion extends Document {
   _id: Types.ObjectId;
   createdAt: Date;
   lastSweptAt?: Date;
-  // F718: when a pass deleted the pods only this person used. Later rounds
-  // skip that step, so a pod someone else used stays shared after they leave.
+  // F718: set only on receipts written since F718, so the pass that deletes
+  // the pods only this person used never runs for an earlier deletion. Those
+  // are a separate, gated backfill.
+  soloPodsDue?: boolean;
+  // The pods the pass found, saved before it deletes any, so a retry works from
+  // this list rather than memberships that may be gone by then. Each pod comes
+  // off as it's deleted (or turns out to be gone, or used by someone else).
+  soloPodIds?: string[];
+  // When the list ran out. Later rounds skip the pass, so a pod someone else
+  // used stays shared after they leave.
   soloPodsDeletedAt?: Date;
 }
 const schema = new Schema<IAccountDeletion>({
   _id: { type: Schema.Types.ObjectId, required: true },
   createdAt: { type: Date, default: Date.now },
   lastSweptAt: { type: Date },
+  soloPodsDue: { type: Boolean },
+  // No default: an absent list means the pass hasn't looked yet.
+  soloPodIds: { type: [String], default: undefined },
   soloPodsDeletedAt: { type: Date },
 });
 schema.index({ lastSweptAt: 1, _id: 1 });

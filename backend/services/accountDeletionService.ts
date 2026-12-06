@@ -17,8 +17,7 @@ import { DM_POD_TYPES_GUARD } from './agentIdentityService';
 import { deleteOpeningsFor } from '../repositories/recordChainRepository';
 import { deleteByoEventsFor } from './byoTelemetry';
 import { deleteUiEventsFor } from './usageEvents';
-import { soloPodIdsOf } from './soloPodService';
-import { deletePodCascade } from './podDeletionService';
+import { soloPodIdsOf, deleteSoloPod } from './soloPodService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { pool } = require('../config/db-pg');
@@ -117,20 +116,40 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
  * is a member or ever wrote there; agents don't count). Each goes through the
  * same cascade as a pod delete, so their agents' User rows and memory stay and
  * only the membership goes. A shared pod keeps their messages under the
- * anonymous author (anonymizeChatAuthor). This runs before revokeOwnedAccess
- * takes them out of their pods, so it finds the pods they joined as well as
- * the ones they created; a retry after that finds the ones they created, and
- * their DM pods, whose membership is kept. A pass that finishes is marked on
- * the receipt and isn't repeated.
+ * anonymous author (anonymizeChatAuthor).
+ *
+ * Only a receipt written since F718 (soloPodsDue) runs it; earlier deletions
+ * saw a screen that promised nothing about their pods, and their pods are a
+ * separate, gated backfill. The pods are found once, before revokeOwnedAccess
+ * takes the person out of them, and the list is saved on the receipt before
+ * any is deleted. A retry, or a sweep running beside the request, works from
+ * that list. One pod that fails doesn't stop the rest; it stays on the list
+ * for the next round, and the pass is marked done only when the list is empty.
  */
 const deleteSoloPods = async (userId: string): Promise<void> => {
-  const receipt = await AccountDeletion.findById(userId).select('soloPodsDeletedAt').lean();
-  if (receipt?.soloPodsDeletedAt) return;
-  for (const podId of await soloPodIdsOf(userId)) {
-    // eslint-disable-next-line no-await-in-loop
-    await deletePodCascade(podId);
+  const receipt = await AccountDeletion.findById(userId).select('soloPodsDue soloPodIds soloPodsDeletedAt').lean();
+  if (!receipt?.soloPodsDue || receipt.soloPodsDeletedAt) return;
+  let podIds = receipt.soloPodIds;
+  if (!Array.isArray(podIds)) {
+    const found = await soloPodIdsOf(userId);
+    // The first list written wins, so a request and a sweep agree on it.
+    await AccountDeletion.updateOne({ _id: userId, soloPodIds: { $exists: false } }, { $set: { soloPodIds: found } });
+    podIds = (await AccountDeletion.findById(userId).select('soloPodIds').lean())?.soloPodIds || [];
   }
-  await AccountDeletion.updateOne({ _id: userId }, { $set: { soloPodsDeletedAt: new Date() } });
+  let failed = 0;
+  for (const podId of podIds) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await deleteSoloPod(podId, userId);
+      // eslint-disable-next-line no-await-in-loop
+      await AccountDeletion.updateOne({ _id: userId }, { $pull: { soloPodIds: podId } });
+    } catch {
+      failed += 1;
+    }
+  }
+  if (failed) throw new Error(`${failed} of their pods not deleted yet`);
+  await AccountDeletion.updateOne({ _id: userId, soloPodIds: { $size: 0 } },
+    { $set: { soloPodsDeletedAt: new Date() } });
 };
 
 const anonymizeChatAuthor = async (userId: string): Promise<void> => {
@@ -193,7 +212,8 @@ const establishCleanupReceipt = async (user: IUser, releaseOnBillingFailure = tr
       }
       throw error;
     }
-    await AccountDeletion.updateOne({ _id: userId }, { $setOnInsert: { createdAt: new Date() } }, { upsert: true });
+    await AccountDeletion.updateOne({ _id: userId },
+      { $setOnInsert: { createdAt: new Date(), soloPodsDue: true } }, { upsert: true });
   }
 };
 

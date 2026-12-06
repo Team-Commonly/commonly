@@ -430,7 +430,9 @@ router.delete('/:userId', adminWriteLimiter, auth, adminAuth, async (req: any, r
       // The receipt goes before the row, so a crash from here on still reaches the
       // sweep, which also re-clears any id a late line brings back.
       try {
-        await AccountDeletion.updateOne({ _id: target._id }, { $setOnInsert: { createdAt: new Date() } }, { upsert: true });
+        // soloPodsDue: the sweep deletes the pods only they used (F718).
+        await AccountDeletion.updateOne({ _id: target._id },
+          { $setOnInsert: { createdAt: new Date(), soloPodsDue: true } }, { upsert: true });
       } catch (error) {
         await User.updateOne({ _id: target._id, accountDeletionRequestedAt: claimedAt }, { $unset: { accountDeletionRequestedAt: 1 } });
         throw error;
