@@ -35,6 +35,12 @@ type MentionOptions = {
 };
 type TaskAttentionOptions = { includeBlocked?: boolean; suppressEmail?: boolean };
 type RecordOptions = { suppressEmail?: boolean };
+type DecisionRecordOptions = RecordOptions & {
+  // F675: also bring the card's existing rows in line with who may rule it now.
+  reconcile?: boolean;
+  // F675: write a new row only for this person. A join can add only them.
+  onlyFor?: unknown;
+};
 type NeedsYouEmail = {
   _id: unknown; recipientUserId: unknown; title: string; detail: string;
   podName: string; actorName: string; podId: unknown;
@@ -708,7 +714,37 @@ export const recordActionApproval = async (row: any, displayName?: string | null
   }
 };
 
-export const recordDecision = async (decision: any, options: RecordOptions = {}): Promise<void> => {
+/**
+ * F675: a pending card's rows match who may rule it now. A member who no longer
+ * may (the owner of the agent that did the work, once a teammate joins; the
+ * fallback members, once a named decider is back) has their open row resolved
+ * as `membership`; a recipient whose row left that way gets it back. Only
+ * current members are touched: a member who left keeps their row as it was.
+ */
+const reconcileDecisionRows = async (
+  decisionId: unknown, memberIds: string[], recipientIds: string[],
+): Promise<void> => {
+  const sourceId = sourceKey('decision_request', decisionId);
+  const keep = new Set(recipientIds);
+  const lost = memberIds.filter((memberId) => !keep.has(memberId));
+  if (lost.length) {
+    await AttentionItem.updateMany(
+      { 'source.type': 'decision_request', 'source.id': sourceId, status: 'open', recipientUserId: { $in: lost } },
+      { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'membership' } },
+    );
+  }
+  if (recipientIds.length) {
+    await AttentionItem.updateMany(
+      {
+        'source.type': 'decision_request', 'source.id': sourceId, status: 'resolved', resolvedBy: 'membership',
+        recipientUserId: { $in: recipientIds },
+      },
+      { $set: { status: 'open' }, $unset: { resolvedAt: '', resolvedBy: '' } },
+    );
+  }
+};
+
+export const recordDecision = async (decision: any, options: DecisionRecordOptions = {}): Promise<void> => {
   try {
     const podId = decision?.podId;
     const id = decision?._id || decision?.id;
@@ -721,12 +757,14 @@ export const recordDecision = async (decision: any, options: RecordOptions = {})
     // every person in the pod is an owner, nobody is excluded and the card
     // goes to them as before (decisionOwnerRule).
     let excluded = new Set<string>();
+    let ownersKnown = true;
     if (isApprovalCard(decision)) {
       try {
         excluded = excludedOwners(decision, await cardOwners(decision), people.map((member) => String(member._id)));
       } catch (error) {
         // A failed owner read gives everyone the row: noisy, but the card
         // still reaches someone who can act. The ruling itself still checks.
+        ownersKnown = false;
         console.warn('[attention] decision owner lookup failed; asking every member:', (error as Error).message);
       }
     }
@@ -740,14 +778,24 @@ export const recordDecision = async (decision: any, options: RecordOptions = {})
     const present = members.filter((member: unknown) => namedIds.has(String((member as { _id?: unknown })?._id ?? member)));
     const deciderIds = present.length ? namedIds : new Set<string>();
     const noFallback = decision.deciderFallback === 'none' && namedIds.size > 0;
-    if (!present.length && noFallback) return;
-    const recipients = present.length ? present : members;
+    let recipients = members;
+    if (present.length) recipients = present;
+    else if (noFallback) recipients = [];
+    const recipientIds = recipients.map((member: unknown) => String((member as { _id?: unknown })?._id ?? member));
+    // F675: after a membership change. Skipped when the owners couldn't be
+    // read, so a failed read never hands the owner's row back.
+    if (options.reconcile && ownersKnown) {
+      await reconcileDecisionRows(id, people.map((member) => String(member._id)), recipientIds);
+    }
+    if (!recipients.length) return;
     const pod = await Pod.findById(podId).select('name').lean();
-    const installerId = await installerForAgent(decision.agentUserId, podId, decision.agentName, decision.instanceId);
+    // The installer only picks who is emailed, and a re-ask emails nobody.
+    const installerId = options.suppressEmail
+      ? null
+      : await installerForAgent(decision.agentUserId, podId, decision.agentName, decision.instanceId);
     // With named deciders the email goes to one of them: the installer if
     // they were named and are still in the pod, otherwise the first named
     // decider still in the pod.
-    const recipientIds = recipients.map((member: unknown) => String((member as { _id?: unknown })?._id ?? member));
     const firstDecider = (decision.deciders || [])
       .map((decider: any) => String(decider.userId))
       .find((deciderId: string) => recipientIds.includes(deciderId));
@@ -763,7 +811,10 @@ export const recordDecision = async (decision: any, options: RecordOptions = {})
       label: String(option.label), ...(option.description ? { description: String(option.description) } : {}),
       ...(option.recommended ? { recommended: true } : {}),
     }));
-    await recordForRecipients(recipients, {
+    const writeTo = options.onlyFor
+      ? recipients.filter((member: any) => String(member._id) === String(options.onlyFor))
+      : recipients;
+    await recordForRecipients(writeTo, {
       podId, kind: 'decision' as Kind, sourceType: 'decision_request' as SourceType, sourceId: sourceKey('decision_request', id),
       title: String(decision.title || 'Decision requested'), detail: compact(decision.question || decision.context, 1000),
       actorName: decision.agentName || undefined, actorUserId: decision.agentUserId || undefined,
@@ -787,14 +838,23 @@ const RECOMPUTE_DECISION_LIMIT = 200;
 
 /**
  * F675: a pending card's rows follow the pod's people. Rows are written when a
- * card is asked, so when someone leaves or is removed, a card that waited on
- * them (a named decider, or the teammate on a shared approval card) can wait on
- * people who were never told. This re-records each pending card in the pod.
- * Rows are upserts keyed on card and recipient (`$setOnInsert`), so anyone who
- * already holds one keeps it as it is, a resolved row stays resolved, and
- * nobody is emailed. Never throws; returns how many cards it re-recorded.
+ * card is asked, so a membership change can leave them wrong:
+ * - someone leaves or is removed, and a card that waited on them (a named
+ *   decider, or the teammate on a shared approval card) now waits on people
+ *   who were never told;
+ * - someone joins, and a card that falls back to any member now waits on them
+ *   too, while the owner of the agent that did the work may no longer rule an
+ *   approval card they held alone.
+ * This re-records each pending card in the pod, emailing nobody. Rows are
+ * upserts keyed on card and recipient (`$setOnInsert`), so anyone who already
+ * holds one keeps it as it is; a member who may no longer rule has their row
+ * resolved as `membership`, and gets it back if a later change returns the
+ * right (reconcileDecisionRows). On a join, `joinedUserId` limits new rows to
+ * the person who joined. Never throws; returns how many cards it re-recorded.
  */
-export const recomputeDecisionRowsForPod = async (podId: unknown): Promise<number> => {
+export const recomputeDecisionRowsForPod = async (
+  podId: unknown, { joinedUserId }: { joinedUserId?: unknown } = {},
+): Promise<number> => {
   try {
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     const DecisionRequest = require('../models/DecisionRequest');
@@ -803,7 +863,9 @@ export const recomputeDecisionRowsForPod = async (podId: unknown): Promise<numbe
     for (const card of pending) {
       // One at a time: each reads the pod's people and the card's owners.
       // eslint-disable-next-line no-await-in-loop
-      await recordDecision(card, { suppressEmail: true });
+      await recordDecision(card, {
+        suppressEmail: true, reconcile: true, ...(joinedUserId ? { onlyFor: joinedUserId } : {}),
+      });
     }
     return pending.length;
   } catch (error) {

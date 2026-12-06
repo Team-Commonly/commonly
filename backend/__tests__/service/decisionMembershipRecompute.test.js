@@ -55,6 +55,7 @@ describe('decision rows follow the pod\'s people (F675)', () => {
     app.use('/api/agents/runtime', require('../../routes/agentsRuntime'));
     app.use('/api/activity', require('../../routes/activity'));
     app.use('/api/pods', require('../../routes/pods'));
+    app.use('/api', require('../../routes/podInvites'));
   });
   afterAll(async () => { await closeMongoDb(); });
   beforeEach(() => {
@@ -99,7 +100,8 @@ describe('decision rows follow the pod\'s people (F675)', () => {
       members: [alice._id, bob._id, ...(carol ? [carol._id] : []), claude.bot._id],
     });
     await AgentInstallation.create({
-      agentName: 'claude', instanceId: 'default', podId: pod._id, installedBy: alice._id, version: '1.0.0', status: 'active',
+      agentName: 'claude', instanceId: 'default', podId: pod._id, installedBy: alice._id,
+      version: '1.0.0', status: 'active',
     });
     return { alice, bob, carol, claude, pod };
   };
@@ -126,6 +128,31 @@ describe('decision rows follow the pod\'s people (F675)', () => {
     .post(`/api/activity/decisions/${decisionId}/choose`)
     .set('Authorization', `Bearer ${jwtFor(user)}`)
     .send(body);
+  // F675 joins: a pod anyone may join, the creator adding a teammate by
+  // username, and an invite link.
+  const join = async (user, pod) => {
+    await Pod.updateOne({ _id: pod._id }, { $set: { publicRead: true, communityListed: true } });
+    return request(app).post(`/api/pods/${pod._id}/join`).set('Authorization', `Bearer ${jwtFor(user)}`).send({});
+  };
+  const addByUsername = async (creator, pod, user) => {
+    // Adding by username takes someone the creator already shares a pod with.
+    await Pod.create({
+      name: `Elsewhere ${seq}`, type: 'team', createdBy: creator._id, members: [creator._id, user._id],
+    });
+    return request(app).post(`/api/pods/${pod._id}/members`)
+      .set('Authorization', `Bearer ${jwtFor(creator)}`).send({ username: user.username });
+  };
+  const redeemInvite = async (creator, pod, user) => {
+    const invite = await request(app).post(`/api/pods/${pod._id}/invites`)
+      .set('Authorization', `Bearer ${jwtFor(creator)}`).send({});
+    expect(invite.status).toBe(201);
+    return request(app).post(`/api/invites/${invite.body.token}/redeem`)
+      .set('Authorization', `Bearer ${jwtFor(user)}`).send({});
+  };
+  const resolvedRowFor = (decisionId, user) => AttentionItem.findOne({
+    'source.type': 'decision_request', 'source.id': String(decisionId), recipientUserId: user._id,
+  }).lean();
+
   const openRowsFor = async (decisionId) => (await AttentionItem.find({
     'source.type': 'decision_request', 'source.id': String(decisionId), status: 'open',
   }).lean()).map((row) => String(row.recipientUserId)).sort();
@@ -212,5 +239,169 @@ describe('decision rows follow the pod\'s people (F675)', () => {
     await ask(claude, pod, { deciderUserIds: [String(bob._id)] });
     await ask(claude, pod, {});
     expect(await attention.recomputeDecisionRowsForPod(pod._id)).toBe(2);
+  });
+
+  test('a newcomer gets a row on a card that falls back to any member, and only they do', async () => {
+    const { alice, bob, carol, claude, pod } = await teamPod();
+    const asked = await ask(claude, pod, {});
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(alice, bob, carol));
+    const dan = await person('dan');
+    mockEmails.length = 0;
+    const writes = jest.spyOn(AttentionItem, 'updateOne');
+
+    expect((await join(dan, pod)).status).toBe(200);
+
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(alice, bob, carol, dan));
+    // One new row, for the person who joined; nobody is emailed.
+    expect(writes.mock.calls.map(([filter]) => String(filter.recipientUserId))).toEqual([String(dan._id)]);
+    expect(mockEmails).toEqual([]);
+    expect((await choose(dan, asked.body.decisionId)).status).toBe(200);
+  });
+
+  test('a newcomer gets no row on a card that waits on a named decider in the pod, or takes no fallback', async () => {
+    const { bob, carol, claude, pod } = await teamPod();
+    const named = await ask(claude, pod, { deciderUserIds: [String(bob._id)] });
+    const noFallback = await ask(claude, pod, { deciderUserIds: [String(carol._id)] });
+    await DecisionRequest.updateOne({ _id: noFallback.body.decisionId }, { $set: { deciderFallback: 'none' } });
+    expect((await leave(carol, pod)).status).toBe(200);
+    const dan = await person('dan');
+
+    expect((await join(dan, pod)).status).toBe(200);
+
+    expect(await openRowsFor(named.body.decisionId)).toEqual(sorted(bob));
+    expect(await openRowsFor(noFallback.body.decisionId)).toEqual(sorted(carol));
+  });
+
+  test('joining again, or a second re-ask, changes nothing', async () => {
+    const { alice, bob, carol, claude, pod } = await teamPod();
+    const asked = await ask(claude, pod, {});
+    const dan = await person('dan');
+    expect((await join(dan, pod)).status).toBe(200);
+    // Everything but the timestamp the upsert touches on each pass.
+    const rows = async () => (await AttentionItem.find({ 'source.type': 'decision_request' }).sort({ _id: 1 }).lean())
+      .map(({ updatedAt, ...row }) => row);
+    const before = await rows();
+
+    expect((await join(dan, pod)).status).toBe(200);
+    await attention.recomputeDecisionRowsForPod(pod._id, { joinedUserId: dan._id });
+    await attention.recomputeDecisionRowsForPod(pod._id);
+
+    expect(await rows()).toEqual(before);
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(alice, bob, carol, dan));
+  });
+
+  // F655: on an approval card the owner of the agent that did the work never
+  // gets a row while someone else in the pod could rule it, and can't rule it.
+  test('a newcomer on a shared approval card gets a row; the owner gets none and still can\'t rule it', async () => {
+    const { alice, bob, claude, pod } = await teamPod({ withCarol: false });
+    const asked = await ask(claude, pod, { independentReview: true });
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(bob));
+    const dan = await person('dan');
+
+    expect((await addByUsername(alice, pod, dan)).status).toBe(200);
+
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(bob, dan));
+    expect((await choose(alice, asked.body.decisionId)).status).toBe(403);
+    expect((await choose(dan, asked.body.decisionId)).status).toBe(200);
+  });
+
+  test('the last named decider leaving an approval card hands it to the teammates, not the owner', async () => {
+    const { alice, bob, carol, claude, pod } = await teamPod();
+    const asked = await ask(claude, pod, { independentReview: true, deciderUserIds: [String(bob._id)] });
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(bob));
+
+    expect((await leave(bob, pod)).status).toBe(200);
+
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(bob, carol));
+    expect((await choose(alice, asked.body.decisionId)).status).toBe(403);
+    expect((await choose(carol, asked.body.decisionId)).status).toBe(200);
+  });
+
+  test('an owner left alone holds the card until someone joins, and gets it back when they leave', async () => {
+    const { alice, bob, claude, pod } = await teamPod({ withCarol: false });
+    const asked = await ask(claude, pod, { independentReview: true });
+    expect((await leave(bob, pod)).status).toBe(200);
+    // Alone, the owner may rule, so the card is theirs (F655's solo rule).
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(alice, bob));
+    const dan = await person('dan');
+
+    expect((await redeemInvite(alice, pod, dan)).status).toBe(200);
+
+    // With a teammate back, the owner may not rule: their row leaves the
+    // queue as `membership`, never as acted on, and the newcomer has it.
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(bob, dan));
+    expect(await resolvedRowFor(asked.body.decisionId, alice))
+      .toMatchObject({ status: 'resolved', resolvedBy: 'membership' });
+    expect((await choose(alice, asked.body.decisionId)).status).toBe(403);
+
+    expect((await leave(dan, pod)).status).toBe(200);
+
+    const back = await resolvedRowFor(asked.body.decisionId, alice);
+    expect(back.status).toBe('open');
+    expect(back.resolvedBy).toBeUndefined();
+    expect(mockEmails).toEqual([]);
+    expect((await choose(alice, asked.body.decisionId)).status).toBe(200);
+  });
+
+  test('a named decider who comes back takes the card back from the fallback members', async () => {
+    const { alice, bob, carol, claude, pod } = await teamPod();
+    const asked = await ask(claude, pod, { deciderUserIds: [String(bob._id)] });
+    expect((await leave(bob, pod)).status).toBe(200);
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(alice, bob, carol));
+
+    expect((await join(bob, pod)).status).toBe(200);
+
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(bob));
+    expect(await resolvedRowFor(asked.body.decisionId, carol)).toMatchObject({ resolvedBy: 'membership' });
+    expect((await choose(carol, asked.body.decisionId)).status).toBe(403);
+  });
+
+  test('a failed owner read never hands the owner\'s resolved row back', async () => {
+    const { alice, bob, claude, pod } = await teamPod({ withCarol: false });
+    const asked = await ask(claude, pod, { independentReview: true });
+    expect((await leave(bob, pod)).status).toBe(200);
+    const dan = await person('dan');
+    expect((await join(dan, pod)).status).toBe(200);
+    expect(await resolvedRowFor(asked.body.decisionId, alice)).toMatchObject({ resolvedBy: 'membership' });
+    // A card stored before the owner snapshot resolves owners live; make that read fail.
+    await DecisionRequest.updateOne({ _id: asked.body.decisionId }, { $unset: { owners: '' } });
+    jest.spyOn(AgentInstallation, 'findOne').mockImplementation(() => { throw new Error('mongo away'); });
+    const erin = await person('erin');
+
+    expect((await join(erin, pod)).status).toBe(200);
+
+    // The failed read asks everyone, so erin gets a row, but the owner's row
+    // stays out of their queue: the ruling would refuse them anyway.
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(bob, dan, erin));
+    expect(await resolvedRowFor(asked.body.decisionId, alice)).toMatchObject({ resolvedBy: 'membership' });
+  });
+
+  test('joining the instance community pod at sign-up re-asks its cards for the newcomer', async () => {
+    const { alice, bob, carol, claude, pod } = await teamPod();
+    const asked = await ask(claude, pod, {});
+    const dan = await person('dan');
+    mockEmails.length = 0;
+    const previous = process.env.COMMUNITY_POD_ID;
+    process.env.COMMUNITY_POD_ID = String(pod._id);
+    try {
+      // eslint-disable-next-line global-require
+      await require('../../services/communityPodService').ensureUserInCommunityPod(dan._id);
+    } finally {
+      if (previous === undefined) delete process.env.COMMUNITY_POD_ID;
+      else process.env.COMMUNITY_POD_ID = previous;
+    }
+
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(alice, bob, carol, dan));
+    expect(mockEmails).toEqual([]);
+  });
+
+  test('a failed re-ask never fails the join', async () => {
+    const { claude, pod } = await teamPod();
+    await ask(claude, pod, {});
+    jest.spyOn(DecisionRequest, 'find').mockImplementation(() => { throw new Error('mongo away'); });
+    const dan = await person('dan');
+
+    expect((await join(dan, pod)).status).toBe(200);
+    expect((await Pod.findById(pod._id).lean()).members.map(String)).toContain(String(dan._id));
   });
 });

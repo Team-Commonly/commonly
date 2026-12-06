@@ -748,6 +748,11 @@ exports.joinPod = async (req: any, res: any) => {
       // F183: mirror into PG `pod_members` after the Mongo write. Best-effort;
       // a failure is logged and the join still answers from Mongo.
       await mirrorMemberAdded(String(pod._id), String(userId));
+      // F675: a card that falls back to any member now waits on them too.
+      // Never throws, emails nobody.
+      if (!(joiningUser?.isBot || joiningUser?.botType)) {
+        await attentionItemService.recomputeDecisionRowsForPod(pod._id, { joinedUserId: userId });
+      }
     }
 
     const updatedPod = await Pod.findById(id)
