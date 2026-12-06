@@ -17,6 +17,8 @@ import { DM_POD_TYPES_GUARD } from './agentIdentityService';
 import { deleteOpeningsFor } from '../repositories/recordChainRepository';
 import { deleteByoEventsFor } from './byoTelemetry';
 import { deleteUiEventsFor } from './usageEvents';
+import { soloPodIdsOf } from './soloPodService';
+import { deletePodCascade } from './podDeletionService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { pool } = require('../config/db-pg');
@@ -108,6 +110,27 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
   await DeviceAuthorization.deleteMany({ userId });
   await OAuthLoginState.deleteMany({ userId });
 
+};
+
+/**
+ * F718: the pods only they used go with them (soloPodService: no other person
+ * is a member or ever wrote there; agents don't count). Each goes through the
+ * same cascade as a pod delete, so their agents' User rows and memory stay and
+ * only the membership goes. A shared pod keeps their messages under the
+ * anonymous author (anonymizeChatAuthor). This runs before revokeOwnedAccess
+ * takes them out of their pods, so it finds the pods they joined as well as
+ * the ones they created; a retry after that finds the ones they created, and
+ * their DM pods, whose membership is kept. A pass that finishes is marked on
+ * the receipt and isn't repeated.
+ */
+const deleteSoloPods = async (userId: string): Promise<void> => {
+  const receipt = await AccountDeletion.findById(userId).select('soloPodsDeletedAt').lean();
+  if (receipt?.soloPodsDeletedAt) return;
+  for (const podId of await soloPodIdsOf(userId)) {
+    // eslint-disable-next-line no-await-in-loop
+    await deletePodCascade(podId);
+  }
+  await AccountDeletion.updateOne({ _id: userId }, { $set: { soloPodsDeletedAt: new Date() } });
 };
 
 const anonymizeChatAuthor = async (userId: string): Promise<void> => {
@@ -238,6 +261,8 @@ export const sweepAccountDeletions = async (): Promise<void> => {
       // must not hold back the rest, two of which remove credentials. Any
       // failure marks the receipt failed, and every later round retries it.
       const steps: Array<() => Promise<unknown>> = [
+        // Before revokeOwnedAccess removes their memberships (deleteSoloPods).
+        () => deleteSoloPods(userId),
         () => revokeOwnedAccess(userId),
         () => anonymizeChatAuthor(userId),
         // Receipts stay, so this round also catches a late line: an agent that
@@ -323,6 +348,13 @@ export const deleteOwnAccount = async (
   }
 
   await establishCleanupReceipt(user);
+  // Before revokeOwnedAccess removes their memberships. A failure here doesn't
+  // hold back the revocation; the sweep's next round tries again.
+  try {
+    await deleteSoloPods(userId);
+  } catch (error) {
+    console.warn('[account-deletion] solo pods not deleted yet:', (error as Error)?.name || 'Error');
+  }
   await revokeOwnedAccess(userId);
 
   await deleteOwnedUploads(userId);

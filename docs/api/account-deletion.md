@@ -42,9 +42,29 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   independent agent `User` identities, memory and pod memberships survive
   (ADR-001). Installations made by other humans remain active. Legacy agent
   tokens that carry no human ownership are not reclassified as the human's token.
+- **Pods only they used are deleted (F718)** through `deletePodCascade`, the same
+  cascade as a pod delete: the pod, its messages in both stores, its installations,
+  posts, assets and decision records. A pod counts when, besides the deleting
+  person, nobody who could be a person is a member (`Pod.members` or the PG
+  `pod_members` mirror) or ever wrote there (a PG or Mongo chat message other than
+  a system line, or a post). Only an id that resolves to an agent `User`
+  (`isBot`) is set aside. An unknown, deleted or non-ObjectId author counts as a
+  person, so a pod is deleted only on positive evidence that nobody else used it.
+  Agent `User` rows and memory stay; only their membership goes with the pod.
+  - `soloPodService.soloPodIdsOf` finds them by `createdBy` or membership, so the
+    pass runs before memberships are removed: in the delete request, and first in
+    each sweep round (an admin delete leaves all of it to the sweep).
+  - It stamps `soloPodsDeletedAt` on the receipt and runs once, so a pod that
+    becomes solo later, because the other person left, is never deleted by it.
+  - A failed pass in the request doesn't hold back revocation. The next sweep
+    tries again, but by then the memberships are gone, so it finds only pods they
+    created and DMs. A non-DM pod they only joined is then left for the backfill.
+  - Accounts deleted before this shipped need that separate backfill.
 - The deleted human is removed from ordinary pods' `Pod.members` and PG
-  `pod_members` mirror. Strict 1:1 `agent-room` and `agent-dm` pods retain both
-  historical member IDs in both stores; removing one would corrupt their shape.
+  `pod_members` mirror. A strict 1:1 `agent-room` or `agent-dm` pod whose other
+  member is an agent is deleted with the account (above). One whose other member
+  is a person retains both historical member IDs in both stores; removing one
+  would corrupt its shape.
   The deleted account cannot authenticate, its PG author is anonymized, and its
   owned runtime installations are paused. This preserves conversation history,
   not an active human account. Pods have no separate archive lifecycle field.
@@ -134,6 +154,10 @@ identity/memory continuity, token revocation, failed-cleanup retries and an
 upload that crosses deletion, including storage cleanup failure and a failed
 metadata save after the human row is gone. The positive OAuth case consumes a real one-time
 exchange code rather than constructing the accepted JWT claim in the fixture.
+`backend/__tests__/service/accountDeletionSoloPods.test.js` covers the pods only
+they used: what is deleted and what stays, each rule for who counts as another
+person, the sweep's pass for an admin delete, and a failed pass that the sweep
+finishes.
 
 ## Request quotas
 
