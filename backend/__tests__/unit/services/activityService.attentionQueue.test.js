@@ -154,15 +154,19 @@ describe('ActivityService.getDecisionQueue', () => {
     mockPodFind.mockReturnValue(chain([{ _id: 'pod-1', name: 'Current', members: ['member-1'] }]));
     mockDecisionCountDocuments.mockResolvedValue(1);
     const closedAt = new Date('2026-12-06T10:00:00Z');
-    mockDecisionFind.mockReturnValue(decisionChain([{
+    const sort = jest.fn();
+    mockDecisionFind.mockImplementation(() => ({ sort: (...args) => { sort(...args); return decisionChain(rows).sort(); } }));
+    const rows = [{
       _id: 'decision-2', podId: 'pod-1', status: 'closed', messageId: '44', threadRootId: '44',
       agentName: 'scout', title: 'Review the plan', question: 'Accept the plan?',
       options: [{ label: 'Accept' }, { label: 'Refuse' }],
       subject: { type: 'hand_back', id: 'hb-1', stage: 'plan' },
       closedAt, createdAt: new Date('2026-12-06T09:00:00Z'), updatedAt: closedAt,
-    }]));
+    }];
 
     const history = await ActivityService.getDecisionHistory('member-1', { podId: 'pod-1', includeClosed: true });
+    // Pages are stable: `_id` breaks ties between rows that share an updatedAt.
+    expect(sort).toHaveBeenCalledWith({ updatedAt: -1, _id: -1 });
     const asked = { podId: { $in: ['pod-1'] }, status: { $in: ['ruled', 'closed'] }, messageId: { $exists: true } };
     expect(mockDecisionFind).toHaveBeenCalledWith(asked);
     expect(mockDecisionCountDocuments).toHaveBeenCalledWith(asked);

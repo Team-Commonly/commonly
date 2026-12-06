@@ -609,8 +609,10 @@ class ActivityService {
     };
     const [count, rows] = await Promise.all([
       DecisionRequest.countDocuments(historyQuery),
+      // `_id` breaks ties, so a row never repeats or drops between pages that
+      // share an updatedAt (F711 made the set wider).
       DecisionRequest.find(historyQuery)
-        .sort({ updatedAt: -1 })
+        .sort({ updatedAt: -1, _id: -1 })
         .skip(offset)
         .limit(limit)
         .lean(),

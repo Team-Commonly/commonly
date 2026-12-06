@@ -798,11 +798,10 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       .filter((decision) => !pendingIds.has(String(decision.messageId)))
       .map(withRecord)
       .filter(([, decision]) => Boolean(decision.handBack));
-    // A closed card stays a card, closed, with its record when it has one. An
-    // open or ruled card for the same message comes later in the list, so it wins.
-    const closed = closedDecisions
-      .filter((decision) => !pendingIds.has(String(decision.messageId)))
-      .map(withRecord);
+    // A closed card stays a card, closed, with its record when it has one. The
+    // order below is the precedence: an open or ruled card for the same message
+    // comes later in the list, so it replaces the closed one.
+    const closed = closedDecisions.map(withRecord);
     return new Map([...closed, ...decisions.map(withRecord), ...ruled]);
   }, [decisions, settledHandBacks, closedDecisions, handBacks]);
 
