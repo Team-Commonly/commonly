@@ -574,6 +574,17 @@ describeTier1('hand-back loop on real Mongo + PostgreSQL (ADR-037 Phase 1)', () 
     expect((await record(id)).handbackOverdueAt).toBeNull();
   });
 
+  test('the overdue list leaves out a stage whose card is not attached, before its limit', async () => {
+    const waiting = (await sendPlan()).body.handBack;
+    const attached = (await sendPlan()).body.handBack;
+    // A window of their own, far back, so other tests' records stay out of it.
+    await pg.query('UPDATE hand_backs SET plan_decision_id = NULL, created_at = $2 WHERE id = $1',
+      [waiting.id, new Date('2001-01-05T00:00:00Z')]);
+    await pg.query('UPDATE hand_backs SET created_at = $2 WHERE id = $1', [attached.id, new Date('2001-01-06T00:00:00Z')]);
+    const listed = await repo.listOverdue('plan', new Date('2001-01-09T00:00:00Z'), new Date('2001-01-01T00:00:00Z'), 1);
+    expect(listed.map((row) => row.id)).toEqual([attached.id]);
+  });
+
   test('a result stamp lands only on the attempt it read', async () => {
     const { id } = await acceptedHandBack();
     const { handedBackAt } = await record(id);
