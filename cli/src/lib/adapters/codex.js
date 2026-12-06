@@ -452,9 +452,14 @@ const privatePublicHomesDeny = (ctx) => {
   }
 };
 
-const operatorCodexHome = (ctx) => ctx.env?.CODEX_HOME
-  || process.env.CODEX_HOME
-  || join(homedir(), '.codex');
+// A relative CODEX_HOME is resolved against the turn's folder, as
+// privateSourceCodexHome and the account guard (codexTurnCredential) resolve
+// it, so a public home's login link is absolute and names the file the guard
+// read, never a relative link that dangles from inside the public home.
+const operatorCodexHome = (ctx) => pathResolve(
+  ctx.cwd || process.cwd(),
+  ctx.env?.CODEX_HOME || process.env.CODEX_HOME || join(homedir(), '.codex'),
+);
 
 // F445: on Linux a private seat runs with a Codex home of its own, beside the
 // public ones, so the folder its shell can see holds no other session's logs,
@@ -504,17 +509,33 @@ export const privateCodexHomePath = (ctx) => {
 // path and leaves no auth.json, so a seat in a home of its own can't reach it.
 // Said once per process per home, at the first turn.
 const keyringLoginNoted = new Set();
-// TOML lets the key be quoted too ("cli_auth_credentials_store" = "keyring").
-const KEYRING_STORE = /^\s*(["']?)cli_auth_credentials_store\1\s*=\s*["'](?<store>keyring|auto)["']/m;
 // Only the keys above the first table header are the top level.
 const topLevelToml = (text) => text.split(/^\s*\[/m)[0];
+// The login store config.toml names at its top level: null when it names none
+// (Codex's file default), the name when the value is one of TOML's four string
+// forms on one line ("x", 'x', """x""", '''x'''), and 'unrecognized' for
+// anything else, such as a value split over lines or written with an escape,
+// which can't be shown to be the file store. TOML lets the key be quoted too
+// ("cli_auth_credentials_store" = "keyring").
+const STORE_KEY = /^\s*(["']?)cli_auth_credentials_store\1\s*=\s*(?<value>.*)$/m;
+const STORE_VALUE = /^(?<quote>"""|'''|"|')(?<store>[A-Za-z]+)\k<quote>\s*(?:#.*)?$/;
+const credentialsStore = (config) => {
+  const value = topLevelToml(config).match(STORE_KEY)?.groups?.value;
+  if (value === undefined) return null;
+  return value.trim().match(STORE_VALUE)?.groups?.store || 'unrecognized';
+};
+// Codex reads the keyring first under any store but the file one.
+const keyringCanWin = (config) => {
+  const store = credentialsStore(config);
+  return store !== null && store !== 'file';
+};
 const noteKeyringLogin = async (source, home) => {
   if (keyringLoginNoted.has(home)) return;
   keyringLoginNoted.add(home);
   if (await statOrNull(join(source, 'auth.json'))) return;
   const config = await readFile(join(source, 'config.toml'), 'utf8').catch(() => '');
-  const store = topLevelToml(config).match(KEYRING_STORE)?.groups?.store;
-  if (!store) return;
+  const store = credentialsStore(config);
+  if (store !== 'keyring' && store !== 'auto') return;
   process.stderr.write(`[codex] this agent runs from a Codex home of its own (${home}). Your config.toml `
     + `sets cli_auth_credentials_store = "${store}" and there is no auth.json to link, so a login kept in `
     + 'the keyring can\'t reach it. '
@@ -1239,8 +1260,15 @@ export const codexTurnCredential = async (ctx = {}) => {
   // As the spawn reads it: a relative CODEX_HOME is the turn's folder's, where
   // the spawned Codex resolves it, not this process's.
   const shared = privateSourceCodexHome(ctx, source);
+  const trust = normalizeSandboxTrust(ctx.environment?.sandbox)?.trust;
+  // A `workspace` seat's turn is placed public, on the shared home's login,
+  // whenever one of its pods isn't confirmed private (workspaceTurnPlacement),
+  // and Codex refuses any other turn of it at spawn. Attach refuses that trust
+  // for Codex, but `agent config --env` can still set it, so which home a turn
+  // reads is decided per turn, after this: the warning stays.
+  if (trust === 'workspace') return 'login';
   let own = null;
-  if (platform === 'linux' && normalizeSandboxTrust(ctx.environment?.sandbox)?.trust !== 'public'
+  if (platform === 'linux' && trust !== 'public'
     && !codexTrustedPerimeter(source) && ctx.hostUnconfined !== true) {
     try {
       own = privateCodexHomePath({ ...ctx, _platform: platform });
@@ -1259,7 +1287,7 @@ export const codexTurnCredential = async (ctx = {}) => {
       if (ABSENT.has(error?.code)) return '';
       throw error;
     });
-    return KEYRING_STORE.test(topLevelToml(config)) ? 'login' : 'key';
+    return keyringCanWin(config) ? 'login' : 'key';
   } catch {
     return 'login';
   }

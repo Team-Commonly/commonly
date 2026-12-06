@@ -201,9 +201,10 @@ For a wrapped Claude Code or Codex agent (the full contract is in
   recommends an API key or team plan. On an API key the CLI recognizes, it
   says nothing, since it already runs that way. For Codex that is an
   API-key `auth.json`, or `OPENAI_API_KEY` with no `auth.json`, either way
-  with no `keyring` or `auto` credential store in `config.toml` and no
+  with `config.toml` naming no credential store but `file` and no
   `CODEX_ACCESS_TOKEN` set. Otherwise Codex may sign in with the stored
-  login, so the line stays. A Codex agent on `CODEX_API_KEY` alone still gets
+  login, so the line stays, as it does for a Codex agent set to `workspace`
+  trust, whose turns can move to the shared login. A Codex agent on `CODEX_API_KEY` alone still gets
   it too, which costs one message.
 
 [a-consumer]: https://www.anthropic.com/legal/consumer-terms

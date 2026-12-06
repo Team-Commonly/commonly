@@ -130,6 +130,28 @@ describe('codexTurnCredential', () => {
     await expect(kind()).resolves.toBe('login');
   });
 
+  // TOML has four string forms. A store in any of them is read; a value the
+  // guard can't read (split over lines, an escape) can't be shown to be the
+  // file store, so it keeps the warning.
+  test('a store in any of TOML\'s string forms is read, and one it can\'t read is a login', async () => {
+    write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
+    for (const store of ['"""keyring"""', "'''auto'''", "'keyring'", '"auto"   # a comment']) {
+      write('config.toml', `cli_auth_credentials_store = ${store}\n`);
+      // eslint-disable-next-line no-await-in-loop
+      await expect(kind()).resolves.toBe('login');
+    }
+    for (const store of ['"""file"""', "'''file'''", "'file'", '"file" # kept in auth.json']) {
+      write('config.toml', `cli_auth_credentials_store = ${store}\n`);
+      // eslint-disable-next-line no-await-in-loop
+      await expect(kind()).resolves.toBe('key');
+    }
+    for (const store of ['"""\nauto"""', '"\\u0061uto"', 'keyring']) {
+      write('config.toml', `cli_auth_credentials_store = ${store}\n`);
+      // eslint-disable-next-line no-await-in-loop
+      await expect(kind()).resolves.toBe('login');
+    }
+  });
+
   test('a config.toml that can\'t be read is a login, and a missing one is no store', async () => {
     write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
     await expect(kind()).resolves.toBe('key');
@@ -192,6 +214,17 @@ describe('codexTurnCredential', () => {
       await expect(codexTurnCredential(ctx)).resolves.toBe('key');
       fs.symlinkSync(path.join(home, 'auth.json'), path.join(own, 'auth.json'));
       await expect(codexTurnCredential(ctx)).resolves.toBe('key');
+    });
+
+    // A workspace seat's turn moves to the shared home's login whenever a pod
+    // isn't confirmed private, so its own home's key can't settle it.
+    test('a workspace seat keeps the warning, though its own home holds a key', async () => {
+      writeOwn('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
+      write('auth.json', JSON.stringify({ auth_mode: 'chatgpt' }));
+      await expect(codexTurnCredential(ctx)).resolves.toBe('key');
+      await expect(codexTurnCredential({ ...ctx, environment: { sandbox: { trust: 'workspace' } } })).resolves.toBe('login');
+      await expect(codexTurnCredential({ ...ctx, platform: 'darwin', environment: { sandbox: { trust: 'workspace' } } }))
+        .resolves.toBe('login');
     });
 
     test('a public seat runs from the shared home, so its key counts', async () => {
