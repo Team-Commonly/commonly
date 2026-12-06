@@ -927,6 +927,43 @@ describe('the owner-only cue on a login', () => {
     expect(promptOf(failed)).toContain(loginCue('Claude Code'));
   });
 
+  // The guard admitted a teammate's item because the seat is on a key. A cue
+  // read that then fails keeps that answer: telling the turn it answers only
+  // its owner would have the model decline the request the guard let in.
+  test('a cue read that fails after the guard admitted a teammate on a key leaves the turn unlabeled', async () => {
+    const readsThenFails = () => {
+      let reads = 0;
+      const turnCredential = async () => {
+        reads += 1;
+        if (reads === 1) return 'key';
+        throw new Error('unreadable');
+      };
+      return { turnCredential, reads: () => reads };
+    };
+    for (const adapterName of ['claude', 'codex']) {
+      const credential = readsThenFails();
+      // eslint-disable-next-line no-await-in-loop
+      const out = await run({ events: [mention({ pod: TEAM })], adapterName, turnCredential: credential.turnCredential });
+      expect(credential.reads()).toBe(2);
+      expect(out.spawn).toHaveBeenCalledTimes(1);
+      expect(promptOf(out)).not.toContain('which is theirs alone');
+      fs.rmSync(path.join(sessionsTmpDir, '.commonly'), { recursive: true, force: true });
+    }
+  });
+
+  // A cue read that works wins over the guard's: a seat its owner moved to a
+  // login since the guard read runs this turn on the login, so it is told.
+  test('a cue read that finds a login after the guard admitted on a key tells the turn', async () => {
+    let reads = 0;
+    const out = await run({
+      events: [mention({ pod: TEAM })],
+      turnCredential: async () => { reads += 1; return reads === 1 ? 'key' : 'login'; },
+    });
+    expect(reads).toBe(2);
+    expect(out.spawn).toHaveBeenCalledTimes(1);
+    expect(promptOf(out)).toContain(loginCue('Claude Code'));
+  });
+
   // After the provider refuses a batch's content, each item runs as its own
   // turn, and each of those is told too.
   test('each item run alone after a content refusal carries it', async () => {

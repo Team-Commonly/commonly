@@ -2819,7 +2819,9 @@ export const performRun = ({
     // F685: in an open pod the owner's turn can still read a stranger's words
     // through its tools, so it is told whose requests it acts on. A seat on a
     // login is told so in every pod (F700).
-    const ownerCue = ownerOnlyCue({ adapterName: adapter.name, facts: accountFacts, credential: await cueCredential() });
+    const ownerCue = ownerOnlyCue({
+      adapterName: adapter.name, facts: accountFacts, credential: await cueCredential(accountFacts?.credential || null),
+    });
 
     // Snapshot the pod's recent messages so that, after the spawn, we can
     // tell whether the agent posted itself via commonly_post_message. If it
@@ -4226,7 +4228,16 @@ export const performRun = ({
   };
   // F701: the credential the owner-only cue words itself by. Only a claude or
   // codex seat has one; any other adapter gets no cue, so it reads nothing.
-  const cueCredential = async () => (ACCOUNT_BOUND_ADAPTERS.has(adapter.name) ? readSeatCredential() : null);
+  // `admitted` is what the guard read for someone else's item this turn
+  // carries, which is a key by construction, since a login refuses it. A cue
+  // read that fails keeps it, so a turn admitted on a key is never told it
+  // answers only its owner. With nothing admitted, a failed read is a login.
+  const cueCredential = async (admitted = null) => {
+    if (!ACCOUNT_BOUND_ADAPTERS.has(adapter.name)) return null;
+    let failed = false;
+    const credential = await readSeatCredential(() => { failed = true; });
+    return failed && admitted ? admitted : credential;
+  };
 
   // F662: a claude or codex seat runs every turn on its owner's own login or
   // key (lib/account-use-guard.js). Judges each event before anything spawns:
@@ -4952,7 +4963,9 @@ export const performRun = ({
       },
     };
     // F701: read once for this batch's prompts.
-    const seatCredential = await cueCredential();
+    const seatCredential = await cueCredential(
+      entries.filter(inThisTurn).map((entry) => entry.accountFacts?.credential).find(Boolean) || null,
+    );
     // One item, run as its own turn. Used only after the provider refused a
     // batch's content: a composite turn cannot say WHICH item was refused, and
     // refusing them all would swallow the ordinary items with the flagged one.
