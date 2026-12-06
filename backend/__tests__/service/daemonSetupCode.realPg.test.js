@@ -87,6 +87,7 @@ real('the setup-code store on real PostgreSQL (F693)', () => {
       if (String(text).startsWith('SELECT code FROM daemon_setup_codes')) await bothReadFirst();
       return result;
     };
+    const bothReadInMint = barrier(2);
     let enteredMint = 0;
     let arrived = 0;
     let openGate;
@@ -105,12 +106,20 @@ real('the setup-code store on real PostgreSQL (F693)', () => {
           // Read first, then count: each transaction's read has run before
           // either goes on, so neither can see the other's commit.
           const result = await realQuery(text, values);
+          if (withoutLock) {
+            // Nothing holds the second back, so the first waits for its read
+            // however slow it is, and a deadline fails the test rather than
+            // letting the first go on: one that commits before the second
+            // reads hands it the same code, a valid schedule this control
+            // must not fail on. Both read no code, and both store one.
+            await bothReadInMint();
+            return result;
+          }
           arrived += 1;
           if (arrived >= 2) openGate();
-          // The first waits for the second to finish its read, or 500 ms. With
-          // the lock the second is held before it and never reads in time, so
-          // the first goes on after the 500 ms; without it both read no code,
-          // and both store one.
+          // With the lock the second is held before its read until the first
+          // commits, so it never reads in time: the first waits for it, or
+          // 500 ms, then goes on.
           await Promise.race([gate, new Promise((resolve) => { setTimeout(resolve, 500); })]);
           return result;
         }
