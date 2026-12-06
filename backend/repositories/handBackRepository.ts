@@ -156,6 +156,13 @@ export const deleteUnposted = async (id: string): Promise<void> => {
   );
 };
 
+/** F714: a deleted pod's records go with it. Without a store there is nothing to delete. */
+export const deleteForPod = async (podId: string): Promise<void> => {
+  const pool = loadPool();
+  if (!pool || typeof podId !== 'string' || !podId) return;
+  await pool.query('DELETE FROM hand_backs WHERE pod_id = $1', [podId]);
+};
+
 export const findById = async (id: string): Promise<HandBackRecord | null> => {
   const pool = loadPool();
   if (!pool || typeof id !== 'string' || !id) return null;
@@ -455,12 +462,14 @@ export const attachHandbackDecision = async (
 };
 
 export default {
-  isAvailable, insertPlan, deleteUnposted, findById, findByIds, findBySupersedes, listForPod, listForReconcile,
+  isAvailable, insertPlan, deleteUnposted, deleteForPod, findById, findByIds, findBySupersedes, listForPod,
+  listForReconcile,
   listReceivedPending, listOverdue, stampOverdue, addOverdueTold, findAnyByIds,
   markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
 };
 module.exports = {
-  isAvailable, insertPlan, deleteUnposted, findById, findByIds, findBySupersedes, listForPod, listForReconcile,
+  isAvailable, insertPlan, deleteUnposted, deleteForPod, findById, findByIds, findBySupersedes, listForPod,
+  listForReconcile,
   listReceivedPending, listOverdue, stampOverdue, addOverdueTold, findAnyByIds,
   markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
 };

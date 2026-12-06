@@ -295,6 +295,17 @@ time, the requester and the reviewer are each told once, and the record says whe
 Not in this amendment: telling the author agent (a new `AgentEvent` type), repeat reminders, and
 closing a card automatically.
 
+**A deleted pod takes its records with it (F714).** `deletePodCascade`
+(`backend/services/podDeletionService.ts`) deletes the pod's `hand_backs` rows, its decision cards and
+the attention rows raised in it, along with its messages. Before this, they outlived the pod, with
+nothing left that could show or close them. The one attention row it keeps is an agent's spend-cap row
+(`source.type: 'spend_cap'`). A hosted agent has one such row a day, moved to whichever pod the last cap
+hit was in, and its email goes out only when it is first written, so deleting it would send that day's
+email again. The synthetic-account purge's pod pass skips spend-cap rows too, so the two paths agree; a
+row addressed to the purged account still goes with that account's own rows. Tests:
+`backend/__tests__/service/podDeletionRemovesDecisions.test.js`, and
+`backend/__tests__/service/handBackDeleteForPod.realPg.test.js` for the hand-back delete on real Postgres.
+
 ## 4. The reviewer rule
 
 The reviewer is one named person who is:
