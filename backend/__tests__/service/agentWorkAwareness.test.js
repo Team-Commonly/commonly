@@ -36,9 +36,10 @@ const Observation = require('../../models/AgentRuntimeObservation');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const { hash } = require('../../utils/secret');
 const agentWorkState = require('../../services/agentWorkState');
+const runtimeIdentityOwnership = require('../../services/runtimeIdentityOwnership');
 
 const {
-  normalizeWorkReport, workSharingForReport, projectWorkSharing, WORK_RECORD_TTL_MS,
+  normalizeWorkReport, workSharingForReport, projectWorkSharing, giverOwnsAgent, WORK_RECORD_TTL_MS,
 } = agentWorkState;
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
 
@@ -202,9 +203,11 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
         scopes: ['machine:heartbeat', 'agents:adopt'],
       });
       await User.updateOne({ _id: claude.bot._id }, { $set: { 'botMetadata.machineId': newMachine } });
-      const spawn = await request(app).post('/api/agents/runtime/observation').set('Authorization', `Bearer ${newDaemon}`)
+      const spawn = await request(app).post('/api/agents/runtime/observation')
+        .set('Authorization', `Bearer ${newDaemon}`)
         .send({
-          agentName: claude.name, instanceId: 'default', event: 'spawn', harness: 'codex', version: null, model: null, effort: null,
+          agentName: claude.name, instanceId: 'default', event: 'spawn', harness: 'codex',
+          version: null, model: null, effort: null,
         });
       expect(spawn.status).toBe(200);
       expect((await Observation.findOne({ agentUserId: claude.bot._id }).lean()).machineId).toBe(newMachine);
@@ -534,6 +537,47 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
     expect(await workOf(bob, pod, claude)).toBeDefined();
   });
 
+  // ...and while they still own the agent: once someone else has installed it
+  // too, both owner routes refuse its first installer, so the grant couldn't
+  // be withdrawn either.
+  test('consent pauses while someone else also holds the agent, and stands again once that is gone', async () => {
+    const { alice, bob, claude, pod } = await team();
+    await share(alice, claude, pod, 'files');
+    await report(claude, pod, tree());
+    expect(await workOf(bob, pod, claude)).toBeDefined();
+
+    const theirs = await privatePod(bob, [bob, claude.bot]);
+    await install(claude, theirs, bob);
+    expect((await sharing(alice, claude)).status).toBe(403);
+    expect(await workOf(bob, pod, claude)).toBeUndefined();
+    expect((await report(claude, pod, tree(['src/other.ts']))).status).toBe(403);
+    expect((await stored(claude)).paths).toEqual(['src/auth.ts', 'src/login.ts']);
+    expect(await workSharingForReport(claude.name, 'default', String(pod._id))).toBeNull();
+    expect((await projectWorkSharing(alice._id)).size).toBe(0);
+
+    await AgentInstallation.uninstall(claude.name, theirs._id, 'default');
+    expect((await sharing(alice, claude)).status).toBe(200);
+    expect((await report(claude, pod, tree())).status).toBe(200);
+    expect(await workOf(bob, pod, claude)).toBeDefined();
+    expect((await projectWorkSharing(alice._id)).size).toBe(1);
+  });
+
+  describe('the giver\'s ownership read', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    test('a failed read pauses consent, and one request asks once per agent and giver', async () => {
+      const { alice, claude } = await team();
+      const owns = jest.spyOn(runtimeIdentityOwnership, 'ownsRuntimeIdentity');
+      owns.mockRejectedValueOnce(new Error('read failed'));
+      expect(await giverOwnsAgent(claude.name, 'default', { setBy: alice._id })).toBe(false);
+      const memo = new Map();
+      expect(await giverOwnsAgent(claude.name, 'default', { setBy: alice._id }, memo)).toBe(true);
+      expect(await giverOwnsAgent(claude.name.toUpperCase(), undefined, { setBy: alice._id }, memo)).toBe(true);
+      expect(owns).toHaveBeenCalledTimes(2);
+      expect(await giverOwnsAgent(claude.name, 'default', {})).toBe(false);
+    });
+  });
+
   test('an instance id stored in another case is still the owner\'s to set', async () => {
     const alice = await person('alice');
     seq += 1;
@@ -608,10 +652,14 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
     afterEach(() => jest.restoreAllMocks());
 
     test.each([
-      ['an uninstall', false],
-      ['an uninstall and a reinstall', true],
-    ])('a consent write that loses the race to %s stores nothing', async (_label, reinstall) => {
+      ['an uninstall', false, false],
+      ['an uninstall and a reinstall', true, false],
+      ['an uninstall of a row from before the generation', false, true],
+      ['an uninstall and a reinstall of a row from before the generation', true, true],
+    ])('a consent write that loses the race to %s stores nothing', async (_label, reinstall, legacy) => {
       const { alice, claude, pod } = await team();
+      const unsetGeneration = { $unset: { installGeneration: '' } };
+      if (legacy) await AgentInstallation.collection.updateOne({ podId: pod._id }, unsetGeneration);
       raceThePut(async () => {
         await AgentInstallation.uninstall(claude.name, pod._id, 'default');
         if (reinstall) {
@@ -627,9 +675,25 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect(row.status).toBe(reinstall ? 'active' : 'uninstalled');
       expect(row.workSharing).toBeUndefined();
       if (!reinstall) {
-        await AgentInstallation.upsert(claude.name, pod._id, { version: '1.0.0', installedBy: alice._id, instanceId: 'default' });
+        await AgentInstallation.upsert(claude.name, pod._id, {
+          version: '1.0.0', installedBy: alice._id, instanceId: 'default',
+        });
         expect((await AgentInstallation.findOne({ podId: pod._id }).lean()).workSharing).toBeUndefined();
       }
+    });
+
+    // A save of the document between the write's read and its write can store
+    // the schema's default 0 on a row that had no generation; nothing was
+    // uninstalled, so the write still lands.
+    test('a row from before the generation takes the write when a save stores the default meanwhile', async () => {
+      const { alice, claude, pod } = await team();
+      await AgentInstallation.collection.updateOne({ podId: pod._id }, { $unset: { installGeneration: '' } });
+      raceThePut(async () => {
+        await AgentInstallation.collection.updateOne({ podId: pod._id }, { $set: { installGeneration: 0 } });
+      });
+      const res = await share(alice, claude, pod, 'files');
+      expect(res.status).toBe(200);
+      expect((await AgentInstallation.findOne({ podId: pod._id }).lean()).workSharing.mode).toBe('files');
     });
 
     test('every uninstall and every return from uninstalled moves the generation', async () => {
@@ -638,13 +702,17 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect(await generation()).toBe(0);
       await AgentInstallation.uninstall(claude.name, pod._id, 'default');
       expect(await generation()).toBe(1);
-      await AgentInstallation.upsert(claude.name, pod._id, { version: '1.0.0', installedBy: alice._id, instanceId: 'default' });
+      await AgentInstallation.upsert(claude.name, pod._id, {
+        version: '1.0.0', installedBy: alice._id, instanceId: 'default',
+      });
       expect(await generation()).toBe(2);
       const row = await AgentInstallation.findOne({ podId: pod._id });
       row.status = 'uninstalled';
       await row.save();
       expect(await generation()).toBe(3);
-      await AgentInstallation.install(claude.name, pod._id, { version: '1.0.0', installedBy: alice._id, instanceId: 'default' });
+      await AgentInstallation.install(claude.name, pod._id, {
+        version: '1.0.0', installedBy: alice._id, instanceId: 'default',
+      });
       expect(await generation()).toBe(4);
       await AgentInstallation.updateMany({ podId: pod._id }, { $set: { status: 'uninstalled' } });
       expect(await generation()).toBe(5);
@@ -709,6 +777,7 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       });
       expect(normalizeWorkReport(tree(['deep/one.ts'], { repo: 'gitlab.example.com/group/sub/name' })).repo)
         .toBe('gitlab.example.com/group/sub/name');
+      expect(normalizeWorkReport(tree([], { branch: 'fix/me@home' })).branch).toBe('fix/me@home');
       expect(normalizeWorkReport(tree([], { headSha: 'b'.repeat(64), branch: 'release/v1.2_rc-3' }))).toMatchObject({
         headSha: 'b'.repeat(64), branch: 'release/v1.2_rc-3',
       });
@@ -756,6 +825,7 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       ['a branch with a reflog suffix', { branch: 'main@{1}' }],
       ['a branch component starting with a dot', { branch: 'feature/.hidden' }],
       ['a branch component ending .lock', { branch: 'feature.lock/topic' }],
+      ['a branch named @ alone', { branch: '@' }],
       ['a negative untracked count', { untrackedCount: -1 }],
       ['paths that aren\'t a list', { paths: 'src/a.ts' }],
     ])('refuses %s', (_label, change) => {

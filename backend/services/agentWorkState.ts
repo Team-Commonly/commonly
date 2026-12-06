@@ -69,6 +69,31 @@ export const consentStands = (
   return Boolean(giver) && (pod!.members || []).some((member) => memberIdOf(member) === giver);
 };
 
+/**
+ * The second half of the same rule: the giver still owns the agent's runtime
+ * identity. While someone else holds an installation of it, the owner routes
+ * refuse its first installer too (work-sharing.ts), so the giver couldn't see
+ * or withdraw the grant. It stands again once ownership is whole. A failed
+ * read pauses it. `memo` lets one request ask once per agent and giver.
+ */
+export const giverOwnsAgent = (
+  agentName: unknown,
+  instanceId: unknown,
+  workSharing: { setBy?: unknown } | null | undefined,
+  memo: Map<string, Promise<boolean>> = new Map(),
+): Promise<boolean> => {
+  const giver = workSharing?.setBy ? String(workSharing.setBy) : '';
+  if (!giver || typeof agentName !== 'string' || !agentName) return Promise.resolve(false);
+  const name = agentName.toLowerCase();
+  const instance = typeof instanceId === 'string' && instanceId ? instanceId.toLowerCase() : 'default';
+  const key = `${name}\u0000${instance}\u0000${giver}`;
+  if (!memo.has(key)) {
+    memo.set(key, ownsRuntimeIdentity(giver, name, instance)
+      .then((ownership) => ownership.owned === true, () => false));
+  }
+  return memo.get(key)!;
+};
+
 export type WorkReport = {
   repo: string | null;
   branch: string | null;
@@ -85,8 +110,10 @@ const DOTS_ONLY = /^\.+$/;
 const HEAD_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 // What `git check-ref-format` refuses in a branch name, so `branch` can only
 // be a branch: never a sentence shown to the pod (§3, "free text of any kind").
-// That includes, in any `/` component, a leading `.` or a `.lock` ending.
-const NOT_IN_A_REF = /[\s~^:?*[\\]|\.\.|@\{|\/\/|^[-/.]|[/.]$|\.lock$|\/\.|\.lock\//;
+// That includes, in any `/` component, a leading `.` or a `.lock` ending, and
+// a branch named `@` alone (a hand-written HEAD can name it). The wrapper's
+// copy (cli work-state.js) must refuse no less than this, or its reports drop.
+const NOT_IN_A_REF = /[\s~^:?*[\\]|\.\.|@\{|\/\/|^[-/.]|[/.]$|\.lock$|\/\.|\.lock\/|^@$/;
 // The names git-readonly.js keeps out of reach at any depth. A path naming
 // one is never stored, whatever the wrapper sent.
 const ENV_FILE_SEGMENT = /^\.env(\..*)?$/i;
@@ -173,6 +200,7 @@ export const workSharingForReport = async (
     Pod.findById(podKey).select('type publicRead communityListed joinPolicy members').lean(),
   ]);
   if (!installation || !consentStands(installation.workSharing, pod as never)) return null;
+  if (!(await giverOwnsAgent(name, instance, installation.workSharing))) return null;
   return installation.workSharing!.mode as 'branch' | 'files';
 };
 
@@ -202,12 +230,18 @@ export const attachWorkRecords = async ({ pod, podId, callerId, candidates }: {
   candidates: WorkCandidate[];
 }): Promise<void> => {
   if (!podCarriesWork(pod) || !(pod.members || []).some((member) => String(member) === callerId)) return;
-  const sharing = candidates.filter(({ installation, bot }) => (
+  const consenting = candidates.filter(({ installation, bot }) => (
     consentStands(installation.workSharing, pod) && bot?._id
   ));
-  if (!sharing.length) return;
+  if (!consenting.length) return;
   const caller = await User.findById(callerId).select('isBot').lean() as { isBot?: boolean } | null;
   if (!caller || caller.isBot) return;
+  const memo = new Map<string, Promise<boolean>>();
+  const owned = await Promise.all(consenting.map(({ installation }) => (
+    giverOwnsAgent(installation.agentName, installation.instanceId, installation.workSharing, memo)
+  )));
+  const sharing = consenting.filter((_candidate, index) => owned[index]);
+  if (!sharing.length) return;
   const observations = await AgentRuntimeObservation.find({ agentUserId: { $in: sharing.map(({ bot }) => bot!._id) } })
     .select('agentUserId machineId work').lean() as Array<{ agentUserId: unknown; machineId?: string; work?: any }>;
   const byAgent = new Map(observations.map((observation) => [String(observation.agentUserId), observation]));
@@ -296,8 +330,15 @@ export const projectWorkSharing = async (
   const pods = await Pod.find({ _id: { $in: installations.map(({ podId }) => podId) } })
     .select('type publicRead communityListed joinPolicy members').lean();
   const podById = new Map(pods.map((pod: { _id: unknown }) => [String(pod._id), pod]));
-  installations.forEach(({ agentName, instanceId, podId, workSharing }) => {
-    if (!consentStands(workSharing, podById.get(String(podId)) as never)) return;
+  const standing = installations.filter(({ podId, workSharing }) => (
+    consentStands(workSharing, podById.get(String(podId)) as never)
+  ));
+  const memo = new Map<string, Promise<boolean>>();
+  const owned = await Promise.all(standing.map(({ agentName, instanceId, workSharing }) => (
+    giverOwnsAgent(agentName, instanceId, workSharing, memo)
+  )));
+  standing.forEach(({ agentName, instanceId, podId, workSharing }, index) => {
+    if (!owned[index]) return;
     const key = seatEnvironmentKey(agentName, instanceId);
     projected.set(key, { ...(projected.get(key) || {}), [String(podId)]: workSharing!.mode as 'branch' | 'files' });
   });

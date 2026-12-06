@@ -114,11 +114,14 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     // Only onto the install this request checked: an uninstall moves the
     // generation, and so does a return from uninstalled, which keeps the _id
     // and the 'active' status. A write that lost that race stores nothing.
+    // A row from before the generation has none, and any later save can store
+    // the default 0 without an uninstall (which always takes it to 1 or more),
+    // so missing and 0 match each other.
     const generation = installation.installGeneration;
     const written = await AgentInstallation.updateOne({
       _id: installation._id,
       status: 'active',
-      installGeneration: generation === undefined ? { $exists: false } : generation,
+      installGeneration: generation ? generation : { $in: [null, 0] },
     }, {
       $set: { workSharing: { mode, setBy: (req as any).user.id, setAt: new Date() } },
     });

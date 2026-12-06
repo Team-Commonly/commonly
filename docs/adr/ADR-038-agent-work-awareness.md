@@ -361,10 +361,15 @@ What the code settles that the sections above leave to it:
 
   `off` is always allowed. `ownsRuntimeIdentity` doesn't count `agent-room` or `agent-dm` rows, so an
   owner whose only rows are those gets the 403 before the DM rule's 409.
-- **Consent stands only while its giver is in the pod.** The report gate, the pod read and the
-  wrapper's projection all ask `consentStands`: the mode is on, the pod carries work, and the person
-  who set the mode is still a member. An owner who leaves the pod can't see it in their list any
-  more, so they couldn't withdraw a grant left running there. It stands again if they come back.
+- **Consent stands only while its giver is in the pod and still owns the agent.** The report gate,
+  the pod read and the wrapper's projection all ask `consentStands` (the mode is on, the pod carries
+  work, and the person who set the mode is still a member) and then `giverOwnsAgent`
+  (`ownsRuntimeIdentity` for that person). An owner who leaves the pod can't see it in their list
+  any more, and one whose agent someone else has also installed gets 403 from both owner routes, so
+  in either case they couldn't withdraw a grant left running there. It stands again once they're
+  back in the pod or the other installation is gone. A failed ownership read pauses it. Members who
+  joined while it was paused aren't told when it stands again; the pod is still invite-only and
+  private, and the owner sees the mode again in their list.
 - **The report.** A `work` report answers 403 `work_report_refused` for any §4 refusal, and 400
   `invalid_work_report` when the normalizer drops it. A dropped report also clears the stored record,
   because each report overwrites it.
@@ -394,7 +399,13 @@ What the code settles that the sections above leave to it:
   `findOneAndUpdate` whose update document sets it (the `uninstall` static and the bulk update when a
   pod is deleted go through these). An update pipeline, `bulkWrite`, `replaceOne` or a write to the
   raw collection skips the hook. So `install` and `upsert` reset `workSharing` and move the
-  generation again whenever they bring back an uninstalled row.
+  generation again whenever they bring back an uninstalled row. One other write brings a row back
+  without either: the Claude Code session attach (`routes/registry/admin.ts`) upserts
+  `status: 'active'` on any existing row. It relies on the uninstall having gone through a hooked
+  call, which every uninstall in the code does today.
+  - A row written before the generation existed has none. The owner's write then matches a missing
+    or `0` generation, because a later save of the document can store the schema's default `0`
+    without anything being uninstalled; an uninstall always takes it to `1` or more.
 
 ## 7. Acknowledged unknowns
 
