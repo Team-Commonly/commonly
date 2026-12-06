@@ -56,7 +56,15 @@ export const recordRuntimeObservation = async (req: Request, res: Response): Pro
  * so these checks are what keep a forgery to things about the agent itself, in
  * a pod its owner opened. `work: null` (no repo found) clears the record, and
  * so does a report the normalizer drops, so a stale record never outlives a
- * bad one. Under `branch`, paths are never stored.
+ * bad one. Under `branch`, paths are never stored. The record carries the
+ * computer that sent it, so a move to another computer hides it.
+ *
+ * The mode is read before the write and again after it. A mode change that
+ * lands between the two has run its own cleanup before this write, so it
+ * can't see this record; the second read sees the change and does that
+ * cleanup here. A change after the second read cleans up after this write
+ * itself. Either way, a report that read `files` never leaves paths behind a
+ * narrowing, or a record behind `off`.
  */
 const recordWorkReport = async (
   res: Response, agentUserId: unknown, machineId: unknown, body: Record<string, any>, now: Date,
@@ -77,9 +85,19 @@ const recordWorkReport = async (
     $set: {
       machineId,
       lastSeenAt: now,
-      work: { ...rest, ...(mode === 'files' ? { paths, pathsTruncated } : {}), podId: body.podId, receivedAt: now },
+      work: {
+        ...rest, ...(mode === 'files' ? { paths, pathsTruncated } : {}), podId: body.podId, machineId, receivedAt: now,
+      },
     },
     $setOnInsert: { connectedAt: now },
   }, { upsert: true });
+  const after = await workSharingForReport(body.agentName, instanceId, body.podId);
+  if (after !== mode && after !== 'files') {
+    // Only this report's record: a newer one may have landed since.
+    await AgentRuntimeObservation.updateOne(
+      { agentUserId, 'work.receivedAt': now, 'work.podId': body.podId },
+      after ? { $unset: { 'work.paths': 1, 'work.pathsTruncated': 1 } } : { $unset: { work: 1 } },
+    );
+  }
   return res.json({ recorded: true });
 };

@@ -254,6 +254,8 @@ export interface IAgentInstallationRegistry extends Document {
   githubIssueWrite: boolean;
   /** ADR-038: whether this pod's members see where the agent is working; see agentWorkState. */
   workSharing?: { mode: 'off' | 'branch' | 'files'; setBy?: Types.ObjectId; setAt?: Date };
+  /** ADR-038: moves on every uninstall and every return from uninstalled; see workSharing. */
+  installGeneration?: number;
   createdAt: Date;
   updatedAt: Date;
   recordUsage(tokens?: number): Promise<IAgentInstallationRegistry>;
@@ -338,6 +340,11 @@ const AgentInstallationSchema = new Schema<IAgentInstallationRegistry>(
       }, { _id: false }),
       default: undefined,
     },
+    // ADR-038 §4: counts this row's uninstalls and returns. The consent write
+    // is conditional on the value it read, so a request that checked one
+    // install can't land on the next one, even though a reinstall keeps the
+    // row's _id and puts back status 'active'.
+    installGeneration: { type: Number, default: 0 },
   },
   { timestamps: true },
 );
@@ -359,17 +366,28 @@ AgentInstallationSchema.pre('save', function (this: any) {
 });
 
 // ADR-038 §4: uninstalling an agent from a pod resets its work sharing there,
-// so a later reinstall by someone else never revives the old consent. Several
-// paths uninstall (a save, a direct update, a bulk update when a pod is
-// deleted), so the reset lives on the model rather than in each of them.
+// so a later reinstall by someone else never revives the old consent, and
+// moves installGeneration. Several paths uninstall (a save, a direct update,
+// a bulk update when a pod is deleted), so the reset lives on the model rather
+// than in each of them. It covers a document save and an updateOne,
+// updateMany or findOneAndUpdate whose update document sets the status; an
+// update pipeline, bulkWrite, replaceOne or a write to the raw collection
+// skips it, which is why install and upsert reset again on the way back.
 AgentInstallationSchema.pre('save', function (this: any) {
-  if (!this.isNew && this.isModified('status') && this.status === 'uninstalled') this.workSharing = undefined;
+  if (!this.isNew && this.isModified('status') && this.status === 'uninstalled') {
+    this.workSharing = undefined;
+    this.installGeneration = (this.installGeneration || 0) + 1;
+  }
 });
 AgentInstallationSchema.pre(['updateOne', 'updateMany', 'findOneAndUpdate'], function (this: any) {
   const update = this.getUpdate();
   if (!update || Array.isArray(update)) return;
   if ((update.$set?.status ?? update.status) !== 'uninstalled') return;
-  this.setUpdate({ ...update, $unset: { ...(update.$unset || {}), workSharing: 1 } });
+  this.setUpdate({
+    ...update,
+    $unset: { ...(update.$unset || {}), workSharing: 1 },
+    $inc: { ...(update.$inc || {}), installGeneration: 1 },
+  });
 });
 
 AgentInstallationSchema.index({ agentName: 1, podId: 1, instanceId: 1 }, { unique: true });
@@ -515,9 +533,13 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
       )));
     }
     if (stampInstaller && existing.status === 'uninstalled') existing.installedBy = installedBy;
-    // A row back from uninstalled starts with work sharing off (ADR-038 §4),
-    // even one uninstalled by a write that skipped the model.
-    if (existing.status === 'uninstalled') existing.workSharing = undefined;
+    // A row back from uninstalled starts with work sharing off and a new
+    // generation (ADR-038 §4), even one uninstalled by a write that skipped
+    // the model.
+    if (existing.status === 'uninstalled') {
+      existing.workSharing = undefined;
+      existing.installGeneration = (existing.installGeneration || 0) + 1;
+    }
     existing.status = 'active';
     existing.version = version;
     existing.config = rowConfig;
@@ -590,8 +612,10 @@ AgentInstallationSchema.statics.upsert = async function (agentName: string, podI
       ...(githubIssueWrite !== undefined ? { githubIssueWrite: githubIssueWrite === true } : {}),
       status: 'active',
     },
-    // A row back from uninstalled starts with work sharing off (ADR-038 §4).
+    // A row back from uninstalled starts with work sharing off and a new
+    // generation (ADR-038 §4).
     $unset: { retiredWithAgentAt: 1, ...(here?.status === 'uninstalled' ? { workSharing: 1 } : {}) },
+    ...(here?.status === 'uninstalled' ? { $inc: { installGeneration: 1 } } : {}),
   };
   const row = await this.findOneAndUpdate(filter, update, { new: true, upsert: true, setDefaultsOnInsert: true });
   await reviveDmRows(this, agentName, instanceId, config);

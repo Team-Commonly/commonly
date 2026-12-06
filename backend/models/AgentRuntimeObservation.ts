@@ -27,6 +27,9 @@ const work = new Schema({
   pathsTruncated: { type: Boolean, default: undefined },
   untrackedCount: { type: Number, default: 0 },
   podId: { type: Schema.Types.ObjectId, ref: 'Pod', required: true },
+  // The computer that sent the report; the record shows only while the agent
+  // is still bound to it.
+  machineId: { type: String, default: null },
   receivedAt: { type: Date, required: true },
 }, { _id: false });
 const schema = new Schema({

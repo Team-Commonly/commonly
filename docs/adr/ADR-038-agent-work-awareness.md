@@ -346,21 +346,38 @@ unconfined. It builds:
 `backend/routes/registry/work-sharing.ts`; tests in `backend/__tests__/service/agentWorkAwareness.test.js`.
 What the code settles that the sections above leave to it:
 - **The owner's routes.** `GET /api/registry/agents/:name/work-sharing` lists each pod the agent is
-  installed in, with `podId`, `podName`, `memberCount` (every member, people and agents), `mode` and
-  `eligible` (§4's pod test). `PUT …/work-sharing/pods/:podId` with `{ mode }` answers:
+  installed in and the owner is a member of, with `podId`, `podName`, `memberCount` (every member,
+  people and agents), `mode` and `eligible` (§4's pod test). The agent can sit in a pod its owner
+  isn't in, such as someone else's agent-room, and that pod's name and members aren't the owner's to
+  read. `PUT …/work-sharing/pods/:podId` with `{ mode }` answers:
   - 400 for a bad pod id or mode;
   - 403 `work_sharing_owner_only` for anyone but the owner;
-  - 404 when the agent isn't installed (active) in the pod;
-  - 409 `work_sharing_pod_not_private` when turning sharing on in a pod that can't carry it.
+  - 404 when the agent isn't installed (active) in the pod, or the owner isn't a member of it;
+  - 409 `work_sharing_pod_not_private` when turning sharing on in a pod that can't carry it;
+  - 409 `work_sharing_install_changed` when the agent was uninstalled, or uninstalled and installed
+    again, between the route's check and its write. The write is conditional on the row's
+    `installGeneration`, which every uninstall and every return from uninstalled moves, so it can't
+    land on the next install, even though a reinstall keeps the row's `_id` and its `active` status.
 
   `off` is always allowed. `ownsRuntimeIdentity` doesn't count `agent-room` or `agent-dm` rows, so an
   owner whose only rows are those gets the 403 before the DM rule's 409.
+- **Consent stands only while its giver is in the pod.** The report gate, the pod read and the
+  wrapper's projection all ask `consentStands`: the mode is on, the pod carries work, and the person
+  who set the mode is still a member. An owner who leaves the pod can't see it in their list any
+  more, so they couldn't withdraw a grant left running there. It stands again if they come back.
 - **The report.** A `work` report answers 403 `work_report_refused` for any §4 refusal, and 400
   `invalid_work_report` when the normalizer drops it. A dropped report also clears the stored record,
   because each report overwrites it.
+  - The record stores the computer that sent it, and the read shows it only while the agent is still
+    bound to that computer. After a move, the new computer's `spawn` or `settled` event makes the
+    observation its own but leaves the old computer's record hidden.
+  - The report reads the mode before its write and again after it. A mode change that lands between
+    the two ran its cleanup before the write, so the second read does that cleanup instead; a change
+    after the second read cleans up after the write itself. A report that read `files` never leaves
+    paths behind a narrowing, or a record behind `off`.
 - **The normalizer** also holds `branch` to what `git check-ref-format` allows (no whitespace, no
-  `..`, no `@{`, no leading `-`, no `.lock` ending), so a forged report can't put a sentence in front
-  of the pod. It accepts a SHA-256 `headSha` as well as a SHA-1 one.
+  `..`, no `@{`, no leading `-`, and no `/` component that starts with `.` or ends in `.lock`), so a
+  forged report can't put a sentence in front of the pod. It accepts a SHA-256 `headSha` as well as a SHA-1 one.
 - **The read.** An `agent-states` row gains `work: { repo, branch, headSha, paths?, pathsTruncated?,
   untrackedCount, receivedAt, ownerName, viewerOwns, overlap? }`, with
   `overlap: { paths, with: [{ agentName, instanceId, ownerName }] }`.
@@ -372,8 +389,12 @@ What the code settles that the sections above leave to it:
 - **The wrapper's projection.** An `/assigned` row gains `workSharing: { <podId>: 'branch' | 'files' }`,
   only for pods that can carry it. `agentWorkState.projectWorkSharing` computes it beside the seat
   projection, not inside it, so the projection the grant read shares stays as it was.
-- **The uninstall reset lives on the model.** A save, or any update that sets `status: 'uninstalled'`,
-  unsets `workSharing`. `install` and `upsert` clear it too when they bring back an uninstalled row.
+- **The uninstall reset lives on the model.** It unsets `workSharing` and moves `installGeneration`
+  on a document save that sets `status: 'uninstalled'`, and on an `updateOne`, `updateMany` or
+  `findOneAndUpdate` whose update document sets it (the `uninstall` static and the bulk update when a
+  pod is deleted go through these). An update pipeline, `bulkWrite`, `replaceOne` or a write to the
+  raw collection skips the hook. So `install` and `upsert` reset `workSharing` and move the
+  generation again whenever they bring back an uninstalled row.
 
 ## 7. Acknowledged unknowns
 

@@ -35,7 +35,11 @@ const AgentCredential = require('../../models/AgentCredential');
 const Observation = require('../../models/AgentRuntimeObservation');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const { hash } = require('../../utils/secret');
-const { normalizeWorkReport, workSharingForReport, WORK_RECORD_TTL_MS } = require('../../services/agentWorkState');
+const agentWorkState = require('../../services/agentWorkState');
+
+const {
+  normalizeWorkReport, workSharingForReport, projectWorkSharing, WORK_RECORD_TTL_MS,
+} = agentWorkState;
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
 
 describe('where each agent is working (ADR-038 phase 1, F657)', () => {
@@ -181,6 +185,31 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       await User.updateOne({ _id: claude.bot._id }, { $set: { 'botMetadata.machineId': 'another-machine' } });
       expect(await workOf(bob, pod, claude)).toBeUndefined();
     });
+
+    // After a move, the new computer's spawn makes the observation its own,
+    // but the record it holds was sent by the old one, so it stays hidden.
+    test('a record from the computer before a move stays hidden after the new one reports a spawn', async () => {
+      const { alice, bob, claude, pod } = await team();
+      await share(alice, claude, pod, 'files');
+      expect((await report(claude, pod, tree())).status).toBe(200);
+      expect(await workOf(bob, pod, claude)).toBeDefined();
+
+      const newMachine = 'machine-moved';
+      const newDaemon = `cm_daemon_moved${'e'.repeat(28)}`;
+      await Machine.create({ ownerUserId: alice._id, machineId: newMachine, name: 'Moved Mac' });
+      await AgentCredential.create({
+        tokenHash: hash(newDaemon), kind: 'daemon', ownerUserId: alice._id, machineId: newMachine,
+        scopes: ['machine:heartbeat', 'agents:adopt'],
+      });
+      await User.updateOne({ _id: claude.bot._id }, { $set: { 'botMetadata.machineId': newMachine } });
+      const spawn = await request(app).post('/api/agents/runtime/observation').set('Authorization', `Bearer ${newDaemon}`)
+        .send({
+          agentName: claude.name, instanceId: 'default', event: 'spawn', harness: 'codex', version: null, model: null, effort: null,
+        });
+      expect(spawn.status).toBe(200);
+      expect((await Observation.findOne({ agentUserId: claude.bot._id }).lean()).machineId).toBe(newMachine);
+      expect(await workOf(bob, pod, claude)).toBeUndefined();
+    });
   });
 
   describe('who sees it', () => {
@@ -310,6 +339,47 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
     });
   });
 
+  // A report reads the mode, then writes. A change that lands in between has
+  // already cleaned up, so the report checks again after its write.
+  describe('a report that read the mode before a change', () => {
+    const changeDuringReport = (alice, claude, pod, mode) => {
+      const real = agentWorkState.workSharingForReport;
+      return jest.spyOn(agentWorkState, 'workSharingForReport').mockImplementationOnce(async (...args) => {
+        const before = await real(...args);
+        expect((await share(alice, claude, pod, mode)).status).toBe(200);
+        return before;
+      });
+    };
+    afterEach(() => jest.restoreAllMocks());
+
+    test('leaves no record behind off', async () => {
+      const { alice, bob, claude, pod } = await team();
+      await share(alice, claude, pod, 'files');
+      changeDuringReport(alice, claude, pod, 'off');
+      expect((await report(claude, pod, tree())).status).toBe(200);
+      expect(await stored(claude)).toBeUndefined();
+      expect(await workOf(bob, pod, claude)).toBeUndefined();
+    });
+
+    test('leaves no paths behind a narrowing to branch', async () => {
+      const { alice, claude, pod } = await team();
+      await share(alice, claude, pod, 'files');
+      changeDuringReport(alice, claude, pod, 'branch');
+      expect((await report(claude, pod, tree())).status).toBe(200);
+      const work = await stored(claude);
+      expect(work).toEqual(expect.objectContaining({ branch: 'feature/login' }));
+      expect(work.paths).toBeUndefined();
+    });
+
+    test('a change that leaves the mode as it was keeps the record', async () => {
+      const { alice, bob, claude, pod } = await team();
+      await share(alice, claude, pod, 'files');
+      changeDuringReport(alice, claude, pod, 'files');
+      expect((await report(claude, pod, tree())).status).toBe(200);
+      expect((await workOf(bob, pod, claude)).paths).toEqual(['src/auth.ts', 'src/login.ts']);
+    });
+  });
+
   describe('collision hint', () => {
     /** alice's claude and bob's codex both work in one private pod on one repo. */
     const twoAgents = async () => {
@@ -419,6 +489,51 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
     });
   });
 
+  // The agent can be installed in a pod its owner isn't in: someone else's
+  // agent-room, which ownership doesn't count. Its name and members aren't
+  // the owner's to read, and its consent isn't theirs to set.
+  test('the owner\'s list and writes cover only pods they are a member of', async () => {
+    const { alice, bob, claude, pod } = await team();
+    const room = await Pod.create({
+      name: 'Bob and Claude', type: 'agent-room', createdBy: bob._id, members: [bob._id, claude.bot._id],
+    });
+    await install(claude, room, bob);
+    const away = await privatePod(bob, [bob, claude.bot]);
+    await install(claude, away, alice);
+    const listed = await sharing(alice, claude);
+    expect(listed.status).toBe(200);
+    expect(listed.body.pods.map((row) => row.podId)).toEqual([String(pod._id)]);
+    expect(JSON.stringify(listed.body)).not.toContain('Bob and Claude');
+    for (const target of [room, away]) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await share(alice, claude, target, 'off');
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe('agent_not_in_pod');
+    }
+    expect((await AgentInstallation.findOne({ podId: away._id }).lean()).workSharing).toBeUndefined();
+  });
+
+  // Consent stands only while the person who gave it is in the pod: one who
+  // left can't see the pod any more, so they couldn't withdraw it.
+  test('consent pauses while its giver is out of the pod, and stands again when they come back', async () => {
+    const { alice, bob, claude, pod } = await team();
+    await share(alice, claude, pod, 'files');
+    await report(claude, pod, tree());
+    expect(await workOf(bob, pod, claude)).toBeDefined();
+    expect((await projectWorkSharing(alice._id)).size).toBe(1);
+
+    await Pod.updateOne({ _id: pod._id }, { $pull: { members: alice._id } });
+    expect(await workOf(bob, pod, claude)).toBeUndefined();
+    expect((await report(claude, pod, tree())).status).toBe(403);
+    expect(await workSharingForReport(claude.name, 'default', String(pod._id))).toBeNull();
+    expect((await projectWorkSharing(alice._id)).size).toBe(0);
+    expect((await sharing(alice, claude)).body.pods).toEqual([]);
+
+    await Pod.updateOne({ _id: pod._id }, { $push: { members: alice._id } });
+    expect((await report(claude, pod, tree())).status).toBe(200);
+    expect(await workOf(bob, pod, claude)).toBeDefined();
+  });
+
   test('an instance id stored in another case is still the owner\'s to set', async () => {
     const alice = await person('alice');
     seq += 1;
@@ -478,6 +593,63 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
 
     // A write that skipped the model can leave consent on an uninstalled row;
     // either way of bringing the row back starts it off.
+    // The consent write lands only on the install the request checked. An
+    // uninstall, or an uninstall and a reinstall (same _id, 'active' again),
+    // between the check and the write leaves it with nothing to land on.
+    const raceThePut = (between) => {
+      const real = AgentInstallation.findOne.bind(AgentInstallation);
+      jest.spyOn(AgentInstallation, 'findOne').mockImplementationOnce((...args) => {
+        const query = real(...args);
+        const lean = query.lean.bind(query);
+        query.lean = (...leanArgs) => lean(...leanArgs).then(async (row) => { await between(); return row; });
+        return query;
+      });
+    };
+    afterEach(() => jest.restoreAllMocks());
+
+    test.each([
+      ['an uninstall', false],
+      ['an uninstall and a reinstall', true],
+    ])('a consent write that loses the race to %s stores nothing', async (_label, reinstall) => {
+      const { alice, claude, pod } = await team();
+      raceThePut(async () => {
+        await AgentInstallation.uninstall(claude.name, pod._id, 'default');
+        if (reinstall) {
+          await AgentInstallation.upsert(claude.name, pod._id, {
+            version: '1.0.0', installedBy: alice._id, instanceId: 'default',
+          });
+        }
+      });
+      const res = await share(alice, claude, pod, 'files');
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('work_sharing_install_changed');
+      const row = await AgentInstallation.findOne({ podId: pod._id }).lean();
+      expect(row.status).toBe(reinstall ? 'active' : 'uninstalled');
+      expect(row.workSharing).toBeUndefined();
+      if (!reinstall) {
+        await AgentInstallation.upsert(claude.name, pod._id, { version: '1.0.0', installedBy: alice._id, instanceId: 'default' });
+        expect((await AgentInstallation.findOne({ podId: pod._id }).lean()).workSharing).toBeUndefined();
+      }
+    });
+
+    test('every uninstall and every return from uninstalled moves the generation', async () => {
+      const { alice, claude, pod } = await team();
+      const generation = async () => (await AgentInstallation.findOne({ podId: pod._id }).lean()).installGeneration;
+      expect(await generation()).toBe(0);
+      await AgentInstallation.uninstall(claude.name, pod._id, 'default');
+      expect(await generation()).toBe(1);
+      await AgentInstallation.upsert(claude.name, pod._id, { version: '1.0.0', installedBy: alice._id, instanceId: 'default' });
+      expect(await generation()).toBe(2);
+      const row = await AgentInstallation.findOne({ podId: pod._id });
+      row.status = 'uninstalled';
+      await row.save();
+      expect(await generation()).toBe(3);
+      await AgentInstallation.install(claude.name, pod._id, { version: '1.0.0', installedBy: alice._id, instanceId: 'default' });
+      expect(await generation()).toBe(4);
+      await AgentInstallation.updateMany({ podId: pod._id }, { $set: { status: 'uninstalled' } });
+      expect(await generation()).toBe(5);
+    });
+
     test.each(['upsert', 'install'])('a row brought back from uninstalled by %s starts off', async (how) => {
       const { alice, claude, pod } = await team();
       await AgentInstallation.collection.updateOne({ podId: pod._id },
@@ -582,11 +754,32 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       ['a branch ending .lock', { branch: 'main.lock' }],
       ['a branch starting with a dash', { branch: '-x' }],
       ['a branch with a reflog suffix', { branch: 'main@{1}' }],
+      ['a branch component starting with a dot', { branch: 'feature/.hidden' }],
+      ['a branch component ending .lock', { branch: 'feature.lock/topic' }],
       ['a negative untracked count', { untrackedCount: -1 }],
       ['paths that aren\'t a list', { paths: 'src/a.ts' }],
     ])('refuses %s', (_label, change) => {
       expect(normalizeWorkReport({ ...tree(), ...change })).toBeNull();
     });
+  });
+
+  // Through the route: a report the normalizer drops is a 400 that also
+  // clears the stored record, and a refusal is a 403 that leaves it alone.
+  test('a dropped report clears the stored record; a refused one keeps it', async () => {
+    const { alice, claude, pod } = await team();
+    await share(alice, claude, pod, 'files');
+    await report(claude, pod, tree());
+    const other = await privatePod(alice, [alice, claude.bot]);
+    await install(claude, other);
+    const refused = await report(claude, other, tree());
+    expect(refused.status).toBe(403);
+    expect(refused.body.code).toBe('work_report_refused');
+    expect(await stored(claude)).toEqual(expect.objectContaining({ branch: 'feature/login' }));
+
+    const dropped = await report(claude, pod, tree(undefined, { branch: 'feature/.hidden' }));
+    expect(dropped.status).toBe(400);
+    expect(dropped.body.code).toBe('invalid_work_report');
+    expect(await stored(claude)).toBeUndefined();
   });
 
   test('a report body with a bad pod id or a field outside the work event is refused', async () => {

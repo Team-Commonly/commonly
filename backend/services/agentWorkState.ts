@@ -49,6 +49,26 @@ export const podCarriesWork = (pod: PodPrivacy | null | undefined): boolean => B
   && pod!.communityListed === false
   && pod!.joinPolicy === 'invite-only';
 
+const memberIdOf = (member: unknown): string => String(
+  member && typeof member === 'object' ? ((member as { _id?: unknown })._id ?? member) : member ?? '',
+);
+
+/**
+ * Whether an installation's consent shares work with this pod now (ADR-038
+ * §4): the mode is on, the pod carries work, and the person who turned it on
+ * is still one of its members. Consent stands only while its giver is in the
+ * pod, so an owner who leaves can't leave a grant running there that they no
+ * longer see or can withdraw. It stands again if they come back.
+ */
+export const consentStands = (
+  workSharing: { mode?: string; setBy?: unknown } | null | undefined,
+  pod: (PodPrivacy & { members?: unknown[] }) | null | undefined,
+): boolean => {
+  if (!sharesWork(workSharing?.mode) || !podCarriesWork(pod)) return false;
+  const giver = workSharing?.setBy ? String(workSharing.setBy) : '';
+  return Boolean(giver) && (pod!.members || []).some((member) => memberIdOf(member) === giver);
+};
+
 export type WorkReport = {
   repo: string | null;
   branch: string | null;
@@ -65,7 +85,8 @@ const DOTS_ONLY = /^\.+$/;
 const HEAD_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 // What `git check-ref-format` refuses in a branch name, so `branch` can only
 // be a branch: never a sentence shown to the pod (§3, "free text of any kind").
-const NOT_IN_A_REF = /[\s~^:?*[\\]|\.\.|@\{|\/\/|^[-/.]|[/.]$|\.lock$/;
+// That includes, in any `/` component, a leading `.` or a `.lock` ending.
+const NOT_IN_A_REF = /[\s~^:?*[\\]|\.\.|@\{|\/\/|^[-/.]|[/.]$|\.lock$|\/\.|\.lock\//;
 // The names git-readonly.js keeps out of reach at any depth. A path naming
 // one is never stored, whatever the wrapper sent.
 const ENV_FILE_SEGMENT = /^\.env(\..*)?$/i;
@@ -148,12 +169,11 @@ export const workSharingForReport = async (
       agentName: name, podId: podKey, status: 'active',
       ...(instance === 'default' ? { instanceId: { $in: ['default', null] } } : { instanceId: instance }),
     }).collation(IDENTITY_COLLATION).select('workSharing')
-      .lean() as Promise<{ workSharing?: { mode?: string } } | null>,
-    Pod.findById(podKey).select('type publicRead communityListed joinPolicy').lean(),
+      .lean() as Promise<{ workSharing?: { mode?: string; setBy?: unknown } } | null>,
+    Pod.findById(podKey).select('type publicRead communityListed joinPolicy members').lean(),
   ]);
-  const mode = installation?.workSharing?.mode;
-  if (!installation || !sharesWork(mode) || !podCarriesWork(pod)) return null;
-  return mode as 'branch' | 'files';
+  if (!installation || !consentStands(installation.workSharing, pod as never)) return null;
+  return installation.workSharing!.mode as 'branch' | 'files';
 };
 
 type ShownRecord = Record<string, unknown> & { repo: string | null; paths?: string[] };
@@ -182,7 +202,9 @@ export const attachWorkRecords = async ({ pod, podId, callerId, candidates }: {
   candidates: WorkCandidate[];
 }): Promise<void> => {
   if (!podCarriesWork(pod) || !(pod.members || []).some((member) => String(member) === callerId)) return;
-  const sharing = candidates.filter(({ installation, bot }) => sharesWork(installation.workSharing?.mode) && bot?._id);
+  const sharing = candidates.filter(({ installation, bot }) => (
+    consentStands(installation.workSharing, pod) && bot?._id
+  ));
   if (!sharing.length) return;
   const caller = await User.findById(callerId).select('isBot').lean() as { isBot?: boolean } | null;
   if (!caller || caller.isBot) return;
@@ -197,7 +219,10 @@ export const attachWorkRecords = async ({ pod, podId, callerId, candidates }: {
     if (!work || String(work.podId) !== String(podId)) return;
     const receivedAt = work.receivedAt ? new Date(work.receivedAt).getTime() : NaN;
     if (!Number.isFinite(receivedAt) || now - receivedAt > WORK_RECORD_TTL_MS) return;
-    if (!observation!.machineId || observation!.machineId !== candidate.bot!.botMetadata?.machineId) return;
+    // The computer that sent this report, not the one that last reported
+    // anything: after a move, the new computer's spawn or settled event
+    // mustn't make the old computer's record show.
+    if (!work.machineId || work.machineId !== candidate.bot!.botMetadata?.machineId) return;
     const files = candidate.installation.workSharing!.mode === 'files' && Array.isArray(work.paths);
     shown.push({
       ...candidate,
@@ -264,15 +289,15 @@ export const projectWorkSharing = async (
   const installations = await AgentInstallation.find({
     installedBy: ownerUserId, status: 'active', 'workSharing.mode': { $in: SHARING_MODES },
   }).select('agentName instanceId podId workSharing').lean() as Array<{
-    agentName: string; instanceId?: string; podId: unknown; workSharing?: { mode?: string };
+    agentName: string; instanceId?: string; podId: unknown; workSharing?: { mode?: string; setBy?: unknown };
   }>;
   const projected = new Map<string, Record<string, 'branch' | 'files'>>();
   if (!installations.length) return projected;
   const pods = await Pod.find({ _id: { $in: installations.map(({ podId }) => podId) } })
-    .select('type publicRead communityListed joinPolicy').lean();
-  const carrying = new Set(pods.filter(podCarriesWork).map((pod: { _id: unknown }) => String(pod._id)));
+    .select('type publicRead communityListed joinPolicy members').lean();
+  const podById = new Map(pods.map((pod: { _id: unknown }) => [String(pod._id), pod]));
   installations.forEach(({ agentName, instanceId, podId, workSharing }) => {
-    if (!carrying.has(String(podId))) return;
+    if (!consentStands(workSharing, podById.get(String(podId)) as never)) return;
     const key = seatEnvironmentKey(agentName, instanceId);
     projected.set(key, { ...(projected.get(key) || {}), [String(podId)]: workSharing!.mode as 'branch' | 'files' });
   });

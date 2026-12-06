@@ -2,7 +2,11 @@
 // where their agent is working. Only the agent's runtime-identity owner may
 // read or set it: no installer path, no admin path, no mention-installer path
 // (`ownsRuntimeIdentity` refuses all three). The installer's config PATCH
-// can't reach it, because the field sits outside `config`.
+// can't reach it, because the field sits outside `config`. Both routes cover
+// only pods the owner is a member of: the agent may be installed in a pod the
+// owner isn't in (someone else's agent-room, say), and that pod's name and
+// members are not the owner's to read. Consent stands only while its giver is
+// a member anyway (agentWorkState.consentStands).
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import mongoose from 'mongoose';
@@ -64,8 +68,9 @@ router.get('/agents/:name/work-sharing', limiter, auth, async (req: express.Requ
       ...installationIdentityFilter(agentName, instanceId), status: 'active',
     }).collation(IDENTITY_COLLATION).select('podId workSharing')
       .lean() as Array<{ podId: unknown; workSharing?: { mode?: string } }>;
-    const pods: PodRow[] = await Pod.find({ _id: { $in: installations.map(({ podId }) => podId) } })
-      .select('name type members publicRead communityListed joinPolicy').lean();
+    const pods: PodRow[] = await Pod.find({
+      _id: { $in: installations.map(({ podId }) => podId) }, members: (req as any).user.id,
+    }).select('name type members publicRead communityListed joinPolicy').lean();
     const modeByPod = new Map(installations.map(({ podId, workSharing }) => (
       [String(podId), workSharing?.mode || 'off']
     )));
@@ -93,17 +98,31 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
 
     const installation = await AgentInstallation.findOne({
       ...installationIdentityFilter(agentName, instanceId), podId, status: 'active',
-    }).collation(IDENTITY_COLLATION).select('_id').lean() as { _id: unknown } | null;
+    }).collation(IDENTITY_COLLATION).select('_id installGeneration')
+      .lean() as { _id: unknown; installGeneration?: number } | null;
     const pod: (PodRow & Record<string, unknown>) | null = await Pod.findById(podId)
       .select('name type members publicRead communityListed joinPolicy').lean();
-    if (!installation || !pod) return res.status(404).json({ code: 'agent_not_in_pod' });
+    const userId = String((req as any).user.id);
+    // A pod the owner isn't in answers the same as one the agent isn't in.
+    if (!installation || !pod || !(pod.members || []).some((member) => String(member) === userId)) {
+      return res.status(404).json({ code: 'agent_not_in_pod' });
+    }
     // Off is always allowed, so consent can be withdrawn from a pod that has
     // since gone public; turning it on needs a pod that carries work.
     if (mode !== 'off' && !podCarriesWork(pod)) return res.status(409).json({ code: 'work_sharing_pod_not_private' });
 
-    await AgentInstallation.updateOne({ _id: installation._id }, {
+    // Only onto the install this request checked: an uninstall moves the
+    // generation, and so does a return from uninstalled, which keeps the _id
+    // and the 'active' status. A write that lost that race stores nothing.
+    const generation = installation.installGeneration;
+    const written = await AgentInstallation.updateOne({
+      _id: installation._id,
+      status: 'active',
+      installGeneration: generation === undefined ? { $exists: false } : generation,
+    }, {
       $set: { workSharing: { mode, setBy: (req as any).user.id, setAt: new Date() } },
     });
+    if (!written.matchedCount) return res.status(409).json({ code: 'work_sharing_install_changed' });
     // Off hides at once, and so does narrowing: no report has to arrive first.
     // The pod read also checks the mode, so a failure here still never shows
     // what the owner just withdrew.
