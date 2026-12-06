@@ -334,6 +334,13 @@ export const useToolConnectors = (
       credential_missing: t('tools.reasonCredentialMissing', { defaultValue: 'no credential is stored' }),
       credential_rejected: t('tools.reasonCredentialRejected', { defaultValue: 'the provider rejected the credential' }),
       refresh_unreachable: t('tools.reasonRefreshUnreachable', { defaultValue: 'the credential could not be refreshed' }),
+      // F689: a hosted connection's other credential failures (HostedMcpCredentialError codes).
+      connection_error: t('tools.reasonConnectionError', { defaultValue: 'the provider refused to refresh the credential' }),
+      credential_refreshing: t('tools.reasonCredentialRefreshing', { defaultValue: 'another call was refreshing the credential' }),
+      // An instance fault (F688): reconnecting doesn't help, so it names who can fix it.
+      client_unavailable: t('tools.reasonClientUnavailable', {
+        defaultValue: 'whoever runs this Commonly instance needs to fix its connector settings',
+      }),
       provider_error: t('tools.reasonProviderError', { defaultValue: 'the provider returned an error' }),
       provider_unreachable: t('tools.reasonProviderUnreachable', { defaultValue: 'the provider could not be reached' }),
       upstream_tool_error: t('tools.reasonUpstreamToolError', { defaultValue: 'the provider tool returned an error' }),
