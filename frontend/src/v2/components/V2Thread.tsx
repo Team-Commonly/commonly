@@ -149,7 +149,7 @@ interface ThreadDecision extends V2DecisionCardData {
   kind: 'decision';
   podId: string;
   messageId: string;
-  status?: 'pending' | 'ruled';
+  status?: 'pending' | 'ruled' | 'closed';
   ruling?: V2DecisionRuling | null;
   subject?: { type?: string; id?: string; stage?: string };
 }
@@ -192,6 +192,7 @@ export const loadDecisionPagesForMessageIds = async <T,>(
   endpoint: string,
   podId: string,
   messageIds: string[],
+  extraParams: Record<string, string> = {},
 ): Promise<{ items: T[] }> => {
   const uniqueMessageIds = [...new Set(messageIds.filter(Boolean))];
   const batches: string[][] = [];
@@ -206,7 +207,7 @@ export const loadDecisionPagesForMessageIds = async <T,>(
     api,
     endpoint,
     podId,
-    { messageIds: batch.join(',') },
+    { messageIds: batch.join(','), ...extraParams },
   )));
   return { items: pages.flatMap((page) => page.items) };
 };
@@ -648,6 +649,8 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   const [handBacks, setHandBacks] = useState<HandBackCache>({ byId: new Map(), people: {}, names: {} });
   // F687: ruled hand-back cards keep their record, so the thread keeps the card.
   const [settledHandBacks, setSettledHandBacks] = useState<ThreadDecision[]>([]);
+  // F711: cards closed without a ruling, read back from history.
+  const [closedDecisions, setClosedDecisions] = useState<ThreadDecision[]>([]);
   const loadedMessageIdsRef = useRef<string[]>([]);
   loadedMessageIdsRef.current = [...new Set(messages
     .map((message) => String(message.id || ''))
@@ -662,6 +665,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       setQueueDecisions([]);
       setWaitingDecisions([]);
       setSettledDecisionByMessageId(new Map());
+      setClosedDecisions([]);
       return undefined;
     }
     let active = true;
@@ -679,7 +683,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       try {
         const [queueData, historyData, waitingData] = await Promise.all([
           loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-queue', podId, loadedMessageIdsRef.current).catch(() => null),
-          loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-history', podId, loadedMessageIdsRef.current).catch(() => null),
+          // F711: closed cards too, so a card withdrawn before anyone ruled still
+          // reads withdrawn after a reload instead of turning back into prose.
+          loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-history', podId, loadedMessageIdsRef.current, { include: 'closed' }).catch(() => null),
           // F655: approval cards of the viewer's own agent wait on a teammate.
           // The viewer has no queue row for them, so they are read here and
           // shown with their options disabled. A failed read keeps what this
@@ -760,6 +766,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
             settled.map((item) => [String(item.messageId), item.ruling as V2DecisionRuling]),
           ));
           setSettledHandBacks(settled.filter((item) => item.subject?.type === 'hand_back' && Array.isArray(item.options)));
+          setClosedDecisions(openCards((historyData.items || []).filter((item) => item.status === 'closed' && !item.ruling)));
         }
       } catch {
         // A queue read is additive decoration: preserve a working thread when
@@ -791,12 +798,18 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       .filter((decision) => !pendingIds.has(String(decision.messageId)))
       .map(withRecord)
       .filter(([, decision]) => Boolean(decision.handBack));
-    return new Map([...decisions.map(withRecord), ...ruled]);
-  }, [decisions, settledHandBacks, handBacks]);
+    // A closed card stays a card, closed, with its record when it has one. An
+    // open or ruled card for the same message comes later in the list, so it wins.
+    const closed = closedDecisions
+      .filter((decision) => !pendingIds.has(String(decision.messageId)))
+      .map(withRecord);
+    return new Map([...closed, ...decisions.map(withRecord), ...ruled]);
+  }, [decisions, settledHandBacks, closedDecisions, handBacks]);
 
   useEffect(() => {
     setSettledDecisionByMessageId(new Map());
     setSettledHandBacks([]);
+    setClosedDecisions([]);
     setHandBacks({ byId: new Map(), people: {}, names: {} });
   }, [pod?._id]);
 

@@ -598,9 +598,11 @@ class ActivityService {
 
     // eslint-disable-next-line global-require
     const DecisionRequest = require('../models/DecisionRequest');
+    // F711: closed cards (withdrawn before anyone ruled) only when asked, so the
+    // Activity page's history stays rulings only.
     const historyQuery = {
       podId: { $in: podIds },
-      status: 'ruled',
+      status: options.includeClosed === true ? { $in: ['ruled', 'closed'] } : 'ruled',
       ...(hasMessageFilter
         ? { messageId: { $in: messageIds } }
         : { messageId: { $exists: true } }),
@@ -639,6 +641,7 @@ class ActivityService {
         at: row.ruling.at,
         messageId: row.ruling.messageId,
       } : null,
+      ...(row.status === 'closed' && row.closedAt ? { closedAt: row.closedAt } : {}),
       createdAt: row.createdAt,
     }));
     const remaining = Math.max(count - offset - items.length, 0);
