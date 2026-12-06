@@ -270,6 +270,77 @@ describe('performRun', () => {
     expect(turnReports).toEqual([]);
   });
 
+  // ADR-038: after a turn, a daemon seat whose owner turned on work sharing for
+  // the turn's pod reads its workspace and reports it through the machine's
+  // own client, without waiting on the read.
+  describe('the work report after a turn', () => {
+    const runWith = ({ workSharing, read, spawnImpl } = {}) => {
+      const mockPost = jest.fn().mockResolvedValue({});
+      createClient.mockReturnValue(withPrivatePods({ get: jest.fn().mockResolvedValue({ events: [makeEvent()] }), post: mockPost }));
+      const observe = jest.fn().mockResolvedValue({});
+      const spawn = jest.fn(spawnImpl || (async (_prompt, ctx) => {
+        await ctx.onSpawn?.({ model: 'm', effort: null });
+        return { text: 'done' };
+      }));
+      const run = performRun({ instanceUrl: 'http://localhost:5000', token: 'cm_agent_test',
+        agentName: 'my-stub', instanceId: 'default', reportRuntime: true, runtimeReportClient: { post: observe },
+        ...(workSharing !== undefined ? { readWorkSharing: () => workSharing } : {}),
+        readWorkStateImpl: read,
+        adapter: { name: 'claude', turnCredential: () => 'key', detect: stubAdapter.detect, spawn },
+        environment: { model: 'm' }, setTimeoutImpl: noopTimeout });
+      return { ...run, observe, mockPost, spawn };
+    };
+    const workPosts = (observe) => observe.mock.calls.filter(([url, body]) => url === '/api/agents/runtime/observation' && body.event === 'work');
+
+    test('posts the read for the turn\'s pod after the settled report', async () => {
+      const read = jest.fn(async () => ({ work: { repo: 'github.com/team/app', branch: 'main' } }));
+      const { stop, observe } = runWith({ workSharing: { 'pod-abc': 'files' }, read });
+      await drainMicrotasks(); stop();
+      expect(read).toHaveBeenCalledWith(expect.objectContaining({ mode: 'files', confined: false, root: expect.any(String) }));
+      expect(workPosts(observe)).toEqual([['/api/agents/runtime/observation', {
+        event: 'work', podId: 'pod-abc', work: { repo: 'github.com/team/app', branch: 'main' },
+      }]]);
+      const events = observe.mock.calls.map(([, body]) => body.event);
+      expect(events.indexOf('work')).toBeGreaterThan(events.indexOf('settled'));
+    });
+
+    test('a failed turn still reports, since it may have changed files', async () => {
+      const read = jest.fn(async () => ({ work: null }));
+      const { stop, observe } = runWith({
+        workSharing: { 'pod-abc': 'branch' },
+        read,
+        spawnImpl: async (_prompt, ctx) => {
+          await ctx.onSpawn?.({ model: 'm', effort: null });
+          throw new Error('claude exited with code 1: something nobody has seen');
+        },
+      });
+      await drainMicrotasks(); stop();
+      expect(read).toHaveBeenCalledWith(expect.objectContaining({ mode: 'branch' }));
+      expect(workPosts(observe)).toHaveLength(1);
+    });
+
+    test.each([
+      ['sharing off in the pod', { 'pod-abc': 'off' }],
+      ['sharing on only elsewhere', { 'pod-other': 'files' }],
+      ['no list from the daemon', undefined],
+    ])('%s runs no read', async (_label, workSharing) => {
+      const read = jest.fn();
+      const { stop, observe } = runWith({ workSharing, read });
+      await drainMicrotasks(); stop();
+      expect(read).not.toHaveBeenCalled();
+      expect(workPosts(observe)).toEqual([]);
+    });
+
+    test('a read that never finishes holds neither the reply nor the ack', async () => {
+      const read = jest.fn(() => new Promise(() => {}));
+      const { stop, mockPost } = runWith({ workSharing: { 'pod-abc': 'files' }, read });
+      await drainMicrotasks(); stop();
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(replyPosts(mockPost)).toHaveLength(1);
+      expect(ackPosts(mockPost)).toHaveLength(1);
+    });
+  });
+
   // F336's path: the adapter returns the failure instead of throwing it, after
   // tool-only output and with no post of its own. It settles with its code too.
   test('a failure the adapter returns settles with its reason code', async () => {

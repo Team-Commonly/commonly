@@ -2378,6 +2378,8 @@ export const performRun = ({
   // on work sharing, as the daemon last wrote them (work-state.js). Read after
   // each turn. Unset, the seat never reads its workspace for a work report.
   readWorkSharing = null,
+  // Tests only: the workspace read (work-state.js readWorkState).
+  readWorkStateImpl = undefined,
   refusalHandoff = null,
   // Each spawn runs under the seats supervisor (stall window, wall-clock
   // backstop, a named failure on every settle) when superviseRuns is true.
@@ -2436,7 +2438,11 @@ export const performRun = ({
   // files, for the one pod the turn served, when its owner turned sharing on.
   // Fire-and-forget: the read never holds the turn, its acks or the next poll.
   const workReporter = reportRuntime && runtimeReportClient && readWorkSharing
-    ? createWorkReporter({ post: (path, body) => runtimeReportClient.post(path, body), log }) : null;
+    ? createWorkReporter({
+      post: (path, body) => runtimeReportClient.post(path, body),
+      log,
+      ...(readWorkStateImpl ? { read: readWorkStateImpl } : {}),
+    }) : null;
   const reportWorkAfterTurn = ({ placement, event, eventPodId }) => {
     if (!workReporter) return;
     try {

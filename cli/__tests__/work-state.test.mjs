@@ -92,6 +92,7 @@ describe('the origin URL, by allowlist', () => {
     ['commonly:: helper', 'commonly::grant_123'],
     ['a helper with a URL after it', 'remote-x::https://github.com/team/app'],
     ['a file URL', 'file:///Users/someone/app'],
+    ['a scheme off the list', 'ftp://example.com/team/app'],
     ['an absolute path', '/Users/someone/app'],
     ['a relative path', '../app'],
     ['a home path', '~/app'],
@@ -256,6 +257,14 @@ describe('reading a workspace inside the sandbox', () => {
     }
   });
 
+  test('an origin lookup git can\'t answer sends nothing, not a null repo', async () => {
+    // Only the config call fails (exit 2, not "no origin" 1); the others run.
+    const wrap = (argv) => (argv.includes('config') ? ['sh', '-c', 'exit 2'] : argv);
+    expect(await read(workspace(), {
+      confined: true, wrap, git: 'git', platform: 'darwin',
+    })).toEqual({ skip: expect.stringMatching(/origin/) });
+  });
+
   const onMac = process.platform === 'darwin' ? test : test.skip;
   onMac('a clean filter run by the sandboxed read cannot write the workspace', async () => {
     const dir = workspace();
@@ -294,6 +303,7 @@ describe('which turns read at all', () => {
   test.each([
     ['a public turn', { placement: { reason: 'the pod is not private', environment: { sandbox: { trust: 'workspace' } } } }],
     ['an effective-public seat', { placement: { environment: { sandbox: { trust: 'public' } } } }],
+    ['a public seat even when it runs unconfined', { placement: { environment: { sandbox: { trust: 'public' } } }, unconfined: true }],
     ['a batch from two pods', { turnPodIds: [POD, OTHER] }],
     ['a turn with no pod', { turnPodIds: [] }],
     ['sharing off for the pod', { workSharing: { [POD]: 'off' } }],
