@@ -86,7 +86,8 @@ const digestConsumedBy = (outcome?: string, reason?: string): boolean => outcome
 
 // F705: native stops the kernel makes on purpose: the owner's daily spend cap
 // and the per-user daily ceiling. The person who asked is told, when someone
-// did (a heartbeat or a task wake tells no one). They settle as
+// did; a heartbeat or a task wake posts no line in the pod, though a spend cap
+// still writes the owner's Needs-you row. They settle as
 // no_action with the kind as the reason, like the floor cap, so delivery health
 // doesn't count them as faults. A cap count that failed (spend_cap_check_failed)
 // is a fault and stays failed.
