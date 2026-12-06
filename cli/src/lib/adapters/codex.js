@@ -1308,16 +1308,26 @@ const ABSENT = new Set(['ENOENT', 'ENOTDIR']);
 //   file in the workspace can set it);
 // - managed requirements: a system requirements.toml or the legacy
 //   managed_config.toml, macOS managed preferences, or a cloud bundle for
-//   a business ChatGPT workspace, which Codex caches in its home.
+//   a workspace ChatGPT plan. Codex caches the bundle in its home, but it
+//   fetches it with the stored login before the first cache exists
+//   (cloud-config/src/service.rs), so with no cache the stored login must
+//   be one that can't fetch one: none, an API key, or a ChatGPT login on a
+//   personal plan (storedLoginMayFetchBundle).
 // The key counts only when no config on that path forces another method
 // and no managed source is there. Anything this can't settle, a read
 // that fails or no turn folder, leaves the seat to its files, as before.
 const FORCED_LOGIN_METHOD = /^\s*(["']?)forced_login_method\1\s*=\s*(?<value>[^#]*?)\s*(?:#.*)?$/;
 const API_LOGIN = /^(["'])api\1$/;
+// A key quoted with an escape (`"forced\u005flogin_method"`) can spell it
+// without its literal text, so any such key counts, top-level or in an inline
+// table (keyringCanWin's ESCAPED_KEY looks at top-level keys only).
+const ESCAPED_KEY_ANYWHERE = /"[^"\n]*\\[^\n]*"\s*=/;
 // A line that names the key in any other shape (an inline table, a
 // dotted key) counts as forcing another method.
 const forcesOtherLogin = (text) => text.split(/\r?\n/).some((line) => {
-  if (!line.includes('forced_login_method') || /^\s*#/.test(line)) return false;
+  if (/^\s*#/.test(line)) return false;
+  if (ESCAPED_KEY_ANYWHERE.test(line)) return true;
+  if (!line.includes('forced_login_method')) return false;
   const value = FORCED_LOGIN_METHOD.exec(line)?.groups?.value;
   return !value || !API_LOGIN.test(value);
 });
@@ -1344,8 +1354,42 @@ const readConfigText = (path) => readFile(path, 'utf8').catch((error) => {
   throw error;
 });
 
+// The plans codex fetches no cloud bundle for (codex-rs
+// protocol/src/auth.rs KnownPlan; cloud_config_eligible_auth takes only the
+// workspace and education ones). Any other plan, or none read, may.
+const PERSONAL_PLANS = new Set(['free', 'go', 'plus', 'pro', 'prolite', 'promax']);
+
+// Only the plan claim is read from the id token; nothing else from the
+// file is kept or logged.
+const planOfIdToken = (jwt) => {
+  const payload = typeof jwt === 'string' ? jwt.split('.')[1] : null;
+  if (!payload) return null;
+  try {
+    const plan = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+      ?.['https://api.openai.com/auth']?.chatgpt_plan_type;
+    return typeof plan === 'string' ? plan : null;
+  } catch {
+    return null;
+  }
+};
+
+// Whether the identity codex would fetch a cloud bundle with could get one:
+// CODEX_ACCESS_TOKEN or a keyring login may, an API key or no login can't,
+// and a ChatGPT auth.json may unless its plan is a personal one.
+const storedLoginMayFetchBundle = async ({ authHome, homeConfigText, source }) => {
+  if (envSet(source, 'CODEX_ACCESS_TOKEN') || keyringCanWin(homeConfigText)) return true;
+  const text = await readConfigText(join(authHome, 'auth.json'));
+  if (text === '') return false;
+  let auth = null;
+  try { auth = JSON.parse(text); } catch { return true; }
+  if (auth?.auth_mode === 'apikey') return false;
+  return !PERSONAL_PLANS.has(planOfIdToken(auth?.tokens?.id_token));
+};
+
 // `ctx._codexSystemPolicy` is a test seam only.
-const codexEnvKeyWins = async (ctx, { platform, source, homes, homeConfig }) => {
+const codexEnvKeyWins = async (ctx, {
+  platform, source, homes, homeConfig, authHome,
+}) => {
   if (!ctx.cwd) return false;
   try {
     const system = ctx._codexSystemPolicy || codexSystemPolicy(platform, source);
@@ -1360,7 +1404,11 @@ const codexEnvKeyWins = async (ctx, { platform, source, homes, homeConfig }) => 
         throw error;
       })) return false;
     }
-    const configs = [homeConfig, ...system.configs];
+    // No cache: the bundle would be fetched on the turn, with this login.
+    const homeConfigText = await readConfigText(homeConfig);
+    if (await storedLoginMayFetchBundle({ authHome, homeConfigText, source })) return false;
+    if (forcesOtherLogin(homeConfigText)) return false;
+    const configs = [...system.configs];
     for (let dir = pathResolve(ctx.cwd); ; dir = dirname(dir)) {
       configs.push(join(dir, '.codex', 'config.toml'));
       if (dirname(dir) === dir) break;
@@ -1419,6 +1467,7 @@ export const codexTurnCredential = async (ctx = {}) => {
       source,
       homes: [shared, own].filter(Boolean),
       homeConfig: join(await homeOf('config.toml'), 'config.toml'),
+      authHome: await homeOf('auth.json'),
     })) return 'key';
     const kind = await codexAuthKind(await homeOf('auth.json'), source, { unreadable: 'unknown' });
     if (kind !== 'apikey') return kind === 'unknown' ? 'unknown' : 'login';

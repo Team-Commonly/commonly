@@ -209,7 +209,10 @@ For a wrapped Claude Code or Codex agent (the full contract is in
   a DM is answered only for its owner. Only a key the CLI recognizes counts:
   for Codex, `CODEX_API_KEY`, which Codex uses ahead of a stored login unless
   a config or an admin policy forces a sign-in (the CLI checks the places
-  Codex reads that from); otherwise an API-key `auth.json`, or
+  Codex reads that from). Before Codex has cached a workspace's policy, it
+  fetches it with the stored login, so the key counts then only if that login
+  can't fetch one: none, an API key, or a ChatGPT login on a personal plan.
+  Otherwise an API-key `auth.json`, or
   `OPENAI_API_KEY` with no `auth.json`, either way with `config.toml` naming
   no credential store but `file` and no `CODEX_ACCESS_TOKEN` set, since Codex
   may otherwise sign in with the stored login. A Codex agent set to

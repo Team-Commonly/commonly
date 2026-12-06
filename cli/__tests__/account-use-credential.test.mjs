@@ -126,6 +126,16 @@ describe('codexTurnCredential', () => {
   // login: a config layer, the home's, the system's or a project's from the
   // turn's folder up, or a managed source.
   describe('a seat that isn\'t public on CODEX_API_KEY', () => {
+    // A ChatGPT auth.json as codex writes it: the id token is a JWT whose
+    // auth claim carries the plan.
+    const chatgptAuth = (plan) => {
+      const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+      const claims = plan ? { 'https://api.openai.com/auth': { chatgpt_plan_type: plan } } : {};
+      return JSON.stringify({
+        auth_mode: 'chatgpt',
+        tokens: { id_token: `${part({ alg: 'none' })}.${part(claims)}.sig`, access_token: 'a', refresh_token: 'r' },
+      });
+    };
     let root;
     let project;
     let cwd;
@@ -140,9 +150,8 @@ describe('codexTurnCredential', () => {
         configs: [path.join(root, 'etc', 'config.toml')],
         managed: [path.join(root, 'etc', 'requirements.toml'), path.join(root, 'etc', 'codex.plist')],
       };
-      // What its files say alone: a login.
-      write('auth.json', JSON.stringify({ auth_mode: 'chatgpt' }));
-      write('config.toml', 'cli_auth_credentials_store = "keyring"\n');
+      // What its files say alone: a login, on a personal plan.
+      write('auth.json', chatgptAuth('plus'));
     });
     afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -154,10 +163,18 @@ describe('codexTurnCredential', () => {
       _codexSystemPolicy: system,
     });
 
-    test('is a key whatever its home holds, CODEX_ACCESS_TOKEN included', async () => {
+    test('is a key over a ChatGPT login on a personal plan', async () => {
       await expect(envKey()).resolves.toBe('key');
       await expect(envKey({}, { trust: null })).resolves.toBe('key');
-      await expect(envKey({ CODEX_ACCESS_TOKEN: 't-test' })).resolves.toBe('key');
+      for (const plan of ['free', 'go', 'pro', 'prolite', 'promax']) {
+        write('auth.json', chatgptAuth(plan));
+        // eslint-disable-next-line no-await-in-loop
+        await expect(envKey()).resolves.toBe('key');
+      }
+      write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
+      await expect(envKey()).resolves.toBe('key');
+      fs.rmSync(path.join(home, 'auth.json'));
+      await expect(envKey()).resolves.toBe('key');
       // workspace trust moves its turns to the shared home's login.
       await expect(envKey({}, { trust: 'workspace' })).resolves.toBe('login');
       await expect(envKey({ CODEX_API_KEY: '  ' })).resolves.toBe('login');
@@ -175,6 +192,11 @@ describe('codexTurnCredential', () => {
       await expect(envKey()).resolves.toBe('login');
       write('config.toml', 'profiles = { work = { forced_login_method = "api" } }\n');
       await expect(envKey()).resolves.toBe('login');
+      // A quoted key with an escape can spell it without its literal text.
+      write('config.toml', '"forced\\u005flogin_method" = "chatgpt"\n');
+      await expect(envKey()).resolves.toBe('login');
+      write('config.toml', 'profiles = { work = { "forced\\u005flogin_method" = "chatgpt" } }\n');
+      await expect(envKey()).resolves.toBe('login');
       write('config.toml', '');
       fs.writeFileSync(system.configs[0], forced);
       await expect(envKey()).resolves.toBe('login');
@@ -188,6 +210,26 @@ describe('codexTurnCredential', () => {
       fs.mkdirSync(path.join(project, '.codex', 'config.toml'));
       await expect(envKey()).resolves.toBe('login');
       fs.rmSync(path.join(project, '.codex'), { recursive: true });
+      await expect(envKey()).resolves.toBe('key');
+    });
+
+    // Codex fetches a workspace's cloud bundle with the stored login before
+    // any cache exists, so a login that may get one leaves it to its files.
+    test('with no cached bundle, a login that could fetch one leaves it to its files', async () => {
+      for (const plan of ['business', 'team', 'enterprise', 'hc', 'edu', 'education', 'edu_plus', 'some_new_plan', null]) {
+        write('auth.json', chatgptAuth(plan));
+        // eslint-disable-next-line no-await-in-loop
+        await expect(envKey()).resolves.toBe('login');
+      }
+      write('auth.json', JSON.stringify({ auth_mode: 'chatgpt' }));
+      await expect(envKey()).resolves.toBe('login');
+      write('auth.json', '{ not json');
+      await expect(envKey()).resolves.toBe('login');
+      write('auth.json', chatgptAuth('plus'));
+      await expect(envKey({ CODEX_ACCESS_TOKEN: 't-test' })).resolves.toBe('login');
+      write('config.toml', 'cli_auth_credentials_store = "keyring"\n');
+      await expect(envKey()).resolves.toBe('login');
+      write('config.toml', '');
       await expect(envKey()).resolves.toBe('key');
     });
 
