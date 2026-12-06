@@ -95,7 +95,8 @@ const recordWorkReport = async (
   if (after !== mode && after !== 'files') {
     // Only this report's record: a newer one may have landed since.
     await AgentRuntimeObservation.updateOne(
-      { agentUserId, 'work.receivedAt': now, 'work.podId': body.podId },
+      // $eq: podId was checked as an ObjectId string above; this says so to the query too.
+      { agentUserId, 'work.receivedAt': now, 'work.podId': { $eq: body.podId } },
       after ? { $unset: { 'work.paths': 1, 'work.pathsTruncated': 1 } } : { $unset: { work: 1 } },
     );
   }
