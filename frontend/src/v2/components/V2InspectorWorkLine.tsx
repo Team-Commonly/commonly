@@ -55,13 +55,15 @@ const V2InspectorWorkLine: React.FC<Props> = ({ work, agentLabel, labelFor, owns
   if (overlap && showSentence) {
     const named = overlap.paths.slice(0, SHOWN_SHARED_PATHS);
     const more = overlap.paths.length - named.length;
-    sentence = t('inspector.workspace.work.overlap', {
+    // "both" holds for two agents only; three or more read "all".
+    sentence = t(peers.length > 1 ? 'inspector.workspace.work.overlapMany' : 'inspector.workspace.work.overlap', {
       agents: joinList([agentLabel, ...peers], t),
       paths: more > 0
         ? joinList([...named, t('inspector.workspace.work.morePaths', { count: more })], t, true)
         : joinList(named, t),
     });
   }
+  const alsoChanged = t('inspector.workspace.work.alsoChanged', { agents: joinList(peers, t) });
   const age = work.receivedAt ? localizeRelativeTime(work.receivedAt, t, { pastEvent: true, now }) : null;
   let provenance: string | null = null;
   if (work.ownerName && age) provenance = t('inspector.workspace.work.sharedByAge', { owner: work.ownerName, age });
@@ -74,7 +76,7 @@ const V2InspectorWorkLine: React.FC<Props> = ({ work, agentLabel, labelFor, owns
         type="button"
         className="v2-workspace-inspector__work-toggle"
         aria-expanded={open}
-        aria-controls={panelId}
+        aria-controls={open ? panelId : undefined}
         aria-label={t('inspector.workspace.work.toggle', { agent: agentLabel })}
         aria-describedby={summaryId}
         onClick={() => setOpen((value) => !value)}
@@ -91,9 +93,16 @@ const V2InspectorWorkLine: React.FC<Props> = ({ work, agentLabel, labelFor, owns
                   <li
                     key={path}
                     data-shared={shared.has(path) ? 'true' : undefined}
-                    title={shared.has(path) ? t('inspector.workspace.work.alsoChanged', { agents: joinList(peers, t) }) : undefined}
+                    title={shared.has(path) && showSentence ? alsoChanged : undefined}
                   >
                     {path}
+                    {/* The mark is a square nobody can read aloud, so the words go with it.
+                        Only an owner of either agent learns which agent (ADR-038 §5). */}
+                    {shared.has(path) && (
+                      <span className="v2-workspace-inspector__work-hidden">
+                        {` (${showSentence ? alsoChanged : t('inspector.workspace.work.alsoChangedQuiet')})`}
+                      </span>
+                    )}
                   </li>
                 ))}
               </ul>

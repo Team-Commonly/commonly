@@ -1,7 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import V2InspectorWorkLine from '../components/V2InspectorWorkLine';
-import { readWork, repoLabel } from '../utils/agentWork';
+import { agentKey, readWork, repoLabel } from '../utils/agentWork';
 import i18n, { i18nReady } from '../../i18n';
 
 const NOW = Date.parse('2026-12-06T12:00:00Z');
@@ -22,6 +22,8 @@ const renderLine = (work: unknown, { owns = [] as string[] } = {}) => render(
   />,
 );
 const open = () => fireEvent.click(screen.getByRole('button', { name: 'Where Wren is working' }));
+/** The list item for a path; a shared one also carries words for the mark. */
+const item = (path: string) => screen.getAllByRole('listitem').find((li) => li.firstChild?.textContent === path) as HTMLElement;
 
 // ADR-038 §2 and §5 (F657): one line under an agent in the pod inspector,
 // `owner/name · branch · N files`, that opens to the paths, how old the
@@ -79,10 +81,13 @@ describe('where an agent is working, in the pod inspector', () => {
     renderLine(work);
     open();
     expect(screen.getByText('Wren and Kai both changed src/auth.ts.')).toBeInTheDocument();
-    const shared = screen.getByText('src/auth.ts').closest('li') as HTMLElement;
+    const shared = item('src/auth.ts');
     expect(shared).toHaveAttribute('data-shared', 'true');
     expect(shared).toHaveAttribute('title', 'Kai changed this too');
-    expect(screen.getByText('src/login.ts').closest('li')).not.toHaveAttribute('data-shared');
+    // The mark is read aloud too, not only hovered.
+    expect(shared).toHaveTextContent('src/auth.ts (Kai changed this too)');
+    expect(item('src/login.ts')).not.toHaveAttribute('data-shared');
+    expect(item('src/login.ts')).toHaveTextContent(/^src\/login\.ts$/);
   });
 
   it('owning the other agent shows the sentence too; owning neither shows only the mark', () => {
@@ -97,7 +102,12 @@ describe('where an agent is working, in the pod inspector', () => {
     renderLine(work);
     open();
     expect(screen.queryByText(/both changed/)).not.toBeInTheDocument();
-    expect(screen.getByText('src/auth.ts').closest('li')).toHaveAttribute('data-shared', 'true');
+    // Everyone else gets the quiet mark: no agent named, on hover or aloud.
+    const shared = item('src/auth.ts');
+    expect(shared).toHaveAttribute('data-shared', 'true');
+    expect(shared).not.toHaveAttribute('title');
+    expect(shared).toHaveTextContent('src/auth.ts (another agent here changed this too)');
+    expect(shared).not.toHaveTextContent('Kai');
   });
 
   it('names at most three shared paths, and says a cut list may hide more', () => {
@@ -111,7 +121,8 @@ describe('where an agent is working, in the pod inspector', () => {
       },
     }));
     open();
-    expect(screen.getByText('Wren, Kai and Juno both changed a.ts, b.ts, c.ts and 2 more files.')).toBeInTheDocument();
+    // Three agents read "all", not "both".
+    expect(screen.getByText('Wren, Kai and Juno all changed a.ts, b.ts, c.ts and 2 more files.')).toBeInTheDocument();
     expect(screen.getByText('Only the files listed are compared, so there may be more.')).toBeInTheDocument();
   });
 
@@ -123,6 +134,20 @@ describe('where an agent is working, in the pod inspector', () => {
     // A good repo and branch with a paths value that isn't a list of names is not half-shown.
     expect(readWork({ repo: 'github.com/team/app', branch: 'main', paths: 'src' })).toBeNull();
     expect(readWork({ repo: 'github.com/team/app', branch: 'main', paths: ['a.ts', 3] })).toBeNull();
+  });
+
+  it('matches an agent whatever the case of its name or instance, and a missing instance as default', () => {
+    expect(agentKey('Wren', 'Default')).toBe(agentKey('wren', 'default'));
+    expect(agentKey('wren', undefined)).toBe('wren:default');
+    expect(agentKey('wren', 'laptop')).not.toBe(agentKey('wren', 'default'));
+  });
+
+  it('points the toggle at its panel only while the panel is there', () => {
+    renderLine(record());
+    const toggle = screen.getByRole('button', { name: 'Where Wren is working' });
+    expect(toggle).not.toHaveAttribute('aria-controls');
+    fireEvent.click(toggle);
+    expect(document.getElementById(toggle.getAttribute('aria-controls') as string)).toBeInTheDocument();
   });
 
   it('keeps the repo name without its host', () => {

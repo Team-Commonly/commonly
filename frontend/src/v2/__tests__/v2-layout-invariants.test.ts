@@ -7174,3 +7174,20 @@ describe('the rail menu fits a short viewport', () => {
     expect(rule).not.toMatch(/overflow:\s*hidden/);
   });
 });
+
+// F657: where an agent is working, in the pod inspector. A long path is one
+// unbreakable word, so the paths and the overlap sentence must wrap inside it,
+// and under zh the sentence breaks inside the path so 。 never sits alone on a
+// line (browser check, 12-06). The shared-path mark is placed, not inline: inline,
+// it stayed alone above a path that wrapped.
+describe('the inspector work line wraps long paths', () => {
+  const css = read('../chat/chat-inspector.css');
+  it('wraps paths and the overlap sentence anywhere, and breaks inside a path under zh', () => {
+    expect(ruleBody(css, '.v2-workspace-inspector__work-paths li')).toContain('overflow-wrap: anywhere;');
+    expect(ruleBody(css, '.v2-workspace-inspector__work-overlap')).toContain('overflow-wrap: anywhere;');
+    expect(ruleBody(css, '.v2-root:lang(zh) .v2-workspace-inspector__work-overlap')).toContain('word-break: break-all;');
+  });
+  it('places the shared-path mark beside the path', () => {
+    expect(ruleBody(css, '.v2-workspace-inspector__work-paths li[data-shared="true"]::before')).toContain('position: absolute;');
+  });
+});

@@ -30,7 +30,10 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = 
   const { t } = useTranslation();
   const identity = `${agentName}:${instanceId}`;
   const [pods, setPods] = useState<{ identity: string; rows: SharedPod[] } | null>(null);
-  const [busyPod, setBusyPod] = useState<string | null>(null);
+  // One save per pod at a time; other pods stay usable while one saves. The ref
+  // stops a double click that lands before the state does.
+  const [busyPods, setBusyPods] = useState<string[]>([]);
+  const busyRef = useRef(new Set<string>());
   const [error, setError] = useState<string | null>(null);
   const identityRef = useRef(identity);
   identityRef.current = identity;
@@ -41,7 +44,8 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = 
     let active = true;
     setPods(null);
     setError(null);
-    setBusyPod(null);
+    setBusyPods([]);
+    busyRef.current = new Set();
     // Wrapped, so a client that answers nothing, or throws at once, reads as a
     // failed read rather than breaking the page.
     Promise.resolve()
@@ -67,7 +71,7 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = 
   }, [base, identity, instanceId]);
 
   const choose = async (pod: SharedPod, mode: WorkMode) => {
-    if (mode === pod.mode || busyPod) return;
+    if (mode === pod.mode || busyRef.current.has(pod.podId)) return;
     const requested = identity;
     // Turning it on, or adding file names, is when the owner learns who sees
     // what. Narrowing or turning it off only shows less, so it never asks.
@@ -78,9 +82,10 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = 
         }),
         confirmLabel: t('agentSettings.workSharing.turnOn'),
       });
-      if (!confirmed || identityRef.current !== requested) return;
+      if (!confirmed || identityRef.current !== requested || busyRef.current.has(pod.podId)) return;
     }
-    setBusyPod(pod.podId);
+    busyRef.current.add(pod.podId);
+    setBusyPods([...busyRef.current]);
     setError(null);
     try {
       const { data } = await axios.put(`${base}/pods/${encodeURIComponent(pod.podId)}`, { mode, instanceId });
@@ -93,11 +98,22 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = 
     } catch (requestError) {
       if (identityRef.current !== requested) return;
       const status = statusOf(requestError);
+      // The pod stopped being private and invite-only: only Off is left, so a
+      // retry can't run into the same refusal.
+      if (status === 409) {
+        setPods((current) => current && ({
+          ...current,
+          rows: current.rows.map((row) => (row.podId === pod.podId ? { ...row, eligible: false } : row)),
+        }));
+      }
       setError(status === 409
         ? t('agentSettings.workSharing.refusedNotPrivate', { pod: pod.podName })
         : status === 403 ? t('agentSettings.workSharing.refusedOwner') : t('agentSettings.workSharing.saveFailed'));
     } finally {
-      if (identityRef.current === requested) setBusyPod(null);
+      if (identityRef.current === requested) {
+        busyRef.current.delete(pod.podId);
+        setBusyPods([...busyRef.current]);
+      }
     }
   };
 
@@ -120,13 +136,13 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = 
               <span className="mo">{t('agentSettings.workSharing.members', { count: pod.memberCount })}</span>
             </span>
             <span className="ac">
-              <span className="seg seg--sm" role="radiogroup" aria-busy={busyPod === pod.podId}
+              <span className="seg seg--sm" role="radiogroup" aria-busy={busyPods.includes(pod.podId)}
                 aria-label={t('agentSettings.workSharing.choiceFor', { pod: pod.podName })}>
                 {MODES.map((mode) => (
                   <label key={mode}>
                     <input type="radio" name={`work-sharing-${pod.podId}`} value={mode}
                       checked={pod.mode === mode}
-                      disabled={busyPod === pod.podId || (mode !== 'off' && !pod.eligible)}
+                      disabled={busyPods.includes(pod.podId) || (mode !== 'off' && !pod.eligible)}
                       onChange={() => { void choose(pod, mode); }} />
                     <span>{t(`agentSettings.workSharing.mode_${mode}`)}</span>
                   </label>

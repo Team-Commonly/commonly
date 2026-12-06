@@ -1,5 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  act, fireEvent, render, screen, waitFor, within,
+} from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import V2AgentWorkSharing from '../agents/V2AgentWorkSharing';
 import i18n, { i18nReady } from '../../i18n';
@@ -127,6 +129,75 @@ describe('where the agent is working, shared per pod', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent("Launch isn't private and invite-only anymore, so it can't see this.");
     expect(choice(row, 'Off')).toBeChecked();
+    // Only Off is left, so a retry can't run into the same refusal.
+    expect(choice(row, 'Branch only')).toBeDisabled();
+    expect(choice(row, 'Branch and files')).toBeDisabled();
+    expect(within(row).getByText('Only a private, invite-only pod can see this.')).toBeInTheDocument();
+  });
+
+  it('a save refused for not being the owner says so', async () => {
+    client.put.mockRejectedValue(refusal(403));
+    renderSharing();
+    const row = await rowFor('Launch');
+    fireEvent.click(choice(row, 'Branch only'));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Turn on' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.refusedOwner'));
+    expect(screen.getByRole('alert')).not.toHaveTextContent(i18n.t('agentSettings.workSharing.saveFailed'));
+  });
+
+  it('one save per pod at a time; another pod stays usable meanwhile', async () => {
+    const SECOND = { ...POD, podId: 'pod-3', podName: 'Studio' };
+    client.get.mockResolvedValue({ data: { pods: [{ ...POD, mode: 'files' }, { ...SECOND, mode: 'files' }] } });
+    let finish: (value: unknown) => void = () => {};
+    client.put.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    renderSharing();
+    const row = await rowFor('Launch');
+    const other = await rowFor('Studio');
+
+    fireEvent.click(choice(row, 'Off'));
+    fireEvent.click(choice(row, 'Branch only'));
+    expect(client.put).toHaveBeenCalledTimes(1);
+    expect(choice(row, 'Branch only')).toBeDisabled();
+
+    fireEvent.click(choice(other, 'Off'));
+    await waitFor(() => expect(client.put).toHaveBeenCalledTimes(2));
+    expect(client.put).toHaveBeenLastCalledWith('/api/registry/agents/codex/work-sharing/pods/pod-3', { mode: 'off', instanceId: 'laptop' });
+
+    finish({ data: { ...POD, mode: 'off' } });
+    await waitFor(() => expect(choice(row, 'Off')).toBeChecked());
+    expect(choice(row, 'Branch only')).not.toBeDisabled();
+  });
+
+  it('a save that lands after switching to another agent changes nothing on the new one', async () => {
+    let finish: (value: unknown) => void = () => {};
+    client.put.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const { rerender } = renderSharing();
+    const row = await rowFor('Launch');
+    fireEvent.click(choice(row, 'Branch only'));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Turn on' }));
+    await waitFor(() => expect(client.put).toHaveBeenCalledTimes(1));
+
+    // The same pod, read for the other instance under a name the old rows never had,
+    // so the row below is the new read's and not a leftover.
+    client.get.mockResolvedValue({ data: { pods: [{ ...POD, podName: 'Launch (desk)' }] } });
+    rerender(<MemoryRouter><V2AgentWorkSharing agentName="codex" instanceId="desk" /></MemoryRouter>);
+    const fresh = await rowFor('Launch (desk)');
+    await act(async () => { finish({ data: { ...POD, mode: 'branch' } }); });
+    expect(choice(fresh, 'Off')).toBeChecked();
+    expect(choice(fresh, 'Branch only')).not.toBeDisabled();
+  });
+
+  it('a confirm answered after switching to another agent saves nothing', async () => {
+    const { rerender } = renderSharing();
+    const row = await rowFor('Launch');
+    fireEvent.click(choice(row, 'Branch only'));
+    const dialog = await screen.findByRole('alertdialog');
+    const turnOn = within(dialog).getByRole('button', { name: 'Turn on' });
+    rerender(<MemoryRouter><V2AgentWorkSharing agentName="codex" instanceId="desk" /></MemoryRouter>);
+    await rowFor('Launch');
+    if (turnOn.isConnected) fireEvent.click(turnOn);
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    expect(client.put).not.toHaveBeenCalled();
   });
 
   it('shows nothing to anyone but the owner', async () => {
