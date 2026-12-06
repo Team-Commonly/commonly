@@ -877,6 +877,16 @@ describe('the codex adapter in a microVM', () => {
       expect(result.text).toBe('key [redacted], token [redacted]');
     });
 
+    // The cap cuts after the scrub, so a key it runs through leaves no part.
+    test('a key the reply cap runs through leaves no part of it in the reply', async () => {
+      fakeMsb([]);
+      const { impl } = recorder({ reply: `${'a'.repeat(MICROVM_REPLY_MAX_BYTES - 10)}${HOST_KEY}${'b'.repeat(100)}` });
+      const result = await withFlag('1', () => run(impl, { extra: { _startProviderProxy: proxyStub().start } }));
+      expect(result.text).toMatch(/\[reply truncated at 256 KB\]$/);
+      expect(result.text).not.toContain(HOST_KEY.slice(0, 10));
+      expect(result.text).not.toContain('b');
+    });
+
     test('a live VM of this seat is stopped before the HOME is touched, and the turn runs; another seat\'s is left', async () => {
       const vms = [
         { name: 'msb-left0ver', status: 'Running', label: seatLabel() },

@@ -1811,14 +1811,22 @@ export const prepareMicrovmCodexHome = async (home, ctx) => {
 // folder on the way checked again (the guest could write them during the turn).
 // `beforeStep(step)` runs before each host step and throws once the seat
 // lock's deadline has passed, so no step starts after it.
-const readMicrovmReply = async (home, name, beforeStep = () => {}) => {
+// The reply is scrubbed of the values the turn was handed before it is cut
+// to the cap (F717): a key the cut ran through couldn't be matched after,
+// and its first part would post. So the read runs past the cap by the
+// longest credential, and any key that starts before the cap is whole in it.
+const readMicrovmReply = async (home, name, beforeStep = () => {}, credentials = []) => {
   beforeStep('checking the replies folder');
   const replies = await ensureGuestDir(home, [GUEST_REPLIES_NAME]);
   beforeStep('reading the reply');
-  const read = await readGuestFile(replies, name, { maxBytes: MICROVM_REPLY_MAX_BYTES });
+  const overlap = Math.max(0, ...credentials.map((value) => Buffer.byteLength(String(value))));
+  const read = await readGuestFile(replies, name, { maxBytes: MICROVM_REPLY_MAX_BYTES + overlap });
   if (!read) return '';
-  const text = read.text.trim();
-  return read.truncated ? `${text}\n\n[reply truncated at ${MICROVM_REPLY_MAX_BYTES / 1024} KB]` : text;
+  const truncated = read.truncated || Buffer.byteLength(read.text) > MICROVM_REPLY_MAX_BYTES;
+  let text = redactKnownCredentials(read.text, credentials);
+  if (truncated) text = Buffer.from(text).subarray(0, MICROVM_REPLY_MAX_BYTES).toString('utf8');
+  text = text.trim();
+  return truncated ? `${text}\n\n[reply truncated at ${MICROVM_REPLY_MAX_BYTES / 1024} KB]` : text;
 };
 
 // After the turn: the reply and this turn's config.toml (it names the turn's
@@ -2096,8 +2104,9 @@ const runMicrovmTurn = async ({
       stopIfPastDeadline('reading the reply');
       vmGone = true;
       // A reply that echoes a value this turn was handed posts with it
-      // redacted, as claude.js does (F717).
-      const text = redactKnownCredentials(await readMicrovmReply(home, replyName, stopIfPastDeadline), turnCredentials);
+      // redacted, as claude.js does (F717); readMicrovmReply scrubs before
+      // it cuts the reply to its cap.
+      const text = await readMicrovmReply(home, replyName, stopIfPastDeadline, turnCredentials);
       if (!ran.turnCompleted && !text) throw adapterFailure('codex', 'the turn stopped before it finished');
       const newSessionId = ran.threadId || sessionId || null;
       const effort = ctx.environment?.effort;
