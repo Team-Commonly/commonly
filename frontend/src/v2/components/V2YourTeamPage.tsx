@@ -11,6 +11,7 @@ import V2Fold from './V2Fold';
 import V2PageHead from './V2PageHead';
 import V2TeamViewSwitch from './V2TeamViewSwitch';
 import { roomRefusal } from '../utils/roomRefusal';
+import { attentionText, type AttentionText } from '../utils/attentionText';
 
 // The shared head bar's title and count classes, plus this page's own hook.
 const HEAD_TITLE_CLASS = 'v2-feature__title v2-team__title';
@@ -79,6 +80,8 @@ interface QueueItem {
   id: string;
   kind: string;
   title: string;
+  /** F704: the server-written title as a key for the viewer's language. */
+  i18n?: AttentionText;
   podId?: string;
   actorUserId?: string;
   actorName?: string;
@@ -423,7 +426,7 @@ const V2YourTeamPage: React.FC = () => {
     // The card already names who's asking, so "Mia mentioned you" reads "mentioned you".
     // Other titles keep their name: "Mia is blocked" needs its subject.
     const askTitle = ask?.kind === 'mention' && ask.actorName && ask.title?.startsWith(`${ask.actorName} `)
-      ? t('yourTeam.card.mentionedYou') : ask?.title;
+      ? t('yourTeam.card.mentionedYou') : ask && attentionText(t, ask.i18n?.title, ask.title);
     const task = claimedTaskFor(a);
     const needsReconnect = a.connection && ['revoked', 'stale'].includes(a.connection.state);
     // An ask still waits on a seat that dropped off, so its card keeps the ring.

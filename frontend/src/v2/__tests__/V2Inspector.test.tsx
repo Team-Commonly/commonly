@@ -282,6 +282,23 @@ describe('V2Inspector', () => {
     expect(screen.queryByRole('tab')).not.toBeInTheDocument();
   });
 
+  // F704: a row's server-written text renders from its key, in the list and
+  // in the agent's status line; the stored English is only the fallback.
+  test('renders an attention row from its key, in the list and the agent status', async () => {
+    renderInspector({ attentionItems: [{
+      id: 'msg-9', kind: 'blocked', title: 'stored English', detail: 'stored detail', actorName: 'Wren', podId: 'pod-1',
+      i18n: {
+        title: { key: 'blocked', params: { name: 'Wren' } },
+        detail: { key: 'stalledConnectDetail', params: { name: 'Wren' } },
+      },
+    }] as any });
+
+    expect(await screen.findByText('Wren is blocked')).toBeInTheDocument();
+    expect(screen.getByText('needs you · Wren is blocked')).toBeInTheDocument();
+    expect(screen.getByText(/Nothing is running Wren/)).toBeInTheDocument();
+    expect(screen.queryByText('stored English')).not.toBeInTheDocument();
+  });
+
   test('uses the resolved agent label while matching attention under an old profile ID', () => {
     renderInspector({ detail: { ...detail, agents: [{
       agentName: 'scout', instanceId: 'default', displayName: 'Scout',

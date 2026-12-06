@@ -236,12 +236,18 @@ describe('codexTurnCredential', () => {
     await expect(kind()).resolves.toBe('key');
   });
 
-  test('a config.toml that can\'t be read is a login, and a missing one is no store', async () => {
+  // Unsettled, not a login seen: the guard counts it as a login, and the
+  // owner-only cue keeps a key the guard admitted on (F701).
+  test('a config.toml or auth.json that can\'t be read is unknown, and a missing one is no store', async () => {
     write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
     await expect(kind()).resolves.toBe('key');
     // A folder where the file should be: the read fails, but not as absence.
     fs.mkdirSync(path.join(home, 'config.toml'));
-    await expect(kind()).resolves.toBe('login');
+    await expect(kind()).resolves.toBe('unknown');
+    fs.rmSync(path.join(home, 'config.toml'), { recursive: true });
+    fs.rmSync(path.join(home, 'auth.json'));
+    fs.mkdirSync(path.join(home, 'auth.json'));
+    await expect(kind({ OPENAI_API_KEY: 'k-test' })).resolves.toBe('unknown');
   });
 
   test('a keyring store set only inside a table is not the top-level store', async () => {
@@ -344,10 +350,10 @@ describe('codexTurnCredential', () => {
       }
     });
 
-    test('a home that can\'t be placed reads as a login', async () => {
+    test('a home that can\'t be placed is unknown', async () => {
       // A state folder under ~/.commonly is refused (stateHomeUnderCommonly).
       const placed = { ...ctx, _homeDir: stateRoot, env: { ...ctx.env, XDG_STATE_HOME: path.join(stateRoot, '.commonly', 'state') } };
-      await expect(codexTurnCredential(placed)).resolves.toBe('login');
+      await expect(codexTurnCredential(placed)).resolves.toBe('unknown');
     });
   });
 });

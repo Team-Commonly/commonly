@@ -140,6 +140,35 @@ test("the first-contact run's greeting opens no row for the person it greets, an
   expect(await rowsFor(quinn)).toHaveLength(1);
 });
 
+// F606: a model that writes its greeting as plain text, with no tool call, is
+// posted by the runtime's fallback path. That post carries the greeted person
+// too, so it opens no row for them, and still opens one for anyone else named.
+test('a plain-text greeting opens no row for the person it greets, and one for anyone else it names', async () => {
+  axios.post.mockResolvedValueOnce({
+    status: 200,
+    headers: {},
+    data: {
+      choices: [{
+        message: {
+          role: 'assistant',
+          content: `@${lee.username} hi! What should we plan first? @${quinn.username} come along too.`,
+        },
+      }],
+      usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
+    },
+  });
+  await runAgent(installation.toObject(), {
+    type: 'first_contact',
+    eventId: new mongoose.Types.ObjectId().toString(),
+    payload: { content: 'A person just started you in this pod.', userId: String(lee._id), kind: 'first-contact' },
+  });
+
+  expect(axios.post).toHaveBeenCalledTimes(1);
+  expect(await posted('plan first')).toHaveLength(1);
+  expect(await rowsFor(lee)).toHaveLength(0);
+  expect(await rowsFor(quinn)).toHaveLength(1);
+});
+
 test('a post from a different run of the same agent, at the same moment, opens the row', async () => {
   // While the greeting run is still open, another of the agent's turns (one
   // carrying no greeting) asks lee something. It is posted from inside the

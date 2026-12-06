@@ -356,14 +356,14 @@ export const NATIVE_RUN_FAILED_LINE = 'I couldn\'t finish a reply to this. You c
 // owner's, across all their agents, so the agent may have used none of them and
 // the asker may not be the owner. On a hosted agent the two stops read the same,
 // so the line can't say which was hit; an agent that isn't hosted has its own
-// line for its room count, below.
+// line for its pod count, below.
 export const HOSTED_TURNS_USED_LINE = 'There are no turns left today, so I can\'t answer this one. '
   + 'They reset at midnight UTC.';
 
-// The same stop for an agent that isn't hosted: its count is per room, so the
+// The same stop for an agent that isn't hosted: its count is per pod, so the
 // agent may still answer in another one (F255), and "today" alone would say
 // otherwise.
-export const ROOM_TURNS_USED_LINE = 'There are no turns left in this room today, so I can\'t answer this one. '
+export const ROOM_TURNS_USED_LINE = 'There are no turns left in this pod today, so I can\'t answer this one. '
   + 'They reset at midnight UTC.';
 
 // F695 (ADR-023 A4): what an agent posts when its install's daily spend cap
@@ -393,6 +393,29 @@ export const spendCapOf = (cfg: Record<string, unknown> | null | undefined): num
 // either, and this text doesn't say which it was.
 export const TURN_UNAVAILABLE_LINE = 'I can\'t answer right now, and it isn\'t anything you did. '
   + 'Please try again later.';
+
+// F704: the key each fixed line carries in its message payload, so the shell
+// shows it in the reader's language. The English stays the message content:
+// agents read it, and so does a client without the key.
+export const KERNEL_LINE_KEYS: ReadonlyMap<string, string> = new Map([
+  [HOSTED_RUN_FAILED_LINE, 'hostedRunFailed'],
+  [HOSTED_RUN_BUDGET_LINE, 'hostedRunBudget'],
+  [NATIVE_RUN_FAILED_LINE, 'nativeRunFailed'],
+  [HOSTED_TURNS_USED_LINE, 'hostedTurnsUsed'],
+  [ROOM_TURNS_USED_LINE, 'podTurnsUsed'],
+  [SPEND_CAP_LINE, 'spendCap'],
+  [STOPPED_PARTWAY_LINE, 'stoppedPartway'],
+  [TURN_UNAVAILABLE_LINE, 'turnUnavailable'],
+]);
+export interface KernelLinePayload { kind: 'kernel-line'; line: string; params?: Record<string, string> }
+export const kernelLinePayload = (line: string, params?: Record<string, string>): KernelLinePayload => (
+  params ? { kind: 'kernel-line', line, params } : { kind: 'kernel-line', line }
+);
+/** A fixed line with its payload; text with no key posts as plain text. */
+const kernelLine = (content: string): { content: string; payload?: KernelLinePayload } => {
+  const key = KERNEL_LINE_KEYS.get(content);
+  return key ? { content, payload: kernelLinePayload(key) } : { content };
+};
 
 // A stop that lasts reads the same on every ask, so one person's burst in one
 // place gets one line, and a retry after the window gets another. Other people
@@ -2687,6 +2710,7 @@ export async function runAgent(
     const asker = String((trigger.payload as { userId?: unknown } | null)?.userId || '');
     const saidKey = [agentName, instanceId, podId, threadRootId ?? 'root', asker, content].join(':');
     if (opts.lasting && stopLineAlreadySaid(saidKey)) return;
+    const line = kernelLine(content);
     try {
       // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
       const AgentMessageService = require('./agentMessageService');
@@ -2694,7 +2718,8 @@ export async function runAgent(
         agentName,
         instanceId,
         podId,
-        content,
+        content: line.content,
+        ...(line.payload ? { payload: line.payload } : {}),
         messageType: 'text',
         displayName,
         installationConfig: cfg,
@@ -2907,6 +2932,11 @@ export async function runAgent(
         recipientUserId: ownerId,
         actorName: displayName,
         title: `${displayName} stopped at its daily spend cap`,
+        // F704: the same words as keys for the owner's language.
+        i18n: {
+          title: { key: 'spendCapStopped', params: { name: displayName } },
+          detail: { key: 'spendCapStoppedDetail', params: { name: displayName, pod: podDoc.name, cap } },
+        },
         // True before a run and partway through: "stopped at", not "reached".
         detail: `${displayName} stopped in ${podDoc.name} at the daily spend cap of ${cap} set for it. `
           + 'An admin of this Commonly instance can raise the cap. It resets at midnight UTC.',
@@ -4209,20 +4239,30 @@ export async function runAgent(
       && !(providerLine && (dispatchCtx.webTainted || dispatchCtx.brokerCallSeen) && await podBridgedNow())) {
       try {
         const AgentMessageService = require('./agentMessageService');
+        const modelName = MODEL_DISPLAY_NAMES[model] || model;
+        // A hosted route is ours, so its person gets the model's name and no
+        // status code; that stays on run.errorMessage. A native agent's model
+        // and key are someone's to fix, so the reason stays in the note, as
+        // the provider wrote it, with no key.
+        let failure: { content: string; payload?: KernelLinePayload };
+        if (!modelFailureReason) {
+          failure = kernelLine(hostedNative
+            ? (BUDGET_ERROR_KINDS.has(String(run.errorKind)) ? HOSTED_RUN_BUDGET_LINE : HOSTED_RUN_FAILED_LINE)
+            : NATIVE_RUN_FAILED_LINE);
+        } else if (hostedNative) {
+          failure = {
+            content: `${modelName} could not answer just now. ${HOSTED_RUN_FAILED_LINE}`,
+            payload: kernelLinePayload('hostedModelFailed', { model: modelName }),
+          };
+        } else {
+          failure = { content: `Model ${model} could not answer (${modelFailureReason}). Please try again.` };
+        }
         await AgentMessageService.postMessage({
           agentName,
           instanceId,
           podId,
-          content: modelFailureReason
-            // A hosted route is ours, so its person gets the model's name and
-            // no status code; that stays on run.errorMessage. A native agent's
-            // model and key are someone's to fix, so the reason stays in the note.
-            ? (hostedNative
-              ? `${MODEL_DISPLAY_NAMES[model] || model} could not answer just now. ${HOSTED_RUN_FAILED_LINE}`
-              : `Model ${model} could not answer (${modelFailureReason}). Please try again.`)
-            : (hostedNative
-              ? (BUDGET_ERROR_KINDS.has(String(run.errorKind)) ? HOSTED_RUN_BUDGET_LINE : HOSTED_RUN_FAILED_LINE)
-              : NATIVE_RUN_FAILED_LINE),
+          content: failure.content,
+          ...(failure.payload ? { payload: failure.payload } : {}),
           messageType: 'text',
           displayName,
           installationConfig: cfg,

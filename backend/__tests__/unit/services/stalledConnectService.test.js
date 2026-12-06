@@ -178,6 +178,8 @@ describe('stalledConnectService.scan', () => {
 
     expect(notice().detail).toContain('press Connect in its panel');
     expect(notice().detail).not.toContain('agent run');
+    // F704: the row carries the same words as keys for the installer's language.
+    expect(notice().i18n.detail.key).toBe('stalledConnectDetailConnectable');
   });
 
   it('sends a second instance made on the page to Connect too: the link carries its instance (F306)', async () => {

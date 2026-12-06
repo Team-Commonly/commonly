@@ -101,6 +101,14 @@ const noopTimeout = () => 0;
 // boundaries. Loop DRAIN_DEPTH setImmediates so each level resolves. Bump
 // this if another phase extends the chain.
 const DRAIN_DEPTH = 16;
+// A real claude or codex adapter's credential read can touch files (Codex
+// reads its auth.json and config.toml), and the owner-only cue reads it
+// before every turn of theirs (F701). Real I/O can outlast the drain below on
+// a busy runner, so a test that spreads a real adapter for something else
+// answers the read at once. Only an adapter that has the read gets one.
+const settledCredential = (adapter) => (typeof adapter.turnCredential === 'function'
+  ? { turnCredential: async () => 'login' } : {});
+
 const drainMicrotasks = async () => {
   for (let i = 0; i < DRAIN_DEPTH; i += 1) {
     // eslint-disable-next-line no-await-in-loop
@@ -2933,7 +2941,7 @@ describe('performRun', () => {
       const spawn = jest.fn().mockResolvedValue({ text: 'BYO reply', newSessionId: null });
       ({ stop } = performRun({
         instanceUrl: 'http://localhost:5000', token: 'cm_agent_test',
-        agentName: 'my-stub', environment: {}, adapter: { ...realAdapter, spawn },
+        agentName: 'my-stub', environment: {}, adapter: { ...realAdapter, spawn, ...settledCredential(realAdapter) },
         setTimeoutImpl: () => 0,
       }));
       await drainMicrotasks();
@@ -2970,7 +2978,7 @@ describe('performRun', () => {
     const { stop } = performRun({
       instanceUrl: 'http://localhost:5000', token: 'cm_agent_test',
       agentName: 'my-stub', environment: {},
-      adapter: { ...realAdapter, spawn },
+      adapter: { ...realAdapter, spawn, ...settledCredential(realAdapter) },
       setTimeoutImpl: (callback) => { scheduled.push(callback); return 0; },
       onError: (error) => errors.push(error),
       spawnCredentialLeaseFactory: leaseFactory,

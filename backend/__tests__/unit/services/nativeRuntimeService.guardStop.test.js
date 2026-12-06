@@ -955,12 +955,15 @@ describe('a hosted turn the guard stops, or that fails', () => {
       expect(posted()).toEqual([]);
     });
 
-    test('an agent that is not hosted says its room is out of turns', async () => {
+    test('an agent that is not hosted says its pod is out of turns', async () => {
       AgentRun.countDocuments.mockResolvedValueOnce(100000);
       await runAgent(nativeInstall(), inThread);
       expect(posted()).toEqual([ROOM_TURNS_USED_LINE]);
+      expect(ROOM_TURNS_USED_LINE).toContain('in this pod today');
       expect(AgentMessageService.postMessage.mock.calls[0][0]).toMatchObject({
         failureNotice: true, personWaiting: true, threadRootId: 4242,
+        // F704: the key the shell reads the line in the app's language by.
+        payload: { kind: 'kernel-line', line: 'podTurnsUsed' },
       });
     });
 
@@ -1106,6 +1109,8 @@ describe('a hosted turn the guard stops, or that fails', () => {
       expect(AgentMessageService.postMessage.mock.calls[0][0]).toMatchObject({
         failureNotice: true, personWaiting: true, threadRootId: 4242,
       });
+      // The provider's reason has no key: it shows as written, in any language.
+      expect(AgentMessageService.postMessage.mock.calls[0][0].payload).toBeUndefined();
     });
 
     describe('a person row with no isBot field', () => {
@@ -1360,6 +1365,9 @@ describe('a hosted turn the guard stops, or that fails', () => {
     expect(result).toEqual(expect.objectContaining({ status: 'failed', errorKind: 'llm_error' }));
     expect(savedRun.metered).toBe(false);
     expect(posted()).toEqual([`DeepSeek V4 Flash could not answer just now. ${HOSTED_RUN_FAILED_LINE}`]);
+    expect(AgentMessageService.postMessage.mock.calls[0][0].payload).toEqual({
+      kind: 'kernel-line', line: 'hostedModelFailed', params: { model: 'DeepSeek V4 Flash' },
+    });
     expect(savedRun.errorMessage).toContain('HTTP 502');
     // The model-failure variant is a failed-turn notice too, so it repeats per ask.
     expect(AgentMessageService.postMessage.mock.calls[0][0].failureNotice).toBe(true);

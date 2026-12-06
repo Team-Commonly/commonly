@@ -118,7 +118,7 @@ Clicking a row opens the agent's existing activity view. The page adds no trace 
 - **Acknowledged** is a seventh outcome: an event acked with no recorded outcome. It is shown only when a row has one, and never counted as posted.
 - **A failed read** shows no window control, because the options come from the response.
 - **Empty comes from the event, not the run.** A BYO turn that printed nothing is acked `no_action` with reason `empty-output`; the read turns that one reason into a flag in the aggregation, so it counts as empty and the reason text never leaves the database. Run counts never enter the Asked bar, because runs aren't split by trigger and would mix heartbeats in.
-- **Known gap: a turn Commonly refused shows as declined.** The hosted runtime acks `no_action` for `native-no-turn`, `consecutive_run_cap` and `cloud_agents_not_entitled`, so the page counts them as the agent's own decline. Separating them needs its own outcome and legend entry.
+- **Known gap: a turn Commonly refused shows as declined.** The hosted runtime acks `no_action` for `native-no-turn`, `consecutive_run_cap`, `cloud_agents_not_entitled`, and, since F705, the `spend_cap` and `user_ceiling` stops, so the page counts them as the agent's own decline. Before F705 the two cap stops counted as failures. Separating them needs its own outcome and legend entry.
 - **The window** is bounded by the shorter of the delivered and failed event retentions.
 - **The install status label** reads Active, Paused, Error or Stale, from `AgentInstallation.status`. It never reads Running, which would claim a turn is in progress.
 

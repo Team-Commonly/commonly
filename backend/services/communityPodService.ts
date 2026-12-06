@@ -36,6 +36,10 @@ export const ensureUserInCommunityPod = async (userId: unknown): Promise<void> =
       // F183: best-effort PG mirror write; never fails the signup.
       // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
       await require('./pgMirrorWrite').mirrorMemberAdded(String(podId), String(userId));
+      // F675: open cards that fall back to any member now wait on them too.
+      // Never throws, emails nobody.
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+      await require('./attentionItemService').recomputeDecisionRowsForPod(podId, { joinedUserId: userId });
     }
   } catch (err) {
     console.warn('[community-pod] membership update failed:', (err as Error).message);

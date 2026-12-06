@@ -18,6 +18,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useV2Api } from '../hooks/useV2Api';
 import { getSignedAttachmentUrl } from '../../utils/signedAttachmentUrl';
 import { messageImageUrl } from '../utils/messageImageUrl';
+import { kernelLineText } from '../utils/kernelLineText';
 import { ShellGlyph } from '../icons/glyphs';
 
 import CardRenderBoundary from '../cards/CardRenderBoundary';
@@ -811,7 +812,9 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
   // Two-pass parse: reactions first (they live anywhere in the body), then
   // files. Order matters — files leave a trimmed body that we then read for
   // image rendering.
-  const { stripped: noReactions, reactions } = parseReactions(message.content || '');
+  // A platform stop line reads in the app's language (F704); anything else, or
+  // a line the app has no words for, shows the stored content.
+  const { stripped: noReactions, reactions } = parseReactions(kernelLineText(message) ?? (message.content || ''));
   const { stripped: afterFiles, files } = parseFiles(noReactions);
   const markdownImage = afterFiles.match(MARKDOWN_IMAGE_RE)?.[1];
   const rawImageUrl = message.message_type === 'image' || message.messageType === 'image' || IMAGE_URL_RE.test(afterFiles)

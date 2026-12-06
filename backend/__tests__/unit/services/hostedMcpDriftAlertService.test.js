@@ -3,6 +3,7 @@
 // connector sat 7/11 dark until a template capture tripped over it. A drift now
 // becomes one Needs-you card for the operator who re-pins.
 const { createHostedMcpDriftAlert } = require('../../../services/hostedMcpDriftAlertService');
+const { renderRowEn } = require('../../utils/attentionTextEn');
 const { HOSTED_MCP_ENTRIES, findHostedMcpEntry } = require('../../../integrations/hostedMcp/entries');
 
 const sentry = findHostedMcpEntry(HOSTED_MCP_ENTRIES, 'sentry');
@@ -53,12 +54,31 @@ describe('a drifted pin becomes one card for the operator', () => {
     expect(card.detail).toContain('row-1');
     expect(card.detail).not.toMatch(/first seen/i);
     expect(card.detail).not.toContain('find_organizations');
+    // F704: the same words as keys, for the operator's language.
+    expect(card.i18n).toEqual({
+      title: { key: 'hostedMcpDrift', params: { title: 'Sentry', count: 2 } },
+      detail: { key: 'hostedMcpDriftDetail', params: { tools: 'search_issues, search_errors', id: 'row-1' } },
+    });
+    expect(renderRowEn(card)).toEqual({ title: card.title, detail: card.detail });
   });
 
   test('one drifted tool reads in the singular', async () => {
     const { alert, record } = setup();
     await alert(row, sentry, [drifted('search_issues')]);
     expect(record.mock.calls[0][0].title).toBe('Sentry: 1 pinned tool changed upstream');
+    expect(renderRowEn(record.mock.calls[0][0]).title).toBe('Sentry: 1 pinned tool changed upstream');
+  });
+
+  // The stored English is cut at 600 characters; the tool list in the key is
+  // cut short of that, so a large drift keeps no unbounded string in the row.
+  test('a large drift caps the tool list its key carries', async () => {
+    const { alert, record } = setup();
+    const many = Array.from({ length: 80 }, (_, i) => drifted(`search_tool_number_${i}`));
+    await alert(row, sentry, many);
+    const [card] = record.mock.calls[0];
+    expect(card.i18n.detail.params.tools.length).toBe(500);
+    expect(card.detail.length).toBeGreaterThan(600);
+    expect(card.i18n.title.params.count).toBe(80);
   });
 
   test('the same drift files once per process, however often and on however many rows', async () => {

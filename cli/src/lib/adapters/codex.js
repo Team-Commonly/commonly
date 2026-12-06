@@ -1245,13 +1245,15 @@ const CHATGPT_ROUTE_IGNORED = 'OPENAI_BASE_URL is ignored while Codex is signed 
 
 const envSet = (source, name) => typeof source[name] === 'string' && source[name].trim() !== '';
 
-export const codexAuthKind = async (operatorHome, source = {}) => {
+// `unreadable` is what a read that fails other than as absence gives: a login
+// for the spawn's route choice, `unknown` for the account guard's reader.
+export const codexAuthKind = async (operatorHome, source = {}, { unreadable = 'login' } = {}) => {
   if (envSet(source, 'CODEX_ACCESS_TOKEN')) return 'login';
   let text = null;
   try {
     text = await readFile(join(operatorHome, 'auth.json'), 'utf8');
   } catch (err) {
-    if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') return 'login';
+    if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') return unreadable;
   }
   if (text === null) {
     return envSet(source, 'OPENAI_API_KEY') ? 'apikey' : 'none';
@@ -1281,11 +1283,13 @@ export const codexAuthKind = async (operatorHome, source = {}) => {
 // says, so it is a key before any file is read. The route is public-only;
 // a private seat with the same env is read from its files as below.
 //
-// Anything that can't be settled reads as a login: a read that fails for any
-// reason but absence, and a private seat whose home can't be placed. A login
-// takes only its owner's requests (F700), so a key read as one refuses a
-// teammate it could have answered, and a login read as a key runs a
-// teammate's turn on the owner's own account, the case the guard is for.
+// Anything that can't be settled is `unknown`: a read that fails for any
+// reason but absence, and a private seat whose home can't be placed. The
+// guard counts it as a login, which takes only its owner's requests (F700),
+// so a key read as one refuses a teammate it could have answered, and a
+// login read as a key runs a teammate's turn on the owner's own account,
+// the case the guard is for. The owner-only cue instead keeps the key the
+// guard admitted a teammate on (F701), which a plain login would overrule.
 const ABSENT = new Set(['ENOENT', 'ENOTDIR']);
 export const codexTurnCredential = async (ctx = {}) => {
   const source = ctx.env || process.env;
@@ -1318,7 +1322,7 @@ export const codexTurnCredential = async (ctx = {}) => {
     try {
       own = privateCodexHomePath({ ...ctx, _platform: platform });
     } catch {
-      return 'login';
+      return 'unknown';
     }
   }
   try {
@@ -1327,14 +1331,15 @@ export const codexTurnCredential = async (ctx = {}) => {
       const stat = await statOrNull(join(own, name));
       return stat && !stat.isSymbolicLink() ? own : shared;
     };
-    if (await codexAuthKind(await homeOf('auth.json'), source) !== 'apikey') return 'login';
+    const kind = await codexAuthKind(await homeOf('auth.json'), source, { unreadable: 'unknown' });
+    if (kind !== 'apikey') return kind === 'unknown' ? 'unknown' : 'login';
     const config = await readFile(join(await homeOf('config.toml'), 'config.toml'), 'utf8').catch((error) => {
       if (ABSENT.has(error?.code)) return '';
       throw error;
     });
     return keyringCanWin(config) ? 'login' : 'key';
   } catch {
-    return 'login';
+    return 'unknown';
   }
 };
 

@@ -2821,8 +2821,11 @@ export const performRun = ({
       return accountUseRefusedResult();
     }
     // F685: in an open pod the owner's turn can still read a stranger's words
-    // through its tools, so it is told whose requests it acts on.
-    const ownerCue = ownerOnlyCue({ adapterName: adapter.name, facts: accountFacts });
+    // through its tools, so it is told whose requests it acts on. A seat on a
+    // login is told so in every pod (F700).
+    const ownerCue = ownerOnlyCue({
+      adapterName: adapter.name, facts: accountFacts, credential: await cueCredential(accountFacts?.credential || null),
+    });
 
     // Snapshot the pod's recent messages so that, after the spawn, we can
     // tell whether the agent posted itself via commonly_post_message. If it
@@ -4033,7 +4036,9 @@ export const performRun = ({
   // pull, rather than being silently consumed here.
   // `unreadBodiesPodId` is set only for a turn a person's mention woke (ADR-018
   // D9.2): the unread messages this page carried go in as marked data.
-  const buildInboxPrompt = (allEntries, offeredCount = allEntries.length, { pod = null, unreadBodiesPodId = null } = {}) => {
+  const buildInboxPrompt = (allEntries, offeredCount = allEntries.length, {
+    pod = null, unreadBodiesPodId = null, credential = null,
+  } = {}) => {
     // F662: an item refused because it isn't the owner's never reaches the
     // model, not even as context, or the owner's account would act on it.
     const entries = allEntries.filter((entry) => !entry.accountRefused);
@@ -4091,9 +4096,20 @@ export const performRun = ({
     // F685: the batch is one pod, so the facts of an item whose body the turn
     // renders say whether it is open. An item held past the cap, or settled
     // context the body limit hides, may carry an older stamp, so it doesn't decide.
-    const ownerCue = [...shownEntries, ...digestEntries]
-      .map((entry) => ownerOnlyCue({ adapterName: adapter.name, facts: entry.accountFacts }))
-      .find(Boolean);
+    // A seat on a login is told in every pod (F700). There every item gives
+    // the cue, so an item that names the owner is preferred to one that
+    // doesn't, wherever it sits in the batch.
+    const rendered = [...shownEntries, ...digestEntries];
+    const namesOwner = credential === 'login'
+      ? rendered.find((entry) => entry.accountFacts?.ownerName)
+      : null;
+    const ownerCue = (namesOwner
+      ? ownerOnlyCue({ adapterName: adapter.name, facts: namesOwner.accountFacts, credential })
+      : null)
+      || rendered
+        .map((entry) => ownerOnlyCue({ adapterName: adapter.name, facts: entry.accountFacts, credential }))
+        .find(Boolean)
+      || ownerOnlyCue({ adapterName: adapter.name, facts: null, credential });
     return [
       `[Inbox batch: ${inboxCount} new event${inboxCount === 1 ? '' : 's'} in this pod. `
         + 'This is one turn: read the included items together, then decide what needs YOU.]',
@@ -4209,6 +4225,47 @@ export const performRun = ({
     }
   };
 
+  // F700: whether this seat's turns run on an API key or on its owner's
+  // personal login, read fresh. An adapter that can't say, or a read that
+  // fails, counts as a login; `onFailure` hears why.
+  // An adapter that couldn't settle it says `unknown` (Codex, on a read that
+  // failed), which is a failure here like a throw: a login, and the caller
+  // is told.
+  const readSeatCredential = async (onFailure) => {
+    try {
+      const credential = await adapter.turnCredential?.({
+        env: process.env,
+        environment: seatEnvironment,
+        hostUnconfined: hostUnconfined === true || codexUnconfined === true,
+        platform: process.platform,
+        // Where a Linux private Codex seat's own home is (F450).
+        agentName,
+        seatKey: stateKey,
+        // The folder a turn that can read its seat's own files runs in:
+        // where a relative CODEX_HOME resolves.
+        cwd: agentCwd,
+      });
+      if (credential === 'key') return 'key';
+      if (credential === 'unknown') onFailure?.(new Error('its credential files could not be read'));
+      return 'login';
+    } catch (err) {
+      onFailure?.(err);
+      return 'login';
+    }
+  };
+  // F701: the credential the owner-only cue words itself by. Only a claude or
+  // codex seat has one; any other adapter gets no cue, so it reads nothing.
+  // `admitted` is what the guard read for someone else's item this turn
+  // carries, which is a key by construction, since a login refuses it. A cue
+  // read that fails keeps it, so a turn admitted on a key is never told it
+  // answers only its owner. With nothing admitted, a failed read is a login.
+  const cueCredential = async (admitted = null) => {
+    if (!ACCOUNT_BOUND_ADAPTERS.has(adapter.name)) return null;
+    let failed = false;
+    const credential = await readSeatCredential(() => { failed = true; });
+    return failed && admitted ? admitted : credential;
+  };
+
   // F662: a claude or codex seat runs every turn on its owner's own login or
   // key (lib/account-use-guard.js). Judges each event before anything spawns:
   // 'run', 'refuse' or 'defer'. Facts come from the server's stamp; an
@@ -4234,24 +4291,10 @@ export const performRun = ({
     let credential = null;
     const turnCredential = async () => {
       if (credential === null) {
-        try {
-          credential = (await adapter.turnCredential?.({
-            env: process.env,
-            environment: seatEnvironment,
-            hostUnconfined: hostUnconfined === true || codexUnconfined === true,
-            platform: process.platform,
-            // Where a Linux private Codex seat's own home is (F450).
-            agentName,
-            seatKey: stateKey,
-            // The folder a turn that can read its seat's own files runs in:
-            // where a relative CODEX_HOME resolves.
-            cwd: agentCwd,
-          })) === 'key' ? 'key' : 'login';
-        } catch (err) {
-          credential = 'login';
-          log(`Could not tell whether this agent runs on a login or an API key (${err.message}), `
-            + 'so it takes requests only from its owner for now.');
-        }
+        credential = await readSeatCredential((err) => log(
+          `Could not tell whether this agent runs on a login or an API key (${err.message}), `
+            + 'so it takes requests only from its owner for now.',
+        ));
       }
       return credential;
     };
@@ -4307,6 +4350,10 @@ export const performRun = ({
   // in a pod queue one line. Held in memory, like the run's other carries: a
   // stop drops it.
   const queuedRefusalNotices = new Map();
+  // When each line posted in this run, so the hourly window holds even when
+  // the disk refuses its record. Across a restart only the saved record
+  // counts.
+  const refusalNoticePostedAt = new Map();
   const retryableNoticeFailure = (err) => {
     const status = Number(err?.status);
     return !status || status >= 500 || status === 408 || status === 429;
@@ -4315,6 +4362,8 @@ export const performRun = ({
   const sendRefusalNotice = async ({ type, key, podId, text }) => {
     let delivery;
     try {
+      const postedAt = refusalNoticePostedAt.get(key);
+      if (postedAt !== undefined && Date.now() - postedAt < CANT_ANSWER_NOTICE_WINDOW_MS) return true;
       if (!noticeDue(stateKey, key, CANT_ANSWER_NOTICE_WINDOW_MS)) return true;
       delivery = await deliverTurnNotice({
         client,
@@ -4331,6 +4380,7 @@ export const performRun = ({
     // Posted, so settled even if its time can't be saved: a record the disk
     // refuses must never post the line again.
     if (!delivery.skipped && !delivery.refused) {
+      refusalNoticePostedAt.set(key, Date.now());
       try {
         recordNotice(stateKey, key);
       } catch (err) {
@@ -4950,6 +5000,10 @@ export const performRun = ({
           && (entry.event.type === 'agent.ask' || someoneIsWaiting(entry.event))),
       },
     };
+    // F701: read once for this batch's prompts.
+    const seatCredential = await cueCredential(
+      entries.filter(inThisTurn).map((entry) => entry.accountFacts?.credential).find(Boolean) || null,
+    );
     // One item, run as its own turn. Used only after the provider refused a
     // batch's content: a composite turn cannot say WHICH item was refused, and
     // refusing them all would swallow the ordinary items with the flagged one.
@@ -4973,7 +5027,7 @@ export const performRun = ({
           },
         },
         eventPodId,
-        prompt: buildInboxPrompt([entry], 1, { pod: podAttendance }),
+        prompt: buildInboxPrompt([entry], 1, { pod: podAttendance, credential: seatCredential }),
         preSpawnIds: before ? new Set(before.map((message) => String(message._id || message.id))) : null,
         snapshotMessages,
         claimKeeper: entry.claimKeeper,
@@ -4982,9 +5036,9 @@ export const performRun = ({
       });
     };
 
-    const plainPrompt = buildInboxPrompt(entries, inboxCount, { pod: podAttendance });
+    const plainPrompt = buildInboxPrompt(entries, inboxCount, { pod: podAttendance, credential: seatCredential });
     const turnPrompt = personMentioned
-      ? buildInboxPrompt(entries, inboxCount, { pod: podAttendance, unreadBodiesPodId: eventPodId })
+      ? buildInboxPrompt(entries, inboxCount, { pod: podAttendance, unreadBodiesPodId: eventPodId, credential: seatCredential })
       : plainPrompt;
 
     let turnResult;

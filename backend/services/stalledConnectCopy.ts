@@ -1,3 +1,5 @@
+import { textRef, type AttentionText } from './attentionText';
+
 /**
  * Copy for the stalled-connect row (W4 item 3, F666).
  *
@@ -13,8 +15,9 @@
  * Flat voice, no hedge: the row is only written for `never-connected`, which is
  * structurally certain (no token was ever used to listen).
  *
- * English only, like the rest of the server's attention rows: the language
- * lives in the browser and never reaches the backend.
+ * The English text is the email's and older clients'; the row also carries
+ * the same words as keys, which the viewer's shell renders in their language
+ * (F704). The language lives in the browser and never reaches the backend.
  */
 export const composeStalledConnectNotice = ({
   displayName, connectable = false,
@@ -22,8 +25,13 @@ export const composeStalledConnectNotice = ({
   displayName: string;
   /** Made on the page: its key is on no computer, so its panel offers Connect. */
   connectable?: boolean;
-}): { title: string; detail: string } => ({
+}): { title: string; detail: string; i18n: AttentionText } => ({
   title: `${displayName} hasn't connected yet`,
+  // F704: the same words as keys for the installer's language.
+  i18n: {
+    title: textRef('stalledConnect', { name: displayName }),
+    detail: textRef(connectable ? 'stalledConnectDetailConnectable' : 'stalledConnectDetail', { name: displayName }),
+  },
   detail: connectable
     ? `Nothing is running ${displayName}, so it can't answer anyone in this Pod. `
       + 'Open the Pod, click the agent, and press Connect in its panel to get the command for your computer.'

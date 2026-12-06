@@ -11,6 +11,7 @@
  */
 const http = require('http');
 const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
+const { renderRowEn, storedKeyedFields } = require('../utils/attentionTextEn');
 
 jest.mock('../../models/pg/Message', () => ({ findByPodId: jest.fn().mockResolvedValue([]) }));
 jest.mock('../../services/agentTypingService', () => ({
@@ -167,8 +168,10 @@ const spent = (usd, extra = {}) => AgentRun.create({
   turns: [{ turnIndex: 0, model: MODEL, promptTokens: promptFor(usd), completionTokens: 0, totalTokens: promptFor(usd) }],
   ...extra,
 });
-const agentPosts = async () => (await Message.find({ podId: pod._id, userId: seat._id }).sort({ createdAt: 1 }).lean())
-  .map((m) => m.content);
+const agentMessages = () => Message.find({ podId: pod._id, userId: seat._id }).sort({ createdAt: 1 }).lean();
+const agentPosts = async () => (await agentMessages()).map((m) => m.content);
+// F704: the stored key each line is shown by in the app's language.
+const agentPostKeys = async () => (await agentMessages()).map((m) => m.payload?.line ?? null);
 const capRows = () => AttentionItem.find({ 'source.type': 'spend_cap' }).lean();
 // Fakes Date only; the model server and Mongo keep real timers.
 const fakeDateOnly = (now) => jest.useFakeTimers({
@@ -200,6 +203,7 @@ describe('before a run', () => {
     expect(result).toMatchObject({ status: 'failed', errorKind: 'spend_cap' });
     expect(requests).toHaveLength(0);
     expect(await agentPosts()).toEqual([SPEND_CAP_LINE]);
+    expect(await agentPostKeys()).toEqual(['spendCap']);
     const rows = await capRows();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ kind: 'blocked', status: 'open', podName: 'Spend cap test', actorName: 'Ledger' });
@@ -211,6 +215,13 @@ describe('before a run', () => {
     // It is in the owner's Needs-you queue, not only in the collection.
     const queue = await getOpenQueue(owner._id);
     expect(queue.items.map((item) => item.title)).toContain('Ledger stopped at its daily spend cap');
+    // F704: with the same words as keys, for the owner's language.
+    expect(queue.items.find((item) => item.sourceType === 'spend_cap').i18n).toEqual({
+      title: { key: 'spendCapStopped', params: { name: 'Ledger' } },
+      detail: { key: 'spendCapStoppedDetail', params: { name: 'Ledger', pod: 'Spend cap test', cap: '$0.25' } },
+    });
+    const capItem = queue.items.find((item) => item.sourceType === 'spend_cap');
+    expect(renderRowEn(capItem)).toEqual(storedKeyedFields(capItem));
     // The line names no amount; the person may not be the owner.
     expect(SPEND_CAP_LINE).not.toMatch(/\$|\d/);
   });
@@ -233,6 +244,9 @@ describe('before a run', () => {
     expect(rows[0]).toMatchObject({ status: 'open', podName: 'Another pod' });
     expect(String(rows[0].podId)).toBe(String(elsewhere._id));
     expect(rows[0].detail).toContain('Another pod');
+    // The detail's key moves to the latest pod with it.
+    expect(rows[0].i18n.detail.params.pod).toBe('Another pod');
+    expect(renderRowEn(rows[0])).toEqual(storedKeyedFields(rows[0]));
     expect(sendNeedsYouEmail).toHaveBeenCalledTimes(1);
     await Pod.updateOne({ _id: pod._id }, { $pull: { members: owner._id } });
     expect((await getOpenQueue(owner._id)).items.map((item) => item.title))
@@ -764,6 +778,7 @@ describe('during a run', () => {
     expect(result).toMatchObject({ status: 'failed', errorKind: 'spend_cap_check_failed' });
     expect(requests).toHaveLength(1);
     expect(await agentPosts()).toEqual(['First half of the week.', STOPPED_PARTWAY_LINE]);
+    expect(await agentPostKeys()).toEqual([null, 'stoppedPartway']);
     // Something was posted, so the turn still counts.
     expect((await AgentRun.findById(result.runId).lean()).metered).not.toBe(false);
   });
