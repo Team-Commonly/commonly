@@ -222,6 +222,19 @@ describe('V2DecisionCard', () => {
       .toEqual(['hb-1', 'hb-2a', 'hb-3', 'hb-2b', 'hb-4']);
   });
 
+  // Equal or missing times fall back to the id, so the order never depends on
+  // which sibling the walk met first. Inserted hb-b before hb-a on purpose.
+  test.each([
+    ['equal times', '2026-12-01T12:00:00.000Z'],
+    ['no times', undefined],
+  ])('siblings with %s order by id, whichever the walk meets first', (_label, createdAt) => {
+    const later = attempt('hb-b', { supersedes: 'hb-1', createdAt });
+    const earlier = attempt('hb-a', { supersedes: 'hb-1', createdAt });
+    const tied = new Map([first, later, earlier].map((item) => [item.id, item]));
+    expect(toHandBackView(first, {}, 'result', { byId: tied, names }).history?.map((item) => item.id))
+      .toEqual(['hb-1', 'hb-a', 'hb-b']);
+  });
+
   test('a supersedes cycle still lists every attempt, once, by time', () => {
     const a = attempt('hb-a', { supersedes: 'hb-b', createdAt: '2026-12-01T10:00:00.000Z' });
     const b = attempt('hb-b', { supersedes: 'hb-a', createdAt: '2026-12-01T11:00:00.000Z' });

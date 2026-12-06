@@ -575,7 +575,7 @@ const chainOf = (record: HandBackRecordWire, byId: Map<string, HandBackRecordWir
   const placed = new Set<string>();
   const ordered: HandBackRecordWire[] = [];
   // An attempt waits on its parent only when that parent is another attempt in
-  // this chain: no parent, one not loaded, or itself (bad data) frees it.
+  // this chain: no parent, one not in this chain, or itself (bad data) frees it.
   const waitsOn = (item: HandBackRecordWire) => (
     item.supersedes && item.supersedes !== item.id && found.has(item.supersedes) ? item.supersedes : null
   );
