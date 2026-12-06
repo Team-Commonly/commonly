@@ -25,20 +25,35 @@ const NEVER_ON_THE_TRAIL = new Set([
   'missing_expiry',
 ]);
 
-// A throw whose code is an expression, not a literal. Each one forwards codes
-// read below from their own source; a new expression must be added here with
-// its source read, or the test fails.
+// A throw whose code is an expression, not a literal, by file. Each one
+// forwards codes read below from their own source; a new one (in any file)
+// must be added here with its source read, or the test fails.
 const KNOWN_CODE_EXPRESSIONS = new Set([
-  'code', // hosted tool verdicts and credential codes (hostedMcpToolDefinitions)
-  'reason', // a code already thrown elsewhere, forwarded (tools/list, approved-call rethrow)
-  'refusal', // GRANT_OWNER_MESSAGES keys (roomGrantService)
-  'refusal.code', // the *_TRAILER constants (toolBrokerService)
-  'HOSTED_OWNER_REFUSALS[refusal]', // HOSTED_OWNER_REFUSAL_CODES (agentFacingRefusal)
-  '`outsider_grant_${refusal}`', // OutsiderGrantRefusal (outsiderGrantPodEligibility)
-  'GRANT_BROKER_REFUSAL_CODE', // grantBrokerConfinement
-  'error.code', // the hosted pod refusal (hostedRoomRefusal)
-  'cause.code', // an approval refusal, rethrown with its own code
+  // Hosted tool verdicts and credential codes, read below.
+  'backend/services/hostedMcpToolDefinitions.ts: code',
+  // tools/list's forwarded code, already thrown elsewhere.
+  'backend/services/hostedMcpToolDefinitions.ts: reason',
+  // The approved-call rethrow of a code already recorded.
+  'backend/services/toolBrokerService.ts: reason',
+  // GRANT_OWNER_MESSAGES keys.
+  'backend/services/roomGrantService.ts: refusal',
+  // The *_TRAILER constants.
+  'backend/services/toolBrokerService.ts: refusal.code',
+  // HOSTED_OWNER_REFUSAL_CODES (agentFacingRefusal).
+  'backend/services/toolBrokerService.ts: HOSTED_OWNER_REFUSALS[refusal]',
+  // OutsiderGrantRefusal (outsiderGrantPodEligibility).
+  'backend/services/toolBrokerService.ts: `outsider_grant_${refusal}`',
+  // grantBrokerConfinement.
+  'backend/services/toolBrokerService.ts: GRANT_BROKER_REFUSAL_CODE',
+  // The hosted pod refusal (hostedRoomRefusal).
+  'backend/services/toolBrokerService.ts: error.code',
+  // An approval refusal, rethrown with its own code.
+  'backend/services/toolBrokerService.ts: cause.code',
 ]);
+
+// Error classes a call can let through with a plain `code` field, which
+// safeReason records as is.
+const CODE_FIELD_FILES = ['backend/services/githubAppService.ts', 'backend/services/connectorSecrets.ts'];
 
 const backendSources = (dir: string): string[] => fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })
   .flatMap((entry) => {
@@ -74,7 +89,7 @@ const scan = () => {
     firstArguments(read(file)).forEach((arg) => {
       const literals = literalsIn(arg).filter((code) => !code.includes('.'));
       if (literals.length) literals.forEach((code) => codes.add(code));
-      else if (!KNOWN_CODE_EXPRESSIONS.has(arg)) unknownExpressions.add(`${file}: ${arg}`);
+      else if (!KNOWN_CODE_EXPRESSIONS.has(`${file}: ${arg}`)) unknownExpressions.add(`${file}: ${arg}`);
     });
   });
   const add = (list: string[]) => list.forEach((code) => codes.add(code));
@@ -91,16 +106,15 @@ const scan = () => {
   add(literalsIn(block('backend/services/grantBrokerConfinement.ts', /(GRANT_BROKER_REFUSAL_CODE\s*=\s*['"][a-z_]+['"])/)));
   add(Array.from(read('backend/services/toolBrokerService.ts')
     .matchAll(/const [A-Z_]+_TRAILER\s*=\s*\{\s*code:\s*['"]([a-z_]+)['"]/g), (match) => match[1]));
-  // A plain `code` field a GitHub call can throw; safeReason passes it through.
-  add(Array.from(read('backend/services/githubAppService.ts')
-    .matchAll(/^\s*(?:readonly\s+)?code\s*=\s*['"]([a-z_]+)['"]/gm), (match) => match[1]));
+  CODE_FIELD_FILES.forEach((file) => add(Array.from(read(file)
+    .matchAll(/^\s*(?:readonly\s+)?code\s*=\s*['"]([a-z_]+)['"]/gm), (match) => match[1])));
   return { codes, unknownExpressions };
 };
 
 const labelledCodes = (): Set<string> => {
   const source = read('frontend/src/v2/connectors/useToolConnectors.ts');
   const start = source.indexOf('const reasonLabel');
-  const end = source.indexOf('return Object.prototype.hasOwnProperty.call(labels, reason)', start);
+  const end = source.indexOf('Object.prototype.hasOwnProperty.call(labels, reason)', start);
   if (start < 0 || end < 0) throw new Error('reasonLabel block not found in useToolConnectors.ts');
   return new Set(Array.from(source.slice(start, end).matchAll(/^\s+([a-z_]+): t\(/gm), (match) => match[1]));
 };
@@ -115,6 +129,7 @@ describe('every code a call can record has a trail label (F707)', () => {
       'stale_branch', 'non_fast_forward', 'host_github_push_rate_limited', 'client_unavailable',
       'grant_owner_deleted', 'tool_drift', 'hosted_no_shared_owner', 'connection_owner_banned',
       'outsider_grant_pod_bridged', 'grant_broker_unconfined', 'pr_attribution_trailer', 'github_repository_required',
+      'connector_secret_not_found',
     ].forEach((code) => expect(codes).toContain(code));
     expect(labelled.size).toBeGreaterThan(60);
   });

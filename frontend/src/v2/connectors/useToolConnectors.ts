@@ -413,11 +413,11 @@ export const useToolConnectors = (
       host_github_push_rate_limited: t('tools.reasonPushRateLimited', { defaultValue: "too many pushes in the last minute, or the grant's call budget is spent" }),
       pr_attribution_trailer: t('tools.reasonPrAttributionTrailer', { defaultValue: "the pull request body credits someone (Co-authored-by:, Signed-off-by:), which a seat can't add" }),
       merge_attribution_trailer: t('tools.reasonMergeAttributionTrailer', { defaultValue: "the merge commit message credits someone (Co-authored-by:, Signed-off-by:), which a seat can't add" }),
-      connection_owner_banned: t('tools.reasonConnectionOwnerBanned', { defaultValue: 'the person who connected it is suspended' }),
-      connection_owner_missing: t('tools.reasonConnectionOwnerMissing', { defaultValue: 'the person who connected it no longer has an account' }),
-      connection_owner_bot: t('tools.reasonConnectionOwnerBot', { defaultValue: "it was connected by a bot account, which can't grant it" }),
-      connection_owner_restricted: t('tools.reasonConnectionOwnerRestricted', { defaultValue: 'the person who connected it is no longer allowed on this instance' }),
-      connection_owner_deleting: t('tools.reasonConnectionOwnerDeleting', { defaultValue: 'the person who connected it is deleting their account' }),
+      connection_owner_banned: t('tools.reasonConnectionOwnerBanned', { defaultValue: 'the person who made this connection is suspended' }),
+      connection_owner_missing: t('tools.reasonConnectionOwnerMissing', { defaultValue: 'the person who made this connection no longer has an account' }),
+      connection_owner_bot: t('tools.reasonConnectionOwnerBot', { defaultValue: "this connection was made by a bot account, which can't grant it" }),
+      connection_owner_restricted: t('tools.reasonConnectionOwnerRestricted', { defaultValue: 'the person who made this connection is no longer allowed on this instance' }),
+      connection_owner_deleting: t('tools.reasonConnectionOwnerDeleting', { defaultValue: 'the person who made this connection is deleting their account' }),
       outsider_grant_pod_required: t('tools.reasonOutsiderPodRequired', { defaultValue: 'a connector outsiders can write to needs a grant to a pod' }),
       outsider_grant_pod_not_private: t('tools.reasonOutsiderPodNotPrivate', { defaultValue: 'this pod is public, and a connector outsiders can write to needs a private one' }),
       outsider_grant_pod_joinable: t('tools.reasonOutsiderPodJoinable', { defaultValue: 'agents can join this pod on their own, and a connector outsiders can write to needs an invite-only one' }),
@@ -425,9 +425,17 @@ export const useToolConnectors = (
       outsider_grant_non_native_agent: t('tools.reasonOutsiderNonNativeAgent', { defaultValue: "this pod has an agent outside Commonly's restricted hosted runtime" }),
       outsider_grant_write_mode_unconfined: t('tools.reasonOutsiderWriteUnconfined', { defaultValue: 'the grant allows writes without asking, and a connector outsiders can write to needs ask-first writes' }),
       github_repository_required: t('tools.reasonGithubRepositoryRequired', { defaultValue: "the GitHub connection doesn't name a single repository" }),
+      connector_secret_key_missing: t('tools.reasonSecretKeyMissing', { defaultValue: 'whoever runs this Commonly instance needs to restore the key its stored credentials are locked with' }),
+      connector_secret_configuration_invalid: t('tools.reasonSecretConfigInvalid', { defaultValue: 'whoever runs this Commonly instance needs to fix how it stores credentials' }),
+      connector_secret_not_found: t('tools.reasonSecretNotFound', { defaultValue: "Commonly couldn't find the stored credential" }),
     };
     // Own keys only: a code such as `constructor` or `__proto__` must show as itself, not as an inherited member.
-    return Object.prototype.hasOwnProperty.call(labels, reason) ? labels[reason] : reason;
+    if (Object.prototype.hasOwnProperty.call(labels, reason)) return labels[reason];
+    // F707: an HTTP client or network error passed through from the provider
+    // call keeps its library code (ECONNRESET, ERR_BAD_REQUEST, ...).
+    if (/^E[A-Z]+$/.test(reason)) return labels.provider_unreachable;
+    if (/^ERR_[A-Z_]+$/.test(reason)) return labels.provider_error;
+    return reason;
   };
   // F94: the mint's refusals of a named agent, in the page's words. A code
   // without a key here falls back to the server's own message.

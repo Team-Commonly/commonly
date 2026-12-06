@@ -521,7 +521,8 @@ describe('Connectors page: tools', () => {
   });
 
   // F707: the grant, approval, seat commit and seat push codes a call can
-  // record. Each reads as words on the owner's trail, in both languages.
+  // record, and an HTTP client's or network's own codes passed through from
+  // the provider call. Each reads as words on the owner's trail, in both languages.
   const OTHER_FAILURE_LABELS = [
     ['grant_owner_not_member', 'the person who shared this grant is no longer in the pod', '共享此授权的人已不在这个 Pod 中'],
     ['grant_owner_deleted', 'the person who shared this grant no longer has an account', '共享此授权的人的账号已不存在'],
@@ -570,18 +571,23 @@ describe('Connectors page: tools', () => {
     ['host_github_push_rate_limited', "too many pushes in the last minute, or the grant's call budget is spent", '一分钟内推送次数太多，或授权的调用次数已用完'],
     ['pr_attribution_trailer', "the pull request body credits someone (Co-authored-by:, Signed-off-by:), which a seat can't add", 'PR 描述里有署名尾注（Co-authored-by:、Signed-off-by:），席位不能添加'],
     ['merge_attribution_trailer', "the merge commit message credits someone (Co-authored-by:, Signed-off-by:), which a seat can't add", '合并提交说明里有署名尾注（Co-authored-by:、Signed-off-by:），席位不能添加'],
-    ['connection_owner_banned', 'the person who connected it is suspended', '连接它的人已被封禁'],
-    ['connection_owner_missing', 'the person who connected it no longer has an account', '连接它的人的账号已不存在'],
-    ['connection_owner_bot', "it was connected by a bot account, which can't grant it", '它由机器人账号连接，机器人账号不能授权'],
-    ['connection_owner_restricted', 'the person who connected it is no longer allowed on this instance', '连接它的人已不能使用本实例'],
-    ['connection_owner_deleting', 'the person who connected it is deleting their account', '连接它的人正在注销账号'],
+    ['connection_owner_banned', 'the person who made this connection is suspended', '建立此连接的人已被封禁'],
+    ['connection_owner_missing', 'the person who made this connection no longer has an account', '建立此连接的人的账号已不存在'],
+    ['connection_owner_bot', "this connection was made by a bot account, which can't grant it", '此连接由机器人账号建立，机器人账号不能授权'],
+    ['connection_owner_restricted', 'the person who made this connection is no longer allowed on this instance', '建立此连接的人已不能使用本实例'],
+    ['connection_owner_deleting', 'the person who made this connection is deleting their account', '建立此连接的人正在注销账号'],
     ['outsider_grant_pod_required', 'a connector outsiders can write to needs a grant to a pod', '外部人员可写入的连接器只能授权给 Pod'],
     ['outsider_grant_pod_not_private', 'this pod is public, and a connector outsiders can write to needs a private one', '这个 Pod 是公开的，外部人员可写入的连接器需要私有 Pod'],
     ['outsider_grant_pod_joinable', 'agents can join this pod on their own, and a connector outsiders can write to needs an invite-only one', '智能体可以自行加入这个 Pod，外部人员可写入的连接器需要邀请制 Pod'],
     ['outsider_grant_pod_bridged', 'this pod is bridged to an outside channel, and a connector outsiders can write to needs an unbridged one', '这个 Pod 桥接了外部频道，外部人员可写入的连接器需要未桥接的 Pod'],
-    ['outsider_grant_non_native_agent', "this pod has an agent outside Commonly's restricted hosted runtime", '这个 Pod 里有智能体不在 Commonly 托管的受限运行时中'],
+    ['outsider_grant_non_native_agent', "this pod has an agent outside Commonly's restricted hosted runtime", '这个 Pod 里有不在 Commonly 受限托管运行时中的智能体'],
     ['outsider_grant_write_mode_unconfined', 'the grant allows writes without asking, and a connector outsiders can write to needs ask-first writes', '此授权允许不经确认就写入，外部人员可写入的连接器需要先确认再写入'],
     ['github_repository_required', "the GitHub connection doesn't name a single repository", '这个 GitHub 连接没有指定唯一的仓库'],
+    ['connector_secret_key_missing', 'whoever runs this Commonly instance needs to restore the key its stored credentials are locked with', '本实例的管理员需要恢复用来加密已存凭据的密钥'],
+    ['connector_secret_configuration_invalid', 'whoever runs this Commonly instance needs to fix how it stores credentials', '本实例的管理员需要修复凭据存储的配置'],
+    ['connector_secret_not_found', "Commonly couldn't find the stored credential", 'Commonly 找不到已存的凭据'],
+    ['ECONNRESET', 'the provider could not be reached', '无法连接服务商'],
+    ['ERR_BAD_REQUEST', 'the provider returned an error', '服务商返回了错误'],
   ];
   it.each([['en', 1], ['zh-CN', 2]])('F707: every grant and seat failure reads as words, in %s', async (language, column) => {
     await i18nReady;
