@@ -489,6 +489,37 @@ describe('Connectors page: tools', () => {
     }
   });
 
+  // F689: a hosted connection's credential failures land as failed lines with
+  // the broker's code. These three had no label and showed as raw codes;
+  // client_unavailable is an instance fault the owner can't fix by reconnecting.
+  const CREDENTIAL_FAILURE_LABELS = [
+    ['client_unavailable', 'whoever runs this Commonly instance needs to fix its connector settings', '需要本实例的管理员修复连接器设置'],
+    ['connection_error', 'the provider refused to refresh the credential', '服务商拒绝刷新凭据'],
+    ['credential_refreshing', 'another call was refreshing the credential', '另一个调用正在刷新凭据'],
+  ];
+  it.each([['en', 1], ['zh-CN', 2]])('F689: every credential failure reads as words, in %s', async (language, column) => {
+    await i18nReady;
+    await act(async () => { await i18n.changeLanguage(language); });
+    try {
+      const failed = {
+        ...trail,
+        calls: CREDENTIAL_FAILURE_LABELS.map(([reason], i) => (
+          { ...trail.calls[0], callId: `c${i}`, outcome: 'failed', reason, at: iso(-60000 * (i + 1)) }
+        )),
+      };
+      mockTools({ trails: { grant_live: failed } });
+      renderPage();
+      const drawer = await openTool('GitHub');
+      fireEvent.click(drawer.querySelector('.v2-connector-row__selection'));
+      const aside = await screen.findByRole('complementary');
+      await waitFor(() => expect(within(aside).getAllByRole('listitem')).toHaveLength(CREDENTIAL_FAILURE_LABELS.length));
+      expect(Array.from(aside.querySelectorAll('.v2-tools__trail-reason')).map((node) => node.textContent))
+        .toEqual(CREDENTIAL_FAILURE_LABELS.map((row) => ` · ${row[column]}`));
+    } finally {
+      await act(async () => { await i18n.changeLanguage('en'); });
+    }
+  });
+
   it('TASK-050: a human member in the audience is named, not called "an agent"', async () => {
     mockTools({ grants: [{ ...grantLive, effectiveAudience: ['u1', 'a1'] }], seats: { p1: [scout] } });
     renderPage();
