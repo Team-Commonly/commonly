@@ -1300,9 +1300,18 @@ export const codexTurnCredential = async (ctx = {}) => {
   // for Codex, but `agent config --env` can still set it, so which home a turn
   // reads is decided per turn, after this: the warning stays.
   if (trust === 'workspace') return 'login';
-  // publicProviderRoute's own test; its URL check is left to the spawn, which
-  // refuses a bad one before any turn runs.
-  if (trust === 'public' && envSet(source, 'CODEX_API_KEY')) return 'key';
+  if (trust === 'public') {
+    // A Windows public seat with the microVM flag runs every turn in the VM,
+    // which reaches the model only through the host proxy on CODEX_API_KEY or
+    // OPENAI_API_KEY and carries no login in (runMicrovmTurn). With neither
+    // key the spawn refuses it, so no turn runs on anything.
+    if (resolveCodexSandboxMode({ trust }, platform, source) === 'microvm') {
+      return microvmProviderKey(source) ? 'key' : 'login';
+    }
+    // publicProviderRoute's own test; its URL check is left to the spawn,
+    // which refuses a bad one before any turn runs.
+    if (envSet(source, 'CODEX_API_KEY')) return 'key';
+  }
   let own = null;
   if (platform === 'linux' && trust !== 'public'
     && !codexTrustedPerimeter(source) && ctx.hostUnconfined !== true) {

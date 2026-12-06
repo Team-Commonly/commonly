@@ -172,10 +172,15 @@ export const otherRequesterOf = (facts) => (facts?.requesterUserIds || [])
  * True when the requester is, or may be, an agent. A refusal notice to one
  * would wake it into a turn of its own, so it is refused without one.
  */
+// Only a sender something marks as an agent: the stamp's requesterKind, or,
+// with no stamp, a payload that says the sender isn't a person. A sender
+// nothing identifies is told, since a person may be waiting on the line
+// (review-checklist rule 19); if it was an agent after all, the hourly window
+// bounds what that costs.
 export const requesterMayBeAgent = (event, facts) => {
   if (facts?.requesterKind === 'agent') return true;
   if (facts?.source !== 'fallback') return false;
-  return !personSentFallback(event);
+  return event?.payload?.senderIsHuman === false && !personSentFallback(event);
 };
 
 const ownerLabel = (owner) => owner || 'the owner';

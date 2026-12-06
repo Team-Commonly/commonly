@@ -107,6 +107,7 @@ const run = async ({
   // null for a post that got no answer.
   const failures = [...noticeFailures];
   let ticksLeft = ticks;
+  let lastTickDone = false;
   const deliveredNotices = [];
   let reads = 0;
   const posted = [];
@@ -164,13 +165,23 @@ const run = async ({
     sleepImpl: async () => {},
     // One tick unless asked: each further one runs at once.
     setTimeoutImpl: (fn) => {
-      if (ticksLeft <= 1) return 0;
+      if (ticksLeft <= 1) {
+        lastTickDone = true;
+        return 0;
+      }
       ticksLeft -= 1;
       setImmediate(fn);
       return 0;
     },
   });
   await drain();
+  // Further ticks run one after another, each with real I/O, so a busy host
+  // can need more than one drain: wait until the last one has asked for its
+  // successor (bounded).
+  for (let i = 0; ticks > 1 && !lastTickDone && i < 50; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await drain();
+  }
   handle.stop();
   const podPosts = post.mock.calls
     .filter(([route]) => route === `/api/agents/runtime/pods/${POD}/messages`)
@@ -238,6 +249,20 @@ describe('a refusal notice whose post fails', () => {
     expect(out.noticeTries).toBe(4);
     expect(out.notices).toEqual([]);
     expect(out.logs.some((line) => line.includes('account notice not delivered after 4 tries; giving up'))).toBe(true);
+  });
+
+  // A posted line is settled even when its time can't be saved, so a disk
+  // that refuses the record never posts it again.
+  test('a line that posted is not retried when its time can\'t be saved', async () => {
+    await run({ events: [mention({ from: 'stranger-9' })] });
+    const sessions = path.join(sessionsTmpDir, '.commonly', 'sessions');
+    const [notices] = fs.readdirSync(sessions).filter((name) => name.endsWith('.notices.json'));
+    fs.rmSync(path.join(sessionsTmpDir, '.commonly'), { recursive: true, force: true });
+    fs.mkdirSync(path.join(sessions, notices), { recursive: true });
+    const out = await run({ events: [mention()], ticks: 6 });
+    expect(out.noticeTries).toBe(1);
+    expect(out.notices).toHaveLength(1);
+    expect(out.logs.some((line) => line.includes('account notice posted, but when could not be saved'))).toBe(true);
   });
 
   test('queues one line for two refused items from one person', async () => {
@@ -644,6 +669,18 @@ test('without the stamp, a sender not known to be a person is not told either', 
   const out = await run({ events: [event], installations: identity });
   expect(out.acks).toEqual([{ id: event._id, result: REFUSED_ACK }]);
   expect(out.notices).toEqual([]);
+});
+
+// Rule 19: a sender nothing identifies may be a person waiting on the line.
+test('without the stamp, a sender nothing identifies is told', async () => {
+  const identity = {
+    ownerUserId: OWNER,
+    installations: [{ podId: POD, podType: 'chat', publicRead: false, communityListed: true, joinPolicy: 'open' }],
+  };
+  const event = mention({ stamp: false, from: 'someone', payload: { senderIsHuman: undefined } });
+  const out = await run({ events: [event], installations: identity });
+  expect(out.acks).toEqual([{ id: event._id, result: REFUSED_ACK }]);
+  expect(out.notices).toHaveLength(1);
 });
 
 test('placement reads the pods fresh: a pod private at judgment and public at placement gets the scratch folder', async () => {

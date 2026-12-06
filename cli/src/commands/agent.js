@@ -4301,9 +4301,10 @@ export const performRun = ({
   };
   // True when the notice is settled: posted, not due, or failed for good.
   const sendRefusalNotice = async ({ type, key, podId, text }) => {
+    let delivery;
     try {
       if (!noticeDue(stateKey, key, CANT_ANSWER_NOTICE_WINDOW_MS)) return true;
-      const delivery = await deliverTurnNotice({
+      delivery = await deliverTurnNotice({
         client,
         podId,
         text,
@@ -4311,12 +4312,20 @@ export const performRun = ({
         maxChunks: maxChatChunks,
         log: (line) => log(`[${type}] ${line}`),
       });
-      if (!delivery.skipped && !delivery.refused) recordNotice(stateKey, key);
-      return true;
     } catch (err) {
       log(`[${type}] account notice failed: ${err.message}`);
       return !retryableNoticeFailure(err);
     }
+    // Posted, so settled even if its time can't be saved: a record the disk
+    // refuses must never post the line again.
+    if (!delivery.skipped && !delivery.refused) {
+      try {
+        recordNotice(stateKey, key);
+      } catch (err) {
+        log(`[${type}] account notice posted, but when could not be saved: ${err.message}`);
+      }
+    }
+    return true;
   };
   const retryRefusalNotices = async () => {
     for (const [key, notice] of [...queuedRefusalNotices]) {
