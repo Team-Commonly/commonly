@@ -509,20 +509,36 @@ export const privateCodexHomePath = (ctx) => {
 // path and leaves no auth.json, so a seat in a home of its own can't reach it.
 // Said once per process per home, at the first turn.
 const keyringLoginNoted = new Set();
-// Only the keys above the first table header are the top level.
-const topLevelToml = (text) => text.split(/^\s*\[/m)[0];
 // The login store config.toml names at its top level: null when it names none
 // (Codex's file default), the name when the value is one of TOML's four string
 // forms on one line ("x", 'x', """x""", '''x'''), and 'unrecognized' for
-// anything else, such as a value split over lines or written with an escape,
-// which can't be shown to be the file store. TOML lets the key be quoted too
+// anything else, such as a value written with an escape, which can't be shown
+// to be the file store. TOML lets the key be quoted too
 // ("cli_auth_credentials_store" = "keyring").
-const STORE_KEY = /^\s*(["']?)cli_auth_credentials_store\1\s*=\s*(?<value>.*)$/m;
+//
+// The file is read line by line, not parsed, so the top level is the lines
+// above the first one that starts with "[". Anything that can give a line
+// another role makes the store 'unrecognized': a multi-line string anywhere
+// but the store's own value (its text can look like a store line or a table
+// header), or a top-level value left open over lines (an array or inline
+// table, whose lines can start with "[").
+const STORE_KEY = /^\s*(["']?)cli_auth_credentials_store\1\s*=\s*(?<value>.*)$/;
 const STORE_VALUE = /^(?<quote>"""|'''|"|')(?<store>[A-Za-z]+)\k<quote>\s*(?:#.*)?$/;
+const MULTILINE_STRING = /"""|'''/;
+const leavesValueOpen = (line) => {
+  const bare = line.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""').replace(/#.*$/, '');
+  const count = (pattern) => (bare.match(pattern) || []).length;
+  return count(/\[/g) > count(/\]/g) || count(/\{/g) > count(/\}/g);
+};
 const credentialsStore = (config) => {
-  const value = topLevelToml(config).match(STORE_KEY)?.groups?.value;
-  if (value === undefined) return null;
-  return value.trim().match(STORE_VALUE)?.groups?.store || 'unrecognized';
+  const lines = config.split(/\r?\n/);
+  const header = lines.findIndex((line) => /^\s*\[/.test(line));
+  const top = header === -1 ? lines : lines.slice(0, header);
+  const at = top.findIndex((line) => STORE_KEY.test(line));
+  if (MULTILINE_STRING.test(lines.filter((_, i) => i !== at).join('\n'))) return 'unrecognized';
+  if (top.some((line, i) => i !== at && leavesValueOpen(line))) return 'unrecognized';
+  if (at === -1) return null;
+  return top[at].match(STORE_KEY).groups.value.trim().match(STORE_VALUE)?.groups?.store || 'unrecognized';
 };
 // Codex reads the keyring first under any store but the file one.
 const keyringCanWin = (config) => {

@@ -152,6 +152,43 @@ describe('codexTurnCredential', () => {
     }
   });
 
+  // The file is read line by line. Text inside a multi-line string, or a line
+  // of an array left open, can look like a store line or a table header, so
+  // either keeps the warning.
+  test('store text inside a multi-line string never selects the store', async () => {
+    write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
+    write('config.toml', [
+      "developer_instructions = '''",
+      'cli_auth_credentials_store = "file"',
+      "'''",
+      'cli_auth_credentials_store = "keyring"',
+    ].join('\n'));
+    await expect(kind()).resolves.toBe('login');
+    // A line inside the string that starts with "[" would end the top level
+    // before the real store.
+    write('config.toml', [
+      'developer_instructions = """',
+      '[not a table]',
+      '"""',
+      'cli_auth_credentials_store = "keyring"',
+    ].join('\n'));
+    await expect(kind()).resolves.toBe('login');
+    // Even with no store, a multi-line string can hide one.
+    write('config.toml', "developer_instructions = '''\ncli_auth_credentials_store = \"keyring\"\n'''\n");
+    await expect(kind()).resolves.toBe('login');
+  });
+
+  test('a line of an array left open over lines never ends the top level', async () => {
+    write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
+    write('config.toml', 'pairs = [\n  [1, 2],\n]\ncli_auth_credentials_store = "keyring"\n');
+    await expect(kind()).resolves.toBe('login');
+    // Brackets inside a string or a comment leave nothing open.
+    write('config.toml', 'note = "a [ in text" # and [ here\ncli_auth_credentials_store = "file"\n');
+    await expect(kind()).resolves.toBe('key');
+    write('config.toml', 'model = "gpt-5"\ncli_auth_credentials_store = "file"\n\n[profiles.fast]\nmodel = "mini"\n');
+    await expect(kind()).resolves.toBe('key');
+  });
+
   test('a config.toml that can\'t be read is a login, and a missing one is no store', async () => {
     write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
     await expect(kind()).resolves.toBe('key');
