@@ -451,6 +451,33 @@ describe('decision rows follow the pod\'s people (F675)', () => {
     expect(await resolvedRowFor(asked.body.decisionId, dan)).toBeNull();
   });
 
+  // Two joins in a row: the first one's write fails, and the second joiner is
+  // an owner, so it writes nothing. The owner who held the card keeps it,
+  // since nobody who may rule holds a row yet.
+  test('a join that writes nothing never closes the last row, even after a failed one', async () => {
+    const { alice, bob, claude, pod } = await teamPod({ withCarol: false });
+    const asked = await ask(claude, pod, { independentReview: true });
+    const erin = await person('erin');
+    await DecisionRequest.updateOne({ _id: asked.body.decisionId }, { $set: { 'owners.ownerUserId': erin._id } });
+    expect((await leave(bob, pod)).status).toBe(200);
+    expect(await resolvedRowFor(asked.body.decisionId, alice)).toMatchObject({ status: 'open' });
+
+    const write = AttentionItem.updateOne.bind(AttentionItem);
+    const refused = jest.spyOn(AttentionItem, 'updateOne').mockImplementation((filter, update, ...rest) => {
+      if (update?.$setOnInsert?.source?.type === 'decision_request') return Promise.reject(new Error('write failed'));
+      return write(filter, update, ...rest);
+    });
+    const dan = await person('dan');
+    expect((await redeemInvite(alice, pod, dan)).status).toBe(200);
+    refused.mockRestore();
+
+    expect((await redeemInvite(alice, pod, erin)).status).toBe(200);
+
+    expect(await resolvedRowFor(asked.body.decisionId, alice)).toMatchObject({ status: 'open' });
+    expect(await resolvedRowFor(asked.body.decisionId, dan)).toBeNull();
+    expect(await resolvedRowFor(asked.body.decisionId, erin)).toBeNull();
+  });
+
   test('joining the instance community pod at sign-up re-asks its cards for the newcomer', async () => {
     const { alice, bob, carol, claude, pod } = await teamPod();
     const asked = await ask(claude, pod, {});

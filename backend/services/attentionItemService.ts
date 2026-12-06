@@ -796,15 +796,23 @@ export const recordDecision = async (decision: any, options: DecisionRecordOptio
     else if (noFallback) recipients = [];
     const recipientIds = recipients.map((member: unknown) => String((member as { _id?: unknown })?._id ?? member));
     // F675: after a membership change, rows follow who may rule. The rows of
-    // those who may are back or written before anyone else's closes, so a
-    // failed write leaves an extra row, never none. A failed owner read asks
-    // everyone (above), so it reopens and closes nothing: over-delivery, as at
-    // the ask.
+    // those who may are back or written before anyone else's closes, and a row
+    // closes only once one of them holds an open row: a write that failed on an
+    // earlier change, or a join that writes nothing (onlyFor names someone who
+    // may not rule), leaves an extra row, never none. A failed owner read drops
+    // the owner exclusions (above) and closes nothing: over-delivery, as at the
+    // ask.
     if (options.reconcile) await reopenDecisionRows(id, recipientIds);
     const closeLostRows = async () => {
-      if (options.reconcile && ownersKnown) {
-        await closeLostDecisionRows(id, people.map((member) => String(member._id)), recipientIds);
+      if (!options.reconcile || !ownersKnown) return;
+      if (recipientIds.length) {
+        const held = await AttentionItem.exists({
+          'source.type': 'decision_request', 'source.id': sourceKey('decision_request', id),
+          status: 'open', recipientUserId: { $in: recipientIds },
+        });
+        if (!held) return;
       }
+      await closeLostDecisionRows(id, people.map((member) => String(member._id)), recipientIds);
     };
     if (!recipients.length) {
       await closeLostRows();
