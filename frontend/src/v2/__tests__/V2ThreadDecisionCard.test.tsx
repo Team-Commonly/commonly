@@ -662,6 +662,131 @@ describe('V2Thread decision cards', () => {
     }
   });
 
+  // History can confirm a shown read-only card closed while the read-only
+  // refresh fails and keeps its pending copy. The close is final, so the
+  // card reads closed, not waiting.
+  test('a close history confirms replaces a pending copy a failed refresh kept', async () => {
+    let polls = 0;
+    const closedNow = {
+      ...openReadOnly, status: 'closed', ruling: null, closedAt: '2026-12-06T13:00:00.000Z',
+    };
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') {
+        polls += 1;
+        return Promise.resolve({ data: { items: polls === 1 ? [] : [closedNow] } });
+      }
+      if (url === '/api/pods/pod-1/decision-cards') {
+        return polls <= 1
+          ? Promise.resolve({ data: { items: [openReadOnly] } })
+          : Promise.reject(new Error('read unavailable'));
+      }
+      if (url === '/api/pods/pod-1/hand-backs') return Promise.resolve(planRecord);
+      return Promise.resolve({ data: {} });
+    });
+    jest.useFakeTimers();
+    try {
+      render(
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      expect(await screen.findByTestId('decision-card-waiting')).toBeInTheDocument();
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(polls).toBe(2));
+      const card = await screen.findByTestId('decision-card');
+      await waitFor(() => expect(within(card).getByText('This card was withdrawn. Nothing to rule.')).toBeInTheDocument());
+      expect(screen.queryByTestId('decision-card-waiting')).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // The same for the viewer's own card: a failed queue refresh keeps it, but
+  // history says it closed.
+  test('a close history confirms replaces the viewer\'s own card a failed queue refresh kept', async () => {
+    let polls = 0;
+    const mine = {
+      id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42', status: 'pending',
+      title: 'Approve the cutover', options: [{ label: 'Approve' }, { label: 'Hold' }],
+    };
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-history') {
+        polls += 1;
+        return Promise.resolve({ data: { items: polls === 1 ? [] : [{ ...mine, status: 'closed', ruling: null }] } });
+      }
+      if (url === '/api/activity/decision-queue') {
+        return polls <= 1 ? Promise.resolve({ data: { items: [mine] } }) : Promise.reject(new Error('read unavailable'));
+      }
+      return Promise.resolve({ data: {} });
+    });
+    jest.useFakeTimers();
+    try {
+      render(
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      expect(await screen.findByRole('button', { name: 'Approve' })).toBeInTheDocument();
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(polls).toBe(2));
+      const card = await screen.findByTestId('decision-card');
+      await waitFor(() => expect(within(card).getByText('This card was withdrawn. Nothing to rule.')).toBeInTheDocument());
+      expect(within(card).queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // The pod-wide read leaves out a card the viewer may rule (the server
+  // decides that now, not from their queue row), so a decider whose queue row
+  // wasn't written yet sees no card at first, never a read-only copy, and
+  // gets their ruling controls once the row is there.
+  test('a decider whose queue row lands after the first poll gets their controls, never a read-only copy', async () => {
+    let polls = 0;
+    const mine = {
+      ...openReadOnly, readOnly: undefined, waitingOn: undefined,
+      allowedValues: [{ value: 'Accept', reasonRequired: true }, { value: 'Refuse', reasonRequired: true }],
+    };
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') {
+        polls += 1;
+        return Promise.resolve({ data: { items: polls === 1 ? [] : [mine] } });
+      }
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/pods/pod-1/decision-cards') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/pods/pod-1/hand-backs') return Promise.resolve(planRecord);
+      return Promise.resolve({ data: {} });
+    });
+    jest.useFakeTimers();
+    try {
+      render(
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      await waitFor(() => expect(polls).toBe(1));
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.queryByTestId('decision-card-waiting')).not.toBeInTheDocument();
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(polls).toBe(2));
+      const card = await screen.findByTestId('decision-card');
+      expect(await within(card).findByLabelText('Your reason (required)')).toBeInTheDocument();
+      expect(within(card).queryByTestId('decision-card-waiting')).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('hand-back records are read in batches of 100, so a card past the first 100 still shows its record', async () => {
     const card = (index: number, messageId: string) => ({
       id: `decision-${index}`, kind: 'decision', podId: 'pod-1', messageId,

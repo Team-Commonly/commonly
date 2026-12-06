@@ -270,15 +270,22 @@ its decider queue: the record, its history and who it waits on, with no way to r
   cards in a pod whose messages the viewer can already read;
 - leaves out `allowedValues`. The choose route still decides who may rule, so a read-only card grants
   nothing;
+- leaves out every card the viewer may rule, by the ruling check's rule applied now (the owner rule,
+  then the deciders still in the pod, then the fallback to any member), not by whether their queue
+  row exists. A card is created before its rows are written, so a read in between would otherwise
+  show a decider their own card read-only; their queue read brings it with its controls;
 - counts the deciders it `waitingOn` the way the ruling check does: those still in the pod; when none
-  is, every named one if the card has `deciderFallback: 'none'`, and otherwise nobody. Then any member
-  may rule, but queue rows are written only when the card is created, so no member has the card in
-  their queue and every member sees it read-only. The card says only that nobody has decided yet.
-  Rewriting queue rows on membership changes (F675) closes that case.
+  is, every named one if the card has `deciderFallback: 'none'`, and otherwise nobody, since any
+  member may then rule. Membership changes rewrite the pending cards' queue rows (F675,
+  `recomputeDecisionRowsForPod`), so those members have it in their queue. The one card read-only for
+  every member is one whose named deciders have all left and that set `deciderFallback: 'none'`:
+  nobody may rule it, and it queues for nobody.
 
 The viewer's own card (their queue, or the owner's waiting card) always wins over the read-only copy,
 and no copy shows until the viewer's own reads have answered once in the pod, so a failed first read
-never shows someone a read-only copy of a card they rule or own. Tests:
+never shows someone a read-only copy of a card they rule or own. A close that the history read
+confirms replaces any pending copy of the same decision that an earlier read kept, read-only or the
+viewer's own; an open card for a different decision on the same message still wins. Tests:
 `backend/__tests__/service/podDecisionCards.test.js` and the read-only cases in
 `frontend/src/v2/__tests__/V2ThreadDecisionCard.test.tsx`.
 

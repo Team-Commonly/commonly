@@ -837,9 +837,17 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         : undefined;
       return [String(decision.messageId), handBack ? { ...decision, handBack } : decision];
     };
+    // A close is final, so once history confirms a decision closed, a pending
+    // copy of that same decision kept from an earlier read (a failed refresh
+    // keeps what it last showed) can't stand in front of it. Matched by
+    // decision id: an open card for a different decision on the same message
+    // still wins.
+    const closedIds = new Set(closedDecisions.map((decision) => String(decision.id)));
+    const stillOpen = (decision: ThreadDecision) => !closedIds.has(String(decision.id));
+    const open = decisions.filter(stillOpen);
     // A ruled hand-back card enters only with its record (F687): without one,
     // it becomes the ruling like any other card.
-    const pendingIds = new Set(decisions.map((decision) => String(decision.messageId)));
+    const pendingIds = new Set(open.map((decision) => String(decision.messageId)));
     const ruled = settledHandBacks
       .filter((decision) => !pendingIds.has(String(decision.messageId)))
       .map(withRecord)
@@ -848,6 +856,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     // place of one they can rule or one already ruled.
     const ruledIds = new Set(ruled.map(([messageId]) => messageId));
     const watching = readOnlyCards
+      .filter(stillOpen)
       .filter((decision) => !pendingIds.has(String(decision.messageId)) && !ruledIds.has(String(decision.messageId)))
       .map(withRecord);
     // A closed card stays a card, closed, with its record when it has one. The
@@ -855,7 +864,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     // or ruled card for the same message comes later in the list, so it
     // replaces the closed one.
     const closed = closedDecisions.map(withRecord);
-    return new Map([...closed, ...watching, ...decisions.map(withRecord), ...ruled]);
+    return new Map([...closed, ...watching, ...open.map(withRecord), ...ruled]);
   }, [decisions, settledHandBacks, closedDecisions, handBacks, readOnlyCards]);
 
   useEffect(() => {

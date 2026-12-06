@@ -91,7 +91,8 @@ describe('open decision cards for a pod member who is not the decider (F709)', (
   });
 
   // The same count the ruling check makes: a decider who left the pod no
-  // longer gates the card, so it doesn't wait on them.
+  // longer gates the card, so it doesn't wait on them. With them all gone and
+  // a fallback, any member may rule, so it isn't read-only for the requester.
   test('it waits on the deciders still in the pod; with them all gone, on anyone, unless no fallback', async () => {
     const left = await person({ displayName: 'Dan Left' });
     await card(pod, {
@@ -105,20 +106,41 @@ describe('open decision cards for a pod member who is not the decider (F709)', (
     await card(pod, { messageId: '504', deciders: [] });
     const items = (await read(pod, requester, '501,502,503,504')).body.items;
     const waiting = Object.fromEntries(items.map((item) => [item.messageId, item.waitingOn]));
-    expect(waiting).toEqual({ 501: ['Bea Ruiz'], 502: [], 503: ['Dan Left'], 504: [] });
+    expect(waiting).toEqual({ 501: ['Bea Ruiz'], 503: ['Dan Left'] });
+  });
+
+  // The card is created before its queue rows are written, so a read in
+  // between must not show a decider their own card read-only: whether they
+  // may rule is decided now, by the ruling check's rule, not by their row.
+  test('a card the viewer may rule is not read-only for them, with or without a queue row', async () => {
+    await card(pod, { messageId: '501', deciders: [{ userId: reviewer._id, username: reviewer.username }] });
+    expect((await read(pod, reviewer)).body.items).toEqual([]);
+    expect((await read(pod, requester)).body.items.map((item) => item.messageId)).toEqual(['501']);
+  });
+
+  // An owner the owner rule sets aside (F655) may not rule their agent's
+  // approval card while someone else can, so they read it read-only.
+  test('an owner of the asking agent reads its approval card read-only', async () => {
+    await card(pod, {
+      messageId: '501', deciders: [], owners: { installedBy: requester._id, ownerUserId: null, at: new Date() },
+    });
+    expect((await read(pod, requester)).body.items.map((item) => item.waitingOn)).toEqual([[]]);
+    expect((await read(pod, reviewer)).body.items).toEqual([]);
   });
 
   test('only open cards, only in this pod, only for the messages asked', async () => {
     const other = await Pod.create({ name: 'Other', type: 'chat', createdBy: requester._id, members: [requester._id] });
-    await card(pod, { messageId: '501' });
+    // Bea decides these, so they're read-only for the requester.
+    const byBea = { deciders: [{ userId: reviewer._id, username: reviewer.username }] };
+    await card(pod, { messageId: '501', ...byBea });
     await card(pod, {
       messageId: '502',
       status: 'ruled',
       ruling: { value: 'Accept', byUserId: reviewer._id, byUsername: 'bea', at: new Date() },
     });
-    await card(pod, { messageId: '503', status: 'closed' });
-    await card(pod, { messageId: '504' });
-    await card(other, { messageId: '501' });
+    await card(pod, { messageId: '503', status: 'closed', ...byBea });
+    await card(pod, { messageId: '504', ...byBea });
+    await card(other, { messageId: '501', ...byBea });
     const res = await read(pod, requester, '501,502,503');
     expect(res.body.items.map((item) => item.messageId)).toEqual(['501']);
     expect(res.body.items[0].podId).toBe(String(pod._id));
