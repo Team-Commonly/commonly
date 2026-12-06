@@ -430,6 +430,83 @@ describe('acp adapter: a turn', () => {
     expectNoLeftovers(turn);
   });
 
+  // Text the agent chose goes into the turn's own errors too, scrubbed before
+  // it is cut short.
+  test('a stop reason, protocol version or auth method that echoes a passed-through key never reaches the error or a log', async () => {
+    const secret = 'pk-live-SECRET-provider-value-0123456789-and-then-some-more-characters';
+    const withKey = (scenario) => runTurn(scenario, {
+      env: { PATH: process.env.PATH, HOME: root, FAKE_PROVIDER_KEY: secret },
+      environment: {
+        acp: { command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')], passEnv: ['FAKE_PROVIDER_KEY'] },
+        mcp: [commonlyServer()],
+      },
+    });
+    const turns = [
+      [await withKey({ steps: [{ stop: secret }] }), /unknown stopReason \[redacted\]/],
+      [await withKey({ protocolVersion: secret }), /protocol version \[redacted\]/],
+      [await withKey({ authOnNew: true, authMethods: [{ id: secret }] }), /methods: \[redacted\]/],
+    ];
+    for (const [turn, said] of turns) {
+      expect(turn.failure).toBeDefined();
+      expect(turn.failure.message).toMatch(said);
+      expect(turn.failure.message).not.toContain(secret.slice(0, 12));
+      expect(turn.allLogs.join('\n')).not.toContain(secret.slice(0, 12));
+      expectNoLeftovers(turn);
+    }
+  });
+
+  const alive = (pid) => {
+    try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
+  };
+  const goneSoon = async (pid) => {
+    for (let i = 0; i < 100 && alive(pid); i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => { setTimeout(resolve, 20); });
+    }
+    return !alive(pid);
+  };
+  const helperOf = (turn) => turn.records.find((r) => r.helper)?.helper;
+  const onPosix = process.platform === 'win32' ? test.skip : test;
+
+  // With the turn's marker read off, the kill alone reaches it: the helper is
+  // the agent's child until the agent goes.
+  onPosix('a helper the agent started is killed with it', async () => {
+    const prior = process.env.COMMONLY_TURN_REAP;
+    process.env.COMMONLY_TURN_REAP = '0';
+    let turn;
+    try {
+      turn = await runTurn({ helper: true, steps: [{ chunk: 'done' }, { stop: 'end_turn' }] }, { _killGraceMs: 200 });
+    } finally {
+      if (prior === undefined) delete process.env.COMMONLY_TURN_REAP;
+      else process.env.COMMONLY_TURN_REAP = prior;
+    }
+    expect(turn.result?.text).toBe('done');
+    const pid = helperOf(turn);
+    expect(pid).toBeGreaterThan(0);
+    try {
+      expect(await goneSoon(pid)).toBe(true);
+    } finally {
+      if (alive(pid)) process.kill(pid, 'SIGKILL');
+    }
+    expectNoLeftovers(turn);
+  });
+
+  // An agent that exits mid-turn leaves its helper to launchd or init, where no
+  // walk from the agent finds it; the turn's marker does.
+  onPosix('a helper left by an agent that already exited is stopped by the turn', async () => {
+    const turn = await runTurn({ helper: true, steps: [{ exit: 4 }] }, { _killGraceMs: 200 });
+    expect(turn.failure?.message).toMatch(/exited with code 4/);
+    const pid = helperOf(turn);
+    expect(pid).toBeGreaterThan(0);
+    try {
+      expect(await goneSoon(pid)).toBe(true);
+    } finally {
+      if (alive(pid)) process.kill(pid, 'SIGKILL');
+    }
+    expect(turn.allLogs.join('\n')).toMatch(/\[acp\] stopped 1 process this turn left running/);
+    expectNoLeftovers(turn);
+  });
+
   test('a model setting is not required and warns once that it is not passed', async () => {
     const turn = await runTurn({ steps: [{ chunk: 'ok' }, { stop: 'end_turn' }] }, {
       environment: {

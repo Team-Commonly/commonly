@@ -45,6 +45,8 @@
  * credential FILE, the same channel the other adapters use.
  */
 import { spawn as childSpawn } from 'node:child_process';
+import { killProcessTree, spawnInOwnGroup, wantsOwnProcessGroup } from '@commonlyai/seats/process-group';
+import { describeTurnReap, markTurn } from '@commonlyai/seats/turn-processes';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -55,7 +57,8 @@ import { writeCredentialFile } from '../credential-file.js';
 import { deliverSeatCredential, withholdRuntimeCredential } from '../mcp-credential-delivery.js';
 import { prepareMcpSpawn } from '../mcp-home.js';
 import { resolveOnPath } from '../resolve-on-path.js';
-import { adapterFailure, spawnCredentials } from '../upstream-refusal.js';
+import { adapterFailure, redactKnownCredentials, spawnCredentials } from '../upstream-refusal.js';
+import { observeSpawn } from '../runtime-observation.js';
 
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 // After session/cancel the agent is owed a moment to end the prompt itself.
@@ -209,6 +212,10 @@ const runTurn = async ({
 }) => {
   let stderr = '';
   child.stderr?.on('data', (chunk) => { stderr = (stderr + chunk.toString()).slice(-STDERR_TAIL_CHARS); });
+  // Text the agent chose (a protocol version, an auth method id, a stop
+  // reason) can echo a key it was given. It is scrubbed before clamp cuts
+  // it, so a long key can't leave its first characters behind.
+  const agentText = (value) => clamp(redactKnownCredentials(String(value), credentials));
   let exitInfo = null;
   const exited = new Promise((resolve) => {
     child.once('exit', (code, signal) => { exitInfo = { code, signal }; resolve(exitInfo); });
@@ -288,7 +295,7 @@ const runTurn = async ({
       clientInfo: CLIENT_INFO,
     });
     if (init?.protocolVersion !== ACP_PROTOCOL_VERSION) {
-      throw new Error(`acp adapter: the agent speaks ACP protocol version ${clamp(init?.protocolVersion)}; this connector speaks ${ACP_PROTOCOL_VERSION}`);
+      throw new Error(`acp adapter: the agent speaks ACP protocol version ${agentText(init?.protocolVersion)}; this connector speaks ${ACP_PROTOCOL_VERSION}`);
     }
     let session;
     try {
@@ -296,7 +303,7 @@ const runTurn = async ({
     } catch (err) {
       if (err?.code === ACP_ERROR.AUTH_REQUIRED) {
         const methods = (Array.isArray(init.authMethods) ? init.authMethods : [])
-          .map((method) => clamp(method?.id ?? '')).filter(Boolean);
+          .map((method) => agentText(method?.id ?? '')).filter(Boolean);
         throw new Error(`acp adapter: the agent requires authentication${methods.length ? ` (methods: ${methods.join(', ')})` : ''}; sign it in on this computer first`);
       }
       throw err;
@@ -323,7 +330,7 @@ const runTurn = async ({
       throw new Error('acp adapter: the agent cancelled the turn (stopReason cancelled)');
     }
     if (stopReason === 'refusal') throw new Error('acp adapter: the agent refused the turn (stopReason refusal)');
-    throw new Error(`acp adapter: the agent ended the turn with an unknown stopReason ${clamp(stopReason)}`);
+    throw new Error(`acp adapter: the agent ended the turn with an unknown stopReason ${agentText(stopReason)}`);
   })();
 
   try {
@@ -345,17 +352,21 @@ const runTurn = async ({
   }
 };
 
-/** SIGTERM, then SIGKILL after a grace period; resolves once the child is gone. */
+/**
+ * SIGTERM, then SIGKILL after a grace period; resolves once the child is gone.
+ * Each signal reaches the child's descendants too, and its group when it
+ * leads one, so an MCP server or helper it started doesn't outlive it.
+ */
 const killChild = async (child, graceMs) => {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   if (typeof child.pid !== 'number') return; // never started
   const gone = new Promise((resolve) => child.once('exit', resolve));
   try { child.stdin?.end(); } catch { /* already closed */ }
-  child.kill('SIGTERM');
+  killProcessTree(child, 'SIGTERM');
   let timer;
   const forced = new Promise((resolve) => {
     timer = setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      if (child.exitCode === null && child.signalCode === null) killProcessTree(child, 'SIGKILL');
       resolve();
     }, graceMs);
   });
@@ -420,7 +431,9 @@ export default {
     }
 
     const tempDir = await mkdtemp(join(tmpdir(), 'commonly-acp-'));
+    const killGraceMs = Number(ctx._killGraceMs) > 0 ? Number(ctx._killGraceMs) : KILL_GRACE_MS;
     let child = null;
+    let turnMark = null;
     let reply = null;
     let cleanupFailure = null;
     try {
@@ -436,10 +449,16 @@ export default {
       if (sourceEnv.HOME) env.HOME = sourceEnv.HOME;
       for (const name of spec.passEnv) if (sourceEnv[name] !== undefined) env[name] = sourceEnv[name];
       withholdRuntimeCredential(env, { credentialFile: credential?.path || null });
+      // Whatever the agent starts carries this turn's marker however it
+      // detaches, so what is still running once the agent is gone is
+      // stopped, an agent that already exited included (see claude.js).
+      turnMark = markTurn(env, { graceMs: killGraceMs });
       log(`acp: starting agent ${clamp(program)} (${spec.command.length - 1} args)`);
-      child = (ctx._spawnImpl || childSpawn)(program, spec.command.slice(1), {
-        cwd: ctx.cwd, env, stdio: ['pipe', 'pipe', 'pipe'],
-      });
+      child = spawnInOwnGroup(ctx._spawnImpl || childSpawn, program, spec.command.slice(1), {
+        cwd: ctx.cwd, env: turnMark.env, stdio: ['pipe', 'pipe', 'pipe'],
+      }, { ownGroup: wantsOwnProcessGroup(ctx) });
+      // The supervisor tracks a group-leading child for the wrapper's exit.
+      observeSpawn(child, ctx.onSpawn, { model: null, effort: null });
       const text = await runTurn({
         child,
         cwd: ctx.cwd,
@@ -456,7 +475,13 @@ export default {
       reply = { text, newSessionId: null };
     } finally {
       try {
-        await killChild(child, Number(ctx._killGraceMs) > 0 ? Number(ctx._killGraceMs) : KILL_GRACE_MS);
+        await killChild(child, killGraceMs);
+        const reaped = turnMark?.reap(child);
+        const line = describeTurnReap(reaped);
+        if (line) warn(`[acp] ${line}`);
+        // SIGKILL for anything still alive goes out after the grace; the
+        // turn ends once it has.
+        await reaped?.done;
       } finally {
         try {
           await rm(tempDir, { recursive: true, force: true });

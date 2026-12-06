@@ -25,6 +25,8 @@
 //     { ignore: true } answers nothing.
 //   ignoreSigterm     keep running on SIGTERM (the adapter must SIGKILL)
 //   promptError       session/prompt fails with this JSON-RPC error object
+//   helper            on session/prompt, start a lasting helper in a session of
+//                     its own (as an MCP server launcher might) and record its pid
 
 const fs = require('node:fs');
 
@@ -51,6 +53,13 @@ const update = (sessionId, payload) => send({ jsonrpc: '2.0', method: 'session/u
 
 const runPrompt = async (id, params) => {
   const { sessionId } = params;
+  if (scenario.helper) {
+    const helper = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      detached: true, stdio: 'ignore',
+    });
+    helper.unref();
+    record({ helper: helper.pid });
+  }
   for (const step of scenario.steps || []) {
     if (step.chunk !== undefined) update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: step.chunk } });
     else if (step.thought !== undefined) update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: step.thought } });
