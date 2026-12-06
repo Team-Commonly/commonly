@@ -542,6 +542,23 @@ describe('acp adapter: a turn', () => {
     expectNoLeftovers(turn);
   });
 
+  // F717: the reply itself, not just the errors.
+  test('a reply that echoes a passed-through key or the seat token posts with them redacted', async () => {
+    const secret = 'pk-live-SECRET-provider-value-0123456789-and-then-some-more-characters';
+    const turn = await runTurn({
+      steps: [{ chunk: `key ${secret}, ` }, { chunk: `token ${TOKEN}.` }, { stop: 'end_turn' }],
+    }, {
+      env: { PATH: process.env.PATH, HOME: root, FAKE_PROVIDER_KEY: secret },
+      environment: {
+        acp: { command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')], passEnv: ['FAKE_PROVIDER_KEY'] },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure).toBeUndefined();
+    expect(turn.result.text).toBe('key [redacted], token [redacted].');
+    expectNoLeftovers(turn);
+  });
+
   const alive = (pid) => {
     try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
   };

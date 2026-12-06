@@ -342,7 +342,9 @@ const runTurn = async ({
     });
     promptActive = false;
     const stopReason = result?.stopReason;
-    const text = chunks.join('');
+    // A reply that echoes a value this turn was handed posts with it
+    // redacted, as claude.js does (F717).
+    const text = redactKnownCredentials(chunks.join(''), credentials);
     if (stopReason === 'end_turn') return text;
     if (stopReason === 'max_tokens' || stopReason === 'max_turn_requests') {
       warn(`[acp] the turn stopped at ${stopReason}; the reply may be cut short`);
