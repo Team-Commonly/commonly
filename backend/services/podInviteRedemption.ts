@@ -143,6 +143,10 @@ export const redeemPodInvite = async (token: unknown, userId: unknown): Promise<
     // F183: best-effort PG mirror write; never fails the redemption.
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
     await require('./pgMirrorWrite').mirrorMemberAdded(String(pod._id), String(userId));
+    // F675: open cards that fall back to any member now wait on them too.
+    // Never throws, emails nobody.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    await require('./attentionItemService').recomputeDecisionRowsForPod(pod._id, { joinedUserId: userId });
     // A token use by its author, an existing member, a bot or an internal
     // account is not the outside team's second-person conversion.
     if (String(invite.createdBy) !== String(userId)) {

@@ -50,8 +50,12 @@ interface IAttentionItem extends Document {
   // resolved, never counted as acted on. An agent's [BLOCKED] post nobody
   // answered for a week leaves the same way (F648). Decision and approval actions have
   // source-specific writers and never become dismissible through this field.
+  // A decision row whose recipient can no longer rule the card after a
+  // membership change (F675: a teammate joined, so the owner of the agent that
+  // did the work no longer may) leaves as `membership`: resolved, never acted
+  // on, and reopened if a later change gives the right back.
   // Growth's NEEDSYOU metric allowlists what counts as acted on; tell it when a value is added or a new kind starts writing one.
-  resolvedBy?: 'replied' | 'acknowledged' | 'actioned' | 'missed';
+  resolvedBy?: 'replied' | 'acknowledged' | 'actioned' | 'missed' | 'membership';
   mentionEmailCheckedAt?: Date;
   mentionEmailLeaseAt?: Date;
   createdAt: Date;
@@ -89,7 +93,7 @@ const attentionItemSchema = new Schema<IAttentionItem>({
   stalledConnectTokenIssuedAt: { type: Date },
   status: { type: String, enum: ['open', 'resolved'], default: 'open', required: true },
   resolvedAt: { type: Date },
-  resolvedBy: { type: String, enum: ['replied', 'acknowledged', 'actioned', 'missed'] },
+  resolvedBy: { type: String, enum: ['replied', 'acknowledged', 'actioned', 'missed', 'membership'] },
   // F512: the mention-email pass has decided this row (sent or not). Cleared
   // again only when a send fails, so the next pass can retry it.
   mentionEmailCheckedAt: { type: Date },

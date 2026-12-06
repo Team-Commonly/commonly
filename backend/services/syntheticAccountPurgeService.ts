@@ -289,11 +289,18 @@ const purgeSyntheticAccountsUnlocked = async (
         { installedBy: human._id, status: 'active' }, { $set: { status: 'paused' } },
       );
       tally('agentinstallations.paused', paused.modifiedCount);
+      const leftPods = await Pod.find({ members: human._id, type: { $nin: [...DM_POD_TYPES_GUARD] } })
+        .select('_id').lean();
       const res = await Pod.updateMany(
         { members: human._id, type: { $nin: [...DM_POD_TYPES_GUARD] } },
         { $pull: { members: human._id } },
       );
       tally('pod.members', res.modifiedCount);
+      // F675: as on a leave, the pods' pending cards are re-asked. Never throws.
+      for (const pod of leftPods) {
+        // eslint-disable-next-line no-await-in-loop, global-require, @typescript-eslint/no-require-imports
+        await require('./attentionItemService').recomputeDecisionRowsForPod(pod._id);
+      }
     } else {
       tally('agentinstallations.paused', await AgentInstallation.countDocuments({
         installedBy: human._id, status: 'active', podId: { $nin: pods.map((pod: any) => pod._id) },

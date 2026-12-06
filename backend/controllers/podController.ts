@@ -24,6 +24,7 @@ const User = require('../models/User');
 const { validatePodParent } = require('../services/podParentService');
 const { mirrorMemberAdded, mirrorMemberRemoved } = require('../services/pgMirrorWrite');
 const roomGrantService = require('../services/roomGrantService');
+const attentionItemService = require('../services/attentionItemService');
 // Add PGPod at the top level if it's available
 let PGPod: any;
 let PGMessage: any;
@@ -747,6 +748,11 @@ exports.joinPod = async (req: any, res: any) => {
       // F183: mirror into PG `pod_members` after the Mongo write. Best-effort;
       // a failure is logged and the join still answers from Mongo.
       await mirrorMemberAdded(String(pod._id), String(userId));
+      // F675: a card that falls back to any member now waits on them too.
+      // Never throws, emails nobody.
+      if (!(joiningUser?.isBot || joiningUser?.botType)) {
+        await attentionItemService.recomputeDecisionRowsForPod(pod._id, { joinedUserId: userId });
+      }
     }
 
     const updatedPod = await Pod.findById(id)
@@ -806,6 +812,9 @@ exports.leavePod = async (req: any, res: any) => {
     // F660: their pod grants end with the membership. Never throws.
     await roomGrantService.endMemberPodGrants({ podId: String(pod._id), userId: String(req.userId) });
     await leaveUnviewablePodRooms(String(req.userId));
+    // F675: a pending card that waited on them now waits on someone else, who
+    // gets a Needs-you row. Never throws, emails nobody.
+    await attentionItemService.recomputeDecisionRowsForPod(pod._id);
 
     // Populate the user data
     await pod.populate('createdBy', 'username profilePicture');
@@ -879,6 +888,8 @@ exports.removeMember = async (req: any, res: any) => {
     // F660: their pod grants end with the membership. Never throws.
     await roomGrantService.endMemberPodGrants({ podId: String(pod._id), userId: String(removedMember) });
     await leaveUnviewablePodRooms(memberId.toString());
+    // F675: as on leave, the cards that waited on them are re-asked.
+    await attentionItemService.recomputeDecisionRowsForPod(pod._id);
 
     await pod.populate('createdBy', 'username profilePicture');
     await pod.populate(podMemberPopulate('username profilePicture isBot'));
