@@ -106,7 +106,7 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
       ...installationIdentityFilter(agentName, instanceId), podId, status: 'active',
     }).collation(IDENTITY_COLLATION).select('_id installGeneration workSharing')
       .lean() as {
-        _id: unknown; installGeneration?: number; workSharing?: { mode?: string; grantId?: unknown; setAt?: unknown };
+        _id: unknown; installGeneration?: number; workSharing?: { mode?: string; grantId?: unknown };
       } | null;
     const pod: (PodRow & Record<string, unknown>) | null = await Pod.findById(podId)
       .select('name type members publicRead communityListed joinPolicy').lean();
@@ -135,12 +135,15 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     // wrote. The write hands back the row as it was, so the grant it replaced
     // is known exactly.
     //
-    // Records from withdrawn grants go after the write, in one step that
-    // can't reach a grant written after it: the grant this write replaced
-    // (from the row as it was), and any record written under a consent set
-    // before this one (each record carries its consent's set time). A grant
-    // written after this one is set later, so its records stay, and its own
-    // write clears this one's. A report that read the replaced grant and lands
+    // Every consent write also takes the row's next revision, by $inc in the
+    // write itself, so revisions follow the order the writes landed in and no
+    // clock decides anything. Records from withdrawn grants go after the
+    // write, in one step that can't reach a grant written after it: the grant
+    // this write replaced (from the row as it was), any record under a lower
+    // revision, and any record from another installation row (one that was
+    // removed; a pod holds one row per agent). A grant written after this one
+    // has a higher revision, so its records stay, and its own write clears
+    // this one's. A report that read the replaced grant and lands
     // after this removes its own record (recordWorkReport). The pod read checks
     // the grant as well, so a failure here never shows a withdrawn record.
     const generation = installation.installGeneration;
@@ -159,43 +162,39 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
         agentUserId: { $in: bots }, 'work.podId': { $eq: podId }, ...grantFilter,
       }, { $unset: { work: 1 } });
     };
-    type Before = { workSharing?: { grantId?: unknown } } | null;
-    const writeConsent = (
-      grantId: unknown, setAt: Date, fence: Record<string, unknown>,
-    ) => AgentInstallation.findOneAndUpdate({
+    type Before = { workSharing?: { grantId?: unknown }; workSharingRevision?: number } | null;
+    const writeConsent = (grantId: unknown, fence: Record<string, unknown>) => AgentInstallation.findOneAndUpdate({
       ...atGeneration,
       ...fence,
     }, {
-      $set: { workSharing: { mode, setBy: (req as any).user.id, setAt, grantId } },
-    }, { new: false, projection: { workSharing: 1 } }).lean() as Promise<Before>;
-    let read: { mode?: string; grantId?: unknown; setAt?: unknown } | undefined = current;
+      $set: { workSharing: { mode, setBy: (req as any).user.id, setAt: new Date(), grantId } },
+      $inc: { workSharingRevision: 1 },
+    }, { new: false, projection: { workSharing: 1, workSharingRevision: 1 } }).lean() as Promise<Before>;
+    let read: { mode?: string; grantId?: unknown } | undefined = current;
     let grant: unknown = null;
-    let setAt = new Date();
     let before: Before = null;
     for (let attempt = 0; attempt < 3 && !before; attempt += 1) {
       if (attempt) {
         const again = await AgentInstallation.findOne(atGeneration).select('workSharing')
-          .lean() as { workSharing?: { mode?: string; grantId?: unknown; setAt?: unknown } } | null;
+          .lean() as { workSharing?: { mode?: string; grantId?: unknown } } | null;
         if (!again) break;
         read = again.workSharing;
       }
       const standing = read?.grantId || null;
-      const keeping = Boolean(read?.mode === mode && standing);
-      grant = keeping ? standing : new mongoose.Types.ObjectId();
-      // A keep leaves the consent's time where it was. A change that read the
-      // same grant takes its time after that one, so a keep landing before
-      // the change can't date itself after it, and its cleanup can't reach
-      // the change's records. Only a consent from before set times had none.
-      const storedAt = read?.setAt ? new Date(read.setAt as string) : null;
-      setAt = keeping && storedAt && Number.isFinite(storedAt.getTime()) ? storedAt : new Date();
+      grant = read?.mode === mode && standing ? standing : new mongoose.Types.ObjectId();
       // { field: null } also matches a row with no consent at all.
-      before = await writeConsent(grant, setAt, { 'workSharing.grantId': standing ? { $eq: standing } : null });
+      before = await writeConsent(grant, { 'workSharing.grantId': standing ? { $eq: standing } : null });
     }
     if (!before) return res.status(409).json({ code: 'work_sharing_install_changed' });
     const replaced = before.workSharing?.grantId;
+    const revision = (Number(before.workSharingRevision) || 0) + 1;
     const withdrawn: Record<string, unknown>[] = [{
       'work.grantId': { $ne: grant },
-      $or: [{ 'work.grantAt': { $lt: setAt } }, { 'work.grantAt': null }],
+      $or: [
+        { 'work.revision': { $lt: revision } },
+        { 'work.revision': null },
+        { 'work.installationId': { $ne: installation._id } },
+      ],
     }];
     if (replaced && String(replaced) !== String(grant)) withdrawn.push({ 'work.grantId': { $eq: replaced } });
     await clearWork({ $or: withdrawn });

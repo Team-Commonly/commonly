@@ -537,6 +537,71 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect(await stored(claude)).toBeDefined();
     });
 
+    // No clock decides anything: the newer consent's set time is put before
+    // the older one's (a skewed node) and then equal to it, and the delayed
+    // cleanup still keeps the report made under the newer consent.
+    test.each([['before', -60_000], ['equal to', 0]])(
+      'a delayed off cleanup keeps a newer report whose consent time reads %s the off\'s',
+      async (_label, offset) => {
+        const { alice, bob, claude, pod } = await team();
+        await share(alice, claude, pod, 'files');
+        const realUpdateMany = Observation.updateMany.bind(Observation);
+        let held = false;
+        jest.spyOn(Observation, 'updateMany').mockImplementation((filter, ...rest) => {
+          const query = realUpdateMany(filter, ...rest);
+          if (!filter?.['work.podId']) return query;
+          const exec = query.exec.bind(query);
+          query.exec = async (...args) => {
+            const now = (await AgentInstallation.findOne({ podId: pod._id }).lean()).workSharing;
+            if (!held && now?.mode === 'off') {
+              held = true;
+              expect((await share(alice, claude, pod, 'files')).status).toBe(200);
+              await AgentInstallation.updateOne({ podId: pod._id },
+                { $set: { 'workSharing.setAt': new Date(now.setAt.getTime() + offset) } });
+              expect((await report(claude, pod, tree())).status).toBe(200);
+            }
+            return exec(...args);
+          };
+          return query;
+        });
+        try {
+          expect((await share(alice, claude, pod, 'off')).status).toBe(200);
+        } finally {
+          jest.restoreAllMocks();
+        }
+        expect(held).toBe(true);
+        expect((await workOf(bob, pod, claude)).paths).toEqual(['src/auth.ts', 'src/login.ts']);
+      },
+    );
+
+    // A pod holds one installation row per agent, so a record from another
+    // row is from one that was removed: whatever its revision, the next
+    // consent clears it and a report replaces it.
+    test('a record from a removed installation row never holds back the new row', async () => {
+      const { alice, bob, claude, pod } = await team();
+      await share(alice, claude, pod, 'files');
+      await report(claude, pod, tree());
+      await Observation.updateOne({ agentUserId: claude.bot._id }, {
+        $set: {
+          'work.installationId': new mongoose.Types.ObjectId(),
+          'work.grantId': new mongoose.Types.ObjectId(),
+          'work.revision': 99,
+        },
+      });
+
+      expect((await share(alice, claude, pod, 'branch')).status).toBe(200);
+      expect(await stored(claude)).toBeUndefined();
+
+      await Observation.updateOne({ agentUserId: claude.bot._id }, {
+        $set: { work: { ...tree(), podId: pod._id, machineId: claude.bot.botMetadata.machineId,
+          receivedAt: new Date(), grantId: new mongoose.Types.ObjectId(),
+          installationId: new mongoose.Types.ObjectId(), revision: 99 } },
+      });
+      const res = await report(claude, pod, tree(['src/new.ts'], { branch: 'feature/new' }));
+      expect(res.body).toEqual({ recorded: true });
+      expect((await workOf(bob, pod, claude)).branch).toBe('feature/new');
+    });
+
     test('an off cleanup removes the record written under the consent it replaced', async () => {
       const { alice, bob, claude, pod } = await team();
       await share(alice, claude, pod, 'files');
@@ -647,6 +712,58 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect(String((await stored(claude)).podId)).toBe(String(other._id));
       expect((await workOf(bob, other, claude)).paths).toEqual(['src/other.ts']);
       expect(await workOf(bob, pod, claude)).toBeUndefined();
+    });
+
+    // A row from before revisions, loaded whole and saved after a consent
+    // write landed, keeps that write's revision.
+    test('a whole-row save never takes back a consent revision', async () => {
+      const { alice, claude, pod } = await team();
+      await AgentInstallation.collection.updateOne({ podId: pod._id }, { $unset: { workSharingRevision: 1 } });
+      const loaded = await AgentInstallation.findOne({ podId: pod._id });
+      expect((await share(alice, claude, pod, 'files')).status).toBe(200);
+
+      loaded.version = '1.0.1';
+      await loaded.save();
+
+      expect((await AgentInstallation.findOne({ podId: pod._id }).lean()).workSharingRevision).toBe(1);
+    });
+
+    // A record left under an older consent (its cleanup never ran) is
+    // replaced by a report under the current one.
+    test('a report replaces a record left under an older consent of the same installation', async () => {
+      const { alice, bob, claude, pod } = await team();
+      await share(alice, claude, pod, 'files');
+      await report(claude, pod, tree(['src/old.ts']));
+      const row = await AgentInstallation.findOne({ podId: pod._id }).lean();
+      await Observation.updateOne({ agentUserId: claude.bot._id }, {
+        $set: { 'work.grantId': new mongoose.Types.ObjectId(), 'work.revision': row.workSharingRevision - 1 },
+      });
+
+      const res = await report(claude, pod, tree(['src/new.ts']));
+
+      expect(res.body).toEqual({ recorded: true });
+      expect((await workOf(bob, pod, claude)).paths).toEqual(['src/new.ts']);
+    });
+
+    test('never replaces a newer record whose consent has the same set time', async () => {
+      const { alice, claude, pod } = await team();
+      await share(alice, claude, pod, 'files');
+      const { setAt } = (await AgentInstallation.findOne({ podId: pod._id }).lean()).workSharing;
+      const real = agentWorkState.workSharingForReport;
+      let calls = 0;
+      jest.spyOn(agentWorkState, 'workSharingForReport').mockImplementation(async (...args) => {
+        calls += 1;
+        const read = await real(...args);
+        if (calls === 1) {
+          expect((await share(alice, claude, pod, 'branch')).status).toBe(200);
+          await AgentInstallation.updateOne({ podId: pod._id }, { $set: { 'workSharing.setAt': setAt } });
+          expect((await report(claude, pod, tree(['src/newer.ts'], { branch: 'feature/newer' }))).status).toBe(200);
+        }
+        return read;
+      });
+
+      expect((await report(claude, pod, tree(['src/older.ts']))).body).toEqual({ recorded: false });
+      expect((await stored(claude)).branch).toBe('feature/newer');
     });
 
     test('a no-repo report that read the older consent leaves the newer record', async () => {
@@ -1188,7 +1305,7 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       await AgentInstallation.updateOne({ podId: pod._id }, { $set: { workSharing: consent(alice) } });
 
       expect(await workSharingForReport(claude.name, 'default', String(pod._id)))
-        .toEqual({ mode: 'files', grantId: expect.any(String), setAt: expect.any(Date) });
+        .toEqual({ mode: 'files', grantId: expect.any(String), revision: 0, installationId: expect.any(String) });
       expect(await workSharingForReport(claude.name, 'default', { $ne: null })).toBeNull();
       expect(await workSharingForReport(claude.name, { $ne: 'nobody' }, String(pod._id))).toBeNull();
       expect(await workSharingForReport({ $ne: 'nobody' }, 'default', String(pod._id))).toBeNull();

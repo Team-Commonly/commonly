@@ -69,8 +69,10 @@ export const recordRuntimeObservation = async (req: Request, res: Response): Pro
  *
  * A report that read an older consent can still arrive after one that read
  * the newer consent. So the write itself keeps a record written under a
- * consent set later than the one this report read, and that report answers
- * `recorded: false`. The same consent always replaces: the later report wins.
+ * later consent of the same installation (a higher revision, which the
+ * consent write takes by $inc, so no clock decides it), and that report
+ * answers `recorded: false`. The same consent always replaces: the later
+ * report wins, and so does a report for another pod.
  */
 const recordWorkReport = async (
   res: Response, agentUserId: unknown, machineId: unknown, body: Record<string, any>, now: Date,
@@ -82,23 +84,25 @@ const recordWorkReport = async (
   const filter = { agentUserId };
   const grantId = consent.grantId ? new mongoose.Types.ObjectId(consent.grantId) : null;
   const podId = new mongoose.Types.ObjectId(String(body.podId));
-  const readAt = consent.setAt || new Date(0);
-  // The stored record is for this pod, under another consent set after the
-  // one this report read. Evaluated inside the write, so nothing lands in
-  // between. A record for another pod is always replaced (the latest report
-  // wins, ADR-038 §7): consents in different pods aren't ordered.
+  const installationId = new mongoose.Types.ObjectId(consent.installationId);
+  const { revision } = consent;
+  // The stored record is from this installation (so this pod), under another
+  // consent with a higher revision than the one this report read. Evaluated
+  // inside the write, so nothing lands in between. A record for another pod,
+  // or from before revisions, is always replaced (the latest report wins,
+  // ADR-038 §7).
   const newerStored = {
     $and: [
-      { $eq: ['$work.podId', podId] },
+      { $eq: ['$work.installationId', installationId] },
       { $ne: [{ $ifNull: ['$work.grantId', null] }, grantId] },
-      { $gt: [{ $ifNull: ['$work.grantAt', new Date(0)] }, readAt] },
+      { $gt: [{ $ifNull: ['$work.revision', 0] }, revision] },
     ],
   };
-  type Stored = { work?: { podId?: unknown; grantId?: unknown; grantAt?: unknown } } | null;
+  type Stored = { work?: { installationId?: unknown; grantId?: unknown; revision?: unknown } } | null;
   const keptNewer = (before: Stored) => Boolean(before?.work)
-    && String(before!.work!.podId) === String(podId)
+    && String(before!.work!.installationId) === String(installationId)
     && String(before!.work!.grantId ?? '') !== String(grantId ?? '')
-    && new Date((before!.work!.grantAt as string) || 0).getTime() > readAt.getTime();
+    && (Number(before!.work!.revision) || 0) > revision;
   // A pipeline update stores its values as given, so every value from the
   // report goes in through $literal and a string can't be read as a field.
   const write = (work: unknown) => AgentRuntimeObservation.findOneAndUpdate(filter, [{
@@ -124,7 +128,8 @@ const recordWorkReport = async (
     machineId,
     receivedAt: now,
     grantId,
-    grantAt: consent.setAt,
+    installationId,
+    revision,
     writeId,
   }).filter(([, value]) => value !== undefined));
   if (keptNewer(await write({ $literal: record }))) return res.json({ recorded: false });

@@ -187,7 +187,7 @@ type ConsentRow = { mode?: string; setBy?: unknown; grantId?: unknown; setAt?: u
  */
 export const workSharingForReport = async (
   agentName: unknown, instanceId: unknown, podId: unknown,
-): Promise<{ mode: 'branch' | 'files'; grantId: string | null; setAt: Date | null } | null> => {
+): Promise<{ mode: 'branch' | 'files'; grantId: string | null; revision: number; installationId: string } | null> => {
   // Only plain strings reach the queries. The route checks these as well, but
   // an operator object here would turn a lookup into a match-anything query.
   if (typeof agentName !== 'string' || !agentName || typeof instanceId !== 'string' || !instanceId
@@ -199,18 +199,19 @@ export const workSharingForReport = async (
     AgentInstallation.findOne({
       agentName: name, podId: podKey, status: 'active',
       ...(instance === 'default' ? { instanceId: { $in: ['default', null] } } : { instanceId: instance }),
-    }).collation(IDENTITY_COLLATION).select('workSharing')
-      .lean() as Promise<{ workSharing?: ConsentRow } | null>,
+    }).collation(IDENTITY_COLLATION).select('workSharing workSharingRevision')
+      .lean() as Promise<{ _id: unknown; workSharing?: ConsentRow; workSharingRevision?: number } | null>,
     Pod.findById(podKey).select('type publicRead communityListed joinPolicy members').lean(),
   ]);
   if (!installation || !consentStands(installation.workSharing, pod as never)) return null;
   if (!(await giverOwnsAgent(name, instance, installation.workSharing))) return null;
-  const { grantId, setAt } = installation.workSharing!;
-  const at = setAt ? new Date(setAt as string) : null;
+  const { grantId } = installation.workSharing!;
   return {
     mode: installation.workSharing!.mode as 'branch' | 'files',
     grantId: grantId ? String(grantId) : null,
-    setAt: at && Number.isFinite(at.getTime()) ? at : null,
+    // Read in the same document as the consent, so it is that consent's.
+    revision: Number(installation.workSharingRevision) || 0,
+    installationId: String(installation._id),
   };
 };
 

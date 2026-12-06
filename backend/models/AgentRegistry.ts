@@ -254,6 +254,8 @@ export interface IAgentInstallationRegistry extends Document {
   githubIssueWrite: boolean;
   /** ADR-038: whether this pod's members see where the agent is working; see agentWorkState. */
   workSharing?: { mode: 'off' | 'branch' | 'files'; setBy?: Types.ObjectId; setAt?: Date; grantId?: Types.ObjectId };
+  /** ADR-038: moves on every consent write, in the write itself; see workSharing. */
+  workSharingRevision?: number;
   /** ADR-038: moves on every uninstall and every return from uninstalled; see workSharing. */
   installGeneration?: number;
   createdAt: Date;
@@ -343,6 +345,13 @@ const AgentInstallationSchema = new Schema<IAgentInstallationRegistry>(
       }, { _id: false }),
       default: undefined,
     },
+    // ADR-038 §4: counts this row's consent writes, by $inc in the write, so
+    // consents are ordered by when they landed, with no clock. A work record
+    // carries the revision it was written under; an uninstall leaves it, so
+    // it never goes back. No default: a row loaded without the field and saved
+    // whole later would write the default back over a consent's $inc. Readers
+    // treat a missing value as 0.
+    workSharingRevision: { type: Number },
     // ADR-038 §4: counts this row's uninstalls and returns. The consent write
     // is conditional on the value it read, so a request that checked one
     // install can't land on the next one, even though a reinstall keeps the

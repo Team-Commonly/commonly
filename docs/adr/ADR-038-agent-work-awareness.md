@@ -157,6 +157,7 @@ time, plus §5's overlap sentence. The pod-level "who's working where" line is d
 | `podId` | the pod of the turn's events |
 | `receivedAt` | server time when the report landed; the wrapper's own `at` is never used |
 | `grantId` | the consent it was written under (§4); the record shows only while that consent stands |
+| `installationId`, `revision` | the installation and its consent revision at the report's read (§4), so an older report never replaces a newer record |
 | `writeId` | this write's own id, so a report's cleanup touches only its own record |
 
 **Origin URL, by allowlist.** The URL is accepted only with these schemes, and anything else gives
@@ -260,16 +261,14 @@ request read; one that misses reads again and decides again, so two of the same 
 one grant rather than rotating twice. A record carries the `grantId` it was written
 under and shows only while that is the current one. So off hides at once, and so does narrowing: a
 record from `files` doesn't show once the mode is `branch`, and nor does a record from before a mode
-went off and came back, or from before an uninstall and a reinstall. After the write, it unsets
-the records in that pod from withdrawn grants, in one step that can't reach a grant written after
-it: the grant it replaced (which the write hands back from the row as it was), and any record
-written under a consent set before this one (each record carries `grantAt`, its consent's set
-time). A grant written after this one is set later, so its records stay, and its own write clears
-this one's. A keep writes back the consent's stored set time rather than a new one: a change that
-read the same grant took its time after that, so a keep that lands first can't date itself after
-the change. That ordering assumes the backend nodes' clocks agree to well under the time between
-two changes of mode. Past that, a skewed clock can leave a withdrawn record stored (the read still
-hides it) or remove a newer one early (the agent's next report sends it again).
+went off and came back, or from before an uninstall and a reinstall. Every consent write also takes
+the installation's next `workSharingRevision`, by `$inc` in the write itself, so revisions follow the
+order the writes landed in and no clock orders anything. An uninstall leaves the revision, so it
+never goes back. After the write, it unsets the records in that pod from withdrawn grants, in one
+step that can't reach a grant written after it: the grant it replaced (which the write hands back
+from the row as it was), any record under a lower revision, and any record from another
+installation row (one that was removed, since a pod holds one row per agent). A grant written after
+this one has a higher revision, so its records stay, and its own write clears this one's.
 Nothing waits for a report; after narrowing, the branch shows again with the agent's next report. The read also checks the current mode, so a
 record shows no paths under `branch` even with the same grant.
 
@@ -404,11 +403,12 @@ What the code settles that the sections above leave to it:
     different `grantId`, the report removes its own record by its `writeId`. A change after the second
     read cleans up after the write itself, and the read hides the record either way.
   - A report that read the older consent can still land after one that read the newer. The record
-    carries when its consent was set (`grantAt`), and the write itself keeps a stored record for the
-    same pod written under another consent set later than the one this report read. That report
-    answers `recorded: false`, and a `work: null` report clears nothing in that case. The same
-    consent always replaces: the later report wins. So does a report for another pod: consents in
-    different pods aren't ordered, and the latest report wins (§7).
+    carries the installation and the revision it was written under, and the write itself keeps a
+    stored record from the same installation written under another consent with a higher revision
+    than the one this report read. That report answers `recorded: false`, and a `work: null` report
+    clears nothing in that case. The same consent always replaces: the later report wins. So does a
+    report for another pod: consents in different pods aren't ordered, and the latest report wins
+    (§7).
 - **The normalizer** also holds `branch` to what `git check-ref-format` allows (no whitespace, no
   `..`, no `@{`, no leading `-`, and no `/` component that starts with `.` or ends in `.lock`), so a
   forged report can't put a sentence in front of the pod. It accepts a SHA-256 `headSha` as well as a SHA-1 one.

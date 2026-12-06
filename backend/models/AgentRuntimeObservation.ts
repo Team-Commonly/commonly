@@ -35,9 +35,11 @@ const work = new Schema({
   // the record shows only while that grant is the current one, so no record
   // outlives a change of mode, an uninstall or a reinstall.
   grantId: { type: Schema.Types.ObjectId, default: null },
-  // When that consent was set: a report under an older consent never
-  // replaces a record written under a newer one (ADR-038 §4).
-  grantAt: { type: Date, default: null },
+  // The installation and the consent revision it was written under: a report
+  // under an older consent never replaces a record written under a newer one
+  // of the same installation (ADR-038 §4).
+  installationId: { type: Schema.Types.ObjectId, default: null },
+  revision: { type: Number, default: null },
   // This write's own id, so the report's cleanup touches only its own record.
   writeId: { type: Schema.Types.ObjectId, default: null },
 }, { _id: false });
