@@ -60,6 +60,8 @@ interface HostedMcpDriftAlertDeps {
  * suppressed: the next fresh assessment reads the config and tries to file.
  */
 const DRIFT_ALERT_RELOG_MS = 60 * 60 * 1000;
+// The tool list a card's key carries, cut short of the 600 its stored English is cut at.
+const DRIFT_TOOLS_PARAM_MAX = 500;
 
 /**
  * The pin set, the drifted tools AND the pod the card goes to. A re-pin is a
@@ -142,10 +144,15 @@ export const createHostedMcpDriftAlert = (deps: HostedMcpDriftAlertDeps) => {
         title: `${entry.title}: ${drifted.length} pinned ${drifted.length === 1 ? 'tool' : 'tools'} changed upstream`,
         detail: `Refused as tool_drift until re-pinned: ${drifted.join(', ')}. `
           + `Seen on connection ${row.connectionId}. Re-pin from a fresh tools/list capture.`,
-        // F704: the same words as keys for the operator's language.
+        // F704: the same words as keys for the operator's language. The stored
+        // English is cut at 600 characters, so the tool list in the key is cut
+        // short of that too, and a large drift keeps no unbounded string.
         i18n: {
           title: { key: 'hostedMcpDrift', params: { title: entry.title, count: drifted.length } },
-          detail: { key: 'hostedMcpDriftDetail', params: { tools: drifted.join(', '), id: String(row.connectionId) } },
+          detail: {
+            key: 'hostedMcpDriftDetail',
+            params: { tools: drifted.join(', ').slice(0, DRIFT_TOOLS_PARAM_MAX), id: String(row.connectionId) },
+          },
         },
       });
       if (result.recorded) filed.add(filedKey);

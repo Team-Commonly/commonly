@@ -6,7 +6,9 @@
  *
  * A param is a name, a number, the person's or agent's own words, or one
  * nested ref for a word the server would otherwise write in English (a
- * fallback name, a duration). Only one level of nesting.
+ * duration, "a hand-back"). Only one level of nesting. A missing name is not
+ * a nested word: the sentence without it gets a key of its own, since a
+ * nested word sits inside the spacing a name needs ("有人 向 你的智能体").
  *
  * The frontend labels every key below in each language under
  * `attentionText.<key>`; attentionTextCoverage.test.ts fails on one without.
@@ -14,14 +16,20 @@
 export type AttentionTextKey =
   // Row titles
   | 'blocked'
+  | 'blockedUnnamed'
   | 'mentioned'
+  | 'mentionedUnnamed'
   | 'approvalRequested'
   | 'approvalRequestedUnnamed'
   | 'runRequestAsked'
+  | 'runRequestAskedBySomeone'
+  | 'runRequestAskedOfYourAgent'
+  | 'runRequestAskedUnnamed'
   | 'decisionRequested'
   | 'taskNeedsAttention'
   | 'handBackReviewWaiting'
   | 'handBackWaitingOn'
+  | 'handBackWaitingOnReviewer'
   | 'spendCapStopped'
   | 'stalledConnect'
   | 'hostedMcpDrift'
@@ -30,14 +38,14 @@ export type AttentionTextKey =
   | 'handBackOverdueReviewerResult'
   | 'handBackOverdueRequesterPlan'
   | 'handBackOverdueRequesterResult'
+  | 'handBackOverdueRequesterPlanUnnamed'
+  | 'handBackOverdueRequesterResultUnnamed'
   | 'spendCapStoppedDetail'
   | 'stalledConnectDetail'
   | 'stalledConnectDetailConnectable'
   | 'hostedMcpDriftDetail'
   // Words a param can carry
-  | 'someone'
-  | 'yourAgent'
-  | 'theReviewer'
+  | 'aHandBack'
   | 'durationHours'
   | 'durationDays';
 

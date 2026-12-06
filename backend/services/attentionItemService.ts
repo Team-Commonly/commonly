@@ -1,5 +1,5 @@
 import { escapeRegExp } from '../utils/escape';
-import { textRef, type AttentionText } from './attentionText';
+import { textRef, type AttentionText, type AttentionTextRef } from './attentionText';
 // Recipient-owned attention is written beside its authoritative source. It is
 // intentionally not rebuilt from message history or task prose at read time.
 // A one-time direct-source backfill materializes facts that predate adoption.
@@ -134,13 +134,15 @@ const recordForRecipients = async (
   return deferred;
 };
 
-const resolveAuthorName = async (authorId: unknown): Promise<string> => {
-  if (!authorId) return 'Someone';
+// The author's name, or '' when it can't be read. The caller writes its own
+// fallback, so a key never carries the English "Someone" as a name (F704).
+const resolveAuthorLabel = async (authorId: unknown): Promise<string> => {
+  if (!authorId) return '';
   try {
     const author = await User.findById(authorId).select('username botMetadata').lean();
-    return author?.botMetadata?.displayName || author?.username || 'Someone';
+    return String(author?.botMetadata?.displayName || author?.username || '');
   } catch {
-    return 'Someone';
+    return '';
   }
 };
 
@@ -213,12 +215,13 @@ export const recordMentionedUsers = async (message: any, options: MentionOptions
           const recipient = members.find((member) => String(member._id) === installerId)
             || (pod?.type === 'agent-room' ? members[0] : undefined);
           if (recipient) {
-            const actorName = await resolveAuthorName(authorId);
+            const actorLabel = await resolveAuthorLabel(authorId);
+            const actorName = actorLabel || 'Someone';
             await recordForRecipients([recipient], {
               podId, kind: 'blocked' as Kind, sourceType: 'message' as SourceType,
               sourceId: sourceKey('message', messageId),
               title: `${actorName} is blocked`, detail: compact(content),
-              i18n: { title: textRef('blocked', { name: actorName }) },
+              i18n: { title: actorLabel ? textRef('blocked', { name: actorLabel }) : textRef('blockedUnnamed') },
               actorName, actorUserId: authorId, podName: pod?.name || 'Pod',
               messageId: String(messageId),
               threadRootId: String(message?.threadRootId || message?.thread_root_id || messageId),
@@ -253,10 +256,13 @@ export const recordMentionedUsers = async (message: any, options: MentionOptions
     const pod = await Pod.findById(podId).select('name').lean();
     // PG rows arrive with user_id only, so 'Someone' was what every live
     // mention showed. Resolve the author the way chat renders them.
-    const authorName = message?.username || message?.userId?.username || await resolveAuthorName(authorId);
+    const authorLabel = String(message?.username || message?.userId?.username || '') || await resolveAuthorLabel(authorId);
+    const authorName = authorLabel || 'Someone';
     await recordForRecipients(waitingOn, {
       podId, kind: 'mention' as Kind, sourceType: 'message' as SourceType, sourceId: sourceKey('message', messageId),
-      title: `${authorName} mentioned you`, i18n: { title: textRef('mentioned', { name: authorName }) }, actorName: authorName, actorUserId: authorId || undefined, detail: compact(content), podName: pod?.name || 'Pod',
+      title: `${authorName} mentioned you`,
+      i18n: { title: authorLabel ? textRef('mentioned', { name: authorLabel }) : textRef('mentionedUnnamed') },
+      actorName: authorName, actorUserId: authorId || undefined, detail: compact(content), podName: pod?.name || 'Pod',
       messageId: String(messageId), threadRootId: String(message?.threadRootId || message?.thread_root_id || messageId),
       sourceCreatedAt: message?.createdAt || message?.created_at || undefined,
     });
@@ -564,10 +570,15 @@ export const recordSpendCapHit = async (input: {
     },
     {
       $set: {
-        podId: input.podId, podName: input.podName, detail: compact(input.detail, 1000), sourceCreatedAt: hitAt,
-        // The detail names the pod, so its key moves with it.
+        podId: input.podId, podName: input.podName, sourceCreatedAt: hitAt,
+        // The detail names the pod and the title the agent, which may have been
+        // renamed since the first hit. Both move with their key, so the
+        // English and the key never name different agents.
+        title: compact(input.title, 200), detail: compact(input.detail, 1000),
         ...(input.i18n ? { i18n: input.i18n } : {}),
       },
+      // A hit written without keys leaves none behind to win over its English.
+      ...(input.i18n ? {} : { $unset: { i18n: 1 } }),
     },
   );
   await closeEarlierSpendCapDays(input.recipientUserId, sourceId);
@@ -680,6 +691,16 @@ export const recordApproval = async (approval: any, options: RecordOptions = {})
   }
 };
 
+// F704: a held run request's title as a key. A missing name gets a sentence of
+// its own, not a nested word: a nested word would sit inside the spacing a
+// name needs, and zh-CN would read "有人 向 你的智能体".
+const runRequestTitleKey = (requesterName: string, label: string): AttentionTextRef => {
+  if (requesterName && label) return textRef('runRequestAsked', { requester: requesterName, agent: label });
+  if (label) return textRef('runRequestAskedBySomeone', { agent: label });
+  if (requesterName) return textRef('runRequestAskedOfYourAgent', { requester: requesterName });
+  return textRef('runRequestAskedUnnamed');
+};
+
 // An agent's action proposal (approvalActionService, the runtime `propose-action`
 // path) is an ask like any other: it rings, counts and badges in the inbox.
 // It is its own source type because it resolves
@@ -710,9 +731,7 @@ export const recordActionApproval = async (row: any, displayName?: string | null
         : label ? `${label} requests approval` : 'Approval requested',
       i18n: {
         title: runRequest
-          ? textRef('runRequestAsked', {
-            requester: requesterName || textRef('someone'), agent: label || textRef('yourAgent'),
-          })
+          ? runRequestTitleKey(requesterName, label)
           : label ? textRef('approvalRequested', { name: label }) : textRef('approvalRequestedUnnamed'),
       },
       actorName: label || undefined,
@@ -953,7 +972,8 @@ export const recordStalledConnect = async (notice: {
       // from two replicas order only to the second.
       $or: [{ stalledConnectTokenIssuedAt: null }, { stalledConnectTokenIssuedAt: { $lt: tokenIssuedAt } }],
     },
-    { $set: fields, $unset: { resolvedAt: 1, resolvedBy: 1 } },
+    // A reopen without keys leaves none behind to win over its English.
+    { $set: fields, $unset: { resolvedAt: 1, resolvedBy: 1, ...(notice.i18n ? {} : { i18n: 1 }) } },
     { strict: false, timestamps: false },
   );
   if ((await reopen()).matchedCount) return { recorded: true };

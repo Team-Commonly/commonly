@@ -10,10 +10,13 @@ const ROOT = path.join(__dirname, '../../../..');
 const read = (file: string) => fs.readFileSync(path.join(ROOT, file), 'utf8');
 const PLURAL = /_(zero|one|two|few|many|other)$/;
 
-const backendKeys = (): string[] => {
-  const union = read('backend/services/attentionText.ts').match(/export type AttentionTextKey\s*=([^;]*);/)?.[1] || '';
-  return Array.from(union.matchAll(/'([A-Za-z]+)'/g), (match) => match[1]);
-};
+// Comments go first, so a `;` or a quoted word in one can't cut the union short
+// or add a key. Every member is one quoted word, so the read must find as
+// many keys as the union has members.
+const backendUnion = (): string => (read('backend/services/attentionText.ts')
+  .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  .match(/export type AttentionTextKey\s*=([^;]*);/)?.[1] || '');
+const backendKeys = (): string[] => Array.from(backendUnion().matchAll(/'([A-Za-z]+)'/g), (match) => match[1]);
 
 const catalog = (locale: string): Record<string, string> => JSON.parse(read(`frontend/src/i18n/locales/${locale}.json`)).attentionText || {};
 const placeholders = (text: string): string[] => Array.from(new Set(Array.from(text.matchAll(/\{\{(\w+)\}\}/g), (match) => match[1]))).sort();
@@ -26,6 +29,8 @@ describe('attention row keys have labels in every language (F704)', () => {
   test('reads the server keys', () => {
     // Positive controls: an empty read would pass vacuously.
     ['blocked', 'handBackOverdueRequesterResult', 'durationDays', 'hostedMcpDriftDetail'].forEach((key) => expect(keys).toContain(key));
+    // As many keys as the union has members, so a read cut short anywhere fails.
+    expect(keys).toHaveLength(backendUnion().split('|').filter((member) => member.trim()).length);
   });
 
   test.each([['en', en], ['zh-CN', zh]])('every server key has a %s label, singular or plural', (_locale, labels) => {
@@ -46,11 +51,15 @@ describe('attention row keys have labels in every language (F704)', () => {
     });
   });
 
-  test('each language uses the same placeholders for a key', () => {
-    const forKey = (labels: Record<string, string>, key: string) => placeholders(
-      Object.entries(labels).filter(([label]) => label.replace(PLURAL, '') === key).map(([, text]) => text).join(' '),
-    );
-    const differ = keys.filter((key) => forKey(en, key).join(',') !== forKey(zh, key).join(','));
+  // Each form on its own: an `_one` that drops a placeholder its `_other` keeps
+  // would pass a check over the forms joined.
+  test('every form of a key, in every language, uses the same placeholders', () => {
+    const forms = (labels: Record<string, string>, key: string) => Object.entries(labels)
+      .filter(([label]) => label.replace(PLURAL, '') === key).map(([label, text]) => [label, placeholders(text).join(',')]);
+    const differ = keys.flatMap((key) => {
+      const all = [...forms(en, key), ...forms(zh, key)];
+      return all.filter(([, names]) => names !== all[0][1]).map(([label]) => label);
+    });
     expect(differ).toEqual([]);
   });
 });

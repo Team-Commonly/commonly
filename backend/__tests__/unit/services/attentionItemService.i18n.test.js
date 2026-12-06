@@ -33,6 +33,11 @@ jest.mock('../../../services/messageClaimService', () => ({ liveClaimsHeldBy: (.
 
 const chain = (value) => ({ select: () => ({ lean: async () => value }) });
 const AttentionItemService = require('../../../services/attentionItemService');
+const { renderRowEn, storedKeyedFields } = require('../../utils/attentionTextEn');
+
+// The keys, rendered with the shell's English catalog, read as the English the
+// row stores beside them, so neither side can drift alone.
+const expectEnParity = (row) => expect(renderRowEn(row)).toEqual(storedKeyedFields(row));
 
 // F704: text the server writes into a row also goes in as a key and params,
 // so the viewer's shell renders it in their language. The English stays for
@@ -59,6 +64,34 @@ describe('attention rows carry their server-written text as keys (F704)', () => 
 
     expect(inserted()).toMatchObject({ title: 'Ada mentioned you', i18n: { title: { key: 'mentioned', params: { name: 'Ada' } } } });
     expect(inserted().i18n.detail).toBeUndefined();
+    expectEnParity(inserted());
+  });
+
+  // An author the server can't name is a sentence of its own, never the
+  // English "Someone" stored as a name; a person really named Someone keeps it.
+  it('a mention whose author can\'t be read is keyed as unnamed; one named Someone keeps the name', async () => {
+    mockPodFindById.mockReturnValue(pod(['owner', 'sam']));
+    mockUserFind.mockReturnValue(humans('owner', 'sam'));
+    mockUserFindById.mockReturnValue({ select: () => ({ lean: async () => { throw new Error('lookup down'); } }) });
+
+    await AttentionItemService.recordMentionedUsers({ id: 43, podId: 'pod-1', userId: 'owner', content: '@sam please review' });
+    expect(inserted()).toMatchObject({ title: 'Someone mentioned you', i18n: { title: { key: 'mentionedUnnamed' } } });
+    expect(inserted().i18n.title).not.toHaveProperty('params');
+    expectEnParity(inserted());
+
+    await AttentionItemService.recordMentionedUsers({ id: 44, podId: 'pod-1', userId: 'owner', username: 'Someone', content: '@sam please review' });
+    expect(mockUpdateOne.mock.calls.at(-1)[1].$setOnInsert.i18n).toEqual({ title: { key: 'mentioned', params: { name: 'Someone' } } });
+  });
+
+  it('a [BLOCKED] post from an agent with no name to read is keyed as unnamed', async () => {
+    mockPodFindById.mockReturnValue(pod(['creator', 'sam']));
+    mockUserFind.mockReturnValue(humans('creator', 'sam'));
+    mockUserFindById.mockReturnValue(chain({ _id: 'scout', isBot: true, botMetadata: { ownerUserId: 'sam' } }));
+
+    await AttentionItemService.recordMentionedUsers({ id: 46, podId: 'pod-1', userId: 'scout', content: '[BLOCKED] I need the staging key.' });
+
+    expect(inserted()).toMatchObject({ title: 'Someone is blocked', i18n: { title: { key: 'blockedUnnamed' } } });
+    expectEnParity(inserted());
   });
 
   it('a [BLOCKED] post: the title is keyed with the agent name', async () => {
@@ -69,6 +102,7 @@ describe('attention rows carry their server-written text as keys (F704)', () => 
     await AttentionItemService.recordMentionedUsers({ id: 45, podId: 'pod-1', userId: 'scout', content: '[BLOCKED] I need the staging key.' });
 
     expect(inserted().i18n).toEqual({ title: { key: 'blocked', params: { name: 'Scout' } } });
+    expectEnParity(inserted());
   });
 
   it.each([
@@ -81,13 +115,20 @@ describe('attention rows carry their server-written text as keys (F704)', () => 
     await AttentionItemService.recordApproval({ _id: 'a-1', podId: 'pod-1', content: 'needs repo scope', ...extra });
 
     expect(inserted().i18n).toEqual({ title });
+    expectEnParity(inserted());
   });
 
   it.each([
     ['who asked and the agent', { requesterName: 'Ben', request: 'summarize' }, 'Nova',
       'Ben asked Nova', { key: 'runRequestAsked', params: { requester: 'Ben', agent: 'Nova' } }],
-    ['neither name', { request: 'summarize' }, '',
-      'Someone asked your agent', { key: 'runRequestAsked', params: { requester: { key: 'someone' }, agent: { key: 'yourAgent' } } }],
+    // A missing name is a sentence of its own, never a nested word inside the
+    // spacing a name needs ("有人 向 你的智能体").
+    ['only the agent', { request: 'summarize' }, 'Nova',
+      'Someone asked Nova', { key: 'runRequestAskedBySomeone', params: { agent: 'Nova' } }],
+    ['only who asked', { requesterName: 'Ben', request: 'summarize' }, '',
+      'Ben asked your agent', { key: 'runRequestAskedOfYourAgent', params: { requester: 'Ben' } }],
+    ['neither name', { requesterName: '  ', request: 'summarize' }, '',
+      'Someone asked your agent', { key: 'runRequestAskedUnnamed' }],
   ])('a held run request naming %s', async (_label, params, displayName, english, title) => {
     mockPodFindById.mockReturnValue(pod(['sam']));
     mockUserFind.mockReturnValue(humans('sam'));
@@ -96,7 +137,9 @@ describe('attention rows carry their server-written text as keys (F704)', () => 
       _id: 'appr-5', podId: 'pod-1', ownerUserId: 'sam', actionType: 'run_request', params,
     }, displayName);
 
-    expect(inserted()).toMatchObject({ title: english, i18n: { title } });
+    expect(inserted().title).toBe(english);
+    expect(inserted().i18n).toEqual({ title });
+    expectEnParity(inserted());
   });
 
   it.each([
@@ -111,6 +154,7 @@ describe('attention rows carry their server-written text as keys (F704)', () => 
     }, displayName);
 
     expect(inserted().i18n).toEqual({ title });
+    expectEnParity(inserted());
   });
 
   it('a decision keeps the agent\'s own title unkeyed, and keys only the fallback', async () => {
@@ -124,6 +168,7 @@ describe('attention rows carry their server-written text as keys (F704)', () => 
     expect(mockUpdateOne.mock.calls[1][1].$setOnInsert).toMatchObject({
       title: 'Decision requested', i18n: { title: { key: 'decisionRequested' } },
     });
+    expectEnParity(mockUpdateOne.mock.calls[1][1].$setOnInsert);
   });
 
   it('a task keeps its own title unkeyed, and keys only the fallback', async () => {
@@ -140,6 +185,7 @@ describe('attention rows carry their server-written text as keys (F704)', () => 
     expect(mockUpdateOne.mock.calls[1][1].$setOnInsert).toMatchObject({
       title: 'Task needs attention', i18n: { title: { key: 'taskNeedsAttention' } },
     });
+    expectEnParity(mockUpdateOne.mock.calls[1][1].$setOnInsert);
   });
 
   it('the hand-back overdue, drift and spend-cap writers store the keys their caller passes', async () => {
@@ -155,6 +201,57 @@ describe('attention rows carry their server-written text as keys (F704)', () => 
       .toEqual([i18n, i18n, i18n]);
     // A later hit in another pod rewrites the detail, so its key moves with it.
     expect(mockUpdateOne.mock.calls.at(-1)[1].$set.i18n).toEqual(i18n);
+    expect(mockUpdateOne.mock.calls.at(-1)[1].$unset).toBeUndefined();
+  });
+
+  // Same day, same row: an agent renamed between two hits must not leave the
+  // English naming one agent and the key another.
+  it('a second spend-cap hit after a rename moves the title with its key', async () => {
+    mockPodFindById.mockReturnValue(pod(['sam']));
+    mockUserFind.mockReturnValue(humans('sam'));
+    const hit = (name) => ({
+      podId: 'pod-1', podName: 'Ship room', sourceId: 'cap-1', recipientUserId: 'sam',
+      title: `${name} stopped at its daily spend cap`,
+      detail: `${name} stopped in Ship room at the daily spend cap of $0.25 set for it. `
+        + 'An admin of this Commonly instance can raise the cap. It resets at midnight UTC.',
+      i18n: {
+        title: { key: 'spendCapStopped', params: { name } },
+        detail: { key: 'spendCapStoppedDetail', params: { name, pod: 'Ship room', cap: '$0.25' } },
+      },
+    });
+
+    await AttentionItemService.recordSpendCapHit(hit('Ledger'));
+    await AttentionItemService.recordSpendCapHit(hit('Abacus'));
+
+    const set = mockUpdateOne.mock.calls.at(-1)[1].$set;
+    expect(set).toMatchObject({ title: 'Abacus stopped at its daily spend cap', i18n: hit('Abacus').i18n });
+    expectEnParity(set);
+  });
+
+  // A row's key wins over its English in the shell, so a rewrite of the
+  // English that brings no key must not leave the old key behind.
+  it('a spend-cap hit or a stalled-connect reopen written without keys clears the row\'s old ones', async () => {
+    mockPodFindById.mockReturnValue(pod(['sam']));
+    mockUserFind.mockReturnValue(humans('sam'));
+
+    await AttentionItemService.recordSpendCapHit({ podId: 'pod-1', sourceId: 'cap-1', recipientUserId: 'sam', title: 'T', detail: 'D' });
+    const capUpdate = mockUpdateOne.mock.calls.at(-1)[1];
+    expect(capUpdate.$set).not.toHaveProperty('i18n');
+    expect(capUpdate.$unset).toEqual({ i18n: 1 });
+
+    const stalled = (extra) => ({
+      recipientUserId: 'sam', podId: 'pod-1', installationId: 'inst-1', episodeId: 'ep-2',
+      tokenIssuedAt: new Date(), title: 'T', detail: 'D', ...extra,
+    });
+    mockUpdateOne.mockResolvedValueOnce({ matchedCount: 1 });
+    await expect(AttentionItemService.recordStalledConnect(stalled())).resolves.toEqual({ recorded: true });
+    expect(mockUpdateOne.mock.calls.at(-1)[1].$unset).toEqual({ resolvedAt: 1, resolvedBy: 1, i18n: 1 });
+
+    const i18n = { title: { key: 'stalledConnect', params: { name: 'Rivet' } } };
+    mockUpdateOne.mockResolvedValueOnce({ matchedCount: 1 });
+    await AttentionItemService.recordStalledConnect(stalled({ i18n }));
+    expect(mockUpdateOne.mock.calls.at(-1)[1]).toMatchObject({ $set: { i18n }, $unset: { resolvedAt: 1, resolvedBy: 1 } });
+    expect(mockUpdateOne.mock.calls.at(-1)[1].$unset).not.toHaveProperty('i18n');
   });
 
   it('the queue serves the keys with the row, and nothing for a row written before them', async () => {

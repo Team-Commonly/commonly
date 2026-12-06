@@ -5,7 +5,8 @@ import type { TFunction } from 'i18next';
  * params (backend/services/attentionText.ts). The row's English `title` and
  * `detail` stay beside it and are the fallback: a row written before the
  * keys, a key this build doesn't know, or a malformed ref all read as the
- * stored English, never as a raw key.
+ * stored English, never as a raw key, and so does a ref missing a param its
+ * label uses, never as a raw placeholder.
  */
 type Scalar = string | number;
 export interface AttentionTextLeaf { key: string; params?: Record<string, Scalar> }
@@ -18,9 +19,16 @@ const MISSING = '\u0000';
 
 const isScalar = (value: unknown): value is Scalar => typeof value === 'string' || typeof value === 'number';
 
+const PLACEHOLDER = /\{\{\s*(\w+)\s*\}\}/g;
+
 const label = (t: TFunction, ref: unknown, params: Record<string, Scalar>): string | null => {
   const key = (ref as { key?: unknown } | null)?.key;
   if (typeof key !== 'string' || !KEY.test(key)) return null;
+  // The form the params pick, uninterpolated: a ref without a param its label
+  // uses would render the raw "{{name}}", so it reads as stored instead.
+  const template = t(`attentionText.${key}`, { ...params, defaultValue: MISSING, skipInterpolation: true });
+  if (typeof template !== 'string' || template === MISSING) return null;
+  if (Array.from(template.matchAll(PLACEHOLDER), (match) => match[1]).some((name) => !(name in params))) return null;
   const text = t(`attentionText.${key}`, { ...params, defaultValue: MISSING });
   return typeof text === 'string' && text !== MISSING ? text : null;
 };

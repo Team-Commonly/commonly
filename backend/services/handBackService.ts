@@ -21,7 +21,7 @@
 import crypto from 'crypto';
 import { registerDecisionSubject } from './decisionSubjectRegistry';
 import { resolveAgentDisplayLabel } from '../utils/agentDisplayLabel';
-import { textRef, waitedText } from './attentionText';
+import { composeHandBackOverdueNotice } from './handBackOverdueCopy';
 import type {
   HandBackRecord, HandBackRuling, HandBackStatus, OverdueStage,
 } from '../repositories/handBackRepository';
@@ -1097,13 +1097,6 @@ const resolveOverdue = async (recordId: string, stages: OverdueStage[]): Promise
   await Promise.all(stages.map((stage) => resolveAttention('hand_back', overdueSourceId(recordId, stage))));
 };
 
-const waitedFor = (since: Date, now: Date): string => {
-  const hours = Math.max(1, Math.floor((now.getTime() - since.getTime()) / (60 * 60 * 1000)));
-  if (hours < 24) return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
-  const days = Math.floor(hours / 24);
-  return `${days} ${days === 1 ? 'day' : 'days'}`;
-};
-
 /**
  * Tell the requester and the reviewer that one record's stage has waited past
  * the overdue time, then stamp the stage. The rows go first: they are upserts
@@ -1136,45 +1129,21 @@ const tellOverdue = async (listed: HandBackRecord, stage: OverdueStage, now: Dat
     const agent = bot ? resolveAgentDisplayLabel(bot, String(bot.username || record.agentName)) : record.agentName;
     const reviewer = users.get(record.reviewerUserId);
     const reviewerLabel = String(reviewer?.displayName || reviewer?.username || '');
-    const reviewerName = reviewerLabel || 'the reviewer';
     const askedText = String(record.asked?.text || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-    const asked = askedText || 'a hand-back';
-    const sent = stage === 'plan'
-      ? `${agent} sent this plan ${waitedFor(since, now)} ago`
-      : `${agent} handed this back ${waitedFor(since, now)} ago`;
-    const verb = stage === 'plan' ? 'plan' : 'result';
-    // F704: the same words as keys for the viewer's language. A row whose ask
-    // has no text keeps only its English title.
-    const waited = waitedText(since, now);
-    const reviewerParam = reviewerLabel || textRef('theReviewer');
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     const { recordHandBackOverdue } = require('./attentionItemService');
     for (const userId of told) {
-      const isReviewer = userId === record.reviewerUserId;
+      const notice = composeHandBackOverdueNotice({
+        stage, toReviewer: userId === record.reviewerUserId, agent, reviewerLabel, askedText, since, now,
+      });
       // eslint-disable-next-line no-await-in-loop
       await recordHandBackOverdue({
         podId: record.podId,
         sourceId: overdueSourceId(record.id, stage),
         recipientUserId: userId,
-        title: isReviewer ? `Still waiting on your review: ${asked}` : `Waiting on ${reviewerName}: ${asked}`,
-        detail: isReviewer
-          ? `${sent}, and nobody has ruled it. Accept or refuse the ${verb} on its card.`
-          : `${sent}, and ${reviewerName} hasn't ruled it. `
-            + 'The agent or its owner can withdraw it and send it to another reviewer.',
-        i18n: {
-          ...(askedText ? {
-            title: isReviewer
-              ? textRef('handBackReviewWaiting', { title: askedText })
-              : textRef('handBackWaitingOn', { reviewer: reviewerParam, title: askedText }),
-          } : {}),
-          detail: isReviewer
-            ? textRef(stage === 'plan' ? 'handBackOverdueReviewerPlan' : 'handBackOverdueReviewerResult', {
-              agent, age: waited,
-            })
-            : textRef(stage === 'plan' ? 'handBackOverdueRequesterPlan' : 'handBackOverdueRequesterResult', {
-              agent, age: waited, reviewer: reviewerParam,
-            }),
-        },
+        title: notice.title,
+        detail: notice.detail,
+        i18n: notice.i18n,
         actorName: agent,
         actorUserId: record.authorAgentUserId,
         messageId: card?.messageId ? String(card.messageId) : undefined,

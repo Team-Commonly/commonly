@@ -37,6 +37,7 @@ const { sendNeedsYouEmail } = require('../../services/needsYouEmailService');
 const { hash } = require('../../utils/secret');
 const repo = require('../../repositories/handBackRepository');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
+const { renderRowEn, storedKeyedFields } = require('../utils/attentionTextEn');
 
 const migration = (file) => fs.readFileSync(path.join(__dirname, '../../config/migrations', file), 'utf8');
 const HOUR = 60 * 60 * 1000;
@@ -170,6 +171,8 @@ describe('overdue hand-back cards (ADR-037 §3)', () => {
       title: { key: 'handBackWaitingOn', params: { reviewer: team.bob.username, title: 'Fix the flaky login test' } },
       detail: { key: 'handBackOverdueRequesterPlan', params: { agent: 'Scribe', age: waited, reviewer: team.bob.username } },
     });
+    // The keys read as the stored English, word for word.
+    [toBob, toAlice].forEach((row) => expect(renderRowEn(row)).toEqual(storedKeyedFields(row)));
     expect(overdueEmails().map((email) => String(email.recipientUserId)).sort()).toEqual(ids([team.alice, team.bob]));
 
     const record = await repo.findById(id);
@@ -208,6 +211,7 @@ describe('overdue hand-back cards (ADR-037 §3)', () => {
       .toEqual({ key: 'handBackOverdueReviewerResult', params: { agent: 'Scribe', age: { key: 'durationDays', params: { count: 2 } } } });
     expect(open.find((row) => String(row.recipientUserId) === String(team.alice._id)).i18n.detail.key)
       .toBe('handBackOverdueRequesterResult');
+    open.forEach((row) => expect(renderRowEn(row)).toEqual(storedKeyedFields(row)));
     const record = await repo.findById(id);
     expect(record.status).toBe('handed_back');
     expect(record.handbackOverdueAt).toBeInstanceOf(Date);

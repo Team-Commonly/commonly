@@ -13,18 +13,31 @@ the pod inspector's Needs you list, Your Team).
   plus params (`i18n.title`, `i18n.detail` on `AttentionItem`). The shell
   renders the key in the viewer's language.
 - **The English is the fallback, never a raw key.** A record written before the
-  key, a key this build has no label for, or a malformed ref all show the
-  stored English (`frontend/src/v2/utils/attentionText.ts`).
+  key, a key this build has no label for, a malformed ref, or a ref missing a
+  param its label uses all show the stored English, never a raw `{{name}}`
+  (`frontend/src/v2/utils/attentionText.ts`).
 - **Only the server's own words get a key.** An agent's or a person's words (a
   decision card's title, a task title, a message, the ask on a hand-back) are a
   param or stay as stored. They are never translated.
 - **A word the server would write in English inside a param is a nested key**
-  (`{ key: 'theReviewer' }`, `{ key: 'durationDays', params: { count: 2 } }`).
+  (`{ key: 'aHandBack' }`, `{ key: 'durationDays', params: { count: 2 } }`).
   One level only. A duration is stored as its count, so each language words it.
+- **A missing name is a sentence of its own, not a nested word.** A template
+  spaces a name for Latin text (`{{requester}} 向 {{agent}} 提了请求`), and a
+  nested Chinese word inside that spacing reads `有人 向 你的智能体`. So the
+  writer picks a key for the names it has (`runRequestAskedBySomeone`,
+  `handBackWaitingOnReviewer`).
+- **The keys must read as the stored English.** Backend tests render each
+  writer's keys with en.json (`backend/__tests__/utils/attentionTextEn.js`) and
+  compare them with the `title` and `detail` it stored. Build the two from the
+  same inputs where you can, as `handBackOverdueCopy.ts` and
+  `stalledConnectCopy.ts` do.
+- **A rewrite of the English without a key clears the old key**, since a key
+  wins over the English in the shell (`$unset: { i18n: 1 }`).
 - **The keys are a closed list**: the `AttentionTextKey` union in
   `backend/services/attentionText.ts`. `attentionTextCoverage.test.ts` fails on
   a key without an en or zh-CN label, a label without a key, a missing English
-  plural form, or placeholders that differ between languages.
+  plural form, or a form whose placeholders differ from the key's others.
 
 ## Not covered yet
 
