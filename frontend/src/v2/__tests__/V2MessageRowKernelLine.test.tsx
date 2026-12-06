@@ -34,7 +34,7 @@ describe('a platform stop line in a pod', () => {
   it('reads in Chinese under zh-CN, and keeps the platform byline', async () => {
     await i18n.changeLanguage('zh-CN');
     row({});
-    expect(screen.getByText('今天在这个 Pod 里的轮数用完了，这条我没法回答。轮数会在 UTC 零点重置。')).toBeInTheDocument();
+    expect(screen.getByText('这个 Pod 今天的轮数用完了，这条我没法回答。轮数会在 UTC 零点重置。')).toBeInTheDocument();
     expect(screen.queryByText(POD_TURNS)).toBeNull();
     expect(screen.getByLabelText('Commonly system message')).toBeInTheDocument();
   });
@@ -56,7 +56,7 @@ describe('a platform stop line in a pod', () => {
   it('reads a payload stored as JSON text', async () => {
     await i18n.changeLanguage('zh-CN');
     row({ payload: JSON.stringify({ kind: 'kernel-line', line: 'podTurnsUsed' }) });
-    expect(screen.getByText(/^今天在这个 Pod 里的轮数用完了/)).toBeInTheDocument();
+    expect(screen.getByText(/^这个 Pod 今天的轮数用完了/)).toBeInTheDocument();
   });
 
   it.each([
@@ -78,12 +78,21 @@ describe('kernelLineText', () => {
   it('reads only a letters-only key under kernelLine', async () => {
     await i18n.changeLanguage('zh-CN');
     const kernel = (line: unknown) => kernelLineText({ author_kind: 'kernel', payload: { kind: 'kernel-line', line } });
-    expect(kernel('spendCap')).toMatch(/^我已经到了为我设定的每日花费上限/);
+    expect(kernel('spendCap')).toMatch(/^我今天的花费已达到设定的每日上限/);
     expect(kernel('../podChat')).toBeNull();
     expect(kernel('kernelLine.spendCap')).toBeNull();
     expect(kernel(['spendCap'])).toBeNull();
     expect(kernelLineText({ author_kind: 'kernel', payload: { kind: 'system-action', line: 'spendCap' } })).toBeNull();
     expect(kernelLineText({ author_kind: 'kernel', payload: 'not json' })).toBeNull();
     expect(kernelLineText({ author_kind: 'kernel' })).toBeNull();
+  });
+
+  it('passes i18next only the names the label uses', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const line = (params: Record<string, string>) => kernelLineText({
+      author_kind: 'kernel', payload: { kind: 'kernel-line', line: 'spendCap', params },
+    });
+    expect(line({ lng: 'en' })).toMatch(/^我今天的花费已达到设定的每日上限/);
+    expect(line({ ns: 'nope', context: 'x' })).toMatch(/^我今天的花费已达到设定的每日上限/);
   });
 });
