@@ -216,7 +216,8 @@ describe('V2DecisionCard', () => {
   ).getAllByRole('listitem').map((item) => item.textContent);
 
   test('the history shows the ruling from the same response the card settles from, before any poll', async () => {
-    mockPost.mockResolvedValue({ decision: { ruling: { value: 'Accept', by: 'bea', byName: 'Bea', reason: 'Green 50 times' } } });
+    // The ruler's name differs from the reviewer's, so the step shows whose it is.
+    mockPost.mockResolvedValue({ decision: { ruling: { value: 'Accept', by: 'bea', byName: 'Bea Ruiz', reason: 'Green 50 times' } } });
     const waiting = toHandBackView(attempt('hb-11', {
       status: 'handed_back', planRuling: ruling('Accept', 'Fine'), handedBackAt: '2026-12-01T11:00:00.000Z',
     }), {}, 'result', { byId: new Map(), names });
@@ -225,10 +226,20 @@ describe('V2DecisionCard', () => {
     expect(stepTexts(history, 'hb-11')).toContain('Waiting on Bea');
     fireEvent.change(screen.getByLabelText('Your reason (required)'), { target: { value: 'Green 50 times' } });
     fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
-    expect(await screen.findByRole('status')).toHaveTextContent('Bea ruled: Accept. Green 50 times');
+    expect(await screen.findByRole('status')).toHaveTextContent('Bea Ruiz ruled: Accept. Green 50 times');
     expect(stepTexts(history, 'hb-11')).toEqual([
-      'Asked by Carl', 'Plan accepted by Bea \u201cFine\u201d', 'Handed back by Scribe', 'Accepted by Bea \u201cGreen 50 times\u201d',
+      'Asked by Carl', 'Plan accepted by Bea \u201cFine\u201d', 'Handed back by Scribe', 'Accepted by Bea Ruiz \u201cGreen 50 times\u201d',
     ]);
+  });
+
+  test('the added step names the ruler, then the reviewer, then the handle', () => {
+    const sent = toHandBackView(attempt('hb-17', {}), {}, 'plan', { byId: new Map(), names }).history || [];
+    const namedBy = (ruling: { value: string; by?: string; byName?: string }, reviewerName?: string) => (
+      withCardRuling(sent, 'plan', ruling, reviewerName)[0].steps.slice(-1)[0].name
+    );
+    expect(namedBy({ value: 'Accept', by: 'bea', byName: 'Bea Ruiz' }, 'Bea')).toBe('Bea Ruiz');
+    expect(namedBy({ value: 'Accept', by: 'bea' }, 'Bea')).toBe('Bea');
+    expect(namedBy({ value: 'Accept', by: 'bea' })).toBe('bea');
   });
 
   test('a ruled plan drops its sent step only when nothing follows it; a ruling the poll shows is not added twice', () => {
