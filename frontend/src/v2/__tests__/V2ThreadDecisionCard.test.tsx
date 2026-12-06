@@ -925,6 +925,32 @@ describe('V2Thread decision cards', () => {
     options: [{ label: 'Merge' }, { label: 'Hold' }], viewerMayRule: false, viewerReason: 'owner', viewerIsOwner: true,
   };
 
+  // F709 next to F655: the owner's card from decision-waiting (disabled
+  // choices, the owner's close) wins over the read-only copy of the same card
+  // that the pod-wide open-card read also returns.
+  test('an owner\'s waiting card wins over the read-only copy of the same card', async () => {
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-waiting') return Promise.resolve({ data: { items: [waitingCard], hasMore: false } });
+      if (url === '/api/pods/pod-1/decision-cards') {
+        const { viewerMayRule, viewerReason, viewerIsOwner, ...card } = waitingCard;
+        return Promise.resolve({ data: { items: [{ ...card, readOnly: true, waitingOn: ['Bea'] }] } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    const card = await screen.findByTestId('decision-card');
+    expect(await within(card).findByRole('button', { name: 'Close card' })).toBeEnabled();
+    expect(within(card).getByRole('button', { name: 'Merge' })).toBeDisabled();
+    expect(within(card).queryByTestId('decision-card-waiting')).toBeNull();
+    expect(screen.getAllByTestId('decision-card')).toHaveLength(1);
+  });
+
   // The two reads are separate facts: a failed queue read never discards a
   // waiting card that was read, and a failed waiting read never drops the one
   // already shown (and with it the owner's close).
