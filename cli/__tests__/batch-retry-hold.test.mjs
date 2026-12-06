@@ -1622,6 +1622,27 @@ describe('performRun — a seat with no machine row reports its turns by code on
     } finally { run.handle.stop(); }
   });
 
+  // A reply the server skipped or refused returns before the refused-route
+  // branch, and still settles the report.
+  test.each([
+    ['skipped', { success: true, skipped: true, reason: 'duplicate_recent' }],
+    ['refused', { success: false, refused: true, reason: 'consecutive_run_cap', guidance: 'Wait for someone else to speak.' }],
+  ])('a refused route whose reply the server %s is reported as failed, by its code', async (_kind, answer) => {
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const recordPost = server.post.getMockImplementation();
+    server.post.mockImplementation(async (route, body) => (
+      String(route).endsWith('/messages') ? answer : recordPost(route, body)));
+    const run = startRun({
+      spawn: jest.fn().mockResolvedValue({ text: 'part of an answer', upstream: { status: 401, detail: `expired (${MARKER})` } }),
+      reportTurns: true,
+    });
+    try {
+      await drainMicrotasks();
+      expect(server.post.mock.calls.some(([route]) => String(route).endsWith('/messages'))).toBe(true);
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: 'login' }]);
+    } finally { run.handle.stop(); }
+  });
+
   test('a seat that isn\'t asked to sends no turn report', async () => {
     const quiet = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
     const run = startRun({ spawn: jest.fn().mockRejectedValue(crash()) });

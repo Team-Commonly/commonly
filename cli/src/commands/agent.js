@@ -3945,6 +3945,9 @@ export const performRun = ({
     // streak. Recording only on completion means a spawn failure that gets
     // redelivered never double-counts toward the cap.
     cascadeGovernor.record(eventPodId, trigger);
+    // Delivery is known now, and a reply the server skipped or refused returns
+    // below, so a refused route's report is settled before that return.
+    settleRefusedRoute?.(delivered);
     if (deliveryRefusal) {
       return {
         outcome: 'no_action',
@@ -3972,7 +3975,6 @@ export const performRun = ({
     // (this seat's upstream route being down says nothing about theirs), and on
     // any other wake it is terminal. The free-text detail stays in the seat
     // log and the event ack; the kernel records the class.
-    settleRefusedRoute?.(delivered);
     if (!delivered && upstream) {
       // pi exits 0 on a refused route, so no failure reaches the retry path.
       const refusal = new Error(describeUpstreamRefusal(upstream));
