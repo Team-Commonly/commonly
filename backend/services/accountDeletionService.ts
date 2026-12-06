@@ -89,6 +89,9 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
     { $pull: { members: userId } });
   // F675: as on a leave, a pending card that waited on them now waits on
   // someone else, who gets a Needs-you row. Never throws, emails nobody.
+  // Only the pods read above are re-asked: one they joined between that read
+  // and the pull, or a run that stops before this loop, leaves its cards
+  // until the pod's next membership change re-asks them.
   for (const pod of leftPods) {
     // eslint-disable-next-line no-await-in-loop, global-require, @typescript-eslint/no-require-imports
     await require('./attentionItemService').recomputeDecisionRowsForPod(pod._id);

@@ -715,33 +715,46 @@ export const recordActionApproval = async (row: any, displayName?: string | null
 };
 
 /**
- * F675: a pending card's rows match who may rule it now. A member who no longer
- * may (the owner of the agent that did the work, once a teammate joins; the
- * fallback members, once a named decider is back) has their open row resolved
- * as `membership`; a recipient whose row left that way gets it back. Only
- * current members are touched: a member who left keeps their row as it was.
+ * F675: a pending card's rows match who may rule it now. A recipient whose row
+ * left as `membership` (below) gets it back, restamped: the queue sorts and
+ * `since`-filters on `createdAt`, so a row that kept its old stamp would sort
+ * under old work and a poller whose window has moved on would never see it
+ * return. `createdAt` is immutable under timestamps, so the cast is non-strict
+ * and timestamps are off, as in recordStalledConnect; every path set is a
+ * schema path.
  */
-const reconcileDecisionRows = async (
+const reopenDecisionRows = async (decisionId: unknown, recipientIds: string[]): Promise<void> => {
+  if (!recipientIds.length) return;
+  const at = new Date();
+  await AttentionItem.updateMany(
+    {
+      'source.type': 'decision_request', 'source.id': sourceKey('decision_request', decisionId),
+      status: 'resolved', resolvedBy: 'membership', recipientUserId: { $in: recipientIds },
+    },
+    { $set: { status: 'open', createdAt: at, updatedAt: at }, $unset: { resolvedAt: '', resolvedBy: '' } },
+    { strict: false, timestamps: false },
+  );
+};
+
+/**
+ * F675: a current member who may no longer rule a pending card (the owner of
+ * the agent that did the work, once a teammate joins; the fallback members,
+ * once a named decider is back) has their open row resolved as `membership`.
+ * A member who left keeps their row as it was.
+ */
+const closeLostDecisionRows = async (
   decisionId: unknown, memberIds: string[], recipientIds: string[],
 ): Promise<void> => {
-  const sourceId = sourceKey('decision_request', decisionId);
   const keep = new Set(recipientIds);
   const lost = memberIds.filter((memberId) => !keep.has(memberId));
-  if (lost.length) {
-    await AttentionItem.updateMany(
-      { 'source.type': 'decision_request', 'source.id': sourceId, status: 'open', recipientUserId: { $in: lost } },
-      { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'membership' } },
-    );
-  }
-  if (recipientIds.length) {
-    await AttentionItem.updateMany(
-      {
-        'source.type': 'decision_request', 'source.id': sourceId, status: 'resolved', resolvedBy: 'membership',
-        recipientUserId: { $in: recipientIds },
-      },
-      { $set: { status: 'open' }, $unset: { resolvedAt: '', resolvedBy: '' } },
-    );
-  }
+  if (!lost.length) return;
+  await AttentionItem.updateMany(
+    {
+      'source.type': 'decision_request', 'source.id': sourceKey('decision_request', decisionId),
+      status: 'open', recipientUserId: { $in: lost },
+    },
+    { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'membership' } },
+  );
 };
 
 export const recordDecision = async (decision: any, options: DecisionRecordOptions = {}): Promise<void> => {
@@ -782,12 +795,21 @@ export const recordDecision = async (decision: any, options: DecisionRecordOptio
     if (present.length) recipients = present;
     else if (noFallback) recipients = [];
     const recipientIds = recipients.map((member: unknown) => String((member as { _id?: unknown })?._id ?? member));
-    // F675: after a membership change. Skipped when the owners couldn't be
-    // read, so a failed read never hands the owner's row back.
-    if (options.reconcile && ownersKnown) {
-      await reconcileDecisionRows(id, people.map((member) => String(member._id)), recipientIds);
+    // F675: after a membership change, rows follow who may rule. The rows of
+    // those who may are back or written before anyone else's closes, so a
+    // failed write leaves an extra row, never none. A failed owner read asks
+    // everyone (above), so it reopens and closes nothing: over-delivery, as at
+    // the ask.
+    if (options.reconcile) await reopenDecisionRows(id, recipientIds);
+    const closeLostRows = async () => {
+      if (options.reconcile && ownersKnown) {
+        await closeLostDecisionRows(id, people.map((member) => String(member._id)), recipientIds);
+      }
+    };
+    if (!recipients.length) {
+      await closeLostRows();
+      return;
     }
-    if (!recipients.length) return;
     const pod = await Pod.findById(podId).select('name').lean();
     // The installer only picks who is emailed, and a re-ask emails nobody.
     const installerId = options.suppressEmail
@@ -822,6 +844,7 @@ export const recordDecision = async (decision: any, options: DecisionRecordOptio
       threadRootId: String(decision.threadRootId || decision.messageId || ''), options: choiceOptions,
       emailRecipientId, suppressEmail: options.suppressEmail,
     });
+    await closeLostRows();
     // A card closed or ruled while the rows above were written: its own
     // resolve may have run before they existed, so resolve them again now.
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -848,8 +871,9 @@ const RECOMPUTE_DECISION_LIMIT = 200;
  * This re-records each pending card in the pod, emailing nobody. Rows are
  * upserts keyed on card and recipient (`$setOnInsert`), so anyone who already
  * holds one keeps it as it is; a member who may no longer rule has their row
- * resolved as `membership`, and gets it back if a later change returns the
- * right (reconcileDecisionRows). On a join, `joinedUserId` limits new rows to
+ * resolved as `membership` once the rows of those who may are in place, and
+ * gets it back, restamped, if a later change returns the right
+ * (reopenDecisionRows, closeLostDecisionRows). On a join, `joinedUserId` limits new rows to
  * the person who joined. Each card reads the pod's people as it is
  * re-recorded, so a change that commits mid-run can leave a row a step behind
  * until the pod's next membership change re-asks it. Never throws; returns how

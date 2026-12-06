@@ -223,13 +223,18 @@ describe('decision rows follow the pod\'s people (F675)', () => {
     expect(await openRowsFor(asked.body.decisionId)).not.toContain(String(alice._id));
   });
 
+  /** Whether the re-ask read this pod's pending cards (through a spy on find). */
+  const readPendingCards = (find, pod) => find.mock.calls
+    .some(([filter]) => String(filter?.podId) === String(pod._id) && filter?.status === 'pending');
+
   test('a failed re-ask never fails the leave', async () => {
     const { bob, claude, pod } = await teamPod();
     await ask(claude, pod, { deciderUserIds: [String(bob._id)] });
-    jest.spyOn(DecisionRequest, 'find').mockImplementation(() => { throw new Error('mongo away'); });
+    const find = jest.spyOn(DecisionRequest, 'find').mockImplementation(() => { throw new Error('mongo away'); });
 
     const res = await leave(bob, pod);
 
+    expect(readPendingCards(find, pod)).toBe(true);
     expect(res.status).toBe(200);
     expect((await Pod.findById(pod._id).lean()).members.map(String)).not.toContain(String(bob._id));
   });
@@ -334,11 +339,16 @@ describe('decision rows follow the pod\'s people (F675)', () => {
       .toMatchObject({ status: 'resolved', resolvedBy: 'membership' });
     expect((await choose(alice, asked.body.decisionId)).status).toBe(403);
 
+    const beforeReturn = new Date();
     expect((await leave(dan, pod)).status).toBe(200);
 
     const back = await resolvedRowFor(asked.body.decisionId, alice);
     expect(back.status).toBe('open');
     expect(back.resolvedBy).toBeUndefined();
+    // Restamped, so a queue read whose window opened after the ask still sees it.
+    expect(new Date(back.createdAt).getTime()).toBeGreaterThanOrEqual(beforeReturn.getTime());
+    const queue = await attention.getOpenQueue(alice._id, { since: beforeReturn });
+    expect(queue.items.map((item) => item.attentionItemId)).toContain(String(back._id));
     expect(mockEmails).toEqual([]);
     expect((await choose(alice, asked.body.decisionId)).status).toBe(200);
   });
@@ -396,24 +406,49 @@ describe('decision rows follow the pod\'s people (F675)', () => {
     expect(mockEmails).toEqual([]);
   });
 
-  test('a failed owner read never hands the owner\'s resolved row back', async () => {
-    const { alice, bob, claude, pod } = await teamPod({ withCarol: false });
-    const asked = await ask(claude, pod, { independentReview: true });
+  test('a failed owner read gives the card back to everyone and closes nobody\'s row', async () => {
+    const { alice, bob, carol, claude, pod } = await teamPod();
+    const asked = await ask(claude, pod, { independentReview: true, deciderUserIds: [String(bob._id)] });
     expect((await leave(bob, pod)).status).toBe(200);
-    const dan = await person('dan');
-    expect((await join(dan, pod)).status).toBe(200);
-    expect(await resolvedRowFor(asked.body.decisionId, alice)).toMatchObject({ resolvedBy: 'membership' });
+    expect((await join(bob, pod)).status).toBe(200);
+    // bob is back, so carol, the teammate the card fell back to, lost hers.
+    expect(await resolvedRowFor(asked.body.decisionId, carol)).toMatchObject({ resolvedBy: 'membership' });
     // A card stored before the owner snapshot resolves owners live; make that read fail.
     await DecisionRequest.updateOne({ _id: asked.body.decisionId }, { $unset: { owners: '' } });
     jest.spyOn(AgentInstallation, 'findOne').mockImplementation(() => { throw new Error('mongo away'); });
-    const erin = await person('erin');
 
-    expect((await join(erin, pod)).status).toBe(200);
+    expect((await leave(bob, pod)).status).toBe(200);
 
-    // The failed read asks everyone, so erin gets a row, but the owner's row
-    // stays out of their queue: the ruling would refuse them anyway.
-    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(bob, dan, erin));
-    expect(await resolvedRowFor(asked.body.decisionId, alice)).toMatchObject({ resolvedBy: 'membership' });
+    // The failed read asks everyone, as at the ask: carol, who can rule it, has
+    // her row back, and so does the owner, whose ruling would still be refused.
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(alice, bob, carol));
+    expect(await resolvedRowFor(asked.body.decisionId, carol)).toMatchObject({ status: 'open' });
+
+    expect((await join(bob, pod)).status).toBe(200);
+
+    // bob is back, but with the owners unread nobody's row closes.
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(alice, bob, carol));
+  });
+
+  test('a failed row write never closes the row of the one person still holding the card', async () => {
+    const { alice, bob, claude, pod } = await teamPod({ withCarol: false });
+    const asked = await ask(claude, pod, { independentReview: true });
+    expect((await leave(bob, pod)).status).toBe(200);
+    expect(await resolvedRowFor(asked.body.decisionId, alice)).toMatchObject({ status: 'open' });
+    const write = AttentionItem.updateOne.bind(AttentionItem);
+    const refused = jest.spyOn(AttentionItem, 'updateOne').mockImplementation((filter, update, ...rest) => {
+      if (update?.$setOnInsert?.source?.type === 'decision_request') return Promise.reject(new Error('write failed'));
+      return write(filter, update, ...rest);
+    });
+    const dan = await person('dan');
+
+    expect((await redeemInvite(alice, pod, dan)).status).toBe(200);
+
+    const decisionWrite = ([, update]) => update?.$setOnInsert?.source?.type === 'decision_request';
+    expect(refused.mock.calls.some(decisionWrite)).toBe(true);
+    // dan's row never landed, so the owner keeps theirs until it does.
+    expect(await resolvedRowFor(asked.body.decisionId, alice)).toMatchObject({ status: 'open' });
+    expect(await resolvedRowFor(asked.body.decisionId, dan)).toBeNull();
   });
 
   test('joining the instance community pod at sign-up re-asks its cards for the newcomer', async () => {
@@ -438,10 +473,11 @@ describe('decision rows follow the pod\'s people (F675)', () => {
   test('a failed re-ask never fails the join', async () => {
     const { claude, pod } = await teamPod();
     await ask(claude, pod, {});
-    jest.spyOn(DecisionRequest, 'find').mockImplementation(() => { throw new Error('mongo away'); });
+    const find = jest.spyOn(DecisionRequest, 'find').mockImplementation(() => { throw new Error('mongo away'); });
     const dan = await person('dan');
 
     expect((await join(dan, pod)).status).toBe(200);
+    expect(readPendingCards(find, pod)).toBe(true);
     expect((await Pod.findById(pod._id).lean()).members.map(String)).toContain(String(dan._id));
   });
 });
