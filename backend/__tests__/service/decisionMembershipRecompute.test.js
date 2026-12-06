@@ -356,6 +356,46 @@ describe('decision rows follow the pod\'s people (F675)', () => {
     expect((await choose(carol, asked.body.decisionId)).status).toBe(403);
   });
 
+  // F655's ask-time exception: an owner who was the pod's only person when the
+  // card was asked holds it, and keeps the right when a teammate joins.
+  test('an owner who was alone at the ask keeps the card when a teammate joins', async () => {
+    const alice = await person('alice');
+    const claude = await agent('claude');
+    const pod = await Pod.create({
+      name: `Solo ${seq}`, type: 'team', createdBy: alice._id, members: [alice._id, claude.bot._id],
+    });
+    await AgentInstallation.create({
+      agentName: 'claude', instanceId: 'default', podId: pod._id, installedBy: alice._id,
+      version: '1.0.0', status: 'active',
+    });
+    const asked = await ask(claude, pod, { independentReview: true });
+    expect(asked.status).toBe(201);
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(alice));
+    const dan = await person('dan');
+
+    expect((await join(dan, pod)).status).toBe(200);
+
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(sorted(alice, dan));
+    expect((await choose(alice, asked.body.decisionId)).status).toBe(200);
+  });
+
+  test('a named decider who deletes their account hands the card to the rest of the pod', async () => {
+    const { alice, bob, carol, claude, pod } = await teamPod();
+    const asked = await ask(claude, pod, { deciderUserIds: [String(bob._id)] });
+    mockEmails.length = 0;
+    // The deletion's Postgres cleanup (chat author, record openings) is not
+    // what this checks; its tables aren't in this test's database.
+    // eslint-disable-next-line global-require
+    jest.spyOn(require('../../config/db-pg').pool, 'query').mockResolvedValue({ rows: [], rowCount: 0 });
+
+    // eslint-disable-next-line global-require
+    await require('../../services/accountDeletionService').deleteOwnAccount(String(bob._id), jwtFor(bob), 'unused');
+
+    expect((await Pod.findById(pod._id).lean()).members.map(String)).not.toContain(String(bob._id));
+    expect(await openRowsFor(asked.body.decisionId)).toEqual(expect.arrayContaining(sorted(alice, carol)));
+    expect(mockEmails).toEqual([]);
+  });
+
   test('a failed owner read never hands the owner\'s resolved row back', async () => {
     const { alice, bob, claude, pod } = await teamPod({ withCarol: false });
     const asked = await ask(claude, pod, { independentReview: true });

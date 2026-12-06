@@ -84,8 +84,15 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
   await Machine.deleteMany({ ownerUserId: userId });
   // DM membership is historical: removing one side would break strict 1:1.
   // The deleted account cannot authenticate; its owned runtimes pause below.
+  const leftPods = await Pod.find({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] } }).select('_id').lean();
   await Pod.updateMany({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] } },
     { $pull: { members: userId } });
+  // F675: as on a leave, a pending card that waited on them now waits on
+  // someone else, who gets a Needs-you row. Never throws, emails nobody.
+  for (const pod of leftPods) {
+    // eslint-disable-next-line no-await-in-loop, global-require, @typescript-eslint/no-require-imports
+    await require('./attentionItemService').recomputeDecisionRowsForPod(pod._id);
+  }
   // Every grant they own ends, pod grants in every pod (DM rooms included: the
   // membership kept there is history, not a live share) and seat grants (F664).
   // Never throws; every sweep round runs this again, and use refuses any grant

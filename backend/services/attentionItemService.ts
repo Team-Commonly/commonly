@@ -850,7 +850,10 @@ const RECOMPUTE_DECISION_LIMIT = 200;
  * holds one keeps it as it is; a member who may no longer rule has their row
  * resolved as `membership`, and gets it back if a later change returns the
  * right (reconcileDecisionRows). On a join, `joinedUserId` limits new rows to
- * the person who joined. Never throws; returns how many cards it re-recorded.
+ * the person who joined. Each card reads the pod's people as it is
+ * re-recorded, so a change that commits mid-run can leave a row a step behind
+ * until the pod's next membership change re-asks it. Never throws; returns how
+ * many cards it re-recorded.
  */
 export const recomputeDecisionRowsForPod = async (
   podId: unknown, { joinedUserId }: { joinedUserId?: unknown } = {},
