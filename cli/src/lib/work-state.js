@@ -30,10 +30,27 @@ import {
 import { homedir, tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { effectiveSandboxTrust } from './environment.js';
-import { readOriginUrl, readonlyGitEnv, runReadonlyGit } from './git-readonly.js';
-import { wrapArgvWithSeatbelt } from './sandbox/seatbelt.js';
-import { codeRunningGitSetupAsync } from './sandbox/workspace-git-config.js';
-import { resolveRealGit } from './workspace-git.js';
+
+// The git and sandbox modules load on the first read, not when agent.js or the
+// supervisor imports this file: they reach child_process, which many suites
+// mock with only the functions they use.
+let gitModules = null;
+const loadGitModules = () => {
+  gitModules = gitModules || Promise.all([
+    import('./git-readonly.js'),
+    import('./sandbox/seatbelt.js'),
+    import('./sandbox/workspace-git-config.js'),
+    import('./workspace-git.js'),
+  ]).then(([gitReadonly, seatbelt, gitConfig, workspaceGit]) => ({
+    readOriginUrl: gitReadonly.readOriginUrl,
+    readonlyGitEnv: gitReadonly.readonlyGitEnv,
+    runReadonlyGit: gitReadonly.runReadonlyGit,
+    wrapArgvWithSeatbelt: seatbelt.wrapArgvWithSeatbelt,
+    codeRunningGitSetupAsync: gitConfig.codeRunningGitSetupAsync,
+    resolveRealGit: workspaceGit.resolveRealGit,
+  }));
+  return gitModules;
+};
 
 export const WORK_HARNESSES = Object.freeze(['claude', 'codex']);
 export const WORK_MODES = Object.freeze(['branch', 'files']);
@@ -218,8 +235,13 @@ const withTimeout = (promise, ms) => {
 };
 
 const readWorkStateInner = async ({
-  root, mode, confined, git, baseEnv, deadline, wrap, checkSetup, platform,
+  root, mode, confined, git, baseEnv, deadline, wrap: wrapOverride, checkSetup: checkOverride, platform,
 }) => {
+  const {
+    readOriginUrl, readonlyGitEnv, runReadonlyGit, wrapArgvWithSeatbelt, codeRunningGitSetupAsync, resolveRealGit,
+  } = await loadGitModules();
+  const wrap = wrapOverride || wrapArgvWithSeatbelt;
+  const checkSetup = checkOverride || codeRunningGitSetupAsync;
   const workspace = resolve(root);
   let gitBinary = git;
   let stateDir = null;
@@ -305,8 +327,8 @@ export const readWorkState = async ({
   git = null,
   baseEnv = process.env,
   timeoutMs = WORK_READ_TIMEOUT_MS,
-  wrap = wrapArgvWithSeatbelt,
-  checkSetup = codeRunningGitSetupAsync,
+  wrap = null,
+  checkSetup = null,
   platform = process.platform,
 }) => {
   const deadline = Date.now() + timeoutMs;

@@ -27,7 +27,10 @@
  * operator. A seat that needs one of those repositories needs that setup
  * removed from its copy.
  */
-import { execFile, spawnSync } from 'child_process';
+// A namespace import for execFile: suites that mock child_process with only
+// spawn or spawnSync still load this module, and only the async check calls it.
+import * as childProcess from 'child_process';
+import { spawnSync } from 'child_process';
 import { existsSync, readdirSync } from 'fs';
 import { isAbsolute, join, resolve } from 'path';
 
@@ -244,7 +247,7 @@ const execFileResult = (error, stdout, stderr) => {
   };
 };
 const execFileRun = (file, argv, options) => new Promise((done) => {
-  execFile(file, argv, options, (error, stdout, stderr) => done(execFileResult(error, stdout, stderr)));
+  childProcess.execFile(file, argv, options, (error, stdout, stderr) => done(execFileResult(error, stdout, stderr)));
 });
 
 /**
