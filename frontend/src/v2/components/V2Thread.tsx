@@ -623,7 +623,16 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     if (welcomeShown && pod?._id) trackUsageOnce(`first-screen-view:${pod._id}`, 'first-screen-view', { podId: pod._id });
   }, [byoOfferShown, welcomeShown, api, viewerId, pod?._id]);
 
-  const [decisions, setDecisions] = useState<ThreadDecision[]>([]);
+  // The open cards come from two reads: the viewer's own queue, and the
+  // approval cards of their own agent they have no queue row for (F655,
+  // decision-waiting). Each keeps its last good answer, so one failed read
+  // never drops the other's cards.
+  const [queueDecisions, setQueueDecisions] = useState<ThreadDecision[]>([]);
+  const [waitingDecisions, setWaitingDecisions] = useState<ThreadDecision[]>([]);
+  const decisions = useMemo(() => {
+    const queued = new Set(queueDecisions.map((item) => item.id));
+    return [...queueDecisions, ...waitingDecisions.filter((item) => !queued.has(item.id))];
+  }, [queueDecisions, waitingDecisions]);
   const [settledDecisionByMessageId, setSettledDecisionByMessageId] = useState<Map<string, V2DecisionRuling>>(new Map());
   // ADR-037: the hand-back records behind hand-back cards, open and ruled, by
   // record id, with the attempts chained to them (F687).
@@ -643,7 +652,8 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   useEffect(() => {
     const podId = pod?._id;
     if (!podId) {
-      setDecisions([]);
+      setQueueDecisions([]);
+      setWaitingDecisions([]);
       setSettledDecisionByMessageId(new Map());
       return undefined;
     }
@@ -655,23 +665,20 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
           loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-history', podId, loadedMessageIdsRef.current).catch(() => null),
           // F655: approval cards of the viewer's own agent wait on a teammate.
           // The viewer has no queue row for them, so they are read here and
-          // shown with their options disabled. A failed read adds nothing.
+          // shown with their options disabled. A failed read keeps what this
+          // read last showed.
           loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-waiting', podId, loadedMessageIdsRef.current).catch(() => null),
         ]);
         if (!active) return;
-        const pendingData = queueData ? {
-          items: [
-            ...queueData.items,
-            ...(waitingData?.items || []).filter((item) => !queueData.items.some((queued) => queued.id === item.id)),
-          ],
-        } : null;
-        // A failed queue read is not authoritative. Preserve pending cards
-        // already rendered in this mount rather than making an open decision
+        // A failed queue or waiting read is not authoritative. Preserve the
+        // cards it last gave in this mount rather than making an open decision
         // disappear during a transient 429/network failure.
         // Read the hand-back records behind the open and the ruled hand-back
         // cards, by id, so a card older than the pod's newest page still shows
         // its record; chain=1 adds the attempts linked by supersedes (F687).
-        const handBackIds = [...new Set<string>([...(pendingData?.items || []), ...(historyData?.items || [])]
+        const handBackIds = [...new Set<string>([
+          ...(queueData?.items || []), ...(waitingData?.items || []), ...(historyData?.items || []),
+        ]
           .filter((item) => item.podId === podId && item.subject?.type === 'hand_back' && item.subject.id)
           .map((item) => String(item.subject?.id)))];
         if (handBackIds.length) {
@@ -697,7 +704,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
             // Replace the cache only when both card reads succeeded, so the
             // ids asked for cover every card shown. After a failed read, a
             // card kept from an earlier poll still needs its record: merge.
-            const authoritative = Boolean(pendingData && historyData);
+            const authoritative = Boolean(queueData && waitingData && historyData);
             setHandBacks((prev) => (authoritative ? fresh : {
               byId: new Map([...prev.byId, ...fresh.byId]),
               people: { ...prev.people, ...fresh.people },
@@ -705,16 +712,16 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
             }));
           }
         }
-        if (pendingData) {
-          setDecisions(pendingData.items.filter((item) => (
-            item.kind === 'decision'
-            && item.podId === podId
-            && typeof item.messageId === 'string'
-            && item.messageId.length > 0
-            && Array.isArray(item.options)
-            && item.options.length > 0
-          )));
-        }
+        const openCards = (items: ThreadDecision[]) => items.filter((item) => (
+          item.kind === 'decision'
+          && item.podId === podId
+          && typeof item.messageId === 'string'
+          && item.messageId.length > 0
+          && Array.isArray(item.options)
+          && item.options.length > 0
+        ));
+        if (queueData) setQueueDecisions(openCards(queueData.items));
+        if (waitingData) setWaitingDecisions(openCards(waitingData.items || []));
         // A successful empty history page is authoritative and clears rows
         // that are no longer ruled. A failed history read is not authoritative
         // and must preserve settled cards already rendered in this mount.
@@ -734,7 +741,10 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         // A queue read is additive decoration: preserve a working thread when
         // attention is temporarily unavailable rather than inventing cards.
         // Keep any durable settled map already rendered during this mount.
-        if (active) setDecisions([]);
+        if (active) {
+          setQueueDecisions([]);
+          setWaitingDecisions([]);
+        }
       }
     };
     void load();

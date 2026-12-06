@@ -57,7 +57,7 @@ describe('V2ActivityPage and the owner rule (F655)', () => {
     expect(screen.getByRole('button', { name: 'Rule: Hold' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Other…' })).not.toBeInTheDocument();
     expect(merge).toHaveAccessibleDescription(
-      "Waiting on a teammate. This card approves your agent's work, so someone else in the pod decides it.",
+      "This card approves your agent's work, so someone else in the pod rules it, not you. If nobody here can, close the card.",
     );
   });
 
@@ -65,7 +65,7 @@ describe('V2ActivityPage and the owner rule (F655)', () => {
     serve(row({ viewerMayRule: true }));
     renderPage();
     expect(await screen.findByRole('button', { name: 'Rule: Merge' })).toBeEnabled();
-    expect(screen.queryByText(/Waiting on a teammate/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/so someone else in the pod rules it/)).not.toBeInTheDocument();
   });
 
   test('a ruling refused with owner_cannot_rule turns the row into the waiting row', async () => {
@@ -74,7 +74,39 @@ describe('V2ActivityPage and the owner rule (F655)', () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Rule: Merge' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Rule: Merge' })).toBeDisabled());
-    expect(screen.getByText(/Waiting on a teammate/)).toBeInTheDocument();
+    expect(screen.getByText(/so someone else in the pod rules it/)).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  // A refusal holds until a read that began after it says the viewer may rule
+  // (the teammate left); then the row is live again.
+  test('a refused row is rulable again once a fresh read says the viewer may rule', async () => {
+    serve(row());
+    mockPost.mockRejectedValueOnce({ response: { status: 403, data: { code: 'owner_cannot_rule' } } });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Rule: Merge' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Rule: Merge' })).toBeDisabled());
+    serve(row({ viewerMayRule: true }));
+    await act(async () => { window.dispatchEvent(new Event('v2:attention-changed')); });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Rule: Merge' })).toBeEnabled());
+    expect(screen.queryByText(/so someone else in the pod rules it/)).not.toBeInTheDocument();
+  });
+
+  // An Other draft open when the ruling is refused closes with the row, so it
+  // can't be sent again; it comes back with its text once the row is live.
+  test('an open Other editor closes when the row starts waiting, and keeps its draft', async () => {
+    serve(row());
+    mockPost.mockRejectedValueOnce({ response: { status: 403, data: { code: 'owner_cannot_rule' } } });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Other…' }));
+    const input = await screen.findByLabelText('Write your ruling…');
+    fireEvent.change(input, { target: { value: 'Ship Friday' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send ruling' }));
+    await waitFor(() => expect(screen.queryByTestId('decision-other')).not.toBeInTheDocument());
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    serve(row({ viewerMayRule: true }));
+    await act(async () => { window.dispatchEvent(new Event('v2:attention-changed')); });
+    await waitFor(() => expect(screen.getByTestId('decision-other')).toBeInTheDocument());
+    expect(screen.getByDisplayValue('Ship Friday')).toBeInTheDocument();
   });
 });

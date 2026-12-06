@@ -451,12 +451,6 @@ class ActivityService {
     return answers;
   }
 
-  /** viewerRuleMap's may-rule answers alone. */
-  static async viewerMayRuleMap(rows: any[], userId: unknown): Promise<Map<string, boolean>> {
-    const rules = await ActivityService.viewerRuleMap(rows, userId);
-    return new Map([...rules].map(([id, rule]) => [id, rule.mayRule]));
-  }
-
   /**
    * F655: the pending approval cards among these pod messages whose agent the
    * viewer owns. The viewer may have no attention row for them (excluded at
@@ -483,6 +477,12 @@ class ActivityService {
       $or: [{ independentReview: true }, { 'subject.type': 'hand_back' }],
     }).lean();
     const rules = await ActivityService.viewerRuleMap(rows, userId);
+    // A card whose rule couldn't be read is unknown, not "not yours": an empty
+    // answer would drop the owner's card and its withdraw, so fail the read
+    // (500, retryable) and let the shell keep what it last showed.
+    if (rows.some((row: any) => !rules.has(String(row._id)))) {
+      throw new Error('decision owner rule lookup failed for a waiting card');
+    }
     return rows
       .filter((row: any) => rules.get(String(row._id))?.owner === true)
       .map((row: any) => ({
@@ -510,6 +510,9 @@ class ActivityService {
         status: row.status,
         viewerMayRule: rules.get(String(row._id))?.mayRule === true,
         ...(rules.get(String(row._id))?.mayRule === true ? {} : { viewerReason: 'owner' }),
+        // Every card here is the viewer's own agent's: they may close it
+        // (or withdraw its hand-back) even while they may also rule it.
+        viewerIsOwner: true,
         createdAt: row.createdAt,
       }));
   }
@@ -532,17 +535,19 @@ class ActivityService {
       // F655: an approval card says whether this viewer may rule it. A row
       // can outlive the viewer's right (a teammate joined after the ask).
       // A failed lookup leaves the card as it was; the ruling itself is still checked.
-      const mayRule = userId
-        ? await ActivityService.viewerMayRuleMap(rows, userId).catch((error: Error) => {
+      const rules = userId
+        ? await ActivityService.viewerRuleMap(rows, userId).catch((error: Error) => {
           console.warn('[activity] decision card viewer rule lookup failed:', error.message);
-          return new Map();
+          return new Map<string, { mayRule: boolean; owner: boolean }>();
         })
-        : new Map();
+        : new Map<string, { mayRule: boolean; owner: boolean }>();
       cards.forEach((item: any) => {
         const row: any = byId.get(String(item.id));
-        if (mayRule.has(String(item.id))) {
-          item.viewerMayRule = mayRule.get(String(item.id));
-          if (item.viewerMayRule === false) item.viewerReason = 'owner';
+        const rule = rules.get(String(item.id));
+        if (rule) {
+          item.viewerMayRule = rule.mayRule;
+          if (rule.mayRule === false) item.viewerReason = 'owner';
+          if (rule.owner) item.viewerIsOwner = true;
         }
         if (row?.allowedValues?.length) {
           item.allowedValues = row.allowedValues.map((allowed: any) => ({

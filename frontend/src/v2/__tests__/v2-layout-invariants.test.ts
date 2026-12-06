@@ -1112,7 +1112,10 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     expect(thread).toContain('DECISION_MESSAGE_ID_BATCH_SIZE = 200');
     expect(thread).toContain('loadDecisionPagesForMessageIds<ThreadDecision>');
     expect(thread).toContain('loadedMessageIdsRef.current = [...new Set(messages');
-    expect(thread).toContain('if (pendingData)');
+    // Open cards update only from a read that succeeded, each read on its own
+    // (the queue, and the owner's waiting cards, F655).
+    expect(thread).toContain('if (queueData) setQueueDecisions(');
+    expect(thread).toContain('if (waitingData) setWaitingDecisions(');
     expect(thread).toContain('settledDecisionByMessageId');
   });
 

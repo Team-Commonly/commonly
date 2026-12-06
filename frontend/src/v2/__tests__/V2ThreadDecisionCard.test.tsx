@@ -754,7 +754,71 @@ describe('V2Thread decision cards', () => {
     );
     expect(await screen.findByTestId('decision-card')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Merge' })).toBeEnabled();
-    expect(screen.queryByText(/Waiting on a teammate/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/so someone else in the pod rules it/)).not.toBeInTheDocument();
+  });
+
+  const waitingCard = {
+    id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',
+    actorName: 'claude', title: 'Merge the migration?',
+    options: [{ label: 'Merge' }, { label: 'Hold' }], viewerMayRule: false, viewerReason: 'owner', viewerIsOwner: true,
+  };
+
+  // The two reads are separate facts: a failed queue read never discards a
+  // waiting card that was read, and a failed waiting read never drops the one
+  // already shown (and with it the owner's close).
+  test('a waiting card shows even when the queue read fails', async () => {
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') return Promise.reject(new Error('429'));
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-waiting') return Promise.resolve({ data: { items: [waitingCard], hasMore: false } });
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    expect(await screen.findByTestId('decision-card')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close card' })).toBeEnabled();
+  });
+
+  test('a waiting card stays when a later waiting read fails, and goes when a later one succeeds without it', async () => {
+    let waitingReads = 0;
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-waiting') {
+        waitingReads += 1;
+        if (waitingReads === 1) return Promise.resolve({ data: { items: [waitingCard], hasMore: false } });
+        if (waitingReads === 2) return Promise.reject(new Error('500'));
+        return Promise.resolve({ data: { items: [], hasMore: false } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    jest.useFakeTimers();
+    try {
+      render(
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      expect(await screen.findByTestId('decision-card')).toBeInTheDocument();
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(waitingReads).toBe(2));
+      expect(screen.getByTestId('decision-card')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Close card' })).toBeEnabled();
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(waitingReads).toBe(3));
+      await waitFor(() => expect(screen.queryByTestId('decision-card')).not.toBeInTheDocument());
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('the owner sees their own agent\'s approval card from decision-waiting, options disabled', async () => {
@@ -790,7 +854,7 @@ describe('V2Thread decision cards', () => {
     }));
     expect(await screen.findByText('Pin the clock.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Accept' })).toBeDisabled();
-    expect(screen.getByText(/Waiting on a teammate/)).toBeInTheDocument();
+    expect(screen.getByText(/so someone else in the pod rules it/)).toBeInTheDocument();
     expect(screen.queryByLabelText('Your reason (required)')).not.toBeInTheDocument();
   });
 });

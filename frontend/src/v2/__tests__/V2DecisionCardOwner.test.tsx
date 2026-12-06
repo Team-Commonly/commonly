@@ -33,7 +33,7 @@ describe('V2DecisionCard for the agent\'s owner (F655)', () => {
     expect(screen.getByRole('button', { name: 'Hold' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Other…' })).not.toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent(
-      "Waiting on a teammate. This card approves your agent's work, so someone else in the pod decides it.",
+      "This card approves your agent's work, so someone else in the pod rules it, not you. If nobody here can, close the card.",
     );
     fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
     expect(mockPost).not.toHaveBeenCalled();
@@ -42,7 +42,7 @@ describe('V2DecisionCard for the agent\'s owner (F655)', () => {
   test('each disabled choice is described by the waiting line', () => {
     render(<V2DecisionCard decision={{ ...card, viewerMayRule: false, viewerReason: 'owner' }} />);
     expect(screen.getByRole('button', { name: 'Merge' })).toHaveAccessibleDescription(
-      "Waiting on a teammate. This card approves your agent's work, so someone else in the pod decides it.",
+      "This card approves your agent's work, so someone else in the pod rules it, not you. If nobody here can, close the card.",
     );
   });
 
@@ -81,7 +81,7 @@ describe('V2DecisionCard for the agent\'s owner (F655)', () => {
   test('the waiting line and the close read in zh-CN', async () => {
     await act(async () => { await i18n.changeLanguage('zh-CN'); });
     render(<V2DecisionCard decision={{ ...card, viewerMayRule: false, viewerReason: 'owner' }} />);
-    expect(screen.getByRole('status')).toHaveTextContent('等队友处理。这张卡片要审批你的智能体做的工作，由 Pod 里的其他人来定。');
+    expect(screen.getByRole('status')).toHaveTextContent('这张卡片要审批你的智能体做的工作，所以由 Pod 里的其他人裁定，不是你。如果这里没人能裁定，就关闭这张卡片。');
     expect(screen.getByRole('button', { name: '关闭卡片' })).toBeEnabled();
   });
 
@@ -96,9 +96,36 @@ describe('V2DecisionCard for the agent\'s owner (F655)', () => {
     mockPost.mockRejectedValue({ response: { status: 403, data: { code: 'owner_cannot_rule' } } });
     render(<V2DecisionCard decision={card} />);
     fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
-    expect(await screen.findByRole('status')).toHaveTextContent('Waiting on a teammate.');
+    expect(await screen.findByRole('status')).toHaveTextContent('so someone else in the pod rules it');
     expect(screen.getByRole('button', { name: 'Merge' })).toBeDisabled();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  // The refusal holds for this mount until the server says otherwise: once a
+  // fresh read lets the viewer rule (the teammate left), the card is live again.
+  test('a refusal clears when a fresh read lets the viewer rule', async () => {
+    mockPost.mockRejectedValueOnce({ response: { status: 403, data: { code: 'owner_cannot_rule' } } });
+    const view = render(<V2DecisionCard decision={card} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('so someone else in the pod rules it');
+    view.rerender(<V2DecisionCard decision={{ ...card, viewerMayRule: false, viewerReason: 'owner' }} />);
+    expect(screen.getByRole('button', { name: 'Merge' })).toBeDisabled();
+    view.rerender(<V2DecisionCard decision={{ ...card, viewerMayRule: true, viewerIsOwner: true }} />);
+    expect(screen.getByRole('button', { name: 'Merge' })).toBeEnabled();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  // Alone in the pod, the owner may rule their own agent's card, and may still
+  // close it, or withdraw its hand-back, without ruling.
+  test('an owner who may rule keeps the close beside the live choices; a teammate never sees it', () => {
+    const view = render(<V2DecisionCard decision={{ ...card, viewerMayRule: true, viewerIsOwner: true }} />);
+    expect(screen.getByRole('button', { name: 'Merge' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Close card' })).toBeEnabled();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    view.rerender(<V2DecisionCard decision={{ ...handBackCard, viewerMayRule: true, viewerReason: undefined, viewerIsOwner: true }} />);
+    expect(screen.getByRole('button', { name: 'Withdraw hand-back' })).toBeEnabled();
+    view.rerender(<V2DecisionCard decision={{ ...card, id: 'decision-8', viewerMayRule: true }} />);
+    expect(screen.queryByRole('button', { name: 'Close card' })).not.toBeInTheDocument();
   });
 
   test('the owner closes the card through the close route', async () => {
@@ -115,6 +142,6 @@ describe('V2DecisionCard for the agent\'s owner (F655)', () => {
     render(<V2DecisionCard decision={{ ...card, viewerMayRule: false, viewerReason: 'owner' }} />);
     fireEvent.click(screen.getByRole('button', { name: 'Close card' }));
     expect(await screen.findByText('bob ruled: Merge')).toBeInTheDocument();
-    expect(screen.queryByText(/Waiting on a teammate/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/so someone else in the pod rules it/)).not.toBeInTheDocument();
   });
 });

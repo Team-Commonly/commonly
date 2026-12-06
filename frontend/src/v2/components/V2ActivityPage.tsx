@@ -473,6 +473,9 @@ const V2ActivityPage: React.FC = () => {
   const [historyMoreError, setHistoryMoreError] = useState(false);
   const [queueFailed, setQueueFailed] = useState(false);
   const [queueHydrated, setQueueHydrated] = useState(false);
+  // F655: rows a ruling was refused on because the viewer owns the asking
+  // agent, with when the refusal came back.
+  const [ownerWaitingIds, setOwnerWaitingIds] = useState<Map<string, number>>(() => new Map());
   const actionFocusGenerationRef = useRef(0);
   const queueScopeRef = useRef('all');
   const queueGenerationRef = useRef(0);
@@ -634,6 +637,8 @@ const V2ActivityPage: React.FC = () => {
     setHistoryLoadingMore(false);
     const token = localStorage.getItem('token');
     const headers = { 'x-auth-token': token ?? '' };
+    // F655: a refusal is overturned only by a read that began after it.
+    const queueReadStartedAt = Date.now();
     // Recap and attention are independent facts. A failed queue read must
     // never substitute recap mentions or pretend the queue is empty.
     Promise.all([
@@ -773,6 +778,17 @@ const V2ActivityPage: React.FC = () => {
         // takes the new count from the old rows.
         queueRef.current = queueItems;
         setQueue(queueItems);
+        // F655: a refused row whose fresh read now lets the viewer rule (the
+        // teammate left) is rulable again; a read from before the refusal
+        // can't say that.
+        setOwnerWaitingIds((current) => {
+          const cleared = queueItems.filter((item) => item.viewerMayRule === true
+            && (current.get(item.id) ?? Infinity) < queueReadStartedAt);
+          if (!cleared.length) return current;
+          const next = new Map(current);
+          cleared.forEach((item) => next.delete(item.id));
+          return next;
+        });
         setQueueCount(queueResponse!.data.count);
         setQueueCountsByPod(queueResponse!.data.countsByPod || {});
         setQueueRemaining(Math.max(queueResponse!.data.count - queueItems.length, 0));
@@ -1194,10 +1210,11 @@ const V2ActivityPage: React.FC = () => {
     }
   };
 
-  // F655: rows a ruling was refused on because the viewer owns the asking agent.
-  const [ownerWaitingIds, setOwnerWaitingIds] = useState<Set<string>>(() => new Set());
   const ruleDecision = async (item: NeedsYouItem, value: string) => {
     if (rulingId || !value.trim()) return;
+    // A waiting row's controls are hidden or disabled; this keeps a stale
+    // editor or a fast double-click from sending anyway.
+    if (item.viewerMayRule === false || ownerWaitingIds.has(item.id)) return;
     const reason = (decisionReasons[item.id] || '').trim();
     if (decisionNeedsReason(item, value) && !reason) {
       setActionErrorItemId(item.id);
@@ -1254,7 +1271,7 @@ const V2ActivityPage: React.FC = () => {
         setSettledQueueDecisions((current) => ({ ...current, [item.id]: item }));
       } else if ((error as { response?: { data?: { code?: string } } })?.response?.data?.code === 'owner_cannot_rule') {
         // F655: the row turns into the waiting row rather than an error.
-        setOwnerWaitingIds((current) => new Set(current).add(item.id));
+        setOwnerWaitingIds((current) => new Map(current).set(item.id, Date.now()));
       } else {
         setActionErrorItemId(item.id);
         setActionError(t(decisionRefusalKey(
@@ -1702,7 +1719,9 @@ const V2ActivityPage: React.FC = () => {
                                     ))}
                                   </ul>
                                 )}
-                                {otherDecisionId === item.id && !item.allowedValues?.length && (
+                                {/* A row that starts waiting closes its open editor; the draft
+                                    stays, for when the viewer may rule again. */}
+                                {otherDecisionId === item.id && !item.allowedValues?.length && !waitsOnTeammate && (
                                   <div className="v2-activity__editor v2-activity__decision-other" data-testid="decision-other">
                                     <textarea
                                       aria-label={t('activity.decision.otherPlaceholder')}

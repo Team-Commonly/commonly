@@ -284,8 +284,7 @@ export const requestDecision = async (input: RequestDecisionOptions): Promise<Re
     }
   }
 
-  if (input.independentReview !== undefined && input.independentReview !== null
-    && typeof input.independentReview !== 'boolean') {
+  if (input.independentReview !== undefined && typeof input.independentReview !== 'boolean') {
     throw new DecisionRequestError('independentReview must be true or false', 400, 'invalid_independentReview');
   }
   const independentReview = input.independentReview === true;
@@ -298,6 +297,7 @@ export const requestDecision = async (input: RequestDecisionOptions): Promise<Re
   // A failed lookup refuses the ask (503, retryable, nothing created): an
   // empty snapshot would turn the rule off for this card for good.
   let snapshot: ReturnType<typeof ownerSnapshot> | null = null;
+  let excludedFromCard: string[] = [];
   if (independentReview) {
     let owners: { installedBy: string | null; ownerUserId: string | null };
     let people: string[];
@@ -313,8 +313,9 @@ export const requestDecision = async (input: RequestDecisionOptions): Promise<Re
       );
     }
     snapshot = ownerSnapshot(owners, people);
+    const excluded = excludedOwners({ independentReview, owners: snapshot }, owners, people);
+    excludedFromCard = [...excluded];
     if (deciders?.length) {
-      const excluded = excludedOwners({ independentReview, owners: snapshot }, owners, people);
       if (deciders.some((decider) => excluded.has(String(decider.userId)))) {
         throw new DecisionRequestError(
           "This card approves the agent's own work, so its owner can't decide it. Name someone else in the pod",
@@ -348,6 +349,7 @@ export const requestDecision = async (input: RequestDecisionOptions): Promise<Re
     options,
     ...(context ? { context } : {}),
     ...(deciders ? { deciders } : {}),
+    ...(excludedFromCard.length ? { excludedUserIds: excludedFromCard } : {}),
   };
 
   const internal = input.internal || {};
@@ -1112,6 +1114,7 @@ export const closeOwnDecision = async (
     body: { error: 'Someone is ruling this right now; try again in a moment', code: 'ruling_in_progress' },
   };
 
+  let status = 'closed';
   if (handBackId) {
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     const HandBackService = require('./handBackService');
@@ -1133,12 +1136,16 @@ export const closeOwnDecision = async (
         body: { error: 'This card could not be closed', code: failure.code },
       };
     }
+    // The withdrawal is committed, but withdraw only logs a failed card close
+    // (the sweep retries it), so say what the card is, not what it should be.
+    const after = await DecisionRequest.findById(decisionId).select('status').lean() as { status?: string } | null;
+    if (after?.status === 'pending') status = 'pending';
   } else if (!(await closeDecision(decisionId))) {
     const done = await settled(await DecisionRequest.findById(decisionId).lean());
     return done || rulingInProgress;
   }
   // Only the outcome: the owner needs no one else's ids to see it closed.
-  return { status: 200, body: { ok: true, decision: { id: decisionId, status: 'closed' } } };
+  return { status: 200, body: { ok: true, decision: { id: decisionId, status } } };
 };
 
 export default {

@@ -38,6 +38,7 @@ const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const DecisionRequest = require('../../models/DecisionRequest');
 const AttentionItem = require('../../models/AttentionItem');
+const AgentEvent = require('../../models/AgentEvent');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentMessageService = require('../../services/agentMessageService');
 const PGMessage = require('../../models/pg/Message');
@@ -182,6 +183,10 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       expect((await choose(bob, plan._id, { value: 'Accept', reason: 'plan covers it' })).status).toBe(200);
       // A reinstall since the plan: the reviewer now owns the agent.
       await User.updateOne({ _id: claude.bot._id }, { $set: { 'botMetadata.ownerUserId': String(bob._id) } });
+      const submission = 'SELECT status, changed, checked, unverified, handed_back_at FROM hand_backs WHERE id = $1';
+      const before = (await pool.query(submission, [sent.body.handBack.id])).rows[0];
+      const cards = await DecisionRequest.countDocuments();
+      const posts = AgentMessageService.postMessage.mock.calls.length;
 
       const res = await request(app).post(`/api/agents/runtime/hand-backs/${sent.body.handBack.id}/hand-back`)
         .set('Authorization', `Bearer ${claude.raw}`)
@@ -193,18 +198,33 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       expect(res.status).toBe(400);
       expect(res.body).toMatchObject({ code: 'reviewer_ineligible', reason: 'is_owner' });
       expect(res.body.message).toMatch(/withdraw this hand-back/);
-      const { rows } = await pool.query('SELECT status FROM hand_backs WHERE id = $1', [sent.body.handBack.id]);
-      expect(rows[0].status).toBe('plan_accepted');
+      // Put back as it was: no submission left on the record, no result card,
+      // no message.
+      const after = (await pool.query(submission, [sent.body.handBack.id])).rows[0];
+      expect(after).toEqual(before);
+      expect(after.status).toBe('plan_accepted');
+      expect(await DecisionRequest.countDocuments()).toBe(cards);
+      expect(AgentMessageService.postMessage.mock.calls.length).toBe(posts);
     });
 
+    // Bob asked, so Alice is refused only as the owner, not as the requester
+    // (with no source message the requester falls back to the owner).
     test('a hand-back still refuses the owner as reviewer before any card is posted', async () => {
-      const { alice, claude, pod } = await teamPod();
+      const { alice, bob, claude, pod } = await teamPod();
+      messageSeq += 1;
+      const sourceMessageId = String(90000 + messageSeq);
+      await AgentEvent.create({
+        agentName: 'claude', instanceId: 'default', podId: pod._id, type: 'chat.mention', status: 'acked',
+        payload: { messageId: sourceMessageId, userId: String(bob._id), content: '@claude fix it' },
+      });
       const res = await request(app).post(`/api/agents/runtime/pods/${pod._id}/hand-backs`)
         .set('Authorization', `Bearer ${claude.raw}`)
-        .send({ reviewerUserId: String(alice._id), asked: { text: 'Fix it' }, plan: 'Pin the clock.' });
+        .send({ reviewerUserId: String(alice._id), asked: { text: 'Fix it', sourceMessageId }, plan: 'Pin the clock.' });
       expect(res.status).toBe(400);
-      expect(res.body.code).toBe('reviewer_ineligible');
+      expect(res.body).toMatchObject({ code: 'reviewer_ineligible', reason: 'is_owner' });
       expect(await DecisionRequest.countDocuments()).toBe(0);
+      expect((await pool.query('SELECT count(*)::int AS n FROM hand_backs')).rows[0].n).toBe(0);
+      expect(AgentMessageService.postMessage).not.toHaveBeenCalled();
     });
 
     test('a card asked with independentReview refuses the installer and the ownerUserId owner; a teammate rules', async () => {
@@ -338,6 +358,15 @@ describe('nobody approves their own agent\'s work (F655)', () => {
   });
 
   describe('naming deciders', () => {
+    test('independentReview must be true or false: null is refused and nothing is posted', async () => {
+      const { claude, pod } = await teamPod();
+      const res = await ask(claude, pod, { independentReview: null });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('invalid_independentReview');
+      expect(await DecisionRequest.countDocuments()).toBe(0);
+      expect(AgentMessageService.postMessage).not.toHaveBeenCalled();
+    });
+
     test('an approval card that names an owner as decider is refused up front with decider_is_owner', async () => {
       const dave = await person('dave');
       const { alice, bob, claude, pod } = await teamPod({ ownerUserId: dave._id });
@@ -436,7 +465,9 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       const refused = await choose(alice, card._id, { value: 'Accept', reason: 'fine' });
       expect(refused.body.code).toBe('owner_cannot_rule');
       // The reviewer is past the owner rule (the stage check is what stops this orphan card).
-      expect((await choose(bob, card._id, { value: 'Accept', reason: 'fine' })).body.code).not.toBe('owner_cannot_rule');
+      const ruled = await choose(bob, card._id, { value: 'Accept', reason: 'fine' });
+      expect(ruled.status).toBe(409);
+      expect(ruled.body.code).toBe('subject_stage_mismatch');
     });
 
     test('a failed live lookup at ruling answers 503 and never lets the ruling through', async () => {
@@ -494,6 +525,20 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       expect(mockEmails).not.toContain(String(alice._id));
     });
 
+    // A chat linked to the owner gets the line as ordinary chat, not a card
+    // whose reply could only be refused (the relay reads excludedUserIds).
+    test('the card sent to linked chats names the owner as excluded; a pod of owners excludes nobody', async () => {
+      const posts = AgentMessageService.postMessage.mock.calls;
+      const { alice, claude, pod } = await teamPod();
+      expect((await ask(claude, pod, { independentReview: true })).status).toBe(201);
+      expect(posts.at(-1)[0].relayCard.excludedUserIds).toEqual([String(alice._id)]);
+
+      const solo = await Pod.create({ name: 'Solo', type: 'team', createdBy: alice._id, members: [alice._id, claude.bot._id] });
+      await install('claude', solo, alice._id);
+      expect((await ask(claude, solo, { independentReview: true })).status).toBe(201);
+      expect(posts.at(-1)[0].relayCard.excludedUserIds).toBeUndefined();
+    });
+
     test('a named teammate decider is emailed, and only they get the row', async () => {
       const { bob, claude, pod } = await teamPod();
       const asked = await ask(claude, pod, { independentReview: true, deciderUserIds: [String(bob._id)] });
@@ -537,6 +582,27 @@ describe('nobody approves their own agent\'s work (F655)', () => {
   });
 
   describe('what the viewer reads', () => {
+    // A lookup failure must not read as "nothing waiting": the thread would drop
+    // the owner's card, and with it the withdraw. It answers 500, and the
+    // shell keeps what it last showed.
+    test('a waiting read whose eligibility check fails answers 500, never an empty list', async () => {
+      const { alice, claude, pod } = await teamPod();
+      const asked = await ask(claude, pod, { independentReview: true });
+      // eslint-disable-next-line global-require
+      const owners = require('../../services/agentOwnerService');
+      const lookup = jest.spyOn(owners, 'humanMemberIds').mockRejectedValueOnce(new Error('mongo timeout'));
+      try {
+        const waiting = await request(app).get('/api/activity/decision-waiting')
+          .query({ podId: String(pod._id), messageIds: asked.body.messageId })
+          .set('Authorization', `Bearer ${jwtFor(alice)}`);
+        expect(lookup).toHaveBeenCalled();
+        expect(waiting.status).toBe(500);
+        expect(waiting.body.items).toBeUndefined();
+      } finally {
+        lookup.mockRestore();
+      }
+    });
+
     test('the owner reads the card as waiting on a teammate, without anyone\'s ids; a teammate reads it rulable', async () => {
       const { alice, bob, claude, pod } = await teamPod();
       const asked = await ask(claude, pod, { independentReview: true });
@@ -605,6 +671,57 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       expect(late.status).toBe(409);
       expect(late.body.decision.status).toBe('ruled');
       expect((await DecisionRequest.findById(approval.body.decisionId).lean()).status).toBe('ruled');
+    });
+
+    // The interleaving at the database: close has read the card as pending and
+    // a ruling takes the lock before close writes. The close's write carries
+    // the lock predicate, so it misses and the ruling keeps the card.
+    test('a ruling that takes the lock between close\'s read and its write keeps the card', async () => {
+      const { alice, claude, pod } = await teamPod();
+      const asked = await ask(claude, pod, { independentReview: true });
+      const id = asked.body.decisionId;
+      const write = DecisionRequest.findOneAndUpdate.bind(DecisionRequest);
+      let claim = null;
+      const barrier = jest.spyOn(DecisionRequest, 'findOneAndUpdate').mockImplementation((filter, update, ...rest) => {
+        if (!claim && update?.$set?.status === 'closed') {
+          return (async () => {
+            barrier.mockRestore();
+            claim = await decisions.claimRulingLock(id);
+            return write(filter, update, ...rest);
+          })();
+        }
+        return write(filter, update, ...rest);
+      });
+      try {
+        const res = await closeCard(alice, id);
+        expect(claim?.token).toBeTruthy();
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('ruling_in_progress');
+        expect((await DecisionRequest.findById(id).lean()).status).toBe('pending');
+      } finally {
+        barrier.mockRestore();
+      }
+    });
+
+    // The withdrawal commits even when its card close fails (the sweep retries
+    // that), so the answer reports the card as still pending, not closed.
+    test('closing a hand-back card whose card close fails reports the card as pending, with the hand-back withdrawn', async () => {
+      const { alice, bob, claude, pod } = await teamPod();
+      const sent = await request(app).post(`/api/agents/runtime/pods/${pod._id}/hand-backs`)
+        .set('Authorization', `Bearer ${claude.raw}`)
+        .send({ reviewerUserId: String(bob._id), asked: { text: 'Fix it' }, plan: 'Pin the clock.' });
+      const card = await DecisionRequest.findOne({ 'subject.type': 'hand_back' }).lean();
+      const close = jest.spyOn(decisions, 'closeDecision').mockRejectedValueOnce(new Error('mongo blip'));
+      try {
+        const res = await closeCard(alice, card._id);
+        expect(res.status).toBe(200);
+        expect(res.body.decision).toEqual({ id: String(card._id), status: 'pending' });
+      } finally {
+        close.mockRestore();
+      }
+      const { rows } = await pool.query('SELECT status FROM hand_backs WHERE id = $1', [sent.body.handBack.id]);
+      expect(rows[0].status).toBe('withdrawn');
+      expect((await DecisionRequest.findById(card._id).lean()).status).toBe('pending');
     });
 
     test('a close that meets a ruling mid-post waits for it, and never closes a ruled card', async () => {

@@ -262,6 +262,27 @@ describe('relayAgentMessageThroughAdapter', () => {
     expect(verdicts.record).toHaveBeenCalledWith(expect.objectContaining({ verdict: 'interrupt', reason: 'card' }));
   });
 
+  // F655: an approval card its agent's owner can't rule never interrupts the
+  // owner's chat as an actionable card; their reply could only be refused.
+  test('a card that excludes the owner goes to the owner\'s chat as ordinary chat, and still to a teammate\'s', async () => {
+    const approval = { ...card, excludedUserIds: ['alice'] };
+    const aliceChat = fakeAdapter('alpha', { externalMessageId: 'm-1', result: {} });
+    await relayAgentMessageThroughAdapter(aliceChat, message(row('a', { linkedUserId: 'alice', relayAllAgentMessages: true }), {
+      card: approval, podMessageId: 'pm-1',
+    }));
+    expect(aliceChat.send).toHaveBeenCalledWith(expect.objectContaining({ card: undefined }));
+    expect(verdicts.record).not.toHaveBeenCalled();
+
+    jest.clearAllMocks();
+    Integration.findByIdAndUpdate.mockResolvedValue({});
+    const bobChat = fakeAdapter('alpha', { externalMessageId: 'm-2', result: {} });
+    await relayAgentMessageThroughAdapter(bobChat, message(row('b', { linkedUserId: 'bob' }), {
+      card: approval, podMessageId: 'pm-1',
+    }));
+    expect(bobChat.send).toHaveBeenCalledWith(expect.objectContaining({ card: approval }));
+    expect(verdicts.record).toHaveBeenCalledWith(expect.objectContaining({ verdict: 'interrupt', reason: 'card' }));
+  });
+
   test('a card with named deciders interrupts only a chat linked to one of them', async () => {
     const forLee = { ...card, deciders: [{ userId: 'lee', username: 'Lee' }] };
     const leeChat = fakeAdapter('alpha', { externalMessageId: 'm-1', result: {} });

@@ -74,6 +74,9 @@ export interface V2DecisionCardData {
    */
   viewerMayRule?: boolean;
   viewerReason?: 'owner';
+  // F655: the viewer owns the asking agent, so they may close the card (or
+  // withdraw its hand-back) whether or not they may also rule it.
+  viewerIsOwner?: boolean;
   /** What the card decides; a hand-back card's close withdraws the hand-back. */
   subject?: { type?: string; id?: string; stage?: string };
 }
@@ -308,8 +311,17 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
   // F655: the server says the viewer owns the asking agent (on the card, or
   // as the 403 a ruling gets), so the card waits on a teammate.
   const [ownerRefused, setOwnerRefused] = useState(false);
+  // A read that now lets the viewer rule (the teammate left) overturns an
+  // earlier refusal. Only a change counts: the value the card held when the
+  // ruling was refused is the stale one.
+  const lastMayRule = useRef(decision.viewerMayRule);
+  useEffect(() => {
+    if (decision.viewerMayRule === true && lastMayRule.current !== true) setOwnerRefused(false);
+    lastMayRule.current = decision.viewerMayRule;
+  }, [decision.viewerMayRule]);
   const [closed, setClosed] = useState(false);
   const waitsOnTeammate = ownerRefused || (decision.viewerMayRule === false && decision.viewerReason === 'owner');
+  const ownerMayClose = waitsOnTeammate || decision.viewerIsOwner === true;
   const waitingId = `${decision.id}-waiting`.replace(/[^a-zA-Z0-9_-]/g, '-');
   // Closing a hand-back card withdraws the whole hand-back, so it says so and asks first.
   const isHandBack = Boolean(decision.handBack) || decision.subject?.type === 'hand_back';
@@ -527,23 +539,25 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
               </div>
             );
           })}
-          {waitsOnTeammate && (
-            <div className="v2-decision-card__footer">
+          {/* One footer row: Other, when the card takes free answers and the
+              viewer may rule, then the owner's close. */}
+          {((!allowed && !waitsOnTeammate) || ownerMayClose) && <div className="v2-decision-card__footer">
+            {!allowed && !waitsOnTeammate && (
+              <button
+                type="button"
+                className="v2-decision-card__other"
+                onClick={() => setOtherOpen((open) => !open)}
+                disabled={saving}
+              >
+                {t('activity.decision.other')}
+              </button>
+            )}
+            {ownerMayClose && (
               <button type="button" className="v2-decision-card__other" onClick={() => { void closeOwn(); }} disabled={saving}>
                 {t(isHandBack ? 'activity.decision.withdrawHandBack' : 'activity.decision.ownerClose')}
               </button>
-            </div>
-          )}
-          {!allowed && !waitsOnTeammate && <div className="v2-decision-card__footer">
-            <button
-              type="button"
-              className="v2-decision-card__other"
-              onClick={() => setOtherOpen((open) => !open)}
-              disabled={saving}
-            >
-              {t('activity.decision.other')}
-            </button>
-            {otherOpen && (
+            )}
+            {otherOpen && !allowed && !waitsOnTeammate && (
               <div className="v2-decision-card__other-form">
                 <input
                   ref={otherInputRef}
