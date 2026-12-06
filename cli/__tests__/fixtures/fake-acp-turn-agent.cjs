@@ -25,6 +25,8 @@
 //     { ignore: true } answers nothing.
 //   ignoreSigterm     keep running on SIGTERM (the adapter must SIGKILL)
 //   promptError       session/prompt fails with this JSON-RPC error object
+//   tokenSha256       on session/new, read the Commonly entry's credential file
+//                     and record only whether its sha256 matches, and its mode
 //   helper            on session/prompt, start a lasting helper in a session of
 //                     its own (as an MCP server launcher might) and record its pid
 
@@ -114,6 +116,15 @@ const handle = (msg) => {
     return;
   }
   if (msg.method === 'session/new') {
+    if (scenario.tokenSha256) {
+      const file = (msg.params?.mcpServers?.[0]?.env || []).find((v) => v.name === 'COMMONLY_TOKEN_FILE')?.value;
+      let check = { readable: false };
+      try {
+        const digest = require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+        check = { readable: true, matches: digest === scenario.tokenSha256, mode: fs.statSync(file).mode & 0o777 };
+      } catch { /* recorded as unreadable */ }
+      record({ credentialCheck: check });
+    }
     if (scenario.authOnNew) {
       send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Authentication required' } });
       return;

@@ -5,6 +5,7 @@
 
 import { jest } from '@jest/globals';
 import { spawn as childSpawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
 } from 'node:fs';
@@ -231,7 +232,10 @@ describe('acp adapter: a turn', () => {
   });
 
   test('the Commonly MCP entry carries the credential path, never the token', async () => {
-    const turn = await runTurn({ steps: [{ chunk: 'ok' }, { stop: 'end_turn' }] });
+    const turn = await runTurn({
+      tokenSha256: createHash('sha256').update(TOKEN).digest('hex'),
+      steps: [{ chunk: 'ok' }, { stop: 'end_turn' }],
+    });
     expect(turn.failure).toBeUndefined();
     const sessionNew = turn.sent('session/new');
     const [entry] = sessionNew.params.mcpServers;
@@ -244,8 +248,12 @@ describe('acp adapter: a turn', () => {
     expect(names).toContain('COMMONLY_TOKEN_FILE');
     expect(names).not.toContain('COMMONLY_AGENT_TOKEN');
     expect(entry.env.find((variable) => variable.name === 'COMMONLY_API_URL').value).toBe(INSTANCE);
-    // The credential file held the token while the turn ran; it is gone now.
+    // The credential file held the token while the turn ran, readable by its
+    // owner alone; it is gone now.
     expect(credentialPathOf(sessionNew)).toMatch(/token$/);
+    const check = turn.records.find((r) => r.credentialCheck)?.credentialCheck;
+    expect(check).toMatchObject({ readable: true, matches: true });
+    if (process.platform !== 'win32') expect(check.mode).toBe(0o600);
 
     // The token is absent from argv, from every message the agent received,
     // from the agent's own environment, and from every log line.
