@@ -497,6 +497,168 @@ describe('V2Thread decision cards', () => {
     expect(screen.getByLabelText('Your reason (required)')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Other…' })).not.toBeInTheDocument();
   });
+  // F709: a pod member outside the card's decider queue (the hand-back's
+  // requester) sees the open card read-only: who it waits on, the record, and
+  // no way to rule it.
+  const openReadOnly = {
+    id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42', status: 'pending',
+    actorName: 'claude', title: 'Plan: fix the flaky login test', detail: 'Go ahead with this plan?',
+    options: [{ label: 'Accept' }, { label: 'Refuse' }],
+    subject: { type: 'hand_back', id: 'hb-1', stage: 'plan' },
+    waitingOn: ['Bea Ruiz', 'Dan'], readOnly: true,
+  };
+  const planRecord = {
+    data: {
+      handBacks: [{
+        id: 'hb-1', status: 'plan_sent', reviewerUserId: 'bea',
+        asked: { text: 'Fix the flaky login test', provenance: 'message', requesterUserId: 'human-1' },
+        plan: { text: 'Pin the clock.' },
+      }],
+      people: { 'human-1': 'lily', bea: 'bea' },
+      names: { bea: 'Bea Ruiz' },
+    },
+  };
+
+  test('a requester sees the open hand-back card read-only, with who it waits on and its record', async () => {
+    mockGet.mockImplementation((url, config) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/pods/pod-1/decision-cards') {
+        expect(config?.params).toMatchObject({ podId: 'pod-1', messageIds: '42' });
+        return Promise.resolve({ data: { items: [openReadOnly] } });
+      }
+      if (url === '/api/pods/pod-1/hand-backs') {
+        expect(config?.params).toEqual({ ids: 'hb-1', chain: '1' });
+        return Promise.resolve(planRecord);
+      }
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    const card = await screen.findByTestId('decision-card');
+    expect(within(card).getByTestId('decision-card-waiting')).toHaveTextContent('Waiting on Bea Ruiz and Dan to decide.');
+    expect(await within(card).findByText('Pin the clock.')).toBeInTheDocument();
+    expect(within(card).queryByRole('button')).toBeNull();
+    expect(within(card).queryByLabelText('Your reason (required)')).toBeNull();
+    // The card stands in for the request prose, as the decider's does.
+    expect(screen.queryByText('Choose one of the following approaches in prose.')).not.toBeInTheDocument();
+  });
+
+  test('a card in the viewer\'s own queue stays theirs to rule; the read-only copy never replaces it', async () => {
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') {
+        const { readOnly, waitingOn, ...mine } = openReadOnly;
+        return Promise.resolve({ data: { items: [{
+          ...mine, allowedValues: [{ value: 'Accept', reasonRequired: true }, { value: 'Refuse', reasonRequired: true }],
+        }] } });
+      }
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/pods/pod-1/decision-cards') return Promise.resolve({ data: { items: [openReadOnly] } });
+      if (url === '/api/pods/pod-1/hand-backs') return Promise.resolve(planRecord);
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    const card = await screen.findByTestId('decision-card');
+    expect(await within(card).findByRole('button', { name: 'Accept' })).toBeInTheDocument();
+    expect(within(card).getByLabelText('Your reason (required)')).toBeInTheDocument();
+    expect(within(card).queryByTestId('decision-card-waiting')).toBeNull();
+  });
+
+  test('a read-only card from another pod, or one not marked read-only, is not shown', async () => {
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/pods/pod-1/decision-cards') {
+        return Promise.resolve({ data: { items: [
+          { ...openReadOnly, podId: 'pod-2' },
+          { ...openReadOnly, readOnly: undefined },
+        ] } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/api/pods/pod-1/decision-cards', expect.anything()));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByTestId('decision-card')).not.toBeInTheDocument();
+    expect(screen.getByText('Choose one of the following approaches in prose.')).toBeInTheDocument();
+  });
+
+  // A failed read-only refresh keeps the card, and its record too: another
+  // hand-back card in the thread still triggers a record fetch on that poll,
+  // and that fetch never asked for the kept card's record.
+  test('a failed read-only refresh keeps the card already shown, with its record', async () => {
+    let openReads = 0;
+    let handBackReads = 0;
+    const mine = {
+      id: 'decision-43', kind: 'decision', podId: 'pod-1', messageId: '43', status: 'pending',
+      actorName: 'claude', title: 'Plan: tidy the login page',
+      options: [{ label: 'Accept' }, { label: 'Refuse' }],
+      allowedValues: [{ value: 'Accept', reasonRequired: true }, { value: 'Refuse', reasonRequired: true }],
+      subject: { type: 'hand_back', id: 'hb-9', stage: 'plan' },
+    };
+    const records = {
+      'hb-1': planRecord.data.handBacks[0],
+      'hb-9': { ...planRecord.data.handBacks[0], id: 'hb-9', plan: { text: 'Move the button.' } },
+    };
+    mockGet.mockImplementation((url, config) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [mine] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/pods/pod-1/decision-cards') {
+        openReads += 1;
+        return openReads === 1
+          ? Promise.resolve({ data: { items: [openReadOnly] } })
+          : Promise.reject(new Error('read unavailable'));
+      }
+      if (url === '/api/pods/pod-1/hand-backs') {
+        handBackReads += 1;
+        const handBacks = String(config?.params?.ids || '').split(',').map((id) => records[id]).filter(Boolean);
+        return Promise.resolve({ data: { ...planRecord.data, handBacks } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    const twoCards = {
+      ...detail,
+      messages: [...detail.messages, {
+        id: '43', pod_id: 'pod-1', user_id: 'agent-1', user: { username: 'sprint-impl', isBot: true },
+        content: 'A second plan in prose.', message_type: 'text', created_at: '2026-09-05T12:05:00.000Z',
+      }],
+    };
+    jest.useFakeTimers();
+    try {
+      render(
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter><V2Thread detail={twoCards} /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      expect(await screen.findByTestId('decision-card-waiting')).toBeInTheDocument();
+      expect(await screen.findByText('Pin the clock.')).toBeInTheDocument();
+      const readsBefore = handBackReads;
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(openReads).toBe(2));
+      await waitFor(() => expect(handBackReads).toBeGreaterThan(readsBefore));
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.getByTestId('decision-card-waiting')).toHaveTextContent('Waiting on Bea Ruiz and Dan to decide.');
+      expect(screen.getByText('Pin the clock.')).toBeInTheDocument();
+      expect(screen.getByText('Move the button.')).toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('hand-back records are read in batches of 100, so a card past the first 100 still shows its record', async () => {
     const card = (index: number, messageId: string) => ({
       id: `decision-${index}`, kind: 'decision', podId: 'pod-1', messageId,
@@ -762,6 +924,278 @@ describe('V2Thread decision cards', () => {
     actorName: 'claude', title: 'Merge the migration?',
     options: [{ label: 'Merge' }, { label: 'Hold' }], viewerMayRule: false, viewerReason: 'owner', viewerIsOwner: true,
   };
+
+  // F709: the open-card read returns every pending card in the pod, the
+  // viewer's own included. Until the viewer's own reads have answered once, a
+  // copy would stand in for their card, so none shows.
+  const firstReadFails = (failing, ownCards) => {
+    let ownReads = 0;
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/pods/pod-1/decision-cards') {
+        const { viewerMayRule, viewerReason, viewerIsOwner, allowedValues, ...card } = ownCards[0];
+        return Promise.resolve({ data: { items: [{ ...card, readOnly: true, waitingOn: ['Lily'] }] } });
+      }
+      if (url === failing) {
+        ownReads += 1;
+        return ownReads === 1 ? Promise.reject(new Error('429')) : Promise.resolve({ data: { items: ownCards, hasMore: false } });
+      }
+      if (url === '/api/activity/decision-queue' || url === '/api/activity/decision-waiting') {
+        return Promise.resolve({ data: { items: [], hasMore: false } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    return () => ownReads;
+  };
+
+  test('a decider whose first queue read fails never sees their own card read-only', async () => {
+    const mine = {
+      id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',
+      actorName: 'Sprint impl', title: 'Choose the workspace cutover',
+      options: [{ label: 'Ship the rebuilt workspace' }, { label: 'Keep the legacy chat' }],
+    };
+    const reads = firstReadFails('/api/activity/decision-queue', [mine]);
+    jest.useFakeTimers();
+    try {
+      render(
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/api/pods/pod-1/decision-cards', expect.anything()));
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.queryByTestId('decision-card-waiting')).not.toBeInTheDocument();
+      expect(screen.getByText('Choose one of the following approaches in prose.')).toBeInTheDocument();
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(reads()).toBe(2));
+      expect(await screen.findByRole('button', { name: 'Ship the rebuilt workspace' })).toBeEnabled();
+      expect(screen.queryByTestId('decision-card-waiting')).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('an owner whose first waiting read fails gets the owner\'s card once it answers, never the read-only copy', async () => {
+    const reads = firstReadFails('/api/activity/decision-waiting', [waitingCard]);
+    jest.useFakeTimers();
+    try {
+      render(
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/api/pods/pod-1/decision-cards', expect.anything()));
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.queryByTestId('decision-card-waiting')).not.toBeInTheDocument();
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(reads()).toBe(2));
+      expect(await screen.findByRole('button', { name: 'Close card' })).toBeEnabled();
+      expect(screen.queryByTestId('decision-card-waiting')).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // F709: the viewer's own reads cover the messages they were asked about. A
+  // message loaded later gets a read-only card only once a queue read and a
+  // waiting read have both answered for it; a card already shown stays.
+  test('a message loaded after the first good poll gets a read-only card only once the viewer\'s own reads cover it', async () => {
+    const older = {
+      id: '41', pod_id: 'pod-1', user_id: 'agent-1',
+      user: { username: 'sprint-impl', isBot: true },
+      content: 'An older ask, in prose.',
+      message_type: 'text', created_at: '2026-09-05T11:00:00.000Z',
+    };
+    const mine41 = {
+      id: 'decision-41', kind: 'decision', podId: 'pod-1', messageId: '41',
+      actorName: 'Sprint impl', title: 'Pick the older option',
+      options: [{ label: 'Older A' }, { label: 'Older B' }],
+    };
+    const readOnly41 = { ...mine41, readOnly: true, waitingOn: ['Lily'] };
+    let queueReads = 0;
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-waiting') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-queue') {
+        queueReads += 1;
+        if (queueReads === 2) return Promise.reject(new Error('429'));
+        return Promise.resolve({ data: { items: queueReads >= 3 ? [mine41] : [] } });
+      }
+      if (url === '/api/pods/pod-1/decision-cards') return Promise.resolve({ data: { items: [openReadOnly, readOnly41] } });
+      if (url === '/api/pods/pod-1/hand-backs') return Promise.resolve(planRecord);
+      return Promise.resolve({ data: {} });
+    });
+    jest.useFakeTimers();
+    try {
+      const view = (messages) => (
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter><V2Thread detail={{ ...detail, messages }} /></MemoryRouter>
+        </AuthContext.Provider>
+      );
+      const { rerender } = render(view(detail.messages));
+      // Poll 1 covers message 42 only: its read-only card shows.
+      expect(await screen.findByTestId('decision-card-waiting')).toHaveTextContent('Waiting on Bea Ruiz and Dan to decide.');
+      // The older message loads; poll 2's queue read fails, so nothing covers 41.
+      rerender(view([older, ...detail.messages]));
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(queueReads).toBe(2));
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.getByText('An older ask, in prose.')).toBeInTheDocument();
+      expect(screen.getAllByTestId('decision-card-waiting')).toHaveLength(1);
+      // Poll 3 answers: 41 is the viewer's own card to rule, never the copy.
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(queueReads).toBe(3));
+      expect(await screen.findByRole('button', { name: 'Older A' })).toBeEnabled();
+      expect(screen.getAllByTestId('decision-card-waiting')).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // A poll that throws clears the viewer's own cards, so what their reads
+  // covered goes too: a read-only copy waits for the next good reads.
+  test('after a poll that throws, a read-only card waits for the viewer\'s next good reads', async () => {
+    let queueReads = 0;
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-waiting') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-queue') {
+        queueReads += 1;
+        if (queueReads === 2) return Promise.resolve({ data: { items: [null] } });
+        if (queueReads === 3) return Promise.reject(new Error('429'));
+        return Promise.resolve({ data: { items: [] } });
+      }
+      if (url === '/api/pods/pod-1/decision-cards') return Promise.resolve({ data: { items: [openReadOnly] } });
+      if (url === '/api/pods/pod-1/hand-backs') return Promise.resolve(planRecord);
+      return Promise.resolve({ data: {} });
+    });
+    jest.useFakeTimers();
+    try {
+      render(
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      expect(await screen.findByTestId('decision-card-waiting')).toBeInTheDocument();
+      for (const poll of [2, 3]) {
+        // eslint-disable-next-line no-await-in-loop
+        await act(async () => {
+          jest.advanceTimersByTime(15_000);
+          await Promise.resolve();
+        });
+        // eslint-disable-next-line no-await-in-loop
+        await waitFor(() => expect(queueReads).toBe(poll));
+        // eslint-disable-next-line no-await-in-loop
+        await act(async () => { await Promise.resolve(); });
+      }
+      expect(screen.queryByTestId('decision-card-waiting')).not.toBeInTheDocument();
+      expect(screen.getByText('Choose one of the following approaches in prose.')).toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // A read covers the messages it asked about, not ones that loaded while it
+  // was out.
+  test('a message that loads while the reads are out is not covered by them', async () => {
+    const older = {
+      id: '41', pod_id: 'pod-1', user_id: 'agent-1',
+      user: { username: 'sprint-impl', isBot: true },
+      content: 'An older ask, in prose.',
+      message_type: 'text', created_at: '2026-09-05T11:00:00.000Z',
+    };
+    const readOnly41 = {
+      id: 'decision-41', kind: 'decision', podId: 'pod-1', messageId: '41', actorName: 'Sprint impl',
+      title: 'Pick the older option', options: [{ label: 'Older A' }, { label: 'Older B' }], readOnly: true, waitingOn: ['Lily'],
+    };
+    let release = () => {};
+    const held = new Promise((resolve) => { release = () => resolve({ data: { items: [] } }); });
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-queue' || url === '/api/activity/decision-waiting') return held;
+      if (url === '/api/pods/pod-1/decision-cards') return Promise.resolve({ data: { items: [openReadOnly, readOnly41] } });
+      if (url === '/api/pods/pod-1/hand-backs') return Promise.resolve(planRecord);
+      return Promise.resolve({ data: {} });
+    });
+    const view = (messages) => (
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={{ ...detail, messages }} /></MemoryRouter>
+      </AuthContext.Provider>
+    );
+    const { rerender } = render(view(detail.messages));
+    await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/api/activity/decision-queue', expect.anything()));
+    rerender(view([older, ...detail.messages]));
+    await act(async () => { release(); await Promise.resolve(); });
+    expect(await screen.findByTestId('decision-card-waiting')).toHaveTextContent('Waiting on Bea Ruiz and Dan to decide.');
+    expect(screen.getByText('An older ask, in prose.')).toBeInTheDocument();
+    expect(screen.getAllByTestId('decision-card-waiting')).toHaveLength(1);
+  });
+
+  // F709: someone who reads an agent DM through a pod they share with one of
+  // its agents isn't in it. Their waiting read answers empty (the server's
+  // F709 change), so the open card shows read-only.
+  test('an agent-DM observer sees the open card read-only', async () => {
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue' || url === '/api/activity/decision-waiting'
+        || url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/pods/pod-1/decision-cards') return Promise.resolve({ data: { items: [openReadOnly] } });
+      if (url === '/api/pods/pod-1/hand-backs') return Promise.resolve(planRecord);
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter>
+          <V2Thread detail={{
+            ...detail,
+            pod: { ...detail.pod, type: 'agent-dm' },
+            members: [{ _id: 'agent-1', username: 'sprint-impl', isBot: true }, { _id: 'agent-2', username: 'critic', isBot: true }],
+          }}
+          />
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    const card = await screen.findByTestId('decision-card');
+    expect(within(card).getByTestId('decision-card-waiting')).toHaveTextContent('Waiting on Bea Ruiz and Dan to decide.');
+    expect(within(card).queryByRole('button')).toBeNull();
+  });
+
+  // F709 next to F655: the owner's card from decision-waiting (disabled
+  // choices, the owner's close) wins over the read-only copy of the same card
+  // that the pod-wide open-card read also returns.
+  test('an owner\'s waiting card wins over the read-only copy of the same card', async () => {
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-waiting') return Promise.resolve({ data: { items: [waitingCard], hasMore: false } });
+      if (url === '/api/pods/pod-1/decision-cards') {
+        const { viewerMayRule, viewerReason, viewerIsOwner, ...card } = waitingCard;
+        return Promise.resolve({ data: { items: [{ ...card, readOnly: true, waitingOn: ['Bea'] }] } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    const card = await screen.findByTestId('decision-card');
+    expect(await within(card).findByRole('button', { name: 'Close card' })).toBeEnabled();
+    expect(within(card).getByRole('button', { name: 'Merge' })).toBeDisabled();
+    expect(within(card).queryByTestId('decision-card-waiting')).toBeNull();
+    expect(screen.getAllByTestId('decision-card')).toHaveLength(1);
+  });
 
   // The two reads are separate facts: a failed queue read never discards a
   // waiting card that was read, and a failed waiting read never drops the one

@@ -1114,8 +1114,8 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     expect(thread).toContain('loadedMessageIdsRef.current = [...new Set(messages');
     // Open cards update only from a read that succeeded, each read on its own
     // (the queue, and the owner's waiting cards, F655).
-    expect(thread).toContain('if (queueData) setQueueDecisions(');
-    expect(thread).toContain('if (waitingData) setWaitingDecisions(');
+    expect(thread).toMatch(/if \(queueData\) \{?\s*setQueueDecisions\(/);
+    expect(thread).toMatch(/if \(waitingData\) \{?\s*setWaitingDecisions\(/);
     expect(thread).toContain('settledDecisionByMessageId');
   });
 

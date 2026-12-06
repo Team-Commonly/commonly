@@ -5,6 +5,7 @@ import { useV2Api } from '../hooks/useV2Api';
 import { useV2Confirm } from '../hooks/useV2Confirm';
 import { notifyAttentionChanged } from '../hooks/useV2PodAttention';
 import { renderPlainWithMentions } from './V2MentionChip';
+import { nameList } from '../utils/nameList';
 
 export interface V2DecisionOption {
   label: string;
@@ -84,6 +85,16 @@ export interface V2DecisionCardData {
   readStartedAt?: number;
   /** What the card decides; a hand-back card's close withdraws the hand-back. */
   subject?: { type?: string; id?: string; stage?: string };
+  /**
+   * F709: an open card for someone who can't rule it (a hand-back's
+   * requester). It shows who it waits on in place of the choices.
+   */
+  readOnly?: boolean;
+  /**
+   * F709: the names of the people it waits on. Empty when nobody is named (every
+   * decider left, or none were): the line then says only that nobody has decided.
+   */
+  waitingOn?: string[];
 }
 
 export interface V2DecisionRuling {
@@ -301,7 +312,7 @@ interface V2DecisionCardProps {
  * shows the standing ruling rather than inviting a second choice.
  */
 const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const api = useV2Api();
   const [ruling, setRuling] = useState<V2DecisionRuling | null>(decision.ruling || null);
   // A card the thread learns is ruled (another tab, a later poll) settles too.
@@ -521,7 +532,16 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
         <p className="v2-decision-card__settled" role="status">{t('activity.decision.withdrawnClosing')}</p>
       )}
       {history}
-      {!ruling && !closed && !closePending && (
+      {!ruling && !closed && !closePending && decision.readOnly && (
+        <p className="v2-decision-card__waiting" role="status" data-testid="decision-card-waiting">
+          {decision.waitingOn?.length
+            ? t('activity.decision.waitingOn', {
+              names: nameList(decision.waitingOn, i18n.resolvedLanguage || i18n.language || 'en'),
+            })
+            : t('activity.decision.notDecided')}
+        </p>
+      )}
+      {!ruling && !closed && !closePending && !decision.readOnly && (
         <div className="v2-decision-card__options">
           {waitsOnTeammate && (
             <p id={waitingId} className="v2-decision-card__waiting" role="status">
