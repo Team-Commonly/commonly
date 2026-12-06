@@ -35,7 +35,8 @@ const KNOWN_CODE_EXPRESSIONS = new Set([
   'backend/services/hostedMcpToolDefinitions.ts: code',
   // tools/list's forwarded code, already thrown elsewhere.
   'backend/services/hostedMcpToolDefinitions.ts: reason',
-  // The approved-call rethrow of a code already recorded.
+  // The approved-call rethrow of a code already recorded, and recordCall's
+  // reason from safeReason, or APPROVAL_OUTCOME_UNKNOWN: both read below.
   'backend/services/toolBrokerService.ts: reason',
   // GRANT_OWNER_MESSAGES keys.
   'backend/services/roomGrantService.ts: refusal',
@@ -57,7 +58,14 @@ const KNOWN_CODE_EXPRESSIONS = new Set([
   // recordCall's reason: the upstream tool error literal, or no reason on success.
   "backend/services/toolBrokerService.ts: upstreamToolError ? 'upstream_tool_error' : undefined",
   // recordCall's reason: the `const code =` just above, its literals read.
+  // Keyed by file, so a later `code` in this file passes on this entry too.
   'backend/services/toolBrokerService.ts: code',
+  // A closing approval's own trail row: selfTrailedReason's two codes, both
+  // read; a broker code already on the row; and the expired or declined
+  // refusal, the literals of its `const refusal =` read.
+  'backend/services/approvalActionService.ts: reason',
+  'backend/services/approvalActionService.ts: row.toolCallCode',
+  'backend/services/approvalActionService.ts: refusal',
 ]);
 
 // Error classes a call can let through with a plain `code` field, which
@@ -72,8 +80,13 @@ const backendSources = (dir: string): string[] => fs.readdirSync(path.join(ROOT,
   });
 
 const THROWN = /new\s+(?:RoomGrantError|SeatPushError|HostedMcpCredentialError)\(/g;
-// The broker's call record: its fifth argument is the reason the trail shows.
-const RECORDED = /(?<![\w.])recordCall\(/g;
+// Calls that write a trail row, and which argument holds the reason it shows.
+const TRAIL_WRITES: Array<[RegExp, number]> = [
+  // The broker's call record.
+  [/(?<![\w.])recordCall\(/g, 4],
+  // The row a closing approval writes itself (approvalActionService).
+  [/(?<![\w.])recordToolCallDecision\(/g, 2],
+];
 
 /** Where a quoted string that opens at `from` closes, past escapes; -1 if it never does. */
 const closingQuote = (source: string, from: number): number => {
@@ -146,9 +159,9 @@ const scan = () => {
     callArguments(source, THROWN).forEach(({ at, args }) => {
       if (args[0]) readCode(file, args[0], source.slice(0, at), codes, unknownExpressions);
     });
-    callArguments(source, RECORDED).forEach(({ at, args }) => {
-      if (args[4]) readCode(file, args[4], source.slice(0, at), codes, unknownExpressions);
-    });
+    TRAIL_WRITES.forEach(([call, reasonAt]) => callArguments(source, call).forEach(({ at, args }) => {
+      if (args[reasonAt]) readCode(file, args[reasonAt], source.slice(0, at), codes, unknownExpressions);
+    }));
   });
   const add = (list: string[]) => list.forEach((code) => codes.add(code));
   // The code an approved call ends under when its write may have landed.
@@ -192,6 +205,7 @@ describe('every code a call can record has a trail label (F707)', () => {
       'grant_owner_deleted', 'tool_drift', 'hosted_no_shared_owner', 'connection_owner_banned',
       'outsider_grant_pod_bridged', 'grant_broker_unconfined', 'pr_attribution_trailer', 'github_repository_required',
       'connector_secret_not_found', 'approval_outcome_unknown', 'broker_error', 'upstream_tool_error', 'approval_card_refused',
+      'approval_declined',
     ].forEach((code) => expect(codes).toContain(code));
     expect(labelled.size).toBeGreaterThan(60);
   });
