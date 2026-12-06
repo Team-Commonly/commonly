@@ -9,6 +9,7 @@
 // consent is per (agent, pod): the owner's `workSharing` on that pod's
 // installation. This module holds the rules the write route, the report, the
 // pod read and the wrapper's projection all share, so none restates them.
+import mongoose from 'mongoose';
 import { AgentInstallation } from '../models/AgentRegistry';
 import AgentRuntimeObservation from '../models/AgentRuntimeObservation';
 import { IDENTITY_COLLATION } from './agentInstallationIdentity';
@@ -133,15 +134,22 @@ export const normalizeWorkReport = (raw: unknown): WorkReport | null => {
  * work. Null means refuse (ADR-038 §4).
  */
 export const workSharingForReport = async (
-  agentName: string, instanceId: string, podId: unknown,
+  agentName: unknown, instanceId: unknown, podId: unknown,
 ): Promise<'branch' | 'files' | null> => {
+  // Only plain strings reach the queries. The route checks these as well, but
+  // an operator object here would turn a lookup into a match-anything query.
+  if (typeof agentName !== 'string' || !agentName || typeof instanceId !== 'string' || !instanceId
+    || typeof podId !== 'string' || !mongoose.isValidObjectId(podId)) return null;
+  const name = String(agentName).toLowerCase();
+  const instance = String(instanceId);
+  const podKey = String(podId);
   const [installation, pod] = await Promise.all([
     AgentInstallation.findOne({
-      agentName: agentName.toLowerCase(), podId, status: 'active',
-      ...(instanceId === 'default' ? { instanceId: { $in: ['default', null] } } : { instanceId }),
+      agentName: name, podId: podKey, status: 'active',
+      ...(instance === 'default' ? { instanceId: { $in: ['default', null] } } : { instanceId: instance }),
     }).collation(IDENTITY_COLLATION).select('workSharing')
       .lean() as Promise<{ workSharing?: { mode?: string } } | null>,
-    Pod.findById(podId).select('type publicRead communityListed joinPolicy').lean(),
+    Pod.findById(podKey).select('type publicRead communityListed joinPolicy').lean(),
   ]);
   const mode = installation?.workSharing?.mode;
   if (!installation || !sharesWork(mode) || !podCarriesWork(pod)) return null;

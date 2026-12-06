@@ -35,7 +35,7 @@ const AgentCredential = require('../../models/AgentCredential');
 const Observation = require('../../models/AgentRuntimeObservation');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const { hash } = require('../../utils/secret');
-const { normalizeWorkReport, WORK_RECORD_TTL_MS } = require('../../services/agentWorkState');
+const { normalizeWorkReport, workSharingForReport, WORK_RECORD_TTL_MS } = require('../../services/agentWorkState');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
 
 describe('where each agent is working (ADR-038 phase 1, F657)', () => {
@@ -508,6 +508,21 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       await AgentInstallation.updateOne({ podId: open._id }, { $set: { workSharing: consent(alice) } });
 
       expect((await assigned()).workSharing).toEqual({ [String(pod._id)]: 'branch' });
+    });
+  });
+
+  describe('the consent lookup', () => {
+    // An operator object as the pod, the agent or the instance finds nothing,
+    // where a query built from it would match any consented installation.
+    test('takes only plain strings', async () => {
+      const { alice, claude, pod } = await team();
+      await AgentInstallation.updateOne({ podId: pod._id }, { $set: { workSharing: consent(alice) } });
+
+      expect(await workSharingForReport(claude.name, 'default', String(pod._id))).toBe('files');
+      expect(await workSharingForReport(claude.name, 'default', { $ne: null })).toBeNull();
+      expect(await workSharingForReport(claude.name, { $ne: 'nobody' }, String(pod._id))).toBeNull();
+      expect(await workSharingForReport({ $ne: 'nobody' }, 'default', String(pod._id))).toBeNull();
+      expect(await workSharingForReport(claude.name, 'default', 'not-an-id')).toBeNull();
     });
   });
 
