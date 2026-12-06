@@ -269,6 +269,8 @@ describe('before a run', () => {
     expect(await statusOf(next)).toBe('open');
     const late = await AttentionItem.findOne({ 'source.id': 'cap-agent:default:2030-01-01' }).lean();
     expect(late.status).toBe('resolved');
+    // A row closed as soon as it's written sends no email for an item Activity hides.
+    expect(sendNeedsYouEmail).not.toHaveBeenCalled();
   });
 
   test('a late write closes its own row even when the next day\'s row is already handled', async () => {
@@ -282,6 +284,7 @@ describe('before a run', () => {
     });
     const late = await AttentionItem.findOne({ 'source.id': 'cap-agent:default:2030-01-01' }).lean();
     expect(late.status).toBe('resolved');
+    expect(sendNeedsYouEmail).not.toHaveBeenCalled();
   });
 
   test('a hit that finishes after a later one leaves the row in the later hit\'s pod', async () => {
@@ -289,11 +292,18 @@ describe('before a run', () => {
       podId: where._id, podName: name, sourceId: 'cap-agent:default:2030-01-01',
       recipientUserId: owner._id, title: 'Ledger stopped at its daily spend cap', detail: name, actorName: 'Ledger',
     });
-    // The first hit's email is still going out when a later hit lands in the
-    // other pod.
-    sendNeedsYouEmail.mockImplementationOnce(async () => {
-      await new Promise((resolve) => { setTimeout(resolve, 5); });
-      await hit(elsewhere, 'Another pod');
+    // The first hit has written its row but not yet set its pod when a later
+    // hit lands in the other pod.
+    const realUpdateOne = AttentionItem.updateOne.bind(AttentionItem);
+    let raced = false;
+    jest.spyOn(AttentionItem, 'updateOne').mockImplementation(async (...args) => {
+      const out = await realUpdateOne(...args);
+      if (!raced && args[2] && args[2].upsert) {
+        raced = true;
+        await new Promise((resolve) => { setTimeout(resolve, 5); });
+        await hit(elsewhere, 'Another pod');
+      }
+      return out;
     });
     await hit(pod, 'Spend cap test');
     const row = await AttentionItem.findOne({ 'source.id': 'cap-agent:default:2030-01-01' }).lean();
