@@ -67,6 +67,48 @@ describe('attention rows carry their server-written text as keys (F704)', () => 
     expectEnParity(inserted());
   });
 
+  // F721: a live PG row carries only user_id, so the title used to read the
+  // person's handle while the Needs you chip beside it read their display name.
+  // The author now resolves the way chat names them.
+  const lastInsert = () => mockUpdateOne.mock.calls.at(-1)[1].$setOnInsert;
+  const mention = (id, userId) => AttentionItemService.recordMentionedUsers({
+    id, podId: 'pod-1', userId, content: '@sam please review',
+  });
+  const ada = { _id: 'owner', username: 'ada', displayName: 'Ada Lovelace', isBot: false };
+
+  it('a mention from a person reads their display name, or their handle if they chose none', async () => {
+    mockPodFindById.mockReturnValue(pod(['owner', 'sam']));
+    mockUserFind.mockReturnValue(humans('owner', 'sam'));
+    mockUserFindById.mockReturnValue(chain(ada));
+
+    await mention(45, 'owner');
+    expect(inserted()).toMatchObject({
+      title: 'Ada Lovelace mentioned you', actorName: 'Ada Lovelace', actorUserId: 'owner',
+      i18n: { title: { key: 'mentioned', params: { name: 'Ada Lovelace' } } },
+    });
+    expectEnParity(inserted());
+
+    mockUserFindById.mockReturnValue(chain({ _id: 'owner', username: 'ada', isBot: false }));
+    await mention(46, 'owner');
+    expect(lastInsert()).toMatchObject({ title: 'ada mentioned you', actorName: 'ada' });
+  });
+
+  it('a mention from an agent reads its display name, and a populated author\'s handle isn\'t used', async () => {
+    mockPodFindById.mockReturnValue(pod(['owner', 'sam']));
+    mockUserFind.mockReturnValue(humans('owner', 'sam'));
+    mockUserFindById.mockReturnValue(chain({
+      _id: 'scout', username: 'openclaw-scout', displayName: 'ignored', isBot: true,
+      botMetadata: { displayName: 'Scout' },
+    }));
+
+    await mention(47, 'scout');
+    expect(inserted()).toMatchObject({ title: 'Scout mentioned you', actorName: 'Scout' });
+
+    mockUserFindById.mockReturnValue(chain(ada));
+    await mention(48, { _id: 'owner', username: 'ada' });
+    expect(lastInsert()).toMatchObject({ title: 'Ada Lovelace mentioned you' });
+  });
+
   // An author the server can't name is a sentence of its own, never the
   // English "Someone" stored as a name; a person really named Someone keeps it.
   it('a mention whose author can\'t be read is keyed as unnamed; one named Someone keeps the name', async () => {

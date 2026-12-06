@@ -77,7 +77,7 @@ describe('attentionItemService', () => {
       { _id: 'owner', username: 'owner', isBot: false },
       { _id: 'sam', username: 'Sam', isBot: false },
     ]));
-    mockUserFindById.mockReturnValue(chain({ _id: 'owner', username: 'ada', botMetadata: { displayName: 'Ada Lovelace' } }));
+    mockUserFindById.mockReturnValue(chain({ _id: 'owner', username: 'ada', displayName: 'Ada Lovelace', isBot: false }));
     await AttentionItemService.recordMentionedUsers({ id: 43, pod_id: 'pod-1', user_id: 'owner', content: '@sam one more' });
     expect(mockUserFindById).toHaveBeenCalledWith('owner');
     expect(mockUpdateOne.mock.calls[0][1].$setOnInsert).toMatchObject({ title: 'Ada Lovelace mentioned you', actorName: 'Ada Lovelace' });
