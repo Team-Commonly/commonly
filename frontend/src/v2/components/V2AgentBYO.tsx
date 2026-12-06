@@ -670,6 +670,11 @@ const V2AgentBYO: React.FC = () => {
   // The page's first read of the person's computers has answered: until then
   // an empty list means "not read yet", not "no computer".
   const [machinesRead, setMachinesRead] = useState(false);
+  // F642: the page's LATEST read of the computer list answered. A pod change
+  // reads the list again; while that read is out, or once it fails, the
+  // keep-running block doesn't show on the older empty list, since a computer
+  // may have been added since. machinesRead stays true for the setup watch.
+  const [machinesCurrent, setMachinesCurrent] = useState(false);
   // The add-a-computer block, while it is in the page.
   const [addComputerEl, setAddComputerEl] = useState<HTMLDivElement | null>(null);
   // F642: the keep-running block, which carries the same line on the result page.
@@ -896,10 +901,14 @@ const V2AgentBYO: React.FC = () => {
   // A card's name is the lookup's base only while the card is on screen.
   // Once the person goes back to the start, the runner names the install.
   // Any other link keeps its ?name= prefill as before.
-  const namePrefill = prefill.fromCard && !onCardStart ? '' : prefill.name;
+  // F642: On my computer from the keep-running block starts a NEW agent, as its
+  // copy says, on a reconnect link too: the page drops the link's name and asks
+  // for an unused one. The fold's On my computer keeps the link's agent.
+  const [freshSetup, setFreshSetup] = useState(false);
+  const namePrefill = freshSetup || (prefill.fromCard && !onCardStart) ? '' : prefill.name;
   useEffect(() => {
     if (!choicesKnown) return undefined;
-    if (prefill.reconnect && prefill.name) {
+    if (prefill.reconnect && prefill.name && !freshSetup) {
       setNamesReady(true);
       return undefined;
     }
@@ -937,8 +946,8 @@ const V2AgentBYO: React.FC = () => {
       })
       .catch(() => { if (!cancelled) setNameLookupError(true); });
     return () => { cancelled = true; };
-  }, [api, choicesKnown, defaultAgentName, heldNameLink, mode, namePrefill, nameLookupRetry, nameTouched, personaCard, podId,
-    prefill.reconnect, prefill.name]);
+  }, [api, choicesKnown, defaultAgentName, freshSetup, heldNameLink, mode, namePrefill, nameLookupRetry, nameTouched,
+    personaCard, podId, prefill.reconnect, prefill.name]);
   const [placed, setPlaced] = useState<{ agentName: string; instanceId: string; machineId: string; machineName: string; harness: string } | null>(null);
   const [placedState, setPlacedState] = useState<'waiting' | 'running' | 'slow'>('waiting');
   // F458: running, but its harness reported signed out, so it can't answer yet:
@@ -1242,6 +1251,7 @@ const V2AgentBYO: React.FC = () => {
   // the picker matters more than the mode cards if only one can load.
   useEffect(() => {
     let cancelled = false;
+    setMachinesCurrent(false);
     (async () => {
       try {
         const data = await api.get<V2Pod[]>('/api/pods');
@@ -1311,6 +1321,7 @@ const V2AgentBYO: React.FC = () => {
         if (cancelled) return;
         machinesReadRef.current = true;
         setMachinesRead(true);
+        setMachinesCurrent(true);
         if (Array.isArray(machineList?.machines) && machineList.machines.length > 0) {
           setMachines(machineList.machines);
           setMachineId((prev) => prev || defaultMachine(machineList.machines)?.machineId || '');
@@ -2086,11 +2097,12 @@ const V2AgentBYO: React.FC = () => {
   // listener is green, the result leads with the same setup line the CLI prints
   // from npx. Someone who already added a computer places the agent there
   // instead, so they get no second setup line.
-  // machinesRead: an empty list means no computer only once the list was read.
-  // A reconnect can go green before the first read answers, and a failed read
-  // never answers at all; either way, no block for someone who has a computer.
+  // machinesCurrent: an empty list means no computer only once the latest read
+  // answered. A reconnect can go green before it does, a pod change reads
+  // again, and a failed read never answers at all; in each case, no block for
+  // someone who may have a computer.
   const showKeepRunning = Boolean(issued) && listenerAvailable && listenState === 'listening'
-    && machinesRead && machines.length === 0;
+    && machinesCurrent && machines.length === 0;
   // Once the block has shown and a computer arrives, the block goes; its next
   // step (On my computer) takes its place, not the closed Other ways fold.
   const [keepRunningSeen, setKeepRunningSeen] = useState(false);
@@ -2249,6 +2261,23 @@ const V2AgentBYO: React.FC = () => {
       className="v2-byo__secondary"
       data-testid="byo-result-on-my-computer"
       onClick={() => { setIssued(null); chooseMode('machine'); }}
+    >
+      {t('agentByo.mode.machine')}
+    </button>
+  );
+  // The keep-running block's next step: a new agent under an unused name.
+  const newAgentOnMyComputerAction = (
+    <button
+      type="button"
+      className="v2-byo__secondary"
+      data-testid="byo-result-on-my-computer"
+      onClick={() => {
+        setIssued(null);
+        setFreshSetup(true);
+        setNameTouched(false);
+        lastSuggestedName.current = null;
+        chooseMode('machine');
+      }}
     >
       {t('agentByo.mode.machine')}
     </button>
@@ -3142,7 +3171,7 @@ const V2AgentBYO: React.FC = () => {
             <div className="v2-byo__snippet" data-testid="byo-keep-running-added">
               <h3 className="v2-byo__snippet-head">{t('agentByo.keepRunning.addedTitle')}</h3>
               <p className="v2-byo__needs">{t('agentByo.keepRunning.addedBody', { name: issued.agentName })}</p>
-              {onMyComputerAction}
+              {newAgentOnMyComputerAction}
             </div>
           )}
 

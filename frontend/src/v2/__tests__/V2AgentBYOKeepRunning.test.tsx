@@ -245,6 +245,103 @@ describe('Keep an agent running on this computer', () => {
     }
   });
 
+  // A pod change reads the computer list again. Until that read answers, the
+  // earlier empty list may be out of date (a computer added since), so the
+  // block waits; a failed read never shows it.
+  test.each(['delayed', 'failed'])('after an empty read, a %s read for a new pod keeps the block away', async (kind) => {
+    jest.useFakeTimers();
+    setUserAgent(MAC);
+    const listOk = axios.get.getMockImplementation();
+    let machineReads = 0;
+    let answer;
+    axios.get.mockImplementation((url) => {
+      if (url === '/api/pods') {
+        return Promise.resolve({ data: [
+          { _id: 'p1', name: 'Workspace', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } },
+          { _id: 'p2', name: 'Launch', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } },
+        ] });
+      }
+      if (url === '/api/machines') {
+        machineReads += 1;
+        if (machineReads === 1) return listOk(url);
+        if (kind === 'failed') return Promise.reject(new Error('offline'));
+        return new Promise((resolve) => { answer = resolve; });
+      }
+      return listOk(url);
+    });
+    axios.post
+      .mockResolvedValueOnce({ data: { ok: true } })
+      .mockResolvedValueOnce({ data: { token: 'cm_agent_test_token' } });
+    render(
+      <AuthContext.Provider value={authValue}>
+        <MemoryRouter><V2AgentBYO /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    fireEvent.click(await screen.findByTestId('byo-mode-byo'));
+    await waitFor(() => expect(machineReads).toBe(1));
+    fireEvent.change(screen.getByRole('combobox', { name: /pod it joins/i }), { target: { value: 'p2' } });
+    await waitFor(() => expect(machineReads).toBe(2));
+    const install = await screen.findByRole('button', { name: /^Get my connect command/ });
+    await waitFor(() => expect(install).toBeEnabled());
+    fireEvent.click(install);
+    await screen.findByTestId('byo-listen');
+    await goGreen();
+    expect(screen.queryByTestId('byo-keep-running')).toBeNull();
+    if (kind === 'delayed') {
+      // Once the new pod's read answers empty, the block shows.
+      await act(async () => { answer({ data: { machines: [], offlineAfterMs: 90000 } }); });
+      expect(screen.getByTestId('byo-keep-running')).toBeInTheDocument();
+    }
+  });
+
+  // The block's copy promises a NEW agent. On a reconnect link the page holds
+  // the link's agent's name, so its On my computer asks for an unused name
+  // instead of placing the agent the link names.
+  test('on a reconnect link, the added block\'s On my computer starts a new agent under an unused name', async () => {
+    jest.useFakeTimers();
+    setUserAgent(MAC);
+    const listOk = axios.get.getMockImplementation();
+    axios.get.mockImplementation((url) => {
+      if (url === '/api/registry/pods/p1/agents') {
+        return Promise.resolve({ data: { agents: [{ name: 'sam-claude', instanceId: 'default', installedBy: 'u1',
+          runtime: { runtimeType: 'webhook' }, connection: { state: 'revoked', lastSeenAt: null } }] } });
+      }
+      if (url.startsWith('/api/registry/agents/next-free-name?')) {
+        const base = new URLSearchParams(url.split('?')[1]).get('base');
+        return Promise.resolve({ data: { name: `${base}-2` } });
+      }
+      return listOk(url);
+    });
+    axios.post.mockResolvedValue({ data: { token: 'cm_agent_test_token' } });
+    const path = '/v2/agents/byo?pod=p1&name=sam-claude&reconnect=1';
+    window.history.pushState({}, '', path);
+    try {
+      render(
+        <AuthContext.Provider value={authValue}>
+          <MemoryRouter initialEntries={[path]}><V2AgentBYO /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Reconnect' }, { timeout: 5000 }));
+      await screen.findByTestId('byo-listen');
+      await goGreen();
+      await act(async () => { fireEvent.click(within(screen.getByTestId('byo-keep-running')).getByRole('button', { name: 'Copy' })); });
+      await arrive();
+      const asked = axios.get.mock.calls.length;
+      await act(async () => {
+        fireEvent.click(within(screen.getByTestId('byo-keep-running-added')).getByTestId('byo-result-on-my-computer'));
+      });
+      await waitFor(() => expect(screen.getByPlaceholderText('my-mcp-agent')).not.toHaveValue('sam-claude'));
+      const lookups = axios.get.mock.calls.slice(asked).map(([url]) => url)
+        .filter((url) => url.startsWith('/api/registry/agents/next-free-name?'));
+      expect(lookups.length).toBeGreaterThan(0);
+      expect(lookups.every((url) => !url.includes('base=sam-claude'))).toBe(true);
+      expect(screen.getByPlaceholderText('my-mcp-agent').value).toMatch(/-2$/);
+    } finally {
+      window.history.pushState({}, '', '/');
+      axios.post.mockReset();
+    }
+  });
+
   test('zh-CN reads in Chinese', async () => {
     jest.useFakeTimers();
     setUserAgent(MAC);
