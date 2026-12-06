@@ -1085,6 +1085,11 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     expect(ruleBody(v2, '.v2-decision-card__options')).toContain('gap: 12px');
     expect(ruleBody(v2, '.v2-decision-card__option')).toContain('display: grid');
     expect(ruleBody(v2, '.v2-decision-card__option')).toContain('gap: 4px');
+    // F655: a choice the viewer can't make (an owner waiting on a teammate, or a
+    // reason still owed) must not look like a live button.
+    const disabledChoice = ruleBody(v2, '.v2-root button.v2-decision-card__choice:disabled');
+    expect(disabledChoice).toContain('opacity: 0.45');
+    expect(disabledChoice).toContain('cursor: not-allowed');
     // Hand-back cards (ADR-037): long record text wraps inside the card, and
     // the reason editor can shrink with it.
     const handBack = ruleBody(v2, '.v2-decision-card__handback');

@@ -4413,6 +4413,13 @@ body.modern-ui.v2-canvas {
 .v2-root button.v2-decision-card__choice:hover:not(:disabled),
 .v2-root button.v2-decision-card__other:hover:not(:disabled) { background: var(--v2-surface-hover); }
 .v2-root button.v2-decision-card__choice--primary:hover:not(:disabled) { background: var(--v2-accent-strong); }
+/* F655: a choice this viewer can't make yet (their own agent's work waits on a
+   teammate, or a reason is still owed) reads as unavailable, not as a live button. */
+.v2-root button.v2-decision-card__other:disabled,
+.v2-root button.v2-decision-card__choice:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 
 .v2-decision-card__option-description {
   color: var(--v2-text-secondary);
