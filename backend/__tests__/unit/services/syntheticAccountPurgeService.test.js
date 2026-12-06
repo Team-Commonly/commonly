@@ -200,10 +200,11 @@ describe('syntheticAccountPurgeService', () => {
     expect(again.accounts).toHaveLength(0);
   });
 
-  // F714: an agent's spend-cap row is its one row for the day, moved to
-  // whichever pod the last cap hit was in. Deleting it would send that day's
-  // email again, so the purge keeps it, as the cascade does.
-  it('keeps an agent\'s spend-cap row in a purged pod, in the dry-run count too', async () => {
+  // F714: the pod pass follows the cascade's rule and skips spend-cap rows.
+  // (The only writer addresses one to the agent's installer, and a purged pod
+  // has only the account's own installs, so in practice its row goes with the
+  // account's own rows; this pins the pod pass alone.)
+  it('its pod pass skips a spend-cap row, in the dry-run count too', async () => {
     const { pod } = await syntheticAccount();
     const before = await purgeSyntheticAccounts({ apply: false, now: NOW, pool: fakePool() });
     await AttentionItem.collection.insertOne({

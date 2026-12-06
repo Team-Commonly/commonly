@@ -18,8 +18,8 @@ import { withAdminUserMutationLock } from './adminUserMutationService';
  *                             cover (tasks, agent events/runs, approvals,
  *                             first-message and silence marks, PG message
  *                             claims). Attention rows are removed here too,
- *                             before the cascade, except an agent's spend-cap
- *                             row, which the cascade keeps as well (F714). The
+ *                             before the cascade, except spend-cap rows, which
+ *                             the cascade keeps as well (F714). The
  *                             cascade also deletes the pod's decision cards and
  *                             hand-backs; the dry-run tally doesn't count those
  *                             two.
@@ -252,8 +252,8 @@ const purgeSyntheticAccountsUnlocked = async (
       await remove('agentevents', AgentEvent, { podId });
       await remove('agentruns', AgentRun, { podId });
       await remove('approvalactions', ApprovalAction, { podId });
-      // An agent's spend-cap row stays, as in the cascade: it is the agent's one
-      // row for the day, and deleting it would send that day's email again.
+      // Spend-cap rows follow the cascade's rule, so the two paths agree. One
+      // addressed to this account goes below, with the account's own rows.
       await remove('attentionitems', AttentionItem, { podId, 'source.type': { $ne: 'spend_cap' } });
       await remove('podmemberfirstmessages', PodMemberFirstMessage, { podId });
       await remove('onboardingsilenceepisodes', OnboardingSilenceEpisode, { podId });

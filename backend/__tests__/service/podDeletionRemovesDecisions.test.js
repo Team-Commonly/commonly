@@ -41,7 +41,8 @@ const addRecords = async (pod) => {
     source: { type: 'message', id: `msg_${pod._id}` },
   });
   await pool.query(
-    `INSERT INTO hand_backs (id, pod_id, author_agent_user_id, agent_name, instance_id, asked, reviewer_user_id, plan, status)
+    `INSERT INTO hand_backs
+       (id, pod_id, author_agent_user_id, agent_name, instance_id, asked, reviewer_user_id, plan, status)
      VALUES ($1, $2, 'agent-1', 'scribe', 'default', '{}', 'reviewer-1', '{}', 'plan_sent')`,
     [`hb-${pod._id}`, String(pod._id)],
   );
@@ -49,7 +50,9 @@ const addRecords = async (pod) => {
 const countFor = async (pod) => ({
   decisions: await DecisionRequest.countDocuments({ podId: pod._id }),
   attention: await AttentionItem.countDocuments({ podId: pod._id }),
-  handBacks: Number((await pool.query('SELECT COUNT(*) AS n FROM hand_backs WHERE pod_id = $1', [String(pod._id)])).rows[0].n),
+  handBacks: Number(
+    (await pool.query('SELECT COUNT(*) AS n FROM hand_backs WHERE pod_id = $1', [String(pod._id)])).rows[0].n,
+  ),
 });
 
 describe('deleting a pod removes its decision records (F714)', () => {
@@ -75,8 +78,8 @@ describe('deleting a pod removes its decision records (F714)', () => {
     expect(await countFor(kept)).toEqual({ decisions: 2, attention: 2, handBacks: 1 });
   });
 
-  // The agent's one spend-cap row for the day moves between pods, and its
-  // email goes out only on first write: deleting it would send it again.
+  // A hosted agent's one spend-cap row for the day moves between pods, and
+  // its email goes out only on first write: deleting it would send it again.
   test('an agent\'s spend-cap row stays', async () => {
     const doomed = await makePod('Doomed');
     await AttentionItem.collection.insertOne({

@@ -20,7 +20,8 @@ real('a deleted pod\'s hand-back records on real PostgreSQL (F714)', () => {
   let pool;
   let deleteForPod;
   const addRecord = (id, podId) => pool.query(
-    `INSERT INTO hand_backs (id, pod_id, author_agent_user_id, agent_name, instance_id, asked, reviewer_user_id, plan, status)
+    `INSERT INTO hand_backs
+       (id, pod_id, author_agent_user_id, agent_name, instance_id, asked, reviewer_user_id, plan, status)
      VALUES ($1, $2, 'agent-1', 'scribe', 'default', '{}', 'reviewer-1', '{}', 'plan_sent')`,
     [id, podId],
   );

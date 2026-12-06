@@ -70,10 +70,10 @@ export const deletePodCascade = async (podId: string): Promise<void> => {
     ExternalLink.deleteMany({ podId }),
     // F714: its decision cards, the attention rows they and its messages
     // raised, and its hand-back records. Left behind, they outlived the pod
-    // with nothing that could show or close them. A spend-cap row stays: it is
-    // the agent's one row for the day, moved to whichever pod the last cap hit
-    // was in, and its email goes out only when it is first written, so
-    // deleting it would send that day's cap email again.
+    // with nothing that could show or close them. A spend-cap row stays: a
+    // hosted agent has one a day, moved to whichever pod the last cap hit was
+    // in, and its email goes out only when it is first written, so deleting it
+    // would send that day's cap email again.
     DecisionRequest.deleteMany({ podId }),
     AttentionItem.deleteMany({ podId, 'source.type': { $ne: 'spend_cap' } }),
     handBackRepository.deleteForPod(String(podId)),
