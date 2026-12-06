@@ -387,6 +387,43 @@ describe('performRun', () => {
       expect(workPosts(observe)).toEqual([]);
     });
 
+    // The daemon stops a seat whose list on disk shares more than the owner
+    // allows. SIGTERM lets the turn finish, so the stop itself has to close
+    // sharing: no read starts after it, and a read already running posts
+    // nothing.
+    test('a seat told to stop starts no read after its turn', async () => {
+      let finishTurn;
+      const turnDone = new Promise((resolve) => { finishTurn = resolve; });
+      const read = jest.fn(async () => ({ work: { repo: 'github.com/team/app', paths: ['a.ts'], pathsTruncated: false } }));
+      const { stop, observe, spawn } = runWith({
+        workSharing: { 'pod-abc': 'files' }, read,
+        spawnImpl: async (_prompt, ctx) => {
+          await ctx.onSpawn?.({ model: 'm', effort: null });
+          await turnDone;
+          return { text: 'done' };
+        },
+      });
+      await drainMicrotasks();
+      expect(spawn).toHaveBeenCalledTimes(1);
+      stop();
+      finishTurn();
+      await drainMicrotasks();
+      expect(read).not.toHaveBeenCalled();
+      expect(workPosts(observe)).toEqual([]);
+    });
+
+    test('a seat told to stop while its read runs posts nothing', async () => {
+      let finishRead;
+      const read = jest.fn(() => new Promise((resolve) => { finishRead = resolve; }));
+      const { stop, observe } = runWith({ workSharing: { 'pod-abc': 'files' }, read });
+      await drainMicrotasks();
+      expect(read).toHaveBeenCalledTimes(1);
+      stop();
+      finishRead({ work: { repo: 'github.com/team/app', paths: ['a.ts'], pathsTruncated: false } });
+      await drainMicrotasks();
+      expect(workPosts(observe)).toEqual([]);
+    });
+
     test('a read that never finishes holds neither the reply nor the ack', async () => {
       const read = jest.fn(() => new Promise(() => {}));
       const { stop, mockPost } = runWith({ workSharing: { 'pod-abc': 'files' }, read });

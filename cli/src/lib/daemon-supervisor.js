@@ -9,7 +9,7 @@ import {
 import { seatBaseline } from './default-environment.js';
 import { getAdapter } from './adapters/index.js';
 import { providerRefusal } from './environment.js';
-import { onlyModes } from './work-state.js';
+import { onlyModes, WORK_SHARING_LEASE_MS } from './work-state.js';
 import { withholdGrantBroker } from './grant-broker-guard.js';
 
 /**
@@ -92,6 +92,20 @@ export const RATE_LIMIT_MIN_WAIT_MS = 60_000;
 export const RATE_LIMIT_MAX_WAIT_MS = 10 * 60_000;
 export const RATE_LIMIT_NOTICE = "the server is rate-limiting this computer's daemon key; more than one Commonly daemon may be running on it";
 
+const SHARING_RANK = Object.freeze({ branch: 1, files: 2 });
+
+// ADR-038: whether the list a seat could still read from disk shares more
+// than `next` allows. `onDisk` is null once a save or a clear worked and left
+// nothing wider. A list this daemon never wrote (`modes: null`) could hold
+// anything. Any list stops counting once its lease is over, because the seat
+// reads it as no sharing from then on (work-state.js loadWorkSharing).
+export const diskSharesMore = (onDisk, next, at, leaseMs = WORK_SHARING_LEASE_MS) => {
+  if (!onDisk || at - onDisk.savedAt > leaseMs) return false;
+  if (onDisk.modes === null) return true;
+  return Object.entries(onDisk.modes)
+    .some(([podId, mode]) => (SHARING_RANK[mode] || 0) > (SHARING_RANK[next?.[podId]] || 0));
+};
+
 export const createDaemonSupervisor = ({
   record,
   client,
@@ -109,6 +123,7 @@ export const createDaemonSupervisor = ({
   saveWorkSharing = () => {},
   // (recordKey) => void: takes a seat's list away when a save fails.
   clearWorkSharing = () => {},
+  workSharingLeaseMs = WORK_SHARING_LEASE_MS,
   log = () => {},
   isTerminalAuthError = () => false,
   onTerminalAuthError = () => {},
@@ -119,6 +134,8 @@ export const createDaemonSupervisor = ({
 }) => {
   // key → { agentName, instanceId, child, state, restarts, backoffTimer, desired }
   const seats = new Map();
+  // A list a previous daemon wrote is at most this old plus its lease.
+  const startedAt = now();
   let stopped = false;
   let reconnectFailures = 0;
   let reconnectAfter = 0;
@@ -197,7 +214,7 @@ export const createDaemonSupervisor = ({
   }));
 
   const startChild = (seat) => {
-    if (stopped || !seat.desired || seat.child || seat.startDelayTimer) return;
+    if (stopped || !seat.desired || seat.sharingHeld || seat.child || seat.startDelayTimer) return;
     const at = now();
     while (recentStarts.length && recentStarts[0] + AGENT_START_WINDOW_MS <= at) {
       recentStarts.shift();
@@ -220,7 +237,7 @@ export const createDaemonSupervisor = ({
     seat.child.on('exit', (code) => {
       seat.child = null;
       seat.pid = null;
-      if (stopped || !seat.desired) {
+      if (stopped || !seat.desired || seat.sharingHeld) {
         seat.state = 'stopped';
         persist();
         return;
@@ -236,6 +253,35 @@ export const createDaemonSupervisor = ({
       }, delay);
       persist();
     });
+  };
+
+  // ADR-038: while the list on disk shares more than the owner now allows and
+  // can be neither saved nor removed, a running seat would read under it, and
+  // a read already running would post under it. So the seat stops (a stopping
+  // seat reads and posts no work, agent.js) and doesn't start again until
+  // nothing on disk shares more: a save or a clear works, or the lease is over.
+  // Nothing here depends on a write succeeding.
+  const holdForSharing = (seat, hold) => {
+    const name = seat.recordKey || seat.agentName;
+    if (!hold) {
+      if (seat.sharingHeld) log(`[${name}] nothing on disk shares more than its owner allows now; starting again`);
+      seat.sharingHeld = false;
+      return;
+    }
+    if (seat.sharingHeld) return;
+    seat.sharingHeld = true;
+    seat.lastError = 'stopped until it can save which pods it shares work with';
+    log(`[${name}] stopped: its list of pods to share work with could be neither saved nor removed, and the old one shares more than its owner now allows`);
+    if (seat.startDelayTimer) {
+      clearTimeoutFn(seat.startDelayTimer);
+      seat.startDelayTimer = null;
+    }
+    if (seat.backoffTimer) {
+      clearTimeoutFn(seat.backoffTimer);
+      seat.backoffTimer = null;
+    }
+    if (seat.child) seat.child.kill('SIGTERM');
+    else seat.state = 'stopped';
   };
 
   const stopSeat = (seat) => {
@@ -596,6 +642,10 @@ export const createDaemonSupervisor = ({
           pid: null,
           lastTurnAt: null,
           lastError: null,
+          // What a seat could still read from disk: unknown until this daemon
+          // saves or clears it.
+          sharingOnDisk: { modes: null, savedAt: startedAt },
+          sharingHeld: false,
         };
         seats.set(key, seat);
       }
@@ -611,18 +661,25 @@ export const createDaemonSupervisor = ({
       // Saved on every tick, changed or not: the seat trusts the list only
       // while the daemon keeps confirming it (work-state.js
       // WORK_SHARING_LEASE_MS). A save that fails takes the old list away at
-      // once, so a narrowed or revoked grant can't stay readable; if that
-      // fails too, the lease runs out and the seat reads no list at all.
+      // once, so a narrowed or revoked grant can't stay readable. If that
+      // fails too and the old list shares more than the owner now allows, the
+      // seat is held (holdForSharing) until it doesn't.
+      const modes = onlyModes(row.workSharing);
       try {
-        saveWorkSharing(recordKey, onlyModes(row.workSharing));
+        saveWorkSharing(recordKey, modes);
+        seat.sharingOnDisk = { modes, savedAt: now() };
         seat.workSharingFailed = false;
       } catch (error) {
         if (!seat.workSharingFailed) {
           log(`[${row.agentName}] could not save which pods it shares work with, so it shares none until a save works: ${error.message}`);
         }
         seat.workSharingFailed = true;
-        try { clearWorkSharing(recordKey); } catch { /* the lease runs out instead */ }
+        try {
+          clearWorkSharing(recordKey);
+          seat.sharingOnDisk = null;
+        } catch { /* what's left on disk is weighed below */ }
       }
+      holdForSharing(seat, diskSharesMore(seat.sharingOnDisk, modes, now(), workSharingLeaseMs));
       // eslint-disable-next-line no-await-in-loop
       const ready = await ensureToken(row, recordKey);
       // Report what the seat actually RUNS, which is the record: `agent run`

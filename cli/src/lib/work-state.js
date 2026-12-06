@@ -67,13 +67,17 @@ const loadGitModules = () => {
 // was started.
 let realGit = null;
 // git is looked up by name once, along the absolute PATH entries only: a
-// relative entry such as `.` would resolve against the current folder.
+// relative entry such as `.` would resolve against the current folder. With
+// none left there is no lookup at all, since an empty PATH sends the search to
+// the current folder on Linux.
 const absolutePath = (pathValue = '') => String(pathValue).split(delimiter).filter((entry) => isAbsolute(entry)).join(delimiter);
 const resolveGitBinary = async (execFileRun) => {
   if (realGit) return realGit;
+  const searchPath = absolutePath(process.env.PATH);
+  if (!searchPath) return null;
   const result = await execFileRun('git', ['--exec-path'], {
     cwd: homedir(),
-    env: { ...process.env, PATH: absolutePath(process.env.PATH) },
+    env: { ...process.env, PATH: searchPath },
     encoding: 'utf8',
     timeout: 2000,
     windowsHide: true,

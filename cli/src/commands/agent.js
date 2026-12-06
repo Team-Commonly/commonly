@@ -2437,6 +2437,11 @@ export const performRun = ({
   // ADR-038 phase 1: after each turn, the workspace's repo, branch and changed
   // files, for the one pod the turn served, when its owner turned sharing on.
   // Fire-and-forget: the read never holds the turn, its acks or the next poll.
+  // Closed by stop(), which the daemon's SIGTERM reaches: a seat told to stop
+  // starts no read and posts none, even from a read already running. The
+  // daemon stops a seat whose list on disk shares more than its owner allows,
+  // and this is what makes that stop hold for the turn it lets finish.
+  let workSharingClosed = false;
   const workReporter = reportRuntime && runtimeReportClient && readWorkSharing
     ? createWorkReporter({
       post: (path, body) => runtimeReportClient.post(path, body),
@@ -2444,6 +2449,7 @@ export const performRun = ({
       // Asked again just before the post: the owner may have changed sharing
       // while the read ran.
       currentMode: (podId) => {
+        if (workSharingClosed) return null;
         const sharing = readWorkSharing() || {};
         return Object.prototype.hasOwnProperty.call(sharing, podId) ? sharing[podId] : null;
       },
@@ -2459,7 +2465,7 @@ export const performRun = ({
         unconfined: hostUnconfined === true || codexUnconfined === true
           || seatRunsUnconfined({ environment: placement?.environment, adapterName: adapter?.name }),
         turnPodIds: turnEvents.map((item) => item?.podId || eventPodId),
-        workSharing: readWorkSharing(),
+        workSharing: workSharingClosed ? null : readWorkSharing(),
       }), placement?.cwd);
     } catch (error) {
       log(`work not reported: ${error.message}`);
@@ -5939,6 +5945,7 @@ export const performRun = ({
     // back its own carry when it ends; an idle run does it here. A second
     // stop() returns the same promise.
     stop: () => {
+      workSharingClosed = true;
       if (stopped) return stopped;
       stopped = new Promise((resolve) => { resolveStopped = resolve; });
       running = false;

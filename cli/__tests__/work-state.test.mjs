@@ -313,6 +313,26 @@ process.stdout.write(JSON.stringify(result));`;
     expect(JSON.parse(child.stdout).work).toEqual(expect.objectContaining({ branch: 'feature/login' }));
   });
 
+  // With no absolute entry, an empty PATH would send the lookup to the home
+  // folder on Linux, so nothing is looked up and the read skips. On macOS an
+  // empty PATH finds nothing either way; this guards Linux, where CI runs.
+  test('with no absolute PATH entry, git is not looked up at all', () => {
+    const dir = workspace();
+    const home = join(root, 'home-with-git-only');
+    mkdirSync(home);
+    const marker = join(root, 'home-git-ran-dot-path');
+    writeFileSync(join(home, 'git'), `#!/bin/sh\ntouch '${marker}'\necho /tmp\nexit 0\n`);
+    chmodSync(join(home, 'git'), 0o755);
+    const script = `import { readWorkState } from ${JSON.stringify(join(process.cwd(), 'src/lib/work-state.js'))};
+const result = await readWorkState({ root: ${JSON.stringify(dir)}, mode: 'branch', confined: false });
+process.stdout.write(JSON.stringify(result));`;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: home, encoding: 'utf8', env: { ...ENV, HOME: home, PATH: '.' },
+    });
+    expect(existsSync(marker)).toBe(false);
+    expect(JSON.parse(child.stdout)).toEqual({ skip: 'git is not installed' });
+  });
+
   test('the repository check is given the resolved git', async () => {
     const checkSetup = jest.fn(async () => []);
     await read(workspace(), { checkSetup, git: REAL_GIT });

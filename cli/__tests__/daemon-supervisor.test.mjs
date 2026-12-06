@@ -14,7 +14,9 @@ import {
   recordKeyFor,
   reconnectDelayMs,
   MAX_CONCURRENT_AGENT_STARTS,
+  diskSharesMore,
 } from '../src/lib/daemon-supervisor.js';
+import { WORK_SHARING_LEASE_MS } from '../src/lib/work-state.js';
 import { assertSandboxSupported } from '../src/lib/adapters/pi.js';
 import { parseRunInstanceId, runInstanceRefusal, seatKey } from '../src/commands/agent.js';
 import claude from '../src/lib/adapters/claude.js';
@@ -44,7 +46,7 @@ const boundRow = (over = {}) => ({
 
 const makeHarness = ({
   rows, tokens = {}, mintResponses = [], resolveAdapter = async () => 'claude', persistState = jest.fn(), log = () => {}, machineReport,
-  saveWorkSharing, clearWorkSharing,
+  saveWorkSharing, clearWorkSharing, now,
 } = {}) => {
   const children = [];
   const timers = [];
@@ -76,6 +78,7 @@ const makeHarness = ({
     ...(machineReport ? { machineReport } : {}),
     ...(saveWorkSharing ? { saveWorkSharing } : {}),
     ...(clearWorkSharing ? { clearWorkSharing } : {}),
+    ...(now ? { now } : {}),
     setTimeoutFn: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimeoutFn: jest.fn(),
   });
@@ -1174,16 +1177,127 @@ describe('the work-sharing list', () => {
     expect(log.mock.calls.filter(([line]) => String(line).includes('disk full'))).toHaveLength(2);
   });
 
-  test('a clear that fails too still starts the seat', async () => {
-    const saveWorkSharing = jest.fn(() => { throw new Error('disk full'); });
-    const clearWorkSharing = jest.fn(() => { throw new Error('read-only file system'); });
-    const { supervisor, children } = makeHarness({
-      rows: () => [boundRow({ workSharing: { [POD]: 'files' } })],
-      tokens: { 'wren-test': { agentName: 'wren-test', runtimeToken: 'cm_agent_x', adapter: 'claude' } },
-      saveWorkSharing, clearWorkSharing,
+  // Neither a save nor a clear works, so the old list can still be read for
+  // the rest of its lease. A seat that could act on a wider grant than the
+  // owner now allows is stopped (a stopping seat reads and posts no work, see
+  // run-loop.test.mjs) and starts again once nothing on disk shares more.
+  describe('when the list can be neither saved nor removed', () => {
+    const seatTokens = () => ({ 'wren-test': { agentName: 'wren-test', runtimeToken: 'cm_agent_x', adapter: 'claude' } });
+    const readOnly = () => { throw new Error('read-only file system'); };
+    const setUp = (first) => {
+      const state = { workSharing: first, at: 1_000_000 };
+      const saveWorkSharing = jest.fn();
+      const clearWorkSharing = jest.fn();
+      const log = jest.fn();
+      const harness = makeHarness({
+        rows: () => [boundRow({ workSharing: state.workSharing })], tokens: seatTokens(),
+        saveWorkSharing, clearWorkSharing, log, now: () => state.at,
+      });
+      const breakDisk = () => { saveWorkSharing.mockImplementation(readOnly); clearWorkSharing.mockImplementation(readOnly); };
+      return { ...harness, state, saveWorkSharing, clearWorkSharing, log, breakDisk };
+    };
+
+    test('a narrowed grant stops the seat, and it stays stopped until a save works', async () => {
+      const { supervisor, children, timers, state, saveWorkSharing, log, breakDisk } = setUp({ [POD]: 'files' });
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+
+      state.workSharing = { [POD]: 'branch' };
+      breakDisk();
+      state.at += 1000;
+      await supervisor.tick();
+      expect(children[0].child.kill).toHaveBeenCalledWith('SIGTERM');
+      const timersBefore = timers.length;
+      children[0].child.emit('exit', 0);
+      expect(timers).toHaveLength(timersBefore);
+      expect(supervisor.agentStates()[0]).toEqual(expect.objectContaining({
+        state: 'stopped', lastError: expect.stringMatching(/shares work/),
+      }));
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+      expect(log.mock.calls.filter(([line]) => /shares more than its owner now allows/.test(line))).toHaveLength(1);
+
+      saveWorkSharing.mockImplementation(() => {});
+      await supervisor.tick();
+      expect(children).toHaveLength(2);
     });
-    await expect(supervisor.tick()).resolves.not.toThrow();
-    expect(children).toHaveLength(1);
+
+    test.each([
+      ['turned off', undefined],
+      ['the pod dropped from the list', { 'pod-other': 'files' }],
+    ])('a grant %s stops the seat too', async (_label, next) => {
+      const { supervisor, children, state, breakDisk } = setUp({ [POD]: 'branch' });
+      await supervisor.tick();
+      state.workSharing = next;
+      breakDisk();
+      await supervisor.tick();
+      expect(children[0].child.kill).toHaveBeenCalledWith('SIGTERM');
+    });
+
+    test('the seat starts again once the old list\'s lease is over, even while saves keep failing', async () => {
+      const { supervisor, children, state, breakDisk } = setUp({ [POD]: 'files' });
+      await supervisor.tick();
+      state.workSharing = {};
+      breakDisk();
+      state.at += 1000;
+      await supervisor.tick();
+      children[0].child.emit('exit', 0);
+      // The lease counts from the last save that worked, on the first tick.
+      state.at = 1_000_000 + WORK_SHARING_LEASE_MS;
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+      state.at += 1;
+      await supervisor.tick();
+      expect(children).toHaveLength(2);
+    });
+
+    test.each([
+      ['unchanged', { [POD]: 'files' }, { [POD]: 'files' }],
+      ['widened', { [POD]: 'branch' }, { [POD]: 'files' }],
+    ])('an %s grant leaves the seat running', async (_label, first, next) => {
+      const { supervisor, children, state, breakDisk } = setUp(first);
+      await supervisor.tick();
+      state.workSharing = next;
+      breakDisk();
+      await expect(supervisor.tick()).resolves.not.toThrow();
+      expect(children).toHaveLength(1);
+      expect(children[0].child.kill).not.toHaveBeenCalled();
+    });
+
+    test('a list this daemon never wrote could hold anything: the seat waits out its lease', async () => {
+      const { supervisor, children, state, breakDisk } = setUp({ [POD]: 'branch' });
+      breakDisk();
+      await supervisor.tick();
+      expect(children).toHaveLength(0);
+      state.at += WORK_SHARING_LEASE_MS + 1;
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+    });
+
+    test('a clear that works leaves nothing to hold for', async () => {
+      const { supervisor, children, state, saveWorkSharing } = setUp({ [POD]: 'files' });
+      await supervisor.tick();
+      state.workSharing = { [POD]: 'branch' };
+      saveWorkSharing.mockImplementation(readOnly);
+      await supervisor.tick();
+      expect(children[0].child.kill).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('diskSharesMore', () => {
+  const at = 1_000_000;
+  test.each([
+    ['nothing left on disk', null, {}, false],
+    ['a list never written', { modes: null, savedAt: at }, { p: 'files' }, true],
+    ['files narrowed to branch', { modes: { p: 'files' }, savedAt: at }, { p: 'branch' }, true],
+    ['branch turned off', { modes: { p: 'branch' }, savedAt: at }, { p: 'off' }, true],
+    ['the same', { modes: { p: 'branch' }, savedAt: at }, { p: 'branch' }, false],
+    ['widened', { modes: { p: 'branch' }, savedAt: at }, { p: 'files' }, false],
+    ['a lapsed lease', { modes: { p: 'files' }, savedAt: at - WORK_SHARING_LEASE_MS - 1 }, {}, false],
+    ['a lease at its last moment', { modes: { p: 'files' }, savedAt: at - WORK_SHARING_LEASE_MS }, {}, true],
+  ])('%s', (_label, onDisk, next, expected) => {
+    expect(diskSharesMore(onDisk, next, at)).toBe(expected);
   });
 });
 
