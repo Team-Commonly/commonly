@@ -251,7 +251,7 @@ describe('performRun', () => {
     const { stop } = performRun({ instanceUrl: 'http://localhost:5000', token: 'cm_agent_test',
       agentName: 'my-stub', instanceId: 'default', reportRuntime: true, reportTurns: true,
       runtimeReportClient: { post: observe },
-      adapter: { name: 'claude', detect: stubAdapter.detect, spawn },
+      adapter: { name: 'claude', turnCredential: () => 'key', detect: stubAdapter.detect, spawn },
       environment: { model: 'm' }, setTimeoutImpl: noopTimeout });
     await drainMicrotasks(); stop();
     expect(spawn).toHaveBeenCalled();
