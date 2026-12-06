@@ -172,6 +172,31 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       expect(ruled.status).toBe(200);
     });
 
+    test('a reviewer who became an owner after the plan gets reviewer_ineligible on the result, and the hand-back is put back', async () => {
+      const { bob, claude, pod } = await teamPod();
+      const sent = await request(app).post(`/api/agents/runtime/pods/${pod._id}/hand-backs`)
+        .set('Authorization', `Bearer ${claude.raw}`)
+        .send({ reviewerUserId: String(bob._id), asked: { text: 'Fix the login flake' }, plan: 'Pin the clock.' });
+      expect(sent.status).toBe(201);
+      const plan = await DecisionRequest.findOne({ 'subject.type': 'hand_back' }).lean();
+      expect((await choose(bob, plan._id, { value: 'Accept', reason: 'plan covers it' })).status).toBe(200);
+      // A reinstall since the plan: the reviewer now owns the agent.
+      await User.updateOne({ _id: claude.bot._id }, { $set: { 'botMetadata.ownerUserId': String(bob._id) } });
+
+      const res = await request(app).post(`/api/agents/runtime/hand-backs/${sent.body.handBack.id}/hand-back`)
+        .set('Authorization', `Bearer ${claude.raw}`)
+        .send({
+          changed: [{ kind: 'pr', ref: 'https://example.com/pr/1' }],
+          checked: [{ what: 'the login spec', how: '50 runs' }],
+          unverified: [],
+        });
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({ code: 'reviewer_ineligible', reason: 'is_owner' });
+      expect(res.body.message).toMatch(/withdraw this hand-back/);
+      const { rows } = await pool.query('SELECT status FROM hand_backs WHERE id = $1', [sent.body.handBack.id]);
+      expect(rows[0].status).toBe('plan_accepted');
+    });
+
     test('a hand-back still refuses the owner as reviewer before any card is posted', async () => {
       const { alice, claude, pod } = await teamPod();
       const res = await request(app).post(`/api/agents/runtime/pods/${pod._id}/hand-backs`)
@@ -266,6 +291,34 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       const ruled = await choose(alice, asked.body.decisionId);
       expect(ruled.status).toBe(200);
       expect((await DecisionRequest.findById(asked.body.decisionId).lean()).ruling.byRole).toBe('owner_only_human');
+    });
+
+    test('a hand-back whose reviewer leaves stays waiting for the owner, who can still withdraw it', async () => {
+      // The owner rule lets an owner who is alone through, but a hand-back
+      // card names its reviewer and takes no fallback, so chooseDecision still
+      // refuses them. The thread must not offer a ruling that fails; it keeps
+      // the waiting state, and with it the withdraw.
+      const { alice, bob, claude, pod } = await teamPod({ withCarol: false });
+      const sent = await request(app).post(`/api/agents/runtime/pods/${pod._id}/hand-backs`)
+        .set('Authorization', `Bearer ${claude.raw}`)
+        .send({ reviewerUserId: String(bob._id), asked: { text: 'Fix the login flake' }, plan: 'Pin the clock.' });
+      expect(sent.status).toBe(201);
+      const card = await DecisionRequest.findOne({ 'subject.type': 'hand_back' }).lean();
+      await Pod.updateOne({ _id: pod._id }, { $pull: { members: bob._id } });
+
+      const waiting = await request(app).get('/api/activity/decision-waiting')
+        .query({ podId: String(pod._id), messageIds: card.messageId })
+        .set('Authorization', `Bearer ${jwtFor(alice)}`);
+      expect(waiting.body.items).toHaveLength(1);
+      expect(waiting.body.items[0]).toMatchObject({ id: String(card._id), viewerMayRule: false, viewerReason: 'owner' });
+
+      const refused = await choose(alice, card._id, { value: 'Accept', reason: 'looks fine' });
+      expect(refused.status).toBe(403);
+      expect(refused.body.code).toBe('not_a_decider');
+
+      const closed = await closeCard(alice, card._id);
+      expect(closed.status).toBe(200);
+      expect((await DecisionRequest.findById(card._id).lean()).status).toBe('closed');
     });
 
     test('a reinstall after the card was asked does not change who is excluded', async () => {

@@ -424,6 +424,9 @@ describe('commonly_request_decision', () => {
     expect(tool.inputSchema.properties.independentReview).toEqual({ type: 'boolean' });
     expect(tool.inputSchema.required).not.toContain('independentReview');
     expect(tool.description).toContain('decider_is_owner');
+    // The owner may close it without a ruling, and then no event comes.
+    expect(tool.description).toContain('close such a card without a ruling');
+    expect(tool.description).toContain('a closed card sends no `decision.ruled` event');
   });
 
   it('declares deciderUserIds as 1 to 5 member ids read from commonly_get_context', () => {

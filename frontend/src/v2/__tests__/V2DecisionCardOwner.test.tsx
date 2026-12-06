@@ -74,8 +74,8 @@ describe('V2DecisionCard for the agent\'s owner (F655)', () => {
   test('the hand-back withdraw reads in zh-CN', async () => {
     await act(async () => { await i18n.changeLanguage('zh-CN'); });
     render(<V2DecisionCard decision={handBackCard} />);
-    fireEvent.click(screen.getByRole('button', { name: '撤回交接' }));
-    expect(await screen.findByRole('alertdialog')).toHaveTextContent('撤回这次交接？这次交接和它的卡片都会关闭，之后没人能再裁定。');
+    fireEvent.click(screen.getByRole('button', { name: '撤回这次尝试' }));
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent('撤回这次尝试？这次尝试和它的卡片都会关闭，之后没人能再裁定。');
   });
 
   test('the waiting line and the close read in zh-CN', async () => {

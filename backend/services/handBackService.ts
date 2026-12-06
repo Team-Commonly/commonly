@@ -101,6 +101,17 @@ const fail = (message: string, status: number, code: string, detail?: Record<str
   throw new HandBackError(message, status, code, detail);
 };
 
+// F655: the card's owner read and the record's can disagree (a reinstall
+// since the plan, or an install that is neither active nor uninstalled), and
+// then the card refuses the named reviewer as an owner. Answer in the
+// hand-back's own terms, so the agent picks another reviewer instead of
+// retrying a card that can't post.
+const reviewerIsOwner = (error: unknown, message: string): void => {
+  if ((error as { code?: string } | null)?.code === 'decider_is_owner') {
+    fail(message, 400, 'reviewer_ineligible', { reason: 'is_owner' });
+  }
+};
+
 const text = (value: unknown, field: string, max: number, { required = true } = {}): string => {
   if (value === undefined || value === null) {
     if (required) fail(`${field} is required`, 400, 'invalid_hand_back', { field });
@@ -417,6 +428,7 @@ export const sendPlan = async (input: {
     await repo.deleteUnposted(id).catch((undoError: Error) => {
       console.warn('[hand-back] removing a plan whose card failed did not apply; recovery retries:', undoError.message);
     });
+    reviewerIsOwner(error, 'The reviewer must be a person in this pod other than who asked and the agent\'s owner');
     throw error;
   }
   return postedCardResult(await attachPostedCard(id, 'plan', card), 'plan_sent', card);
@@ -818,6 +830,8 @@ export const handBack = async (input: {
       console.warn('[hand-back] undoing a hand-back whose card failed did not apply; recovery retries:', undoError.message);
       return null;
     });
+    reviewerIsOwner(error, 'Your reviewer is now one of this agent\'s owners, so they can\'t accept its work: '
+      + 'withdraw this hand-back and send your plan to another reviewer');
     throw error;
   }
   return postedCardResult(await attachPostedCard(rec.id, 'result', card, new Date(attempt)), 'handed_back', card);

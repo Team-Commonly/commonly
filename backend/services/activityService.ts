@@ -426,10 +426,24 @@ class ActivityService {
         }
         // eslint-disable-next-line no-await-in-loop
         const rule = await ownerRuleInPod(row, null, people.get(podKey));
-        answers.set(String(row._id), {
-          mayRule: !rule.excluded.has(String(userId)),
-          owner: isOwner(rule.owners, userId),
-        });
+        const viewer = String(userId);
+        const owner = isOwner(rule.owners, userId);
+        let mayRule = !rule.excluded.has(viewer);
+        // An owner the owner rule lets through (nobody else in the pod) still
+        // meets chooseDecision's decider rule: a card that names someone else,
+        // or takes no fallback once they've left, isn't theirs to rule. It
+        // stays waiting, so its withdraw/close stays in reach. A non-owner's
+        // answer stays the owner rule's alone, since the shell reads `false`
+        // as the owner's waiting state.
+        if (mayRule && owner) {
+          const present = new Set(people.get(podKey));
+          const presentDeciders = (row.deciders || [])
+            .map((decider: any) => String(decider.userId))
+            .filter((deciderId: string) => present.has(deciderId) && !rule.excluded.has(deciderId));
+          const noFallback = row.deciderFallback === 'none' && (row.deciders || []).length > 0;
+          if ((presentDeciders.length || noFallback) && !presentDeciders.includes(viewer)) mayRule = false;
+        }
+        answers.set(String(row._id), { mayRule, owner });
       } catch (error) {
         console.warn('[activity] decision card owner rule lookup failed:', (error as Error).message);
       }
