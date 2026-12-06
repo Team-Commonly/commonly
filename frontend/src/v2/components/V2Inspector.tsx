@@ -6,6 +6,7 @@ import { UseV2PodDetailResult, V2Agent } from '../hooks/useV2PodDetail';
 import { useV2Api } from '../hooks/useV2Api';
 import V2PodConventions from './V2PodConventions';
 import { V2AttentionItem } from '../hooks/useV2PodAttention';
+import type { V2PodMember } from '../hooks/useV2Pods';
 import V2Lightbox from './V2Lightbox';
 import { compactAge, compactNow } from '../utils/compactTime';
 import V2Segmented from './V2Segmented';
@@ -140,11 +141,23 @@ const matchesAgent = (agent: V2Agent, value?: string): boolean => {
     || candidate === (agent.instanceId || '').toLowerCase();
 };
 
-// An attention actor is an agentName. Match it the way agentState does, then
-// name that agent. An unmatched actor gets the generic label, never its raw name.
-const labelForAttentionActor = (agents: V2Agent[], actorName: string, fallback: string): string => {
+// An attention actor is an agent or a person. An agent is matched the way
+// agentState matches it, then named. F713: a person in the pod (by id, else by
+// handle) is named the way the pod names people, by the name they chose, else
+// their handle. An actor that matches neither gets the generic label, never
+// its raw name.
+const labelForAttentionActor = (
+  agents: V2Agent[], members: V2PodMember[], item: Pick<V2AttentionItem, 'actorName' | 'actorUserId'>, fallback: string,
+): string => {
+  const actorName = item.actorName || '';
   const agent = agents.find((candidate) => matchesAgent(candidate, actorName));
-  return agent ? labelForAgent(agent, fallback) : fallback;
+  if (agent) return labelForAgent(agent, fallback);
+  const handle = actorName.trim().toLowerCase();
+  const person = members.find((member) => !member.isBot && (
+    (item.actorUserId && String(member._id || '') === item.actorUserId)
+    || (handle && (member.username || '').toLowerCase() === handle)
+  ));
+  return person?.displayName || person?.username || fallback;
 };
 
 const agentState = (
@@ -441,7 +454,7 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
                 </span>
                 {item.actorName && (
                   <span className="v2-workspace-inspector__actor">
-                    {labelForAttentionActor(agents, item.actorName, t('common.agent'))}
+                    {labelForAttentionActor(agents, detail.members || [], item, t('common.agent'))}
                   </span>
                 )}
               </button>

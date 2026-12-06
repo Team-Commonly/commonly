@@ -10,6 +10,8 @@ export interface V2AttentionItem {
   /** F704: the server-written title and detail as keys for the viewer's language. */
   i18n?: AttentionText;
   actorName?: string;
+  /** Who the row is from: an agent's user id, or a person's (F713). */
+  actorUserId?: string;
   podId: string | null;
   messageId?: string;
   threadRootId?: string;
