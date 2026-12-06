@@ -24,7 +24,18 @@ interface SharedPod {
 }
 
 const statusOf = (error: unknown): number | undefined => (error as { response?: { status?: number } })?.response?.status;
+const codeOf = (error: unknown): string | undefined => (error as { response?: { data?: { code?: string } } })?.response?.data?.code;
 const isMode = (value: unknown): value is WorkMode => MODES.includes(value as WorkMode);
+
+const rowsFrom = (data: { pods?: unknown } | undefined): SharedPod[] => (Array.isArray(data?.pods) ? data.pods : [])
+  .filter((pod: Partial<SharedPod>) => typeof pod?.podId === 'string' && pod.podId)
+  .map((pod: Partial<SharedPod>) => ({
+    podId: String(pod.podId),
+    podName: String(pod.podName || ''),
+    memberCount: Number(pod.memberCount) || 0,
+    eligible: pod.eligible === true,
+    mode: isMode(pod.mode) ? pod.mode : 'off',
+  }));
 
 const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = ({ agentName, instanceId }) => {
   const { t } = useTranslation();
@@ -51,18 +62,7 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = 
     Promise.resolve()
       .then(() => axios.get(`${base}?instanceId=${encodeURIComponent(instanceId)}`))
       .then((response) => {
-        const data = response?.data;
-        if (!active) return;
-        const rows = (Array.isArray(data?.pods) ? data.pods : [])
-          .filter((pod: Partial<SharedPod>) => typeof pod?.podId === 'string' && pod.podId)
-          .map((pod: Partial<SharedPod>) => ({
-            podId: String(pod.podId),
-            podName: String(pod.podName || ''),
-            memberCount: Number(pod.memberCount) || 0,
-            eligible: pod.eligible === true,
-            mode: isMode(pod.mode) ? pod.mode : 'off',
-          }));
-        setPods({ identity, rows });
+        if (active) setPods({ identity, rows: rowsFrom(response?.data) });
       })
       // Not the owner, or the list can't be read: nothing shows, rather than a
       // control that can't save.
@@ -98,17 +98,32 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = 
     } catch (requestError) {
       if (identityRef.current !== requested) return;
       const status = statusOf(requestError);
-      // The pod stopped being private and invite-only: only Off is left, so a
-      // retry can't run into the same refusal.
-      if (status === 409) {
-        setPods((current) => current && ({
-          ...current,
-          rows: current.rows.map((row) => (row.podId === pod.podId ? { ...row, eligible: false } : row)),
-        }));
+      const code = codeOf(requestError);
+      const updateRows = (change: (rows: SharedPod[]) => SharedPod[]) => setPods((current) => (
+        current && current.identity === requested ? { ...current, rows: change(current.rows) } : current));
+      if (status === 409 && code === 'work_sharing_pod_not_private') {
+        // The pod stopped being private and invite-only: only Off is left, so
+        // a retry can't run into the same refusal.
+        updateRows((rows) => rows.map((row) => (row.podId === pod.podId ? { ...row, eligible: false } : row)));
+        setError(t('agentSettings.workSharing.refusedNotPrivate', { pod: pod.podName }));
+      } else if (status === 404 && code === 'agent_not_in_pod') {
+        // The agent left the pod, or the owner did: there's nothing to choose.
+        updateRows((rows) => rows.filter((row) => row.podId !== pod.podId));
+        setError(t('agentSettings.workSharing.refusedGone', { pod: pod.podName }));
+      } else if (status === 409 && code === 'work_sharing_install_changed') {
+        // The agent was removed from the pod or added back while this saved,
+        // so nothing was stored. The list is read again, so the row shows what
+        // is stored now, or goes if the agent is no longer there.
+        setError(t('agentSettings.workSharing.refusedReinstalled', { pod: pod.podName }));
+        try {
+          const { data } = await axios.get(`${base}?instanceId=${encodeURIComponent(instanceId)}`);
+          if (identityRef.current === requested) updateRows(() => rowsFrom(data));
+        } catch {
+          // The rows stay as they were; the line above already says to retry.
+        }
+      } else {
+        setError(status === 403 ? t('agentSettings.workSharing.refusedOwner') : t('agentSettings.workSharing.saveFailed'));
       }
-      setError(status === 409
-        ? t('agentSettings.workSharing.refusedNotPrivate', { pod: pod.podName })
-        : status === 403 ? t('agentSettings.workSharing.refusedOwner') : t('agentSettings.workSharing.saveFailed'));
     } finally {
       if (identityRef.current === requested) {
         busyRef.current.delete(pod.podId);
@@ -117,7 +132,9 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = 
     }
   };
 
-  if (!pods || pods.identity !== identity || !pods.rows.length) return null;
+  // With no pods left (the last one refused the save as gone), the section
+  // still shows while there's a line saying why.
+  if (!pods || pods.identity !== identity || (!pods.rows.length && !error)) return null;
 
   return (
     <section className="v2-agent-settings-page__group v2-agent-work-sharing" aria-labelledby="agent-work-sharing">

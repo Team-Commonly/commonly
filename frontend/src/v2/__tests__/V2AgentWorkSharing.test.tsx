@@ -23,7 +23,9 @@ const renderSharing = (agentName = 'codex', instanceId = 'laptop') => render(
 );
 const choice = (row: HTMLElement, label: string) => within(row).getByLabelText(label) as HTMLInputElement;
 const rowFor = async (podName: string) => (await screen.findByText(podName)).closest('[data-pod]') as HTMLElement;
-const refusal = (status: number) => Object.assign(new Error('refused'), { response: { status } });
+const refusal = (status: number, code?: string) => Object.assign(new Error('refused'), {
+  response: { status, data: code ? { code } : {} },
+});
 
 // ADR-038 §4 (F657): the owner chooses, per pod, whether its members see
 // where this agent is working. Turning it on or widening it confirms with the
@@ -121,7 +123,7 @@ describe('where the agent is working, shared per pod', () => {
   });
 
   it('a save the server refuses keeps the stored choice and says why', async () => {
-    client.put.mockRejectedValue(refusal(409));
+    client.put.mockRejectedValue(refusal(409, 'work_sharing_pod_not_private'));
     renderSharing();
     const row = await rowFor('Launch');
     fireEvent.click(choice(row, 'Branch only'));
@@ -133,6 +135,83 @@ describe('where the agent is working, shared per pod', () => {
     expect(choice(row, 'Branch only')).toBeDisabled();
     expect(choice(row, 'Branch and files')).toBeDisabled();
     expect(within(row).getByText('Only a private, invite-only pod can see this.')).toBeInTheDocument();
+  });
+
+  const turnOnBranch = async (row: HTMLElement) => {
+    fireEvent.click(choice(row, 'Branch only'));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Turn on' }));
+  };
+
+  it('a save refused because the agent or the owner left the pod takes the pod off the list', async () => {
+    client.put.mockRejectedValue(refusal(404, 'agent_not_in_pod'));
+    renderSharing();
+    await turnOnBranch(await rowFor('Launch'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("This agent isn't in Launch anymore, or you aren't, so it's off the list.");
+    expect(screen.queryByText('Launch')).not.toBeInTheDocument();
+    expect(await rowFor('Lobby')).toBeInTheDocument();
+  });
+
+  it('when the last pod goes that way, the section stays to say why', async () => {
+    client.get.mockResolvedValue({ data: { pods: [POD] } });
+    client.put.mockRejectedValue(refusal(404, 'agent_not_in_pod'));
+    renderSharing();
+    await turnOnBranch(await rowFor('Launch'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.refusedGone', { pod: 'Launch' }));
+    expect(screen.queryByText('Launch')).not.toBeInTheDocument();
+  });
+
+  it('a save that lost a race with a reinstall says so and reads the list again', async () => {
+    client.put.mockRejectedValue(refusal(409, 'work_sharing_install_changed'));
+    renderSharing();
+    const row = await rowFor('Launch');
+    client.get.mockResolvedValue({ data: { pods: [{ ...POD, mode: 'branch' }, PUBLIC_POD] } });
+    await turnOnBranch(row);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'This agent was removed from Launch or added back while saving, so nothing changed. Try again.',
+    );
+    expect(client.get).toHaveBeenCalledTimes(2);
+    expect(client.get).toHaveBeenLastCalledWith('/api/registry/agents/codex/work-sharing?instanceId=laptop');
+    // The row shows what the second read says is stored, and isn't locked to Off.
+    await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
+    expect(choice(row, 'Branch and files')).not.toBeDisabled();
+  });
+
+  it('after a reinstall race, a pod the agent is no longer in goes', async () => {
+    client.put.mockRejectedValue(refusal(409, 'work_sharing_install_changed'));
+    renderSharing();
+    const row = await rowFor('Launch');
+    client.get.mockResolvedValue({ data: { pods: [PUBLIC_POD] } });
+    await turnOnBranch(row);
+
+    await waitFor(() => expect(screen.queryByText('Launch')).not.toBeInTheDocument());
+    expect(screen.getByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.refusedReinstalled', { pod: 'Launch' }));
+  });
+
+  it('after a reinstall race, a second read that fails leaves the rows as they were', async () => {
+    client.put.mockRejectedValue(refusal(409, 'work_sharing_install_changed'));
+    renderSharing();
+    const row = await rowFor('Launch');
+    client.get.mockRejectedValue(new Error('down'));
+    await turnOnBranch(row);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.refusedReinstalled', { pod: 'Launch' }));
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+    expect(choice(row, 'Off')).toBeChecked();
+    expect(choice(row, 'Branch only')).not.toBeDisabled();
+    expect(await rowFor('Lobby')).toBeInTheDocument();
+  });
+
+  it('a 409 the shell doesn\'t know reads as a failed save and leaves the pod open', async () => {
+    client.put.mockRejectedValue(refusal(409));
+    renderSharing();
+    const row = await rowFor('Launch');
+    await turnOnBranch(row);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.saveFailed'));
+    expect(choice(row, 'Branch only')).not.toBeDisabled();
   });
 
   it('a save refused for not being the owner says so', async () => {

@@ -3966,6 +3966,8 @@
       "turnOn": "开启共享",
       "refusedNotPrivate": "{{pod}} 已不再是私密的邀请制 Pod，无法共享。",
       "refusedOwner": "只有智能体的所有者能更改。",
+      "refusedGone": "这个智能体或你已不在 {{pod}} 里，所以它已从列表中移除。",
+      "refusedReinstalled": "保存时这个智能体被移出了 {{pod}}，或又被加了回来，所以没有改动。请重试。",
       "saveFailed": "未能保存，请重试。"
     }
   },
