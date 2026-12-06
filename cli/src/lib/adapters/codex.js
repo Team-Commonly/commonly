@@ -1373,11 +1373,27 @@ const planOfIdToken = (jwt) => {
   }
 };
 
+// The configs codex merges besides the home's: the system's, then each
+// .codex/config.toml from the turn folder up (a superset of the project
+// layers codex loads). Any of them can force a login method or name the
+// credential store. `ctx._codexSystemPolicy` is a test seam only.
+const codexOtherConfigPaths = (ctx, platform, source) => {
+  const system = ctx._codexSystemPolicy || codexSystemPolicy(platform, source);
+  const paths = [...system.configs];
+  if (!ctx.cwd) return paths;
+  for (let dir = pathResolve(ctx.cwd); ; dir = dirname(dir)) {
+    paths.push(join(dir, '.codex', 'config.toml'));
+    if (dirname(dir) === dir) break;
+  }
+  return paths;
+};
+
 // Whether the identity codex would fetch a cloud bundle with could get one:
-// CODEX_ACCESS_TOKEN or a keyring login may, an API key or no login can't,
-// and a ChatGPT auth.json may unless its plan is a personal one.
-const storedLoginMayFetchBundle = async ({ authHome, homeConfigText, source }) => {
-  if (envSet(source, 'CODEX_ACCESS_TOKEN') || keyringCanWin(homeConfigText)) return true;
+// CODEX_ACCESS_TOKEN, or a keyring login under a store any config layer
+// names, may; an API key or no login can't; and a ChatGPT auth.json may
+// unless its plan is a personal one.
+const storedLoginMayFetchBundle = async ({ authHome, layers, source }) => {
+  if (envSet(source, 'CODEX_ACCESS_TOKEN') || layers.some(keyringCanWin)) return true;
   const text = await readConfigText(join(authHome, 'auth.json'));
   if (text === '') return false;
   let auth = null;
@@ -1404,20 +1420,14 @@ const codexEnvKeyWins = async (ctx, {
         throw error;
       })) return false;
     }
-    // No cache: the bundle would be fetched on the turn, with this login.
-    const homeConfigText = await readConfigText(homeConfig);
-    if (await storedLoginMayFetchBundle({ authHome, homeConfigText, source })) return false;
-    if (forcesOtherLogin(homeConfigText)) return false;
-    const configs = [...system.configs];
-    for (let dir = pathResolve(ctx.cwd); ; dir = dirname(dir)) {
-      configs.push(join(dir, '.codex', 'config.toml'));
-      if (dirname(dir) === dir) break;
-    }
-    for (const path of configs) {
+    const layers = [await readConfigText(homeConfig)];
+    for (const path of codexOtherConfigPaths(ctx, platform, source)) {
       // eslint-disable-next-line no-await-in-loop
-      if (forcesOtherLogin(await readConfigText(path))) return false;
+      layers.push(await readConfigText(path));
     }
-    return true;
+    if (layers.some(forcesOtherLogin)) return false;
+    // No cache: the bundle would be fetched on the turn, with this login.
+    return !await storedLoginMayFetchBundle({ authHome, layers, source });
   } catch {
     return false;
   }
@@ -1475,7 +1485,14 @@ export const codexTurnCredential = async (ctx = {}) => {
       if (ABSENT.has(error?.code)) return '';
       throw error;
     });
-    return keyringCanWin(config) ? 'login' : 'key';
+    if (keyringCanWin(config)) return 'login';
+    // Codex takes the store from its merged config, so the system's or a
+    // project's can put the keyring first too.
+    for (const path of codexOtherConfigPaths(ctx, platform, source)) {
+      // eslint-disable-next-line no-await-in-loop
+      if (keyringCanWin(await readConfigText(path))) return 'login';
+    }
+    return 'key';
   } catch {
     return 'unknown';
   }

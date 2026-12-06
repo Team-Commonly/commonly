@@ -213,8 +213,9 @@ For a wrapped Claude Code or Codex agent (the full contract is in
   fetches it with the stored login, so the key counts then only if that login
   can't fetch one: none, an API key, or a ChatGPT login on a personal plan.
   Otherwise an API-key `auth.json`, or
-  `OPENAI_API_KEY` with no `auth.json`, either way with `config.toml` naming
-  no credential store but `file` and no `CODEX_ACCESS_TOKEN` set, since Codex
+  `OPENAI_API_KEY` with no `auth.json`, either way with no config (the home's
+  `config.toml`, the system's, or a project's) naming a credential store but
+  `file`, and no `CODEX_ACCESS_TOKEN` set, since Codex
   may otherwise sign in with the stored login. A Codex agent set to
   `workspace` trust, whose turns can move to the shared login, is treated as
   on a login.

@@ -233,6 +233,35 @@ describe('codexTurnCredential', () => {
       await expect(envKey()).resolves.toBe('key');
     });
 
+    // Codex takes the credential store from its merged config, so a keyring
+    // or auto store the system or a project names can put a keyring login
+    // first, for the bundle fetch and for the turn.
+    test('a keyring or auto store in the system or a project config counts as a login', async () => {
+      const systemConfig = path.join(root, 'etc', 'config.toml');
+      const projectConfig = path.join(project, '.codex', 'config.toml');
+      fs.mkdirSync(path.dirname(projectConfig));
+      fs.rmSync(path.join(home, 'auth.json'));
+      await expect(envKey()).resolves.toBe('key');
+      fs.writeFileSync(systemConfig, 'cli_auth_credentials_store = "keyring"\n');
+      await expect(envKey()).resolves.toBe('login');
+      write('auth.json', chatgptAuth('plus'));
+      fs.writeFileSync(systemConfig, 'cli_auth_credentials_store = "auto"\n');
+      await expect(envKey()).resolves.toBe('login');
+      fs.writeFileSync(systemConfig, 'cli_auth_credentials_store = "file"\n');
+      await expect(envKey()).resolves.toBe('key');
+      fs.writeFileSync(projectConfig, 'cli_auth_credentials_store = "keyring"\n');
+      await expect(envKey()).resolves.toBe('login');
+      fs.writeFileSync(projectConfig, '');
+      // An API-key auth.json with no env key: the same layers decide.
+      write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
+      await expect(envKey({ CODEX_API_KEY: '' })).resolves.toBe('key');
+      fs.writeFileSync(systemConfig, 'cli_auth_credentials_store = "keyring"\n');
+      await expect(envKey({ CODEX_API_KEY: '' })).resolves.toBe('login');
+      fs.writeFileSync(systemConfig, '');
+      fs.writeFileSync(projectConfig, 'cli_auth_credentials_store = "auto"\n');
+      await expect(envKey({ CODEX_API_KEY: '' })).resolves.toBe('login');
+    });
+
     test('a managed requirements source leaves it to its files', async () => {
       fs.writeFileSync(system.managed[0], '');
       await expect(envKey()).resolves.toBe('login');
