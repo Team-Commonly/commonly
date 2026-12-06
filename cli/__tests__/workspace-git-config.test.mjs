@@ -278,6 +278,31 @@ describe('the same check, run without blocking', () => {
     expect(await both(join(root, 'plain'))).toEqual([]);
   });
 
+  // For a caller whose git calls open no submodule (the branch-only work
+  // read): the repository's own config and hooks are still checked, but the
+  // index, which names every tracked file, is never listed.
+  test('without submodules, the repository is checked and the index is never listed', async () => {
+    const top = repo('top-alone');
+    const sub = embed(top);
+    git(sub, 'config', 'core.sshCommand', 'x');
+    writeFileSync(join(top, '.git/hooks/pre-commit'), '#!/bin/sh\n');
+    git(top, 'config', 'filter.probe.clean', 'sh -c x');
+    const calls = [];
+    const run = async (file, argv, options) => {
+      calls.push(argv.join(' '));
+      const result = spawnSync(file, argv, options);
+      return { status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr };
+    };
+    const findings = await codeRunningGitSetupAsync(top, { env: ENV, run, submodules: false });
+    expect(findings.map((f) => f.key || f.hook).sort()).toEqual(['filter.probe.clean', 'pre-commit']);
+    expect(calls.filter((call) => /ls-files|--show-toplevel/.test(call))).toEqual([]);
+    // Control: with submodules, the same check lists the index and finds the submodule's key.
+    calls.length = 0;
+    const full = await codeRunningGitSetupAsync(top, { env: ENV, run });
+    expect(full.map((f) => f.key || f.hook)).toContain('core.sshcommand');
+    expect(calls.some((call) => call.includes('ls-files'))).toBe(true);
+  });
+
   test('a check with no time left reports a finding instead of passing', async () => {
     const dir = repo();
     const run = jest.fn();

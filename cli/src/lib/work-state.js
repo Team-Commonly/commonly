@@ -337,8 +337,11 @@ const readWorkStateInner = async ({
       try {
         // The resolved git, never git by name: PATH can hold a relative entry
         // that finds a program inside the workspace.
+        // Under `branch` git runs nothing that opens a submodule (the branch,
+        // the head, the origin), so the check doesn't walk the index for
+        // them, and no file name is read.
         findings = await checkSetup(workspace, {
-          env: readonlyGitEnv({ root: workspace, baseEnv }), deadline, git: gitBinary,
+          env: readonlyGitEnv({ root: workspace, baseEnv }), deadline, git: gitBinary, submodules: mode === 'files',
         });
       } catch (error) {
         return { skip: `the repository check failed: ${error?.message || error}` };
@@ -528,13 +531,16 @@ export const saveWorkSharing = (key, map, { home = homedir(), now = Date.now } =
   }
 };
 
-// What a seat accepts from its list's text at `at`.
-const acceptedModes = (text, at, leaseMs) => {
+// What a seat accepts from its list's text at `at`: a list confirmed at most
+// `leaseMs` ago. No confirmation, an old one, or one dated after `at` (the
+// clock moved back since the save) is no sharing. With `orLater`, a list dated
+// after `at` counts too, since the seat will take it once the clock reaches it:
+// that is the daemon's question (acceptedWorkSharing).
+const acceptedModes = (text, at, leaseMs, { orLater = false } = {}) => {
   try {
     const saved = JSON.parse(text);
     const age = at - Number(saved?.savedAt);
-    // No confirmation, an old one, or one from the future: no sharing.
-    if (typeof saved?.savedAt !== 'number' || !(Math.abs(age) <= leaseMs)) return {};
+    if (typeof saved?.savedAt !== 'number' || !(age <= leaseMs) || (!orLater && !(age >= 0))) return {};
     return onlyModes(saved.modes);
   } catch {
     return {};
@@ -549,11 +555,12 @@ export const loadWorkSharing = (key, { home = homedir(), now = Date.now, leaseMs
   }
 };
 
-// For the daemon: what a seat would accept from its list right now, judged by
-// the same rule and clock as loadWorkSharing, so a clock that moved between
-// daemon runs can't make an old list look expired while a seat still takes
-// it. `{}` when there is no list. null when the list is there but can't be
-// read, since a seat might still read it.
+// For the daemon: what a seat would accept from its list now or at any time
+// before the list expires, judged by the same rule and clock as
+// loadWorkSharing. So a clock that moved between daemon runs can't make an
+// old list look expired while a seat takes it, or will take it once the clock
+// catches up with a list dated ahead of it. `{}` when there is no list. null
+// when the list is there but can't be read, since a seat might still read it.
 export const acceptedWorkSharing = (key, { home = homedir(), now = Date.now, leaseMs = WORK_SHARING_LEASE_MS } = {}) => {
   let text;
   try {
@@ -561,7 +568,7 @@ export const acceptedWorkSharing = (key, { home = homedir(), now = Date.now, lea
   } catch (error) {
     return error?.code === 'ENOENT' ? {} : null;
   }
-  return acceptedModes(text, now(), leaseMs);
+  return acceptedModes(text, now(), leaseMs, { orLater: true });
 };
 
 /** Take a seat's list away. A missing list is fine; a bad key throws. */

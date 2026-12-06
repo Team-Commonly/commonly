@@ -17,7 +17,8 @@ import {
   sharesMore,
 } from '../src/lib/daemon-supervisor.js';
 import {
-  WORK_SHARING_LEASE_MS, acceptedWorkSharing, saveWorkSharing as saveRealWorkSharing,
+  WORK_SHARING_LEASE_MS, acceptedWorkSharing, loadWorkSharing as loadRealWorkSharing,
+  saveWorkSharing as saveRealWorkSharing,
 } from '../src/lib/work-state.js';
 import { assertSandboxSupported } from '../src/lib/adapters/pi.js';
 import { parseRunInstanceId, runInstanceRefusal, seatKey } from '../src/commands/agent.js';
@@ -1201,7 +1202,9 @@ describe('the work-sharing list', () => {
         ...extra,
       });
       const breakDisk = () => { saveWorkSharing.mockImplementation(readOnly); clearWorkSharing.mockImplementation(readOnly); };
-      return { ...harness, state, saveWorkSharing, clearWorkSharing, readAcceptedWorkSharing, log, breakDisk };
+      return {
+        ...harness, state, saveWorkSharing, clearWorkSharing, readAcceptedWorkSharing, log, breakDisk,
+      };
     };
 
     test('a narrowed grant stops the seat, and it stays stopped until a save works', async () => {
@@ -1230,7 +1233,9 @@ describe('the work-sharing list', () => {
 
     test.each([
       ['turned off', undefined],
-      ['the pod dropped from the list', { 'pod-other': 'files' }],
+      // A second pod still on, so a comparison that weighed only the widest
+      // mode, not each pod, would miss the drop.
+      ['the pod dropped from the list', { otherpod1: 'files' }],
     ])('a grant %s stops the seat too', async (_label, next) => {
       const { supervisor, children, state, breakDisk } = setUp({ [POD]: 'branch' });
       await supervisor.tick();
@@ -1287,9 +1292,54 @@ describe('the work-sharing list', () => {
       expect(readAcceptedWorkSharing).not.toHaveBeenCalled();
     });
 
+    // A tick that gets no work list still looks at a held seat, so it starts
+    // once the old list can't be accepted, without a save: nothing is
+    // confirmed without a work list.
+    test.each([
+      ['a failed fetch', (error) => error],
+      ['a rate-limit cooldown', (error) => Object.assign(error, { status: 429, retryAfterMs: 600_000 })],
+    ])('a held seat starts again on a tick with no work list (%s)', async (_label, shape) => {
+      const clock = { at: 1_000_000 };
+      const {
+        supervisor, client, children, state, saveWorkSharing, breakDisk,
+      } = setUp({ [POD]: 'files' }, { now: () => clock.at });
+      await supervisor.tick();
+      state.workSharing = { [POD]: 'branch' };
+      breakDisk();
+      await supervisor.tick();
+      children[0].child.emit('exit', 0);
+      client.get.mockImplementation(async () => { throw shape(new Error('no work list')); });
+      const saves = saveWorkSharing.mock.calls.length;
+      await supervisor.tick();
+      clock.at += 1_000;
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+      // No wider than what the owner allowed at the last work list.
+      state.accepted = { [POD]: 'branch' };
+      clock.at += 1_000;
+      await supervisor.tick();
+      expect(children).toHaveLength(2);
+      expect(saveWorkSharing.mock.calls.length).toBe(saves);
+    });
+
+    test('with no record, a held seat waits for a work list before it starts', async () => {
+      const { supervisor, client, children, state, tokens, breakDisk } = setUp({ [POD]: 'files' });
+      await supervisor.tick();
+      state.workSharing = { [POD]: 'branch' };
+      breakDisk();
+      await supervisor.tick();
+      children[0].child.emit('exit', 0);
+      client.get.mockImplementation(async () => { throw new Error('no work list'); });
+      delete tokens['wren-test'];
+      state.accepted = {};
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+    });
+
     // The old daemon saved a `files` list; the clock then moved back before
     // this daemon started. A rule based on this daemon's start time would let
-    // the seat run while it still accepts that list. Real files, one clock.
+    // the seat run while it still accepts that list, or will once the clock
+    // reaches the list's date. Real files, one clock.
     test('a clock that moved back across a restart keeps the seat held while it would still take the old list', async () => {
       const home = fs.mkdtempSync(path.join(os.tmpdir(), 'commonly-rollback-'));
       try {
@@ -1302,6 +1352,10 @@ describe('the work-sharing list', () => {
         breakDisk();
         await supervisor.tick();
         expect(children).toHaveLength(0);
+        // The seat refuses the list now, since it's dated ahead of the clock,
+        // and takes it once the clock gets there: the daemon holds for both.
+        expect(loadRealWorkSharing('wren-test', { home, now: () => start })).toEqual({});
+        expect(loadRealWorkSharing('wren-test', { home, now: () => start + 60_000 })).toEqual({ [POD]: 'files' });
         at = start + 150_000;
         await supervisor.tick();
         expect(children).toHaveLength(0);
@@ -1325,6 +1379,7 @@ describe('sharesMore', () => {
     ['files narrowed to branch', { p: 'files' }, { p: 'branch' }, true],
     ['branch turned off', { p: 'branch' }, { p: 'off' }, true],
     ['a pod dropped', { p: 'branch' }, {}, true],
+    ['a pod dropped while another is on wider', { p: 'branch' }, { q: 'files' }, true],
     ['the same', { p: 'branch' }, { p: 'branch' }, false],
     ['widened', { p: 'branch' }, { p: 'files' }, false],
   ])('%s', (_label, accepted, next, expected) => {

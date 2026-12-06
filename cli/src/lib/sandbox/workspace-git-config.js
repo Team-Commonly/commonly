@@ -213,6 +213,9 @@ function* inspect(dir, context, findings, seen, depth) {
     if (!hooks) findings.push({ file: hooksDir, key: 'unreadable hooks folder' });
     else for (const hook of hooks) findings.push({ file: join(hooksDir, hook), hook });
   }
+  // A caller whose git calls open no submodule skips them, and with them the
+  // index listing that names every tracked file.
+  if (context.submodules === false) return;
   const top = yield* topLevelOf(dir, context);
   if (top?.unreadable) {
     findings.push({ file: dir, key: top.unreadable });
@@ -228,9 +231,9 @@ function* inspect(dir, context, findings, seen, depth) {
   for (const sub of submodules) yield* inspect(sub, subContext, findings, seen, depth + 1);
 }
 
-const runInspection = (workspace, env) => {
+const runInspection = (workspace, env, { submodules = true } = {}) => {
   const findings = [];
-  const steps = inspect(resolve(workspace), { env: gitEnv(env) }, findings, new Set(), 0);
+  const steps = inspect(resolve(workspace), { env: gitEnv(env), submodules }, findings, new Set(), 0);
   return { findings, steps };
 };
 
@@ -276,11 +279,13 @@ export const codeRunningGitSetup = (workspace, { run = spawnSync, env = process.
  * finding instead of passing. Never cached: every call asks git again.
  * `git` is the binary to run; callers pass the one they resolved by absolute
  * path, since a bare name follows PATH, which can hold a relative entry.
+ * `submodules: false` checks the repository alone, for a caller that runs no
+ * git command that opens a submodule; it lists nothing from the index.
  */
 export const codeRunningGitSetupAsync = async (workspace, {
-  run = execFileRun, env = process.env, deadline = Infinity, now = Date.now, git = 'git',
+  run = execFileRun, env = process.env, deadline = Infinity, now = Date.now, git = 'git', submodules = true,
 } = {}) => {
-  const { findings, steps } = runInspection(workspace, env);
+  const { findings, steps } = runInspection(workspace, env, { submodules });
   let next = steps.next();
   while (!next.done) {
     const { cwd, env: callEnv, argv } = next.value;

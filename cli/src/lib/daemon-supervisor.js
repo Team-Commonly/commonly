@@ -586,14 +586,43 @@ export const createDaemonSupervisor = ({
     return 'ready';
   };
 
+  // ADR-038: a tick that gets no work list (a cooldown, a failed fetch) still
+  // looks at each held seat again, so it starts once its old list can't be
+  // accepted without waiting for the server. Nothing is saved here, because a
+  // list is confirmed only from a work list just fetched; the seat is weighed
+  // against what its owner allowed at the last one.
+  const reviewHolds = () => {
+    for (const seat of seats.values()) {
+      if (!seat.sharingHeld || !seat.desired || !seat.recordKey) continue;
+      let hold = false;
+      try {
+        clearWorkSharing(seat.recordKey);
+      } catch {
+        let accepted = null;
+        try { accepted = readAcceptedWorkSharing(seat.recordKey); } catch { /* unknown: could hold anything */ }
+        hold = sharesMore(accepted, seat.sharingAllowed);
+      }
+      holdForSharing(seat, hold);
+      let record = null;
+      try { record = loadToken(seat.recordKey); } catch { /* no record: wait for a work list */ }
+      if (!hold && record) startChild(seat);
+    }
+    persist();
+  };
+
   const tick = async () => {
-    if (stopped || now() < reconnectAfter) return;
+    if (stopped) return;
+    if (now() < reconnectAfter) {
+      reviewHolds();
+      return;
+    }
     const startedAtEpoch = failureEpoch;
     let assigned;
     try {
       assigned = await client.get('/api/agent-binding/assigned');
     } catch (error) {
       connectionFailure(error, 'work-list fetch failed');
+      reviewHolds();
       return;
     }
     connectionRestored(startedAtEpoch);
@@ -659,6 +688,7 @@ export const createDaemonSupervisor = ({
       // fails too and the old list shares more than the owner now allows, the
       // seat is held (holdForSharing) until it doesn't.
       const modes = onlyModes(row.workSharing);
+      seat.sharingAllowed = modes;
       let hold = false;
       try {
         saveWorkSharing(recordKey, modes);

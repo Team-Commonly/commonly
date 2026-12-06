@@ -187,6 +187,22 @@ describe('reading a workspace (outside a sandbox)', () => {
     expect(calls).toHaveLength(3);
   });
 
+  // The same read with the real repository check: it checks config and hooks
+  // but lists nothing from the index, so no tracked file name is read either.
+  test('under branch mode, the repository check lists no file names', async () => {
+    const dir = workspace();
+    const logged = loggingGit();
+    const result = await read(dir, { mode: 'branch', git: logged.file });
+    expect(result.work).toEqual(expect.objectContaining({ branch: 'feature/login', paths: [] }));
+    const calls = logged.calls();
+    expect(calls.some((call) => /\bconfig --list\b/.test(call))).toBe(true);
+    expect(calls.filter((call) => / (status|diff|ls-files|log|show) |--show-toplevel/.test(call))).toEqual([]);
+    // Control: under files the same check lists the index.
+    const files = loggingGit();
+    await read(dir, { mode: 'files', git: files.file });
+    expect(files.calls().some((call) => / ls-files /.test(call))).toBe(true);
+  });
+
   test('under branch mode, a detached head gives a null branch and an unborn branch a null head', async () => {
     const dir = workspace();
     git(dir, 'checkout', '-q', '--detach');
@@ -374,6 +390,11 @@ process.stdout.write(JSON.stringify(result));`;
     writeFileSync(join(dir, '.gitattributes'), '*.ts filter=probe\n');
     utimesSync(config, before.atime, before.mtime);
     writeFileSync(join(dir, 'a.ts'), 'changed again\n');
+    // a.ts changed size, which git takes as modified without reading it. A
+    // tracked file with its size kept and a new time is one git must read, so
+    // any status here runs the filter, however the index's timestamps fell.
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(join(dir, 'committed.ts'), later, later);
 
     expect(await read(dir)).toEqual({ skip: expect.stringMatching(/run programs/) });
     expect(existsSync(marker)).toBe(false);
@@ -644,7 +665,8 @@ describe('the sharing list a seat reads', () => {
     saveWorkSharing('wren', { a: 'files' }, { home, now: () => saved });
     expect(loadWorkSharing('wren', { home, now: () => saved + WORK_SHARING_LEASE_MS })).toEqual({ a: 'files' });
     expect(loadWorkSharing('wren', { home, now: () => saved + WORK_SHARING_LEASE_MS + 1 })).toEqual({});
-    // A time from the future is no confirmation either.
+    // A time after the clock's is no confirmation either: the clock moved back.
+    expect(loadWorkSharing('wren', { home, now: () => saved - 1 })).toEqual({});
     expect(loadWorkSharing('wren', { home, now: () => saved - WORK_SHARING_LEASE_MS - 1 })).toEqual({});
     const file = join(home, '.commonly', 'work-sharing', 'wren.json');
     writeFileSync(file, JSON.stringify({ a: 'files' }));
@@ -654,7 +676,8 @@ describe('the sharing list a seat reads', () => {
   });
 
   // The daemon's view of a list it can't save or remove: what a seat would
-  // take from it now, by the same rule, or null when it is there but unreadable.
+  // take from it now or before it expires, by the same rule, or null when it
+  // is there but unreadable.
   test('the daemon reads what a seat would accept, and an unreadable list as unknown', () => {
     const home = join(root, 'home-accepted');
     const saved = 1_000_000;
@@ -662,7 +685,9 @@ describe('the sharing list a seat reads', () => {
     saveWorkSharing('wren', { a: 'files' }, { home, now: () => saved });
     expect(acceptedWorkSharing('wren', { home, now: () => saved + WORK_SHARING_LEASE_MS })).toEqual({ a: 'files' });
     expect(acceptedWorkSharing('wren', { home, now: () => saved + WORK_SHARING_LEASE_MS + 1 })).toEqual({});
-    // A clock behind the stamp still takes it while a seat would.
+    // A clock behind the stamp: the seat refuses the list now but takes it
+    // once the clock reaches the stamp, so the daemon counts it.
+    expect(loadWorkSharing('wren', { home, now: () => saved - 60_000 })).toEqual({});
     expect(acceptedWorkSharing('wren', { home, now: () => saved - 60_000 })).toEqual({ a: 'files' });
     const file = join(home, '.commonly', 'work-sharing', 'wren.json');
     writeFileSync(file, 'not json');
