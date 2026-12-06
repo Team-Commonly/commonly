@@ -19,6 +19,11 @@
  * The API is a stub served from this process. It approves the device login at
  * once and answers the daemon's work list with no agents.
  *
+ * The line carries a setup code, as the page's does once it has minted one
+ * (F693), and the stub collects the stages setup reports against it: the run
+ * fails unless the published CLI takes `--code` and reports each stage, so a
+ * page that shows the code can't ship ahead of a CLI that reads it.
+ *
  * It writes ~/.commonly and installs a login service for this account. Never
  * run it on a machine you use.
  */
@@ -54,6 +59,9 @@ const fail = (line) => { console.error(`FAIL: ${line}`); process.exitCode = 1; t
 const MACHINE = { id: 'm-ci', machineId: 'ci-machine', name: 'ci-setup-line' };
 const seen = [];
 const beats = [];
+// A code of the server's shape (16 base64url characters), never a real one.
+const SMOKE_SETUP_CODE = 'ci0smoke0setup00';
+const reports = [];
 let base = '';
 const server = createServer((req, res) => {
   let body = '';
@@ -81,6 +89,13 @@ const server = createServer((req, res) => {
       return send(200, { machine: { id: MACHINE.id } });
     }
     if (req.method === 'GET' && path === '/api/agent-binding/assigned') return send(200, { agents: [] });
+    if (req.method === 'POST' && path === '/api/machines/setup-report') {
+      let parsed = {};
+      try { parsed = JSON.parse(body || '{}'); } catch { /* not a report */ }
+      if (parsed.code === SMOKE_SETUP_CODE) reports.push(parsed.reason ? `${parsed.stage}:${parsed.reason}` : parsed.stage);
+      res.statusCode = 204;
+      return res.end();
+    }
     return send(404, { message: 'not in the stub' });
   });
 });
@@ -100,14 +115,16 @@ const loadUtil = async () => {
   writeFileSync(file, source.replace(importLine, "const getApiBaseUrl = (): string => '';"));
   return import(pathToFileURL(file).href);
 };
-const { daemonSetupCommandFor } = await loadUtil();
-const line = daemonSetupCommandFor(WINDOWS ? 'windows' : 'unix', base);
+const { daemonSetupCommandFor, withSetupCode } = await loadUtil();
+const line = withSetupCode(daemonSetupCommandFor(WINDOWS ? 'windows' : 'unix', base), SMOKE_SETUP_CODE);
+if (!line.endsWith(` --code ${SMOKE_SETUP_CODE}`)) fail(`the page's line dropped the setup code: ${line}`);
 log(`the page's line: ${line}`);
 
 const dumpLogs = () => {
   const file = join(homedir(), '.commonly', 'logs', 'daemon', 'daemon.log');
   if (existsSync(file)) console.log(`--- ${file}\n${readFileSync(file, 'utf8').slice(-4000)}`);
   console.log(`--- stub saw: ${[...new Set(seen)].join(' · ')}`);
+  console.log(`--- setup reported: ${reports.join(' · ') || 'nothing'}`);
 };
 
 const paste = (command) => new Promise((resolvePaste) => {
@@ -153,6 +170,13 @@ try {
   }
   if (!beats.some((t) => t >= pastedAt)) fail('no check-in from the service-started daemon within 120 s');
   log(`the daemon checked in ${Math.round((Date.now() - pastedAt) / 1000)} s after the paste`);
+
+  // What the page would show while it watches: every stage of a fresh setup, in order.
+  const expected = ['started', 'signing-in', 'registering', 'installing', 'done'];
+  if (reports.join(' ') !== expected.join(' ')) {
+    fail(`setup reported ${reports.join(' · ') || 'nothing'}, expected ${expected.join(' · ')}`);
+  }
+  log(`setup reported ${reports.join(' · ')}`);
 } catch (error) {
   dumpLogs();
   if (!process.exitCode) {

@@ -2501,7 +2501,7 @@
       "title": "添加电脑",
       "recommended": "推荐用于需要持续运行的智能体。把这台电脑添加一次，守护进程会在你登录时启动，智能体停止后也会自动恢复。",
       "windowsNote": "Windows 上没有沙箱。加上 <cmd>--unsandboxed</cmd> 后，这台电脑运行的智能体在系统层面不受任何限制。它们不会获得任何连接器授权，Claude Code 也不能运行命令。Codex 可以：在邀请制 Pod 里，它用你自己的权限访问文件、运行命令，那个 Pod 里的任何人，包括你之后邀请的人，都能指挥它。",
-      "needs": "需要 Node 22+（用 <cmd>node --version</cmd> 查看）。它会把 Commonly CLI 装到你的用户目录，再在浏览器里打开登录页，由你确认。",
+      "needs": "需要 Node 22+（用 <cmd>node --version</cmd> 查看）。它会把 Commonly CLI 装到你的用户目录，再打印一个登录链接，在浏览器里打开并确认（也可以在终端里按 o 打开）。",
       "after": "你的电脑会以名称出现在列表中，并标记为在线。",
       "watching": "正在等你的电脑接入。设置完成后，这个页面会自动更新。",
       "quiet": "还没收到那台电脑的消息。如果命令打印了报错：<cmd>npx: command not found</cmd> 表示没装 Node；“needs Node 22 or newer” 表示版本太旧，去 nodejs.org 更新一下。其他问题，到下面的 Discord 问我们。",
@@ -2509,6 +2509,22 @@
       "updateTitle": "更新你的电脑",
       "updateForInstance": "你添加的电脑上 Commonly 守护进程版本较旧，同一个智能体已在运行时，没法再运行第二份。在其中一台电脑上运行下面这行命令即可更新。",
       "afterUpdate": "更新完成后，这里会出现「在我的电脑上」。",
+      "report": {
+        "started": "那台电脑上的设置正在运行。",
+        "signingIn": "设置正在登录。打开它在那台电脑终端里打印的链接（或在终端里按 o），然后确认登录。",
+        "registering": "已登录，正在注册这台电脑。",
+        "installing": "正在安装守护进程。",
+        "done": "设置完成。那台电脑接入后会出现在这里。",
+        "stopped": {
+          "nodeTooOld": "设置停止了：那台电脑的 Node 低于22。去 nodejs.org 更新后，再运行一次这行命令。",
+          "foreignDaemon": "设置停止了：那台电脑已经在为另一个账户运行 Commonly 守护进程。终端里写了怎么处理。",
+          "cliInstallFailed": "设置停止了：没能把 Commonly CLI 装到你的用户目录。终端里有报错，处理好后再运行一次这行命令。",
+          "loginFailed": "设置停止了：登录没有完成。再运行一次这行命令，打开它打印的链接并确认登录。",
+          "registerFailed": "设置停止了：已登录，但没能注册这台电脑。再运行一次这行命令，或者到下面的 Discord 问我们。",
+          "daemonInstallFailed": "设置停止了：电脑已注册，但守护进程没装上。终端里打印了完成安装的命令。",
+          "unknown": "设置停止了，原因见终端。再运行一次这行命令，或者到下面的 Discord 问我们。"
+        }
+      },
       "copy": "复制",
       "copied": "已复制"
     },

@@ -34,8 +34,8 @@ line never registered a computer, and the page had only told them to reload. So
 the page works on what it can see:
 
 - **Before the copy** it names what setup needs: Node 22 or newer (check with
-  `node --version`), an install under the home folder, then a sign-in page in
-  the browser to approve.
+  `node --version`), an install under the home folder, then a sign-in link
+  the terminal prints (`o` opens it) to approve in the browser.
 - **After the copy** (the Copy button, or a hand copy of the line when the
   clipboard is refused) it reads `/api/machines` every 5 s, one read at a time.
   A computer that wasn't in the list at the copy is the new one. The page shows
@@ -55,8 +55,19 @@ the page works on what it can see:
   it), the sign-in line is hidden, and the quiet line says
   the computer hasn't checked in with the new version.
 
-Why setup stopped is not visible to the page until the line carries a code the
-CLI reports against; that is the next step.
+Once the line carries a setup code (below), the page also says how far setup
+got. While it watches, it reads the code's reports every 5 s, one read at a
+time, and words the newest: the stage, or why setup stopped. The reports
+already there at the copy are the baseline (or the first read that succeeds,
+if that one fails), so an earlier run's stages from the same day stay hidden.
+A stage it doesn't know keeps the waiting line, a stop reason it doesn't know
+reads as `unknown`, and a report wins over the four-minute quiet line.
+
+The page mints the code only when the line comes into view, once the
+computers are read: the line shows for a first computer, for an update, and
+for a computer whose key was revoked. A browser without IntersectionObserver, a mint
+that fails, or a code not in the server's shape (16 base64url characters) keeps
+the plain line, so nothing else reaches the shell the line is pasted into.
 
 ## Why the stable install exists (the trap)
 
@@ -147,5 +158,6 @@ a CLI that takes it is on npm.
   install sequence, side effects injected for tests).
 - `cli/src/commands/daemon.js` — the `setup` subcommand wiring.
 - `cli/__tests__/stable-install.test.mjs` and `daemon-setup-registration.test.mjs` — unit tests, no npm or network.
-- `frontend/src/v2/utils/daemonSetupCommand.ts` — the one line the page renders.
+- `frontend/src/v2/utils/daemonSetupCommand.ts` — the one line the page renders, and `withSetupCode`, which appends the code only in the server's shape.
+- `frontend/src/v2/__tests__/V2AgentBYOSetupReports.test.tsx` — the code in the line and the report lines; `cli/scripts/daemon-setup-line-smoke.mjs` runs the page's line, code included, against the published CLI and requires every stage.
 - `frontend/src/v2/components/V2AgentBYO.tsx` (`SETUP_WATCH_*`) and `frontend/src/v2/__tests__/V2AgentBYOSetupWatch.test.tsx` — the watch after the copy.
