@@ -101,6 +101,25 @@ describe('codexTurnCredential', () => {
     await expect(kind({ OPENAI_API_KEY: 'k-test' })).resolves.toBe('login');
   });
 
+  // F700: the proxy route (publicProviderRoute) runs a public seat's turns on
+  // CODEX_API_KEY through the host proxy, with no auth.json linked and every
+  // Codex auth name removed, so a stored login can't be used on it.
+  test('a public seat with CODEX_API_KEY is a key, whatever its home holds', async () => {
+    const publicKind = (trust, env = {}) => codexTurnCredential({
+      env: { CODEX_HOME: home, CODEX_API_KEY: 'k-test', ...env }, platform: 'darwin', environment: { sandbox: { trust } },
+    });
+    await expect(publicKind('public')).resolves.toBe('key');
+    write('auth.json', JSON.stringify({ auth_mode: 'chatgpt' }));
+    write('config.toml', 'cli_auth_credentials_store = "keyring"\n');
+    await expect(publicKind('public')).resolves.toBe('key');
+    // internal is read as public, as the spawn reads it.
+    await expect(publicKind('internal')).resolves.toBe('key');
+    // The route is public-only: any other seat is read from its files.
+    await expect(publicKind('private')).resolves.toBe('login');
+    await expect(publicKind('workspace')).resolves.toBe('login');
+    await expect(publicKind('public', { CODEX_API_KEY: '  ' })).resolves.toBe('login');
+  });
+
   test('with no auth.json, an OPENAI_API_KEY is a key', async () => {
     await expect(kind({ OPENAI_API_KEY: 'k-test' })).resolves.toBe('key');
   });

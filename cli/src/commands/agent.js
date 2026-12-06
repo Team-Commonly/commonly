@@ -1085,6 +1085,9 @@ const HELD_RETRY_MAX_FAILURES = 3;
 // server redelivers it under its cap, and may retire it with the TASK-656 line,
 // which is skipped if the agent has posted in the pod since.
 const PAST_CAP_MAX_CARRIES = 5;
+// Further tries for a refusal notice whose post failed for a reason a retry
+// can fix, one at the start of each tick after it (F700).
+const REFUSAL_NOTICE_RETRIES = 3;
 // F236: how often a seat waiting out an open circuit checks its inbox, so a pod
 // that first asks during the wait is told why within about a minute instead of
 // at the probe (up to ~16 minutes). The check runs no turn: the circuit's delay
@@ -4283,6 +4286,51 @@ export const performRun = ({
     refused: { reason: 'delivery-refused' },
     reason: 'account-not-owner',
   });
+  // A refusal notice whose post failed for a reason a retry can fix (no answer,
+  // a 5xx, 408 or 429) is queued and tried again at the start of each of the
+  // next ticks, so the person still hears why. The item itself, refused and
+  // kept out of every turn, is acked when it is refused: holding it unacked
+  // would need a carry the batch doesn't have, and would hold up the owner's
+  // request beside it. Keyed like the notice window, so one person's refusals
+  // in a pod queue one line. Held in memory, like the run's other carries: a
+  // stop drops it.
+  const queuedRefusalNotices = new Map();
+  const retryableNoticeFailure = (err) => {
+    const status = Number(err?.status);
+    return !status || status >= 500 || status === 408 || status === 429;
+  };
+  // True when the notice is settled: posted, not due, or failed for good.
+  const sendRefusalNotice = async ({ type, key, podId, text }) => {
+    try {
+      if (!noticeDue(stateKey, key, CANT_ANSWER_NOTICE_WINDOW_MS)) return true;
+      const delivery = await deliverTurnNotice({
+        client,
+        podId,
+        text,
+        limit: chatCharLimit,
+        maxChunks: maxChatChunks,
+        log: (line) => log(`[${type}] ${line}`),
+      });
+      if (!delivery.skipped && !delivery.refused) recordNotice(stateKey, key);
+      return true;
+    } catch (err) {
+      log(`[${type}] account notice failed: ${err.message}`);
+      return !retryableNoticeFailure(err);
+    }
+  };
+  const retryRefusalNotices = async () => {
+    for (const [key, notice] of [...queuedRefusalNotices]) {
+      // eslint-disable-next-line no-await-in-loop
+      const settled = await sendRefusalNotice(notice);
+      notice.retries += 1;
+      if (settled) {
+        queuedRefusalNotices.delete(key);
+      } else if (notice.retries >= REFUSAL_NOTICE_RETRIES) {
+        queuedRefusalNotices.delete(key);
+        log(`[${notice.type}] account notice not delivered after ${notice.retries + 1} tries; giving up`);
+      }
+    }
+  };
   // A refused turn tells the person only when someone is waiting, once per pod
   // and requester per hour, so an ambient stranger in a public pod costs no post.
   const noticeAccountUseRefused = async (event, facts, eventPodId) => {
@@ -4290,21 +4338,15 @@ export const performRun = ({
       + `in a pod where it answers only its owner — acked as refused, not run`);
     // An agent told would answer, a paid turn on its own owner's account.
     if (!someoneIsWaiting(event) || requesterMayBeAgent(event, facts)) return;
-    const key = `account-use-refused:${eventPodId}:${otherRequesterOf(facts)}`;
-    try {
-      if (!noticeDue(stateKey, key, CANT_ANSWER_NOTICE_WINDOW_MS)) return;
-      const delivery = await deliverTurnNotice({
-        client,
-        podId: eventPodId,
-        text: accountUseNoticeText({ verdict: 'refuse', adapterName: adapter.name, facts }),
-        limit: chatCharLimit,
-        maxChunks: maxChatChunks,
-        log: (line) => log(`[${event.type}] ${line}`),
-      });
-      if (!delivery.skipped && !delivery.refused) recordNotice(stateKey, key);
-    } catch (err) {
-      log(`[${event.type}] account notice failed: ${err.message}`);
-    }
+    const notice = {
+      type: event.type,
+      key: `account-use-refused:${eventPodId}:${otherRequesterOf(facts)}`,
+      podId: eventPodId,
+      text: accountUseNoticeText({ verdict: 'refuse', adapterName: adapter.name, facts }),
+      retries: 0,
+    };
+    if (queuedRefusalNotices.has(notice.key)) return;
+    if (!(await sendRefusalNotice(notice))) queuedRefusalNotices.set(notice.key, notice);
   };
   // The greeting is CLAIMED the moment a poll returns it: claimPage reads
   // `status: 'pending'` and marks each returned row `delivered`, and later
@@ -5162,6 +5204,7 @@ export const performRun = ({
   const runTick = async () => {
     tickUnsettled = [];
     circuitNotice = null;
+    if (queuedRefusalNotices.size) await retryRefusalNotices();
     let nextPollDelayMs = intervalMs;
     let completedModelTurn = false;
     let retryScheduled = false;

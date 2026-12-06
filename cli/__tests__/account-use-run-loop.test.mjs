@@ -35,6 +35,7 @@ const { createClient } = await import('../src/lib/api.js');
 const { performRun } = await import('../src/commands/agent.js');
 const stubAdapter = (await import('../src/lib/adapters/stub.js')).default;
 const { commonlyMcpServer } = await import('../src/lib/default-environment.js');
+const { codexTurnCredential } = await import('../src/lib/adapters/codex.js');
 
 const drain = async () => {
   for (let i = 0; i < 40; i += 1) {
@@ -99,8 +100,14 @@ const run = async ({
   events, adapterName = 'claude', installations = null, claimed = true,
   environment = { model: 'm', sandbox: { trust: 'public' } }, workspacePath, podMessages = false, failAcks = false,
   detectBwrapImpl, inboxBatchLimit, turnCredential, hostUnconfined, codexUnconfined,
+  noticeFailures = [], ticks = 1,
 }) => {
   let polls = 0;
+  // Each refusal-notice post takes the next failure, if any: a status, or
+  // null for a post that got no answer.
+  const failures = [...noticeFailures];
+  let ticksLeft = ticks;
+  const deliveredNotices = [];
   let reads = 0;
   const posted = [];
   const get = jest.fn(async (route) => {
@@ -119,6 +126,13 @@ const run = async ({
   });
   const post = jest.fn(async (route, body) => {
     if (failAcks && String(route).endsWith('/ack')) throw new Error('ack lost');
+    if (route === `/api/agents/runtime/pods/${POD}/messages` && /I run on/.test(body?.content || '')) {
+      if (failures.length) {
+        const status = failures.shift();
+        throw Object.assign(new Error(status ? `HTTP ${status}` : 'socket hang up'), status ? { status } : {});
+      }
+      deliveredNotices.push(body.content);
+    }
     if (podMessages && route === `/api/agents/runtime/pods/${POD}/messages`) {
       posted.push({
         _id: `own-${posted.length + 1}`, content: body.content, isBot: true, self: true, username: 'seat',
@@ -148,7 +162,13 @@ const run = async ({
     ...(inboxBatchLimit ? { inboxBatchLimit } : {}),
     claimYieldDelayMs: 0,
     sleepImpl: async () => {},
-    setTimeoutImpl: () => 0,
+    // One tick unless asked: each further one runs at once.
+    setTimeoutImpl: (fn) => {
+      if (ticksLeft <= 1) return 0;
+      ticksLeft -= 1;
+      setImmediate(fn);
+      return 0;
+    },
   });
   await drain();
   handle.stop();
@@ -160,7 +180,8 @@ const run = async ({
     get,
     acks: post.mock.calls.filter(([route]) => String(route).endsWith('/ack'))
       .map(([route, body]) => ({ id: String(route).split('/').at(-2), result: body.result })),
-    notices: podPosts.filter((content) => /I run on/.test(content)),
+    notices: deliveredNotices,
+    noticeTries: podPosts.filter((content) => /I run on/.test(content)).length,
     replies: podPosts.filter((content) => content === 'done'),
     installationReads: get.mock.calls.filter(([route]) => route === '/api/agents/runtime/installations').length,
     logs,
@@ -188,6 +209,75 @@ test('the refusal notice posts once per pod and requester within the window', as
   expect(again.acks[0].result).toEqual(REFUSED_ACK);
   const other = await run({ events: [mention({ from: 'stranger-3' })] });
   expect(other.notices).toHaveLength(1);
+});
+
+// The item is refused and acked at once, so the owner's request beside it is
+// never held; the line it owes the person is what is retried.
+describe('a refusal notice whose post fails', () => {
+  test('is tried again on a later tick, and posts once', async () => {
+    const out = await run({ events: [mention()], noticeFailures: [503], ticks: 6 });
+    expect(out.spawn).not.toHaveBeenCalled();
+    expect(out.acks.map((ack) => ack.result)).toEqual([REFUSED_ACK]);
+    expect(out.noticeTries).toBe(2);
+    expect(out.notices).toHaveLength(1);
+  });
+
+  test('with no answer at all, is tried again too', async () => {
+    const out = await run({ events: [mention()], noticeFailures: [null], ticks: 6 });
+    expect(out.notices).toHaveLength(1);
+  });
+
+  test('is not retried when the server refused it for good', async () => {
+    const out = await run({ events: [mention()], noticeFailures: [403], ticks: 6 });
+    expect(out.noticeTries).toBe(1);
+    expect(out.notices).toEqual([]);
+  });
+
+  test('gives up after three more tries, and says so', async () => {
+    const out = await run({ events: [mention()], noticeFailures: [503, 503, 503, 503, 503], ticks: 8 });
+    expect(out.noticeTries).toBe(4);
+    expect(out.notices).toEqual([]);
+    expect(out.logs.some((line) => line.includes('account notice not delivered after 4 tries; giving up'))).toBe(true);
+  });
+
+  test('queues one line for two refused items from one person', async () => {
+    const out = await run({ events: [mention(), mention()], noticeFailures: [503], ticks: 6 });
+    expect(out.acks.map((ack) => ack.result)).toEqual([REFUSED_ACK, REFUSED_ACK]);
+    expect(out.noticeTries).toBe(2);
+    expect(out.notices).toHaveLength(1);
+    // The second item leaves the queued line to the next tick.
+    fs.rmSync(path.join(sessionsTmpDir, '.commonly'), { recursive: true, force: true });
+    const oneTick = await run({ events: [mention(), mention()], noticeFailures: [503] });
+    expect(oneTick.noticeTries).toBe(1);
+  });
+});
+
+// The real Codex reader, not a stub: a public seat on CODEX_API_KEY runs every
+// turn through the host proxy on that key, so a teammate's request runs, though
+// the shared home holds the owner's ChatGPT login.
+test('a public Codex seat on CODEX_API_KEY answers a teammate, read by the real reader', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-codex-proxy-key-'));
+  fs.writeFileSync(path.join(home, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt' }));
+  const saved = { CODEX_HOME: process.env.CODEX_HOME, CODEX_API_KEY: process.env.CODEX_API_KEY };
+  process.env.CODEX_HOME = home;
+  process.env.CODEX_API_KEY = 'k-test';
+  try {
+    const teammate = mention({ pod: TEAM });
+    const out = await run({ events: [teammate], adapterName: 'codex', turnCredential: codexTurnCredential });
+    expect(out.spawn).toHaveBeenCalledTimes(1);
+    expect(out.acks.find((ack) => ack.id === teammate._id).result.reason).not.toBe('account-not-owner');
+    delete process.env.CODEX_API_KEY;
+    fs.rmSync(path.join(sessionsTmpDir, '.commonly'), { recursive: true, force: true });
+    const loginOnly = await run({ events: [mention({ pod: TEAM })], adapterName: 'codex', turnCredential: codexTurnCredential });
+    expect(loginOnly.spawn).not.toHaveBeenCalled();
+    expect(loginOnly.acks[0].result).toEqual(REFUSED_ACK);
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test('two refused items from one person in a batch post one notice', async () => {

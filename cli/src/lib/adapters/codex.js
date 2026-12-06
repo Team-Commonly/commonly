@@ -1274,11 +1274,18 @@ export const codexAuthKind = async (operatorHome, source = {}) => {
 // shared home before the turn (preparePrivateCodexHome). So its own file wins,
 // and a link or no entry means the shared home's file.
 //
-// Anything that can't be settled reads as a login and keeps the warning: a
-// read that fails for any reason but absence, and a private seat whose home
-// can't be placed. So does one known case on a key: a seat on CODEX_API_KEY
-// alone (the proxy route), which leaves no auth.json. A warning said on a key
-// costs one line, and one left out on a login is the case the guard is for.
+// A public seat with CODEX_API_KEY set takes the proxy route (spawn's
+// publicProviderRoute): its public home links no auth.json, every Codex auth
+// name is removed from its environment, and Codex reaches only the host
+// proxy, which holds the key. Its turns run on that key whatever auth.json
+// says, so it is a key before any file is read. The route is public-only;
+// a private seat with the same env is read from its files as below.
+//
+// Anything that can't be settled reads as a login: a read that fails for any
+// reason but absence, and a private seat whose home can't be placed. A login
+// takes only its owner's requests (F700), so a key read as one refuses a
+// teammate it could have answered, and a login read as a key runs a
+// teammate's turn on the owner's own account, the case the guard is for.
 const ABSENT = new Set(['ENOENT', 'ENOTDIR']);
 export const codexTurnCredential = async (ctx = {}) => {
   const source = ctx.env || process.env;
@@ -1293,6 +1300,9 @@ export const codexTurnCredential = async (ctx = {}) => {
   // for Codex, but `agent config --env` can still set it, so which home a turn
   // reads is decided per turn, after this: the warning stays.
   if (trust === 'workspace') return 'login';
+  // publicProviderRoute's own test; its URL check is left to the spawn, which
+  // refuses a bad one before any turn runs.
+  if (trust === 'public' && envSet(source, 'CODEX_API_KEY')) return 'key';
   let own = null;
   if (platform === 'linux' && trust !== 'public'
     && !codexTrustedPerimeter(source) && ctx.hostUnconfined !== true) {
