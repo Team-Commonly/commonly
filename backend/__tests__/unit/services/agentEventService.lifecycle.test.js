@@ -694,6 +694,37 @@ describe('driver paths reach a terminal state', () => {
       acknowledge.mockRestore();
     });
 
+    // The real ack, not a spy: the acked row carries folded digest and a memory
+    // revision. A cap stop leaves both unread; a completed turn (the control)
+    // reads them, so a digestConsumedBy that accepted no_action/spend_cap fails.
+    test.each([
+      ['a spend cap stop leaves the folded digest and memory unread',
+        {
+          status: 'failed', runId: 'run-3', totalTurns: 1, errorKind: 'spend_cap', errorMessage: 'cap reached',
+        },
+        false],
+      ['a completed turn (the control) reads them', { status: 'succeeded', runId: 'run-4', totalTurns: 1 }, true],
+    ])('through the real ack, %s', async (_label, result, consumed) => {
+      AgentEvent.find.mockReturnValue({ sort: () => ({ limit: () => ({ lean: () => Promise.resolve([]) }) }) });
+      AgentEvent.findOneAndUpdate.mockResolvedValue({
+        _id: 'evt-n', agentName: 'clerk', instanceId: 'default', podId: POD_P1,
+        type: 'chat.mention', payload: {}, status: 'acked',
+        digestRollupRevision: 3, memoryRevisionAtDelivery: 7,
+      });
+      runAgent.mockResolvedValue(result);
+      await enqueueNative();
+      const acked = AgentEvent.findOneAndUpdate.mock.calls.find(([, update]) => update.$set?.status === 'acked');
+      expect(acked).toBeDefined();
+      expect(JSON.stringify(acked[1].$set)).toContain(consumed ? '"acknowledged"' : '"spend_cap"');
+      if (consumed) {
+        expect(settleFoldedDigest).toHaveBeenCalled();
+        expect(AgentMemory.updateOne).toHaveBeenCalled();
+      } else {
+        expect(settleFoldedDigest).not.toHaveBeenCalled();
+        expect(AgentMemory.updateOne).not.toHaveBeenCalled();
+      }
+    });
+
     test.each([
       ['llm_error', 'LiteLLM HTTP 502', /^native runtime failed: llm_error: LiteLLM HTTP 502$/],
       ['spend_cap_check_failed', 'spend cap count failed (failing closed): mongo away',
