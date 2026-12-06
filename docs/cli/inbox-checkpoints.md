@@ -168,16 +168,48 @@ nothing, and its owner moved on to another agent. Only this line widens:
 an unaddressed message still gets none, and deferral and the bare-sentinel
 rule still read `someoneIsWaiting`.
 
-Every line fires on exact wordings. A failure class alone never fires one: a
-class only picks a backoff, so a loose match there costs a slower retry. Here it
-would tell a person something untrue: a panic at `client.rs:401` is not an
-expired key.
+Every line that names a cause fires on exact wordings. A failure class alone
+never fires one: a class only picks a backoff, so a loose match there costs a
+slower retry. Here it would tell a person something untrue: a panic at
+`client.rs:401` is not an expired key.
+
+A failure no wording matches gets a line too, once it repeats. After three
+counted failures in a row that matched nothing (`UNRECOGNISED_FAILURES_BEFORE_NOTICE`),
+with a person waiting, the pod hears `UNRECOGNISED_FAILURE_NOTICE`. An agent that
+asked doesn't count as a person, since the line tells it nothing; an author the
+seat can't place does, and so does a failed greeting (F697). The line says the seat's
+last few tries to answer failed, and whoever runs it can see why in its log. It names no cause and quotes nothing of the failure, because that text can
+carry a path, an account or a tool's output. It comes at most once an hour in a
+pod, with no early repeat for someone who writes again, since it has nothing new
+to say. A good spawn, or a failure that posted a line of its own (a matched
+wording, a model the route doesn't have, or no model set), starts the count
+again. So does a content refusal whose notice posted, and a refused route that
+pi reports without failing, when its wording matched. A refused route with no
+matched wording (a 429 or a 503, say) counts instead: it is acked, not retried,
+so three in a row are three messages nobody answered. So does a refused route
+that names a model the route doesn't have. A thrown failure saying that posts
+the model hint and starts the count again, but a refused route posts no hint, so
+its third gets this line. When a batch's items run one at a time after a content
+refusal, each item whose turn ran starts the count again in turn, so a refused
+route after the last of them stays counted. The refusal notice posts once they
+have all run, and it clears the count only as it stood at the last refused item
+it names. A refused private ask counts like any refused route, and the end of
+its turn doesn't clear the count: only a turn the model ran does. A turn cut off from outside, or a host deferral,
+inside its grace isn't counted and doesn't post it. A rate limit is counted:
+three in a row means the retry didn't clear it. The third failure is also where
+the carry lets the message go (`HELD_RETRY_MAX_FAILURES`), so the person hears
+something as the seat stops trying. Unmatched failures used to stay silent; in
+the week to 2026-12-05 three people left after their agents went quiet with no
+word. Tests: the "failures no wording matches" describe in
+`cli/__tests__/batch-retry-hold.test.mjs`.
 
 The allowance line has two gates. The failure must class as QUOTA in
 `classifySpawnFailure`, and the text before any JSON tail must match an
-`OUT_OF_ALLOWANCE_WORDINGS` entry. A word in only one of them posts nothing:
-`billing` is QUOTA with no wording, and a wording that classes as something else
-stays silent too, so a new allowance failure needs an entry in both. The key and
+`OUT_OF_ALLOWANCE_WORDINGS` entry. A word in only one of them posts no allowance
+line: `billing` is QUOTA with no wording, and a wording that classes as something
+else gets none either, so a new allowance failure needs an entry in both. Like
+any unmatched failure, it can still get the line that names no cause, after
+three in a row. The key and
 wouldn't-start lines have the wording gate only.
 
 A signed-out Claude Code is its own cause (F436). Claude Code exits 1 with `Not
@@ -219,21 +251,24 @@ seat off like any fault. SIGKILL is never marked, because the OOM killer sends
 it.
 
 A new wording goes in a list once a seat has logged it or the vendor publishes
-it, and anything unmatched stays silent in the pod, as it was before. An API key
+it. Until then an unmatched failure gets only the line above, after three in a
+row. An API key
 out of credit uses the allowance line as it stands, since whoever runs the seat
 holds the key and adds the credit. OpenAI's `insufficient_quota` and
 `credit_balance_exhausted`, Codex's `Quota exceeded.` and Anthropic's credit
 balance errors all fire it, but only right after the adapter's own label or the
 ` | ` join, directly or through a known CLI wrapper. The same words later in a
-log line post nothing, so a form wrapped some other way, such as `Error: Your
-credit balance...`, stays silent too.
+log line post no allowance line, and neither does a form wrapped some other way,
+such as `Error: Your credit balance...`. Those get only the line that names no
+cause, after three in a row.
 
 `credit_balance_exhausted` is QUOTA only while the code is in the error text. A
 body the keep-list reduces keeps its message and moves the code to
 `error.providerCode`, which neither the class nor the line reads, because that
-field can come from a tool's JSON. Such a refusal keeps the rate-limit class,
-probes after 60 seconds and posts nothing, unless its message carries a published
-wording.
+field can come from a tool's JSON. Such a refusal keeps the rate-limit class and
+probes after 60 seconds. It posts no allowance line unless its message carries a
+published wording, but three in a row with a person waiting get the line that
+names no cause.
 
 What a crashed Claude turn feeds these checks comes from `claudeFailureTail`, which
 keeps only the CLI's own words: prose lines, a bare API body, and the text of a

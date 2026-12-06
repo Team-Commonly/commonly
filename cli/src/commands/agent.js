@@ -186,6 +186,8 @@ import {
   cantAnswerNotice,
   cantAnswerNoticeDue,
   seenBoundaryOf,
+  UNRECOGNISED_FAILURE_NOTICE,
+  UNRECOGNISED_FAILURES_BEFORE_NOTICE,
   claudeSetupFault,
   claudeSetupFaultResult,
   spawnFailureReason,
@@ -2541,6 +2543,9 @@ export const performRun = ({
   const MAX_AUTH_ERRORS = 3;
   let consecutivePollFailures = 0;
   let consecutiveSpawnFailures = 0;
+  // Counted failures in a row that no wording matched, so the pod has heard
+  // nothing about them. Any good spawn or matched failure starts it again.
+  let unrecognisedFailureStreak = 0;
   // F293: turns cut off by an outside signal since the last good spawn. The
   // first EXTERNAL_SIGNAL_GRACE of them retry without counting as failures, so
   // a walk that kills three turns doesn't open the circuit on the fourth ask.
@@ -2571,10 +2576,23 @@ export const performRun = ({
     }
     const externalSignal = isExternalSignal(err) && externalSignalStreak < EXTERNAL_SIGNAL_GRACE;
     if (isExternalSignal(err)) externalSignalStreak += 1;
-    if (!externalSignal) consecutiveSpawnFailures += 1;
+    if (!externalSignal) {
+      consecutiveSpawnFailures += 1;
+      // A failure that posts a line of its own (a matched wording, a model the
+      // route doesn't have, no model set) has already told the pod.
+      unrecognisedFailureStreak = cantAnswerNotice(err) || modelUnavailableFailure(err)
+        || err?.code === 'seat_model_missing'
+        ? 0
+        : unrecognisedFailureStreak + 1;
+    }
     return { graced: externalSignal, externalSignal, hostDeferrals: 0 };
   };
+  // A turn the model ran: it posted, chose silence, or printed nothing. A
+  // refusal of any kind carries a reason and isn't one.
+  const ranModelTurn = (result) => result?.outcome === 'posted'
+    || (result?.outcome === 'no_action' && (!result?.reason || result.reason === EMPTY_OUTPUT));
   const resetFailureStreaks = () => {
+    unrecognisedFailureStreak = 0;
     externalSignalStreak = 0;
     hostDeferralStreak = 0;
     hostDeferralSince = null;
@@ -3090,10 +3108,23 @@ export const performRun = ({
   // fails every pod alike, and its own turn could be 45 minutes away. A notice
   // that fails to post is logged and tried at the next failure; the retry goes
   // ahead either way.
-  const noticeCantAnswer = async (error, waitingEvents) => {
-    const notice = cantAnswerNotice(error);
-    if (!notice || modelUnavailableFailure(error)) return;
-    const waiting = waitingEvents.filter(waitsOnCantAnswer);
+  // `unrecognised`: this failure counted, matched no wording, and closes a run
+  // of UNRECOGNISED_FAILURES_BEFORE_NOTICE, so the pod hears the line that names
+  // no cause, at most once an hour.
+  const noticeCantAnswer = async (error, waitingEvents, { unrecognised = false } = {}) => {
+    // A model the route doesn't have never gets a cause line: a thrown one
+    // posts the model hint instead. A refused route posts no hint, so its
+    // count can still earn the line that names no cause.
+    const notice = (modelUnavailableFailure(error) ? null : cantAnswerNotice(error))
+      || (unrecognised ? { cause: 'unrecognised', text: UNRECOGNISED_FAILURE_NOTICE } : null);
+    if (!notice) return;
+    // An agent's or the kernel's own event. An author the seat can't place
+    // may be a person, so it never counts as one of these (F689).
+    const fromAgentOrKernel = (event) => ['agent', 'kernel'].includes(classifyTrigger(event));
+    // The line that names no cause is for a person waiting: an agent that
+    // asked learns nothing from it. A greeting still counts (F697).
+    const waiting = waitingEvents.filter((event) => waitsOnCantAnswer(event)
+      && (notice.cause !== 'unrecognised' || event.type === 'first_contact' || !fromAgentOrKernel(event)));
     const waitingPods = new Set(waiting
       .map((event) => event.podId || podId)
       .filter(Boolean));
@@ -3102,12 +3133,12 @@ export const performRun = ({
       const seenKey = `${key}:seen`;
       const inPod = waiting.filter((event) => (event.podId || podId) === waitingPod);
       try {
-        // Only an agent's or the kernel's own event is left out of the repeat:
-        // an author the seat can't place may be a person (F689).
+        // Only an agent's or the kernel's own event is left out of the repeat.
         const due = cantAnswerNoticeDue({
           lastNoticeAt: noticeRecordedAt(stateKey, key),
           seenThrough: noticeRecordedAt(stateKey, seenKey),
-          waiting: inPod.filter((event) => !['agent', 'kernel'].includes(classifyTrigger(event))),
+          waiting: inPod.filter((event) => !fromAgentOrKernel(event)),
+          repeat: notice.cause !== 'unrecognised',
         });
         // eslint-disable-next-line no-continue
         if (!due) continue;
@@ -3907,7 +3938,17 @@ export const performRun = ({
     // log and the event ack; the kernel records the class.
     if (!delivered && upstream) {
       // pi exits 0 on a refused route, so no failure reaches the retry path.
-      await noticeCantAnswer(new Error(describeUpstreamRefusal(upstream)), event.turnEvents || [event]);
+      const refusal = new Error(describeUpstreamRefusal(upstream));
+      // Nor countSpawnFailure, and a batch turn that ended this way doesn't
+      // count as spawned, so the unmatched count is kept here. A refusal with
+      // a line of its own starts it again. Any other refused route counts, so
+      // a route that keeps refusing (a 429 or a 503) is told too. No model hint
+      // posts for a refused route, so only a cause line resets the count.
+      const ownLine = Boolean(cantAnswerNotice(refusal)) && !modelUnavailableFailure(refusal);
+      unrecognisedFailureStreak = ownLine ? 0 : unrecognisedFailureStreak + 1;
+      await noticeCantAnswer(refusal, event.turnEvents || [event], {
+        unrecognised: unrecognisedFailureStreak >= UNRECOGNISED_FAILURES_BEFORE_NOTICE,
+      });
       return {
         outcome: 'no_action',
         refused: {
@@ -4066,7 +4107,10 @@ export const performRun = ({
   // hands a human's message to another listener. A notice that fails to post
   // is logged; the ack still happens, because retrying would only re-send the
   // refused content.
-  const postRefusalNotice = async (refusedEntries, eventPodId) => {
+  // `countAtRefusal`: for items run one at a time, the unmatched count when
+  // the last refused item ran. A posted notice clears only that much, so a
+  // failure counted after it stays counted. Without it, it clears the count.
+  const postRefusalNotice = async (refusedEntries, eventPodId, { countAtRefusal = null } = {}) => {
     for (const entry of refusedEntries) {
       log(`[${entry.event.type}] the model provider refused the content of event ${entry.event._id} (content_refused) — acked as refused, not retried`);
     }
@@ -4090,6 +4134,13 @@ export const performRun = ({
         log: (line) => log(`[inbox.batch] ${line}`),
       });
       posted = !delivery.skipped && !delivery.refused;
+      // A line of its own: the unmatched count starts again, as for any
+      // failure that told the pod why.
+      if (posted) {
+        unrecognisedFailureStreak = countAtRefusal === null
+          ? 0
+          : Math.max(0, unrecognisedFailureStreak - countAtRefusal);
+      }
       log(posted
         ? `[inbox.batch] refusal notice posted${mention ? `, handed off to @${handoffAgent}` : ''}`
         : `[inbox.batch] refusal notice not delivered (${delivery.reason})`);
@@ -4825,6 +4876,10 @@ export const performRun = ({
 
     let turnResult;
     let deferredError = null;
+    // Items run one at a time after a content refusal reset the counts
+    // themselves, so the batch leaves them alone.
+    let isolated = false;
+    let countAtRefusal = 0;
     const firstTurn = {};
     try {
       try {
@@ -4863,6 +4918,9 @@ export const performRun = ({
         // F694: terms waiting to be accepted are the same kind of fault.
         const setupFault = claudeSetupFault(err);
         if (setupFault) {
+          // A matched cause with its own line, which countSpawnFailure never
+          // sees: the unmatched count starts again here too.
+          unrecognisedFailureStreak = 0;
           for (const entry of actionEntries) entry.result = claudeSetupFaultResult(setupFault);
           log(`[inbox.batch] ${setupFault.fix}`);
           await noticeCantAnswer(err, actionEntries.map((entry) => entry.event));
@@ -4903,11 +4961,15 @@ export const performRun = ({
             `[inbox.batch] the model provider refused this batch's content (content_refused); `
             + `running its ${actionEntries.length} items one at a time so only a refused item is refused`,
           );
+          isolated = true;
           for (const entry of actionEntries) {
             if (!running) break;
             try {
               // eslint-disable-next-line no-await-in-loop
               entry.result = await isolatedTurn(entry);
+              // In the order the items run: a refused route after the last
+              // turn that ran stays counted.
+              if (ranModelTurn(entry.result)) resetFailureStreaks();
             } catch (itemErr) {
               // Any other failure stops here and leaves this item and the rest
               // unacked for redelivery; the tick applies the retry policy.
@@ -4917,14 +4979,23 @@ export const performRun = ({
               }
               entry.result = contentRefusedResult();
             }
+            // Where the refusal notice, posted after the loop, starts the
+            // count again: at the last refused item it names. A count cleared
+            // since leaves nothing before it to clear.
+            if (entry.result.reason === CONTENT_REFUSED_REASON && ADDRESSED_EVENT_TYPES.has(entry.event.type)) {
+              countAtRefusal = unrecognisedFailureStreak;
+            } else {
+              countAtRefusal = Math.min(countAtRefusal, unrecognisedFailureStreak);
+            }
           }
         }
         await postRefusalNotice(
           actionEntries.filter((entry) => entry.result?.reason === CONTENT_REFUSED_REASON),
           eventPodId,
+          isolated ? { countAtRefusal } : {},
         );
       }
-      return deferredError ? { entries, deferredError } : { entries };
+      return { entries, isolated, ...(deferredError ? { deferredError } : {}) };
     } finally {
       await Promise.all(actionEntries
         .filter((entry) => entry.claimKeeper)
@@ -5339,7 +5410,9 @@ export const performRun = ({
             if (onError) onError(wrapped);
             else log(`[inbox.batch] ${wrapped.message}`);
             await noticeCutOff(hold.lost, { released: hold.released, part: hold.part });
-            await noticeCantAnswer(err, [...failedEvents, ...untriedAfter(groupIndex)]);
+            await noticeCantAnswer(err, [...failedEvents, ...untriedAfter(groupIndex)], {
+              unrecognised: !graced && unrecognisedFailureStreak >= UNRECOGNISED_FAILURES_BEFORE_NOTICE,
+            });
           };
           let batch;
           try {
@@ -5353,14 +5426,10 @@ export const performRun = ({
             await scheduleBatchRetry(err, group);
             break;
           }
-          const batchSpawned = batch.entries.some((entry) => (
-            entry.result?.outcome === 'posted'
-            || (entry.result?.outcome === 'no_action'
-              && (!entry.result?.reason || entry.result.reason === EMPTY_OUTPUT))
-          ));
+          const batchSpawned = batch.entries.some((entry) => ranModelTurn(entry.result));
           if (batchSpawned) {
             consecutiveSpawnFailures = 0;
-            resetFailureStreaks();
+            if (!batch.isolated) resetFailureStreaks();
             // Notices arriving mid-turn get one bounded collection window.
             // Idle polls and batches with no model turn keep their cadence.
             completedModelTurn = true;
@@ -5435,6 +5504,7 @@ export const performRun = ({
               // F436 and F694, as in the batch path. A pod-less or private item
               // has no pod to tell, so the log line is the whole notice.
               const setupFault = claudeSetupFault(err);
+              unrecognisedFailureStreak = 0;
               result = claudeSetupFaultResult(setupFault);
               log(`[${event.type}] ${setupFault.fix}`);
             } else {
@@ -5527,7 +5597,12 @@ export const performRun = ({
           const stoodDown = result?.reason === 'cascade-cap' || result?.reason === 'claim-held';
           if (eventWillSpawn && !stoodDown) {
             consecutiveSpawnFailures = 0;
+            const unmatched = unrecognisedFailureStreak;
             resetFailureStreaks();
+            // As in the batch path: only a turn the model ran clears the
+            // unmatched count. A refused route already counted itself in its
+            // turn, and a refused private ask posts no line to clear it.
+            if (!ranModelTurn(result)) unrecognisedFailureStreak = unmatched;
           }
           // Record after successful processing but before ack. If the ack
           // fails, the next delivery is skipped and re-acked instead of

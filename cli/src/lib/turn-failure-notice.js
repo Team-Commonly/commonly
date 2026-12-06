@@ -13,7 +13,9 @@
  * Here the match becomes a statement to a person, so each line below fires only
  * on a wording a seat has logged, a walk has produced, a vendor publishes, or
  * the wrapper or our own gateway config writes. A failure that matches none of
- * them posts nothing, which is what it did before.
+ * them posts nothing at first. After three of those in a row with a person
+ * waiting, the run loop posts UNRECOGNISED_FAILURE_NOTICE, which names no cause,
+ * at most once an hour: silence there had people leave agents that had stopped.
  */
 import { PUBLIC_MCP_NOT_READY_CODE, PUBLIC_TOOL_FAILED_CODE } from './public-tool-error.js';
 import { PUBLIC_CODEX_VERSION_CODE } from './adapters/tested-version.js';
@@ -69,13 +71,16 @@ export const seenBoundaryOf = (events) => {
  * "New" runs on the server's: after `seenThrough`, the newest message the
  * last line was posted over, or after the line's own time on a record from
  * before that was kept. An event whose time can't be read counts as new.
- * `lastNoticeAt` is NaN when never told.
+ * `lastNoticeAt` is NaN when never told. `repeat: false` keeps a line to once
+ * an hour, with no repeat for someone who writes again.
  */
 export const cantAnswerNoticeDue = ({
-  lastNoticeAt, seenThrough = NaN, now = Date.now(), waiting = [],
+  lastNoticeAt, seenThrough = NaN, now = Date.now(), waiting = [], repeat = true,
 }) => {
   if (!Number.isFinite(lastNoticeAt) || lastNoticeAt > now) return true;
   if (now - lastNoticeAt >= CANT_ANSWER_NOTICE_WINDOW_MS) return true;
+  // A line that names no cause has nothing new to tell someone who writes again.
+  if (!repeat) return false;
   if (now - lastNoticeAt < CANT_ANSWER_REPEAT_MIN_MS) return false;
   const boundary = Number.isFinite(seenThrough) ? seenThrough : lastNoticeAt;
   return waiting.some((event) => {
@@ -198,6 +203,14 @@ export const CUT_OFF_NOTICE = 'I got cut off before I could finish that, so plea
 export const TOOLS_UNAVAILABLE_NOTICE = 'I can’t answer right now: the tools I use to read and post here '
   + `aren’t working on my computer. Whoever runs me needs to fix that. ${AGAIN}`;
 
+// A failure no wording matches. After this many in a row, with a person
+// waiting, the seat says its tries failed, at most once an hour in a pod. It
+// names no cause and quotes nothing of the failure, whose text can carry a
+// path, an account or a tool's output; the seat's own log has all of it.
+export const UNRECOGNISED_FAILURES_BEFORE_NOTICE = 3;
+export const UNRECOGNISED_FAILURE_NOTICE = 'I can’t answer right now: my last few tries to answer failed. '
+  + 'Whoever runs me can see why in my log. If I still haven’t answered later, send your message again.';
+
 export const codexVersionNotice = (required) => 'I can’t answer right now: the computer I run on needs '
   + `Codex ${required} or newer. Whoever runs me needs to upgrade it and start me again. ${AGAIN}`;
 
@@ -207,7 +220,8 @@ const matches = (wordings, text) => wordings.some((wording) => wording.test(text
 export const cantAnswerNotice = (error) => {
   // A public seat's withheld turn quotes a TOOL's error, not its own provider's.
   // A tool that failed mid-turn usually means Commonly itself was unreachable,
-  // so a line could not reach the pod either; it stays silent and retries.
+  // so a line could not reach the pod either; it names no cause and retries.
+  // Three in a row still get the line that names none, in the run loop.
   if (error?.code === PUBLIC_TOOL_FAILED_CODE) return null;
   // Tools that never started leave the API reachable, and a stranger waiting.
   if (error?.code === PUBLIC_MCP_NOT_READY_CODE) return { cause: 'tools-unavailable', text: TOOLS_UNAVAILABLE_NOTICE };
