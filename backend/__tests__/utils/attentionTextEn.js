@@ -4,9 +4,12 @@
 // rendering that would fall back in the shell.
 const fs = require('fs');
 const path = require('path');
+// The checkout root on a host and in CI, /repo under `./dev.sh test`, where the
+// backend is mounted at /app and a path relative to it would land at /.
+const { REPO_ROOT } = require('./repoRoot');
 
 const en = JSON.parse(fs.readFileSync(
-  path.join(__dirname, '../../../frontend/src/i18n/locales/en.json'), 'utf8',
+  path.join(REPO_ROOT, 'frontend/src/i18n/locales/en.json'), 'utf8',
 )).attentionText;
 
 const label = (key, params) => {
