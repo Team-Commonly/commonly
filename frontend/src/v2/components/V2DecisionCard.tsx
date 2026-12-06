@@ -547,6 +547,9 @@ const CHAIN_LIMIT = 50;
  * F687: oldest-first attempts linked to `record` by `supersedes`, among the
  * records read: earlier attempts, later redos, and both branches of a fork
  * (two redos of one refused attempt). Nearest attempts win when the limit bites.
+ * F708: an attempt always comes before its redos, even when a clock or a
+ * backdated row says it is newer; otherwise time sets the order, branches of a
+ * fork included.
  */
 const chainOf = (record: HandBackRecordWire, byId: Map<string, HandBackRecordWire>): HandBackRecordWire[] => {
   const redosOf = new Map<string, HandBackRecordWire[]>();
@@ -564,7 +567,20 @@ const chainOf = (record: HandBackRecordWire, byId: Map<string, HandBackRecordWir
       queue.push(next);
     });
   }
-  return [...found.values()].sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+  // Oldest first, but an attempt waits until the one it redoes is placed. A
+  // cycle (bad data) never frees its members, so they go last, by time.
+  const pending = [...found.values()].sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+    || a.id.localeCompare(b.id));
+  const placed = new Set<string>();
+  const ordered: HandBackRecordWire[] = [];
+  while (pending.length) {
+    const next = pending.findIndex((item) => !item.supersedes || !found.has(item.supersedes) || placed.has(item.supersedes));
+    if (next < 0) return [...ordered, ...pending];
+    const [item] = pending.splice(next, 1);
+    placed.add(item.id);
+    ordered.push(item);
+  }
+  return ordered;
 };
 
 const RESULT_STATUSES = new Set(['handed_back', 'accepted', 'refused']);

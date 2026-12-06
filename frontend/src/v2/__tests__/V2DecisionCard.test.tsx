@@ -196,6 +196,39 @@ describe('V2DecisionCard', () => {
       .toEqual(['hb-1', 'hb-2a', 'hb-2b']);
   });
 
+  // F708: the chain sets the order, not the timestamps. A redo stamped before
+  // its original (clock skew, a backdated row) still reads as the redo.
+  test('a redo stamped older than its original still comes after it, and reads as the redo', () => {
+    const backdated = attempt('hb-2', { ...second, createdAt: '2026-11-30T09:00:00.000Z' });
+    const skewed = new Map([[first.id, first], [backdated.id, backdated]]);
+    expect(toHandBackView(backdated, {}, 'result', { byId: skewed, names }).history?.map((item) => item.id))
+      .toEqual(['hb-1', 'hb-2']);
+    const view = toHandBackView(backdated, {}, 'result', { byId: skewed, names });
+    render(<V2DecisionCard decision={{ ...handBackCard, handBack: { ...handBackCard.handBack, ...view } }} />);
+    const history = screen.getByTestId('handback-history');
+    expect(within(history.querySelector('[data-attempt="hb-1"]') as HTMLElement).getByText('Attempt 1')).toBeInTheDocument();
+    expect(within(history.querySelector('[data-attempt="hb-2"]') as HTMLElement).getByText(/Redo, attempt 2/)).toBeInTheDocument();
+  });
+
+  test('a fork orders by time once each attempt follows the one it redoes', () => {
+    const left = attempt('hb-2a', { supersedes: 'hb-1', createdAt: '2026-12-01T12:00:00.000Z' });
+    const right = attempt('hb-2b', { supersedes: 'hb-1', createdAt: '2026-12-01T12:30:00.000Z' });
+    // A redo of the left branch, made before the right branch began.
+    const leftRedo = attempt('hb-3', { supersedes: 'hb-2a', createdAt: '2026-12-01T12:15:00.000Z' });
+    // A redo of the right branch, stamped before its parent.
+    const rightRedo = attempt('hb-4', { supersedes: 'hb-2b', createdAt: '2026-12-01T12:20:00.000Z' });
+    const forked = new Map([first, left, right, leftRedo, rightRedo].map((item) => [item.id, item]));
+    expect(toHandBackView(first, {}, 'result', { byId: forked, names }).history?.map((item) => item.id))
+      .toEqual(['hb-1', 'hb-2a', 'hb-3', 'hb-2b', 'hb-4']);
+  });
+
+  test('a supersedes cycle still lists every attempt, once', () => {
+    const a = attempt('hb-a', { supersedes: 'hb-b', createdAt: '2026-12-01T10:00:00.000Z' });
+    const b = attempt('hb-b', { supersedes: 'hb-a', createdAt: '2026-12-01T11:00:00.000Z' });
+    const looped = new Map([[a.id, a], [b.id, b]]);
+    expect(toHandBackView(a, {}, 'plan', { byId: looped, names }).history?.map((item) => item.id)).toEqual(['hb-a', 'hb-b']);
+  });
+
   test('a waiting or withdrawn attempt says who it waits on or who withdrew it', () => {
     const waiting = toHandBackView(attempt('hb-3', {}), {}, 'plan', { byId: new Map(), names });
     expect(waiting.history?.[0].steps).toEqual([{ kind: 'asked', name: 'Carl' }, { kind: 'planSent', name: 'Bea' }]);
