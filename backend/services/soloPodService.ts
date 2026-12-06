@@ -73,6 +73,18 @@ export const usedOnlyBy = async (pod: PodRow, personId: string): Promise<boolean
 };
 
 /**
+ * Every pod a person created or is a member of, read from Mongo alone. The
+ * account-deletion pass saves this list before checking any pod, so a check
+ * that fails (a Postgres error, say) can't lose a pod they only joined once
+ * their memberships are gone; deleteSoloPod checks each one.
+ */
+export const candidatePodIdsOf = async (personId: string): Promise<string[]> => {
+  if (!OBJECT_ID.test(personId)) return [];
+  const pods = await Pod.find({ $or: [{ members: personId }, { createdBy: personId }] }).select('_id').lean();
+  return pods.map((pod) => String(pod._id));
+};
+
+/**
  * The pods a person created or is a member of that only they used. Called
  * before their memberships are removed, so it finds the pods they joined as
  * well as the ones they created.

@@ -65,16 +65,16 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     the admin delete). A receipt from an earlier deletion never runs the pass.
     Those accounts saw a screen that promised nothing about their pods, and their
     pods are a separate, gated backfill.
-  - **Finding them once.** `soloPodService.soloPodIdsOf` finds pods by `createdBy`
-    or membership, so it runs before memberships are removed: in the delete
-    request, and first in each sweep round, which is where an admin delete's
-    cleanup happens. The list is saved on the receipt (`soloPodIds`) before any
-    pod is deleted, and the first list written wins, so a retry, or a sweep
-    running beside the request, works from it rather than from memberships that
-    may be gone.
-  - **Each pod on its own.** Each pod is checked again just before it's deleted,
-    so someone who joined or wrote since keeps it, and it comes off the list
-    once it's deleted, already gone or no longer theirs alone. A pod that fails
+  - **Listing them once.** `soloPodService.candidatePodIdsOf` lists every pod they
+    created or are in, from Mongo alone, before memberships are removed: in the
+    delete request, and first in each sweep round, which is where an admin
+    delete's cleanup happens. The list is saved on the receipt (`soloPodIds`)
+    before any pod is checked, and the first list written wins, so a retry, or a
+    sweep running beside the request, works from it rather than from memberships
+    that may be gone, and a check that fails can't lose a pod.
+  - **Each pod on its own.** `deleteSoloPod` checks each listed pod just before
+    deleting it, so a shared pod, or one someone joined or wrote in since, stays,
+    and every pod comes off the list once it's deleted, already gone or shared. A pod that fails
     stays on the list for the next round without stopping the others, and a
     failure in the request doesn't hold back revoking access. When the list is
     empty the receipt is stamped `soloPodsDeletedAt` and the pass doesn't run

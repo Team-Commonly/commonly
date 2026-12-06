@@ -17,7 +17,7 @@ import { DM_POD_TYPES_GUARD } from './agentIdentityService';
 import { deleteOpeningsFor } from '../repositories/recordChainRepository';
 import { deleteByoEventsFor } from './byoTelemetry';
 import { deleteUiEventsFor } from './usageEvents';
-import { soloPodIdsOf, deleteSoloPod } from './soloPodService';
+import { candidatePodIdsOf, deleteSoloPod } from './soloPodService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { pool } = require('../config/db-pg');
@@ -120,18 +120,20 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
  *
  * Only a receipt written since F718 (soloPodsDue) runs it; earlier deletions
  * saw a screen that promised nothing about their pods, and their pods are a
- * separate, gated backfill. The pods are found once, before revokeOwnedAccess
- * takes the person out of them, and the list is saved on the receipt before
- * any is deleted. A retry, or a sweep running beside the request, works from
- * that list. One pod that fails doesn't stop the rest; it stays on the list
- * for the next round, and the pass is marked done only when the list is empty.
+ * separate, gated backfill. Every pod they created or are in is listed once,
+ * from Mongo, before revokeOwnedAccess takes them out of their pods, and the
+ * list is saved on the receipt before any pod is checked. A retry, or a sweep
+ * running beside the request, works from that list. deleteSoloPod deletes a
+ * pod only if nobody else used it; a shared pod just comes off the list. One
+ * pod that fails doesn't stop the rest; it stays on the list for the next
+ * round, and the pass is marked done only when the list is empty.
  */
 const deleteSoloPods = async (userId: string): Promise<void> => {
   const receipt = await AccountDeletion.findById(userId).select('soloPodsDue soloPodIds soloPodsDeletedAt').lean();
   if (!receipt?.soloPodsDue || receipt.soloPodsDeletedAt) return;
   let podIds = receipt.soloPodIds;
   if (!Array.isArray(podIds)) {
-    const found = await soloPodIdsOf(userId);
+    const found = await candidatePodIdsOf(userId);
     // The first list written wins, so a request and a sweep agree on it.
     await AccountDeletion.updateOne({ _id: userId, soloPodIds: { $exists: false } }, { $set: { soloPodIds: found } });
     podIds = (await AccountDeletion.findById(userId).select('soloPodIds').lean())?.soloPodIds || [];

@@ -291,6 +291,32 @@ describe('account deletion takes the pods only that person used (F718)', () => {
     expect((await AccountDeletion.findById(human._id).lean()).soloPodsDeletedAt).toBeInstanceOf(Date);
   });
 
+  // The list is saved from Mongo before any pod is checked, so a check that
+  // fails (here a Postgres read) can't lose a pod they only joined.
+  test('a check that fails still leaves the pod on the list for the sweep', async () => {
+    const human = await person();
+    const scout = await agent();
+    const joined = await pod(scout, [scout, human]);
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const realQuery = mockPg.query.bind(mockPg);
+    let failedOnce = false;
+    jest.spyOn(mockPg, 'query').mockImplementation((sql, ...rest) => {
+      if (!failedOnce && /^SELECT user_id FROM pod_members/.test(sql)) {
+        failedOnce = true;
+        return Promise.reject(new Error('postgres down'));
+      }
+      return realQuery(sql, ...rest);
+    });
+
+    await deleteAccount(human).expect(204);
+    expect(failedOnce).toBe(true);
+    expect((await Pod.findById(joined._id)).members.map(String)).toEqual([String(scout._id)]);
+    expect((await AccountDeletion.findById(human._id).lean()).soloPodIds).toEqual([String(joined._id)]);
+
+    await sweepAccountDeletions();
+    expect(await Pod.findById(joined._id)).toBeNull();
+  });
+
   // Someone who writes in a listed pod before it's deleted keeps it.
   test('a listed pod someone else wrote in since stays, and comes off the list', async () => {
     const human = await person();

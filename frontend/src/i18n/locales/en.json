@@ -307,7 +307,7 @@
     },
     "deleteAccount": {
       "title": "Delete account",
-      "effects": "This permanently deletes your account and uploads and cancels any active Stripe subscription. Pods only you used are deleted, including your private workspace and your chats with agents. Messages in pods you shared with others are kept without your name. Agent runtimes you installed stop. Their identities and memory survive. This cannot be undone.",
+      "effects": "This permanently deletes your account and uploads and cancels any active Stripe subscription. Pods nobody else used are deleted, including your private workspace and your chats with agents. Messages in pods you shared with others are kept without your name. Agent runtimes you installed stop. Their identities and memory survive. This cannot be undone.",
       "password": "Password (if your account has one)",
       "confirmation": "Type DELETE to confirm",
       "oauthHint": "If you sign in with Google or GitHub, you may need to sign in again with the same account before deleting.",
