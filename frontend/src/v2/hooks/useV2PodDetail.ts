@@ -236,6 +236,11 @@ export interface UseV2PodDetailResult {
   searchOlderForMessage?: (messageId: string | number, retry?: boolean) => Promise<void>;
   retryHistorySearch?: () => Promise<void>;
   refresh: () => Promise<void>;
+  /**
+   * Reads the pod's agents again, leaving the pod and its messages as they
+   * are. A failed read keeps the list it had (F716).
+   */
+  refreshAgents?: () => Promise<void>;
   // `threadRootId` posts INTO a thread without addressing anyone: the backend
   // takes it as membership and leaves reply_to null, so joining a thread does
   // not ping the root's author (@ux-lead 56879, resolver in #1128).
@@ -656,7 +661,7 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
     if (targetId) await searchOlderForMessage(targetId, true);
   }, [searchOlderForMessage]);
 
-  const fetchAgents = useCallback(async (id: string) => {
+  const fetchAgents = useCallback(async (id: string, { keepOnError = false }: { keepOnError?: boolean } = {}) => {
     try {
       const data = await api.get<AgentsResponse>(`/api/registry/pods/${id}/agents`, { timeout: REQUEST_TIMEOUT_MS });
       // Registry returns each agent with `name` (e.g. "openclaw"), but the
@@ -670,9 +675,16 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
       }));
       if (activePodIdRef.current === id) setAgents(normalized);
     } catch {
-      if (activePodIdRef.current === id) setAgents([]);
+      if (!keepOnError && activePodIdRef.current === id) setAgents([]);
     }
   }, [api]);
+
+  // F716: an agent that joins after the pod loaded (the welcome's "Run an
+  // agent here") is missing from `agents` until something reads them again.
+  // This reads only the agents, so the messages already shown stay put.
+  const refreshAgents = useCallback(async () => {
+    if (podId) await fetchAgents(podId, { keepOnError: true });
+  }, [podId, fetchAgents]);
 
   const refresh = useCallback(async () => {
     const refreshSequence = ++refreshSequenceRef.current;
@@ -954,6 +966,7 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
     searchOlderForMessage,
     retryHistorySearch,
     refresh,
+    refreshAgents,
     sendMessage,
   };
 };

@@ -497,7 +497,16 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       setRenameSaving(false);
     }
   }, [api, detail, pod?._id, renameDraft, renameSaving, t]);
-  const onHostedLive = useCallback(() => setAgentStatesReload((n) => n + 1), []);
+  // F716: the agent the welcome just started joins the pod's agent list too.
+  // Without it the person's own agent's answer matches no agent row, so the
+  // workspace teammate card, the inspector's count and the hosted badge all
+  // waited for a reload. Only the agents are read again: a full refresh
+  // would reload the messages under the person.
+  const refreshDetailAgents = detail.refreshAgents;
+  const onHostedLive = useCallback(() => {
+    setAgentStatesReload((n) => n + 1);
+    void refreshDetailAgents?.();
+  }, [refreshDetailAgents]);
   const hostedStart = useWelcomeHostedStart(api, { onLive: onHostedLive, onOpenPage: navigate });
   // Walk 4 (2026-10-16): "Run an agent here" stayed under the welcome after
   // the agent was live, an offer the beta's one slot can no longer honour.
