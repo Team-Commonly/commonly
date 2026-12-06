@@ -456,17 +456,21 @@ class ActivityService {
    * viewer owns. The viewer may have no attention row for them (excluded at
    * ask time), so the thread reads them here. Each says whether the viewer
    * may rule it now: false with `viewerReason: 'owner'` while a teammate
-   * decides, true once nobody else in the pod could. Null when the viewer is
-   * not a member of the pod. Shaped like a decision-queue row.
+   * decides, true once nobody else in the pod could. Null when the viewer may
+   * not see the pod. Empty for someone who may see it without being in it (an
+   * agent DM's shared-pod fan-out, an admin): they own no card there, and a
+   * refusal would keep the thread from showing the pod's cards read-only
+   * (F709). Shaped like a decision-queue row.
    */
   static async getWaitingDecisions(
     userId: unknown, options: { podId: string; messageIds: string[] },
   ): Promise<Record<string, unknown>[] | null> {
     const pod = await Pod.findById(options.podId).select('_id name type members').lean();
-    if (!pod || !userId || !isListedPodMember(pod, String(userId))) return null;
+    if (!pod || !userId) return null;
     // eslint-disable-next-line global-require
     const DMService = require('./dmService');
     if (!(await DMService.canViewPod(String(userId), pod))) return null;
+    if (!isListedPodMember(pod, String(userId))) return [];
     if (!options.messageIds.length) return [];
     // eslint-disable-next-line global-require
     const DecisionRequest = require('../models/DecisionRequest');

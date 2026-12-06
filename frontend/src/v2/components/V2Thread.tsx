@@ -352,10 +352,10 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   // Start time of the newest decision read applied in this pod (see the
   // decision poll below).
   const newestDecisionReadRef = useRef(0);
-  // F709: whether the viewer's own reads (their queue, and the owner's waiting
-  // read) have each answered once in this pod. Until both have, a read-only
-  // copy could stand in for a card the viewer rules or owns.
-  const ownReadsSeenRef = useRef({ queue: false, waiting: false });
+  // F709: the messages a successful queue read and a successful waiting read
+  // have answered for, in this pod's mount. A read-only card shows only for a
+  // message both have covered.
+  const ownReadsCoverRef = useRef({ queue: new Set<string>(), waiting: new Set<string>() });
   const starterHostedGenerationRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -671,7 +671,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     }
     let active = true;
     newestDecisionReadRef.current = 0;
-    ownReadsSeenRef.current = { queue: false, waiting: false };
+    ownReadsCoverRef.current = { queue: new Set<string>(), waiting: new Set<string>() };
     const load = async () => {
       // Stamped on the open cards: a refused ruling clears only on a read that
       // began after it (V2DecisionCard).
@@ -682,19 +682,22 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       // applies moves the mark, so a slow read is never dropped for a newer one
       // that hasn't landed yet.
       const stale = () => !active || readStartedAt < newestDecisionReadRef.current;
+      // Every read asks about the same messages, so what a read covered is
+      // exactly this list.
+      const askedMessageIds = [...loadedMessageIdsRef.current];
       try {
         const [queueData, historyData, waitingData, readOnlyData] = await Promise.all([
-          loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-queue', podId, loadedMessageIdsRef.current).catch(() => null),
-          loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-history', podId, loadedMessageIdsRef.current).catch(() => null),
+          loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-queue', podId, askedMessageIds).catch(() => null),
+          loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-history', podId, askedMessageIds).catch(() => null),
           // F655: approval cards of the viewer's own agent wait on a teammate.
           // The viewer has no queue row for them, so they are read here and
           // shown with their options disabled. A failed read keeps what this
           // read last showed.
-          loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-waiting', podId, loadedMessageIdsRef.current).catch(() => null),
+          loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-waiting', podId, askedMessageIds).catch(() => null),
           // F709: every other open card behind a loaded message, read-only, for
           // a member outside its decider queue (a hand-back's requester).
           loadDecisionPagesForMessageIds<ThreadDecision>(
-            api, `/api/pods/${encodeURIComponent(podId)}/decision-cards`, podId, loadedMessageIdsRef.current,
+            api, `/api/pods/${encodeURIComponent(podId)}/decision-cards`, podId, askedMessageIds,
           ).catch(() => null),
         ]);
         if (stale()) return;
@@ -756,13 +759,14 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
           && Array.isArray(item.options)
           && item.options.length > 0
         )).map((item) => ({ ...item, readStartedAt }));
+        const cover = ownReadsCoverRef.current;
         if (queueData) {
           setQueueDecisions(openCards(queueData.items));
-          ownReadsSeenRef.current.queue = true;
+          askedMessageIds.forEach((id) => cover.queue.add(id));
         }
         if (waitingData) {
           setWaitingDecisions(openCards(waitingData.items || []));
-          ownReadsSeenRef.current.waiting = true;
+          askedMessageIds.forEach((id) => cover.waiting.add(id));
         }
         // A successful empty history page is authoritative and clears rows
         // that are no longer ruled. A failed history read is not authoritative
@@ -780,16 +784,20 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
           setSettledHandBacks(settled.filter((item) => item.subject?.type === 'hand_back' && Array.isArray(item.options)));
         }
         // F709: a failed read keeps the read-only cards already shown, as the
-        // queue does; a successful one replaces them. None show until the
-        // viewer's own reads have answered once: after a failed first queue or
-        // waiting read, a copy would stand in for the viewer's own card.
-        if (readOnlyData && ownReadsSeenRef.current.queue && ownReadsSeenRef.current.waiting) {
+        // queue does; a successful one replaces them. A card shows only for a
+        // message the viewer's own queue and waiting reads have both answered
+        // for: before that, a copy could stand in for the viewer's own card.
+        // That holds per message, so a message loaded later waits for its own
+        // good reads even after earlier ones answered.
+        if (readOnlyData) {
           setReadOnlyCards((readOnlyData.items || []).filter((item) => (
             item.kind === 'decision'
             && item.podId === podId
             && typeof item.messageId === 'string'
             && item.messageId.length > 0
             && item.readOnly === true
+            && cover.queue.has(item.messageId)
+            && cover.waiting.has(item.messageId)
           )));
         }
       } catch {
