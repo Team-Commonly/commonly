@@ -208,8 +208,12 @@ export const createDaemonSupervisor = ({
     lastError: s.lastError || null,
   }));
 
+  // A seat starts, by any path (a tick, a held seat's review, a respawn after
+  // an exit, a delayed start), only while the last work list's token check let
+  // it (seat.tokenReady, set in tick). A refused change, such as an adapter
+  // this machine doesn't have, keeps a running child but never starts one.
   const startChild = (seat) => {
-    if (stopped || !seat.desired || seat.sharingHeld || seat.child || seat.startDelayTimer) return;
+    if (stopped || !seat.desired || seat.sharingHeld || !seat.tokenReady || seat.child || seat.startDelayTimer) return;
     const at = now();
     while (recentStarts.length && recentStarts[0] + AGENT_START_WINDOW_MS <= at) {
       recentStarts.shift();
@@ -592,8 +596,8 @@ export const createDaemonSupervisor = ({
   // list names no more than allowed, without waiting for the server. Nothing
   // is saved here, because a list is confirmed only from a work list just
   // fetched; the seat is weighed against what its owner allowed at the last
-  // one, and starts only if that work list's token check let it (a refused
-  // adapter change, say, keeps it down as a normal tick would).
+  // one, and startChild starts it only if that work list's token check let it
+  // (a refused adapter change, say, keeps it down as a normal tick would).
   const reviewHolds = () => {
     for (const seat of seats.values()) {
       if (!seat.sharingHeld || !seat.desired || !seat.recordKey) continue;
@@ -608,7 +612,7 @@ export const createDaemonSupervisor = ({
       holdForSharing(seat, hold);
       let record = null;
       try { record = loadToken(seat.recordKey); } catch { /* no record: wait for a work list */ }
-      if (!hold && record && seat.tokenReady) startChild(seat);
+      if (!hold && record) startChild(seat);
     }
     persist();
   };
@@ -710,9 +714,8 @@ export const createDaemonSupervisor = ({
         }
       }
       holdForSharing(seat, hold);
-      // Kept for reviewHolds, which starts a held seat between work lists only
-      // when this check let it start. Cleared first, so a check that throws
-      // counts as not ready.
+      // Every start path asks this (startChild). Cleared first, so a check that
+      // throws counts as not ready.
       seat.tokenReady = false;
       // eslint-disable-next-line no-await-in-loop
       const ready = await ensureToken(row, recordKey);

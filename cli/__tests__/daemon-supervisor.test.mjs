@@ -1363,6 +1363,59 @@ describe('the work-sharing list', () => {
       expect(children).toHaveLength(2);
     });
 
+    // The other order: the hold lifts while the stopped child is still exiting,
+    // so its exit schedules a respawn. The respawn mustn't start a seat whose
+    // last check refused, any more than the review may.
+    test('a refused seat whose hold lifts before its child exits isn\'t respawned', async () => {
+      const runtime = { adapter: 'claude' };
+      const {
+        supervisor, client, children, timers, state, clearWorkSharing, breakDisk,
+      } = setUp({ [POD]: 'files' }, {
+        rows: () => [boundRow({ workSharing: state.workSharing, runtime: { runtimeType: 'wrapper', ...runtime } })],
+        resolveAdapter: async () => 'claude',
+      });
+      await supervisor.tick();
+      runtime.adapter = 'codex';
+      state.workSharing = { [POD]: 'branch' };
+      breakDisk();
+      await supervisor.tick();
+      expect(children[0].child.kill).toHaveBeenCalledWith('SIGTERM');
+
+      client.get.mockImplementation(async () => { throw new Error('no work list'); });
+      clearWorkSharing.mockImplementation(() => {});
+      await supervisor.tick();
+      const before = timers.length;
+      children[0].child.emit('exit', 0);
+      const respawns = timers.slice(before);
+      expect(respawns).toHaveLength(1);
+      respawns.forEach(({ fn }) => fn());
+      expect(children).toHaveLength(1);
+    });
+
+    // The same rule outside a hold: a seat keeps running through a refused
+    // change, but once its child exits it isn't respawned until a work list
+    // passes the check, as a tick wouldn't start it either.
+    test('a running seat whose change was refused isn\'t respawned after it exits', async () => {
+      const runtime = { adapter: 'claude' };
+      const { supervisor, children, timers } = makeHarness({
+        rows: () => [boundRow({ runtime: { runtimeType: 'wrapper', ...runtime } })],
+        tokens: seatTokens(),
+        resolveAdapter: async () => 'claude',
+      });
+      await supervisor.tick();
+      runtime.adapter = 'codex';
+      await supervisor.tick();
+      expect(children[0].child.kill).not.toHaveBeenCalled();
+      const before = timers.length;
+      children[0].child.emit('exit', 1);
+      expect(timers.length).toBe(before + 1);
+      timers.slice(before).forEach(({ fn }) => fn());
+      expect(children).toHaveLength(1);
+      runtime.adapter = 'claude';
+      await supervisor.tick();
+      expect(children).toHaveLength(2);
+    });
+
     test('a token check that throws counts as not ready for a recovery start', async () => {
       let fail = false;
       const {
