@@ -1,0 +1,369 @@
+/**
+ * ADR-038 phase 1, the wrapper half: what a seat reads from its workspace
+ * after a turn, and when it sends nothing. Real git, real repositories in a
+ * temp folder; the origin URL and the merge base are set as local refs, so no
+ * test touches a network.
+ */
+import { jest } from '@jest/globals';
+import { spawnSync } from 'child_process';
+import {
+  existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, utimesSync,
+  writeFileSync, chmodSync,
+} from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import {
+  MAX_WORK_PATHS,
+  createWorkReporter,
+  loadWorkSharing,
+  normalizeOriginUrl,
+  parseStatusV2,
+  readWorkState,
+  saveWorkSharing,
+  workReadPlan,
+} from '../src/lib/work-state.js';
+
+const ENV = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+};
+const git = (cwd, ...args) => {
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8', env: ENV });
+  if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
+  return result.stdout.trim();
+};
+const commit = (dir, message) => git(dir, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', message);
+
+let root;
+beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'work-state-')); });
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+const ORIGIN = 'https://x-token:secret@GitHub.com/team/app.git';
+// A feature branch one commit past origin/main, with every kind of local
+// change: unstaged, staged, deleted, renamed, an excluded file, two untracked.
+let made = 0;
+const workspace = ({ origin = ORIGIN } = {}) => {
+  made += 1;
+  const dir = join(root, `ws-${made}`);
+  mkdirSync(join(dir, 'config'), { recursive: true });
+  git(dir, 'init', '-q', '-b', 'main');
+  for (const name of ['a.ts', 'b.ts', 'old.ts', 'del.ts', '.env', 'config/.npmrc']) writeFileSync(join(dir, name), `${name}\n`);
+  git(dir, 'add', '-A');
+  commit(dir, 'base');
+  if (origin) git(dir, 'remote', 'add', 'origin', origin);
+  git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  git(dir, 'checkout', '-q', '-b', 'feature/login');
+  writeFileSync(join(dir, 'committed.ts'), 'committed\n');
+  git(dir, 'add', 'committed.ts');
+  commit(dir, 'on the branch');
+  writeFileSync(join(dir, 'a.ts'), 'changed\n');
+  writeFileSync(join(dir, 'b.ts'), 'staged\n');
+  git(dir, 'add', 'b.ts');
+  rmSync(join(dir, 'del.ts'));
+  git(dir, 'mv', 'old.ts', 'new.ts');
+  writeFileSync(join(dir, '.env'), 'SECRET=changed\n');
+  writeFileSync(join(dir, 'config/.npmrc'), '//registry/:_authToken=changed\n');
+  writeFileSync(join(dir, 'u1.txt'), 'untracked\n');
+  writeFileSync(join(dir, 'u2.txt'), 'untracked\n');
+  return dir;
+};
+const read = (dir, options = {}) => readWorkState({
+  root: dir, mode: 'files', confined: false, baseEnv: ENV, ...options,
+});
+const ALL_PATHS = ['a.ts', 'b.ts', 'committed.ts', 'del.ts', 'new.ts', 'old.ts'];
+
+describe('the origin URL, by allowlist', () => {
+  test.each([
+    ['https with a token', 'https://x-token:secret@GitHub.com/team/app.git', 'github.com/team/app'],
+    ['http with a port, query and fragment', 'http://host.example.com:8080/team/app?x=1#y', 'host.example.com/team/app'],
+    ['ssh with a user and port', 'ssh://git@gitlab.example.com:2222/group/sub/name.git', 'gitlab.example.com/group/sub/name'],
+    ['git protocol', 'git://example.org/team/app', 'example.org/team/app'],
+    ['scp-like', 'git@github.com:team/app.git', 'github.com/team/app'],
+    ['scp-like with no user and a trailing slash', 'bitbucket.org:team/app/', 'bitbucket.org/team/app'],
+  ])('keeps %s as host/owner/name', (_label, url, repo) => {
+    expect(normalizeOriginUrl(url)).toBe(repo);
+  });
+
+  test.each([
+    ['ext:: helper', 'ext::sh -c touch% /tmp/pwned'],
+    ['fd:: helper', 'fd::17'],
+    ['commonly:: helper', 'commonly::grant_123'],
+    ['a helper with a URL after it', 'remote-x::https://github.com/team/app'],
+    ['a file URL', 'file:///Users/someone/app'],
+    ['an absolute path', '/Users/someone/app'],
+    ['a relative path', '../app'],
+    ['a home path', '~/app'],
+    ['a Windows path', 'C:\\Users\\someone\\app'],
+    ['a host alone', 'https://github.com/team'],
+    ['dot-only segments', 'https://github.com/../app'],
+    ['an empty value', ''],
+    ['not a string', null],
+  ])('gives null for %s', (_label, url) => {
+    expect(normalizeOriginUrl(url)).toBeNull();
+  });
+});
+
+describe('parsing status', () => {
+  const SHA = 'a'.repeat(40);
+  test('reads the branch, the head and every side of a change, and counts untracked names', () => {
+    const text = [
+      `# branch.oid ${SHA}`, '# branch.head feature/login', '# branch.upstream origin/feature/login', '# branch.ab +1 -0',
+      `1 .M N... 100644 100644 100644 ${SHA} ${SHA} src/with space.ts`,
+      `2 R. N... 100644 100644 100644 ${SHA} ${SHA} R100 src/new.ts`, 'src/old.ts',
+      `u UU N... 100644 100644 100644 100644 ${SHA} ${SHA} ${SHA} src/conflict.ts`,
+      '? notes.md', '? scratch/', '! ignored.log', '',
+    ].join('\0');
+    expect(parseStatusV2(text)).toEqual({
+      branch: 'feature/login', headSha: SHA,
+      paths: ['src/with space.ts', 'src/new.ts', 'src/old.ts', 'src/conflict.ts'],
+      untrackedCount: 2, truncated: false,
+    });
+  });
+
+  test('a detached head and an initial commit give nulls', () => {
+    expect(parseStatusV2(['# branch.oid (initial)', '# branch.head (detached)', ''].join('\0'))).toMatchObject({
+      branch: null, headSha: null, paths: [],
+    });
+  });
+
+  test('stops at the truncation trailer, and drops the entry it cut', () => {
+    const text = [`# branch.oid ${SHA}`, '# branch.head main', `1 .M N... 100644 100644 100644 ${SHA} ${SHA} kept.ts`,
+      `1 .M N... 100644 100644 100644 ${SHA} ${SHA} cut-hal`].join('\0')
+      + '\n[output truncated at 51200 characters; narrow it with -n, a path, or a revision range]';
+    expect(parseStatusV2(text)).toMatchObject({ paths: ['kept.ts'], truncated: true });
+  });
+});
+
+describe('reading a workspace (outside a sandbox)', () => {
+  test('reports the repo, branch, head, changed and committed paths, and an untracked count', async () => {
+    const dir = workspace();
+    const result = await read(dir);
+    expect(result).toEqual({
+      work: {
+        repo: 'github.com/team/app', branch: 'feature/login', headSha: git(dir, 'rev-parse', 'HEAD'),
+        paths: ALL_PATHS, pathsTruncated: false, untrackedCount: 2,
+      },
+    });
+  });
+
+  test('under branch mode, no path is read or sent', async () => {
+    const result = await read(workspace(), { mode: 'branch' });
+    expect(result.work).toEqual(expect.objectContaining({ branch: 'feature/login', untrackedCount: 2 }));
+    expect(result.work).not.toHaveProperty('paths');
+    expect(result.work).not.toHaveProperty('pathsTruncated');
+  });
+
+  test('a missing merge base falls through to the next, and with none only local changes are sent', async () => {
+    const dir = workspace();
+    git(dir, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
+    expect((await read(dir)).work.paths).toEqual(ALL_PATHS);
+    git(dir, 'update-ref', 'refs/remotes/origin/master', 'refs/remotes/origin/main');
+    git(dir, 'update-ref', '-d', 'refs/remotes/origin/main');
+    expect((await read(dir)).work.paths).toEqual(ALL_PATHS);
+    git(dir, 'update-ref', '-d', 'refs/remotes/origin/master');
+    const local = await read(dir);
+    expect(local.work.paths).toEqual(ALL_PATHS.filter((path) => path !== 'committed.ts'));
+    expect(local.work.branch).toBe('feature/login');
+  });
+
+  test('an origin that is not on the allowlist gives a null repo, and one that runs a program sends nothing', async () => {
+    expect((await read(workspace({ origin: 'commonly::grant_123' }))).work.repo).toBeNull();
+    expect((await read(workspace({ origin: null }))).work.repo).toBeNull();
+    // ext:: runs a program, so the outside-sandbox check refuses the whole read.
+    expect(await read(workspace({ origin: 'ext::sh -c touch% /tmp/x' }))).toEqual({ skip: expect.stringMatching(/run programs/) });
+  });
+
+  test('more than 100 changed paths are cut to 100 and marked', async () => {
+    const dir = workspace();
+    for (let i = 0; i < MAX_WORK_PATHS + 20; i += 1) writeFileSync(join(dir, `gen-${String(i).padStart(3, '0')}.ts`), 'x\n');
+    git(dir, 'add', '.');
+    const { work } = await read(dir);
+    expect(work.paths).toHaveLength(MAX_WORK_PATHS);
+    expect(work.pathsTruncated).toBe(true);
+  });
+
+  test('a folder that is not a repository clears the record', async () => {
+    mkdirSync(join(root, 'plain'));
+    expect(await read(join(root, 'plain'))).toEqual({ work: null });
+  });
+
+  test('a .git that is a link or a gitdir file sends nothing', async () => {
+    const dir = workspace();
+    renameSync(join(dir, '.git'), join(root, 'elsewhere.git'));
+    symlinkSync(join(root, 'elsewhere.git'), join(dir, '.git'));
+    expect(await read(dir)).toEqual({ skip: expect.stringMatching(/\.git/) });
+    rmSync(join(dir, '.git'));
+    writeFileSync(join(dir, '.git'), `gitdir: ${join(root, 'elsewhere.git')}\n`);
+    expect(await read(dir)).toEqual({ skip: expect.stringMatching(/\.git/) });
+  });
+
+  test('a hook in the repository sends nothing', async () => {
+    const dir = workspace();
+    writeFileSync(join(dir, '.git/hooks/post-checkout'), '#!/bin/sh\nexit 0\n');
+    chmodSync(join(dir, '.git/hooks/post-checkout'), 0o755);
+    expect(await read(dir)).toEqual({ skip: expect.stringMatching(/run programs/) });
+  });
+
+  test('the config check runs again before every read: a filter added after a clean read, with the mtime set back, sends nothing', async () => {
+    const dir = workspace();
+    expect((await read(dir)).work).toBeDefined();
+    const config = join(dir, '.git/config');
+    const before = statSync(config);
+    const marker = join(root, 'filter-ran');
+    git(dir, 'config', 'filter.probe.clean', `sh -c 'touch ${marker}; cat'`);
+    writeFileSync(join(dir, '.gitattributes'), '*.ts filter=probe\n');
+    utimesSync(config, before.atime, before.mtime);
+    writeFileSync(join(dir, 'a.ts'), 'changed again\n');
+
+    expect(await read(dir)).toEqual({ skip: expect.stringMatching(/run programs/) });
+    expect(existsSync(marker)).toBe(false);
+    // Control: plain git status runs that filter, so the refusal is what kept it from running.
+    git(dir, 'status', '--porcelain');
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  test('a throw from the config check sends nothing', async () => {
+    const checkSetup = jest.fn(async () => { throw new Error('git could not say'); });
+    expect(await read(workspace(), { checkSetup })).toEqual({ skip: expect.stringMatching(/could not say/) });
+    expect(checkSetup).toHaveBeenCalledTimes(1);
+  });
+
+  test('a read that runs past its budget sends nothing', async () => {
+    const checkSetup = () => new Promise(() => {});
+    expect(await read(workspace(), { checkSetup, timeoutMs: 50 })).toEqual({ skip: expect.stringMatching(/time/) });
+  });
+});
+
+describe('reading a workspace inside the sandbox', () => {
+  test('each git call is wrapped read-only with no network, and the outside-sandbox check is not needed', async () => {
+    const wrapped = [];
+    const wrap = jest.fn((argv, options) => { wrapped.push(options); return argv; });
+    const checkSetup = jest.fn(async () => []);
+    const dir = workspace();
+    const result = await read(dir, {
+      confined: true, wrap, checkSetup, git: 'git', platform: 'darwin',
+    });
+    expect(result.work.paths).toEqual(ALL_PATHS);
+    expect(checkSetup).not.toHaveBeenCalled();
+    expect(wrap.mock.calls.length).toBeGreaterThanOrEqual(3);
+    for (const [argv] of wrap.mock.calls) expect(argv[0]).toBe('git');
+    for (const options of wrapped) {
+      expect(options).toEqual(expect.objectContaining({
+        workspacePath: dir, workspaceAccess: 'read', network: 'loopback', executablePath: 'git',
+      }));
+    }
+  });
+
+  const onMac = process.platform === 'darwin' ? test : test.skip;
+  onMac('a clean filter run by the sandboxed read cannot write the workspace', async () => {
+    const dir = workspace();
+    const marker = join(dir, 'written-by-filter');
+    git(dir, 'config', 'filter.probe.clean', `sh -c 'touch ${marker}; cat'`);
+    writeFileSync(join(dir, '.gitattributes'), '*.ts filter=probe\n');
+    writeFileSync(join(dir, 'a.ts'), 'changed again\n');
+    await read(dir, { confined: true });
+    expect(existsSync(marker)).toBe(false);
+    git(dir, 'status', '--porcelain');
+    expect(existsSync(marker)).toBe(true);
+  });
+});
+
+describe('which turns read at all', () => {
+  const POD = '665f1f77bcf86cd799439011';
+  const OTHER = '665f1f77bcf86cd799439022';
+  const plan = (over = {}) => workReadPlan({
+    adapterName: 'claude',
+    platform: 'darwin',
+    placement: { environment: { sandbox: { trust: 'workspace' } } },
+    unconfined: false,
+    turnPodIds: [POD],
+    workSharing: { [POD]: 'files' },
+    ...over,
+  });
+
+  test('a confined workspace turn on macOS reads inside the sandbox; an unconfined one reads outside it', () => {
+    expect(plan()).toEqual({ podId: POD, mode: 'files', confined: true });
+    expect(plan({ unconfined: true, placement: { environment: {} }, platform: 'linux' }))
+      .toEqual({ podId: POD, mode: 'files', confined: false });
+    expect(plan({ adapterName: 'codex', unconfined: true, workSharing: { [POD]: 'branch' } }))
+      .toEqual({ podId: POD, mode: 'branch', confined: false });
+  });
+
+  test.each([
+    ['a public turn', { placement: { reason: 'the pod is not private', environment: { sandbox: { trust: 'workspace' } } } }],
+    ['an effective-public seat', { placement: { environment: { sandbox: { trust: 'public' } } } }],
+    ['a batch from two pods', { turnPodIds: [POD, OTHER] }],
+    ['a turn with no pod', { turnPodIds: [] }],
+    ['sharing off for the pod', { workSharing: { [POD]: 'off' } }],
+    ['sharing on only in another pod', { workSharing: { [OTHER]: 'files' } }],
+    ['no sharing list at all', { workSharing: null }],
+    ['a confined seat on Linux', { platform: 'linux' }],
+    ['a harness phase 1 does not cover', { adapterName: 'opencode', unconfined: true }],
+  ])('%s runs no git', (_label, over) => {
+    expect(plan(over)).toEqual({ skip: expect.any(String) });
+  });
+});
+
+describe('the reporter', () => {
+  const POD = '665f1f77bcf86cd799439011';
+  const PLAN = { podId: POD, mode: 'files', confined: false };
+
+  test('posts one work event for the pod, and swallows a refusal', async () => {
+    const post = jest.fn(async () => { throw Object.assign(new Error('refused'), { status: 403 }); });
+    const reporter = createWorkReporter({ post, read: async () => ({ work: { repo: null } }) });
+    expect(reporter.afterTurn(PLAN, '/ws')).toBe(true);
+    await reporter.pending();
+    expect(post).toHaveBeenCalledWith('/api/agents/runtime/observation', { event: 'work', podId: POD, work: { repo: null } });
+  });
+
+  test('sends nothing for a skip, and a clear for a folder with no repository', async () => {
+    const post = jest.fn(async () => {});
+    const skip = createWorkReporter({ post, read: async () => ({ skip: 'unsafe' }) });
+    skip.afterTurn(PLAN, '/ws');
+    await skip.pending();
+    expect(post).not.toHaveBeenCalled();
+    const clear = createWorkReporter({ post, read: async () => ({ work: null }) });
+    clear.afterTurn(PLAN, '/ws');
+    await clear.pending();
+    expect(post).toHaveBeenCalledWith('/api/agents/runtime/observation', { event: 'work', podId: POD, work: null });
+  });
+
+  test('a skipped plan runs no read', () => {
+    const read = jest.fn();
+    expect(createWorkReporter({ post: jest.fn(), read }).afterTurn({ skip: 'off' }, '/ws')).toBe(false);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  test('a slow read never holds the caller, and a second turn while it runs starts no second read', async () => {
+    let finish;
+    const read = jest.fn(() => new Promise((resolve) => { finish = resolve; }));
+    const post = jest.fn(async () => {});
+    const reporter = createWorkReporter({ post, read });
+    expect(reporter.afterTurn(PLAN, '/ws')).toBe(true);
+    expect(reporter.afterTurn(PLAN, '/ws')).toBe(false);
+    expect(read).toHaveBeenCalledTimes(1);
+    finish({ work: { repo: null } });
+    await reporter.pending();
+    expect(reporter.afterTurn(PLAN, '/ws')).toBe(true);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('the sharing list a seat reads', () => {
+  test('is saved per seat, owner-only, and read back with anything but the two modes dropped', () => {
+    const home = join(root, 'home');
+    saveWorkSharing('wren', { a: 'files', b: 'branch', c: 'off', d: 'everything' }, { home });
+    const file = join(home, '.commonly', 'work-sharing', 'wren.json');
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(loadWorkSharing('wren', { home })).toEqual({ a: 'files', b: 'branch' });
+    writeFileSync(file, '{not json');
+    expect(loadWorkSharing('wren', { home })).toEqual({});
+    expect(loadWorkSharing('nobody', { home })).toEqual({});
+  });
+
+  test('refuses a seat key that is not a plain file name', () => {
+    expect(() => saveWorkSharing('../escape', { a: 'files' }, { home: join(root, 'home') })).toThrow();
+  });
+});

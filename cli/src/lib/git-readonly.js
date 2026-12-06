@@ -358,8 +358,14 @@ export const readonlyGitEnv = ({ root, baseEnv = process.env }) => {
   };
 };
 
-const execGit = (git, argv, { root, baseEnv, timeoutMs }) => new Promise((done) => {
-  execFile(git, argv, {
+// `wrap` turns `[git, ...argv]` into the argv that runs it, for a caller that
+// confines each call itself (work-state.js under Seatbelt). Unset, git runs as
+// it is.
+const execGit = (git, argv, {
+  root, baseEnv, timeoutMs, wrap = null,
+}) => new Promise((done) => {
+  const [file, ...args] = wrap ? wrap([git, ...argv]) : [git, ...argv];
+  execFile(file, args, {
     cwd: root,
     env: readonlyGitEnv({ root, baseEnv }),
     timeout: timeoutMs,
@@ -433,7 +439,7 @@ const truncate = (text) => (text.length <= MAX_OUTPUT_CHARS
  * `git` is the binary to run (the adapter resolves it outside the sandbox).
  */
 export const runReadonlyGit = async ({
-  subcommand, args, root, git = 'git', baseEnv = process.env, timeoutMs = DEFAULT_TIMEOUT_MS,
+  subcommand, args, root, git = 'git', baseEnv = process.env, timeoutMs = DEFAULT_TIMEOUT_MS, wrap = null,
 }) => {
   const checked = readonlyGitArgv({ subcommand, args, root });
   if (!checked.ok) return { ok: false, text: checked.reason };
@@ -451,13 +457,39 @@ export const runReadonlyGit = async ({
       };
     }
   }
-  const { error, stdout: out, stderr } = await execGit(git, checked.argv, { root, baseEnv, timeoutMs });
+  const { error, stdout: out, stderr } = await execGit(git, checked.argv, {
+    root, baseEnv, timeoutMs, wrap,
+  });
   if (!error) return { ok: true, text: truncate(out || '(no output)') };
   const detail = stderr.trim() || error.message;
   return { ok: false, text: truncate([out.trim(), detail].filter(Boolean).join('\n')) };
 };
 
+/**
+ * The repository's own `remote.origin.url`, for ADR-038's work-state read: the
+ * one git call it makes outside the five subcommands. A fixed argv with the
+ * same top-level flags and environment as every call here; `config` is never
+ * added to READONLY_GIT_SUBCOMMANDS, since the seat's own tool shares that list
+ * and `config` has write forms. `--local --no-includes` reads only the
+ * repository's config file. Resolves `{ ok: true, url }`, with url null when
+ * no origin is set (git exits 1), or `{ ok: false }` when git couldn't say
+ * (stopped, timed out, or a config it can't parse).
+ */
+export const readOriginUrl = async ({
+  root, git = 'git', baseEnv = process.env, timeoutMs = DEFAULT_TIMEOUT_MS, wrap = null,
+}) => {
+  const { error, stdout } = await execGit(
+    git,
+    [...TOP_LEVEL, 'config', '--local', '--no-includes', '--get', 'remote.origin.url'],
+    {
+      root, baseEnv, timeoutMs, wrap,
+    },
+  );
+  if (error && error.code !== 1) return { ok: false };
+  return { ok: true, url: (error ? '' : stdout.trim()) || null };
+};
+
 export default {
   READONLY_GIT_SUBCOMMANDS, DENIED_LONG_OPTIONS, DENIED_SHORT_OPTIONS, blobNamedById, readonlyGitArgv, readonlyGitEnv,
-  runReadonlyGit,
+  readOriginUrl, runReadonlyGit,
 };

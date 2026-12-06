@@ -27,7 +27,7 @@
  * operator. A seat that needs one of those repositories needs that setup
  * removed from its copy.
  */
-import { spawnSync } from 'child_process';
+import { execFile, spawnSync } from 'child_process';
 import { existsSync, readdirSync } from 'fs';
 import { isAbsolute, join, resolve } from 'path';
 
@@ -102,14 +102,18 @@ const gitEnv = (baseEnv) => {
   return env;
 };
 
-const runGit = (run, cwd, env, args, { flags = SAFE_FLAGS } = {}) => run('git', [...flags, ...args], {
-  cwd, env, encoding: 'utf8', timeout: 10_000, maxBuffer: 16 * 1024 * 1024,
-});
+// The inspection below is written once, as generators that yield each git call
+// they need and resume with its result, so the same steps run synchronously
+// (codeRunningGitSetup, spawnSync) or asynchronously (codeRunningGitSetupAsync,
+// for the work-state read, which must not block the seat's event loop).
+const GIT_CALL_TIMEOUT_MS = 10_000;
+const MAX_GIT_OUTPUT = 16 * 1024 * 1024;
+const gitCall = (cwd, env, args) => ({ cwd, env, argv: [...SAFE_FLAGS, ...args] });
 
 // The repository git opens from `dir`, as git reports it: null when `dir` is in
 // none, or `{ unreadable }` when git could not say.
-const describeRepository = (dir, { run, env }) => {
-  const result = runGit(run, dir, env, ['rev-parse', '--path-format=absolute', '--absolute-git-dir', '--git-common-dir', '--git-path', 'hooks']);
+function* describeRepository(dir, { env }) {
+  const result = yield gitCall(dir, env, ['rev-parse', '--path-format=absolute', '--absolute-git-dir', '--git-common-dir', '--git-path', 'hooks']);
   if (result?.status !== 0) {
     // No git on the host means Codex can't run git either.
     if (result?.error?.code === 'ENOENT') return null;
@@ -124,13 +128,13 @@ const describeRepository = (dir, { run, env }) => {
   // repository's own hooks folder is read without it.
   const hooksDir = hooksDirRaw === '/dev/null' ? join(commonDir, 'hooks') : hooksDirRaw;
   return { gitDir, commonDir, hooksDir: isAbsolute(hooksDir) ? hooksDir : resolve(dir, hooksDir) };
-};
+}
 
 // Every config entry git applies in this repository, with the system and
 // global files off: the repository's own config, its worktree config, and
 // whatever they include.
-const repositoryConfig = (dir, { run, env }) => {
-  const result = runGit(run, dir, env, ['config', '--list', '--includes', '-z', '--show-origin']);
+function* repositoryConfig(dir, { env }) {
+  const result = yield gitCall(dir, env, ['config', '--list', '--includes', '-z', '--show-origin']);
   if (result?.status !== 0) return null;
   // With --show-origin and -z each entry is "origin\0key\nvalue\0".
   const parts = String(result.stdout || '').split('\0');
@@ -148,7 +152,7 @@ const repositoryConfig = (dir, { run, env }) => {
     });
   }
   return entries;
-};
+}
 
 // Hook names in `dir`, or null when it exists but can't be listed.
 const hooksIn = (dir) => {
@@ -161,22 +165,27 @@ const hooksIn = (dir) => {
 };
 
 // Checked-out submodules recorded in the index, as paths below `top`.
-const submodulesOf = (top, { run, env }) => {
-  const result = runGit(run, top, env, ['ls-files', '--stage', '-z']);
+function* submodulesOf(top, { env }) {
+  const result = yield gitCall(top, env, ['ls-files', '--stage', '-z']);
   if (result?.status !== 0) return null;
   return String(result.stdout || '').split('\0').filter((line) => line.startsWith('160000 '))
     .map((line) => line.slice(line.indexOf('\t') + 1))
     .map((path) => join(top, path))
     .filter((path) => existsSync(join(path, '.git')));
-};
+}
 
-const topLevelOf = (dir, { run, env }) => {
-  const result = runGit(run, dir, env, ['rev-parse', '--show-toplevel']);
-  return result?.status === 0 ? String(result.stdout).trim() || null : null;
-};
+// The work tree's top folder, null for a bare repository (git exits non-zero
+// and says so), or `{ unreadable }` when git didn't answer: stopped, timed out
+// or missing. Only a real answer may skip the submodule check.
+function* topLevelOf(dir, { env }) {
+  const result = yield gitCall(dir, env, ['rev-parse', '--show-toplevel']);
+  if (result?.status === 0) return String(result.stdout).trim() || null;
+  if (result?.error || result?.signal) return { unreadable: 'git did not say where the work tree is' };
+  return null;
+}
 
-const inspect = (dir, context, findings, seen, depth) => {
-  const repo = describeRepository(dir, context);
+function* inspect(dir, context, findings, seen, depth) {
+  const repo = yield* describeRepository(dir, context);
   if (!repo) return;
   if (repo.unreadable) {
     findings.push({ file: dir, key: repo.unreadable });
@@ -188,7 +197,7 @@ const inspect = (dir, context, findings, seen, depth) => {
     findings.push({ file: dir, key: `submodules nested deeper than ${MAX_DEPTH}` });
     return;
   }
-  const entries = repositoryConfig(dir, context);
+  const entries = yield* repositoryConfig(dir, context);
   if (!entries) {
     findings.push({ file: join(repo.commonDir, 'config'), key: 'unreadable config' });
   } else {
@@ -201,16 +210,42 @@ const inspect = (dir, context, findings, seen, depth) => {
     if (!hooks) findings.push({ file: hooksDir, key: 'unreadable hooks folder' });
     else for (const hook of hooks) findings.push({ file: join(hooksDir, hook), hook });
   }
-  const top = topLevelOf(dir, context);
+  const top = yield* topLevelOf(dir, context);
+  if (top?.unreadable) {
+    findings.push({ file: dir, key: top.unreadable });
+    return;
+  }
   if (!top) return; // a bare repository has no work tree, so no submodules are checked out
-  const submodules = submodulesOf(top, context);
+  const submodules = yield* submodulesOf(top, context);
   if (!submodules) {
     findings.push({ file: top, key: 'unreadable index' });
     return;
   }
   const subContext = { ...context, env: submoduleEnv(context.env) };
-  for (const sub of submodules) inspect(sub, subContext, findings, seen, depth + 1);
+  for (const sub of submodules) yield* inspect(sub, subContext, findings, seen, depth + 1);
+}
+
+const runInspection = (workspace, env) => {
+  const findings = [];
+  const steps = inspect(resolve(workspace), { env: gitEnv(env) }, findings, new Set(), 0);
+  return { findings, steps };
 };
+
+// execFile's answer in spawnSync's shape: a non-zero exit is a status, never an
+// error; a spawn failure, a timeout or a signal is an error with no status.
+const execFileResult = (error, stdout, stderr) => {
+  const exited = !error || typeof error.code === 'number';
+  return {
+    status: error ? (exited ? error.code : null) : 0,
+    signal: error?.signal || null,
+    stdout: String(stdout || ''),
+    stderr: String(stderr || ''),
+    ...(exited ? {} : { error }),
+  };
+};
+const execFileRun = (file, argv, options) => new Promise((done) => {
+  execFile(file, argv, options, (error, stdout, stderr) => done(execFileResult(error, stdout, stderr)));
+});
 
 /**
  * What would make git run a program in the workspace's repository or its
@@ -220,8 +255,39 @@ const inspect = (dir, context, findings, seen, depth) => {
  * to pick a repository are taken from it.
  */
 export const codeRunningGitSetup = (workspace, { run = spawnSync, env = process.env } = {}) => {
-  const findings = [];
-  inspect(resolve(workspace), { run, env: gitEnv(env) }, findings, new Set(), 0);
+  const { findings, steps } = runInspection(workspace, env);
+  let next = steps.next();
+  while (!next.done) {
+    const { cwd, env: callEnv, argv } = next.value;
+    next = steps.next(run('git', argv, {
+      cwd, env: callEnv, encoding: 'utf8', timeout: GIT_CALL_TIMEOUT_MS, maxBuffer: MAX_GIT_OUTPUT,
+    }));
+  }
+  return findings;
+};
+
+/**
+ * The same check, run without blocking: each git call is awaited, and the whole
+ * check fits inside `deadline` (an epoch ms). A call left with no time gets no
+ * answer, which the steps read as git not saying, so the check reports a
+ * finding instead of passing. Never cached: every call asks git again.
+ */
+export const codeRunningGitSetupAsync = async (workspace, {
+  run = execFileRun, env = process.env, deadline = Infinity, now = Date.now,
+} = {}) => {
+  const { findings, steps } = runInspection(workspace, env);
+  let next = steps.next();
+  while (!next.done) {
+    const { cwd, env: callEnv, argv } = next.value;
+    const left = Math.min(GIT_CALL_TIMEOUT_MS, deadline - now());
+    const result = left > 0
+      // eslint-disable-next-line no-await-in-loop
+      ? await run('git', argv, {
+        cwd, env: callEnv, encoding: 'utf8', timeout: Math.ceil(left), maxBuffer: MAX_GIT_OUTPUT, windowsHide: true,
+      })
+      : { status: null, signal: null, stdout: '', stderr: '', error: new Error('no time left for git to answer') };
+    next = steps.next(result);
+  }
   return findings;
 };
 
@@ -240,4 +306,6 @@ export const refuseCodeRunningGitSetup = (workspace, { seat = 'this agent', run,
   throw error;
 };
 
-export default { codeRunningGitSetup, codeRunningKey, refuseCodeRunningGitSetup };
+export default {
+  codeRunningGitSetup, codeRunningGitSetupAsync, codeRunningKey, refuseCodeRunningGitSetup,
+};

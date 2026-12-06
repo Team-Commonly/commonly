@@ -9,6 +9,7 @@ import {
 import { seatBaseline } from './default-environment.js';
 import { getAdapter } from './adapters/index.js';
 import { providerRefusal } from './environment.js';
+import { onlyModes } from './work-state.js';
 import { withholdGrantBroker } from './grant-broker-guard.js';
 
 /**
@@ -103,6 +104,9 @@ export const createDaemonSupervisor = ({
   machineReport = () => ({}),
   resolveAdapter, // async (runtime) => adapter name for THIS machine
   persistState = () => {}, // (agentStates) => void; must not persist secrets
+  // ADR-038: (recordKey, { podId: mode }) => void. The pods a seat may report
+  // its workspace for, written beside its record (work-state.js), never in it.
+  saveWorkSharing = () => {},
   log = () => {},
   isTerminalAuthError = () => false,
   onTerminalAuthError = () => {},
@@ -600,6 +604,18 @@ export const createDaemonSupervisor = ({
         continue;
       }
       seat.recordKey = recordKey;
+      // Before the seat starts, so its first turn reads the current list. A
+      // change is written without touching the record, so it restarts nothing.
+      const workSharing = onlyModes(row.workSharing);
+      const workSharingKey = `${recordKey}:${JSON.stringify(Object.entries(workSharing).sort())}`;
+      if (seat.workSharingKey !== workSharingKey) {
+        try {
+          saveWorkSharing(recordKey, workSharing);
+          seat.workSharingKey = workSharingKey;
+        } catch (error) {
+          log(`[${row.agentName}] could not save which pods it shares work with: ${error.message}`);
+        }
+      }
       // eslint-disable-next-line no-await-in-loop
       const ready = await ensureToken(row, recordKey);
       // Report what the seat actually RUNS, which is the record: `agent run`

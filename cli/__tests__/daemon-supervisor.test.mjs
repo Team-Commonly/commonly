@@ -42,7 +42,10 @@ const boundRow = (over = {}) => ({
   ...over,
 });
 
-const makeHarness = ({ rows, tokens = {}, mintResponses = [], resolveAdapter = async () => 'claude', persistState = jest.fn(), log = () => {}, machineReport } = {}) => {
+const makeHarness = ({
+  rows, tokens = {}, mintResponses = [], resolveAdapter = async () => 'claude', persistState = jest.fn(), log = () => {}, machineReport,
+  saveWorkSharing,
+} = {}) => {
   const children = [];
   const timers = [];
   const client = {
@@ -71,6 +74,7 @@ const makeHarness = ({ rows, tokens = {}, mintResponses = [], resolveAdapter = a
     persistState,
     log,
     ...(machineReport ? { machineReport } : {}),
+    ...(saveWorkSharing ? { saveWorkSharing } : {}),
     setTimeoutFn: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimeoutFn: jest.fn(),
   });
@@ -1110,6 +1114,51 @@ describe('tick', () => {
 // verbatim, and the seat spawned with no OS-level confinement — the socket
 // `sandbox.mode` defaults to is 'none'. The default here is the same one the
 // c4 smoke room was hand-confined with.
+// ADR-038: the pods a seat may report its workspace for reach it beside its
+// record, never in it, so a consent change neither rewrites the credential
+// record nor restarts the seat.
+describe('the work-sharing list', () => {
+  const POD = '665f1f77bcf86cd799439011';
+  test('is saved for each bound seat on every change, and an unchanged list is not rewritten', async () => {
+    const tokens = { 'wren-test': { agentName: 'wren-test', runtimeToken: 'cm_agent_x', adapter: 'claude' } };
+    let workSharing = { [POD]: 'files' };
+    const saveWorkSharing = jest.fn();
+    const { supervisor, children, saveToken } = makeHarness({
+      rows: () => [boundRow({ workSharing })], tokens, saveWorkSharing,
+    });
+    await supervisor.tick();
+    expect(saveWorkSharing).toHaveBeenCalledWith('wren-test', { [POD]: 'files' });
+    expect(children).toHaveLength(1);
+    const recordWrites = saveToken.mock.calls.length;
+
+    await supervisor.tick();
+    expect(saveWorkSharing).toHaveBeenCalledTimes(1);
+
+    workSharing = { [POD]: 'branch' };
+    await supervisor.tick();
+    expect(saveWorkSharing).toHaveBeenLastCalledWith('wren-test', { [POD]: 'branch' });
+    workSharing = undefined;
+    await supervisor.tick();
+    expect(saveWorkSharing).toHaveBeenLastCalledWith('wren-test', {});
+    expect(saveWorkSharing).toHaveBeenCalledTimes(3);
+    expect(children[0].child.kill).not.toHaveBeenCalled();
+    expect(saveToken.mock.calls.length).toBe(recordWrites);
+  });
+
+  test('a failed save is logged and the seat still starts', async () => {
+    const log = jest.fn();
+    const saveWorkSharing = jest.fn(() => { throw new Error('disk full'); });
+    const { supervisor, children } = makeHarness({
+      rows: () => [boundRow({ workSharing: { [POD]: 'files' } })],
+      tokens: { 'wren-test': { agentName: 'wren-test', runtimeToken: 'cm_agent_x', adapter: 'claude' } },
+      saveWorkSharing, log,
+    });
+    await supervisor.tick();
+    expect(children).toHaveLength(1);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('disk full'));
+  });
+});
+
 describe('the baseline a seat nobody authored gets', () => {
   const DEFAULT_SANDBOX = { trust: 'public' };
   const shippedCommonly = {
