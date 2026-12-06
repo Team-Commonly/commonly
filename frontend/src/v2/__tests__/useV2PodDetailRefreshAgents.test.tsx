@@ -78,6 +78,19 @@ describe('useV2PodDetail refreshAgents (F716)', () => {
     expect(result.current.agents.map((a) => a.agentName)).toEqual(['scout', 'maya-agent']);
   });
 
+  it('a slow first read that fails after refreshAgents does not clear the newer list', async () => {
+    let failFirst;
+    agentsAnswer = () => new Promise((resolve, reject) => { failFirst = reject; });
+    const { result } = renderHook(() => useV2PodDetail('p1'));
+    await waitFor(() => expect(failFirst).toBeDefined());
+    agentsAnswer = () => Promise.resolve({ agents: [SCOUT, OWN] });
+
+    await act(async () => { await result.current.refreshAgents(); });
+    await act(async () => { failFirst(new Error('timeout')); });
+    await waitFor(() => expect(result.current.initialLoadComplete).toBe(true));
+    expect(result.current.agents.map((a) => a.agentName)).toEqual(['scout', 'maya-agent']);
+  });
+
   it('a newer read that fails does not stop an older one that answers', async () => {
     let answerFirst;
     agentsAnswer = () => new Promise((resolve) => { answerFirst = resolve; });
