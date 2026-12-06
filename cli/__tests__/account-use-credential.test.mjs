@@ -500,21 +500,17 @@ describe('codexTurnCredential', () => {
       await expect(codexTurnCredential(seat)).resolves.toBe('login');
     });
 
+    // Any lstat failure other than absence (EACCES on /etc/codex, say) takes
+    // this path. A NUL in the path makes lstat reject the same way on every
+    // OS and as root, where a locked folder wouldn't.
     test('a managed path that can\'t be checked turns the shortcut off, and its auth.json still decides', async () => {
-      const locked = path.join(stateRoot, 'locked');
-      fs.mkdirSync(locked);
-      const system = { configs: [], managed: [path.join(locked, 'requirements.toml')] };
+      const system = { configs: [], managed: [path.join(stateRoot, 'etc\0codex', 'requirements.toml')] };
       const seat = { ...ctx, _codexSystemPolicy: system };
-      fs.chmodSync(locked, 0o000);
-      try {
-        // The shared home's API-key auth.json is what the spawn links in.
-        await expect(codexTurnCredential(seat)).resolves.toBe('key');
-        // With the shortcut off, a keyring store counts as it does for any seat.
-        writeOwn('config.toml', 'cli_auth_credentials_store = "keyring"\n');
-        await expect(codexTurnCredential(seat)).resolves.toBe('login');
-      } finally {
-        fs.chmodSync(locked, 0o755);
-      }
+      // The shared home's API-key auth.json is what the spawn links in.
+      await expect(codexTurnCredential(seat)).resolves.toBe('key');
+      // With the shortcut off, a keyring store counts as it does for any seat.
+      writeOwn('config.toml', 'cli_auth_credentials_store = "keyring"\n');
+      await expect(codexTurnCredential(seat)).resolves.toBe('login');
     });
 
     test('on CODEX_API_KEY, a keyring store in a config layer can\'t fetch a bundle on the file store', async () => {
