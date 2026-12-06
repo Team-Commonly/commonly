@@ -1461,6 +1461,93 @@ describe('the work-sharing list', () => {
       expect(children).toHaveLength(1);
     });
 
+    // The tick clears the seat's token check before it runs. A child that
+    // exits while the check is still out is kept for it: a pass respawns it
+    // with the restart count and the backoff it would have had at the exit,
+    // and a refusal or a throw keeps it down.
+    const checkHeldAt = () => {
+      let gate = null;
+      const runtime = { adapter: 'claude' };
+      // The clock moves a minute a read, so the start-rate window never
+      // delays a respawn here.
+      let clock = 0;
+      const harness = makeHarness({
+        rows: () => [boundRow({ runtime: { runtimeType: 'wrapper', ...runtime } })],
+        tokens: seatTokens(),
+        now: () => { clock += 60_000; return clock; },
+        resolveAdapter: async () => {
+          if (!gate) return 'claude';
+          gate.reached();
+          return gate.answer;
+        },
+      });
+      const hold = () => {
+        let reached;
+        let settle;
+        let fail;
+        const reachedAt = new Promise((resolve) => { reached = resolve; });
+        const answer = new Promise((resolve, reject) => { settle = resolve; fail = reject; });
+        gate = { reached, answer };
+        return {
+          reachedAt,
+          pass: () => { gate = null; settle('claude'); },
+          refuse: () => { gate = null; settle('codex'); },
+          throws: () => { gate = null; fail(new Error('adapter probe failed')); },
+        };
+      };
+      return { ...harness, hold };
+    };
+    const crashAndRespawn = (children, timers) => {
+      const before = timers.length;
+      children[children.length - 1].child.emit('exit', 1);
+      timers[before].fn();
+    };
+
+    test('a child that exits during a check that passes respawns after its backoff, not at once', async () => {
+      const { supervisor, children, timers, hold } = checkHeldAt();
+      await supervisor.tick();
+      for (let i = 0; i < 4; i += 1) crashAndRespawn(children, timers);
+      expect(children).toHaveLength(5);
+      expect(supervisor.agentStates()[0].restarts).toBe(4);
+
+      const check = hold();
+      const ticking = supervisor.tick();
+      await check.reachedAt;
+      const before = timers.length;
+      children[4].child.emit('exit', 1);
+      expect(timers.length).toBe(before);
+      check.pass();
+      await ticking;
+
+      expect(children).toHaveLength(5);
+      const respawn = timers.slice(before);
+      expect(respawn).toEqual([expect.objectContaining({ ms: backoffMs(4) })]);
+      expect(supervisor.agentStates()[0].restarts).toBe(5);
+      respawn[0].fn();
+      expect(children).toHaveLength(6);
+    });
+
+    test.each(['refuse', 'throws'])('a child that exits during a check that %s stays down', async (how) => {
+      const { supervisor, children, timers, hold } = checkHeldAt();
+      await supervisor.tick();
+      const check = hold();
+      const ticking = supervisor.tick();
+      await check.reachedAt;
+      const before = timers.length;
+      children[0].child.emit('exit', 1);
+      check[how]();
+      if (how === 'throws') await expect(ticking).rejects.toThrow('adapter probe failed');
+      else await ticking;
+
+      expect(timers.length).toBe(before);
+      expect(children).toHaveLength(1);
+      expect(supervisor.agentStates()[0]).toEqual(expect.objectContaining({
+        state: 'crashed', restarts: 0, lastError: 'waiting for a work list whose token check passes',
+      }));
+      await supervisor.tick();
+      expect(children).toHaveLength(2);
+    });
+
     test('with no record, a held seat waits for a work list before it starts', async () => {
       const { supervisor, client, children, state, tokens, breakDisk } = setUp({ [POD]: 'files' });
       await supervisor.tick();

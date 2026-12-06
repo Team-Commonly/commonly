@@ -243,24 +243,39 @@ export const createDaemonSupervisor = ({
       }
       seat.state = code === 0 ? 'stopped' : 'crashed';
       seat.lastError = code === 0 ? null : `child exited with code ${code}`;
-      // The last token check refused (startChild would do nothing), so say
-      // what it waits for instead of promising a respawn. A work list that
-      // passes the check starts it.
       if (!seat.tokenReady) {
+        // A token check is still running (tick): it decides. A pass respawns
+        // with the usual restart count and backoff, and a refusal or a throw
+        // keeps the seat down, so the exit is kept for it rather than lost.
+        if (seat.tokenCheckPending) {
+          seat.exitDuringCheck = { code };
+          log(`[${seat.recordKey || seat.agentName}] exited (code ${code}) while its token check runs; the check decides the respawn`);
+          persist();
+          return;
+        }
+        // The last token check refused (startChild would do nothing), so say
+        // what it waits for instead of promising a respawn. A work list that
+        // passes the check starts it.
         seat.lastError = 'waiting for a work list whose token check passes';
         log(`[${seat.recordKey || seat.agentName}] exited (code ${code}); not respawning until a work list passes its token check`);
         persist();
         return;
       }
-      seat.restarts += 1;
-      const delay = backoffMs(seat.restarts - 1);
-      log(`[${seat.recordKey || seat.agentName}] exited (code ${code}) — respawn in ${Math.round(delay / 1000)}s`);
-      seat.backoffTimer = setTimeoutFn(() => {
-        seat.backoffTimer = null;
-        startChild(seat);
-      }, delay);
-      persist();
+      respawnAfterBackoff(seat, code);
     });
+  };
+
+  // An exit counts as a restart and waits out the backoff, whether the respawn
+  // is armed at the exit or after a token check that was running then.
+  const respawnAfterBackoff = (seat, code) => {
+    seat.restarts += 1;
+    const delay = backoffMs(seat.restarts - 1);
+    log(`[${seat.recordKey || seat.agentName}] exited (code ${code}) — respawn in ${Math.round(delay / 1000)}s`);
+    seat.backoffTimer = setTimeoutFn(() => {
+      seat.backoffTimer = null;
+      startChild(seat);
+    }, delay);
+    persist();
   };
 
   // ADR-038: while the list on disk shares more than the owner now allows and
@@ -685,6 +700,8 @@ export const createDaemonSupervisor = ({
           lastTurnAt: null,
           lastError: null,
           sharingHeld: false,
+          tokenCheckPending: false,
+          exitDuringCheck: null,
         };
         seats.set(key, seat);
       }
@@ -724,11 +741,28 @@ export const createDaemonSupervisor = ({
       }
       holdForSharing(seat, hold);
       // Every start path asks this (startChild). Cleared first, so a check that
-      // throws counts as not ready.
+      // throws counts as not ready. While it runs, an exit is kept for it
+      // (exitDuringCheck) and handled below.
       seat.tokenReady = false;
-      // eslint-disable-next-line no-await-in-loop
-      const ready = await ensureToken(row, recordKey);
+      seat.tokenCheckPending = true;
+      let ready;
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        ready = await ensureToken(row, recordKey);
+      } catch (error) {
+        if (seat.exitDuringCheck) seat.lastError = 'waiting for a work list whose token check passes';
+        seat.exitDuringCheck = null;
+        throw error;
+      } finally {
+        seat.tokenCheckPending = false;
+      }
       seat.tokenReady = Boolean(ready);
+      const exited = seat.exitDuringCheck;
+      seat.exitDuringCheck = null;
+      if (exited && !ready) {
+        seat.lastError = 'waiting for a work list whose token check passes';
+        log(`[${recordKey}] exited (code ${exited.code}) during a token check that refused; not respawning until a work list passes it`);
+      }
       // Report what the seat actually RUNS, which is the record: `agent run`
       // reads it once at boot, and ensureToken above may have just rewritten it
       // (a mint, or a config change). Reading it AFTER ensureToken is the point
@@ -752,7 +786,10 @@ export const createDaemonSupervisor = ({
         // record — the restart path IS the D6 path, no second spawner.
         seat.child.kill('SIGTERM');
       } else if (ready && !seat.child && !seat.backoffTimer) {
-        startChild(seat);
+        // A child that exited while the check ran restarts with its backoff,
+        // as it would have at the exit; otherwise the seat starts now.
+        if (exited) respawnAfterBackoff(seat, exited.code);
+        else startChild(seat);
       }
       persist();
     }
