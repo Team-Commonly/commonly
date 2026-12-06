@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useV2Api } from './useV2Api';
+import type { AttentionText } from '../utils/attentionText';
 
 export interface V2AttentionItem {
   id: string;
   kind: 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
   title: string;
   detail?: string;
+  /** F704: the server-written title and detail as keys for the viewer's language. */
+  i18n?: AttentionText;
   actorName?: string;
   podId: string | null;
   messageId?: string;

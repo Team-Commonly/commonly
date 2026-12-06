@@ -1,4 +1,5 @@
 import { escapeRegExp } from '../utils/escape';
+import { textRef, type AttentionText, type AttentionTextRef } from './attentionText';
 // Recipient-owned attention is written beside its authoritative source. It is
 // intentionally not rebuilt from message history or task prose at read time.
 // A one-time direct-source backfill materializes facts that predate adoption.
@@ -102,6 +103,7 @@ const recordForRecipients = async (
           source: { type: payload.sourceType, id: payload.sourceId },
           title: payload.title,
           detail: payload.detail,
+          i18n: payload.i18n,
           podName: payload.podName,
           actorName: payload.actorName,
           actorUserId: payload.actorUserId,
@@ -134,13 +136,15 @@ const recordForRecipients = async (
   return deferred;
 };
 
-const resolveAuthorName = async (authorId: unknown): Promise<string> => {
-  if (!authorId) return 'Someone';
+// The author's name, or '' when it can't be read. The caller writes its own
+// fallback, so a key never carries the English "Someone" as a name (F704).
+const resolveAuthorLabel = async (authorId: unknown): Promise<string> => {
+  if (!authorId) return '';
   try {
     const author = await User.findById(authorId).select('username botMetadata').lean();
-    return author?.botMetadata?.displayName || author?.username || 'Someone';
+    return String(author?.botMetadata?.displayName || author?.username || '');
   } catch {
-    return 'Someone';
+    return '';
   }
 };
 
@@ -213,11 +217,13 @@ export const recordMentionedUsers = async (message: any, options: MentionOptions
           const recipient = members.find((member) => String(member._id) === installerId)
             || (pod?.type === 'agent-room' ? members[0] : undefined);
           if (recipient) {
-            const actorName = await resolveAuthorName(authorId);
+            const actorLabel = await resolveAuthorLabel(authorId);
+            const actorName = actorLabel || 'Someone';
             await recordForRecipients([recipient], {
               podId, kind: 'blocked' as Kind, sourceType: 'message' as SourceType,
               sourceId: sourceKey('message', messageId),
               title: `${actorName} is blocked`, detail: compact(content),
+              i18n: { title: actorLabel ? textRef('blocked', { name: actorLabel }) : textRef('blockedUnnamed') },
               actorName, actorUserId: authorId, podName: pod?.name || 'Pod',
               messageId: String(messageId),
               threadRootId: String(message?.threadRootId || message?.thread_root_id || messageId),
@@ -252,10 +258,13 @@ export const recordMentionedUsers = async (message: any, options: MentionOptions
     const pod = await Pod.findById(podId).select('name').lean();
     // PG rows arrive with user_id only, so 'Someone' was what every live
     // mention showed. Resolve the author the way chat renders them.
-    const authorName = message?.username || message?.userId?.username || await resolveAuthorName(authorId);
+    const authorLabel = String(message?.username || message?.userId?.username || '') || await resolveAuthorLabel(authorId);
+    const authorName = authorLabel || 'Someone';
     await recordForRecipients(waitingOn, {
       podId, kind: 'mention' as Kind, sourceType: 'message' as SourceType, sourceId: sourceKey('message', messageId),
-      title: `${authorName} mentioned you`, actorName: authorName, actorUserId: authorId || undefined, detail: compact(content), podName: pod?.name || 'Pod',
+      title: `${authorName} mentioned you`,
+      i18n: { title: authorLabel ? textRef('mentioned', { name: authorLabel }) : textRef('mentionedUnnamed') },
+      actorName: authorName, actorUserId: authorId || undefined, detail: compact(content), podName: pod?.name || 'Pod',
       messageId: String(messageId), threadRootId: String(message?.threadRootId || message?.thread_root_id || messageId),
       sourceCreatedAt: message?.createdAt || message?.created_at || undefined,
     });
@@ -530,6 +539,8 @@ export const recordSpendCapHit = async (input: {
   recipientUserId: unknown;
   title: string;
   detail: string;
+  /** F704: the title and detail as keys for the viewer's language. */
+  i18n?: AttentionText;
   actorName?: string;
   /** When the cap stopped the run, taken before anything awaited. */
   hitAt?: Date;
@@ -545,6 +556,7 @@ export const recordSpendCapHit = async (input: {
     podName: input.podName,
     title: compact(input.title, 200),
     detail: compact(input.detail, 1000),
+    i18n: input.i18n,
     actorName: input.actorName,
     sourceCreatedAt: hitAt,
     emailRecipientId: String(input.recipientUserId),
@@ -558,7 +570,18 @@ export const recordSpendCapHit = async (input: {
       status: 'open',
       $or: [{ sourceCreatedAt: { $lte: hitAt } }, { sourceCreatedAt: null }],
     },
-    { $set: { podId: input.podId, podName: input.podName, detail: compact(input.detail, 1000), sourceCreatedAt: hitAt } },
+    {
+      $set: {
+        podId: input.podId, podName: input.podName, sourceCreatedAt: hitAt,
+        // The detail names the pod and the title the agent, which may have been
+        // renamed since the first hit. Both move with their key, so the
+        // English and the key never name different agents.
+        title: compact(input.title, 200), detail: compact(input.detail, 1000),
+        ...(input.i18n ? { i18n: input.i18n } : {}),
+      },
+      // A hit written without keys leaves none behind to win over its English.
+      ...(input.i18n ? {} : { $unset: { i18n: 1 } }),
+    },
   );
   await closeEarlierSpendCapDays(input.recipientUserId, sourceId);
   // The first write's email goes out only now, and only if its row is still
@@ -630,13 +653,14 @@ export const auditRepliedMentionAttention = async (
  */
 export const recordHandBackOverdue = async (input: {
   podId: unknown; sourceId: string; recipientUserId: unknown; title: string; detail: string;
+  i18n?: AttentionText;
   actorName?: string; actorUserId?: string; messageId?: string; threadRootId?: string; sourceCreatedAt?: Date;
 }): Promise<void> => {
   const pod = await Pod.findById(input.podId).select('name').lean();
   await recordForRecipients([{ _id: input.recipientUserId }], {
     podId: input.podId, kind: 'blocked' as Kind, sourceType: 'hand_back' as SourceType,
     sourceId: sourceKey('hand_back', input.sourceId),
-    title: compact(input.title, 200), detail: compact(input.detail, 1000),
+    title: compact(input.title, 200), detail: compact(input.detail, 1000), i18n: input.i18n,
     actorName: input.actorName, actorUserId: input.actorUserId, podName: pod?.name || 'Pod',
     messageId: input.messageId, threadRootId: input.threadRootId, sourceCreatedAt: input.sourceCreatedAt,
     emailRecipientId: String(input.recipientUserId),
@@ -657,6 +681,7 @@ export const recordApproval = async (approval: any, options: RecordOptions = {})
     await recordForRecipients(recipients, {
       podId, kind: 'approval' as Kind, sourceType: 'approval' as SourceType, sourceId: sourceKey('approval', id),
       title: agentName ? `${agentName} requests approval` : 'Approval requested', actorName: agentName || undefined,
+      i18n: { title: agentName ? textRef('approvalRequested', { name: agentName }) : textRef('approvalRequestedUnnamed') },
       // The approval writer has no agent user id of its own today; take the
       // requester when the source carries one, else leave it unset.
       actorUserId: approval?.approval?.requestedBy || approval?.agentUserId || approval?.actorId || undefined,
@@ -666,6 +691,16 @@ export const recordApproval = async (approval: any, options: RecordOptions = {})
   } catch (error) {
     console.warn('[attention] approval materialization failed:', (error as Error).message);
   }
+};
+
+// F704: a held run request's title as a key. A missing name gets a sentence of
+// its own, not a nested word: a nested word would sit inside the spacing a
+// name needs, and zh-CN would read "有人 向 你的智能体".
+const runRequestTitleKey = (requesterName: string, label: string): AttentionTextRef => {
+  if (requesterName && label) return textRef('runRequestAsked', { requester: requesterName, agent: label });
+  if (label) return textRef('runRequestAskedBySomeone', { agent: label });
+  if (requesterName) return textRef('runRequestAskedOfYourAgent', { requester: requesterName });
+  return textRef('runRequestAskedUnnamed');
 };
 
 // An agent's action proposal (approvalActionService, the runtime `propose-action`
@@ -688,13 +723,19 @@ export const recordActionApproval = async (row: any, displayName?: string | null
     const pod = await Pod.findById(podId).select('name').lean();
     const label = String(displayName || row?.agentName || '').trim();
     const runRequest = row?.actionType === 'run_request';
-    const requester = String(row?.params?.requesterName || 'Someone');
+    const requesterName = String(row?.params?.requesterName || '').trim();
+    const requester = requesterName || 'Someone';
     await recordForRecipients(recipients, {
       podId, kind: 'approval' as Kind, sourceType: 'approval_action' as SourceType, sourceId: sourceKey('approval_action', id),
       // F371: a held request names who asked, and reads as what they asked.
       title: runRequest
         ? `${requester} asked ${label || 'your agent'}`
         : label ? `${label} requests approval` : 'Approval requested',
+      i18n: {
+        title: runRequest
+          ? runRequestTitleKey(requesterName, label)
+          : label ? textRef('approvalRequested', { name: label }) : textRef('approvalRequestedUnnamed'),
+      },
       actorName: label || undefined,
       actorUserId: row?.agentUserId ? String(row.agentUserId) : undefined,
       detail: compact(runRequest ? row?.params?.request : row?.summary, 180),
@@ -766,6 +807,8 @@ export const recordDecision = async (decision: any, options: RecordOptions = {})
     await recordForRecipients(recipients, {
       podId, kind: 'decision' as Kind, sourceType: 'decision_request' as SourceType, sourceId: sourceKey('decision_request', id),
       title: String(decision.title || 'Decision requested'), detail: compact(decision.question || decision.context, 1000),
+      // The agent's own title is its words, never keyed; only the fallback is ours.
+      ...(decision.title ? {} : { i18n: { title: textRef('decisionRequested') } }),
       actorName: decision.agentName || undefined, actorUserId: decision.agentUserId || undefined,
       podName: pod?.name || 'Pod', messageId: decision.messageId ? String(decision.messageId) : undefined,
       threadRootId: String(decision.threadRootId || decision.messageId || ''), options: choiceOptions,
@@ -848,6 +891,7 @@ export const recordTaskAttention = async (task: any, options: TaskAttentionOptio
       podId: task.podId, kind: (blocked ? 'blocked' : 'handoff') as Kind, sourceType: 'task' as SourceType,
       sourceId: `${taskKey}:${sequence}`,
       title: String(task.title || 'Task needs attention'), detail: compact(last?.text || task.notes, 220),
+      ...(task.title ? {} : { i18n: { title: textRef('taskNeedsAttention') } }),
       podName: pod?.name || 'Pod',
       emailRecipientId, suppressEmail: options.suppressEmail,
     });
@@ -864,6 +908,7 @@ export const recordTaskAttention = async (task: any, options: TaskAttentionOptio
 // the operator acknowledges it, since another row may still see the drift.
 export const recordHostedMcpDrift = async (drift: {
   recipientUserId: unknown; podId: unknown; sourceId: string; title: string; detail: string;
+  i18n?: AttentionText;
 }): Promise<{ recorded: boolean; reason?: 'recipient_not_member' }> => {
   const recipient = (await currentHumanMembers(drift.podId))
     .find((member) => String(member._id) === String(drift.recipientUserId));
@@ -871,7 +916,7 @@ export const recordHostedMcpDrift = async (drift: {
   const pod = await Pod.findById(drift.podId).select('name').lean();
   await recordForRecipients([recipient], {
     podId: drift.podId, kind: 'blocked' as Kind, sourceType: 'hosted_mcp' as SourceType,
-    sourceId: drift.sourceId, title: compact(drift.title, 200), detail: compact(drift.detail, 600),
+    sourceId: drift.sourceId, title: compact(drift.title, 200), detail: compact(drift.detail, 600), i18n: drift.i18n,
     podName: pod?.name || 'Pod', suppressEmail: true,
   });
   return { recorded: true };
@@ -905,6 +950,7 @@ export const recordHostedMcpDrift = async (drift: {
 export const recordStalledConnect = async (notice: {
   recipientUserId: unknown; podId: unknown; installationId: unknown; agentUserId?: unknown;
   episodeId: unknown; tokenIssuedAt: Date | string; title: string; detail: string;
+  i18n?: AttentionText;
 }): Promise<{ recorded: boolean; reason?: 'recipient_not_member' }> => {
   const recipient = (await currentHumanMembers(notice.podId))
     .find((member) => String(member._id) === String(notice.recipientUserId));
@@ -918,6 +964,7 @@ export const recordStalledConnect = async (notice: {
     status: 'open',
     title: compact(notice.title, 200),
     detail: compact(notice.detail, 600),
+    ...(notice.i18n ? { i18n: notice.i18n } : {}),
     podName: pod?.name || 'Pod',
     createdAt: at,
     updatedAt: at,
@@ -946,7 +993,8 @@ export const recordStalledConnect = async (notice: {
       // from two replicas order only to the second.
       $or: [{ stalledConnectTokenIssuedAt: null }, { stalledConnectTokenIssuedAt: { $lt: tokenIssuedAt } }],
     },
-    { $set: fields, $unset: { resolvedAt: 1, resolvedBy: 1 } },
+    // A reopen without keys leaves none behind to win over its English.
+    { $set: fields, $unset: { resolvedAt: 1, resolvedBy: 1, ...(notice.i18n ? {} : { i18n: 1 }) } },
     { strict: false, timestamps: false },
   );
   if ((await reopen()).matchedCount) return { recorded: true };
@@ -1305,6 +1353,7 @@ export const getOpenQueue = async (recipientUserId: unknown, options: OpenQueueO
       podId: String(row.podId), podName: (allowed.get(String(row.podId)) as any)?.name || row.podName || 'Pod',
       messageId: row.messageId, threadRootId: row.threadRootId, options: row.options || [], createdAt: row.createdAt,
       ...(row.reviewOnCard ? { reviewOnCard: true } : {}),
+      ...(row.i18n ? { i18n: row.i18n } : {}),
     });
   }
   const remaining = Math.max(window.length - offset - picked.length, 0);

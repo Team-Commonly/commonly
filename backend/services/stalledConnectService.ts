@@ -477,7 +477,7 @@ const nudgeOnce = async ({
   if (mcpConnected) return false;
 
   // The installer's private row. Nothing is posted into the pod (F666).
-  const { title, detail } = composeStalledConnectNotice({ displayName: derived.displayName, connectable });
+  const { title, detail, i18n } = composeStalledConnectNotice({ displayName: derived.displayName, connectable });
   try {
     const recorded = await AttentionItemService.recordStalledConnect({
       recipientUserId: install.installedBy,
@@ -488,6 +488,7 @@ const nudgeOnce = async ({
       tokenIssuedAt: issuedAt,
       title,
       detail,
+      i18n,
     });
     if (!recorded?.recorded) {
       // Not a member of the pod any more: Activity hides a row for a pod its
