@@ -72,6 +72,11 @@ such as `handBackService` can.
 | `deciderFallback: 'none'` | When no named decider is still in the pod, nobody else may rule (`403 not_a_decider`), and `recordDecision` writes no attention rows for the other members. The default stays `'members'`, today's behaviour |
 | status `closed` | A third status beside `pending` and `ruled`. `chooseDecision` refuses any card not `pending` (`409 decision_closed`), and `recordDecision` skips it |
 
+**A closed card stays in its pod's thread (F711).** It reads closed after a reload, the same as at the
+moment it closed. `GET /api/activity/decision-history?include=closed` adds closed cards (no ruling,
+plus `closedAt`), and the pod thread shows each one as a closed card, with its hand-back record when it
+has one. Without `include=closed`, history stays rulings only, which is what the Activity page reads.
+
 **The subject link.** A card can carry an optional server-set `subject: { type, id, stage }`, which
 points at what the card decides. Before posting a ruling, `chooseDecision` runs the stage check
 registered for the card's `subject.type`. For `hand_back`, `handBackService` registers a check that

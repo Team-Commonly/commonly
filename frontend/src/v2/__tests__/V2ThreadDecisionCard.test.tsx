@@ -89,8 +89,11 @@ describe('V2Thread decision cards', () => {
     expect(mockGet).toHaveBeenCalledWith('/api/activity/decision-queue', expect.objectContaining({
       params: { podId: 'pod-1', limit: 50, offset: 0, messageIds: '42' },
     }));
+    // F711: the thread asks for closed cards too, so a withdrawn card survives a reload.
     expect(mockGet).toHaveBeenCalledWith('/api/activity/decision-history', expect.objectContaining({
-      params: { podId: 'pod-1', limit: 50, offset: 0, messageIds: '42' },
+      params: {
+        podId: 'pod-1', limit: 50, offset: 0, messageIds: '42', include: 'closed',
+      },
     }));
     expect(screen.getByText('Choose the workspace cutover')).toBeInTheDocument();
     expect(screen.queryByText('Choose one of the following approaches in prose.')).not.toBeInTheDocument();
@@ -587,6 +590,96 @@ describe('V2Thread decision cards', () => {
     expect(history).toHaveTextContent('Plan refused by Bea');
     expect(history).toHaveTextContent('“Pinning hides the race”');
     expect(screen.queryByTestId('decision-ruling-row')).not.toBeInTheDocument();
+  });
+
+  // F711: a card withdrawn before anyone ruled read "withdrawn" live and, after a
+  // reload, vanished back into the request's prose. It now reads the same both ways.
+  test('a withdrawn hand-back card still reads withdrawn after a reload, with its record', async () => {
+    const closed = {
+      id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',
+      actorName: 'claude-code', title: 'Plan: fix the flaky login test',
+      options: [{ label: 'Accept' }, { label: 'Refuse' }],
+      subject: { type: 'hand_back', id: 'hb-2', stage: 'plan' },
+      status: 'closed', ruling: null, closedAt: '2026-12-01T13:00:00.000Z',
+    };
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [closed] } });
+      if (url === '/api/pods/pod-1/hand-backs') {
+        return Promise.resolve({ data: {
+          handBacks: [{
+            id: 'hb-2', status: 'withdrawn', supersedes: null, createdAt: '2026-12-01T12:00:00.000Z',
+            authorAgentUserId: 'agent-claude', agentName: 'claude-code', ownerInstalledBy: 'alice', ownerUserId: null,
+            reviewerUserId: 'bea', asked: { text: 'Fix the flaky login test', provenance: 'message', requesterUserId: 'carl' },
+            plan: { text: 'Pin the clock.' }, planRuling: null, handbackRuling: null, handedBackAt: null,
+            withdrawnBy: { kind: 'human', userId: 'alice' },
+          }],
+          people: { alice: 'alice', bea: 'bea', carl: 'carl', 'agent-claude': 'botclaude' },
+          names: { alice: 'Alice Wu', bea: 'Bea', carl: 'Carl', 'agent-claude': 'Scribe' },
+        } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    const card = await screen.findByTestId('decision-card');
+    expect(await within(card).findByText('Pin the clock.')).toBeInTheDocument();
+    expect(within(card).getByText('This card was withdrawn. Nothing to rule.')).toBeInTheDocument();
+    expect(within(card).getByTestId('handback-history')).toHaveTextContent('Withdrawn by Alice Wu');
+    expect(within(card).queryByRole('button', { name: /^Rule: / })).not.toBeInTheDocument();
+    expect(screen.queryByText('Choose one of the following approaches in prose.')).not.toBeInTheDocument();
+  });
+
+  test('a closed card that is not a hand-back reads closed after a reload, not as the request\'s prose', async () => {
+    const closed = {
+      id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',
+      title: 'Approve the cutover', options: [{ label: 'Approve' }, { label: 'Hold' }],
+      status: 'closed', ruling: null, closedAt: '2026-12-01T13:00:00.000Z',
+    };
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [closed] } });
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    const card = await screen.findByTestId('decision-card');
+    expect(within(card).getByText('Approve the cutover')).toBeInTheDocument();
+    expect(within(card).getByText('This card was withdrawn. Nothing to rule.')).toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: /^Rule: / })).not.toBeInTheDocument();
+    expect(screen.queryByText('Choose one of the following approaches in prose.')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('decision-ruling-row')).not.toBeInTheDocument();
+  });
+
+  test('an open card wins over a closed row for the same message', async () => {
+    const closed = {
+      id: 'decision-41', kind: 'decision', podId: 'pod-1', messageId: '42',
+      title: 'An older card', options: [{ label: 'A' }], status: 'closed', ruling: null,
+    };
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') {
+        return Promise.resolve({ data: { items: [{
+          id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',
+          title: 'Choose the workspace cutover', options: [{ label: 'Ship the rebuilt workspace' }],
+        }] } });
+      }
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [closed] } });
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    const card = await screen.findByTestId('decision-card');
+    expect(within(card).getByText('Choose the workspace cutover')).toBeInTheDocument();
+    expect(within(card).queryByText('This card was withdrawn. Nothing to rule.')).not.toBeInTheDocument();
   });
 
   test('a ruled card that is not a hand-back still becomes the ruling', async () => {
