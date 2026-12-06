@@ -129,42 +129,54 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     // Every change of mode is a new grant (a new grantId), and a work record
     // shows only under the grant it was written under. The same mode again
     // keeps its grant, and that write is conditional on the grant it read, so
-    // it can't keep one that a change in between replaced.
+    // it can't keep one that a change in between replaced. The write hands
+    // back the row as it was, so the grant it replaced is known exactly.
+    //
+    // Records from withdrawn grants go in two steps, so nothing the owner
+    // withdrew stays stored and no report has to arrive first. Neither step
+    // can reach a grant written after this one:
+    // - Before the write, every grant but the one read: each is one an
+    //   earlier change replaced (or an uninstall reset), or one written since
+    //   the read, which this write then replaces. (If the write then fails
+    //   because the install changed, the worst case is a record removed
+    //   early, and the agent's next report sends it again.)
+    // - After it, the grant it replaced. A report that read that grant and
+    //   lands after this removes its own record (recordWorkReport).
+    // The pod read checks the grant as well, so a failure here never shows a
+    // withdrawn record.
     const generation = installation.installGeneration;
     const current = installation.workSharing;
     const keep = current?.mode === mode && current?.grantId ? current.grantId : null;
-    const writeConsent = (grantId: unknown, fence: Record<string, unknown>) => AgentInstallation.updateOne({
+    const bots = (await User.find({
+      isBot: true,
+      'botMetadata.agentName': { $in: AgentIdentityService.identityNames(agentName) },
+      'botMetadata.instanceId': instanceId,
+    }).collation(IDENTITY_COLLATION).select('_id').lean()).map((bot: { _id: unknown }) => bot._id);
+    const clearWork = async (grantFilter: Record<string, unknown>) => {
+      if (!bots.length) return;
+      await AgentRuntimeObservation.updateMany({
+        agentUserId: { $in: bots }, 'work.podId': { $eq: podId }, ...grantFilter,
+      }, { $unset: { work: 1 } });
+    };
+    await clearWork(current?.grantId ? { 'work.grantId': { $ne: current.grantId } } : {});
+    type Before = { workSharing?: { grantId?: unknown } } | null;
+    const writeConsent = (grantId: unknown, fence: Record<string, unknown>) => AgentInstallation.findOneAndUpdate({
       _id: installation._id,
       status: 'active',
       installGeneration: generation ? generation : { $in: [null, 0] },
       ...fence,
     }, {
       $set: { workSharing: { mode, setBy: (req as any).user.id, setAt: new Date(), grantId } },
-    });
-    let written = keep ? await writeConsent(keep, { 'workSharing.grantId': keep }) : null;
-    if (!written?.matchedCount) written = await writeConsent(new mongoose.Types.ObjectId(), {});
-    if (!written.matchedCount) return res.status(409).json({ code: 'work_sharing_install_changed' });
-    // Then every record from an earlier grant goes at once, so nothing the
-    // owner withdrew stays stored and no report has to arrive first. The
-    // grant is read again just before, so the records written under the one
-    // standing now (this write's, or a change that landed while this one ran)
-    // stay. The pod read checks the grant as well, so a failure here never
-    // shows a withdrawn record.
-    const bots = await User.find({
-      isBot: true,
-      'botMetadata.agentName': { $in: AgentIdentityService.identityNames(agentName) },
-      'botMetadata.instanceId': instanceId,
-    }).collation(IDENTITY_COLLATION).select('_id').lean();
-    if (bots.length) {
-      const now = await AgentInstallation.findOne({ _id: installation._id, status: 'active' })
-        .select('workSharing').lean() as { workSharing?: { grantId?: unknown } } | null;
-      const standing = now?.workSharing?.grantId;
-      await AgentRuntimeObservation.updateMany({
-        agentUserId: { $in: bots.map((bot: { _id: unknown }) => bot._id) },
-        'work.podId': { $eq: podId },
-        ...(standing ? { 'work.grantId': { $ne: standing } } : {}),
-      }, { $unset: { work: 1 } });
+    }, { new: false, projection: { workSharing: 1 } }).lean() as Promise<Before>;
+    let grant: unknown = keep;
+    let before: Before = keep ? await writeConsent(keep, { 'workSharing.grantId': keep }) : null;
+    if (!before) {
+      grant = new mongoose.Types.ObjectId();
+      before = await writeConsent(grant, {});
     }
+    if (!before) return res.status(409).json({ code: 'work_sharing_install_changed' });
+    const replaced = before.workSharing?.grantId;
+    if (replaced && String(replaced) !== String(grant)) await clearWork({ 'work.grantId': { $eq: replaced } });
     const { eligible, ...shown } = describePod(pod);
     return res.json({ ...shown, mode, eligible });
   } catch (error) {

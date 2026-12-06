@@ -376,22 +376,37 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect(await workOf(bob, pod, claude)).toBeUndefined();
     });
 
-    // The off write saves the mode and then looks up the agent's accounts
-    // before its cleanup. A files write and a report that land in that gap
-    // are under the newer consent, so the cleanup leaves them.
+    test('a record left by a change whose cleanup never ran goes with the next change', async () => {
+      const { alice, claude, pod } = await team();
+      await share(alice, claude, pod, 'files');
+      await report(claude, pod, tree());
+      await AgentInstallation.updateOne({ podId: pod._id }, { $set: { workSharing: consent(alice) } });
+
+      expect((await share(alice, claude, pod, 'off')).status).toBe(200);
+
+      expect(await stored(claude)).toBeUndefined();
+    });
+
+    // After the off write lands, its cleanup removes only the consent that
+    // write replaced. A files write and a report that land before that
+    // cleanup runs are under a newer consent, so they stay.
     test('a delayed cleanup from off keeps a report written under a files consent that landed meanwhile', async () => {
       const { alice, bob, claude, pod } = await team();
       await share(alice, claude, pod, 'files');
-      const realFind = User.find.bind(User);
+      await report(claude, pod, tree());
+      const realUpdateMany = Observation.updateMany.bind(Observation);
       let held = false;
-      jest.spyOn(User, 'find').mockImplementation((filter, ...rest) => {
-        const query = realFind(filter, ...rest);
-        if (held || filter?.isBot !== true) return query;
-        held = true;
+      jest.spyOn(Observation, 'updateMany').mockImplementation((filter, ...rest) => {
+        const query = realUpdateMany(filter, ...rest);
+        if (!filter?.['work.podId']) return query;
         const exec = query.exec.bind(query);
         query.exec = async (...args) => {
-          expect((await share(alice, claude, pod, 'files')).status).toBe(200);
-          expect((await report(claude, pod, tree())).status).toBe(200);
+          const now = (await AgentInstallation.findOne({ podId: pod._id }).lean()).workSharing;
+          if (!held && now?.mode === 'off') {
+            held = true;
+            expect((await share(alice, claude, pod, 'files')).status).toBe(200);
+            expect((await report(claude, pod, tree())).status).toBe(200);
+          }
           return exec(...args);
         };
         return query;
@@ -404,6 +419,17 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect(held).toBe(true);
       expect((await AgentInstallation.findOne({ podId: pod._id }).lean()).workSharing.mode).toBe('files');
       expect((await workOf(bob, pod, claude)).paths).toEqual(['src/auth.ts', 'src/login.ts']);
+    });
+
+    test('an off cleanup removes the record written under the consent it replaced', async () => {
+      const { alice, bob, claude, pod } = await team();
+      await share(alice, claude, pod, 'files');
+      await report(claude, pod, tree());
+
+      await share(alice, claude, pod, 'off');
+
+      expect(await stored(claude)).toBeUndefined();
+      expect(await workOf(bob, pod, claude)).toBeUndefined();
     });
   });
 

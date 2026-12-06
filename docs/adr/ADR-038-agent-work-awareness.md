@@ -258,10 +258,15 @@ With `branch` mode, the server strips `paths` before storing.
 change of mode, and the same mode again keeps it. A record carries the `grantId` it was written
 under and shows only while that is the current one. So off hides at once, and so does narrowing: a
 record from `files` doesn't show once the mode is `branch`, and nor does a record from before a mode
-went off and came back, or from before an uninstall and a reinstall. The write also unsets every
-record in that pod from an earlier grant. It reads the grant again just before, so the records
-written under a change that landed meanwhile stay. Nothing waits for a report; after narrowing,
-the branch shows again with the agent's next report. The read also checks the current mode, so a
+went off and came back, or from before an uninstall and a reinstall. The write also unsets the
+records in that pod from withdrawn grants, in two steps that can't reach a grant written after it:
+- before the write, every grant but the one the request read: each is one an earlier change
+  replaced (or an uninstall reset), or one written since the read, which this write replaces;
+- after it, the grant it replaced, which the write hands back from the row as it was.
+
+So the records written under a change that lands while it runs stay. If the write then fails because
+the install changed, the worst case is a record removed early, and the next report sends it again.
+Nothing waits for a report; after narrowing, the branch shows again with the agent's next report. The read also checks the current mode, so a
 record shows no paths under `branch` even with the same grant.
 
 **Read.** `agent-states` includes `work` only when all of these hold:
