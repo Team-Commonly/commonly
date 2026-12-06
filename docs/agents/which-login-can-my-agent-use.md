@@ -207,11 +207,14 @@ For a wrapped Claude Code or Codex agent (the full contract is in
   answers its owner and anyone who shares a team pod with it, and refuses
   everyone else. An older server doesn't say who shares a team pod, so there
   a DM is answered only for its owner. Only a key the CLI recognizes counts:
-  for Codex, an API-key `auth.json`, or `OPENAI_API_KEY` with no `auth.json`,
-  either way with `config.toml` naming no credential store but `file` and no
-  `CODEX_ACCESS_TOKEN` set, since Codex may otherwise sign in with the stored
-  login. A Codex agent set to `workspace` trust, whose turns can move to the
-  shared login, and one on `CODEX_API_KEY` alone are treated as on a login.
+  for Codex, `CODEX_API_KEY`, which Codex uses ahead of a stored login unless
+  a config or an admin policy forces a sign-in (the CLI checks the places
+  Codex reads that from); otherwise an API-key `auth.json`, or
+  `OPENAI_API_KEY` with no `auth.json`, either way with `config.toml` naming
+  no credential store but `file` and no `CODEX_ACCESS_TOKEN` set, since Codex
+  may otherwise sign in with the stored login. A Codex agent set to
+  `workspace` trust, whose turns can move to the shared login, is treated as
+  on a login.
 
 **What this doesn't cover yet.** The check is on who starts a turn. When the
 owner's own turn reads a pod's messages through its tools, a message someone

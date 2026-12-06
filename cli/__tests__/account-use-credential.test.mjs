@@ -114,10 +114,102 @@ describe('codexTurnCredential', () => {
     await expect(publicKind('public')).resolves.toBe('key');
     // internal is read as public, as the spawn reads it.
     await expect(publicKind('internal')).resolves.toBe('key');
-    // The route is public-only: any other seat is read from its files.
+    // The proxy route is public-only. Any other seat with no turn folder is
+    // read from its files (F703 reads the env key with one).
     await expect(publicKind('private')).resolves.toBe('login');
     await expect(publicKind('workspace')).resolves.toBe('login');
     await expect(publicKind('public', { CODEX_API_KEY: '  ' })).resolves.toBe('login');
+  });
+
+  // F703: any other seat keeps CODEX_API_KEY in its Codex's environment, and
+  // `codex exec` sends it ahead of a stored login unless a policy forbids API
+  // login: a config layer, the home's, the system's or a project's from the
+  // turn's folder up, or a managed source.
+  describe('a seat that isn\'t public on CODEX_API_KEY', () => {
+    let root;
+    let project;
+    let cwd;
+    let system;
+    beforeEach(() => {
+      root = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-codex-envkey-'));
+      project = path.join(root, 'project');
+      cwd = path.join(project, 'sub');
+      fs.mkdirSync(cwd, { recursive: true });
+      fs.mkdirSync(path.join(root, 'etc'));
+      system = {
+        configs: [path.join(root, 'etc', 'config.toml')],
+        managed: [path.join(root, 'etc', 'requirements.toml'), path.join(root, 'etc', 'codex.plist')],
+      };
+      // What its files say alone: a login.
+      write('auth.json', JSON.stringify({ auth_mode: 'chatgpt' }));
+      write('config.toml', 'cli_auth_credentials_store = "keyring"\n');
+    });
+    afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+    const envKey = (env = {}, { trust = 'private', at = cwd } = {}) => codexTurnCredential({
+      env: { CODEX_HOME: home, CODEX_API_KEY: 'k-test', ...env },
+      platform: 'darwin',
+      environment: trust ? { sandbox: { trust } } : undefined,
+      cwd: at,
+      _codexSystemPolicy: system,
+    });
+
+    test('is a key whatever its home holds, CODEX_ACCESS_TOKEN included', async () => {
+      await expect(envKey()).resolves.toBe('key');
+      await expect(envKey({}, { trust: null })).resolves.toBe('key');
+      await expect(envKey({ CODEX_ACCESS_TOKEN: 't-test' })).resolves.toBe('key');
+      // workspace trust moves its turns to the shared home's login.
+      await expect(envKey({}, { trust: 'workspace' })).resolves.toBe('login');
+      await expect(envKey({ CODEX_API_KEY: '  ' })).resolves.toBe('login');
+      // With no turn folder the project configs can't be read: its files decide.
+      await expect(envKey({}, { at: null })).resolves.toBe('login');
+    });
+
+    test('a forced_login_method other than "api" in any config layer leaves it to its files', async () => {
+      const forced = 'forced_login_method = "chatgpt"\n';
+      write('config.toml', forced);
+      await expect(envKey()).resolves.toBe('login');
+      write('config.toml', 'forced_login_method = \'api\' # keys only\n# forced_login_method = "chatgpt"\n');
+      await expect(envKey()).resolves.toBe('key');
+      write('config.toml', '[profiles.work]\nforced_login_method = "chatgpt"\n');
+      await expect(envKey()).resolves.toBe('login');
+      write('config.toml', 'profiles = { work = { forced_login_method = "api" } }\n');
+      await expect(envKey()).resolves.toBe('login');
+      write('config.toml', '');
+      fs.writeFileSync(system.configs[0], forced);
+      await expect(envKey()).resolves.toBe('login');
+      fs.rmSync(system.configs[0]);
+      // A project's, above the turn's folder.
+      fs.mkdirSync(path.join(project, '.codex'));
+      fs.writeFileSync(path.join(project, '.codex', 'config.toml'), forced);
+      await expect(envKey()).resolves.toBe('login');
+      // One that can't be read can't be ruled out.
+      fs.rmSync(path.join(project, '.codex', 'config.toml'));
+      fs.mkdirSync(path.join(project, '.codex', 'config.toml'));
+      await expect(envKey()).resolves.toBe('login');
+      fs.rmSync(path.join(project, '.codex'), { recursive: true });
+      await expect(envKey()).resolves.toBe('key');
+    });
+
+    test('a managed requirements source leaves it to its files', async () => {
+      fs.writeFileSync(system.managed[0], '');
+      await expect(envKey()).resolves.toBe('login');
+      fs.rmSync(system.managed[0]);
+      fs.writeFileSync(system.managed[1], '');
+      await expect(envKey()).resolves.toBe('login');
+      fs.rmSync(system.managed[1]);
+      // A business ChatGPT workspace's cloud bundle, cached in the home.
+      write('cloud-config-bundle-cache.json', '{}');
+      await expect(envKey()).resolves.toBe('login');
+      fs.rmSync(path.join(home, 'cloud-config-bundle-cache.json'));
+      await expect(envKey()).resolves.toBe('key');
+    });
+
+    test('left to its files, an API-key auth.json is still a key', async () => {
+      write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
+      write('config.toml', 'forced_login_method = "chatgpt"\n');
+      await expect(envKey()).resolves.toBe('key');
+    });
   });
 
   // The microVM route (runMicrovmTurn) reaches the model only through the host

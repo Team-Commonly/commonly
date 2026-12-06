@@ -64,7 +64,7 @@ import {
   unlink,
   writeFile,
 } from 'fs/promises';
-import { homedir, tmpdir } from 'os';
+import { homedir, tmpdir, userInfo } from 'os';
 import { createRequire } from 'module';
 import {
   basename,
@@ -1281,7 +1281,10 @@ export const codexAuthKind = async (operatorHome, source = {}, { unreadable = 'l
 // name is removed from its environment, and Codex reaches only the host
 // proxy, which holds the key. Its turns run on that key whatever auth.json
 // says, so it is a key before any file is read. The route is public-only;
-// a private seat with the same env is read from its files as below.
+// any other seat with the same env keeps the key in its Codex's own
+// environment, where `codex exec` sends it ahead of any stored login unless
+// a policy forbids API login (codexEnvKeyWins, F703); failing that it is
+// read from its files as below.
 //
 // Anything that can't be settled is `unknown`: a read that fails for any
 // reason but absence, and a private seat whose home can't be placed. The
@@ -1291,6 +1294,86 @@ export const codexAuthKind = async (operatorHome, source = {}, { unreadable = 'l
 // the case the guard is for. The owner-only cue instead keeps the key the
 // guard admitted a teammate on (F701), which a plain login would overrule.
 const ABSENT = new Set(['ENOENT', 'ENOTDIR']);
+
+// F703: a seat that isn't public keeps CODEX_API_KEY in its Codex's
+// environment (the spawn removes it only on the proxy route), and
+// `codex exec` sends that key ahead of a stored login, the keyring and
+// CODEX_ACCESS_TOKEN unless API login isn't allowed (codex-rs
+// rust-v0.162.1: exec/src/lib.rs sets enable_codex_api_key_env, and
+// login/src/auth/manager.rs load_auth reads that key first). What can
+// forbid it:
+// - `forced_login_method` set to anything but "api" in any config layer:
+//   the home's, the system's, or a project's `.codex/config.toml` from the
+//   turn's folder up (the project denylist doesn't cover this key, so a
+//   file in the workspace can set it);
+// - managed requirements: a system requirements.toml or the legacy
+//   managed_config.toml, macOS managed preferences, or a cloud bundle for
+//   a business ChatGPT workspace, which Codex caches in its home.
+// The key counts only when no config on that path forces another method
+// and no managed source is there. Anything this can't settle, a read
+// that fails or no turn folder, leaves the seat to its files, as before.
+const FORCED_LOGIN_METHOD = /^\s*(["']?)forced_login_method\1\s*=\s*(?<value>[^#]*?)\s*(?:#.*)?$/;
+const API_LOGIN = /^(["'])api\1$/;
+// A line that names the key in any other shape (an inline table, a
+// dotted key) counts as forcing another method.
+const forcesOtherLogin = (text) => text.split(/\r?\n/).some((line) => {
+  if (!line.includes('forced_login_method') || /^\s*#/.test(line)) return false;
+  const value = FORCED_LOGIN_METHOD.exec(line)?.groups?.value;
+  return !value || !API_LOGIN.test(value);
+});
+
+// Where Codex reads policy outside the seat's home (codex-rs
+// config/src/loader, rust-v0.162.1).
+const codexSystemPolicy = (platform, source) => {
+  if (platform === 'win32') {
+    const dir = join(source.ProgramData || 'C:\\ProgramData', 'OpenAI', 'Codex');
+    return { configs: [join(dir, 'config.toml')], managed: [join(dir, 'requirements.toml')] };
+  }
+  const managed = ['/etc/codex/requirements.toml', '/etc/codex/managed_config.toml'];
+  if (platform === 'darwin') {
+    managed.push('/Library/Managed Preferences/com.openai.codex.plist');
+    let user = null;
+    try { user = userInfo().username; } catch { /* no per-user path */ }
+    if (user) managed.push(join('/Library/Managed Preferences', user, 'com.openai.codex.plist'));
+  }
+  return { configs: ['/etc/codex/config.toml'], managed };
+};
+
+const readConfigText = (path) => readFile(path, 'utf8').catch((error) => {
+  if (ABSENT.has(error?.code)) return '';
+  throw error;
+});
+
+// `ctx._codexSystemPolicy` is a test seam only.
+const codexEnvKeyWins = async (ctx, { platform, source, homes, homeConfig }) => {
+  if (!ctx.cwd) return false;
+  try {
+    const system = ctx._codexSystemPolicy || codexSystemPolicy(platform, source);
+    const managed = [
+      ...system.managed,
+      ...homes.map((home) => join(home, 'cloud-config-bundle-cache.json')),
+    ];
+    for (const path of managed) {
+      // eslint-disable-next-line no-await-in-loop
+      if (await lstat(path).then(() => true, (error) => {
+        if (ABSENT.has(error?.code)) return false;
+        throw error;
+      })) return false;
+    }
+    const configs = [homeConfig, ...system.configs];
+    for (let dir = pathResolve(ctx.cwd); ; dir = dirname(dir)) {
+      configs.push(join(dir, '.codex', 'config.toml'));
+      if (dirname(dir) === dir) break;
+    }
+    for (const path of configs) {
+      // eslint-disable-next-line no-await-in-loop
+      if (forcesOtherLogin(await readConfigText(path))) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+};
 export const codexTurnCredential = async (ctx = {}) => {
   const source = ctx.env || process.env;
   const platform = ctx.platform || ctx._platform || process.platform;
@@ -1331,6 +1414,12 @@ export const codexTurnCredential = async (ctx = {}) => {
       const stat = await statOrNull(join(own, name));
       return stat && !stat.isSymbolicLink() ? own : shared;
     };
+    if (envSet(source, 'CODEX_API_KEY') && await codexEnvKeyWins(ctx, {
+      platform,
+      source,
+      homes: [shared, own].filter(Boolean),
+      homeConfig: join(await homeOf('config.toml'), 'config.toml'),
+    })) return 'key';
     const kind = await codexAuthKind(await homeOf('auth.json'), source, { unreadable: 'unknown' });
     if (kind !== 'apikey') return kind === 'unknown' ? 'unknown' : 'login';
     const config = await readFile(join(await homeOf('config.toml'), 'config.toml'), 'utf8').catch((error) => {
