@@ -178,6 +178,16 @@ describe('codexTurnCredential', () => {
     await expect(kind()).resolves.toBe('login');
   });
 
+  // Codex's parser decodes escapes in a quoted key, so one can spell the
+  // store's key without matching its text.
+  test('a quoted key with an escape keeps the warning', async () => {
+    write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
+    write('config.toml', '"cli_auth_credentials_\\u0073tore" = "keyring"\n');
+    await expect(kind()).resolves.toBe('login');
+    write('config.toml', '"cli_auth_credentials_store" = "file"\n');
+    await expect(kind()).resolves.toBe('key');
+  });
+
   test('a line of an array left open over lines never ends the top level', async () => {
     write('auth.json', JSON.stringify({ auth_mode: 'apikey' }));
     write('config.toml', 'pairs = [\n  [1, 2],\n]\ncli_auth_credentials_store = "keyring"\n');

@@ -520,9 +520,11 @@ const keyringLoginNoted = new Set();
 // above the first one that starts with "[". Anything that can give a line
 // another role makes the store 'unrecognized': a multi-line string anywhere
 // but the store's own value (its text can look like a store line or a table
-// header), or a top-level value left open over lines (an array or inline
-// table, whose lines can start with "[").
+// header), a top-level value left open over lines (an array or inline
+// table, whose lines can start with "["), or a top-level key quoted with an
+// escape in it, which Codex's parser decodes and could spell the store's key.
 const STORE_KEY = /^\s*(["']?)cli_auth_credentials_store\1\s*=\s*(?<value>.*)$/;
+const ESCAPED_KEY = /^\s*"[^"]*\\/;
 const STORE_VALUE = /^(?<quote>"""|'''|"|')(?<store>[A-Za-z]+)\k<quote>\s*(?:#.*)?$/;
 const MULTILINE_STRING = /"""|'''/;
 const leavesValueOpen = (line) => {
@@ -530,15 +532,21 @@ const leavesValueOpen = (line) => {
   const count = (pattern) => (bare.match(pattern) || []).length;
   return count(/\[/g) > count(/\]/g) || count(/\{/g) > count(/\}/g);
 };
-const credentialsStore = (config) => {
+const readStore = (config) => {
   const lines = config.split(/\r?\n/);
   const header = lines.findIndex((line) => /^\s*\[/.test(line));
   const top = header === -1 ? lines : lines.slice(0, header);
   const at = top.findIndex((line) => STORE_KEY.test(line));
-  if (MULTILINE_STRING.test(lines.filter((_, i) => i !== at).join('\n'))) return 'unrecognized';
-  if (top.some((line, i) => i !== at && leavesValueOpen(line))) return 'unrecognized';
-  if (at === -1) return null;
-  return top[at].match(STORE_KEY).groups.value.trim().match(STORE_VALUE)?.groups?.store || 'unrecognized';
+  const named = at === -1 ? null
+    : top[at].match(STORE_KEY).groups.value.trim().match(STORE_VALUE)?.groups?.store || 'unrecognized';
+  const unsure = MULTILINE_STRING.test(lines.filter((_, i) => i !== at).join('\n'))
+    || top.some((line, i) => i !== at && (leavesValueOpen(line) || ESCAPED_KEY.test(line)));
+  return { named, unsure };
+};
+// For the account guard: unsure reads as 'unrecognized', which keeps the warning.
+const credentialsStore = (config) => {
+  const { named, unsure } = readStore(config);
+  return unsure ? 'unrecognized' : named;
 };
 // Codex reads the keyring first under any store but the file one.
 const keyringCanWin = (config) => {
@@ -550,7 +558,9 @@ const noteKeyringLogin = async (source, home) => {
   keyringLoginNoted.add(home);
   if (await statOrNull(join(source, 'auth.json'))) return;
   const config = await readFile(join(source, 'config.toml'), 'utf8').catch(() => '');
-  const store = credentialsStore(config);
+  // The store line as written, even where other lines leave the guard unsure:
+  // this only explains, and a recognized keyring line is worth explaining.
+  const store = readStore(config).named;
   if (store !== 'keyring' && store !== 'auto') return;
   process.stderr.write(`[codex] this agent runs from a Codex home of its own (${home}). Your config.toml `
     + `sets cli_auth_credentials_store = "${store}" and there is no auth.json to link, so a login kept in `

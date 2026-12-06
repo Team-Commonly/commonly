@@ -2733,6 +2733,13 @@ describe('the Codex home a private seat runs with (F444)', () => {
       await linuxSpawn({ agentName: 'keyring-d' });
       expect(said()).toHaveLength(1);
       expect(said()[0]).toMatch(/set cli_auth_credentials_store = "file" in your config\.toml and run `codex login`/);
+      // An unrelated multi-line value leaves the account guard unsure, but the
+      // keyring line is still read and explained.
+      await writeFile(join(home, '.codex', 'config.toml'),
+        'cli_auth_credentials_store = "keyring"\ndeveloper_instructions = """\nbe brief\n"""\n');
+      await linuxSpawn({ agentName: 'keyring-e' });
+      expect(said()).toHaveLength(2);
+      expect(said()[1]).toMatch(/cli_auth_credentials_store = "keyring"/);
     } finally {
       stderr.mockRestore();
     }
