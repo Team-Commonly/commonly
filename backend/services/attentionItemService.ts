@@ -23,6 +23,8 @@ const { ESCALATION_MARKERS } = require('./connectorRelayPolicy');
 const { humansAnsweredBy } = require('./agentAnswerService');
 // eslint-disable-next-line global-require
 const { isListedPodMember } = require('../utils/isPodMember');
+// eslint-disable-next-line global-require
+const { isApprovalCard, excludedOwners, cardOwners } = require('./decisionOwnerRule');
 
 type SourceType = 'message' | 'approval' | 'approval_action' | 'decision_request' | 'task' | 'initiative'
   | 'hosted_mcp' | 'stalled_connect' | 'hand_back' | 'spend_cap';
@@ -713,7 +715,22 @@ export const recordDecision = async (decision: any, options: RecordOptions = {})
     if (!podId || !id) return;
     // ADR-037 §2: a closed card was withdrawn before anyone ruled; it waits on nobody.
     if (decision.status === 'closed') return;
-    const members = await currentHumanMembers(podId);
+    const people = await currentHumanMembers(podId);
+    // F655: on an approval card the asking agent's owners can't rule, so they
+    // get no row and no email: the card goes to the people who can act. When
+    // every person in the pod is an owner, nobody is excluded and the card
+    // goes to them as before (decisionOwnerRule).
+    let excluded = new Set<string>();
+    if (isApprovalCard(decision)) {
+      try {
+        excluded = excludedOwners(decision, await cardOwners(decision), people.map((member) => String(member._id)));
+      } catch (error) {
+        // A failed owner read gives everyone the row: noisy, but the card
+        // still reaches someone who can act. The ruling itself still checks.
+        console.warn('[attention] decision owner lookup failed; asking every member:', (error as Error).message);
+      }
+    }
+    const members = people.filter((member) => !excluded.has(String(member._id)));
     // A card that names its deciders waits only on them.
     // Once none of them is still in the pod, it waits on every member, the same
     // fallback chooseDecision applies to who may rule. A card with
@@ -735,7 +752,11 @@ export const recordDecision = async (decision: any, options: RecordOptions = {})
       .map((decider: any) => String(decider.userId))
       .find((deciderId: string) => recipientIds.includes(deciderId));
     let emailRecipientId = installerId;
-    if (deciderIds.size && !(installerId && recipientIds.includes(String(installerId)))) {
+    if (excluded.size) {
+      // The installer can't act on this card. A named decider who can is
+      // emailed; with none, nobody is: the rows above carry the card.
+      emailRecipientId = firstDecider || null;
+    } else if (deciderIds.size && !(installerId && recipientIds.includes(String(installerId)))) {
       emailRecipientId = firstDecider || null;
     }
     const choiceOptions = (decision.options || []).filter((option: any) => option?.label).map((option: any) => ({

@@ -453,6 +453,13 @@
       "ruledWithReason": "{{by}} 已裁定：{{value}}。{{reason}}",
       "closed": "这张卡片已撤回，无需裁定。",
       "movedOn": "这张卡片的状态已变，刷新后查看最新进度。",
+      "ownerCannotRule": "这张卡片要审批你的智能体做的工作，所以由 Pod 里的其他人裁定，不是你。如果这里没人能裁定，就关闭这张卡片。",
+      "ownerCannotRuleHandBack": "这张卡片要审批你的智能体做的工作，所以由 Pod 里的其他人裁定，不是你。如果这里没人能裁定，就撤回这次尝试。",
+      "ownerCannotRuleRow": "这张卡片要审批你的智能体做的工作，所以由 Pod 里的其他人裁定，不是你。如果没人能裁定，就到 Pod 里打开它，在那里关闭。",
+      "withdrawnClosing": "这次尝试已撤回，卡片稍后会关闭。",
+      "ownerClose": "关闭卡片",
+      "withdrawHandBack": "撤回这次尝试",
+      "withdrawHandBackConfirm": "撤回这次尝试？这次尝试和它的卡片都会关闭，之后没人能再裁定。",
       "handBack": {
         "asked": "需求",
         "requesterMessage": "提出者：{{name}}，来自提出需求的那条消息。",

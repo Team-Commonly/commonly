@@ -310,15 +310,17 @@ const recordCardVerdict = async (
 /**
  * Whether a decision card may interrupt this chat. A card without named
  * deciders goes to every bound chat, as before. A card with deciders goes only
- * to a chat whose linked Commonly user is one of them.
+ * to a chat whose linked Commonly user is one of them. Never to a chat linked
+ * to someone the card excludes (F655: the agent's owner on an approval card).
  */
 const cardIsForIntegration = (
   card: DecisionRelayCard | undefined,
   integration: { config?: object | null } | null | undefined,
 ): boolean => {
   if (!card) return false;
-  if (!card.deciders?.length) return true;
   const linked = (integration?.config as { linkedUserId?: unknown } | null | undefined)?.linkedUserId;
+  if (linked && card.excludedUserIds?.some((id) => String(id) === String(linked))) return false;
+  if (!card.deciders?.length) return true;
   if (!linked) return false;
   return card.deciders.some((decider) => String(decider.userId) === String(linked));
 };

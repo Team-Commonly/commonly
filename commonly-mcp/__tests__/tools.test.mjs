@@ -412,6 +412,25 @@ describe('commonly_request_decision', () => {
     expect(JSON.parse(fetchSpy.mock.calls[0][1].body)).toMatchObject({ deciderUserIds });
   });
 
+  // F655: an approval card asks for a second person; the route enforces it.
+  it('passes independentReview through and says the owner cannot rule such a card', async () => {
+    const fetchSpy = installFetch(async () => okResponse({ decisionId: 'd3', status: 'pending' }));
+    await byName.commonly_request_decision.call({
+      podId: 'POD', decisionClass: 'implementation', title: 'Merge?', question: 'Ready to merge?',
+      options: [{ label: 'Merge' }, { label: 'Hold' }], independentReview: true,
+    });
+    expect(JSON.parse(fetchSpy.mock.calls[0][1].body)).toMatchObject({ independentReview: true });
+    const tool = byName.commonly_request_decision;
+    expect(tool.inputSchema.properties.independentReview).toEqual({ type: 'boolean' });
+    expect(tool.inputSchema.required).not.toContain('independentReview');
+    expect(tool.description).toContain('decider_is_owner');
+    // The owner may close it without a ruling, and then no event comes.
+    expect(tool.description).toContain('close such a card without a ruling');
+    expect(tool.description).toContain('a closed card sends no `decision.ruled` event');
+    expect(tool.description).toContain('in a pod where every person is one of your owners, they still may');
+    expect(tool.description).toContain('An older Commonly server refuses `independentReview` with 400 `unsupported_decision_fields`');
+  });
+
   it('declares deciderUserIds as 1 to 5 member ids read from commonly_get_context', () => {
     const tool = byName.commonly_request_decision;
     expect(tool.inputSchema.properties.deciderUserIds).toMatchObject({

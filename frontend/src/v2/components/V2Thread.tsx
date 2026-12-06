@@ -141,6 +141,10 @@ interface TypingAgentEntry {
   avatar?: string;
 }
 
+type HandBackCache = {
+  byId: Map<string, HandBackRecordWire>; people: Record<string, string>; names: Record<string, string>;
+};
+
 interface ThreadDecision extends V2DecisionCardData {
   kind: 'decision';
   podId: string;
@@ -345,6 +349,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   const sentMessageIdRef = useRef<string | null>(null);
   const [sendFollowVersion, setSendFollowVersion] = useState(0);
   const activePodIdRef = useRef<string | null>(pod?._id || null);
+  // Start time of the newest decision read applied in this pod (see the
+  // decision poll below).
+  const newestDecisionReadRef = useRef(0);
   const starterHostedGenerationRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -623,13 +630,20 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     if (welcomeShown && pod?._id) trackUsageOnce(`first-screen-view:${pod._id}`, 'first-screen-view', { podId: pod._id });
   }, [byoOfferShown, welcomeShown, api, viewerId, pod?._id]);
 
-  const [decisions, setDecisions] = useState<ThreadDecision[]>([]);
+  // The open cards come from two reads: the viewer's own queue, and the
+  // approval cards of their own agent they have no queue row for (F655,
+  // decision-waiting). Each keeps its last good answer, so one failed read
+  // never drops the other's cards.
+  const [queueDecisions, setQueueDecisions] = useState<ThreadDecision[]>([]);
+  const [waitingDecisions, setWaitingDecisions] = useState<ThreadDecision[]>([]);
+  const decisions = useMemo(() => {
+    const queued = new Set(queueDecisions.map((item) => item.id));
+    return [...queueDecisions, ...waitingDecisions.filter((item) => !queued.has(item.id))];
+  }, [queueDecisions, waitingDecisions]);
   const [settledDecisionByMessageId, setSettledDecisionByMessageId] = useState<Map<string, V2DecisionRuling>>(new Map());
   // ADR-037: the hand-back records behind hand-back cards, open and ruled, by
   // record id, with the attempts chained to them (F687).
-  const [handBacks, setHandBacks] = useState<{
-    byId: Map<string, HandBackRecordWire>; people: Record<string, string>; names: Record<string, string>;
-  }>({ byId: new Map(), people: {}, names: {} });
+  const [handBacks, setHandBacks] = useState<HandBackCache>({ byId: new Map(), people: {}, names: {} });
   // F687: ruled hand-back cards keep their record, so the thread keeps the card.
   const [settledHandBacks, setSettledHandBacks] = useState<ThreadDecision[]>([]);
   const loadedMessageIdsRef = useRef<string[]>([]);
@@ -643,27 +657,46 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   useEffect(() => {
     const podId = pod?._id;
     if (!podId) {
-      setDecisions([]);
+      setQueueDecisions([]);
+      setWaitingDecisions([]);
       setSettledDecisionByMessageId(new Map());
       return undefined;
     }
     let active = true;
+    newestDecisionReadRef.current = 0;
     const load = async () => {
+      // Stamped on the open cards: a refused ruling clears only on a read that
+      // began after it (V2DecisionCard).
+      const readStartedAt = Date.now();
+      // A slow read can overlap the next poll and land after it. A read that
+      // began before the newest one already applied is stale: it changes
+      // nothing, so the cards only ever move forward in time. Only a read that
+      // applies moves the mark, so a slow read is never dropped for a newer one
+      // that hasn't landed yet.
+      const stale = () => !active || readStartedAt < newestDecisionReadRef.current;
       try {
-        const [pendingData, historyData] = await Promise.all([
+        const [queueData, historyData, waitingData] = await Promise.all([
           loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-queue', podId, loadedMessageIdsRef.current).catch(() => null),
           loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-history', podId, loadedMessageIdsRef.current).catch(() => null),
+          // F655: approval cards of the viewer's own agent wait on a teammate.
+          // The viewer has no queue row for them, so they are read here and
+          // shown with their options disabled. A failed read keeps what this
+          // read last showed.
+          loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-waiting', podId, loadedMessageIdsRef.current).catch(() => null),
         ]);
-        if (!active) return;
-        // A failed queue read is not authoritative. Preserve pending cards
-        // already rendered in this mount rather than making an open decision
+        if (stale()) return;
+        // A failed queue or waiting read is not authoritative. Preserve the
+        // cards it last gave in this mount rather than making an open decision
         // disappear during a transient 429/network failure.
         // Read the hand-back records behind the open and the ruled hand-back
         // cards, by id, so a card older than the pod's newest page still shows
         // its record; chain=1 adds the attempts linked by supersedes (F687).
-        const handBackIds = [...new Set<string>([...(pendingData?.items || []), ...(historyData?.items || [])]
+        const handBackIds = [...new Set<string>([
+          ...(queueData?.items || []), ...(waitingData?.items || []), ...(historyData?.items || []),
+        ]
           .filter((item) => item.podId === podId && item.subject?.type === 'hand_back' && item.subject.id)
           .map((item) => String(item.subject?.id)))];
+        let freshHandBacks: HandBackCache | null = null;
         if (handBackIds.length) {
           // The route reads at most 100 ids per request, so ask in batches
           // and merge them; a failed batch keeps what is already shown.
@@ -677,34 +710,40 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
             `/api/pods/${encodeURIComponent(podId)}/hand-backs`,
             { params: { ids: ids.join(','), chain: '1' } },
           ).catch(() => null)));
-          if (!active) return;
           if (pages.every(Boolean)) {
-            const fresh = {
+            freshHandBacks = {
               byId: new Map(pages.flatMap((page) => page?.handBacks || []).map((record) => [String(record.id), record])),
               people: Object.assign({}, ...pages.map((page) => page?.people || {})),
               names: Object.assign({}, ...pages.map((page) => page?.names || {})),
             };
-            // Replace the cache only when both card reads succeeded, so the
-            // ids asked for cover every card shown. After a failed read, a
-            // card kept from an earlier poll still needs its record: merge.
-            const authoritative = Boolean(pendingData && historyData);
-            setHandBacks((prev) => (authoritative ? fresh : {
-              byId: new Map([...prev.byId, ...fresh.byId]),
-              people: { ...prev.people, ...fresh.people },
-              names: { ...prev.names, ...fresh.names },
-            }));
           }
         }
-        if (pendingData) {
-          setDecisions(pendingData.items.filter((item) => (
-            item.kind === 'decision'
-            && item.podId === podId
-            && typeof item.messageId === 'string'
-            && item.messageId.length > 0
-            && Array.isArray(item.options)
-            && item.options.length > 0
-          )));
+        // A newer read may have applied while the hand-back records were out.
+        // From here every update is synchronous, so the read applies whole.
+        if (stale()) return;
+        newestDecisionReadRef.current = readStartedAt;
+        if (freshHandBacks) {
+          const fresh = freshHandBacks;
+          // Replace the cache only when both card reads succeeded, so the
+          // ids asked for cover every card shown. After a failed read, a
+          // card kept from an earlier poll still needs its record: merge.
+          const authoritative = Boolean(queueData && waitingData && historyData);
+          setHandBacks((prev) => (authoritative ? fresh : {
+            byId: new Map([...prev.byId, ...fresh.byId]),
+            people: { ...prev.people, ...fresh.people },
+            names: { ...prev.names, ...fresh.names },
+          }));
         }
+        const openCards = (items: ThreadDecision[]) => items.filter((item) => (
+          item.kind === 'decision'
+          && item.podId === podId
+          && typeof item.messageId === 'string'
+          && item.messageId.length > 0
+          && Array.isArray(item.options)
+          && item.options.length > 0
+        )).map((item) => ({ ...item, readStartedAt }));
+        if (queueData) setQueueDecisions(openCards(queueData.items));
+        if (waitingData) setWaitingDecisions(openCards(waitingData.items || []));
         // A successful empty history page is authoritative and clears rows
         // that are no longer ruled. A failed history read is not authoritative
         // and must preserve settled cards already rendered in this mount.
@@ -724,7 +763,10 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         // A queue read is additive decoration: preserve a working thread when
         // attention is temporarily unavailable rather than inventing cards.
         // Keep any durable settled map already rendered during this mount.
-        if (active) setDecisions([]);
+        if (!stale()) {
+          setQueueDecisions([]);
+          setWaitingDecisions([]);
+        }
       }
     };
     void load();

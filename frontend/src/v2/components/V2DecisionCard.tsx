@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useV2Api } from '../hooks/useV2Api';
+import { useV2Confirm } from '../hooks/useV2Confirm';
 import { notifyAttentionChanged } from '../hooks/useV2PodAttention';
 import { renderPlainWithMentions } from './V2MentionChip';
 
@@ -67,6 +68,22 @@ export interface V2DecisionCardData {
   handBack?: V2HandBackView;
   /** F687: a card already ruled, shown settled with its record. */
   ruling?: V2DecisionRuling | null;
+  /**
+   * F655: false when this viewer may not rule the card. `owner`: it approves
+   * the viewer's own agent's work, so a teammate decides it.
+   */
+  viewerMayRule?: boolean;
+  viewerReason?: 'owner';
+  // F655: the viewer owns the asking agent, so they may close the card (or
+  // withdraw its hand-back) whether or not they may also rule it.
+  viewerIsOwner?: boolean;
+  /**
+   * When the read that gave this card began (ms). A refused ruling clears only
+   * on a read that began after the refusal and lets the viewer rule.
+   */
+  readStartedAt?: number;
+  /** What the card decides; a hand-back card's close withdraws the hand-back. */
+  subject?: { type?: string; id?: string; stage?: string };
 }
 
 export interface V2DecisionRuling {
@@ -296,6 +313,37 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reason, setReason] = useState('');
+  // F655: the server says the viewer owns the asking agent (on the card, or
+  // as the 403 a ruling gets), so the card waits on a teammate.
+  const [ownerRefusedAt, setOwnerRefusedAt] = useState<number | null>(null);
+  // A read that now lets the viewer rule (the teammate left) overturns an
+  // earlier refusal. A read stamped with its start time counts only when it
+  // began after the refusal, even if the value never read false in between,
+  // and never when it began before: polls can land out of order, so an older
+  // true read landing after a newer false one is stale. Without a stamp, only
+  // a change counts: the value the card held when the ruling was refused is
+  // the stale one.
+  const lastMayRule = useRef(decision.viewerMayRule);
+  useEffect(() => {
+    if (decision.viewerMayRule === true && lastMayRule.current !== true
+      && typeof decision.readStartedAt !== 'number') setOwnerRefusedAt(null);
+    lastMayRule.current = decision.viewerMayRule;
+  }, [decision.viewerMayRule, decision.readStartedAt]);
+  const ownerRefused = ownerRefusedAt !== null && !(
+    decision.viewerMayRule === true
+    && typeof decision.readStartedAt === 'number'
+    && decision.readStartedAt > ownerRefusedAt
+  );
+  const [closed, setClosed] = useState(false);
+  // The hand-back is withdrawn but its card's close hasn't landed (the sweep
+  // closes it): nothing left to do here.
+  const [closePending, setClosePending] = useState(false);
+  const waitsOnTeammate = ownerRefused || (decision.viewerMayRule === false && decision.viewerReason === 'owner');
+  const ownerMayClose = waitsOnTeammate || decision.viewerIsOwner === true;
+  const waitingId = `${decision.id}-waiting`.replace(/[^a-zA-Z0-9_-]/g, '-');
+  // Closing a hand-back card withdraws the whole hand-back, so it says so and asks first.
+  const isHandBack = Boolean(decision.handBack) || decision.subject?.type === 'hand_back';
+  const { confirm, dialog: confirmDialog } = useV2Confirm(decision.id);
   const allowed = decision.allowedValues?.length ? decision.allowedValues : null;
   const reasonFor = (value: string): boolean => Boolean(allowed?.some((item) => (
     item.reasonRequired && item.value.toLowerCase() === value.trim().toLowerCase()
@@ -321,7 +369,7 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
 
   const choose = async (value: string) => {
     const trimmed = value.trim();
-    if (!trimmed || saving || ruling) return;
+    if (!trimmed || saving || ruling || waitsOnTeammate || closed) return;
     const why = reason.trim();
     if (reasonFor(trimmed) && !why) {
       setError(t('activity.decision.reasonRequired'));
@@ -366,12 +414,52 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
         setRuling(next);
         onRuled?.(decision.id, next);
         notifyAttentionChanged();
+      } else if (code === 'owner_cannot_rule') {
+        setOwnerRefusedAt(Date.now());
       } else if (code === 'decision_closed') {
         setError(t('activity.decision.closed'));
       } else if (code === 'subject_stage_mismatch' || code === 'subject_check_missing') {
         setError(t('activity.decision.movedOn'));
       } else if (code === 'reason_required') {
         setError(t('activity.decision.reasonRequired'));
+      } else {
+        setError(t('activity.decision.actionFailed'));
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // F655: the owner's way out when the teammate is away. The server closes
+  // only a pending card, and never one a ruling is posting.
+  const closeOwn = async () => {
+    if (saving || ruling || closed || closePending) return;
+    if (isHandBack && !(await confirm({
+      message: t('activity.decision.withdrawHandBackConfirm'),
+      confirmLabel: t('activity.decision.withdrawHandBack'),
+    }))) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const result = await api.post<{ decision?: { status?: string } }>(
+        `/api/activity/decisions/${encodeURIComponent(decision.id)}/close`,
+        {},
+      );
+      // Only a card the server says closed reads closed. A withdrawn hand-back
+      // whose card close failed answers pending, and the sweep closes it.
+      if (result?.decision?.status === 'pending') setClosePending(true);
+      else setClosed(true);
+      notifyAttentionChanged();
+    } catch (caught) {
+      const response = (caught as {
+        response?: { status?: number; data?: { code?: string; decision?: { ruling?: V2DecisionRuling } } };
+      }).response;
+      const standing = response?.data?.decision?.ruling;
+      if (response?.status === 409 && standing?.value) {
+        setRuling(standing);
+        onRuled?.(decision.id, standing);
+      } else if (response?.data?.code === 'decision_closed') {
+        setClosed(true);
       } else {
         setError(t('activity.decision.actionFailed'));
       }
@@ -417,9 +505,10 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
       )}
       {decision.detail && <p className="v2-decision-card__question">{renderPlainWithMentions(decision.detail)}</p>}
       {decision.handBack && <HandBackFields handBack={decision.handBack} />}
-      {/* F687: a ruled card shows its ruling, then the history; an open one the
-          history, then the choice. The history keeps one slot either way, so a
-          ruling arriving never remounts it and the reader's open/closed choice holds. */}
+      {/* F687: a ruled card shows its ruling (a closed one, that it closed), then
+          the history; an open one the history, then the choice. The history keeps
+          one slot either way, so a ruling arriving never remounts it and the
+          reader's open/closed choice holds. */}
       {ruling && (
         <p className="v2-decision-card__settled" role="status">
           {ruling.reason
@@ -427,10 +516,19 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
             : t('activity.decision.ruled', { by: ruling.byName || ruling.by, value: ruling.value })}
         </p>
       )}
+      {!ruling && closed && <p className="v2-decision-card__settled" role="status">{t('activity.decision.closed')}</p>}
+      {!ruling && !closed && closePending && (
+        <p className="v2-decision-card__settled" role="status">{t('activity.decision.withdrawnClosing')}</p>
+      )}
       {history}
-      {!ruling && (
+      {!ruling && !closed && !closePending && (
         <div className="v2-decision-card__options">
-          {asksReason && (
+          {waitsOnTeammate && (
+            <p id={waitingId} className="v2-decision-card__waiting" role="status">
+              {t(isHandBack ? 'activity.decision.ownerCannotRuleHandBack' : 'activity.decision.ownerCannotRule')}
+            </p>
+          )}
+          {asksReason && !waitsOnTeammate && (
             <label className="v2-decision-card__reason">
               <span>{t('activity.decision.reasonLabel')}</span>
               <textarea
@@ -448,14 +546,16 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
             const optionId = `${decision.id}-${index}`.replace(/[^a-zA-Z0-9_-]/g, '-');
             const recommendedId = `${optionId}-recommended`;
             const descriptionId = `${optionId}-description`;
-            const describedBy = option.description ? descriptionId : undefined;
+            // A disabled choice says why: it points at the waiting line.
+            const describedBy = [option.description ? descriptionId : '', waitsOnTeammate ? waitingId : '']
+              .filter(Boolean).join(' ') || undefined;
             return (
               <div className="v2-decision-card__option" key={option.label}>
                 <button
                   type="button"
                   className={index === 0 ? 'v2-decision-card__choice v2-decision-card__choice--primary' : 'v2-decision-card__choice'}
                   onClick={() => { void choose(option.label); }}
-                  disabled={saving || (reasonFor(option.label) && !reason.trim())}
+                  disabled={waitsOnTeammate || saving || (reasonFor(option.label) && !reason.trim())}
                   aria-label={option.recommended
                     ? t('activity.decision.ruleOptionRecommended', { option: option.label })
                     : undefined}
@@ -468,16 +568,25 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
               </div>
             );
           })}
-          {!allowed && <div className="v2-decision-card__footer">
-            <button
-              type="button"
-              className="v2-decision-card__other"
-              onClick={() => setOtherOpen((open) => !open)}
-              disabled={saving}
-            >
-              {t('activity.decision.other')}
-            </button>
-            {otherOpen && (
+          {/* One footer row: Other, when the card takes free answers and the
+              viewer may rule, then the owner's close. */}
+          {((!allowed && !waitsOnTeammate) || ownerMayClose) && <div className="v2-decision-card__footer">
+            {!allowed && !waitsOnTeammate && (
+              <button
+                type="button"
+                className="v2-decision-card__other"
+                onClick={() => setOtherOpen((open) => !open)}
+                disabled={saving}
+              >
+                {t('activity.decision.other')}
+              </button>
+            )}
+            {ownerMayClose && !closePending && (
+              <button type="button" className="v2-decision-card__other" onClick={() => { void closeOwn(); }} disabled={saving}>
+                {t(isHandBack ? 'activity.decision.withdrawHandBack' : 'activity.decision.ownerClose')}
+              </button>
+            )}
+            {otherOpen && !allowed && !waitsOnTeammate && (
               <div className="v2-decision-card__other-form">
                 <input
                   ref={otherInputRef}
@@ -500,6 +609,7 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
         </div>
       )}
       {error && <p className="v2-decision-card__error" role="alert">{error}</p>}
+      {confirmDialog}
     </article>
   );
 };

@@ -227,6 +227,7 @@
 .v2-activity__option-notes { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 2px; font: 400 12.5px/18px var(--v2-font); color: var(--v2-text-secondary); }
 .v2-activity__option-notes b { font-weight: 600; color: var(--v2-text-primary); }
 .v2-activity__decision-ruled { display: block; margin-top: 2px; font: 500 12.5px/18px var(--v2-font); color: var(--v2-text-secondary); }
+.v2-activity__decision-waiting { display: block; margin: 2px 0 6px; font: 500 12.5px/18px var(--v2-font); color: var(--v2-text-secondary); }
 
 /* The reply and Other… editors open inside the row, at the copy's full width. */
 .v2-activity__editor { display: flex; align-items: flex-end; gap: 8px; margin-top: 10px; }

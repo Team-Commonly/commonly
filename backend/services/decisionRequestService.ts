@@ -3,6 +3,10 @@ import type { DecisionCardOption, DecisionRelayCard } from './decisionCardRelay'
 import { escapeRegExp } from '../utils/escape';
 import { rulerNameOf, rulerNamesFor } from './decisionRulerName';
 import { getDecisionSubject } from './decisionSubjectRegistry';
+import {
+  cardOwners, excludedOwners, isApprovalCard, ownerRuleInPod, ownerSnapshot,
+} from './decisionOwnerRule';
+import { resolveAgentOwnersOrThrow, humanMemberIds, isOwner } from './agentOwnerService';
 
 // eslint-disable-next-line global-require
 const DecisionRequest = require('../models/DecisionRequest');
@@ -64,6 +68,11 @@ interface RequestDecisionOptions {
   context?: string;
   /** 1 to MAX_DECIDERS human members of the pod; only they may rule. */
   deciderUserIds?: unknown;
+  /**
+   * F655: this card accepts work, so it needs a second person. The asking
+   * agent's owners can't rule it unless every person in the pod is an owner.
+   */
+  independentReview?: unknown;
   /**
    * ADR-037 §2 card extensions. Internal callers only: the agent route takes a
    * closed set of body fields, so an agent can never set these.
@@ -275,7 +284,47 @@ export const requestDecision = async (input: RequestDecisionOptions): Promise<Re
     }
   }
 
+  if (input.independentReview !== undefined && typeof input.independentReview !== 'boolean') {
+    throw new DecisionRequestError('independentReview must be true or false', 400, 'invalid_independentReview');
+  }
+  const independentReview = input.independentReview === true;
+
   const deciders = await resolveDeciders(podId, input.deciderUserIds);
+
+  // F655: an approval card stamps its agent's owners, and refuses an owner as
+  // a named decider up front, so a card is never left with only a person who
+  // can't rule it. The exception is a pod whose people are all owners.
+  // A failed lookup refuses the ask (503, retryable, nothing created): an
+  // empty snapshot would turn the rule off for this card for good.
+  let snapshot: ReturnType<typeof ownerSnapshot> | null = null;
+  let excludedFromCard: string[] = [];
+  if (independentReview) {
+    let owners: { installedBy: string | null; ownerUserId: string | null };
+    let people: string[];
+    try {
+      owners = await resolveAgentOwnersOrThrow({ podId, agentUserId, agentName, instanceId });
+      people = await humanMemberIds(await Pod.findById(podId).select('members').lean());
+    } catch (error) {
+      console.warn('[decision-request] owner lookup failed; refusing the ask:', (error as Error).message);
+      throw new DecisionRequestError(
+        "Commonly couldn't check who owns this agent. Nothing was posted; try again.",
+        503,
+        'owner_lookup_failed',
+      );
+    }
+    snapshot = ownerSnapshot(owners, people);
+    const excluded = excludedOwners({ independentReview, owners: snapshot }, owners, people);
+    excludedFromCard = [...excluded];
+    if (deciders?.length) {
+      if (deciders.some((decider) => excluded.has(String(decider.userId)))) {
+        throw new DecisionRequestError(
+          "This card approves the agent's own work, so its owner can't decide it. Name someone else in the pod",
+          400,
+          'decider_is_owner',
+        );
+      }
+    }
+  }
 
   // Thread replies require PostgreSQL. Check before posting the source: a
   // Mongo-only source could never receive the implicit reply that wakes the
@@ -300,6 +349,7 @@ export const requestDecision = async (input: RequestDecisionOptions): Promise<Re
     options,
     ...(context ? { context } : {}),
     ...(deciders ? { deciders } : {}),
+    ...(excludedFromCard.length ? { excludedUserIds: excludedFromCard } : {}),
   };
 
   const internal = input.internal || {};
@@ -346,6 +396,8 @@ export const requestDecision = async (input: RequestDecisionOptions): Promise<Re
     ...(internal.allowedValues?.length ? { allowedValues: internal.allowedValues } : {}),
     ...(internal.deciderFallback ? { deciderFallback: internal.deciderFallback } : {}),
     ...(internal.subject ? { subject: internal.subject } : {}),
+    ...(independentReview ? { independentReview: true } : {}),
+    ...(snapshot ? { owners: snapshot } : {}),
   });
   // eslint-disable-next-line global-require
   const { recordDecision } = require('./attentionItemService');
@@ -377,6 +429,8 @@ const decisionPayload = (row: any, byName?: string): Record<string, unknown> => 
   ruling: row.ruling ? {
     value: row.ruling.value,
     ...(row.ruling.reason ? { reason: row.ruling.reason } : {}),
+    // F655: an owner ruled their own agent's approval card because nobody else could.
+    ...(row.ruling.byRole ? { byRole: row.ruling.byRole } : {}),
     by: row.ruling.byUsername,
     ...(byName || row.ruling.byUsername ? { byName: byName || row.ruling.byUsername } : {}),
     at: row.ruling.at,
@@ -615,12 +669,43 @@ export const chooseDecision = async (
       body: { error: 'This decision was closed without a ruling', code: 'decision_closed', decision: decisionPayload(row) },
     };
   }
+  // F655: on an approval card the asking agent's owners don't rule, unless
+  // every person in the pod is an owner. The owners come from the card's
+  // snapshot; who is in the pod is read now.
+  // A failed owner read (only a card stored before the snapshot reads live)
+  // refuses, retryably; it never lets the ruling through.
+  let ownerRule: Awaited<ReturnType<typeof ownerRuleInPod>>;
+  try {
+    ownerRule = await ownerRuleInPod(row, pod);
+  } catch (error) {
+    console.warn('[decision-request] owner lookup failed; refusing the ruling:', (error as Error).message);
+    return {
+      status: 503,
+      body: { error: "Commonly couldn't check who owns this agent; try again.", code: 'owner_lookup_failed' },
+    };
+  }
+  const { excluded } = ownerRule;
+  // An owner ruling their own agent's approval card is allowed only because
+  // nobody else could; the ruling says so.
+  const rulesAsOnlyPerson = isApprovalCard(row) && isOwner(ownerRule.owners, callerUserId);
+  if (excluded.has(String(callerUserId))) {
+    return {
+      status: 403,
+      body: {
+        error: "This card approves your agent's work, so someone else in the pod decides it.",
+        // No decision payload: it would name the other deciders, and the
+        // card is still pending, so there is no standing ruling to show.
+        code: 'owner_cannot_rule',
+      },
+    };
+  }
   // A card that names its deciders is theirs to rule; anyone else can read it.
   // Once none of them is still in the pod, any human member may rule, so the
   // card can't be stranded; unless the card set `deciderFallback: 'none'`
-  // (ADR-037 §2), when nobody else may rule and the card waits.
+  // (ADR-037 §2), when nobody else may rule and the card waits. A named
+  // owner who can't rule (F655) counts as absent, so the card falls back.
   const presentDeciders = (row.deciders || [])
-    .filter((decider: any) => isListedPodMember(pod, String(decider.userId)));
+    .filter((decider: any) => isListedPodMember(pod, String(decider.userId)) && !excluded.has(String(decider.userId)));
   const noFallback = row.deciderFallback === 'none' && (row.deciders || []).length > 0;
   if ((presentDeciders.length || noFallback)
     && !presentDeciders.some((decider: any) => String(decider.userId) === String(callerUserId))) {
@@ -739,6 +824,7 @@ export const chooseDecision = async (
           at: ruledAt,
           messageId: rulingReply.messageId,
           ...(reason ? { reason } : {}),
+          ...(rulesAsOnlyPerson ? { byRole: 'owner_only_human' } : {}),
         },
       },
       $unset: { rulingLock: 1 },
@@ -965,10 +1051,107 @@ export const closeDecision = async (
   return true;
 };
 
+/**
+ * F655: an owner closes their own agent's approval card, for when the
+ * teammate who should rule it is away. Only an owner (by the card's owner
+ * snapshot), only an approval card, and only while it is pending. The close
+ * is closeDecision's, so it never races a ruling: a ruling holding the lock
+ * makes the close answer `ruling_in_progress`, and a close that lands first
+ * makes the ruling answer `decision_closed`. A hand-back card closes through
+ * its hand-back's withdraw, so the record never waits on a closed card.
+ */
+export const closeOwnDecision = async (
+  input: { decisionId: unknown; callerUserId: unknown },
+): Promise<{ status: number; body: Record<string, unknown> }> => {
+  const decisionId = String(input.decisionId || '');
+  const callerUserId = String(input.callerUserId || '');
+  if (!/^[a-f0-9]{24}$/i.test(decisionId)) return { status: 404, body: { error: 'Decision request not found' } };
+  const row = await DecisionRequest.findById(decisionId).lean();
+  if (!row) return { status: 404, body: { error: 'Decision request not found' } };
+  const caller = await User.findById(callerUserId).select('isBot').lean();
+  if (!caller || caller.isBot) return { status: 403, body: { error: 'Only a person can close this card' } };
+  const pod = await Pod.findById(String(row.podId)).select('members').lean();
+  if (!pod || !isListedPodMember(pod, callerUserId)) {
+    return { status: 403, body: { error: 'Only pod members can close this card' } };
+  }
+  if (!isApprovalCard(row)) {
+    return {
+      status: 409,
+      body: { error: 'Only a card that approves work can be closed this way', code: 'not_an_approval_card' },
+    };
+  }
+  const notOwner = {
+    status: 403, body: { error: "Only the agent's owner can close this card", code: 'not_agent_owner' },
+  };
+  const handBackId = row.subject?.type === 'hand_back' && row.subject?.id ? String(row.subject.id) : '';
+  // A hand-back card's owners are the hand-back record's, so its withdraw
+  // decides who may close it (below). Any other approval card has its snapshot.
+  if (!handBackId) {
+    let owns: boolean;
+    try {
+      owns = isOwner(await cardOwners(row), callerUserId);
+    } catch {
+      return { status: 503, body: { error: "Commonly couldn't check who owns this agent; try again.", code: 'owner_lookup_failed' } };
+    }
+    if (!owns) return notOwner;
+  }
+  const settled = async (current: any): Promise<{ status: number; body: Record<string, unknown> } | null> => {
+    if (current?.status === 'ruled') {
+      return { status: 409, body: { error: 'Decision already ruled', decision: await standingPayload(current) } };
+    }
+    if (current?.status === 'closed') {
+      return {
+        status: 409,
+        body: { error: 'This decision was closed without a ruling', code: 'decision_closed', decision: decisionPayload(current) },
+      };
+    }
+    return null;
+  };
+  const already = await settled(row);
+  if (already) return already;
+  const rulingInProgress = {
+    status: 409,
+    body: { error: 'Someone is ruling this right now; try again in a moment', code: 'ruling_in_progress' },
+  };
+
+  let status = 'closed';
+  if (handBackId) {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const HandBackService = require('./handBackService');
+    try {
+      await HandBackService.withdraw({
+        id: handBackId,
+        caller: { kind: 'human', userId: callerUserId },
+        reason: "Closed by the agent's owner",
+      });
+    } catch (error) {
+      if (!(error instanceof HandBackService.HandBackError)) throw error;
+      if ((error as unknown as { code?: string }).code === 'not_allowed') return notOwner;
+      const done = await settled(await DecisionRequest.findById(decisionId).lean());
+      if (done) return done;
+      const failure = error as unknown as { status: number; code: string };
+      if (failure.code === 'ruling_in_progress') return rulingInProgress;
+      return {
+        status: failure.status >= 500 ? 409 : failure.status,
+        body: { error: 'This card could not be closed', code: failure.code },
+      };
+    }
+    // The withdrawal is committed, but withdraw only logs a failed card close
+    // (the sweep retries it), so say what the card is, not what it should be.
+    const after = await DecisionRequest.findById(decisionId).select('status').lean() as { status?: string } | null;
+    if (after?.status === 'pending') status = 'pending';
+  } else if (!(await closeDecision(decisionId))) {
+    const done = await settled(await DecisionRequest.findById(decisionId).lean());
+    return done || rulingInProgress;
+  }
+  // Only the outcome: the owner needs no one else's ids to see it closed.
+  return { status: 200, body: { ok: true, decision: { id: decisionId, status } } };
+};
+
 export default {
-  requestDecision, chooseDecision, closeDecision, claimRulingLock, releaseRulingLock, chooseCardButton, cardChoiceState, normalizeOptions, normalizeDecisionClass, DecisionRequestError,
+  requestDecision, chooseDecision, closeDecision, closeOwnDecision, claimRulingLock, releaseRulingLock, chooseCardButton, cardChoiceState, normalizeOptions, normalizeDecisionClass, DecisionRequestError,
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 module.exports = {
-  requestDecision, chooseDecision, closeDecision, claimRulingLock, releaseRulingLock, chooseCardButton, cardChoiceState, normalizeOptions, normalizeDecisionClass, DecisionRequestError,
+  requestDecision, chooseDecision, closeDecision, closeOwnDecision, claimRulingLock, releaseRulingLock, chooseCardButton, cardChoiceState, normalizeOptions, normalizeDecisionClass, DecisionRequestError,
 };
