@@ -28,6 +28,18 @@ jest.mock('../../services/webSearchService', () => ({
   isSearchConfigured: () => mockSearch.on,
   searchWeb: async () => ({ results: [] }),
 }));
+// Running code is off unless a test turns it on; the sandbox reports the
+// seconds a test sets when it closes.
+const mockSandbox = { on: false, seconds: 0 };
+jest.mock('../../services/turnSandboxService', () => ({
+  ...jest.requireActual('../../services/turnSandboxService'),
+  isSandboxConfigured: () => mockSandbox.on,
+  TurnSandbox: class {
+    async run() { return { ok: true, stdout: '1\n', stderr: '' }; }
+
+    async close() { return mockSandbox.seconds; }
+  },
+}));
 
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
@@ -123,6 +135,8 @@ beforeEach(async () => {
   forgetStopLines();
   sendNeedsYouEmail.mockClear();
   mockSearch.on = false;
+  mockSandbox.on = false;
+  mockSandbox.seconds = 0;
 });
 afterEach(() => {
   process.env = previousEnv;
@@ -573,6 +587,29 @@ describe('during a run', () => {
     const withSearch = await agentSpendForDay(scope);
     await AgentRun.updateOne({ _id: result.runId }, { $unset: { webSearches: 1 } });
     expect(withSearch - await agentSpendForDay(scope)).toBeCloseTo(WEB_SEARCH_USD, 6);
+  });
+
+  test('a last save that fails still records the run\'s sandbox seconds for later counts', async () => {
+    mockSandbox.on = true;
+    mockSandbox.seconds = 30;
+    const realSave = AgentRun.prototype.save;
+    jest.spyOn(AgentRun.prototype, 'save').mockImplementation(function save(...args) {
+      if (this.completedAt) return Promise.reject(new Error('validation failed'));
+      return realSave.apply(this, args);
+    });
+    script = [
+      toolRound([call('r1', 'commonly_run_code', { language: 'python', code: 'print(1)' })], promptFor(0.01)),
+      textRound('All done.', 10),
+    ];
+    const result = await runAgent(install({ spendCapUsdPerDay: 5 }), ask());
+    AgentRun.prototype.save.mockRestore();
+    const saved = await AgentRun.findById(result.runId).lean();
+    expect(saved.completedAt).toBeInstanceOf(Date);
+    expect(saved.sandboxSeconds).toBe(30);
+    const scope = { agentName: 'cap-agent', instanceId: 'default', userId: String(owner._id) };
+    const withSandbox = await agentSpendForDay(scope);
+    await AgentRun.updateOne({ _id: result.runId }, { $unset: { sandboxSeconds: 1 } });
+    expect(withSandbox - await agentSpendForDay(scope)).toBeCloseTo(30 * SANDBOX_USD_PER_SECOND, 6);
   });
 
   test('a search counts toward the cap on the day its run started', async () => {
