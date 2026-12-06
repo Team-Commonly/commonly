@@ -1,0 +1,164 @@
+import React from 'react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import V2AgentWorkSharing from '../agents/V2AgentWorkSharing';
+import i18n, { i18nReady } from '../../i18n';
+
+jest.mock('../../utils/axiosConfig', () => ({
+  __esModule: true,
+  default: { get: jest.fn(), put: jest.fn() },
+}));
+
+const client = (jest.requireMock('../../utils/axiosConfig') as {
+  default: { get: jest.Mock; put: jest.Mock };
+}).default;
+
+const POD = { podId: 'pod-1', podName: 'Launch', memberCount: 4, eligible: true, mode: 'off' };
+const PUBLIC_POD = { podId: 'pod-2', podName: 'Lobby', memberCount: 30, eligible: false, mode: 'off' };
+
+const renderSharing = (agentName = 'codex', instanceId = 'laptop') => render(
+  <MemoryRouter><V2AgentWorkSharing agentName={agentName} instanceId={instanceId} /></MemoryRouter>,
+);
+const choice = (row: HTMLElement, label: string) => within(row).getByLabelText(label) as HTMLInputElement;
+const rowFor = async (podName: string) => (await screen.findByText(podName)).closest('[data-pod]') as HTMLElement;
+const refusal = (status: number) => Object.assign(new Error('refused'), { response: { status } });
+
+// ADR-038 §4 (F657): the owner chooses, per pod, whether its members see
+// where this agent is working. Turning it on or widening it confirms with the
+// pod's name, its member count and both warnings; narrowing never asks.
+describe('where the agent is working, shared per pod', () => {
+  beforeAll(async () => {
+    await i18nReady;
+    await i18n.changeLanguage('en');
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    client.get.mockResolvedValue({ data: { pods: [POD, PUBLIC_POD] } });
+    client.put.mockImplementation(async (_url: string, body: { mode: string }) => ({
+      data: { ...POD, mode: body.mode },
+    }));
+  });
+
+  it('lists each pod with its member count and current choice, read for this instance', async () => {
+    renderSharing();
+    const row = await rowFor('Launch');
+    expect(client.get).toHaveBeenCalledWith('/api/registry/agents/codex/work-sharing?instanceId=laptop');
+    expect(within(row).getByText('4 members')).toBeInTheDocument();
+    expect(choice(row, 'Off')).toBeChecked();
+  });
+
+  it('turning it on asks first, naming the pod, its members and both warnings, then saves', async () => {
+    renderSharing();
+    const row = await rowFor('Launch');
+    fireEvent.click(choice(row, 'Branch only'));
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('The 4 members of Launch will see the repo and branch this agent is working on.');
+    expect(dialog).toHaveTextContent("It's the agent's whole workspace, whichever pod the work was for.");
+    expect(client.put).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Turn on' }));
+
+    await waitFor(() => expect(client.put).toHaveBeenCalledWith(
+      '/api/registry/agents/codex/work-sharing/pods/pod-1', { mode: 'branch', instanceId: 'laptop' },
+    ));
+    await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
+  });
+
+  it('a cancelled choice saves nothing and leaves it off', async () => {
+    renderSharing();
+    const row = await rowFor('Launch');
+    fireEvent.click(choice(row, 'Branch and files'));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('The 4 members of Launch will see the repo, branch and changed file names');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(client.put).not.toHaveBeenCalled();
+    expect(choice(row, 'Off')).toBeChecked();
+  });
+
+  it('widening from branch to files asks again; narrowing or turning it off never asks', async () => {
+    client.get.mockResolvedValue({ data: { pods: [{ ...POD, mode: 'branch' }] } });
+    renderSharing();
+    const row = await rowFor('Launch');
+
+    fireEvent.click(choice(row, 'Branch and files'));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Turn on' }));
+    await waitFor(() => expect(choice(row, 'Branch and files')).toBeChecked());
+
+    fireEvent.click(choice(row, 'Branch only'));
+    await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(
+      '/api/registry/agents/codex/work-sharing/pods/pod-1', { mode: 'branch', instanceId: 'laptop' },
+    ));
+    fireEvent.click(choice(row, 'Off'));
+    await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(
+      '/api/registry/agents/codex/work-sharing/pods/pod-1', { mode: 'off', instanceId: 'laptop' },
+    ));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(client.put).toHaveBeenCalledTimes(3);
+  });
+
+  it('a pod that is not private and invite-only can only be off, and says why', async () => {
+    renderSharing();
+    const row = await rowFor('Lobby');
+    expect(choice(row, 'Branch only')).toBeDisabled();
+    expect(choice(row, 'Branch and files')).toBeDisabled();
+    expect(choice(row, 'Off')).not.toBeDisabled();
+    expect(within(row).getByText('Only a private, invite-only pod can see this.')).toBeInTheDocument();
+  });
+
+  it('a pod that went public after the owner said yes can still be turned off', async () => {
+    client.get.mockResolvedValue({ data: { pods: [{ ...PUBLIC_POD, mode: 'files' }] } });
+    client.put.mockResolvedValue({ data: { ...PUBLIC_POD, mode: 'off' } });
+    renderSharing();
+    const row = await rowFor('Lobby');
+    expect(choice(row, 'Branch and files')).toBeChecked();
+    fireEvent.click(choice(row, 'Off'));
+    await waitFor(() => expect(choice(row, 'Off')).toBeChecked());
+  });
+
+  it('a save the server refuses keeps the stored choice and says why', async () => {
+    client.put.mockRejectedValue(refusal(409));
+    renderSharing();
+    const row = await rowFor('Launch');
+    fireEvent.click(choice(row, 'Branch only'));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Turn on' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("Launch isn't private and invite-only anymore, so it can't see this.");
+    expect(choice(row, 'Off')).toBeChecked();
+  });
+
+  it('shows nothing to anyone but the owner', async () => {
+    client.get.mockRejectedValue(refusal(403));
+    const { container } = renderSharing();
+    await waitFor(() => expect(client.get).toHaveBeenCalled());
+    await waitFor(() => expect(container).toBeEmptyDOMElement());
+  });
+
+  it('shows nothing when the list cannot be read', async () => {
+    client.get.mockRejectedValue(refusal(500));
+    const { container } = renderSharing();
+    await waitFor(() => expect(client.get).toHaveBeenCalled());
+    await waitFor(() => expect(container).toBeEmptyDOMElement());
+  });
+
+  it('an agent in no pod shows nothing', async () => {
+    client.get.mockResolvedValue({ data: { pods: [] } });
+    const { container } = renderSharing();
+    await waitFor(() => expect(client.get).toHaveBeenCalled());
+    await waitFor(() => expect(container).toBeEmptyDOMElement());
+  });
+
+  it('reads Chinese under zh-CN', async () => {
+    await i18n.changeLanguage('zh-CN');
+    try {
+      renderSharing();
+      const row = await rowFor('Launch');
+      expect(within(row).getByText('4位成员')).toBeInTheDocument();
+      expect(choice(row, '关闭')).toBeChecked();
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+});

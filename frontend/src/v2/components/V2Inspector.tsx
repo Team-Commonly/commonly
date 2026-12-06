@@ -17,6 +17,8 @@ import { getSignedAttachmentUrl } from '../../utils/signedAttachmentUrl';
 import { buildAgentUsername, rawAgentName } from '../utils/threadAgentIdentity';
 import { attentionRowText, attentionText, type AttentionTextRef } from '../utils/attentionText';
 import V2Fold from './V2Fold';
+import V2InspectorWorkLine from './V2InspectorWorkLine';
+import { AgentWorkRecord, agentKey, readWork } from '../utils/agentWork';
 
 interface V2InspectorProps {
   detail: UseV2PodDetailResult;
@@ -26,6 +28,8 @@ interface V2InspectorProps {
   attentionCount?: number | null;
   onClose?: () => void;
   onOpenInvite?: () => void;
+  /** ADR-038 (F657): the thread's latest agent-states rows for this pod; a row may carry `work`. */
+  agentStates?: unknown[];
 }
 
 interface ArtifactRow { id: string; fileName: string; name: string; kind: 'image' | 'page' | 'doc'; createdAt: string | null }
@@ -178,7 +182,7 @@ const agentState = (
   return { kind: 'idle' };
 };
 
-const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodChanged, attentionItems = [], attentionCount = null, onClose, onOpenInvite }) => {
+const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodChanged, attentionItems = [], attentionCount = null, onClose, onOpenInvite, agentStates }) => {
   const { pod, agents } = detail;
   const api = useV2Api();
   const navigate = useNavigate();
@@ -196,6 +200,18 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
   const [view, setView] = useState<InspectorView>('pod');
   useEffect(() => { setView('pod'); }, [pod?._id]);
   const threads = useMemo(() => threadRowsFrom(detail.messages || []), [detail.messages]);
+  // ADR-038 (F657): where each agent is working, by agent, when its owner
+  // shares it with this pod. The server sends it only to members who are people.
+  const workByAgent = useMemo(() => {
+    const map = new Map<string, AgentWorkRecord>();
+    (agentStates || []).forEach((row) => {
+      const { agentName, instanceId, work } = (row || {}) as { agentName?: unknown; instanceId?: unknown; work?: unknown };
+      if (typeof agentName !== 'string' || !agentName) return;
+      const record = readWork(work);
+      if (record) map.set(agentKey(agentName, typeof instanceId === 'string' ? instanceId : undefined), record);
+    });
+    return map;
+  }, [agentStates]);
   const toggleGroup = (group: InspectorGroup) => {
     setOpenGroups((current) => {
       const next = new Set(current);
@@ -473,9 +489,11 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
               const member = detail.members.find((row) => row.username?.toLowerCase() === username);
               const state = agentState(agent, attention, tasks);
               const status = agentStatus(state);
+              const work = workByAgent.get(agentKey(rawAgentName(agent), agent.instanceId))
+                || workByAgent.get(agentKey(agent.agentName, agent.instanceId)) || null;
               return (
+                <React.Fragment key={`${agent.agentName}:${agent.instanceId || 'default'}`}>
                 <button
-                  key={`${agent.agentName}:${agent.instanceId || 'default'}`}
                   type="button"
                   className="v2-workspace-inspector__agent"
                   onClick={() => agent.agentName && navigate(`/v2/agent/${encodeURIComponent(agent.agentName)}/${encodeURIComponent(agent.instanceId || 'default')}`)}
@@ -495,6 +513,21 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
                   </span>
                   <span className={`v2-workspace-inspector__state v2-workspace-inspector__state--${state.kind}`} aria-label={state.kind} />
                 </button>
+                {work && (
+                  <V2InspectorWorkLine
+                    work={work}
+                    agentLabel={name}
+                    labelFor={(peerName, peerInstance) => {
+                      const peer = agents.find((candidate) => (
+                        agentKey(rawAgentName(candidate), candidate.instanceId) === agentKey(peerName, peerInstance)
+                        || agentKey(candidate.agentName, candidate.instanceId) === agentKey(peerName, peerInstance)
+                      ));
+                      return peer ? labelForAgent(peer, t('common.agent')) : t('common.agent');
+                    }}
+                    ownsAgent={(peerName, peerInstance) => workByAgent.get(agentKey(peerName, peerInstance))?.viewerOwns === true}
+                  />
+                )}
+                </React.Fragment>
               );
             })}
             {/* F370 #5: the pod is where a person notices an agent is missing,

@@ -581,3 +581,46 @@ describe('V2Inspector', () => {
     expect(screen.queryByText(/Nothing/)).not.toBeInTheDocument();
   });
 });
+
+// ADR-038 (F657): one line under an agent whose owner shares where it's
+// working with this pod, from the thread's agent-states rows.
+describe('V2Inspector: where agents are working', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    sessionStorage.setItem(INSPECTOR_OPEN_KEY, JSON.stringify(['agents']));
+    mockGet.mockResolvedValue({});
+  });
+  const work = (extra = {}) => ({
+    repo: 'github.com/team/app', branch: 'feature/login', paths: ['src/auth.ts'], pathsTruncated: false,
+    untrackedCount: 0, receivedAt: new Date().toISOString(), ownerName: 'Ana', viewerOwns: false, ...extra,
+  });
+
+  it('shows the line under the agent it belongs to, and none under the others', () => {
+    renderInspector({ agentStates: [{ agentName: 'wren', instanceId: 'default', state: 'listening', work: work() }] });
+    const line = screen.getByRole('button', { name: 'Where Wren is working' });
+    expect(line).toHaveTextContent('team/app · feature/login · 1 file');
+    expect(screen.queryByRole('button', { name: 'Where Kai is working' })).not.toBeInTheDocument();
+    // The agent row still opens the agent; the line is its own button.
+    fireEvent.click(line);
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(screen.getByText('src/auth.ts')).toBeInTheDocument();
+  });
+
+  it('names the other agent by its label in the collision sentence when the viewer owns one', () => {
+    const overlap = { paths: ['src/auth.ts'], with: [{ agentName: 'kai', instanceId: 'default', ownerName: 'Ben' }] };
+    renderInspector({ agentStates: [
+      { agentName: 'wren', instanceId: 'default', work: work({ overlap }) },
+      { agentName: 'kai', instanceId: 'default', work: work({ viewerOwns: true, overlap: { paths: ['src/auth.ts'], with: [{ agentName: 'wren', instanceId: 'default' }] } }) },
+    ] });
+    fireEvent.click(screen.getByRole('button', { name: 'Where Wren is working' }));
+    expect(screen.getByText('Wren and Kai both changed src/auth.ts.')).toBeInTheDocument();
+  });
+
+  it('shows no line without agent states, or for a row with no readable work', () => {
+    const { unmount } = renderInspector();
+    expect(screen.queryByRole('button', { name: /is working$/ })).not.toBeInTheDocument();
+    unmount();
+    renderInspector({ agentStates: [{ agentName: 'wren', instanceId: 'default', work: { paths: 'nope' } }] });
+    expect(screen.queryByRole('button', { name: /is working$/ })).not.toBeInTheDocument();
+  });
+});

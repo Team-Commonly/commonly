@@ -18,6 +18,7 @@ import V2AgentListingRow from './V2AgentListingRow';
 import V2AgentSettingsIcon from './V2AgentSettingsIcon';
 import V2AgentHostedRun from './V2AgentHostedRun';
 import V2AgentWakePods from './V2AgentWakePods';
+import V2AgentWorkSharing from './V2AgentWorkSharing';
 import V2AgentPolicy, { AGENT_MEMORY_EDITOR_ID } from './V2AgentPolicy';
 import V2AgentSkills from '../components/V2AgentSkills';
 import './v2-agent-settings.css';
@@ -460,6 +461,8 @@ const V2AgentSettingsPage: React.FC = () => {
                 setError(errorLabel(requestError, t('agentSettings.unavailable')));
               }).finally(() => setAddedPod(added));
             }} />
+          {/* ADR-038 (F657): only the agent's owner gets this list; anyone else sees nothing. */}
+          <V2AgentWorkSharing agentName={agentName} instanceId={instanceId} />
           <section className="v2-agent-settings-page__group" aria-labelledby="agent-identity-access">
             <h2 id="agent-identity-access" className="gtitle"><V2AgentSettingsIcon name="id" />{t('agentSettings.identityAccess')}</h2>
             <div className="list">

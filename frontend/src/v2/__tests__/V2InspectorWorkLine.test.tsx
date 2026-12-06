@@ -1,0 +1,165 @@
+import React from 'react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import V2InspectorWorkLine from '../components/V2InspectorWorkLine';
+import { readWork, repoLabel } from '../utils/agentWork';
+import i18n, { i18nReady } from '../../i18n';
+
+const NOW = Date.parse('2026-12-06T12:00:00Z');
+const record = (extra: Record<string, unknown> = {}) => ({
+  repo: 'github.com/team/app', branch: 'feature/login', headSha: 'a'.repeat(40),
+  paths: ['src/auth.ts', 'src/login.ts'], pathsTruncated: false, untrackedCount: 0,
+  receivedAt: '2026-12-06T11:57:00Z', ownerName: 'Ana', viewerOwns: false, ...extra,
+});
+const LABELS: Record<string, string> = { wren: 'Wren', kai: 'Kai', juno: 'Juno' };
+
+const renderLine = (work: unknown, { owns = [] as string[] } = {}) => render(
+  <V2InspectorWorkLine
+    work={readWork(work)}
+    agentLabel="Wren"
+    labelFor={(agentName) => LABELS[agentName] || agentName}
+    ownsAgent={(agentName) => owns.includes(agentName)}
+    now={NOW}
+  />,
+);
+const open = () => fireEvent.click(screen.getByRole('button', { name: 'Where Wren is working' }));
+
+// ADR-038 §2 and §5 (F657): one line under an agent in the pod inspector,
+// `owner/name · branch · N files`, that opens to the paths, how old the
+// record is, and the collision hint.
+describe('where an agent is working, in the pod inspector', () => {
+  beforeAll(async () => {
+    await i18nReady;
+    await i18n.changeLanguage('en');
+  });
+
+  it('reads owner/name, the branch and the file count, folded', () => {
+    renderLine(record());
+    const toggle = screen.getByRole('button', { name: 'Where Wren is working' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).toHaveTextContent('team/app · feature/login · 2 files');
+    expect(screen.queryByText('src/auth.ts')).not.toBeInTheDocument();
+  });
+
+  it('opens to the paths, who shared it and how old it is', () => {
+    renderLine(record({ untrackedCount: 3 }));
+    open();
+    expect(screen.getByRole('button', { name: 'Where Wren is working' })).toHaveAttribute('aria-expanded', 'true');
+    const list = screen.getByRole('list');
+    expect(within(list).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['src/auth.ts', 'src/login.ts']);
+    expect(screen.getByText('3 untracked files')).toBeInTheDocument();
+    expect(screen.getByText('Shared by Ana · 3m ago')).toBeInTheDocument();
+  });
+
+  it('under branch only, shows no file count and no paths', () => {
+    renderLine(record({ paths: undefined, pathsTruncated: undefined }));
+    expect(screen.getByRole('button', { name: 'Where Wren is working' })).toHaveTextContent(/^team\/app · feature\/login$/);
+    open();
+    expect(screen.queryByRole('list')).not.toBeInTheDocument();
+    expect(screen.getByText('Its owner shares the branch only.')).toBeInTheDocument();
+  });
+
+  it('a cut list reads as at least that many, and an empty one says so', () => {
+    const { unmount } = renderLine(record({ paths: ['a.ts'], pathsTruncated: true }));
+    expect(screen.getByRole('button', { name: 'Where Wren is working' })).toHaveTextContent('1+ files');
+    unmount();
+    renderLine(record({ paths: [] }));
+    expect(screen.getByRole('button', { name: 'Where Wren is working' })).toHaveTextContent('team/app · feature/login · no changed files');
+  });
+
+  it('leaves out a repo or a branch it does not have', () => {
+    renderLine(record({ repo: null, branch: null }));
+    expect(screen.getByRole('button', { name: 'Where Wren is working' })).toHaveTextContent(/^2 files$/);
+  });
+
+  it('the owner of either agent reads the collision sentence; the shared path is marked for everyone', () => {
+    const work = record({
+      viewerOwns: true,
+      overlap: { paths: ['src/auth.ts'], with: [{ agentName: 'kai', instanceId: 'default', ownerName: 'Ben' }] },
+    });
+    renderLine(work);
+    open();
+    expect(screen.getByText('Wren and Kai both changed src/auth.ts.')).toBeInTheDocument();
+    const shared = screen.getByText('src/auth.ts').closest('li') as HTMLElement;
+    expect(shared).toHaveAttribute('data-shared', 'true');
+    expect(shared).toHaveAttribute('title', 'Kai changed this too');
+    expect(screen.getByText('src/login.ts').closest('li')).not.toHaveAttribute('data-shared');
+  });
+
+  it('owning the other agent shows the sentence too; owning neither shows only the mark', () => {
+    const work = record({
+      overlap: { paths: ['src/auth.ts'], with: [{ agentName: 'kai', instanceId: 'default', ownerName: 'Ben' }] },
+    });
+    const { unmount } = renderLine(work, { owns: ['kai'] });
+    open();
+    expect(screen.getByText('Wren and Kai both changed src/auth.ts.')).toBeInTheDocument();
+    unmount();
+
+    renderLine(work);
+    open();
+    expect(screen.queryByText(/both changed/)).not.toBeInTheDocument();
+    expect(screen.getByText('src/auth.ts').closest('li')).toHaveAttribute('data-shared', 'true');
+  });
+
+  it('names at most three shared paths, and says a cut list may hide more', () => {
+    renderLine(record({
+      viewerOwns: true,
+      paths: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'],
+      pathsTruncated: true,
+      overlap: {
+        paths: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'],
+        with: [{ agentName: 'kai', instanceId: 'default' }, { agentName: 'juno', instanceId: 'default' }],
+      },
+    }));
+    open();
+    expect(screen.getByText('Wren, Kai and Juno both changed a.ts, b.ts, c.ts and 2 more files.')).toBeInTheDocument();
+    expect(screen.getByText('Only the files listed are compared, so there may be more.')).toBeInTheDocument();
+  });
+
+  it('a record it cannot read shows nothing', () => {
+    const { container } = renderLine({ repo: 7, paths: 'src' });
+    expect(container).toBeEmptyDOMElement();
+    expect(readWork(null)).toBeNull();
+    expect(readWork({ repo: null, branch: null })).toBeNull();
+    // A good repo and branch with a paths value that isn't a list of names is not half-shown.
+    expect(readWork({ repo: 'github.com/team/app', branch: 'main', paths: 'src' })).toBeNull();
+    expect(readWork({ repo: 'github.com/team/app', branch: 'main', paths: ['a.ts', 3] })).toBeNull();
+  });
+
+  it('keeps the repo name without its host', () => {
+    expect(repoLabel('github.com/team/app')).toBe('team/app');
+    expect(repoLabel('gitlab.example.com/group/sub/app')).toBe('group/sub/app');
+    expect(repoLabel(null)).toBeNull();
+  });
+
+  it('reads Chinese under zh-CN', async () => {
+    await i18n.changeLanguage('zh-CN');
+    try {
+      renderLine(record({
+        viewerOwns: true,
+        overlap: { paths: ['src/auth.ts'], with: [{ agentName: 'kai', instanceId: 'default' }] },
+      }));
+      const toggle = screen.getByRole('button', { name: 'Wren 的工作位置' });
+      expect(toggle).toHaveTextContent('team/app · feature/login · 2个文件');
+      fireEvent.click(toggle);
+      expect(screen.getByText('Wren 和 Kai 都改了 src/auth.ts。')).toBeInTheDocument();
+      expect(screen.getByText('由 Ana 共享 · 3分钟前')).toBeInTheDocument();
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+
+  it('in Chinese, a cut list of shared files ends on 和另外, with no space', async () => {
+    await i18n.changeLanguage('zh-CN');
+    try {
+      renderLine(record({
+        viewerOwns: true,
+        paths: ['a.ts', 'b.ts', 'c.ts', 'd.ts'],
+        overlap: { paths: ['a.ts', 'b.ts', 'c.ts', 'd.ts'], with: [{ agentName: 'kai', instanceId: 'default' }] },
+      }));
+      fireEvent.click(screen.getByRole('button', { name: 'Wren 的工作位置' }));
+      expect(screen.getByText('Wren 和 Kai 都改了 a.ts、b.ts、c.ts 和另外1个文件。')).toBeInTheDocument();
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+});

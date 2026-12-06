@@ -328,6 +328,100 @@
   white-space: nowrap;
 }
 
+/* ADR-038 (F657): where an agent is working, under its row. It lines up with the
+   agent's name, reads quieter than the status line, and opens in place. A small
+   square marks files another agent here changed too. */
+.v2-workspace-inspector__work { min-width: 0; margin: -2px 0 2px 40px; }
+
+.v2-root button.v2-workspace-inspector__work-toggle {
+  display: flex;
+  max-width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  margin-left: -4px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--v2-text-secondary);
+  font: 400 11.5px/16px var(--v2-font-mono);
+  text-align: left;
+  cursor: pointer;
+}
+
+.v2-root button.v2-workspace-inspector__work-toggle:hover { background: var(--v2-surface-hover); color: var(--v2-text-primary); }
+.v2-root button.v2-workspace-inspector__work-toggle:focus-visible { outline: none; box-shadow: var(--v2-focus-ring); }
+
+.v2-root button.v2-workspace-inspector__work-toggle::after {
+  flex: none;
+  width: 4px;
+  height: 4px;
+  margin-left: 3px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  content: "";
+  transform: rotate(-45deg);
+}
+
+.v2-root button.v2-workspace-inspector__work-toggle[aria-expanded="true"]::after { transform: rotate(45deg); }
+
+.v2-workspace-inspector__work-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.v2-workspace-inspector__work[data-overlap="true"] .v2-workspace-inspector__work-summary::before {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  background: var(--v2-warning);
+  content: "";
+  vertical-align: 1px;
+}
+
+/* A long path wraps with no spaces, so the mark is placed, not inline: inline, it
+   stayed alone on the line above the path. Every path indents to keep them lined up. */
+.v2-workspace-inspector__work[data-overlap="true"] .v2-workspace-inspector__work-paths li { position: relative; padding-left: 12px; }
+
+.v2-workspace-inspector__work-paths li[data-shared="true"]::before {
+  position: absolute;
+  top: 5px;
+  left: 0;
+  width: 6px;
+  height: 6px;
+  background: var(--v2-warning);
+  content: "";
+}
+
+.v2-workspace-inspector__work-panel { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 6px; }
+
+.v2-workspace-inspector__work-overlap {
+  margin: 0;
+  color: var(--v2-text-primary);
+  font: 400 12px/17px var(--v2-font);
+  overflow-wrap: anywhere;
+}
+
+.v2-workspace-inspector__work-paths {
+  display: flex;
+  max-height: 180px;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.v2-workspace-inspector__work-paths li {
+  color: var(--v2-text-secondary);
+  font: 400 11.5px/16px var(--v2-font-mono);
+  overflow-wrap: anywhere;
+}
+
+.v2-workspace-inspector__work-paths li[data-shared="true"] { color: var(--v2-text-primary); }
+
+.v2-workspace-inspector__work-note { margin: 0; color: var(--v2-text-muted); font: 400 12px/16px var(--v2-font); }
+
 .v2-workspace-inspector__state {
   width: 8px;
   height: 8px;

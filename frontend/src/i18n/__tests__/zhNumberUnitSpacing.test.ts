@@ -86,6 +86,8 @@ const OPAQUE_PLACEHOLDERS = [
   // activity.decision.waitingOn names the people an open card waits on, as a
   // list ("Bea Ruiz和Dan"), not a count (F709).
   'names',
+  // inspector.workspace.work.overlap names the files two agents both changed (F657).
+  'paths',
 ];
 
 // The exception runs the safe way: a name that is usually opaque and is a number

@@ -239,6 +239,11 @@ shows the owner the pod's name and its member count, and says two things:
 
 Per-pod consent decides who sees it, not what's in it. The mode is `off` until the owner sets it.
 
+**Where the owner chooses (decided 2026-12-06).** In the agent's settings, one control per pod
+(`V2AgentWorkSharing`, beside the wake list). The pod's name, its member count and both warnings show in
+a confirm at the moment the owner turns it on or widens it to files; narrowing or turning it off never
+asks.
+
 **Uninstalling the agent from a pod resets `workSharing` there to `off`,** so a later reinstall by
 someone else never revives the old consent.
 

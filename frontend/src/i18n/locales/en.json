@@ -1872,7 +1872,28 @@
       "viewPod": "Pod",
       "viewThreads": "Thread",
       "hidePanel": "Hide panel",
-      "noThreads": "No threads in the loaded messages."
+      "noThreads": "No threads in the loaded messages.",
+      "work": {
+        "toggle": "Where {{agent}} is working",
+        "files_one": "{{count}} file",
+        "files_other": "{{count}} files",
+        "filesAtLeast_one": "{{count}}+ files",
+        "filesAtLeast_other": "{{count}}+ files",
+        "noFiles": "no changed files",
+        "branchOnly": "Its owner shares the branch only.",
+        "untracked_one": "{{count}} untracked file",
+        "untracked_other": "{{count}} untracked files",
+        "sharedBy": "Shared by {{owner}}",
+        "sharedByAge": "Shared by {{owner}} · {{age}}",
+        "overlap": "{{agents}} both changed {{paths}}.",
+        "morePaths_one": "{{count}} more file",
+        "morePaths_other": "{{count}} more files",
+        "comparedListed": "Only the files listed are compared, so there may be more.",
+        "alsoChanged": "{{agents}} changed this too",
+        "listPair": "{{first}} and {{last}}",
+        "listPairPhrase": "{{first}} and {{last}}",
+        "listSeparator": ", "
+      }
     },
     "goal": {
       "title": "Goal",
@@ -3938,7 +3959,26 @@
     "boundaryCount_one": "{{count}} boundary",
     "boundaryCount_other": "{{count}} boundaries",
     "colAskFirst": "ask first",
-    "askBeforeOthers": "Ask me before anyone else's request runs"
+    "askBeforeOthers": "Ask me before anyone else's request runs",
+    "workSharing": {
+      "title": "Where it's working",
+      "intro": "Choose which pods see the repo, branch and files this agent is working on. Nothing is shared until you choose.",
+      "members_one": "{{count}} member",
+      "members_other": "{{count}} members",
+      "notPrivate": "Only a private, invite-only pod can see this.",
+      "choiceFor": "What {{pod}} sees of where this agent is working",
+      "mode_off": "Off",
+      "mode_branch": "Branch only",
+      "mode_files": "Branch and files",
+      "confirmBranch_one": "The {{count}} member of {{pod}} will see the repo and branch this agent is working on. It's the agent's whole workspace, whichever pod the work was for.",
+      "confirmBranch_other": "The {{count}} members of {{pod}} will see the repo and branch this agent is working on. It's the agent's whole workspace, whichever pod the work was for.",
+      "confirmFiles_one": "The {{count}} member of {{pod}} will see the repo, branch and changed file names this agent is working on. It's the agent's whole workspace, whichever pod the work was for.",
+      "confirmFiles_other": "The {{count}} members of {{pod}} will see the repo, branch and changed file names this agent is working on. It's the agent's whole workspace, whichever pod the work was for.",
+      "turnOn": "Turn on",
+      "refusedNotPrivate": "{{pod}} isn't private and invite-only anymore, so it can't see this.",
+      "refusedOwner": "Only the agent's owner can change this.",
+      "saveFailed": "Couldn't save that. Try again."
+    }
   },
   "agentPolicy": {
     "title": "Policy",

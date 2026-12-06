@@ -1857,7 +1857,28 @@
       "viewPod": "Pod",
       "viewThreads": "话题",
       "hidePanel": "收起面板",
-      "noThreads": "已加载的消息里没有话题。"
+      "noThreads": "已加载的消息里没有话题。",
+      "work": {
+        "toggle": "{{agent}} 的工作位置",
+        "files_one": "{{count}}个文件",
+        "files_other": "{{count}}个文件",
+        "filesAtLeast_one": "至少{{count}}个文件",
+        "filesAtLeast_other": "至少{{count}}个文件",
+        "noFiles": "没有文件改动",
+        "branchOnly": "所有者只共享了分支，没有共享文件。",
+        "untracked_one": "{{count}}个未跟踪文件",
+        "untracked_other": "{{count}}个未跟踪文件",
+        "sharedBy": "由 {{owner}} 共享",
+        "sharedByAge": "由 {{owner}} 共享 · {{age}}",
+        "overlap": "{{agents}} 都改了 {{paths}}。",
+        "morePaths_one": "另外{{count}}个文件",
+        "morePaths_other": "另外{{count}}个文件",
+        "comparedListed": "只对比了列出的文件，实际可能不止这些。",
+        "alsoChanged": "{{agents}} 也改了这个文件",
+        "listPair": "{{first}} 和 {{last}}",
+        "listPairPhrase": "{{first}} 和{{last}}",
+        "listSeparator": "、"
+      }
     },
     "goal": {
       "title": "目标",
@@ -3923,7 +3944,26 @@
     "specialtyCount_other": "{{count}}项专长",
     "boundaryCount_other": "{{count}}条行为边界",
     "colAskFirst": "先问我",
-    "askBeforeOthers": "别人的请求先问我，再运行"
+    "askBeforeOthers": "别人的请求先问我，再运行",
+    "workSharing": {
+      "title": "共享工作位置",
+      "intro": "选择哪些 Pod 能看到这个智能体正在处理的仓库、分支和文件。你没选之前，什么都不会共享。",
+      "members_one": "{{count}}位成员",
+      "members_other": "{{count}}位成员",
+      "notPrivate": "仅限私密的邀请制 Pod。",
+      "choiceFor": "{{pod}} 能看到这个智能体的哪些工作位置",
+      "mode_off": "关闭",
+      "mode_branch": "仅分支",
+      "mode_files": "分支和文件名",
+      "confirmBranch_one": "{{pod}} 的{{count}}位成员会看到这个智能体正在处理的仓库和分支。注意，这是它整个工作空间的情况，不只是为这个 Pod 做的工作。",
+      "confirmBranch_other": "{{pod}} 的{{count}}位成员会看到这个智能体正在处理的仓库和分支。注意，这是它整个工作空间的情况，不只是为这个 Pod 做的工作。",
+      "confirmFiles_one": "{{pod}} 的{{count}}位成员会看到这个智能体正在处理的仓库、分支和改动的文件名。注意，这是它整个工作空间的情况，不只是为这个 Pod 做的工作。",
+      "confirmFiles_other": "{{pod}} 的{{count}}位成员会看到这个智能体正在处理的仓库、分支和改动的文件名。注意，这是它整个工作空间的情况，不只是为这个 Pod 做的工作。",
+      "turnOn": "开启共享",
+      "refusedNotPrivate": "{{pod}} 已不再是私密的邀请制 Pod，无法共享。",
+      "refusedOwner": "只有智能体的所有者能更改。",
+      "saveFailed": "未能保存，请重试。"
+    }
   },
   "agentPolicy": {
     "title": "策略",

@@ -1,0 +1,115 @@
+import React, { useId, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
+import { AgentWorkRecord, repoLabel } from '../utils/agentWork';
+import { localizeRelativeTime } from '../utils/localizeRelativeTime';
+
+// ADR-038 §2 and §5 (F657): one line under an agent in the pod inspector,
+// `owner/name · branch · N files`. It opens to the paths, who shared it and how
+// old it is. When the viewer owns this agent or one it overlaps with, it also
+// says which files both changed; everyone else sees only a mark on those files.
+
+const SHOWN_SHARED_PATHS = 3;
+
+/**
+ * "a and b", "a, b and c" ("a 和 b", "a、b 和 c"): the app's words, not the
+ * browser's. A last item that is a phrase, not a name ("2 more files"), takes
+ * its own key, since zh sets no space between 和 and 另外.
+ */
+const joinList = (items: string[], t: TFunction, lastIsPhrase = false): string => {
+  if (items.length < 2) return items[0] || '';
+  return t(lastIsPhrase ? 'inspector.workspace.work.listPairPhrase' : 'inspector.workspace.work.listPair', {
+    first: items.slice(0, -1).join(t('inspector.workspace.work.listSeparator')),
+    last: items[items.length - 1],
+  });
+};
+
+interface Props {
+  work: AgentWorkRecord | null;
+  agentLabel: string;
+  labelFor: (agentName: string, instanceId: string) => string;
+  ownsAgent: (agentName: string, instanceId: string) => boolean;
+  now?: number;
+}
+
+const V2InspectorWorkLine: React.FC<Props> = ({ work, agentLabel, labelFor, ownsAgent, now }) => {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  const summaryId = useId();
+  if (!work) return null;
+
+  const files = work.paths
+    ? (work.paths.length === 0 ? t('inspector.workspace.work.noFiles')
+      : work.pathsTruncated ? t('inspector.workspace.work.filesAtLeast', { count: work.paths.length })
+        : t('inspector.workspace.work.files', { count: work.paths.length }))
+    : null;
+  const summary = [repoLabel(work.repo), work.branch, files].filter(Boolean).join(' · ');
+
+  const { overlap } = work;
+  const peers = overlap ? overlap.with.map((peer) => labelFor(peer.agentName, peer.instanceId)) : [];
+  const shared = new Set(overlap?.paths || []);
+  const showSentence = Boolean(overlap) && (work.viewerOwns
+    || overlap!.with.some((peer) => ownsAgent(peer.agentName, peer.instanceId)));
+  let sentence: string | null = null;
+  if (overlap && showSentence) {
+    const named = overlap.paths.slice(0, SHOWN_SHARED_PATHS);
+    const more = overlap.paths.length - named.length;
+    sentence = t('inspector.workspace.work.overlap', {
+      agents: joinList([agentLabel, ...peers], t),
+      paths: more > 0
+        ? joinList([...named, t('inspector.workspace.work.morePaths', { count: more })], t, true)
+        : joinList(named, t),
+    });
+  }
+  const age = work.receivedAt ? localizeRelativeTime(work.receivedAt, t, { pastEvent: true, now }) : null;
+  let provenance: string | null = null;
+  if (work.ownerName && age) provenance = t('inspector.workspace.work.sharedByAge', { owner: work.ownerName, age });
+  else if (work.ownerName) provenance = t('inspector.workspace.work.sharedBy', { owner: work.ownerName });
+  else if (age) provenance = age;
+
+  return (
+    <div className="v2-workspace-inspector__work" data-overlap={overlap ? 'true' : undefined}>
+      <button
+        type="button"
+        className="v2-workspace-inspector__work-toggle"
+        aria-expanded={open}
+        aria-controls={panelId}
+        aria-label={t('inspector.workspace.work.toggle', { agent: agentLabel })}
+        aria-describedby={summaryId}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className="v2-workspace-inspector__work-summary" id={summaryId}>{summary}</span>
+      </button>
+      {open && (
+        <div className="v2-workspace-inspector__work-panel" id={panelId}>
+          {sentence && <p className="v2-workspace-inspector__work-overlap">{sentence}</p>}
+          {work.paths ? (
+            work.paths.length > 0 && (
+              <ul className="v2-workspace-inspector__work-paths">
+                {work.paths.map((path) => (
+                  <li
+                    key={path}
+                    data-shared={shared.has(path) ? 'true' : undefined}
+                    title={shared.has(path) ? t('inspector.workspace.work.alsoChanged', { agents: joinList(peers, t) }) : undefined}
+                  >
+                    {path}
+                  </li>
+                ))}
+              </ul>
+            )
+          ) : <p className="v2-workspace-inspector__work-note">{t('inspector.workspace.work.branchOnly')}</p>}
+          {sentence && work.pathsTruncated && (
+            <p className="v2-workspace-inspector__work-note">{t('inspector.workspace.work.comparedListed')}</p>
+          )}
+          {work.untrackedCount > 0 && (
+            <p className="v2-workspace-inspector__work-note">{t('inspector.workspace.work.untracked', { count: work.untrackedCount })}</p>
+          )}
+          {provenance && <p className="v2-workspace-inspector__work-note">{provenance}</p>}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default V2InspectorWorkLine;

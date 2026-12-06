@@ -116,6 +116,8 @@ interface AgentStateRow {
   listenReason?: { reason: string; harness: string | null };
   /** Never connected, but its key was used over MCP: it reads when opened in its app, never on a mention. */
   mcpOnly?: boolean;
+  /** ADR-038 (F657): where it's working, when its owner shares that with this pod; read by the inspector. */
+  work?: unknown;
 }
 const REACH_IS_ACTIVE = new Set<AgentReachState>(['listening', 'reachable']);
 
@@ -280,9 +282,11 @@ interface V2ThreadProps {
   // A ruling changes the one workspace attention collection owned by
   // V2Layout, so its sidebar, inspector, and phone badge refresh together.
   onDecisionSettled?: () => void;
+  /** ADR-038 (F657): each agent-states read, so the inspector shows where agents are working without a read of its own. */
+  onAgentStates?: (podId: string, rows: AgentStateRow[]) => void;
 }
 
-const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible = false, inspectorCollapsed, onToggleInspector, onOpenMember, onOpenInvite, onOpenFile, onBack, onDecisionSettled }) => {
+const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible = false, inspectorCollapsed, onToggleInspector, onOpenMember, onOpenInvite, onOpenFile, onBack, onDecisionSettled, onAgentStates }) => {
   const { t, i18n } = useTranslation();
   const {
     pod, members, messages, agents, sendMessage, loading, error, sendError,
@@ -895,6 +899,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     onDecisionSettled?.();
   }, [decisions, onDecisionSettled]);
 
+  // A ref, so a new callback from the layout never restarts the 60s read.
+  const onAgentStatesRef = useRef(onAgentStates);
+  onAgentStatesRef.current = onAgentStates;
   useEffect(() => {
     const podId = pod?._id;
     if (!podId) return undefined;
@@ -902,7 +909,12 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     const load = async () => {
       try {
         const data = await api.get<{ agents?: AgentStateRow[] }>(`/api/pods/${podId}/agent-states`);
-        if (!cancelled) { setAgentStates(data?.agents || []); setAgentStatesPodId(podId); }
+        if (!cancelled) {
+          const rows = Array.isArray(data?.agents) ? data.agents : [];
+          setAgentStates(rows);
+          setAgentStatesPodId(podId);
+          onAgentStatesRef.current?.(podId, rows);
+        }
       } catch {
         // Honesty surface is best-effort: silence over a wrong dot.
       }
