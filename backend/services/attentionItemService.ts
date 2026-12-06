@@ -142,13 +142,20 @@ const recordForRecipients = async (
   return deferred;
 };
 
-// The author's name, or '' when it can't be read. The caller writes its own
-// fallback, so a key never carries the English "Someone" as a name (F704).
+// The name chat shows for the author (AgentIdentityService.chatUsernameFor):
+// an agent's display name, or the display name a person chose, falling back to
+// their handle; '' when it can't be read. The caller writes its own fallback,
+// so a key never carries the English "Someone" as a name (F704). Before F721 a
+// person's row read their handle while the Needs you chip beside it read their
+// display name.
 const resolveAuthorLabel = async (authorId: unknown): Promise<string> => {
   if (!authorId) return '';
   try {
-    const author = await User.findById(authorId).select('username botMetadata').lean();
-    return String(author?.botMetadata?.displayName || author?.username || '');
+    const author = await User.findById(authorId).select('username displayName isBot botMetadata').lean();
+    if (!author) return '';
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const AgentIdentityService = require('./agentIdentityService');
+    return String(AgentIdentityService.chatUsernameFor(author) || '');
   } catch {
     return '';
   }
@@ -263,8 +270,12 @@ export const recordMentionedUsers = async (message: any, options: MentionOptions
     if (!waitingOn.length) return;
     const pod = await Pod.findById(podId).select('name').lean();
     // PG rows arrive with user_id only, so 'Someone' was what every live
-    // mention showed. Resolve the author the way chat renders them.
-    const authorLabel = String(message?.username || message?.userId?.username || '') || await resolveAuthorLabel(authorId);
+    // mention showed. Resolve the author the way chat renders them. A row read
+    // back from PG carries users.username, which is already that name (synced
+    // through chatUsernameFor), so a caller that passes message.username must
+    // pass that name, never the handle. A populated Mongo author is not used,
+    // since its username is the handle.
+    const authorLabel = String(message?.username || '') || await resolveAuthorLabel(authorId);
     const authorName = authorLabel || 'Someone';
     await recordForRecipients(waitingOn, {
       podId, kind: 'mention' as Kind, sourceType: 'message' as SourceType, sourceId: sourceKey('message', messageId),
