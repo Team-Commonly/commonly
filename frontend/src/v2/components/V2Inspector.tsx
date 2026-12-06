@@ -142,10 +142,12 @@ const matchesAgent = (agent: V2Agent, value?: string): boolean => {
 };
 
 // An attention actor is an agent or a person. An agent is matched the way
-// agentState matches it, then named. F713: a person in the pod (by id, else by
-// handle) is named the way the pod names people, by the name they chose, else
-// their handle. An actor that matches neither gets the generic label, never
-// its raw name.
+// agentState matches it, then named. F713: a person in the pod is named the
+// way the pod names people, by the name they chose, else their handle. A row
+// that carries its author's id matches by that id only, so someone who shares
+// a handle with an author who left is never named for them; a row without one
+// matches by handle. An actor that matches neither gets the generic label,
+// never its raw name.
 const labelForAttentionActor = (
   agents: V2Agent[], members: V2PodMember[], item: Pick<V2AttentionItem, 'actorName' | 'actorUserId'>, fallback: string,
 ): string => {
@@ -153,10 +155,9 @@ const labelForAttentionActor = (
   const agent = agents.find((candidate) => matchesAgent(candidate, actorName));
   if (agent) return labelForAgent(agent, fallback);
   const handle = actorName.trim().toLowerCase();
-  const person = members.find((member) => !member.isBot && (
-    (item.actorUserId && String(member._id || '') === item.actorUserId)
-    || (handle && (member.username || '').toLowerCase() === handle)
-  ));
+  const person = members.find((member) => !member.isBot && (item.actorUserId
+    ? String(member._id || '') === item.actorUserId
+    : Boolean(handle) && (member.username || '').toLowerCase() === handle));
   return person?.displayName || person?.username || fallback;
 };
 

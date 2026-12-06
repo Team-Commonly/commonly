@@ -421,6 +421,22 @@ describe('V2Inspector', () => {
     expect(document.querySelector('.v2-workspace-inspector__actor')?.textContent).toBe('dan');
   });
 
+  // An author who left: the id matches nobody, and a member who happens to
+  // share the row's name isn't named for them.
+  test.each([
+    ['an uninstalled agent\'s name', 'scout'],
+    ['the fallback author name', 'Someone'],
+  ])('a row whose author left never names a member who shares %s', (_label, actorName) => {
+    renderInspector({ detail: { ...detail, members: [
+      { _id: 'u-other', username: actorName.toLowerCase(), displayName: 'Not The Author' },
+    ] } as any, attentionItems: [{
+      id: 'gone-1', kind: 'decision', title: 'Request', actorName, actorUserId: 'u-left', podId: 'pod-1',
+    }] });
+
+    expect(document.querySelector('.v2-workspace-inspector__actor')?.textContent).toBe('Agent');
+    expect(screen.queryByText('Not The Author')).not.toBeInTheDocument();
+  });
+
   // A bot member isn't a person: an agent the roster doesn't list stays generic.
   test('a bot member the roster does not list keeps the generic label', () => {
     renderInspector({ detail: { ...detail, members: [
