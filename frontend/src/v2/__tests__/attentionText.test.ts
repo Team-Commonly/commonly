@@ -32,7 +32,7 @@ describe('attentionText', () => {
     const waiting = { key: 'handBackWaitingOnReviewer', params: { title: { key: 'aHandBack' } } };
     expect(attentionText(t, waiting, 'stored')).toBe('Waiting on the reviewer: a hand-back');
     await i18n.changeLanguage('zh-CN');
-    expect(attentionText(t, waiting, 'stored')).toBe('正在等审核人处理：一项交回');
+    expect(attentionText(t, waiting, 'stored')).toBe('正在等审核人处理：一项交回的工作');
     expect(attentionText(t, { key: 'runRequestAskedUnnamed' }, 'stored')).toBe('有人向你的智能体提了请求');
   });
 

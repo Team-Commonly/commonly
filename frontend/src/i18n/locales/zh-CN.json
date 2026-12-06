@@ -590,7 +590,7 @@
     "stalledConnectDetail": "{{name}} 目前没有在运行，所以它无法回复这个 Pod 里的任何人。打开 Pod 并点击这个智能体：它的面板里有启动它的命令。",
     "stalledConnectDetailConnectable": "{{name}} 目前没有在运行，所以它无法回复这个 Pod 里的任何人。打开 Pod，点击这个智能体，在它的面板里点「连接」，获取在你电脑上运行的命令。",
     "hostedMcpDriftDetail": "重新固定前一律以 tool_drift 拒绝：{{tools}}。发现于连接 {{id}}。请用新抓取的 tools/list 重新固定。",
-    "aHandBack": "一项交回",
+    "aHandBack": "一项交回的工作",
     "durationHours_other": "{{count}}小时",
     "durationDays_other": "{{count}}天"
   },
