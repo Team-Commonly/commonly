@@ -1,6 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import V2DecisionCard, { toHandBackView, withCardRuling } from '../components/V2DecisionCard';
+import i18n, { i18nReady } from '../../i18n';
 
 const mockPost = jest.fn();
 
@@ -20,6 +21,7 @@ const decision = {
 };
 
 describe('V2DecisionCard', () => {
+  beforeAll(() => i18nReady);
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -127,6 +129,27 @@ describe('V2DecisionCard', () => {
     fireEvent.change(screen.getByLabelText('Your reason (required)'), { target: { value: 'ok' } });
     fireEvent.click(screen.getByRole('button', { name: 'Refuse' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('This card was withdrawn. Nothing to rule.');
+  });
+
+  // F709: a read-only card names who it waits on in the reader's language,
+  // and with nobody named, says anyone in the pod may decide.
+  test('a read-only card says who it waits on, in Chinese too, and offers no choice', async () => {
+    const readOnly = { ...handBackCard, readOnly: true, waitingOn: ['Bea Ruiz', 'Dan'] };
+    const { unmount } = render(<V2DecisionCard decision={readOnly} />);
+    expect(screen.getByTestId('decision-card-waiting')).toHaveTextContent('Waiting on Bea Ruiz and Dan to decide.');
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    unmount();
+    await i18n.changeLanguage('zh-CN');
+    try {
+      const { unmount: unmountZh } = render(<V2DecisionCard decision={readOnly} />);
+      expect(screen.getByTestId('decision-card-waiting')).toHaveTextContent('等待 Bea Ruiz和Dan 裁定。');
+      unmountZh();
+      render(<V2DecisionCard decision={{ ...readOnly, waitingOn: [] }} />);
+      expect(screen.getByTestId('decision-card-waiting')).toHaveTextContent('等待这个 Pod 里的人裁定。');
+    } finally {
+      await i18n.changeLanguage('en');
+    }
   });
 
   test('the owner fallback is labelled as such', () => {

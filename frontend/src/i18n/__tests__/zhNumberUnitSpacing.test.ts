@@ -83,6 +83,9 @@ const OPAQUE_PLACEHOLDERS = [
   // agentByo.machine.signedOut and controls.signedOutRow name the harness's own
   // command ("claude", "codex") to run on that computer (F458).
   'command',
+  // activity.decision.waitingOn names the people an open card waits on, as a
+  // list ("Bea Ruiz和Dan"), not a count (F709).
+  'names',
 ];
 
 // The exception runs the safe way: a name that is usually opaque and is a number

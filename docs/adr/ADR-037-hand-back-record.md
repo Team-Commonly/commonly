@@ -252,6 +252,24 @@ The response adds `names`: the label people read for each user id the records me
 Without `chain=1` the read is unchanged. Tests: `backend/__tests__/service/handBack.history.test.js`
 (pg-mem) and the real-PostgreSQL case in `handBack.flow.test.js`.
 
+**Open cards for members who can't rule them (amendment, 2026-12, F709).** An open card used to reach
+only its deciders, through their own queue, so the requester saw the plan as plain text until someone
+ruled. `GET /api/pods/:podId/decision-cards?messageIds=a,b` returns the open cards behind messages
+the reader already has, marked `readOnly`, and the thread shows each one read-only to a member outside
+its decider queue: the record, its history and who it waits on, with no way to rule it. The read:
+- calls `DMService.canViewPod` before it reads anything, and answers a pod the reader can't see as not
+  found;
+- looks cards up only by the message ids asked (at most 200), so it lists nothing new, and returns
+  only `pending` cards in this pod;
+- leaves out `allowedValues`. The choose route still decides who may rule, so a read-only card grants
+  nothing;
+- counts the deciders it `waitingOn` the way the ruling check does: those still in the pod; every named
+  one when the card has `deciderFallback: 'none'`; none (anyone in the pod) once they have all left.
+
+The decider's own card always wins over the read-only copy. Tests:
+`backend/__tests__/service/podDecisionCards.test.js` and the read-only cases in
+`frontend/src/v2/__tests__/V2ThreadDecisionCard.test.tsx`.
+
 **Overdue cards (amendment, 2026-12).** A plan or result card that nobody rules stays open. It never
 closes or disappears on its own, and the reviewer can still rule it. Once it has waited past the overdue
 time, the requester and the reviewer are each told once, and the record says when:

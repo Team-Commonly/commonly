@@ -248,6 +248,7 @@ app.use('/api/pods', require('./routes/grants').podGrantsRouter); // tools plan 
 app.use('/api/pods', require('./routes/runTraces'));
 app.use('/api/pods', require('./routes/podRecords')); // TASK-513: GET /api/pods/:podId/record/tasks/:taskId
 app.use('/api/pods', require('./routes/handBacks').podHandBacksRouter); // ADR-037: GET /api/pods/:podId/hand-backs
+app.use('/api/pods', require('./routes/podDecisionCards')); // F709: GET /api/pods/:podId/decision-cards
 app.use('/api/pods', podRoutes);
 app.use('/api/billing', require('./routes/billing'));
 app.use('/api/messages', messageRoutes);

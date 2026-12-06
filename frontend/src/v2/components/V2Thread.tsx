@@ -646,6 +646,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   const [handBacks, setHandBacks] = useState<HandBackCache>({ byId: new Map(), people: {}, names: {} });
   // F687: ruled hand-back cards keep their record, so the thread keeps the card.
   const [settledHandBacks, setSettledHandBacks] = useState<ThreadDecision[]>([]);
+  // F709: open cards behind loaded messages that this person can't rule (a
+  // hand-back's requester), shown read-only with who they wait on.
+  const [readOnlyCards, setReadOnlyCards] = useState<ThreadDecision[]>([]);
   const loadedMessageIdsRef = useRef<string[]>([]);
   loadedMessageIdsRef.current = [...new Set(messages
     .map((message) => String(message.id || ''))
@@ -675,7 +678,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       // that hasn't landed yet.
       const stale = () => !active || readStartedAt < newestDecisionReadRef.current;
       try {
-        const [queueData, historyData, waitingData] = await Promise.all([
+        const [queueData, historyData, waitingData, readOnlyData] = await Promise.all([
           loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-queue', podId, loadedMessageIdsRef.current).catch(() => null),
           loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-history', podId, loadedMessageIdsRef.current).catch(() => null),
           // F655: approval cards of the viewer's own agent wait on a teammate.
@@ -683,6 +686,11 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
           // shown with their options disabled. A failed read keeps what this
           // read last showed.
           loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-waiting', podId, loadedMessageIdsRef.current).catch(() => null),
+          // F709: every other open card behind a loaded message, read-only, for
+          // a member outside its decider queue (a hand-back's requester).
+          loadDecisionPagesForMessageIds<ThreadDecision>(
+            api, `/api/pods/${encodeURIComponent(podId)}/decision-cards`, podId, loadedMessageIdsRef.current,
+          ).catch(() => null),
         ]);
         if (stale()) return;
         // A failed queue or waiting read is not authoritative. Preserve the
@@ -693,6 +701,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         // its record; chain=1 adds the attempts linked by supersedes (F687).
         const handBackIds = [...new Set<string>([
           ...(queueData?.items || []), ...(waitingData?.items || []), ...(historyData?.items || []),
+          ...(readOnlyData?.items || []),
         ]
           .filter((item) => item.podId === podId && item.subject?.type === 'hand_back' && item.subject.id)
           .map((item) => String(item.subject?.id)))];
@@ -759,6 +768,17 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
           ));
           setSettledHandBacks(settled.filter((item) => item.subject?.type === 'hand_back' && Array.isArray(item.options)));
         }
+        // F709: a failed read keeps the read-only cards already shown, as the
+        // queue does; a successful one replaces them.
+        if (readOnlyData) {
+          setReadOnlyCards((readOnlyData.items || []).filter((item) => (
+            item.kind === 'decision'
+            && item.podId === podId
+            && typeof item.messageId === 'string'
+            && item.messageId.length > 0
+            && item.readOnly === true
+          )));
+        }
       } catch {
         // A queue read is additive decoration: preserve a working thread when
         // attention is temporarily unavailable rather than inventing cards.
@@ -766,6 +786,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         if (!stale()) {
           setQueueDecisions([]);
           setWaitingDecisions([]);
+          // With the viewer's own cards cleared, a read-only copy could stand
+          // in for a card they may rule, so it goes too.
+          setReadOnlyCards([]);
         }
       }
     };
@@ -789,12 +812,19 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       .filter((decision) => !pendingIds.has(String(decision.messageId)))
       .map(withRecord)
       .filter(([, decision]) => Boolean(decision.handBack));
-    return new Map([...decisions.map(withRecord), ...ruled]);
-  }, [decisions, settledHandBacks, handBacks]);
+    // F709: an open card this person can't rule shows read-only, never in
+    // place of one they can rule or one already ruled.
+    const ruledIds = new Set(ruled.map(([messageId]) => messageId));
+    const watching = readOnlyCards
+      .filter((decision) => !pendingIds.has(String(decision.messageId)) && !ruledIds.has(String(decision.messageId)))
+      .map(withRecord);
+    return new Map([...watching, ...decisions.map(withRecord), ...ruled]);
+  }, [decisions, settledHandBacks, handBacks, readOnlyCards]);
 
   useEffect(() => {
     setSettledDecisionByMessageId(new Map());
     setSettledHandBacks([]);
+    setReadOnlyCards([]);
     setHandBacks({ byId: new Map(), people: {}, names: {} });
   }, [pod?._id]);
 

@@ -497,6 +497,136 @@ describe('V2Thread decision cards', () => {
     expect(screen.getByLabelText('Your reason (required)')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Other…' })).not.toBeInTheDocument();
   });
+  // F709: a pod member outside the card's decider queue (the hand-back's
+  // requester) sees the open card read-only: who it waits on, the record, and
+  // no way to rule it.
+  const openReadOnly = {
+    id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42', status: 'pending',
+    actorName: 'claude', title: 'Plan: fix the flaky login test', detail: 'Go ahead with this plan?',
+    options: [{ label: 'Accept' }, { label: 'Refuse' }],
+    subject: { type: 'hand_back', id: 'hb-1', stage: 'plan' },
+    waitingOn: ['Bea Ruiz', 'Dan'], readOnly: true,
+  };
+  const planRecord = {
+    data: {
+      handBacks: [{
+        id: 'hb-1', status: 'plan_sent', reviewerUserId: 'bea',
+        asked: { text: 'Fix the flaky login test', provenance: 'message', requesterUserId: 'human-1' },
+        plan: { text: 'Pin the clock.' },
+      }],
+      people: { 'human-1': 'lily', bea: 'bea' },
+      names: { bea: 'Bea Ruiz' },
+    },
+  };
+
+  test('a requester sees the open hand-back card read-only, with who it waits on and its record', async () => {
+    mockGet.mockImplementation((url, config) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/pods/pod-1/decision-cards') {
+        expect(config?.params).toMatchObject({ podId: 'pod-1', messageIds: '42' });
+        return Promise.resolve({ data: { items: [openReadOnly] } });
+      }
+      if (url === '/api/pods/pod-1/hand-backs') {
+        expect(config?.params).toEqual({ ids: 'hb-1', chain: '1' });
+        return Promise.resolve(planRecord);
+      }
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    const card = await screen.findByTestId('decision-card');
+    expect(within(card).getByTestId('decision-card-waiting')).toHaveTextContent('Waiting on Bea Ruiz and Dan to decide.');
+    expect(await within(card).findByText('Pin the clock.')).toBeInTheDocument();
+    expect(within(card).queryByRole('button')).toBeNull();
+    expect(within(card).queryByLabelText('Your reason (required)')).toBeNull();
+    // The card stands in for the request prose, as the decider's does.
+    expect(screen.queryByText('Choose one of the following approaches in prose.')).not.toBeInTheDocument();
+  });
+
+  test('a card in the viewer\'s own queue stays theirs to rule; the read-only copy never replaces it', async () => {
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') {
+        const { readOnly, waitingOn, ...mine } = openReadOnly;
+        return Promise.resolve({ data: { items: [{
+          ...mine, allowedValues: [{ value: 'Accept', reasonRequired: true }, { value: 'Refuse', reasonRequired: true }],
+        }] } });
+      }
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/pods/pod-1/decision-cards') return Promise.resolve({ data: { items: [openReadOnly] } });
+      if (url === '/api/pods/pod-1/hand-backs') return Promise.resolve(planRecord);
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    const card = await screen.findByTestId('decision-card');
+    expect(await within(card).findByRole('button', { name: 'Accept' })).toBeInTheDocument();
+    expect(within(card).getByLabelText('Your reason (required)')).toBeInTheDocument();
+    expect(within(card).queryByTestId('decision-card-waiting')).toBeNull();
+  });
+
+  test('a read-only card from another pod, or one not marked read-only, is not shown', async () => {
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/pods/pod-1/decision-cards') {
+        return Promise.resolve({ data: { items: [
+          { ...openReadOnly, podId: 'pod-2' },
+          { ...openReadOnly, readOnly: undefined },
+        ] } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/api/pods/pod-1/decision-cards', expect.anything()));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByTestId('decision-card')).not.toBeInTheDocument();
+    expect(screen.getByText('Choose one of the following approaches in prose.')).toBeInTheDocument();
+  });
+
+  test('a failed read-only refresh keeps the card already shown', async () => {
+    let openReads = 0;
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/pods/pod-1/decision-cards') {
+        openReads += 1;
+        return openReads === 1
+          ? Promise.resolve({ data: { items: [openReadOnly] } })
+          : Promise.reject(new Error('read unavailable'));
+      }
+      if (url === '/api/pods/pod-1/hand-backs') return Promise.resolve(planRecord);
+      return Promise.resolve({ data: {} });
+    });
+    jest.useFakeTimers();
+    try {
+      render(
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      expect(await screen.findByTestId('decision-card-waiting')).toBeInTheDocument();
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(openReads).toBe(2));
+      expect(screen.getByTestId('decision-card-waiting')).toHaveTextContent('Waiting on Bea Ruiz and Dan to decide.');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('hand-back records are read in batches of 100, so a card past the first 100 still shows its record', async () => {
     const card = (index: number, messageId: string) => ({
       id: `decision-${index}`, kind: 'decision', podId: 'pod-1', messageId,
