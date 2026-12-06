@@ -1,7 +1,9 @@
 # ADR-038: Show where each agent is working, with no locks
 
 **Status:** **Accepted** 2026-11-26 (F657), ratified by the maintainers under the founder's standing
-delegation, after two review rounds whose rulings are written below as decisions. Nothing here is built.
+delegation, after two review rounds whose rulings are written below as decisions. **Phase 1's server
+half is built (F657, 2026-12-06), and it stays dormant until the wrapper reports;** see "Built" at the
+end of §6. The wrapper and the shell are not built yet.
 
 **Acknowledged unknowns** (detail in §6 and §7; accepting this ADR does not settle them):
 - overlap between a fork and its upstream is missed;
@@ -339,6 +341,39 @@ unconfined. It builds:
 - linked worktrees and untracked file names;
 - fork-aware overlap;
 - links to a task, a PR or an ADR-028 claim.
+
+**Built: the server half (F657, 2026-12-06).** Code in `backend/services/agentWorkState.ts` and
+`backend/routes/registry/work-sharing.ts`; tests in `backend/__tests__/service/agentWorkAwareness.test.js`.
+What the code settles that the sections above leave to it:
+- **The owner's routes.** `GET /api/registry/agents/:name/work-sharing` lists each pod the agent is
+  installed in, with `podId`, `podName`, `memberCount` (every member, people and agents), `mode` and
+  `eligible` (§4's pod test). `PUT …/work-sharing/pods/:podId` with `{ mode }` answers:
+  - 400 for a bad pod id or mode;
+  - 403 `work_sharing_owner_only` for anyone but the owner;
+  - 404 when the agent isn't installed (active) in the pod;
+  - 409 `work_sharing_pod_not_private` when turning sharing on in a pod that can't carry it.
+
+  `off` is always allowed. `ownsRuntimeIdentity` doesn't count `agent-room` or `agent-dm` rows, so an
+  owner whose only rows are those gets the 403 before the DM rule's 409.
+- **The report.** A `work` report answers 403 `work_report_refused` for any §4 refusal, and 400
+  `invalid_work_report` when the normalizer drops it. A dropped report also clears the stored record,
+  because each report overwrites it.
+- **The normalizer** also holds `branch` to what `git check-ref-format` allows (no whitespace, no
+  `..`, no `@{`, no leading `-`, no `.lock` ending), so a forged report can't put a sentence in front
+  of the pod. It accepts a SHA-256 `headSha` as well as a SHA-1 one.
+- **The read.** An `agent-states` row gains `work: { repo, branch, headSha, paths?, pathsTruncated?,
+  untrackedCount, receivedAt, ownerName, viewerOwns, overlap? }`, with
+  `overlap: { paths, with: [{ agentName, instanceId, ownerName }] }`.
+  - Only a member who is a person gets it. An agent row can hold a user token, and agent reads stay
+    deferred (ADR-028 D12 above), so a member agent reading `agent-states` gets no `work`.
+  - `viewerOwns` is `ownsRuntimeIdentity` for that row's agent. The shell shows the §5 sentence when the
+    viewer owns either agent in an overlap, and the quiet mark otherwise.
+  - `ownerName` is the person who set the mode.
+- **The wrapper's projection.** An `/assigned` row gains `workSharing: { <podId>: 'branch' | 'files' }`,
+  only for pods that can carry it. `agentWorkState.projectWorkSharing` computes it beside the seat
+  projection, not inside it, so the projection the grant read shares stays as it was.
+- **The uninstall reset lives on the model.** A save, or any update that sets `status: 'uninstalled'`,
+  unsets `workSharing`. `install` and `upsert` clear it too when they bring back an uninstalled row.
 
 ## 7. Acknowledged unknowns
 

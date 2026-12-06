@@ -252,6 +252,8 @@ export interface IAgentInstallationRegistry extends Document {
   // Server-granted because GitHub issue writes use the instance credential.
   // Never map this to the client-editable `scopes` array.
   githubIssueWrite: boolean;
+  /** ADR-038: whether this pod's members see where the agent is working; see agentWorkState. */
+  workSharing?: { mode: 'off' | 'branch' | 'files'; setBy?: Types.ObjectId; setAt?: Date };
   createdAt: Date;
   updatedAt: Date;
   recordUsage(tokens?: number): Promise<IAgentInstallationRegistry>;
@@ -324,6 +326,18 @@ const AgentInstallationSchema = new Schema<IAgentInstallationRegistry>(
       },
     ],
     githubIssueWrite: { type: Boolean, default: false },
+    // ADR-038 (F657): the owner's consent for this one pod to see where the
+    // agent is working. Outside `config`, so the installer's config PATCH
+    // can't write it; only the owner-only work-sharing route does. Absent
+    // means off, and every way of uninstalling the row removes it (below).
+    workSharing: {
+      type: new Schema({
+        mode: { type: String, enum: ['off', 'branch', 'files'], required: true },
+        setBy: { type: Schema.Types.ObjectId, ref: 'User' },
+        setAt: Date,
+      }, { _id: false }),
+      default: undefined,
+    },
   },
   { timestamps: true },
 );
@@ -342,6 +356,20 @@ AgentInstallationSchema.pre('save', function (this: any) {
   const reattached = !this.isNew && this.isModified('status') && this.status === 'active' && signature !== 'null';
   if (changed || reattached) this.runtimeIdentityAt = new Date();
   this.$locals.runtimeIdentitySignature = signature;
+});
+
+// ADR-038 §4: uninstalling an agent from a pod resets its work sharing there,
+// so a later reinstall by someone else never revives the old consent. Several
+// paths uninstall (a save, a direct update, a bulk update when a pod is
+// deleted), so the reset lives on the model rather than in each of them.
+AgentInstallationSchema.pre('save', function (this: any) {
+  if (!this.isNew && this.isModified('status') && this.status === 'uninstalled') this.workSharing = undefined;
+});
+AgentInstallationSchema.pre(['updateOne', 'updateMany', 'findOneAndUpdate'], function (this: any) {
+  const update = this.getUpdate();
+  if (!update || Array.isArray(update)) return;
+  if ((update.$set?.status ?? update.status) !== 'uninstalled') return;
+  this.setUpdate({ ...update, $unset: { ...(update.$unset || {}), workSharing: 1 } });
 });
 
 AgentInstallationSchema.index({ agentName: 1, podId: 1, instanceId: 1 }, { unique: true });
@@ -487,6 +515,9 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
       )));
     }
     if (stampInstaller && existing.status === 'uninstalled') existing.installedBy = installedBy;
+    // A row back from uninstalled starts with work sharing off (ADR-038 §4),
+    // even one uninstalled by a write that skipped the model.
+    if (existing.status === 'uninstalled') existing.workSharing = undefined;
     existing.status = 'active';
     existing.version = version;
     existing.config = rowConfig;
@@ -559,7 +590,8 @@ AgentInstallationSchema.statics.upsert = async function (agentName: string, podI
       ...(githubIssueWrite !== undefined ? { githubIssueWrite: githubIssueWrite === true } : {}),
       status: 'active',
     },
-    $unset: { retiredWithAgentAt: 1 },
+    // A row back from uninstalled starts with work sharing off (ADR-038 §4).
+    $unset: { retiredWithAgentAt: 1, ...(here?.status === 'uninstalled' ? { workSharing: 1 } : {}) },
   };
   const row = await this.findOneAndUpdate(filter, update, { new: true, upsert: true, setDefaultsOnInsert: true });
   await reviveDmRows(this, agentName, instanceId, config);
@@ -569,7 +601,7 @@ AgentInstallationSchema.statics.upsert = async function (agentName: string, podI
 AgentInstallationSchema.statics.uninstall = async function (agentName: string, podId: Types.ObjectId, instanceId = 'default') {
   return this.updateOne(
     { agentName: agentName.toLowerCase(), podId, instanceId },
-    { $set: { status: 'uninstalled' }, $unset: { retiredWithAgentAt: 1 } },
+    { $set: { status: 'uninstalled' }, $unset: { retiredWithAgentAt: 1, workSharing: 1 } },
   );
 };
 
