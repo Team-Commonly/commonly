@@ -74,6 +74,8 @@ add(runtime, 'own_state', [
   'POST /harness-missing',
   // F515: records, by reason code, why the calling seat's own run stopped.
   'POST /listen-blocked',
+  // How the calling seat's own last turn ended: harness, version, a code.
+  'POST /turn-report',
 ]);
 add(runtime, 'pod_write', [
   'POST /pods/:podId/typing', 'POST /pods/:podId/messages', 'POST /pods/:podId/propose-action',

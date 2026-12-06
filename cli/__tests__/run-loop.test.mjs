@@ -233,6 +233,34 @@ describe('performRun', () => {
     expect(JSON.stringify(settled[0][1])).not.toContain('Not logged in');
   });
 
+  // A machine runner reports through the runner observation, and only there:
+  // asked for turn reports too, it sends none (lib/turn-report.js). A refused
+  // route is reported after the spawn block, so it is a case of its own.
+  test.each([
+    ['a failed turn', () => { throw new Error('claude exited with code 1: something nobody has seen'); }],
+    ['a refused route', () => ({ text: '', upstream: { status: 401, detail: 'expired' } })],
+  ])('a machine runner asked for turn reports too sends its observation and no turn report: %s', async (_name, end) => {
+    const mockPost = jest.fn().mockResolvedValue({});
+    createClient.mockReturnValue(withPrivatePods({ get: jest.fn().mockResolvedValue({ events: [makeEvent()] }), post: mockPost }));
+    const spawn = jest.fn(async (_prompt, ctx) => {
+      await ctx.onSpawn?.({ model: 'm', effort: null });
+      return end();
+    });
+    const observe = jest.fn().mockResolvedValue({});
+    const { stop } = performRun({ instanceUrl: 'http://localhost:5000', token: 'cm_agent_test',
+      agentName: 'my-stub', instanceId: 'default', reportRuntime: true, reportTurns: true,
+      runtimeReportClient: { post: observe },
+      adapter: { name: 'claude', detect: stubAdapter.detect, spawn },
+      environment: { model: 'm' }, setTimeoutImpl: noopTimeout });
+    await drainMicrotasks(); stop();
+    expect(spawn).toHaveBeenCalled();
+    const settled = observe.mock.calls.filter(([url, body]) => url === '/api/agents/runtime/observation' && body.event === 'settled');
+    expect(settled).toHaveLength(1);
+    const turnReports = [...mockPost.mock.calls, ...observe.mock.calls]
+      .filter(([url]) => url === '/api/agents/runtime/turn-report');
+    expect(turnReports).toEqual([]);
+  });
+
   // F336's path: the adapter returns the failure instead of throwing it, after
   // tool-only output and with no post of its own. It settles with its code too.
   test('a failure the adapter returns settles with its reason code', async () => {

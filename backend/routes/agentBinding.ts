@@ -182,7 +182,8 @@ router.post('/adopt', bindingRateLimit, daemonAuth('agents:adopt'), async (req: 
       },
       // A successful adopt consumes any pending placement request — the
       // binding IS the fulfilled request, whichever machine it named.
-      { $set: { 'botMetadata.machineId': machine.machineId, 'botMetadata.requestedMachineId': null, removedMachine: null } },
+      // A turn report is from a seat with no machine row: stale once bound.
+      { $set: { 'botMetadata.machineId': machine.machineId, 'botMetadata.requestedMachineId': null, removedMachine: null, lastTurn: null } },
     );
     if (result.modifiedCount === 1) {
       return res.json({ adopted: true, agentName, instanceId, machineId: machine.machineId });
@@ -305,7 +306,7 @@ router.post('/move', bindingRateLimit, auth, async (req: express.Request & { use
       : { 'botMetadata.machineId': fromMachineId };
     const changed = await User.updateOne({
       isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId, ...binding,
-    }, { $set: { 'botMetadata.machineId': null, 'botMetadata.requestedMachineId': machineId } });
+    }, { $set: { 'botMetadata.machineId': null, 'botMetadata.requestedMachineId': machineId, lastTurn: null } });
     if (!changed.matchedCount) {
       const exists = await User.exists({ isBot: true, 'botMetadata.agentName': agentName,
         'botMetadata.instanceId': instanceId });
@@ -546,7 +547,7 @@ router.post('/release', bindingRateLimit, auth, async (req: express.Request & { 
       { isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId },
       // Withdraw any pending placement too — a release means "stop running
       // this anywhere", not "fail over to the requested machine".
-      { $set: { 'botMetadata.machineId': null, 'botMetadata.requestedMachineId': null, removedMachine: null } },
+      { $set: { 'botMetadata.machineId': null, 'botMetadata.requestedMachineId': null, removedMachine: null, lastTurn: null } },
     );
     if (!result.matchedCount) return res.status(404).json({ message: 'Agent identity not found' });
     return res.json({ released: true, agentName, instanceId });

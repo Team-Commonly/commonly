@@ -453,7 +453,9 @@ export async function removeMachine({
   // computer's name, so Settings can say where it ran until it is placed again.
   await User.updateMany(
     { 'botMetadata.machineId': machine.machineId },
-    { $set: { 'botMetadata.machineId': null, removedMachine: { name: machine.name, at: new Date() } } },
+    // A turn report is from a seat with no machine row: the last one, if any,
+    // is from before this binding.
+    { $set: { 'botMetadata.machineId': null, removedMachine: { name: machine.name, at: new Date() }, lastTurn: null } },
     { strict: false },
   );
   await Machine.deleteOne({ _id: machine._id });

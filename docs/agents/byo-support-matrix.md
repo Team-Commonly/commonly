@@ -310,6 +310,30 @@ Walked on the one-file lines exactly as printed (11-08, the workflow ran them an
 - **Hosted fallback.** The Windows refusals offer "Run it here" on the
   Connect page. That runs the agent on Commonly, and nothing runs on the user's
   machine.
+- **How a seat's turns end reaches the server by code only.** A seat bound to a
+  machine sends the runner observation (`AgentRuntimeObservation`, daemon
+  tokens). A seat with no machine row, from `agent attach` or a quick try, sends
+  `POST /api/agents/runtime/turn-report` on its own token when a harness turn
+  ends (`cli/src/lib/turn-report.js`). The body is exactly `harness`, `version`
+  (the number `--version` printed, or null), `outcome` (`completed` or
+  `failed`), and `reason`: a fixed code from `spawnFailureReason`, or null when
+  no code names the failure. The server refuses any other field or value, so no
+  error text, path or account can travel in it. It stores the latest at
+  `User.lastTurn`, outside `botMetadata` (which post and comment reads send
+  whole) and `select: false`. The owner's `GET /api/users/me/agent-connection`
+  lists a failed one as `lastTurnFailed`, never for a seat bound to a computer,
+  and each binding change clears it. A refused route that pi reports without
+  failing counts as failed, by its code, unless the agent posted for itself. A
+  state is sent once, and a failure again every five minutes while it lasts.
+  Reports go one at a time in call order. A completed state that didn't arrive
+  is sent again by the next completed turn. An instance with no such route
+  (404) gets no more. Before this, a seat with no machine
+  row left nothing on the server when its turns failed. On 2026-12-04 a Codex
+  seat died seven times in nine minutes, and only the person at that terminal
+  could read why. Tests: `backend/__tests__/unit/routes/agentsRuntime.turnReport.test.js`,
+  `cli/__tests__/turn-report.test.mjs`, and the "reports its turns by code
+  only" describe in `cli/__tests__/batch-retry-hold.test.mjs`. That last one
+  pins that a failure's text reaches the server by no route.
 
 ## Keeping it honest
 

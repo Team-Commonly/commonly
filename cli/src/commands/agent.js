@@ -193,6 +193,7 @@ import {
   spawnFailureReason,
 } from '../lib/turn-failure-notice.js';
 import { missingHarnessHint, reportMissingHarness } from '../lib/missing-harness.js';
+import { createTurnReporter } from '../lib/turn-report.js';
 import {
   ADDRESSED_EVENT_TYPES,
   pickAdmissionEntry,
@@ -2354,6 +2355,9 @@ export const performRun = ({
   // The agent to @mention when the model provider refuses a request's content
   // (lib/content-refusal.js). Null: the refusal notice names no one.
   reportRuntime = false,
+  // A seat with no machine row (`agent attach`, a quick try) reports each turn's
+  // end on its own token instead, by code only (lib/turn-report.js).
+  reportTurns = false,
   // A listener seat (no daemon) reads the model and effort its owner
   // saved on the server before each turn. Off for daemon seats, whose daemon
   // projects the same values into `environment`.
@@ -2416,6 +2420,9 @@ export const performRun = ({
     harness: adapter.name, detect: () => adapter.detect(),
   });
   const runtimeConnected = reportRuntime ? runtimeReporter.connect() : Promise.resolve();
+  const turnReporter = !reportRuntime && reportTurns && adapter?.name
+    ? createTurnReporter({ client, harness: adapter.name, detect: () => adapter.detect?.() })
+    : null;
   const missingModelNotices = new Set();
   const handoffAgent = sanitizeHandoffAgent(refusalHandoff);
   if (refusalHandoff && !handoffAgent) {
@@ -3048,10 +3055,14 @@ export const performRun = ({
   // reached the pod. Off, `turn` writes nothing.
   const runTurn = async (args) => {
     wrapperSpokeInTurn = false;
+    settleRefusedRoute = null;
     const turn = turnRunner.begin({ eventType: args.event.type });
     try {
       return await runTurnBody({ ...args, turn });
     } catch (error) {
+      // A refused route whose reply was lost: reported now, as the agent's own
+      // post left it.
+      settleRefusedRoute?.();
       turn.finish('reply_lost');
       failedTurn = args;
       // codex and claude both keep a refused prompt in the thread, and send it
@@ -3528,6 +3539,8 @@ export const performRun = ({
     // How long the runtime ran, for the reply receipt.
     let spawnDurationMs;
     let observedSpawn = false;
+    // The harness was started, for a seat that reports its own turns.
+    let spawnStarted = false;
     // What a failed spawn threw, read only for its fixed reason code (F370 #11).
     let spawnFailure = null;
     let commitAttribution = null;
@@ -3613,6 +3626,7 @@ export const performRun = ({
       const spawnStartedAt = Date.now();
       turn.resumedSession = Boolean(spawnCtx.sessionId);
       try {
+        spawnStarted = true;
         result = await turn.run(adapter, spawnPrompt, spawnCtx);
       } catch (spawnError) {
         spawnFailure = spawnError;
@@ -3638,6 +3652,14 @@ export const performRun = ({
         if (reportRuntime) {
           await runtimeReporter.settled(observedSpawn ? spawnCompleted ? 'completed' : 'failed' : null,
             observedSpawn && !spawnCompleted ? spawnFailureReason(spawnFailure) : null);
+        } else if (turnReporter && spawnStarted && !(spawnCompleted && result?.upstream)) {
+          // Fired, not awaited: a slow instance never holds the turn. The code
+          // is the only thing read from the failure. A refused route is
+          // reported below, once the turn's own post is known.
+          turnReporter.settled({
+            outcome: spawnCompleted ? 'completed' : 'failed',
+            reason: spawnCompleted ? null : spawnFailureReason(spawnFailure),
+          });
         }
         commitAttribution?.cleanup();
       } finally {
@@ -3702,6 +3724,20 @@ export const performRun = ({
     // `no wrapper-post (empty output)` and the cause — a 429 budget message — was
     // nowhere (TASK-096; two and a half days of this on one seat).
     const upstream = result.upstream || null;
+    // pi exits 0 on a refused route, so the spawn completed but the turn did
+    // not, unless the reply reached someone: the agent posted for itself, or
+    // answered an ask through its tool (an ask turn takes no pod snapshot, so
+    // that shows only as `already_responded` below). Reported once delivery is
+    // known; a throw before then is a lost reply, settled by runTurn. Only the
+    // fixed code is read.
+    settleRefusedRoute = turnReporter && upstream
+      ? (reached = agentPostedItself) => {
+        settleRefusedRoute = null;
+        turnReporter.settled(reached
+          ? { outcome: 'completed' }
+          : { outcome: 'failed', reason: spawnFailureReason(new Error(describeUpstreamRefusal(upstream))) });
+      }
+      : null;
     let delivered = agentPostedItself;
     let deliveryRefusal = null;
     // What became of the reply, for the turn line (lib/supervised-turn.js
@@ -3909,6 +3945,9 @@ export const performRun = ({
     // streak. Recording only on completion means a spawn failure that gets
     // redelivered never double-counts toward the cap.
     cascadeGovernor.record(eventPodId, trigger);
+    // Delivery is known now, and a reply the server skipped or refused returns
+    // below, so a refused route's report is settled before that return.
+    settleRefusedRoute?.(delivered);
     if (deliveryRefusal) {
       return {
         outcome: 'no_action',
@@ -4294,6 +4333,9 @@ export const performRun = ({
   // read, which can only cost the line.
   const heldRetryParts = new Map();
   let wrapperSpokeInTurn = false;
+  // A refused route's turn report, held until the turn knows whether its
+  // reply reached anyone (runTurnBody), or sent as lost (runTurn). Per turn.
+  let settleRefusedRoute = null;
   const deliverTurnNotice = (notice) => {
     wrapperSpokeInTurn = true;
     return deliverChatReply(notice);
@@ -6770,6 +6812,7 @@ Docs:
         resolveOwnProviderKey: createOwnKeyResolver({ instanceUrl: record.instanceUrl,
           machineId: record.machineId, agentName: record.agentName, instanceId: record.instanceId }),
         reportRuntime: Boolean(record.machineId || process.env.COMMONLY_MANAGED_RUNNER === '1'),
+        reportTurns: !record.machineId && process.env.COMMONLY_MANAGED_RUNNER !== '1',
         readSavedControls: !record.machineId && process.env.COMMONLY_MANAGED_RUNNER !== '1',
         standaloneMachineRun: Boolean(record.machineId) && process.env.COMMONLY_MANAGED_RUNNER !== '1',
         readGrantBrokers: !record.machineId && process.env.COMMONLY_MANAGED_RUNNER !== '1',

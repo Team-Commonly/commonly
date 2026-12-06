@@ -3,9 +3,9 @@ import mongoose, { Schema } from 'mongoose';
 // Runner observations are separate from desired installation configuration.
 // No raw argv, environment, error text, prompt or provider response belongs here.
 // A failed spawn's reason is a fixed code the runner picks (F370 #11), never its text.
-export const SPAWN_FAILURE_REASONS = [
-  'claude-signed-out', 'login', 'wont-start', 'out-of-allowance', 'tools-unavailable', 'codex-version', 'model-unavailable',
-] as const;
+import { SPAWN_FAILURE_REASONS } from '../config/spawnFailureReasons';
+
+export { SPAWN_FAILURE_REASONS };
 const receipt = new Schema({
   harness: { type: String, required: true },
   version: { type: String, default: null },

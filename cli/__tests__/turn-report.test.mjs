@@ -1,0 +1,143 @@
+/**
+ * turn-report.test.mjs — what a seat with no machine row tells its instance
+ * when a turn ends: harness, version, outcome and a fixed code, never text.
+ */
+import { jest } from '@jest/globals';
+import { TURN_REPORT_REFRESH_MS, createTurnReporter, reportableVersion } from '../src/lib/turn-report.js';
+
+const reporter = ({ version = '0.125.0', post = jest.fn(async () => ({ recorded: true })), clock } = {}) => {
+  const detect = jest.fn(async () => (version === null ? null : { path: '/x/codex', version }));
+  let now = Date.parse('2026-12-04T00:13:19Z');
+  const report = createTurnReporter({ client: { post }, harness: 'codex', detect, now: clock || (() => now) });
+  return { report, post, detect, advance: (ms) => { now += ms; } };
+};
+
+describe('createTurnReporter', () => {
+  test('a failed turn sends its harness, version and code, and nothing else', async () => {
+    const { report, post } = reporter();
+    await report.settled({ outcome: 'failed', reason: 'login' });
+    expect(post).toHaveBeenCalledWith('/api/agents/runtime/turn-report',
+      { harness: 'codex', version: '0.125.0', outcome: 'failed', reason: 'login' });
+  });
+
+  test('a completed turn sends no reason, whatever it was given', async () => {
+    const { report, post } = reporter();
+    await report.settled({ outcome: 'completed', reason: 'login' });
+    expect(post.mock.calls[0][1]).toEqual({ harness: 'codex', version: '0.125.0', outcome: 'completed', reason: null });
+  });
+
+  test('the same state again is not sent, but a failure is sent again after the refresh', async () => {
+    const { report, post, advance } = reporter();
+    await report.settled({ outcome: 'failed', reason: null });
+    await report.settled({ outcome: 'failed', reason: null });
+    expect(post).toHaveBeenCalledTimes(1);
+    advance(TURN_REPORT_REFRESH_MS);
+    await report.settled({ outcome: 'failed', reason: null });
+    expect(post).toHaveBeenCalledTimes(2);
+    await report.settled({ outcome: 'completed' });
+    await report.settled({ outcome: 'completed' });
+    advance(TURN_REPORT_REFRESH_MS);
+    await report.settled({ outcome: 'completed' });
+    expect(post).toHaveBeenCalledTimes(3);
+  });
+
+  test('the version is read once', async () => {
+    const { report, detect } = reporter();
+    await report.settled({ outcome: 'failed', reason: null });
+    await report.settled({ outcome: 'completed' });
+    expect(detect).toHaveBeenCalledTimes(1);
+  });
+
+  test('a refused or failed send never throws', async () => {
+    const post = jest.fn(async () => { throw Object.assign(new Error('Not Found'), { status: 404 }); });
+    const { report } = reporter({ post });
+    await expect(report.settled({ outcome: 'failed', reason: null })).resolves.toBe(false);
+  });
+
+  // Reports are fired, not awaited, and the route keeps the latest it gets.
+  test('reports go one at a time, in call order', async () => {
+    let releaseFirst;
+    const post = jest.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseFirst = resolve; }))
+      .mockResolvedValue({ recorded: true });
+    const { report } = reporter({ post });
+    const failed = report.settled({ outcome: 'failed', reason: null });
+    const completed = report.settled({ outcome: 'completed' });
+    await new Promise((resolve) => { setImmediate(resolve); });
+    expect(post).toHaveBeenCalledTimes(1);
+    releaseFirst({ recorded: true });
+    await Promise.all([failed, completed]);
+    expect(post.mock.calls.map(([, body]) => body.outcome)).toEqual(['failed', 'completed']);
+  });
+
+  test('a completed state that did not arrive is sent again by the next completed turn', async () => {
+    const post = jest.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('Service Unavailable'), { status: 503 }))
+      .mockResolvedValue({ recorded: true });
+    const { report } = reporter({ post });
+    await expect(report.settled({ outcome: 'completed' })).resolves.toBe(false);
+    await expect(report.settled({ outcome: 'completed' })).resolves.toBe(true);
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  test('a completed state the server refused is not sent again', async () => {
+    const post = jest.fn().mockRejectedValue(Object.assign(new Error('Bad Request'), { status: 400 }));
+    const { report } = reporter({ post });
+    await report.settled({ outcome: 'completed' });
+    await report.settled({ outcome: 'completed' });
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  // A failure is sent again at the refresh, but not one the server refused for
+  // good: it would refuse the same body again. A retryable answer still is.
+  test('a failed state the server refused is not sent again, even after the refresh', async () => {
+    const post = jest.fn().mockRejectedValue(Object.assign(new Error('Forbidden'), { status: 403 }));
+    const { report, advance } = reporter({ post });
+    await report.settled({ outcome: 'failed', reason: 'login' });
+    advance(TURN_REPORT_REFRESH_MS);
+    await report.settled({ outcome: 'failed', reason: 'login' });
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  test('a failed state that met a rate limit is sent again at the refresh', async () => {
+    const post = jest.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('Too Many Requests'), { status: 429 }))
+      .mockResolvedValue({ recorded: true });
+    const { report, advance } = reporter({ post });
+    await report.settled({ outcome: 'failed', reason: 'login' });
+    advance(TURN_REPORT_REFRESH_MS);
+    await expect(report.settled({ outcome: 'failed', reason: 'login' })).resolves.toBe(true);
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  test('an instance with no such route gets no more reports', async () => {
+    const post = jest.fn().mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 }));
+    const { report, advance } = reporter({ post });
+    await report.settled({ outcome: 'failed', reason: null });
+    advance(TURN_REPORT_REFRESH_MS);
+    await report.settled({ outcome: 'failed', reason: null });
+    await report.settled({ outcome: 'completed' });
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  test('a harness that reports no version sends null', async () => {
+    const { report, post } = reporter({ version: null });
+    await report.settled({ outcome: 'completed' });
+    expect(post.mock.calls[0][1].version).toBeNull();
+  });
+});
+
+describe('reportableVersion', () => {
+  test.each([
+    ['codex-cli 0.125.0', '0.125.0'],
+    ['2.1.337 (Claude Code)', '2.1.337'],
+    ['0.42.0-rc.3', '0.42.0-rc.3'],
+    ['1.4', '1.4'],
+  ])('reads %j as %j', (raw, version) => {
+    expect(reportableVersion(raw)).toBe(version);
+  });
+
+  test.each([null, undefined, '', 'unknown', 42, 'v/Users/x/bin'])('gives null for %j', (raw) => {
+    expect(reportableVersion(raw)).toBeNull();
+  });
+});
