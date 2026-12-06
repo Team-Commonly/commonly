@@ -1871,14 +1871,16 @@
         "sharedBy": "由 {{owner}} 共享",
         "sharedByAge": "由 {{owner}} 共享 · {{age}}",
         "overlap": "{{agents}} 都改了 {{paths}}。",
-        "overlapMany": "{{agents}} 都改了 {{paths}}。",
+        "overlapMany": "{{agents}} 改了部分相同的文件：{{paths}}。",
         "morePaths_one": "另外{{count}}个文件",
         "morePaths_other": "另外{{count}}个文件",
         "comparedListed": "只对比了列出的文件，实际可能不止这些。",
         "alsoChanged": "{{agents}} 也改了这个文件",
         "alsoChangedQuiet": "这里另一个智能体也改了这个文件",
+        "markAloud": "（{{text}}）",
         "listPair": "{{first}} 和 {{last}}",
         "listPairPhrase": "{{first}} 和{{last}}",
+        "listPairOr": "{{first}} 或 {{last}}",
         "listSeparator": "、"
       }
     },

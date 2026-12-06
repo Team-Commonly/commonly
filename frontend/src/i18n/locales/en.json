@@ -1886,14 +1886,16 @@
         "sharedBy": "Shared by {{owner}}",
         "sharedByAge": "Shared by {{owner}} · {{age}}",
         "overlap": "{{agents}} both changed {{paths}}.",
-        "overlapMany": "{{agents}} all changed {{paths}}.",
+        "overlapMany": "{{agents}} changed some of the same files: {{paths}}.",
         "morePaths_one": "{{count}} more file",
         "morePaths_other": "{{count}} more files",
         "comparedListed": "Only the files listed are compared, so there may be more.",
         "alsoChanged": "{{agents}} changed this too",
         "alsoChangedQuiet": "another agent here changed this too",
+        "markAloud": " ({{text}})",
         "listPair": "{{first}} and {{last}}",
         "listPairPhrase": "{{first}} and {{last}}",
+        "listPairOr": "{{first}} or {{last}}",
         "listSeparator": ", "
       }
     },

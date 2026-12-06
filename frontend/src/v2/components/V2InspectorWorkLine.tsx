@@ -16,9 +16,10 @@ const SHOWN_SHARED_PATHS = 3;
  * browser's. A last item that is a phrase, not a name ("2 more files"), takes
  * its own key, since zh sets no space between 和 and 另外.
  */
-const joinList = (items: string[], t: TFunction, lastIsPhrase = false): string => {
+const joinList = (items: string[], t: TFunction, lastIsPhrase = false, or = false): string => {
   if (items.length < 2) return items[0] || '';
-  return t(lastIsPhrase ? 'inspector.workspace.work.listPairPhrase' : 'inspector.workspace.work.listPair', {
+  const pair = or ? 'listPairOr' : lastIsPhrase ? 'listPairPhrase' : 'listPair';
+  return t(`inspector.workspace.work.${pair}`, {
     first: items.slice(0, -1).join(t('inspector.workspace.work.listSeparator')),
     last: items[items.length - 1],
   });
@@ -55,7 +56,9 @@ const V2InspectorWorkLine: React.FC<Props> = ({ work, agentLabel, labelFor, owns
   if (overlap && showSentence) {
     const named = overlap.paths.slice(0, SHOWN_SHARED_PATHS);
     const more = overlap.paths.length - named.length;
-    // "both" holds for two agents only; three or more read "all".
+    // The server's overlap paths are a union across peers and don't say which
+    // peer shares which path. With one peer, "both changed" is exact; with more,
+    // the sentence says only what the union proves: some of the same files.
     sentence = t(peers.length > 1 ? 'inspector.workspace.work.overlapMany' : 'inspector.workspace.work.overlap', {
       agents: joinList([agentLabel, ...peers], t),
       paths: more > 0
@@ -63,7 +66,9 @@ const V2InspectorWorkLine: React.FC<Props> = ({ work, agentLabel, labelFor, owns
         : joinList(named, t),
     });
   }
-  const alsoChanged = t('inspector.workspace.work.alsoChanged', { agents: joinList(peers, t) });
+  // Each shared path is shared with at least one peer, not necessarily all of
+  // them, so more than one peer reads "Kai or Juno".
+  const alsoChanged = t('inspector.workspace.work.alsoChanged', { agents: joinList(peers, t, false, true) });
   const age = work.receivedAt ? localizeRelativeTime(work.receivedAt, t, { pastEvent: true, now }) : null;
   let provenance: string | null = null;
   if (work.ownerName && age) provenance = t('inspector.workspace.work.sharedByAge', { owner: work.ownerName, age });
@@ -100,7 +105,9 @@ const V2InspectorWorkLine: React.FC<Props> = ({ work, agentLabel, labelFor, owns
                         Only an owner of either agent learns which agent (ADR-038 §5). */}
                     {shared.has(path) && (
                       <span className="v2-workspace-inspector__work-hidden">
-                        {` (${showSentence ? alsoChanged : t('inspector.workspace.work.alsoChangedQuiet')})`}
+                        {t('inspector.workspace.work.markAloud', {
+                          text: showSentence ? alsoChanged : t('inspector.workspace.work.alsoChangedQuiet'),
+                        })}
                       </span>
                     )}
                   </li>

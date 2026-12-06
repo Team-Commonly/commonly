@@ -121,8 +121,11 @@ describe('where an agent is working, in the pod inspector', () => {
       },
     }));
     open();
-    // Three agents read "all", not "both".
-    expect(screen.getByText('Wren, Kai and Juno all changed a.ts, b.ts, c.ts and 2 more files.')).toBeInTheDocument();
+    // With two peers, the union of shared paths says only "some of the same files".
+    expect(screen.getByText('Wren, Kai and Juno changed some of the same files: a.ts, b.ts, c.ts and 2 more files.')).toBeInTheDocument();
+    // Each shared path is shared with at least one of them, so the mark says "or".
+    expect(item('a.ts')).toHaveAttribute('title', 'Kai or Juno changed this too');
+    expect(item('a.ts')).toHaveTextContent('a.ts (Kai or Juno changed this too)');
     expect(screen.getByText('Only the files listed are compared, so there may be more.')).toBeInTheDocument();
   });
 
@@ -168,6 +171,8 @@ describe('where an agent is working, in the pod inspector', () => {
       fireEvent.click(toggle);
       expect(screen.getByText('Wren 和 Kai 都改了 src/auth.ts。')).toBeInTheDocument();
       expect(screen.getByText('由 Ana 共享 · 3分钟前')).toBeInTheDocument();
+      // Read-aloud punctuation belongs to the locale: full-width brackets, no leading space.
+      expect(item('src/auth.ts')).toHaveTextContent(/^src\/auth\.ts（Kai 也改了这个文件）$/);
     } finally {
       await i18n.changeLanguage('en');
     }
