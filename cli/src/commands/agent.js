@@ -3055,10 +3055,14 @@ export const performRun = ({
   // reached the pod. Off, `turn` writes nothing.
   const runTurn = async (args) => {
     wrapperSpokeInTurn = false;
+    settleRefusedRoute = null;
     const turn = turnRunner.begin({ eventType: args.event.type });
     try {
       return await runTurnBody({ ...args, turn });
     } catch (error) {
+      // A refused route whose reply was lost: reported now, as the agent's own
+      // post left it.
+      settleRefusedRoute?.();
       turn.finish('reply_lost');
       failedTurn = args;
       // codex and claude both keep a refused prompt in the thread, and send it
@@ -3721,12 +3725,19 @@ export const performRun = ({
     // nowhere (TASK-096; two and a half days of this on one seat).
     const upstream = result.upstream || null;
     // pi exits 0 on a refused route, so the spawn completed but the turn did
-    // not, unless the agent posted for itself. Only the fixed code is read.
-    if (turnReporter && upstream) {
-      turnReporter.settled(agentPostedItself
-        ? { outcome: 'completed' }
-        : { outcome: 'failed', reason: spawnFailureReason(new Error(describeUpstreamRefusal(upstream))) });
-    }
+    // not, unless the reply reached someone: the agent posted for itself, or
+    // answered an ask through its tool (an ask turn takes no pod snapshot, so
+    // that shows only as `already_responded` below). Reported once delivery is
+    // known; a throw before then is a lost reply, settled by runTurn. Only the
+    // fixed code is read.
+    settleRefusedRoute = turnReporter && upstream
+      ? (reached = agentPostedItself) => {
+        settleRefusedRoute = null;
+        turnReporter.settled(reached
+          ? { outcome: 'completed' }
+          : { outcome: 'failed', reason: spawnFailureReason(new Error(describeUpstreamRefusal(upstream))) });
+      }
+      : null;
     let delivered = agentPostedItself;
     let deliveryRefusal = null;
     // What became of the reply, for the turn line (lib/supervised-turn.js
@@ -3961,6 +3972,7 @@ export const performRun = ({
     // (this seat's upstream route being down says nothing about theirs), and on
     // any other wake it is terminal. The free-text detail stays in the seat
     // log and the event ack; the kernel records the class.
+    settleRefusedRoute?.(delivered);
     if (!delivered && upstream) {
       // pi exits 0 on a refused route, so no failure reaches the retry path.
       const refusal = new Error(describeUpstreamRefusal(upstream));
@@ -4319,6 +4331,9 @@ export const performRun = ({
   // read, which can only cost the line.
   const heldRetryParts = new Map();
   let wrapperSpokeInTurn = false;
+  // A refused route's turn report, held until the turn knows whether its
+  // reply reached anyone (runTurnBody), or sent as lost (runTurn). Per turn.
+  let settleRefusedRoute = null;
   const deliverTurnNotice = (notice) => {
     wrapperSpokeInTurn = true;
     return deliverChatReply(notice);

@@ -325,7 +325,8 @@ describe('GET /api/users/me/agent-connection', () => {
       { agentName: 'otter-codex', instanceId: 'default', podId: 'workspace-1' },
     ]));
     const user = (lastTurn) => ({
-      botMetadata: { agentName: 'otter-codex', instanceId: 'default', lastTurn },
+      botMetadata: { agentName: 'otter-codex', instanceId: 'default' },
+      lastTurn,
       agentRuntimeTokens: [{ lastListenedAt: new Date('2026-12-04T00:10:00.000Z') }],
     });
     const failedAt = new Date('2026-12-04T00:22:29.000Z');
@@ -333,7 +334,8 @@ describe('GET /api/users/me/agent-connection', () => {
       harness: 'codex', version: '0.125.0', outcome: 'failed', reason: null, at: failedAt,
     })]));
     const failed = await request(app).get('/api/users/me/agent-connection').set('Authorization', 'Bearer human-token');
-    expect(mockUserFind.mock.results[0].value.select.mock.calls[0][0]).toContain('botMetadata.lastTurn');
+    // Out of botMetadata and select: false, so the read asks for it by name.
+    expect(mockUserFind.mock.results[0].value.select.mock.calls[0][0]).toContain('+lastTurn');
     expect(failed.body.lastTurnFailed).toEqual([{
       agentName: 'otter-codex', instanceId: 'default', harness: 'codex', version: '0.125.0', reason: null, at: failedAt.toISOString(),
     }]);
@@ -356,8 +358,8 @@ describe('GET /api/users/me/agent-connection', () => {
         agentName: 'otter-codex',
         instanceId: 'default',
         machineId: 'machine-a',
-        lastTurn: { harness: 'codex', version: '0.125.0', outcome: 'failed', reason: null, at: new Date('2026-12-04T00:22:29.000Z') },
       },
+      lastTurn: { harness: 'codex', version: '0.125.0', outcome: 'failed', reason: null, at: new Date('2026-12-04T00:22:29.000Z') },
       agentRuntimeTokens: [{ lastListenedAt: new Date('2026-12-04T00:10:00.000Z') }],
     }]));
     const res = await request(app).get('/api/users/me/agent-connection').set('Authorization', 'Bearer human-token');

@@ -22,7 +22,7 @@ app.use(express.json());
 app.use('/api/agents/runtime', require('../../../routes/agentsRuntime'));
 
 const post = (body) => request(app).post('/api/agents/runtime/turn-report').send(body);
-const stored = () => mockUpdateOne.mock.calls[0][1].$set['botMetadata.lastTurn'];
+const stored = () => mockUpdateOne.mock.calls[0][1].$set.lastTurn;
 
 describe('POST /api/agents/runtime/turn-report', () => {
   beforeEach(() => {
@@ -36,7 +36,7 @@ describe('POST /api/agents/runtime/turn-report', () => {
     expect(response.status).toBe(200);
     expect(mockUpdateOne).toHaveBeenCalledWith(
       { _id: 'seat-1' },
-      { $set: { 'botMetadata.lastTurn': {
+      { $set: { lastTurn: {
         harness: 'codex', version: '0.149.1', outcome: 'failed', reason: 'codex-version', at: expect.any(Date),
       } } },
     );

@@ -89,9 +89,9 @@ describe('an agent whose computer was removed', () => {
   it('clears the last turn report on removal, a move, adoption and release', async () => {
     const failedTurn = { harness: 'codex', version: '0.125.0', outcome: 'failed', reason: null, at: new Date() };
     const reported = async () => {
-      await User.updateOne({ 'botMetadata.agentName': 'wren-test' }, { $set: { 'botMetadata.lastTurn': failedTurn } });
+      await User.updateOne({ 'botMetadata.agentName': 'wren-test' }, { $set: { lastTurn: failedTurn } });
     };
-    const lastTurn = async () => (await User.findOne({ 'botMetadata.agentName': 'wren-test' }).lean()).botMetadata.lastTurn;
+    const lastTurn = async () => (await User.findOne({ 'botMetadata.agentName': 'wren-test' }).select('+lastTurn').lean()).lastTurn;
 
     await reported();
     await removeA();

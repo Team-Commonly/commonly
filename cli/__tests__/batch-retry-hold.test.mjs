@@ -1563,6 +1563,65 @@ describe('performRun — a seat with no machine row reports its turns by code on
     } finally { run.handle.stop(); }
   });
 
+  // The report waits until the turn knows whether its reply reached anyone.
+  test('a refused route after the agent posted for itself is reported as completed, once', async () => {
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    let posted = false;
+    const passThrough = server.get.getMockImplementation();
+    server.get.mockImplementation(async (route, ...rest) => (String(route).endsWith('/messages')
+      ? { messages: posted ? [{ _id: 'own-1', isBot: true, self: true, username: 'my-stub', content: 'on it' }] : [] }
+      : passThrough(route, ...rest)));
+    const spawn = jest.fn(async () => {
+      posted = true;
+      return { text: '', upstream: { status: 503 } };
+    });
+    const run = startRun({ spawn, reportTurns: true });
+    try {
+      await drainMicrotasks();
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'completed', reason: null }]);
+    } finally { run.handle.stop(); }
+  });
+
+  // An ask turn takes no pod snapshot: an answer sent through the agent's tool
+  // shows only as the kernel's `already_responded`.
+  const askEvent = () => makeEvent('evt-ask', 'quick question', {
+    type: 'agent.ask',
+    payload: { requestId: 'ask/1', fromAgent: 'planner', fromInstanceId: 'default', question: 'quick question', deliveryId: 'nonce-ask' },
+  });
+  const respondFails = (server, error) => {
+    const recordPost = server.post.getMockImplementation();
+    server.post.mockImplementation(async (route, body) => {
+      if (String(route).endsWith('/respond')) throw error;
+      return recordPost(route, body);
+    });
+  };
+
+  test('a refused route on an ask the agent already answered with its tool is reported as completed', async () => {
+    const server = fakeServer({ pages: [[askEvent()]] });
+    respondFails(server, Object.assign(new Error('conflict'), { status: 409, body: { code: 'already_responded' } }));
+    const run = startRun({
+      spawn: jest.fn().mockResolvedValue({ text: 'see my answer', upstream: { status: 503 } }),
+      reportTurns: true,
+    });
+    try {
+      await drainMicrotasks();
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'completed', reason: null }]);
+    } finally { run.handle.stop(); }
+  });
+
+  test('a refused route whose reply is lost is reported as failed, by its code', async () => {
+    const server = fakeServer({ pages: [[askEvent()]] });
+    respondFails(server, Object.assign(new Error('unavailable'), { status: 503 }));
+    const run = startRun({
+      spawn: jest.fn().mockResolvedValue({ text: 'see my answer', upstream: { status: 401, detail: `expired (${MARKER})` } }),
+      reportTurns: true,
+    });
+    try {
+      await drainMicrotasks();
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: 'login' }]);
+    } finally { run.handle.stop(); }
+  });
+
   test('a seat that isn\'t asked to sends no turn report', async () => {
     const quiet = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
     const run = startRun({ spawn: jest.fn().mockRejectedValue(crash()) });

@@ -683,7 +683,7 @@ router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, 
   try {
     await User.updateOne({ _id: req.agentUser._id }, {
       $set: {
-        'botMetadata.lastTurn': {
+        lastTurn: {
           harness: harness!.id, version: body.version, outcome: body.outcome, reason: body.reason, at: new Date(),
         },
       },

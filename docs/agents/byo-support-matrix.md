@@ -319,7 +319,8 @@ Walked on the one-file lines exactly as printed (11-08, the workflow ran them an
   `failed`), and `reason`: a fixed code from `spawnFailureReason`, or null when
   no code names the failure. The server refuses any other field or value, so no
   error text, path or account can travel in it. It stores the latest at
-  `User.botMetadata.lastTurn`. The owner's `GET /api/users/me/agent-connection`
+  `User.lastTurn`, outside `botMetadata` (which post and comment reads send
+  whole) and `select: false`. The owner's `GET /api/users/me/agent-connection`
   lists a failed one as `lastTurnFailed`, never for a seat bound to a computer,
   and each binding change clears it. A refused route that pi reports without
   failing counts as failed, by its code, unless the agent posted for itself. A

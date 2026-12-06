@@ -51,15 +51,20 @@ export const createTurnReporter = ({ client, harness, detect, now = () => Date.n
     };
     const key = JSON.stringify(body);
     const at = now();
-    if (last?.key === key && (outcome !== 'failed' || at - last.at < TURN_REPORT_REFRESH_MS)) return false;
-    last = { key, at };
+    if (last?.key === key
+      && (last.refused || outcome !== 'failed' || at - last.at < TURN_REPORT_REFRESH_MS)) return false;
+    const sent = { key, at, refused: false };
+    last = sent;
     try {
       await client.post('/api/agents/runtime/turn-report', body);
       return true;
     } catch (error) {
       if (error?.status === 404) unsupported = true;
+      // The server would refuse the same body again, so it isn't resent,
+      // not even at the refresh.
+      else if (refusedForGood(error?.status)) sent.refused = true;
       // A failure is sent again at the refresh anyway.
-      else if (outcome !== 'failed' && !refusedForGood(error?.status)) last = null;
+      else if (outcome !== 'failed') last = null;
       return false;
     }
   };

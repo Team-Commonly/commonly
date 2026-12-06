@@ -88,6 +88,28 @@ describe('createTurnReporter', () => {
     expect(post).toHaveBeenCalledTimes(1);
   });
 
+  // A failure is sent again at the refresh, but not one the server refused for
+  // good: it would refuse the same body again. A retryable answer still is.
+  test('a failed state the server refused is not sent again, even after the refresh', async () => {
+    const post = jest.fn().mockRejectedValue(Object.assign(new Error('Forbidden'), { status: 403 }));
+    const { report, advance } = reporter({ post });
+    await report.settled({ outcome: 'failed', reason: 'login' });
+    advance(TURN_REPORT_REFRESH_MS);
+    await report.settled({ outcome: 'failed', reason: 'login' });
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  test('a failed state that met a rate limit is sent again at the refresh', async () => {
+    const post = jest.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('Too Many Requests'), { status: 429 }))
+      .mockResolvedValue({ recorded: true });
+    const { report, advance } = reporter({ post });
+    await report.settled({ outcome: 'failed', reason: 'login' });
+    advance(TURN_REPORT_REFRESH_MS);
+    await expect(report.settled({ outcome: 'failed', reason: 'login' })).resolves.toBe(true);
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
   test('an instance with no such route gets no more reports', async () => {
     const post = jest.fn().mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 }));
     const { report, advance } = reporter({ post });

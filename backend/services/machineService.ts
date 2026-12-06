@@ -455,7 +455,7 @@ export async function removeMachine({
     { 'botMetadata.machineId': machine.machineId },
     // A turn report is from a seat with no machine row: the last one, if any,
     // is from before this binding.
-    { $set: { 'botMetadata.machineId': null, removedMachine: { name: machine.name, at: new Date() }, 'botMetadata.lastTurn': null } },
+    { $set: { 'botMetadata.machineId': null, removedMachine: { name: machine.name, at: new Date() }, lastTurn: null } },
     { strict: false },
   );
   await Machine.deleteOne({ _id: machine._id });
