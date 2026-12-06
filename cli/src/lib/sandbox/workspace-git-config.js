@@ -246,7 +246,7 @@ const execFileResult = (error, stdout, stderr) => {
     ...(exited ? {} : { error }),
   };
 };
-const execFileRun = (file, argv, options) => new Promise((done) => {
+export const execFileRun = (file, argv, options) => new Promise((done) => {
   childProcess.execFile(file, argv, options, (error, stdout, stderr) => done(execFileResult(error, stdout, stderr)));
 });
 

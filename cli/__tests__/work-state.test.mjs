@@ -7,7 +7,7 @@
 import { jest } from '@jest/globals';
 import { spawnSync } from 'child_process';
 import {
-  existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, utimesSync,
+  existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync,
   writeFileSync, chmodSync,
 } from 'fs';
 import { tmpdir } from 'os';
@@ -97,6 +97,10 @@ describe('the origin URL, by allowlist', () => {
     ['a relative path', '../app'],
     ['a home path', '~/app'],
     ['a Windows path', 'C:\\Users\\someone\\app'],
+    ['a Windows path with forward slashes', 'C:/Users/alice/projects/app'],
+    ['a lower-case drive', 'd:/work/team/app'],
+    ['a malformed escape', 'https://github.com/team/app%zz'],
+    ['a repo past 256 characters', `https://github.com/team/${'a'.repeat(260)}`],
     ['a host alone', 'https://github.com/team'],
     ['dot-only segments', 'https://github.com/../app'],
     ['an empty value', ''],
@@ -149,11 +153,25 @@ describe('reading a workspace (outside a sandbox)', () => {
     });
   });
 
+  // The server's report always has both path fields, so branch mode sends
+  // them empty: a report without them would be refused, and the refusal clears.
   test('under branch mode, no path is read or sent', async () => {
-    const result = await read(workspace(), { mode: 'branch' });
-    expect(result.work).toEqual(expect.objectContaining({ branch: 'feature/login', untrackedCount: 2 }));
-    expect(result.work).not.toHaveProperty('paths');
-    expect(result.work).not.toHaveProperty('pathsTruncated');
+    const dir = workspace();
+    const result = await read(dir, { mode: 'branch' });
+    expect(result.work).toEqual({
+      repo: 'github.com/team/app', branch: 'feature/login', headSha: git(dir, 'rev-parse', 'HEAD'),
+      untrackedCount: 2, paths: [], pathsTruncated: false,
+    });
+  });
+
+  test('a branch name git allows but the server would refuse is sent as null', async () => {
+    const dir = workspace();
+    // Past 256 in all, with every folder name short enough for the file system.
+    const long = `feature/${'x'.repeat(100)}/${'y'.repeat(100)}/${'z'.repeat(60)}`;
+    git(dir, 'checkout', '-q', '-b', long);
+    const { work } = await read(dir);
+    expect(work.branch).toBeNull();
+    expect(work.headSha).toBe(git(dir, 'rev-parse', 'HEAD'));
   });
 
   test('a missing merge base falls through to the next, and with none only local changes are sent', async () => {
@@ -265,6 +283,15 @@ describe('reading a workspace inside the sandbox', () => {
     })).toEqual({ skip: expect.stringMatching(/origin/) });
   });
 
+  test('with no git given, the sandbox runs git by its absolute path', async () => {
+    const wrap = jest.fn((argv) => argv);
+    const result = await read(workspace(), { confined: true, wrap, platform: 'darwin' });
+    expect(result.work).toBeDefined();
+    const [[argv, options]] = wrap.mock.calls;
+    expect(argv[0]).toMatch(/^\//);
+    expect(options.executablePath).toBe(argv[0]);
+  });
+
   const onMac = process.platform === 'darwin' ? test : test.skip;
   onMac('a clean filter run by the sandboxed read cannot write the workspace', async () => {
     const dir = workspace();
@@ -371,6 +398,9 @@ describe('the sharing list a seat reads', () => {
     writeFileSync(file, '{not json');
     expect(loadWorkSharing('wren', { home })).toEqual({});
     expect(loadWorkSharing('nobody', { home })).toEqual({});
+    saveWorkSharing('wren', { a: 'branch' }, { home });
+    expect(loadWorkSharing('wren', { home })).toEqual({ a: 'branch' });
+    expect(readdirSync(join(home, '.commonly', 'work-sharing'))).toEqual(['wren.json']);
   });
 
   test('refuses a seat key that is not a plain file name', () => {

@@ -25,8 +25,9 @@
  * sends a clear (`work: null`), so a stale record doesn't outlive its repo.
  */
 import {
-  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from 'fs';
+import { realpath } from 'fs/promises';
 import { homedir, tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { effectiveSandboxTrust } from './environment.js';
@@ -40,16 +41,33 @@ const loadGitModules = () => {
     import('./git-readonly.js'),
     import('./sandbox/seatbelt.js'),
     import('./sandbox/workspace-git-config.js'),
-    import('./workspace-git.js'),
-  ]).then(([gitReadonly, seatbelt, gitConfig, workspaceGit]) => ({
+  ]).then(([gitReadonly, seatbelt, gitConfig]) => ({
     readOriginUrl: gitReadonly.readOriginUrl,
     readonlyGitEnv: gitReadonly.readonlyGitEnv,
     runReadonlyGit: gitReadonly.runReadonlyGit,
     wrapArgvWithSeatbelt: seatbelt.wrapArgvWithSeatbelt,
     codeRunningGitSetupAsync: gitConfig.codeRunningGitSetupAsync,
-    resolveRealGit: workspaceGit.resolveRealGit,
+    execFileRun: gitConfig.execFileRun,
   }));
   return gitModules;
+};
+
+// The git binary itself, as an absolute path: `git --exec-path` holds the real
+// one. Outside a sandbox a bare `git` would be looked up on PATH with the
+// workspace as cwd; inside one, macOS's /usr/bin/git shim fails. Resolved once
+// per process, without blocking, and only after a successful answer.
+let realGit = null;
+const resolveGitBinary = async (execFileRun) => {
+  if (realGit) return realGit;
+  const result = await execFileRun('git', ['--exec-path'], { encoding: 'utf8', timeout: 2000, windowsHide: true });
+  const execDir = result?.status === 0 ? String(result.stdout || '').trim() : '';
+  if (!execDir) return null;
+  try {
+    realGit = await realpath(join(execDir, process.platform === 'win32' ? 'git.exe' : 'git'));
+  } catch {
+    return null;
+  }
+  return realGit;
 };
 
 export const WORK_HARNESSES = Object.freeze(['claude', 'codex']);
@@ -63,6 +81,7 @@ const TRUNCATION_TRAILER = /\n\[output truncated at \d+ characters[^\]]*\]$/;
 
 // ── The origin URL, by allowlist (§3) ───────────────────────────────────────
 const REPO = /^[a-z0-9.-]+(\/[A-Za-z0-9._-]+){2,}$/;
+const MAX_FIELD_CHARS = 256;
 const DOTS_ONLY = /^\.+$/;
 const URL_SCHEMES = new Set(['https:', 'http:', 'ssh:', 'git:']);
 const HELPER = /^[A-Za-z0-9+.-]*::/;
@@ -71,7 +90,8 @@ const SCP_LIKE = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/\/)(.+)$/;
 const repoFrom = (host, path) => {
   const name = String(path).replace(/^\/+/, '').replace(/\/+$/, '').replace(/\.git$/, '');
   const repo = `${String(host).toLowerCase()}/${name}`;
-  if (!REPO.test(repo) || repo.split('/').some((segment) => DOTS_ONLY.test(segment))) return null;
+  if (repo.length > MAX_FIELD_CHARS || !REPO.test(repo)) return null;
+  if (repo.split('/').some((segment) => DOTS_ONLY.test(segment))) return null;
   return repo;
 };
 
@@ -89,12 +109,15 @@ export const normalizeOriginUrl = (url) => {
     let parsed;
     try { parsed = new URL(value); } catch { return null; }
     if (!URL_SCHEMES.has(parsed.protocol) || !parsed.hostname) return null;
-    return repoFrom(parsed.hostname, decodeURIComponent(parsed.pathname));
+    let path;
+    try { path = decodeURIComponent(parsed.pathname); } catch { return null; }
+    return repoFrom(parsed.hostname, path);
   }
-  // scp-like `[user@]host:path`. A drive letter (`C:\…`) or a path with a
-  // backslash fails the repo shape, so it gives null too.
+  // scp-like `[user@]host:path`. A one-letter host is a Windows drive
+  // (`C:/Users/…`, git's own rule), so it's a local path, not a host.
   const scp = SCP_LIKE.exec(value);
   if (!scp || value.startsWith('/') || value.startsWith('.') || value.startsWith('~')) return null;
+  if (/^[A-Za-z]$/.test(scp[1])) return null;
   return repoFrom(scp[1], scp[2]);
 };
 
@@ -177,6 +200,15 @@ export const parseStatusV2 = (text) => {
   };
 };
 
+// What the server takes as a branch (agentWorkState.ts): a git ref name, at
+// most 256 characters, no control characters. Git allows a longer one, so such
+// a branch is sent as null rather than making the server drop the report.
+const NOT_IN_A_REF = /[\s~^:?*[\\]|\.\.|@\{|\/\/|^[-/.]|[/.]$|\.lock$/;
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f]/;
+const sendableBranch = (branch) => (typeof branch === 'string' && branch.length <= MAX_FIELD_CHARS
+  && !CONTROL.test(branch) && !NOT_IN_A_REF.test(branch) ? branch : null);
+
 const parseNameOnly = (text) => {
   const { fields, truncated } = nulFields(String(text || ''));
   return { paths: fields.filter(Boolean), truncated };
@@ -238,19 +270,18 @@ const readWorkStateInner = async ({
   root, mode, confined, git, baseEnv, deadline, wrap: wrapOverride, checkSetup: checkOverride, platform,
 }) => {
   const {
-    readOriginUrl, readonlyGitEnv, runReadonlyGit, wrapArgvWithSeatbelt, codeRunningGitSetupAsync, resolveRealGit,
+    readOriginUrl, readonlyGitEnv, runReadonlyGit, wrapArgvWithSeatbelt, codeRunningGitSetupAsync, execFileRun,
   } = await loadGitModules();
   const wrap = wrapOverride || wrapArgvWithSeatbelt;
   const checkSetup = checkOverride || codeRunningGitSetupAsync;
   const workspace = resolve(root);
-  let gitBinary = git;
   let stateDir = null;
   let wrapCall = null;
   try {
+    if (confined && platform !== 'darwin') return { skip: 'no sandboxed git on this system yet' };
+    const gitBinary = git || await resolveGitBinary(execFileRun);
+    if (!gitBinary) return { skip: 'git is not installed' };
     if (confined) {
-      if (platform !== 'darwin') return { skip: 'no sandboxed git on this system yet' };
-      gitBinary = gitBinary || resolveRealGit();
-      if (!gitBinary) return { skip: 'git is not installed' };
       stateDir = mkdtempSync(join(tmpdir(), 'commonly-work-state-'));
       wrapCall = (argv) => wrap(argv, {
         workspacePath: workspace,
@@ -263,7 +294,6 @@ const readWorkStateInner = async ({
       });
       if (!existsSync(join(workspace, '.git'))) return { work: null };
     } else {
-      gitBinary = gitBinary || 'git';
       const plain = plainGitFolder(workspace);
       if (plain === null) return { work: null };
       if (!plain) return { skip: '.git at the workspace root is not a plain folder' };
@@ -289,11 +319,13 @@ const readWorkStateInner = async ({
     if (!origin.ok) return { skip: 'git did not say what the origin is' };
     const work = {
       repo: normalizeOriginUrl(origin.url),
-      branch: parsed.branch,
+      branch: sendableBranch(parsed.branch),
       headSha: parsed.headSha,
       untrackedCount: parsed.untrackedCount,
     };
-    if (mode !== 'files') return { work };
+    // The server's report always carries the two path fields; under `branch`
+    // they're empty, and the server stores none either way.
+    if (mode !== 'files') return { work: { ...work, paths: [], pathsTruncated: false } };
 
     let committed = { paths: [], truncated: false };
     if (parsed.headSha) {
@@ -386,11 +418,16 @@ const workSharingFile = (key, home) => {
 export const onlyModes = (map) => Object.fromEntries(Object.entries(map && typeof map === 'object' && !Array.isArray(map) ? map : {})
   .filter(([podId, mode]) => /^[A-Za-z0-9]{1,64}$/.test(podId) && isWorkMode(mode)));
 
+// Written to a temporary name and renamed into place, so a seat reading at
+// the same moment sees the old list or the new one, never half of one.
 export const saveWorkSharing = (key, map, { home = homedir() } = {}) => {
   const file = workSharingFile(key, home);
   mkdirSync(workSharingDir(home), { recursive: true, mode: 0o700 });
-  writeFileSync(file, JSON.stringify(onlyModes(map)), { encoding: 'utf8', mode: 0o600 });
-  chmodSync(file, 0o600);
+  chmodSync(workSharingDir(home), 0o700);
+  const temporary = `${file}.${process.pid}.tmp`;
+  writeFileSync(temporary, JSON.stringify(onlyModes(map)), { encoding: 'utf8', mode: 0o600 });
+  chmodSync(temporary, 0o600);
+  renameSync(temporary, file);
 };
 
 export const loadWorkSharing = (key, { home = homedir() } = {}) => {
