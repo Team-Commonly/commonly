@@ -3395,7 +3395,7 @@
     "reasonCredentialRejected": "服务商拒绝了该凭据",
     "reasonRefreshUnreachable": "无法刷新凭据",
     "reasonConnectionError": "服务商拒绝刷新凭据",
-    "reasonCredentialRefreshing": "另一个调用正在刷新凭据",
+    "reasonCredentialRefreshing": "另一次调用正在刷新凭据",
     "reasonClientUnavailable": "需要本实例的管理员修复连接器设置",
     "reasonProviderError": "服务商返回了错误",
     "reasonProviderUnreachable": "无法连接服务商",

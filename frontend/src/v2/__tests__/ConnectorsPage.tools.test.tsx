@@ -495,7 +495,7 @@ describe('Connectors page: tools', () => {
   const CREDENTIAL_FAILURE_LABELS = [
     ['client_unavailable', 'whoever runs this Commonly instance needs to fix its connector settings', '需要本实例的管理员修复连接器设置'],
     ['connection_error', 'the provider refused to refresh the credential', '服务商拒绝刷新凭据'],
-    ['credential_refreshing', 'another call was refreshing the credential', '另一个调用正在刷新凭据'],
+    ['credential_refreshing', 'another call was refreshing the credential', '另一次调用正在刷新凭据'],
   ];
   it.each([['en', 1], ['zh-CN', 2]])('F689: every credential failure reads as words, in %s', async (language, column) => {
     await i18nReady;
