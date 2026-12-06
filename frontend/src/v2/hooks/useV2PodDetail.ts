@@ -128,6 +128,8 @@ export interface V2Message {
     actionType?: string;
     summary?: string;
     params?: Record<string, unknown>;
+    /** kind 'kernel-line': the key of a platform stop line, read with `params` (F704). */
+    line?: string;
     status?: string;
     decision?: string;
     ownerUserId?: string;

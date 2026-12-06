@@ -167,8 +167,10 @@ const spent = (usd, extra = {}) => AgentRun.create({
   turns: [{ turnIndex: 0, model: MODEL, promptTokens: promptFor(usd), completionTokens: 0, totalTokens: promptFor(usd) }],
   ...extra,
 });
-const agentPosts = async () => (await Message.find({ podId: pod._id, userId: seat._id }).sort({ createdAt: 1 }).lean())
-  .map((m) => m.content);
+const agentMessages = () => Message.find({ podId: pod._id, userId: seat._id }).sort({ createdAt: 1 }).lean();
+const agentPosts = async () => (await agentMessages()).map((m) => m.content);
+// F704: the stored key each line is shown by in the app's language.
+const agentPostKeys = async () => (await agentMessages()).map((m) => m.payload?.line ?? null);
 const capRows = () => AttentionItem.find({ 'source.type': 'spend_cap' }).lean();
 // Fakes Date only; the model server and Mongo keep real timers.
 const fakeDateOnly = (now) => jest.useFakeTimers({
@@ -200,6 +202,7 @@ describe('before a run', () => {
     expect(result).toMatchObject({ status: 'failed', errorKind: 'spend_cap' });
     expect(requests).toHaveLength(0);
     expect(await agentPosts()).toEqual([SPEND_CAP_LINE]);
+    expect(await agentPostKeys()).toEqual(['spendCap']);
     const rows = await capRows();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ kind: 'blocked', status: 'open', podName: 'Spend cap test', actorName: 'Ledger' });
@@ -764,6 +767,7 @@ describe('during a run', () => {
     expect(result).toMatchObject({ status: 'failed', errorKind: 'spend_cap_check_failed' });
     expect(requests).toHaveLength(1);
     expect(await agentPosts()).toEqual(['First half of the week.', STOPPED_PARTWAY_LINE]);
+    expect(await agentPostKeys()).toEqual([null, 'stoppedPartway']);
     // Something was posted, so the turn still counts.
     expect((await AgentRun.findById(result.runId).lean()).metered).not.toBe(false);
   });
