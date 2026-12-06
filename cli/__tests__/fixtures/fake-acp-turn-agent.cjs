@@ -20,6 +20,8 @@
 //     { stop: 'end_turn' }          answer the prompt with this stopReason
 //     { hang: true }                wait for session/cancel
 //     { exit: 4 }                   exit with this code
+//     { stderr: 'text' }            write to stderr, wait until it is out, then pause
+//     { stderrHex: 'e282' }         the same with raw bytes (to split a character)
 //   onCancel          what to do once session/cancel arrives during a hang:
 //     { permission: [options], stop: 'cancelled' } (default { stop: 'cancelled' });
 //     { ignore: true } answers nothing.
@@ -73,6 +75,10 @@ const runPrompt = async (id, params) => {
       record({ permissionReply: reply });
     } else if (step.ask) {
       record({ askReply: { method: step.ask, reply: await askClient(step.ask, { sessionId, path: '/etc/hosts' }) } });
+    } else if (step.stderr !== undefined || step.stderrHex !== undefined) {
+      const bytes = step.stderrHex !== undefined ? Buffer.from(step.stderrHex, 'hex') : Buffer.from(step.stderr);
+      await new Promise((resolve) => { process.stderr.write(bytes, resolve); });
+      await new Promise((resolve) => { setTimeout(resolve, 40); });
     } else if (step.exit !== undefined) {
       process.exit(step.exit);
     } else if (step.hang) {

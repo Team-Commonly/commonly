@@ -375,7 +375,9 @@ export const createDaemonSupervisor = ({
       let adapterChanged = false;
       let nextAdapter = existing.adapter;
       if (declaredAdapter) {
-        const detectedAdapter = await resolveAdapter(row.runtime || null);
+        // The seat's local record carries what only this host knows, such as
+        // acp's `acp.command`, which the server never holds.
+        const detectedAdapter = await resolveAdapter(row.runtime || null, existing.environment || null);
         // resolveAdapterForRuntime historically probes fallbacks when a
         // declared adapter is absent. A configuration edit must never accept
         // that fallback: it would report claude while running codex (or vice

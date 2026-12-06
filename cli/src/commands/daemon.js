@@ -391,12 +391,16 @@ export const unregisterDaemonMachine = async ({
 // know (same reasoning as `agent run`'s env bootstrap). A server-declared
 // preference is honored when that CLI is installed; otherwise probe only the
 // established fallbacks. OpenCode must be named explicitly in runtime.adapter.
-export const resolveAdapterForRuntime = async (runtime, registry = { getAdapter }) => {
+// An adapter whose program is named by the seat's own host-local environment
+// (acp's `acp.command`) says so with `detectNeedsEnvironment` and is detected
+// against that environment; every other detect() takes no argument (claude's
+// and codex's read one as test seams).
+export const resolveAdapterForRuntime = async (runtime, registry = { getAdapter }, { environment = null } = {}) => {
   const candidates = [runtime?.adapter, 'claude', 'codex'].filter(Boolean);
   for (const name of candidates) {
     const adapter = registry.getAdapter(name);
     // eslint-disable-next-line no-await-in-loop
-    if (adapter && await adapter.detect()) return name;
+    if (adapter && await (adapter.detectNeedsEnvironment ? adapter.detect(environment) : adapter.detect())) return name;
   }
   return null;
 };
@@ -872,7 +876,7 @@ Examples:
           saveToken: saveAgentToken,
           machineReport: daemonMachineReport,
           runtimeInventory,
-          resolveAdapter: (runtime) => resolveAdapterForRuntime(runtime),
+          resolveAdapter: (runtime, environment) => resolveAdapterForRuntime(runtime, undefined, { environment }),
           log: stampLog,
           persistState: (seats) => saveDaemonState({
             machineName: record.machineName,

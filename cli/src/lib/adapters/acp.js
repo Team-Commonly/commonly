@@ -211,7 +211,16 @@ const runTurn = async ({
   child, cwd, mcpServers, promptText, timeoutMs, cancelGraceMs, log, warn, credentials, permissionPolicy,
 }) => {
   let stderr = '';
-  child.stderr?.on('data', (chunk) => { stderr = (stderr + chunk.toString()).slice(-STDERR_TAIL_CHARS); });
+  // Decoded as a stream, so a character split across two chunks stays whole.
+  child.stderr?.setEncoding?.('utf8');
+  // Scrubbed before it is cut: a value cut through can't be matched later,
+  // and its surviving part would reach the error. What is kept runs past the
+  // tail by the longest credential, so one split across chunks is still whole
+  // when its end arrives, even one longer than the tail.
+  const stderrKeep = STDERR_TAIL_CHARS + Math.max(0, ...credentials.map((value) => String(value).length));
+  child.stderr?.on('data', (chunk) => {
+    stderr = redactKnownCredentials(stderr + String(chunk), credentials).slice(-stderrKeep);
+  });
   // Text the agent chose (a protocol version, an auth method id, a stop
   // reason) can echo a key it was given. It is scrubbed before clamp cuts
   // it, so a long key can't leave its first characters behind.
@@ -268,7 +277,7 @@ const runTurn = async ({
     if (err?.code !== 'ACP_CLOSED') return err;
     if (spawnError) return new Error(`acp adapter: the agent could not start (${spawnError.code || spawnError.name})`);
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, EXIT_WAIT_MS).unref?.())]);
-    return adapterFailure('acp', stderr.trim() || 'the agent closed its connection mid-turn', {
+    return adapterFailure('acp', stderr.slice(-STDERR_TAIL_CHARS).trim() || 'the agent closed its connection mid-turn', {
       credentials, exitCode: exitInfo ? exitInfo.code : null, limit: 500,
       ...(exitInfo?.signal ? { signal: exitInfo.signal } : {}),
     });
@@ -398,6 +407,10 @@ export default {
     if (!validation.ok) throw new Error(validation.errors.join('; '));
     return validateAcpSpec(env.acp);
   },
+
+  // The agent's program is named by the seat's host-local `acp.command`, so
+  // the daemon's resolver detects it against the seat's own record.
+  detectNeedsEnvironment: true,
 
   async detect(environment) {
     if (!environment?.acp) return null;

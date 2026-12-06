@@ -463,6 +463,49 @@ describe('acp adapter: a turn', () => {
     }
   });
 
+  // The tail is scrubbed before it is cut, so a key the cut runs through
+  // can't leave its surviving part in the error (CodeRabbit on #4396).
+  test('a key in stderr that the tail cut runs through leaves no part of it in the error', async () => {
+    const secret = 'pk-live-SECRET-provider-value-0123456789-and-then-some-more-characters';
+    const turn = await runTurn({
+      steps: [{ stderr: secret }, { stderr: 'x'.repeat(8123) }, { exit: 5 }],
+    }, {
+      env: { PATH: process.env.PATH, HOME: root, FAKE_PROVIDER_KEY: secret },
+      environment: {
+        acp: { command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')], passEnv: ['FAKE_PROVIDER_KEY'] },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure?.message).toMatch(/exited with code 5/);
+    expect(turn.failure.message).not.toContain(secret.slice(8, 24));
+    expect(turn.allLogs.join('\n')).not.toContain(secret.slice(8, 24));
+    expectNoLeftovers(turn);
+  });
+
+  test('a key longer than the tail, split across stderr writes, leaves no part of it in the error', async () => {
+    const secret = `pk-live-${'0123456789abcdef'.repeat(560)}`;
+    const turn = await runTurn({
+      steps: [{ stderr: secret.slice(0, 8500) }, { stderr: secret.slice(8500) }, { exit: 7 }],
+    }, {
+      env: { PATH: process.env.PATH, HOME: root, FAKE_PROVIDER_KEY: secret },
+      environment: {
+        acp: { command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')], passEnv: ['FAKE_PROVIDER_KEY'] },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure?.message).toMatch(/exited with code 7/);
+    expect(turn.failure.message).not.toMatch(/(0123456789abcdef){2}/);
+    expectNoLeftovers(turn);
+  });
+
+  test('a character split across two stderr writes reaches the error whole', async () => {
+    const turn = await runTurn({ steps: [{ stderrHex: 'e282' }, { stderrHex: 'ac' }, { exit: 6 }] });
+    expect(turn.failure?.message).toMatch(/exited with code 6/);
+    expect(turn.failure.message).toContain('€');
+    expect(turn.failure.message).not.toContain('�');
+    expectNoLeftovers(turn);
+  });
+
   const alive = (pid) => {
     try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
   };
