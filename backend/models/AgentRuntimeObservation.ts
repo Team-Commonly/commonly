@@ -31,6 +31,12 @@ const work = new Schema({
   // is still bound to it.
   machineId: { type: String, default: null },
   receivedAt: { type: Date, required: true },
+  // The consent it was written under (the installation's workSharing.grantId):
+  // the record shows only while that grant is the current one, so no record
+  // outlives a change of mode, an uninstall or a reinstall.
+  grantId: { type: Schema.Types.ObjectId, default: null },
+  // This write's own id, so the report's cleanup touches only its own record.
+  writeId: { type: Schema.Types.ObjectId, default: null },
 }, { _id: false });
 const schema = new Schema({
   agentUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true, unique: true },

@@ -25,6 +25,8 @@ const Pod = require('../../models/Pod');
 const User = require('../../models/User');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AgentIdentityService = require('../../services/agentIdentityService');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const DMService = require('../../services/dmService').default;
 
 const router = express.Router();
 const limiter = rateLimit({
@@ -68,9 +70,13 @@ router.get('/agents/:name/work-sharing', limiter, auth, async (req: express.Requ
       ...installationIdentityFilter(agentName, instanceId), status: 'active',
     }).collation(IDENTITY_COLLATION).select('podId workSharing')
       .lean() as Array<{ podId: unknown; workSharing?: { mode?: string } }>;
-    const pods: PodRow[] = await Pod.find({
+    const listed: PodRow[] = await Pod.find({
       _id: { $in: installations.map(({ podId }) => podId) }, members: (req as any).user.id,
     }).select('name type members publicRead communityListed joinPolicy').lean();
+    // The membership filter decides what is listed; canViewPod, the read gate
+    // every pod-scoped read goes through, has to agree as well.
+    const viewable = await Promise.all(listed.map((pod) => DMService.canViewPod((req as any).user.id, pod)));
+    const pods = listed.filter((_pod, index) => viewable[index] === true);
     const modeByPod = new Map(installations.map(({ podId, workSharing }) => (
       [String(podId), workSharing?.mode || 'off']
     )));
@@ -98,8 +104,10 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
 
     const installation = await AgentInstallation.findOne({
       ...installationIdentityFilter(agentName, instanceId), podId, status: 'active',
-    }).collation(IDENTITY_COLLATION).select('_id installGeneration')
-      .lean() as { _id: unknown; installGeneration?: number } | null;
+    }).collation(IDENTITY_COLLATION).select('_id installGeneration workSharing')
+      .lean() as {
+        _id: unknown; installGeneration?: number; workSharing?: { mode?: string; grantId?: unknown };
+      } | null;
     const pod: (PodRow & Record<string, unknown>) | null = await Pod.findById(podId)
       .select('name type members publicRead communityListed joinPolicy').lean();
     const userId = String((req as any).user.id);
@@ -117,30 +125,45 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     // A row from before the generation has none, and any later save can store
     // the default 0 without an uninstall (which always takes it to 1 or more),
     // so missing and 0 match each other.
+    //
+    // Every change of mode is a new grant (a new grantId), and a work record
+    // shows only under the grant it was written under. The same mode again
+    // keeps its grant, and that write is conditional on the grant it read, so
+    // it can't keep one that a change in between replaced.
     const generation = installation.installGeneration;
-    const written = await AgentInstallation.updateOne({
+    const current = installation.workSharing;
+    const keep = current?.mode === mode && current?.grantId ? current.grantId : null;
+    const writeConsent = (grantId: unknown, fence: Record<string, unknown>) => AgentInstallation.updateOne({
       _id: installation._id,
       status: 'active',
       installGeneration: generation ? generation : { $in: [null, 0] },
+      ...fence,
     }, {
-      $set: { workSharing: { mode, setBy: (req as any).user.id, setAt: new Date() } },
+      $set: { workSharing: { mode, setBy: (req as any).user.id, setAt: new Date(), grantId } },
     });
+    let written = keep ? await writeConsent(keep, { 'workSharing.grantId': keep }) : null;
+    if (!written?.matchedCount) written = await writeConsent(new mongoose.Types.ObjectId(), {});
     if (!written.matchedCount) return res.status(409).json({ code: 'work_sharing_install_changed' });
-    // Off hides at once, and so does narrowing: no report has to arrive first.
-    // The pod read also checks the mode, so a failure here still never shows
-    // what the owner just withdrew.
-    if (mode !== 'files') {
-      const bots = await User.find({
-        isBot: true,
-        'botMetadata.agentName': { $in: AgentIdentityService.identityNames(agentName) },
-        'botMetadata.instanceId': instanceId,
-      }).collation(IDENTITY_COLLATION).select('_id').lean();
-      if (bots.length) {
-        await AgentRuntimeObservation.updateMany(
-          { agentUserId: { $in: bots.map((bot: { _id: unknown }) => bot._id) }, 'work.podId': podId },
-          mode === 'off' ? { $unset: { work: 1 } } : { $unset: { 'work.paths': 1, 'work.pathsTruncated': 1 } },
-        );
-      }
+    // Then every record from an earlier grant goes at once, so nothing the
+    // owner withdrew stays stored and no report has to arrive first. The
+    // grant is read again just before, so the records written under the one
+    // standing now (this write's, or a change that landed while this one ran)
+    // stay. The pod read checks the grant as well, so a failure here never
+    // shows a withdrawn record.
+    const bots = await User.find({
+      isBot: true,
+      'botMetadata.agentName': { $in: AgentIdentityService.identityNames(agentName) },
+      'botMetadata.instanceId': instanceId,
+    }).collation(IDENTITY_COLLATION).select('_id').lean();
+    if (bots.length) {
+      const now = await AgentInstallation.findOne({ _id: installation._id, status: 'active' })
+        .select('workSharing').lean() as { workSharing?: { grantId?: unknown } } | null;
+      const standing = now?.workSharing?.grantId;
+      await AgentRuntimeObservation.updateMany({
+        agentUserId: { $in: bots.map((bot: { _id: unknown }) => bot._id) },
+        'work.podId': { $eq: podId },
+        ...(standing ? { 'work.grantId': { $ne: standing } } : {}),
+      }, { $unset: { work: 1 } });
     }
     const { eligible, ...shown } = describePod(pod);
     return res.json({ ...shown, mode, eligible });

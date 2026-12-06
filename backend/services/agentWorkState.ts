@@ -177,13 +177,15 @@ export const normalizeWorkReport = (raw: unknown): WorkReport | null => {
 };
 
 /**
- * The mode this agent's owner set for this pod, when a report for it may land:
- * the agent is installed (active) there, the mode is on, and the pod carries
- * work. Null means refuse (ADR-038 §4).
+ * The consent this agent's owner set for this pod, when a report for it may
+ * land: the agent is installed (active) there, the mode is on, and the pod
+ * carries work. Null means refuse (ADR-038 §4). `grantId` names this consent:
+ * it changes with every change of mode, so a report compares it before and
+ * after its write.
  */
 export const workSharingForReport = async (
   agentName: unknown, instanceId: unknown, podId: unknown,
-): Promise<'branch' | 'files' | null> => {
+): Promise<{ mode: 'branch' | 'files'; grantId: string | null } | null> => {
   // Only plain strings reach the queries. The route checks these as well, but
   // an operator object here would turn a lookup into a match-anything query.
   if (typeof agentName !== 'string' || !agentName || typeof instanceId !== 'string' || !instanceId
@@ -196,18 +198,20 @@ export const workSharingForReport = async (
       agentName: name, podId: podKey, status: 'active',
       ...(instance === 'default' ? { instanceId: { $in: ['default', null] } } : { instanceId: instance }),
     }).collation(IDENTITY_COLLATION).select('workSharing')
-      .lean() as Promise<{ workSharing?: { mode?: string; setBy?: unknown } } | null>,
+      .lean() as Promise<{ workSharing?: { mode?: string; setBy?: unknown; grantId?: unknown } } | null>,
     Pod.findById(podKey).select('type publicRead communityListed joinPolicy members').lean(),
   ]);
   if (!installation || !consentStands(installation.workSharing, pod as never)) return null;
   if (!(await giverOwnsAgent(name, instance, installation.workSharing))) return null;
-  return installation.workSharing!.mode as 'branch' | 'files';
+  const { grantId } = installation.workSharing!;
+  return { mode: installation.workSharing!.mode as 'branch' | 'files', grantId: grantId ? String(grantId) : null };
 };
 
 type ShownRecord = Record<string, unknown> & { repo: string | null; paths?: string[] };
 type WorkCandidate = {
   installation: {
-    agentName?: string; instanceId?: string; installedBy?: unknown; workSharing?: { mode?: string; setBy?: unknown };
+    agentName?: string; instanceId?: string; installedBy?: unknown;
+    workSharing?: { mode?: string; setBy?: unknown; grantId?: unknown };
   };
   row: Record<string, unknown>;
   bot: { _id?: unknown; botMetadata?: { machineId?: string } } | null | undefined;
@@ -219,9 +223,12 @@ type WorkCandidate = {
  * when the caller is a listed member who is a person (no admin path, no
  * agent-DM fan-out, and no agent: agent reads are deferred to ADR-028 D12, and
  * an agent row can hold a user token), the pod carries work, the mode is on
- * now, the record is for this pod, under 20 minutes old, and from the computer
- * the agent is bound to. Under `branch` now, paths are dropped before overlap
- * is computed, even if the mode change's own unset never ran.
+ * now, the record is for this pod, written under the consent that stands now
+ * (its grant), under 20 minutes old, and from the computer the agent is bound
+ * to. A record from an earlier grant never shows, whatever the mode change's
+ * own cleanup did: a mode that went off and came back, or an uninstall and a
+ * reinstall, starts with nothing. Under `branch` now, paths are dropped before
+ * overlap is computed as well.
  */
 export const attachWorkRecords = async ({ pod, podId, callerId, candidates }: {
   pod: PodPrivacy & { members?: unknown[] };
@@ -251,6 +258,8 @@ export const attachWorkRecords = async ({ pod, podId, callerId, candidates }: {
     const observation = byAgent.get(String(candidate.bot!._id));
     const work = observation?.work;
     if (!work || String(work.podId) !== String(podId)) return;
+    const grantNow = candidate.installation.workSharing?.grantId;
+    if (!work.grantId || !grantNow || String(work.grantId) !== String(grantNow)) return;
     const receivedAt = work.receivedAt ? new Date(work.receivedAt).getTime() : NaN;
     if (!Number.isFinite(receivedAt) || now - receivedAt > WORK_RECORD_TTL_MS) return;
     // The computer that sent this report, not the one that last reported

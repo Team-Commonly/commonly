@@ -156,6 +156,8 @@ time, plus §5's overlap sentence. The pod-level "who's working where" line is d
 | `untrackedCount` | a count only, never names |
 | `podId` | the pod of the turn's events |
 | `receivedAt` | server time when the report landed; the wrapper's own `at` is never used |
+| `grantId` | the consent it was written under (§4); the record shows only while that consent stands |
+| `writeId` | this write's own id, so a report's cleanup touches only its own record |
 
 **Origin URL, by allowlist.** The URL is accepted only with these schemes, and anything else gives
 `repo: null`:
@@ -196,9 +198,10 @@ the freeze test's list, so the field moves to Postgres with the model when its w
 *Cleared by:*
 - a `connected` event, when a new wrapper process starts;
 - a `work` report that finds no repo;
-- the owner turning consent off for the record's pod (§4).
+- any change of the pod's mode, since a change is a new consent (§4).
 
 *Hidden by readers when:*
+- it was written under a consent that no longer stands (`grantId`, §4);
 - the record is older than 20 minutes by `receivedAt`;
 - `observation.machineId !== bot.botMetadata.machineId`, meaning the agent has moved or been
   unbound.
@@ -251,10 +254,15 @@ the wrapper runs no git at all.
 
 With `branch` mode, the server strips `paths` before storing.
 
-**Off hides at once, and so does narrowing.** The off-write unsets `work` when the record's `podId` is
-that pod. A write that changes `files` to `branch` unsets `work.paths` the same way. The read side
-checks the current mode as well, so a record stored under `files` shows no paths once the mode is
-`branch`, even if the write's unset failed. Nothing waits for a report.
+**Every change of mode is a new consent.** The installation's `workSharing.grantId` is new on each
+change of mode, and the same mode again keeps it. A record carries the `grantId` it was written
+under and shows only while that is the current one. So off hides at once, and so does narrowing: a
+record from `files` doesn't show once the mode is `branch`, and nor does a record from before a mode
+went off and came back, or from before an uninstall and a reinstall. The write also unsets every
+record in that pod from an earlier grant. It reads the grant again just before, so the records
+written under a change that landed meanwhile stay. Nothing waits for a report; after narrowing,
+the branch shows again with the agent's next report. The read also checks the current mode, so a
+record shows no paths under `branch` even with the same grant.
 
 **Read.** `agent-states` includes `work` only when all of these hold:
 - the pod is the record's `podId`;
@@ -310,11 +318,11 @@ unconfined. It builds:
   and a `publicRead` pod refuse and hide.
 - **Off hides at once:** the off-write unsets `work`, and a read after it returns none, with no
   report in between.
-- **Narrowing hides paths at once:** after `files` changes to `branch`, a read returns the record
-  with no `paths` and §5 finds no overlap from it, with no report in between, including when the
-  write's unset is skipped.
+- **Narrowing hides paths at once:** after `files` changes to `branch`, a read returns no paths and
+  §5 finds no overlap from it, with no report in between, including when the write's cleanup is
+  skipped.
 - **Uninstall resets consent:** after an uninstall and a reinstall by another person, the pod is
-  `off` and refuses reports.
+  `off` and refuses reports. A record from before the uninstall never shows under a later consent.
 - **Who may flip it:** a mention-installer, a second installer and an instance admin each get a 403
   from the route, and the installer config PATCH can't write `workSharing`.
 - **Normalizer:** credential-bearing and `<helper>::` URLs, `..` and absolute paths, the 100 and 256
@@ -359,8 +367,12 @@ What the code settles that the sections above leave to it:
     `installGeneration`, which every uninstall and every return from uninstalled moves, so it can't
     land on the next install, even though a reinstall keeps the row's `_id` and its `active` status.
 
-  `off` is always allowed. `ownsRuntimeIdentity` doesn't count `agent-room` or `agent-dm` rows, so an
-  owner whose only rows are those gets the 403 before the DM rule's 409.
+  `off` is always allowed. `ownsRuntimeIdentity` doesn't count `agent-dm` rows, so an owner whose
+  only rows are those gets the 403 before the DM rule's 409. An `agent-room` row counts only for the
+  owner on record. That owner, whose only row is their own agent-room, passes ownership: the GET
+  lists the pod with `eligible: false`, and turning sharing on returns the 409.
+  - The GET lists only pods the owner is a member of, and each one also passes
+    `DMService.canViewPod`, the gate every pod-scoped read goes through.
 - **Consent stands only while its giver is in the pod and still owns the agent.** The report gate,
   the pod read and the wrapper's projection all ask `consentStands` (the mode is on, the pod carries
   work, and the person who set the mode is still a member) and then `giverOwnsAgent`
@@ -376,10 +388,11 @@ What the code settles that the sections above leave to it:
   - The record stores the computer that sent it, and the read shows it only while the agent is still
     bound to that computer. After a move, the new computer's `spawn` or `settled` event makes the
     observation its own but leaves the old computer's record hidden.
-  - The report reads the mode before its write and again after it. A mode change that lands between
-    the two ran its cleanup before the write, so the second read does that cleanup instead; a change
-    after the second read cleans up after the write itself. A report that read `files` never leaves
-    paths behind a narrowing, or a record behind `off`.
+  - The report reads the consent before its write and again after it. A change of mode that lands
+    between the two ran its cleanup before this record existed, so when the second read finds a
+    different `grantId`, the report removes its own record by its `writeId`. A newer report's record
+    is never touched. A change after the second read cleans up after the write itself, and the read
+    hides the record either way.
 - **The normalizer** also holds `branch` to what `git check-ref-format` allows (no whitespace, no
   `..`, no `@{`, no leading `-`, and no `/` component that starts with `.` or ends in `.lock`), so a
   forged report can't put a sentence in front of the pod. It accepts a SHA-256 `headSha` as well as a SHA-1 one.
@@ -399,7 +412,15 @@ What the code settles that the sections above leave to it:
   `findOneAndUpdate` whose update document sets it (the `uninstall` static and the bulk update when a
   pod is deleted go through these). An update pipeline, `bulkWrite`, `replaceOne` or a write to the
   raw collection skips the hook. So `install` and `upsert` reset `workSharing` and move the
-  generation again whenever they bring back an uninstalled row. One other write brings a row back
+  generation again whenever they bring back an uninstalled row.
+  - Every lifecycle write lands only on the row as it was read. `install` saves only while the row
+    still has the status and generation it read, and `upsert` brings a row back only while it is
+    still uninstalled at that generation. A miss reads the row again, so two concurrent returns move
+    the generation once, and a consent set between them survives. The admin uninstall is one
+    conditional update (the hook's `$inc`), answering 409 `installation_changed` when a reinstall
+    overtook it. A document save that uninstalls is fenced the same way. A generation never goes
+    back to a value the row has passed, so a consent write that read one install can't land on a
+    later one. One other write brings a row back
   without either: the Claude Code session attach (`routes/registry/admin.ts`) upserts
   `status: 'active'` on any existing row. It relies on the uninstall having gone through a hooked
   call, which every uninstall in the code does today.

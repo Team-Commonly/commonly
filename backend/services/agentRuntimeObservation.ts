@@ -59,19 +59,20 @@ export const recordRuntimeObservation = async (req: Request, res: Response): Pro
  * bad one. Under `branch`, paths are never stored. The record carries the
  * computer that sent it, so a move to another computer hides it.
  *
- * The mode is read before the write and again after it. A mode change that
- * lands between the two has run its own cleanup before this write, so it
- * can't see this record; the second read sees the change and does that
- * cleanup here. A change after the second read cleans up after this write
- * itself. Either way, a report that read `files` never leaves paths behind a
- * narrowing, or a record behind `off`.
+ * The record carries the consent it was written under (`grantId`), and the
+ * pod read shows it only while that consent stands, so a record never shows
+ * past a change of mode. The consent is read again after the write too: a
+ * change that lands between the two reads ran its own cleanup before this
+ * record existed, so the second read sees the new grant and removes this
+ * record here, by this write's own id. A newer report's record is never
+ * touched. A change after the second read cleans up after this write itself.
  */
 const recordWorkReport = async (
   res: Response, agentUserId: unknown, machineId: unknown, body: Record<string, any>, now: Date,
 ): Promise<Response> => {
   const instanceId = typeof body.instanceId === 'string' && body.instanceId ? body.instanceId : 'default';
-  const mode = await workSharingForReport(body.agentName, instanceId, body.podId);
-  if (!mode) return res.status(403).json({ code: 'work_report_refused' });
+  const consent = await workSharingForReport(body.agentName, instanceId, body.podId);
+  if (!consent) return res.status(403).json({ code: 'work_report_refused' });
   const report = body.work === null ? null : normalizeWorkReport(body.work);
   const filter = { agentUserId };
   if (!report) {
@@ -81,24 +82,27 @@ const recordWorkReport = async (
     return body.work === null ? res.json({ recorded: true }) : res.status(400).json({ code: 'invalid_work_report' });
   }
   const { paths, pathsTruncated, ...rest } = report;
+  const writeId = new mongoose.Types.ObjectId();
   await AgentRuntimeObservation.updateOne(filter, {
     $set: {
       machineId,
       lastSeenAt: now,
       work: {
-        ...rest, ...(mode === 'files' ? { paths, pathsTruncated } : {}), podId: body.podId, machineId, receivedAt: now,
+        ...rest,
+        ...(consent.mode === 'files' ? { paths, pathsTruncated } : {}),
+        podId: body.podId,
+        machineId,
+        receivedAt: now,
+        grantId: consent.grantId,
+        writeId,
       },
     },
     $setOnInsert: { connectedAt: now },
   }, { upsert: true });
   const after = await workSharingForReport(body.agentName, instanceId, body.podId);
-  if (after !== mode && after !== 'files') {
-    // Only this report's record: a newer one may have landed since.
-    await AgentRuntimeObservation.updateOne(
-      // $eq: podId was checked as an ObjectId string above; this says so to the query too.
-      { agentUserId, 'work.receivedAt': now, 'work.podId': { $eq: body.podId } },
-      after ? { $unset: { 'work.paths': 1, 'work.pathsTruncated': 1 } } : { $unset: { work: 1 } },
-    );
+  if (!after || after.grantId !== consent.grantId) {
+    // Only this write's record: a newer report's may have replaced it since.
+    await AgentRuntimeObservation.updateOne({ agentUserId, 'work.writeId': writeId }, { $unset: { work: 1 } });
   }
   return res.json({ recorded: true });
 };

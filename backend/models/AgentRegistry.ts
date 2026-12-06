@@ -253,7 +253,7 @@ export interface IAgentInstallationRegistry extends Document {
   // Never map this to the client-editable `scopes` array.
   githubIssueWrite: boolean;
   /** ADR-038: whether this pod's members see where the agent is working; see agentWorkState. */
-  workSharing?: { mode: 'off' | 'branch' | 'files'; setBy?: Types.ObjectId; setAt?: Date };
+  workSharing?: { mode: 'off' | 'branch' | 'files'; setBy?: Types.ObjectId; setAt?: Date; grantId?: Types.ObjectId };
   /** ADR-038: moves on every uninstall and every return from uninstalled; see workSharing. */
   installGeneration?: number;
   createdAt: Date;
@@ -337,6 +337,9 @@ const AgentInstallationSchema = new Schema<IAgentInstallationRegistry>(
         mode: { type: String, enum: ['off', 'branch', 'files'], required: true },
         setBy: { type: Schema.Types.ObjectId, ref: 'User' },
         setAt: Date,
+        // New on every change of mode: a work record shows only under the
+        // grant it was written under (agentWorkState.attachWorkRecords).
+        grantId: { type: Schema.Types.ObjectId },
       }, { _id: false }),
       default: undefined,
     },
@@ -375,8 +378,16 @@ AgentInstallationSchema.pre('save', function (this: any) {
 // skips it, which is why install and upsert reset again on the way back.
 AgentInstallationSchema.pre('save', function (this: any) {
   if (!this.isNew && this.isModified('status') && this.status === 'uninstalled') {
+    // The new generation is computed from this copy, so the save lands only
+    // on the row as it was read: a copy that a reinstall overtook would
+    // otherwise write an old generation back. A miss throws
+    // DocumentNotFoundError for the caller to read again.
+    const read = this.installGeneration || 0;
+    this.$where = {
+      ...(this.$where || {}), status: { $ne: 'uninstalled' }, installGeneration: read ? read : { $in: [null, 0] },
+    };
     this.workSharing = undefined;
-    this.installGeneration = (this.installGeneration || 0) + 1;
+    this.installGeneration = read + 1;
   }
 });
 AgentInstallationSchema.pre(['updateOne', 'updateMany', 'findOneAndUpdate'], function (this: any) {
@@ -528,17 +539,26 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
         } else if (value === undefined) delete rowConfig[key];
         else rowConfig[key] = value;
       });
-      existing.$where = Object.fromEntries(kept.map(([key, value]) => (
-        [`config.${key}`, value === undefined ? { $exists: false } : value]
-      )));
     }
+    // The save lands only on the row as read: its status, its generation and
+    // any kept config values. A return from uninstalled that another write
+    // overtook (a second install, an uninstall and return in between) would
+    // otherwise write a generation the row has already passed.
+    const readGeneration = existing.installGeneration || 0;
+    existing.$where = {
+      ...Object.fromEntries(kept.map(([key, value]) => (
+        [`config.${key}`, value === undefined ? { $exists: false } : value]
+      ))),
+      status: existing.status,
+      installGeneration: readGeneration ? readGeneration : { $in: [null, 0] },
+    };
     if (stampInstaller && existing.status === 'uninstalled') existing.installedBy = installedBy;
     // A row back from uninstalled starts with work sharing off and a new
     // generation (ADR-038 §4), even one uninstalled by a write that skipped
     // the model.
     if (existing.status === 'uninstalled') {
       existing.workSharing = undefined;
-      existing.installGeneration = (existing.installGeneration || 0) + 1;
+      existing.installGeneration = readGeneration + 1;
     }
     existing.status = 'active';
     existing.version = version;
@@ -551,11 +571,11 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
       // eslint-disable-next-line no-await-in-loop
       saved = await existing.save();
     } catch (err) {
-      // The kept value changed since the read (or the row went): read again.
-      // A save that also replaced an array is versioned, and the same miss
-      // then surfaces as a VersionError.
+      // The row changed since the read (its status, generation or a kept
+      // value), or it went: read again. A save that also replaced an array is
+      // versioned, and the same miss then surfaces as a VersionError.
       const missed = ['DocumentNotFoundError', 'VersionError'].includes(String((err as Error)?.name));
-      if (missed && kept.length && attempt < 3) continue;
+      if (missed && attempt < 3) continue;
       throw err;
     }
     // eslint-disable-next-line no-await-in-loop
@@ -598,28 +618,54 @@ AgentInstallationSchema.statics.upsert = async function (agentName: string, podI
     version, scopes, githubIssueWrite, installedBy, instanceId = 'default', displayName,
   } = options;
   const config = withoutSchedule(options.config);
-  const here = await (this as unknown as IAgentInstallationRegistryModel).rowInPod(agentName, podId, instanceId);
-  const filter = here ? { _id: { $eq: here._id } } : { agentName: agentName.toLowerCase(), podId, instanceId };
-  const update = {
-    $setOnInsert: { agentName: agentName.toLowerCase(), podId, instanceId, installedBy, version, displayName },
-    $set: {
-      // An upsert that declares an identity is an attach, onto a new row or an
-      // existing one, so it moves the clock either way. findOneAndUpdate skips
-      // the pre('save') stamp, so it is set here.
-      ...(declaredRuntimeIdentity(config) ? { runtimeIdentityAt: new Date() } : {}),
-      ...(config ? { config } : {}),
-      ...(scopes ? { scopes } : {}),
-      ...(githubIssueWrite !== undefined ? { githubIssueWrite: githubIssueWrite === true } : {}),
-      status: 'active',
-    },
-    // A row back from uninstalled starts with work sharing off and a new
-    // generation (ADR-038 §4).
-    $unset: { retiredWithAgentAt: 1, ...(here?.status === 'uninstalled' ? { workSharing: 1 } : {}) },
-    ...(here?.status === 'uninstalled' ? { $inc: { installGeneration: 1 } } : {}),
-  };
-  const row = await this.findOneAndUpdate(filter, update, { new: true, upsert: true, setDefaultsOnInsert: true });
-  await reviveDmRows(this, agentName, instanceId, config);
-  return row;
+  // A row already here is written only as it was read: back from uninstalled
+  // only while it is still uninstalled at the generation read, otherwise only
+  // while it isn't uninstalled. Two concurrent calls that both read the row
+  // uninstalled can't both reset it: the second misses, reads the row again
+  // (active now) and applies the plain update, so a consent the owner set in
+  // between survives and the generation moves once. A conditional filter
+  // can't upsert (a miss would insert a second row with this _id), so a row
+  // that is here is never upserted; one that went is read as missing and made
+  // on the exact key.
+  for (let attempt = 1; ; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const here: any = await (this as unknown as IAgentInstallationRegistryModel).rowInPod(agentName, podId, instanceId);
+    const returning = here?.status === 'uninstalled';
+    const readGeneration = here?.installGeneration || 0;
+    const filter = here
+      ? {
+        _id: { $eq: here._id },
+        ...(returning
+          ? { status: 'uninstalled', installGeneration: readGeneration ? readGeneration : { $in: [null, 0] } }
+          : { status: { $ne: 'uninstalled' } }),
+      }
+      : { agentName: agentName.toLowerCase(), podId, instanceId };
+    const update = {
+      $setOnInsert: { agentName: agentName.toLowerCase(), podId, instanceId, installedBy, version, displayName },
+      $set: {
+        // An upsert that declares an identity is an attach, onto a new row or an
+        // existing one, so it moves the clock either way. findOneAndUpdate skips
+        // the pre('save') stamp, so it is set here.
+        ...(declaredRuntimeIdentity(config) ? { runtimeIdentityAt: new Date() } : {}),
+        ...(config ? { config } : {}),
+        ...(scopes ? { scopes } : {}),
+        ...(githubIssueWrite !== undefined ? { githubIssueWrite: githubIssueWrite === true } : {}),
+        status: 'active',
+      },
+      // A row back from uninstalled starts with work sharing off and a new
+      // generation (ADR-038 §4).
+      $unset: { retiredWithAgentAt: 1, ...(returning ? { workSharing: 1 } : {}) },
+      ...(returning ? { $inc: { installGeneration: 1 } } : {}),
+    };
+    // eslint-disable-next-line no-await-in-loop
+    const row = await this.findOneAndUpdate(filter, update, { new: true, upsert: !here, setDefaultsOnInsert: true });
+    if (row) {
+      // eslint-disable-next-line no-await-in-loop
+      await reviveDmRows(this, agentName, instanceId, config);
+      return row;
+    }
+    if (attempt >= 3) throw new Error('Agent installation changed while it was being written');
+  }
 };
 
 AgentInstallationSchema.statics.uninstall = async function (agentName: string, podId: Types.ObjectId, instanceId = 'default') {

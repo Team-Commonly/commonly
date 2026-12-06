@@ -276,8 +276,30 @@ adminRouter.delete('/admin/installations/:installationId', auth, adminAuth, asyn
       return res.json({ success: true, alreadyUninstalled: true });
     }
 
-    installation.status = 'uninstalled';
-    await installation.save();
+    // One conditional write, on the row as it was read: the model's update
+    // hook resets work sharing and moves the generation with $inc, so a
+    // reinstall that lands between the read and this write is never
+    // overwritten with an older generation (ADR-038 §4). A miss reads again.
+    const readGeneration = installation.installGeneration || 0;
+    const written = await AgentInstallation.updateOne({
+      _id: installation._id,
+      status: installation.status,
+      installGeneration: readGeneration ? readGeneration : { $in: [null, 0] },
+    }, { $set: { status: 'uninstalled' } });
+    if (!written.matchedCount) {
+      const now = await AgentInstallation.findById(installationId).select('status agentName instanceId').lean() as {
+        status?: string; agentName: string; instanceId?: string;
+      } | null;
+      if (!now) return res.status(404).json({ error: 'Installation not found' });
+      if (now.status === 'uninstalled') {
+        await revokeRuntimeTokensAfterLastUninstall(now.agentName, now.instanceId || 'default');
+        return res.json({ success: true, alreadyUninstalled: true });
+      }
+      return res.status(409).json({
+        error: 'This installation changed while it was being uninstalled. Reload and try again.',
+        code: 'installation_changed',
+      });
+    }
 
     const podId = installation.podId;
     const agentName = installation.agentName;

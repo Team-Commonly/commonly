@@ -113,7 +113,13 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
     untrackedCount: 2, ...extra,
   });
   const stored = async (seat) => (await Observation.findOne({ agentUserId: seat.bot._id }).lean())?.work;
-  const consent = (owner, mode = 'files') => ({ mode, setBy: owner._id, setAt: new Date() });
+  const consent = (owner, mode = 'files') => ({
+    mode, setBy: owner._id, setAt: new Date(), grantId: new mongoose.Types.ObjectId(),
+  });
+  const reinstall = (seat, pod, installer = seat.owner) => AgentInstallation.install(seat.name, pod._id, {
+    version: '1.0.0', installedBy: installer._id, stampInstaller: true,
+    config: new Map([['runtime', { runtimeType: 'wrapper', adapter: 'codex' }]]),
+  });
 
   /** alice owns claude; bob is a teammate; both are in a private pod with it. */
   const team = async () => {
@@ -328,17 +334,76 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect(await workOf(bob, pod, claude)).toBeDefined();
     });
 
-    test('files to branch drops the stored paths at once', async () => {
+    // A change of mode is a new consent: the record from files goes, and the
+    // next report under branch shows the branch with no paths.
+    test('files to branch removes the stored record at once; the next report shows no paths', async () => {
       const { alice, bob, claude, pod } = await team();
       await share(alice, claude, pod, 'files');
       await report(claude, pod, tree());
 
       await share(alice, claude, pod, 'branch');
 
-      expect((await stored(claude)).paths).toBeUndefined();
+      expect(await stored(claude)).toBeUndefined();
+      expect(await workOf(bob, pod, claude)).toBeUndefined();
+      await report(claude, pod, tree());
       const work = await workOf(bob, pod, claude);
       expect(work.branch).toBe('feature/login');
       expect(work.paths).toBeUndefined();
+    });
+
+    test('the same mode again keeps its consent and the record', async () => {
+      const { alice, bob, claude, pod } = await team();
+      await share(alice, claude, pod, 'files');
+      const grant = (await AgentInstallation.findOne({ podId: pod._id }).lean()).workSharing.grantId;
+      await report(claude, pod, tree());
+
+      expect((await share(alice, claude, pod, 'files')).status).toBe(200);
+
+      expect((await AgentInstallation.findOne({ podId: pod._id }).lean()).workSharing.grantId).toEqual(grant);
+      expect((await workOf(bob, pod, claude)).paths).toEqual(['src/auth.ts', 'src/login.ts']);
+    });
+
+    // The pod read checks the consent a record was written under, so a record
+    // from an earlier consent never shows, even when nothing removed it.
+    test('a record from an earlier consent never shows, even when the change\'s cleanup never ran', async () => {
+      const { alice, bob, claude, pod } = await team();
+      await share(alice, claude, pod, 'files');
+      await report(claude, pod, tree());
+
+      await AgentInstallation.updateOne({ podId: pod._id }, { $set: { workSharing: consent(alice) } });
+
+      expect(await stored(claude)).toEqual(expect.objectContaining({ branch: 'feature/login' }));
+      expect(await workOf(bob, pod, claude)).toBeUndefined();
+    });
+
+    // The off write saves the mode and then looks up the agent's accounts
+    // before its cleanup. A files write and a report that land in that gap
+    // are under the newer consent, so the cleanup leaves them.
+    test('a delayed cleanup from off keeps a report written under a files consent that landed meanwhile', async () => {
+      const { alice, bob, claude, pod } = await team();
+      await share(alice, claude, pod, 'files');
+      const realFind = User.find.bind(User);
+      let held = false;
+      jest.spyOn(User, 'find').mockImplementation((filter, ...rest) => {
+        const query = realFind(filter, ...rest);
+        if (held || filter?.isBot !== true) return query;
+        held = true;
+        const exec = query.exec.bind(query);
+        query.exec = async (...args) => {
+          expect((await share(alice, claude, pod, 'files')).status).toBe(200);
+          expect((await report(claude, pod, tree())).status).toBe(200);
+          return exec(...args);
+        };
+        return query;
+      });
+      try {
+        expect((await share(alice, claude, pod, 'off')).status).toBe(200);
+      } finally {
+        jest.restoreAllMocks();
+      }
+      expect(held).toBe(true);
+      expect((await AgentInstallation.findOne({ podId: pod._id }).lean()).workSharing.mode).toBe('files');
+      expect((await workOf(bob, pod, claude)).paths).toEqual(['src/auth.ts', 'src/login.ts']);
     });
   });
 
@@ -364,14 +429,49 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect(await workOf(bob, pod, claude)).toBeUndefined();
     });
 
-    test('leaves no paths behind a narrowing to branch', async () => {
+    test('leaves no record behind a narrowing to branch', async () => {
       const { alice, claude, pod } = await team();
       await share(alice, claude, pod, 'files');
       changeDuringReport(alice, claude, pod, 'branch');
       expect((await report(claude, pod, tree())).status).toBe(200);
-      const work = await stored(claude);
-      expect(work).toEqual(expect.objectContaining({ branch: 'feature/login' }));
-      expect(work.paths).toBeUndefined();
+      expect(await stored(claude)).toBeUndefined();
+    });
+
+    // Off and back to files leaves the mode as it was, but the consent the
+    // report read was withdrawn in between.
+    test('leaves no record behind off and back to files', async () => {
+      const { alice, bob, claude, pod } = await team();
+      await share(alice, claude, pod, 'files');
+      const real = agentWorkState.workSharingForReport;
+      jest.spyOn(agentWorkState, 'workSharingForReport').mockImplementationOnce(async (...args) => {
+        const before = await real(...args);
+        expect((await share(alice, claude, pod, 'off')).status).toBe(200);
+        expect((await share(alice, claude, pod, 'files')).status).toBe(200);
+        return before;
+      });
+      expect((await report(claude, pod, tree())).status).toBe(200);
+      expect(await stored(claude)).toBeUndefined();
+      expect(await workOf(bob, pod, claude)).toBeUndefined();
+    });
+
+    // The report removes only its own record: a newer report that replaced
+    // it between the write and the second read stays.
+    test('a newer report that landed before the second read keeps its record', async () => {
+      const { alice, bob, claude, pod } = await team();
+      await share(alice, claude, pod, 'files');
+      const real = agentWorkState.workSharingForReport;
+      let calls = 0;
+      jest.spyOn(agentWorkState, 'workSharingForReport').mockImplementation(async (...args) => {
+        calls += 1;
+        if (calls !== 2) return real(...args);
+        expect((await report(claude, pod, tree(['src/newer.ts']))).status).toBe(200);
+        const now = await real(...args);
+        return { ...now, grantId: String(new mongoose.Types.ObjectId()) };
+      });
+      expect((await report(claude, pod, tree(['src/older.ts']))).status).toBe(200);
+      expect(calls).toBe(4);
+      expect((await stored(claude)).paths).toEqual(['src/newer.ts']);
+      expect((await workOf(bob, pod, claude)).paths).toEqual(['src/newer.ts']);
     });
 
     test('a change that leaves the mode as it was keeps the record', async () => {
@@ -479,6 +579,27 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
         .toMatchObject({ podName: pod.name, memberCount: 3, mode: 'branch', eligible: true });
       expect(byPod[String(open._id)])
         .toMatchObject({ podName: 'Open pod', memberCount: 2, mode: 'off', eligible: false });
+    });
+
+    // The listing is pod-scoped, so it goes through canViewPod as well as the
+    // membership filter.
+    test('the owner\'s list asks canViewPod for each pod and leaves out one it refuses', async () => {
+      const { alice, claude, pod } = await team();
+      const second = await privatePod(alice, [alice, claude.bot], { name: 'Second pod' });
+      await install(claude, second);
+      const DMService = require('../../services/dmService').default;
+      const real = DMService.canViewPod.bind(DMService);
+      const gate = jest.spyOn(DMService, 'canViewPod').mockImplementation(async (userId, target) => (
+        String(target?._id) === String(second._id) ? false : real(userId, target)
+      ));
+      try {
+        const res = await sharing(alice, claude);
+        expect(res.status).toBe(200);
+        expect(res.body.pods.map((row) => row.podId)).toEqual([String(pod._id)]);
+        expect(gate).toHaveBeenCalledWith(String(alice._id), expect.objectContaining({ name: 'Second pod' }));
+      } finally {
+        jest.restoreAllMocks();
+      }
     });
 
     test('a bad mode or a pod the agent isn\'t in is refused', async () => {
@@ -615,6 +736,21 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect(row.workSharing).toBeUndefined();
     });
 
+    // A reinstall on the same computer, with files turned on again inside the
+    // record's 20 minutes: the record from before the uninstall stays hidden.
+    test('a record from before an uninstall never shows after a reinstall and a new files consent', async () => {
+      const { alice, bob, claude, pod } = await team();
+      await share(alice, claude, pod, 'files');
+      await report(claude, pod, tree());
+
+      await AgentInstallation.uninstall(claude.name, pod._id, 'default');
+      await reinstall(claude, pod);
+      expect((await share(alice, claude, pod, 'files')).status).toBe(200);
+
+      expect(await stored(claude)).toBeUndefined();
+      expect(await workOf(bob, pod, claude)).toBeUndefined();
+    });
+
     test('every way of setting a row uninstalled resets it: a direct update, a bulk update and a save', async () => {
       const { alice, claude, pod } = await team();
       const consented = { workSharing: consent(alice) };
@@ -718,6 +854,63 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect(await generation()).toBe(5);
     });
 
+    // install() reads the row, then saves it. A return and another uninstall
+    // in between move the row past what it read, so its save misses and it
+    // reads again, rather than writing back a generation the row has passed.
+    test('a return that another write overtook reads the row again, so the generation never goes back', async () => {
+      const { alice, claude, pod } = await team();
+      await AgentInstallation.uninstall(claude.name, pod._id, 'default');
+      const real = AgentInstallation.rowInPod.bind(AgentInstallation);
+      jest.spyOn(AgentInstallation, 'rowInPod').mockImplementationOnce(async (...args) => {
+        const row = await real(...args);
+        await AgentInstallation.upsert(claude.name, pod._id, { version: '1.0.0', installedBy: alice._id });
+        await AgentInstallation.uninstall(claude.name, pod._id, 'default');
+        return row;
+      });
+      await reinstall(claude, pod);
+      const row = await AgentInstallation.findOne({ podId: pod._id }).lean();
+      expect(row.status).toBe('active');
+      expect(row.installGeneration).toBe(4);
+    });
+
+    // Two upserts that both read the row uninstalled: the second one's write
+    // misses, reads the row (active now) and applies the plain update, so the
+    // consent the owner set in between stays and the generation moves once.
+    test('two returns that both read the row uninstalled move the generation once and keep consent', async () => {
+      const { alice, claude, pod } = await team();
+      await AgentInstallation.uninstall(claude.name, pod._id, 'default');
+      const real = AgentInstallation.rowInPod.bind(AgentInstallation);
+      jest.spyOn(AgentInstallation, 'rowInPod').mockImplementationOnce(async (...args) => {
+        const row = await real(...args);
+        await AgentInstallation.upsert(claude.name, pod._id, { version: '1.0.0', installedBy: alice._id });
+        expect((await share(alice, claude, pod, 'files')).status).toBe(200);
+        return row;
+      });
+      await AgentInstallation.upsert(claude.name, pod._id, { version: '1.0.0', installedBy: alice._id });
+      const row = await AgentInstallation.findOne({ podId: pod._id }).lean();
+      expect(row.installGeneration).toBe(2);
+      expect(row.workSharing.mode).toBe('files');
+    });
+
+    // An uninstall saved from a copy read before a reinstall would write an
+    // older generation over the new install; the save lands only on the row
+    // as it was read.
+    test('an uninstall saved from a copy that a reinstall overtook stores nothing', async () => {
+      const { alice, claude, pod } = await team();
+      const copy = await AgentInstallation.findOne({ podId: pod._id });
+      await AgentInstallation.uninstall(claude.name, pod._id, 'default');
+      await AgentInstallation.upsert(claude.name, pod._id, { version: '1.0.0', installedBy: alice._id });
+      await share(alice, claude, pod, 'files');
+
+      copy.status = 'uninstalled';
+      await expect(copy.save()).rejects.toMatchObject({ name: 'DocumentNotFoundError' });
+
+      const row = await AgentInstallation.findOne({ podId: pod._id }).lean();
+      expect(row.status).toBe('active');
+      expect(row.installGeneration).toBe(2);
+      expect(row.workSharing.mode).toBe('files');
+    });
+
     test.each(['upsert', 'install'])('a row brought back from uninstalled by %s starts off', async (how) => {
       const { alice, claude, pod } = await team();
       await AgentInstallation.collection.updateOne({ podId: pod._id },
@@ -758,7 +951,8 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       const { alice, claude, pod } = await team();
       await AgentInstallation.updateOne({ podId: pod._id }, { $set: { workSharing: consent(alice) } });
 
-      expect(await workSharingForReport(claude.name, 'default', String(pod._id))).toBe('files');
+      expect(await workSharingForReport(claude.name, 'default', String(pod._id)))
+        .toEqual({ mode: 'files', grantId: expect.any(String) });
       expect(await workSharingForReport(claude.name, 'default', { $ne: null })).toBeNull();
       expect(await workSharingForReport(claude.name, { $ne: 'nobody' }, String(pod._id))).toBeNull();
       expect(await workSharingForReport({ $ne: 'nobody' }, 'default', String(pod._id))).toBeNull();
@@ -841,10 +1035,12 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
     await report(claude, pod, tree());
     const other = await privatePod(alice, [alice, claude.bot]);
     await install(claude, other);
-    const refused = await report(claude, other, tree());
+    const before = await stored(claude);
+    expect(before).toEqual(expect.objectContaining({ branch: 'feature/login' }));
+    const refused = await report(claude, other, tree(['src/elsewhere.ts'], { branch: 'other' }));
     expect(refused.status).toBe(403);
     expect(refused.body.code).toBe('work_report_refused');
-    expect(await stored(claude)).toEqual(expect.objectContaining({ branch: 'feature/login' }));
+    expect(await stored(claude)).toEqual(before);
 
     const dropped = await report(claude, pod, tree(undefined, { branch: 'feature/.hidden' }));
     expect(dropped.status).toBe(400);
