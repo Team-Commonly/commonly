@@ -147,6 +147,26 @@ describe('attention rows carry their server-written text as keys (F704)', () => 
     expectEnParity(inserted());
   });
 
+  // F721: the [BLOCKED] row names its agent the way chat does too, so an agent
+  // with no display name in its metadata reads its account's display name.
+  it('a [BLOCKED] post from an agent with only an account display name reads that name', async () => {
+    mockPodFindById.mockReturnValue(pod(['creator', 'sam']));
+    mockUserFind.mockReturnValue(humans('creator', 'sam'));
+    mockUserFindById.mockReturnValue(chain({
+      _id: 'scout', username: 'openclaw-scout', displayName: 'Scout Bot', isBot: true,
+      botMetadata: { ownerUserId: 'sam' },
+    }));
+
+    await AttentionItemService.recordMentionedUsers({
+      id: 49, podId: 'pod-1', userId: 'scout', content: '[BLOCKED] I need the staging key.',
+    });
+
+    expect(inserted()).toMatchObject({
+      title: 'Scout Bot is blocked', actorName: 'Scout Bot',
+      i18n: { title: { key: 'blocked', params: { name: 'Scout Bot' } } },
+    });
+  });
+
   it.each([
     ['named', { agentMetadata: { agentName: 'openclaw' } }, { key: 'approvalRequested', params: { name: 'openclaw' } }],
     ['unnamed', {}, { key: 'approvalRequestedUnnamed' }],
