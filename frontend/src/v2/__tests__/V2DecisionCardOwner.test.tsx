@@ -131,6 +131,27 @@ describe('V2DecisionCard for the agent\'s owner (F655)', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 
+  // Two polls overlap and land out of order: a read that began after the
+  // refusal says false, then an older one that began before it says true. The
+  // older read is stale, so its true must not clear the refusal, even though
+  // the value just changed from false to true.
+  test('an older read that lands after a newer false one does not clear the refusal', async () => {
+    mockPost.mockRejectedValueOnce({ response: { status: 403, data: { code: 'owner_cannot_rule' } } });
+    const live = { ...card, viewerMayRule: true, viewerIsOwner: true };
+    const view = render(<V2DecisionCard decision={{ ...live, readStartedAt: Date.now() - 60000 }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('so someone else in the pod rules it');
+    view.rerender(<V2DecisionCard decision={{
+      ...card, viewerMayRule: false, viewerReason: 'owner', readStartedAt: Date.now() + 1000,
+    }} />);
+    view.rerender(<V2DecisionCard decision={{ ...live, readStartedAt: Date.now() - 30000 }} />);
+    expect(screen.getByRole('button', { name: 'Merge' })).toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent('so someone else in the pod rules it');
+    // A read that began after the refusal and says true still clears it.
+    view.rerender(<V2DecisionCard decision={{ ...live, readStartedAt: Date.now() + 2000 }} />);
+    expect(screen.getByRole('button', { name: 'Merge' })).toBeEnabled();
+  });
+
   test('on a hand-back card the waiting line says to withdraw it', () => {
     render(<V2DecisionCard decision={handBackCard} />);
     expect(screen.getByRole('status')).toHaveTextContent(

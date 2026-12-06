@@ -317,15 +317,18 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
   // as the 403 a ruling gets), so the card waits on a teammate.
   const [ownerRefusedAt, setOwnerRefusedAt] = useState<number | null>(null);
   // A read that now lets the viewer rule (the teammate left) overturns an
-  // earlier refusal. A read stamped with its start time counts when it began
-  // after the refusal, even if the value never read false in between. Without
-  // a stamp, only a change counts: the value the card held when the ruling was
-  // refused is the stale one.
+  // earlier refusal. A read stamped with its start time counts only when it
+  // began after the refusal, even if the value never read false in between,
+  // and never when it began before: polls can land out of order, so an older
+  // true read landing after a newer false one is stale. Without a stamp, only
+  // a change counts: the value the card held when the ruling was refused is
+  // the stale one.
   const lastMayRule = useRef(decision.viewerMayRule);
   useEffect(() => {
-    if (decision.viewerMayRule === true && lastMayRule.current !== true) setOwnerRefusedAt(null);
+    if (decision.viewerMayRule === true && lastMayRule.current !== true
+      && typeof decision.readStartedAt !== 'number') setOwnerRefusedAt(null);
     lastMayRule.current = decision.viewerMayRule;
-  }, [decision.viewerMayRule]);
+  }, [decision.viewerMayRule, decision.readStartedAt]);
   const ownerRefused = ownerRefusedAt !== null && !(
     decision.viewerMayRule === true
     && typeof decision.readStartedAt === 'number'
