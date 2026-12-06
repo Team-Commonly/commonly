@@ -57,10 +57,38 @@ real('the setup-code store on real PostgreSQL (F693)', () => {
     expect(await codesOf(SAM)).toEqual([next]);
   });
 
-  // Both mints read no code before either stores one. Without the lock each
-  // would store its own; with it, the second waits and reads the first's.
-  it('two mints for one person at once agree on one code', async () => {
+  // Two mints for one person at once, each held where the race is: both read
+  // an empty table before the mint (findRecentCode, on pool.query), then both
+  // enter the mint transaction. `withoutLock` swaps the advisory lock for a
+  // no-op, so the negative control below shows the harness catches its loss.
+  const mintTwiceAtOnce = async ({ withoutLock = false } = {}) => {
     const realConnect = pool.connect.bind(pool);
+    const realPoolQuery = pool.query;
+    // Fails loudly instead of hanging the hook after it.
+    const barrier = (count) => {
+      let seen = 0;
+      let open;
+      const opened = new Promise((resolve) => { open = resolve; });
+      return async () => {
+        seen += 1;
+        if (seen >= count) open();
+        let timer;
+        const stuck = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`only ${seen} of ${count} callers arrived`)), 5000);
+        });
+        try { await Promise.race([opened, stuck]); } finally { clearTimeout(timer); }
+      };
+    };
+    const bothReadFirst = barrier(2);
+    // Each read runs before it waits, so both have seen the empty table before
+    // either goes on to mint: a slow read can't see the other's code.
+    pool.query = async (text, values) => {
+      const result = await realPoolQuery.call(pool, text, values);
+      if (String(text).startsWith('SELECT code FROM daemon_setup_codes')) await bothReadFirst();
+      return result;
+    };
+    const bothReadInMint = barrier(2);
+    let enteredMint = 0;
     let arrived = 0;
     let openGate;
     const gate = new Promise((resolve) => { openGate = resolve; });
@@ -72,11 +100,28 @@ real('the setup-code store on real PostgreSQL (F693)', () => {
       const client = await realConnect();
       const realQuery = client.query.bind(client);
       client.query = async (text, values) => {
+        if (text === 'BEGIN') enteredMint += 1;
+        if (withoutLock && String(text).includes('pg_advisory_xact_lock')) return realQuery('SELECT 1');
         if (String(text).startsWith('SELECT code FROM daemon_setup_codes')) {
+          // Read first, then count: each transaction's read has run before
+          // either goes on, so neither can see the other's commit.
+          const result = await realQuery(text, values);
+          if (withoutLock) {
+            // Nothing holds the second back, so the first waits for its read
+            // however slow it is, and a deadline fails the test rather than
+            // letting the first go on: one that commits before the second
+            // reads hands it the same code, a valid schedule this control
+            // must not fail on. Both read no code, and both store one.
+            await bothReadInMint();
+            return result;
+          }
           arrived += 1;
           if (arrived >= 2) openGate();
-          // The first waits for the second to reach its read, or 500 ms.
+          // With the lock the second is held before its read until the first
+          // commits, so it never reads in time: the first waits for it, or
+          // 500 ms, then goes on.
           await Promise.race([gate, new Promise((resolve) => { setTimeout(resolve, 500); })]);
+          return result;
         }
         return realQuery(text, values);
       };
@@ -90,11 +135,27 @@ real('the setup-code store on real PostgreSQL (F693)', () => {
     })());
     try {
       const [a, b] = await Promise.all([service.currentSetupCode(SAM), service.currentSetupCode(SAM)]);
-      expect(a).toBe(b);
-      expect(await codesOf(SAM)).toEqual([a]);
+      return { a, b, enteredMint };
     } finally {
       pool.connect = realConnect;
+      pool.query = realPoolQuery;
     }
+  };
+
+  // Without the lock each would store its own; with it, the second waits and
+  // reads the first's.
+  it('two mints for one person at once agree on one code', async () => {
+    const { a, b, enteredMint } = await mintTwiceAtOnce();
+    expect(enteredMint).toBe(2);
+    expect(a).toBe(b);
+    expect(await codesOf(SAM)).toEqual([a]);
+  });
+
+  it('the same two mints without the lock each store a code, so the test above needs it', async () => {
+    const { a, b, enteredMint } = await mintTwiceAtOnce({ withoutLock: true });
+    expect(enteredMint).toBe(2);
+    expect(a).not.toBe(b);
+    expect((await codesOf(SAM)).sort()).toEqual([a, b].sort());
   });
 
   it('keeps reports in arrival order, the newest 20, and reads them only for the owner', async () => {
