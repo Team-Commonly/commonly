@@ -553,6 +553,28 @@ describe('during a run', () => {
     expect(saved.totalTokens).toBe(saved.turns[0].totalTokens + saved.turns[1].totalTokens);
   });
 
+  test('a last save that fails still records the run\'s searches for later counts', async () => {
+    mockSearch.on = true;
+    const realSave = AgentRun.prototype.save;
+    jest.spyOn(AgentRun.prototype, 'save').mockImplementation(function save(...args) {
+      if (this.completedAt) return Promise.reject(new Error('validation failed'));
+      return realSave.apply(this, args);
+    });
+    script = [
+      toolRound([call('s1', 'commonly_web_search', { query: 'q' })], promptFor(0.01)),
+      textRound('All done.', 10),
+    ];
+    const result = await runAgent(install({ spendCapUsdPerDay: 5 }), ask());
+    AgentRun.prototype.save.mockRestore();
+    const saved = await AgentRun.findById(result.runId).lean();
+    expect(saved.completedAt).toBeInstanceOf(Date);
+    expect(saved.webSearches).toBe(1);
+    const scope = { agentName: 'cap-agent', instanceId: 'default', userId: String(owner._id) };
+    const withSearch = await agentSpendForDay(scope);
+    await AgentRun.updateOne({ _id: result.runId }, { $unset: { webSearches: 1 } });
+    expect(withSearch - await agentSpendForDay(scope)).toBeCloseTo(WEB_SEARCH_USD, 6);
+  });
+
   test('a search counts toward the cap on the day its run started', async () => {
     mockSearch.on = true;
     // 0.01 + 0.01 for the next call, plus the search's 0.012, passes 0.03.

@@ -3553,8 +3553,9 @@ export async function runAgent(
         break;
       }
       // F695: stop before a call that would take the day past the spend cap.
-      // The day's spend is read again, leaving this run out, so runs in other
-      // pods count as they go; this run's own calls are added from memory. The
+      // Before each call after the first (the count before the run admits the
+      // first), the day's spend is read again, leaving this run out, so runs
+      // in other pods count as they go; this run's own calls are added from memory. The
       // next call reads at least as much as the last one did, so it is priced
       // as the last one. Sandbox seconds are known only at the end. A failed
       // read stops the run, as a failed first count does. This run's calls
@@ -4322,6 +4323,11 @@ export async function runAgent(
           status: run.status,
           completedAt: run.completedAt,
           totalTokens: run.totalTokens,
+          // Set only after the loop, so no earlier save wrote them, and the
+          // spend count prices both.
+          ...(run.sandboxSeconds != null ? { sandboxSeconds: run.sandboxSeconds } : {}),
+          ...(run.webSearches ? { webSearches: run.webSearches } : {}),
+          ...(run.webFetches ? { webFetches: run.webFetches } : {}),
           turns: run.turns.map((turn: any) => ({
             turnIndex: turn.turnIndex,
             model: turn.model,
