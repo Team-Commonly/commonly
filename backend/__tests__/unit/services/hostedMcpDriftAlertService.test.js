@@ -53,6 +53,11 @@ describe('a drifted pin becomes one card for the operator', () => {
     expect(card.detail).toContain('row-1');
     expect(card.detail).not.toMatch(/first seen/i);
     expect(card.detail).not.toContain('find_organizations');
+    // F704: the same words as keys, for the operator's language.
+    expect(card.i18n).toEqual({
+      title: { key: 'hostedMcpDrift', params: { title: 'Sentry', count: 2 } },
+      detail: { key: 'hostedMcpDriftDetail', params: { tools: 'search_issues, search_errors', id: 'row-1' } },
+    });
   });
 
   test('one drifted tool reads in the singular', async () => {

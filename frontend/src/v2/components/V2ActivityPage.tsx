@@ -8,6 +8,7 @@ import { ATTENTION_CHANGED, notifyAttentionChanged } from '../hooks/useV2PodAtte
 import V2Segmented from './V2Segmented';
 import { usePhone } from '../connectors/usePhone';
 import { compactAge, compactNow } from '../utils/compactTime';
+import { attentionRowText, type AttentionText } from '../utils/attentionText';
 import './V2ActivityPage.css';
 
 type ActivityWindow = 'today' | '7d';
@@ -51,6 +52,8 @@ interface NeedsYouItem {
   kind: 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
   title: string;
   detail: string;
+  /** F704: the server-written title and detail as keys for the viewer's language. */
+  i18n?: AttentionText;
   podId: string | null;
   podName: string;
   options?: Array<{ label: string; description?: string; recommended?: boolean }>;
@@ -1575,6 +1578,8 @@ const V2ActivityPage: React.FC = () => {
                       const choosing = item.kind === 'decision' && (item.options || []).length > 0 && !ruled;
                       const secondary = secondaryActs(item);
                       const titleId = `${rowDomId(item)}-title`;
+                      // F704: server-written text in the viewer's language.
+                      const text = attentionRowText(t, item);
                       return (
                         <article key={item.id} data-activity-item-id={item.id} data-attention-id={item.attentionItemId} tabIndex={-1} className={`v2-activity__queue-row v2-activity__queue-row--${item.kind}${choosing ? ' v2-activity__queue-row--open' : ''}${ruled ? ' v2-activity__queue-row--settled' : ''}`}>
                           {/* The kind is a mark; its word stays for assistive tech. */}
@@ -1583,10 +1588,10 @@ const V2ActivityPage: React.FC = () => {
                           </span>
                           <div className="v2-activity__queue-copy">
                             <div className="v2-activity__queue-line">
-                              <strong id={titleId} className="v2-activity__queue-name">{item.kind === 'mention' && item.actorName ? item.actorName : item.title}</strong>
+                              <strong id={titleId} className="v2-activity__queue-name">{item.kind === 'mention' && item.actorName ? item.actorName : text.title}</strong>
                               <span className="v2-activity__queue-meta">{shortPodName(item.podName)}{item.timestamp ? ` · ${relativeTime(item.timestamp)}` : ''}</span>
                             </div>
-                            {item.detail && (
+                            {text.detail && (
                               <button
                                 type="button"
                                 className={`v2-activity__queue-detail${expandedDetailIds.has(item.id) ? ' v2-activity__queue-detail--expanded' : ''}${dismissedDetailIds.has(item.id) ? ' v2-activity__queue-detail--dismissed' : ''}`}
@@ -1613,7 +1618,7 @@ const V2ActivityPage: React.FC = () => {
                                   return next;
                                 })}
                               >
-                                {item.detail}
+                                {text.detail}
                               </button>
                             )}
                             {ruled && (
@@ -1769,6 +1774,7 @@ const V2ActivityPage: React.FC = () => {
                   {decidedItems.map((item) => {
                     const ruled = ruledDecisions[item.id];
                     const titleId = `${rowDomId(item)}-title`;
+                    const text = attentionRowText(t, item);
                     return (
                       <article key={item.id} data-activity-item-id={item.id} data-attention-id={item.attentionItemId} tabIndex={-1} className={`v2-activity__queue-row v2-activity__queue-row--${item.kind}${ruled ? ' v2-activity__queue-row--settled' : ''}`}>
                         <span className="v2-activity__queue-mark" role="img" aria-label={t(`activity.needsYou.kinds.${item.kind}`)} title={t(`activity.needsYou.kinds.${item.kind}`)}>
@@ -1776,10 +1782,10 @@ const V2ActivityPage: React.FC = () => {
                         </span>
                         <div className="v2-activity__queue-copy">
                           <div className="v2-activity__queue-line">
-                            <strong id={titleId} className="v2-activity__queue-name">{item.title}</strong>
+                            <strong id={titleId} className="v2-activity__queue-name">{text.title}</strong>
                             <span className="v2-activity__queue-meta">{shortPodName(item.podName)}{item.timestamp ? ` · ${relativeTime(item.timestamp)}` : ''}</span>
                           </div>
-                          {item.detail && (
+                          {text.detail && (
                             <button
                               type="button"
                               className={`v2-activity__queue-detail${expandedDetailIds.has(item.id) ? ' v2-activity__queue-detail--expanded' : ''}${dismissedDetailIds.has(item.id) ? ' v2-activity__queue-detail--dismissed' : ''}`}
@@ -1806,7 +1812,7 @@ const V2ActivityPage: React.FC = () => {
                                 return next;
                               })}
                             >
-                              {item.detail}
+                              {text.detail}
                             </button>
                           )}
                           {ruled && (

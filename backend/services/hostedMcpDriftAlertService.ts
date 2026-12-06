@@ -21,6 +21,7 @@
  * cannot deliver is a `console.error` naming why.
  */
 import { createHash } from 'crypto';
+import type { AttentionText } from './attentionText';
 import {
   digestPinnedDefinition,
   type HostedMcpDriftRow,
@@ -44,6 +45,7 @@ interface HostedMcpDriftCard extends HostedMcpDriftAlertConfig {
   sourceId: string;
   title: string;
   detail: string;
+  i18n?: AttentionText;
 }
 
 interface HostedMcpDriftAlertDeps {
@@ -140,6 +142,11 @@ export const createHostedMcpDriftAlert = (deps: HostedMcpDriftAlertDeps) => {
         title: `${entry.title}: ${drifted.length} pinned ${drifted.length === 1 ? 'tool' : 'tools'} changed upstream`,
         detail: `Refused as tool_drift until re-pinned: ${drifted.join(', ')}. `
           + `Seen on connection ${row.connectionId}. Re-pin from a fresh tools/list capture.`,
+        // F704: the same words as keys for the operator's language.
+        i18n: {
+          title: { key: 'hostedMcpDrift', params: { title: entry.title, count: drifted.length } },
+          detail: { key: 'hostedMcpDriftDetail', params: { tools: drifted.join(', '), id: String(row.connectionId) } },
+        },
       });
       if (result.recorded) filed.add(filedKey);
       else report(result.reason || 'not_recorded');

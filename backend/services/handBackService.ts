@@ -21,6 +21,7 @@
 import crypto from 'crypto';
 import { registerDecisionSubject } from './decisionSubjectRegistry';
 import { resolveAgentDisplayLabel } from '../utils/agentDisplayLabel';
+import { textRef, waitedText } from './attentionText';
 import type {
   HandBackRecord, HandBackRuling, HandBackStatus, OverdueStage,
 } from '../repositories/handBackRepository';
@@ -1134,12 +1135,18 @@ const tellOverdue = async (listed: HandBackRecord, stage: OverdueStage, now: Dat
     const bot = users.get(record.authorAgentUserId);
     const agent = bot ? resolveAgentDisplayLabel(bot, String(bot.username || record.agentName)) : record.agentName;
     const reviewer = users.get(record.reviewerUserId);
-    const reviewerName = String(reviewer?.displayName || reviewer?.username || 'the reviewer');
-    const asked = String(record.asked?.text || 'a hand-back').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const reviewerLabel = String(reviewer?.displayName || reviewer?.username || '');
+    const reviewerName = reviewerLabel || 'the reviewer';
+    const askedText = String(record.asked?.text || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const asked = askedText || 'a hand-back';
     const sent = stage === 'plan'
       ? `${agent} sent this plan ${waitedFor(since, now)} ago`
       : `${agent} handed this back ${waitedFor(since, now)} ago`;
     const verb = stage === 'plan' ? 'plan' : 'result';
+    // F704: the same words as keys for the viewer's language. A row whose ask
+    // has no text keeps only its English title.
+    const waited = waitedText(since, now);
+    const reviewerParam = reviewerLabel || textRef('theReviewer');
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     const { recordHandBackOverdue } = require('./attentionItemService');
     for (const userId of told) {
@@ -1154,6 +1161,20 @@ const tellOverdue = async (listed: HandBackRecord, stage: OverdueStage, now: Dat
           ? `${sent}, and nobody has ruled it. Accept or refuse the ${verb} on its card.`
           : `${sent}, and ${reviewerName} hasn't ruled it. `
             + 'The agent or its owner can withdraw it and send it to another reviewer.',
+        i18n: {
+          ...(askedText ? {
+            title: isReviewer
+              ? textRef('handBackReviewWaiting', { title: askedText })
+              : textRef('handBackWaitingOn', { reviewer: reviewerParam, title: askedText }),
+          } : {}),
+          detail: isReviewer
+            ? textRef(stage === 'plan' ? 'handBackOverdueReviewerPlan' : 'handBackOverdueReviewerResult', {
+              agent, age: waited,
+            })
+            : textRef(stage === 'plan' ? 'handBackOverdueRequesterPlan' : 'handBackOverdueRequesterResult', {
+              agent, age: waited, reviewer: reviewerParam,
+            }),
+        },
         actorName: agent,
         actorUserId: record.authorAgentUserId,
         messageId: card?.messageId ? String(card.messageId) : undefined,

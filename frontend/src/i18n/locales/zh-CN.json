@@ -561,6 +561,33 @@
       }
     }
   },
+  "attentionText": {
+    "blocked": "{{name}} 受阻了",
+    "mentioned": "{{name}} 提及了你",
+    "approvalRequested": "{{name}} 请求审批",
+    "approvalRequestedUnnamed": "请求审批",
+    "runRequestAsked": "{{requester}} 向 {{agent}} 提了请求",
+    "decisionRequested": "有一项待你决定",
+    "taskNeedsAttention": "任务需要处理",
+    "handBackReviewWaiting": "仍在等你审核：{{title}}",
+    "handBackWaitingOn": "正在等 {{reviewer}} 审核：{{title}}",
+    "spendCapStopped": "{{name}} 达到每日花费上限，已停止运行",
+    "stalledConnect": "{{name}} 还没有连接",
+    "hostedMcpDrift_other": "{{title}}：{{count}}个已固定的工具在上游有变化",
+    "handBackOverdueReviewerPlan": "{{agent}} {{age}}前发来了这个计划，还没有人裁定。请在卡片上接受或拒绝这个计划。",
+    "handBackOverdueReviewerResult": "{{agent}} {{age}}前交回了成果，还没有人裁定。请在卡片上接受或拒绝这个成果。",
+    "handBackOverdueRequesterPlan": "{{agent}} {{age}}前发来了这个计划，{{reviewer}} 还没有裁定。智能体或它的所有者可以撤回，改交给其他审核人。",
+    "handBackOverdueRequesterResult": "{{agent}} {{age}}前交回了成果，{{reviewer}} 还没有裁定。智能体或它的所有者可以撤回，改交给其他审核人。",
+    "spendCapStoppedDetail": "{{name}} 在 {{pod}} 中达到为它设置的每日花费上限（{{cap}}），已停止运行。本实例的管理员可以调高上限。上限在 UTC 零点重置。",
+    "stalledConnectDetail": "没有程序在运行 {{name}}，所以它无法回复这个 Pod 里的任何人。打开 Pod 并点击这个智能体：它的面板里有启动它的命令。",
+    "stalledConnectDetailConnectable": "没有程序在运行 {{name}}，所以它无法回复这个 Pod 里的任何人。打开 Pod，点击这个智能体，在它的面板里点「连接」，获取在你电脑上运行的命令。",
+    "hostedMcpDriftDetail": "重新固定前一律以 tool_drift 拒绝：{{tools}}。发现于连接 {{id}}。请用新抓取的 tools/list 重新固定。",
+    "someone": "有人",
+    "yourAgent": "你的智能体",
+    "theReviewer": "审核人",
+    "durationHours_other": "{{count}}小时",
+    "durationDays_other": "{{count}}天"
+  },
   "auth": {
     "fields": {
       "email": "邮箱",

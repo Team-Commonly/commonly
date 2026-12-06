@@ -14,6 +14,7 @@ import './V2CloseDm.css';
 import { ShellGlyph, ShellGlyphName } from '../icons/glyphs';
 import { getSignedAttachmentUrl } from '../../utils/signedAttachmentUrl';
 import { buildAgentUsername, rawAgentName } from '../utils/threadAgentIdentity';
+import { attentionRowText, attentionText, type AttentionTextRef } from '../utils/attentionText';
 import V2Fold from './V2Fold';
 
 interface V2InspectorProps {
@@ -150,9 +151,9 @@ const agentState = (
   agent: V2Agent,
   attention: V2AttentionItem[],
   tasks: TaskItem[],
-): { kind: 'needs-you' | 'working' | 'not-connected' | 'idle'; title?: string } => {
+): { kind: 'needs-you' | 'working' | 'not-connected' | 'idle'; title?: string; titleText?: AttentionTextRef } => {
   const request = attention.find((item) => matchesAgent(agent, item.actorName));
-  if (request) return { kind: 'needs-you', title: request.title };
+  if (request) return { kind: 'needs-you', title: request.title, titleText: request.i18n?.title };
 
   if (agent.connection?.state === 'never') return { kind: 'not-connected' };
 
@@ -265,7 +266,9 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
   };
 
   const agentStatus = (state: ReturnType<typeof agentState>): string => {
-    if (state.kind === 'needs-you') return t('inspector.workspace.agentStatus.needsYou', { title: state.title });
+    if (state.kind === 'needs-you') {
+      return t('inspector.workspace.agentStatus.needsYou', { title: attentionText(t, state.titleText, state.title || '') });
+    }
     if (state.kind === 'working' && state.title) return t('inspector.workspace.agentStatus.workingTask', { title: state.title });
     if (state.kind === 'working') return t('inspector.workspace.agentStatus.working');
     if (state.kind === 'not-connected') return t('agentConnection.never');
@@ -418,20 +421,23 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
                 {t('activity.needsYou.countLabel', { count: attentionCount })}
               </button>
             )}
-            {attention.map((item) => (
+            {attention.map((item) => {
+              // F704: server-written text in the viewer's language.
+              const text = attentionRowText(t, item);
+              return (
               <button
                 key={`${item.kind}:${item.id}`}
                 type="button"
                 className="v2-workspace-inspector__attention v2-workspace-inspector__attention--item"
-                title={item.detail ? `${item.title}: ${item.detail}` : undefined}
+                title={text.detail ? `${text.title}: ${text.detail}` : undefined}
                 onClick={() => openAttention(item)}
               >
                 <ShellGlyph name="inbox" size={16} />
                 {/* Two requests from one person share a title; the detail, on the
                     same 32px line, is what tells them apart (F372). */}
                 <span className="v2-workspace-inspector__attention-title">
-                  {item.title}
-                  {item.detail && <span className="v2-workspace-inspector__attention-detail"> · {item.detail}</span>}
+                  {text.title}
+                  {text.detail && <span className="v2-workspace-inspector__attention-detail"> · {text.detail}</span>}
                 </span>
                 {item.actorName && (
                   <span className="v2-workspace-inspector__actor">
@@ -439,7 +445,8 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
                   </span>
                 )}
               </button>
-            ))}
+              );
+            })}
           </div>
         ))}
 

@@ -336,6 +336,16 @@ describe('Your Team (direction C)', () => {
     expect(cardOf('Wren').querySelector('.v2-team-card__status--needsYou')).toHaveTextContent(`● needs you · ${title}`);
   });
 
+  // F704: a server-written title renders from its key; the stored English is the fallback.
+  test('a keyed title renders from its key', async () => {
+    renderPage({ queue: [{
+      id: 'k-2', kind: 'blocked', title: 'stored English', i18n: { title: { key: 'blocked', params: { name: 'Wren' } } },
+      actorName: 'Wren', podId: 'p2', messageId: '900', actorUserId: 'wren-user',
+    }] });
+    await waitFor(() => expect(screen.getByText('Wren')).toBeInTheDocument());
+    expect(cardOf('Wren').querySelector('.v2-team-card__status--needsYou')).toHaveTextContent('● needs you · Wren is blocked');
+  });
+
   test('without a matching actorUserId nobody needs you, even if a name would match', async () => {
     renderPage({ queue: [{ id: 'm-1', kind: 'mention', title: 'Wren mentioned you', actorName: 'Wren', podId: 'p1' }] });
     await waitFor(() => expect(screen.getByText('Wren')).toBeInTheDocument());

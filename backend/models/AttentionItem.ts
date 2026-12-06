@@ -1,4 +1,5 @@
 import mongoose, { Document, Model, Schema, Types } from 'mongoose';
+import type { AttentionText } from '../services/attentionText';
 
 type AttentionKind = 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
 export type AttentionSourceType = 'message' | 'approval' | 'decision_request' | 'task' | 'initiative' | 'hosted_mcp'
@@ -11,6 +12,12 @@ interface IAttentionItem extends Document {
   source: { type: AttentionSourceType; id: string };
   title: string;
   detail?: string;
+  /**
+   * F704: the server-written title and detail as keys, so the viewer's shell
+   * renders them in their language. `title` and `detail` stay the English
+   * text for the email and older clients. Agent and person text has no key.
+   */
+  i18n?: AttentionText;
   podName?: string;
   actorName?: string;
   /**
@@ -67,6 +74,7 @@ const attentionItemSchema = new Schema<IAttentionItem>({
   },
   title: { type: String, required: true },
   detail: { type: String },
+  i18n: { type: Schema.Types.Mixed },
   podName: { type: String },
   actorName: { type: String },
   actorUserId: { type: Schema.Types.ObjectId, ref: 'User' },

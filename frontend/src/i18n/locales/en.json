@@ -563,6 +563,36 @@
       }
     }
   },
+  "attentionText": {
+    "blocked": "{{name}} is blocked",
+    "mentioned": "{{name}} mentioned you",
+    "approvalRequested": "{{name}} requests approval",
+    "approvalRequestedUnnamed": "Approval requested",
+    "runRequestAsked": "{{requester}} asked {{agent}}",
+    "decisionRequested": "Decision requested",
+    "taskNeedsAttention": "Task needs attention",
+    "handBackReviewWaiting": "Still waiting on your review: {{title}}",
+    "handBackWaitingOn": "Waiting on {{reviewer}}: {{title}}",
+    "spendCapStopped": "{{name}} stopped at its daily spend cap",
+    "stalledConnect": "{{name}} hasn't connected yet",
+    "hostedMcpDrift_one": "{{title}}: {{count}} pinned tool changed upstream",
+    "hostedMcpDrift_other": "{{title}}: {{count}} pinned tools changed upstream",
+    "handBackOverdueReviewerPlan": "{{agent}} sent this plan {{age}} ago, and nobody has ruled it. Accept or refuse the plan on its card.",
+    "handBackOverdueReviewerResult": "{{agent}} handed this back {{age}} ago, and nobody has ruled it. Accept or refuse the result on its card.",
+    "handBackOverdueRequesterPlan": "{{agent}} sent this plan {{age}} ago, and {{reviewer}} hasn't ruled it. The agent or its owner can withdraw it and send it to another reviewer.",
+    "handBackOverdueRequesterResult": "{{agent}} handed this back {{age}} ago, and {{reviewer}} hasn't ruled it. The agent or its owner can withdraw it and send it to another reviewer.",
+    "spendCapStoppedDetail": "{{name}} stopped in {{pod}} at the daily spend cap of {{cap}} set for it. An admin of this Commonly instance can raise the cap. It resets at midnight UTC.",
+    "stalledConnectDetail": "Nothing is running {{name}}, so it can't answer anyone in this Pod. Open the Pod and click the agent: its panel has the command that starts it.",
+    "stalledConnectDetailConnectable": "Nothing is running {{name}}, so it can't answer anyone in this Pod. Open the Pod, click the agent, and press Connect in its panel to get the command for your computer.",
+    "hostedMcpDriftDetail": "Refused as tool_drift until re-pinned: {{tools}}. Seen on connection {{id}}. Re-pin from a fresh tools/list capture.",
+    "someone": "Someone",
+    "yourAgent": "your agent",
+    "theReviewer": "the reviewer",
+    "durationHours_one": "{{count}} hour",
+    "durationHours_other": "{{count}} hours",
+    "durationDays_one": "{{count}} day",
+    "durationDays_other": "{{count}} days"
+  },
   "auth": {
     "fields": {
       "email": "Email",

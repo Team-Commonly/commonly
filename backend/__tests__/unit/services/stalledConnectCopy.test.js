@@ -19,6 +19,16 @@ describe('the stalled-connect row', () => {
     expect(detail).not.toContain('Connect');
   });
 
+  it.each([
+    [true, 'stalledConnectDetailConnectable'],
+    [false, 'stalledConnectDetail'],
+  ])('carries the same words as keys for the viewer\'s language (connectable=%p, F704)', (connectable, detailKey) => {
+    expect(composeStalledConnectNotice({ displayName: 'Rivet', connectable }).i18n).toEqual({
+      title: { key: 'stalledConnect', params: { name: 'Rivet' } },
+      detail: { key: detailKey, params: { name: 'Rivet' } },
+    });
+  });
+
   it.each([true, false])('carries no command (connectable=%p)', (connectable) => {
     const { title, detail } = composeStalledConnectNotice({ displayName: 'Rivet', connectable });
     expect(`${title} ${detail}`).not.toMatch(/npx|agent run|`/);

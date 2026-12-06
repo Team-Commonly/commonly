@@ -1,4 +1,5 @@
 import { escapeRegExp } from '../utils/escape';
+import { textRef, type AttentionText } from './attentionText';
 // Recipient-owned attention is written beside its authoritative source. It is
 // intentionally not rebuilt from message history or task prose at read time.
 // A one-time direct-source backfill materializes facts that predate adoption.
@@ -100,6 +101,7 @@ const recordForRecipients = async (
           source: { type: payload.sourceType, id: payload.sourceId },
           title: payload.title,
           detail: payload.detail,
+          i18n: payload.i18n,
           podName: payload.podName,
           actorName: payload.actorName,
           actorUserId: payload.actorUserId,
@@ -216,6 +218,7 @@ export const recordMentionedUsers = async (message: any, options: MentionOptions
               podId, kind: 'blocked' as Kind, sourceType: 'message' as SourceType,
               sourceId: sourceKey('message', messageId),
               title: `${actorName} is blocked`, detail: compact(content),
+              i18n: { title: textRef('blocked', { name: actorName }) },
               actorName, actorUserId: authorId, podName: pod?.name || 'Pod',
               messageId: String(messageId),
               threadRootId: String(message?.threadRootId || message?.thread_root_id || messageId),
@@ -253,7 +256,7 @@ export const recordMentionedUsers = async (message: any, options: MentionOptions
     const authorName = message?.username || message?.userId?.username || await resolveAuthorName(authorId);
     await recordForRecipients(waitingOn, {
       podId, kind: 'mention' as Kind, sourceType: 'message' as SourceType, sourceId: sourceKey('message', messageId),
-      title: `${authorName} mentioned you`, actorName: authorName, actorUserId: authorId || undefined, detail: compact(content), podName: pod?.name || 'Pod',
+      title: `${authorName} mentioned you`, i18n: { title: textRef('mentioned', { name: authorName }) }, actorName: authorName, actorUserId: authorId || undefined, detail: compact(content), podName: pod?.name || 'Pod',
       messageId: String(messageId), threadRootId: String(message?.threadRootId || message?.thread_root_id || messageId),
       sourceCreatedAt: message?.createdAt || message?.created_at || undefined,
     });
@@ -528,6 +531,8 @@ export const recordSpendCapHit = async (input: {
   recipientUserId: unknown;
   title: string;
   detail: string;
+  /** F704: the title and detail as keys for the viewer's language. */
+  i18n?: AttentionText;
   actorName?: string;
   /** When the cap stopped the run, taken before anything awaited. */
   hitAt?: Date;
@@ -543,6 +548,7 @@ export const recordSpendCapHit = async (input: {
     podName: input.podName,
     title: compact(input.title, 200),
     detail: compact(input.detail, 1000),
+    i18n: input.i18n,
     actorName: input.actorName,
     sourceCreatedAt: hitAt,
     emailRecipientId: String(input.recipientUserId),
@@ -556,7 +562,13 @@ export const recordSpendCapHit = async (input: {
       status: 'open',
       $or: [{ sourceCreatedAt: { $lte: hitAt } }, { sourceCreatedAt: null }],
     },
-    { $set: { podId: input.podId, podName: input.podName, detail: compact(input.detail, 1000), sourceCreatedAt: hitAt } },
+    {
+      $set: {
+        podId: input.podId, podName: input.podName, detail: compact(input.detail, 1000), sourceCreatedAt: hitAt,
+        // The detail names the pod, so its key moves with it.
+        ...(input.i18n ? { i18n: input.i18n } : {}),
+      },
+    },
   );
   await closeEarlierSpendCapDays(input.recipientUserId, sourceId);
   // The first write's email goes out only now, and only if its row is still
@@ -628,13 +640,14 @@ export const auditRepliedMentionAttention = async (
  */
 export const recordHandBackOverdue = async (input: {
   podId: unknown; sourceId: string; recipientUserId: unknown; title: string; detail: string;
+  i18n?: AttentionText;
   actorName?: string; actorUserId?: string; messageId?: string; threadRootId?: string; sourceCreatedAt?: Date;
 }): Promise<void> => {
   const pod = await Pod.findById(input.podId).select('name').lean();
   await recordForRecipients([{ _id: input.recipientUserId }], {
     podId: input.podId, kind: 'blocked' as Kind, sourceType: 'hand_back' as SourceType,
     sourceId: sourceKey('hand_back', input.sourceId),
-    title: compact(input.title, 200), detail: compact(input.detail, 1000),
+    title: compact(input.title, 200), detail: compact(input.detail, 1000), i18n: input.i18n,
     actorName: input.actorName, actorUserId: input.actorUserId, podName: pod?.name || 'Pod',
     messageId: input.messageId, threadRootId: input.threadRootId, sourceCreatedAt: input.sourceCreatedAt,
     emailRecipientId: String(input.recipientUserId),
@@ -655,6 +668,7 @@ export const recordApproval = async (approval: any, options: RecordOptions = {})
     await recordForRecipients(recipients, {
       podId, kind: 'approval' as Kind, sourceType: 'approval' as SourceType, sourceId: sourceKey('approval', id),
       title: agentName ? `${agentName} requests approval` : 'Approval requested', actorName: agentName || undefined,
+      i18n: { title: agentName ? textRef('approvalRequested', { name: agentName }) : textRef('approvalRequestedUnnamed') },
       // The approval writer has no agent user id of its own today; take the
       // requester when the source carries one, else leave it unset.
       actorUserId: approval?.approval?.requestedBy || approval?.agentUserId || approval?.actorId || undefined,
@@ -686,13 +700,21 @@ export const recordActionApproval = async (row: any, displayName?: string | null
     const pod = await Pod.findById(podId).select('name').lean();
     const label = String(displayName || row?.agentName || '').trim();
     const runRequest = row?.actionType === 'run_request';
-    const requester = String(row?.params?.requesterName || 'Someone');
+    const requesterName = String(row?.params?.requesterName || '').trim();
+    const requester = requesterName || 'Someone';
     await recordForRecipients(recipients, {
       podId, kind: 'approval' as Kind, sourceType: 'approval_action' as SourceType, sourceId: sourceKey('approval_action', id),
       // F371: a held request names who asked, and reads as what they asked.
       title: runRequest
         ? `${requester} asked ${label || 'your agent'}`
         : label ? `${label} requests approval` : 'Approval requested',
+      i18n: {
+        title: runRequest
+          ? textRef('runRequestAsked', {
+            requester: requesterName || textRef('someone'), agent: label || textRef('yourAgent'),
+          })
+          : label ? textRef('approvalRequested', { name: label }) : textRef('approvalRequestedUnnamed'),
+      },
       actorName: label || undefined,
       actorUserId: row?.agentUserId ? String(row.agentUserId) : undefined,
       detail: compact(runRequest ? row?.params?.request : row?.summary, 180),
@@ -745,6 +767,8 @@ export const recordDecision = async (decision: any, options: RecordOptions = {})
     await recordForRecipients(recipients, {
       podId, kind: 'decision' as Kind, sourceType: 'decision_request' as SourceType, sourceId: sourceKey('decision_request', id),
       title: String(decision.title || 'Decision requested'), detail: compact(decision.question || decision.context, 1000),
+      // The agent's own title is its words, never keyed; only the fallback is ours.
+      ...(decision.title ? {} : { i18n: { title: textRef('decisionRequested') } }),
       actorName: decision.agentName || undefined, actorUserId: decision.agentUserId || undefined,
       podName: pod?.name || 'Pod', messageId: decision.messageId ? String(decision.messageId) : undefined,
       threadRootId: String(decision.threadRootId || decision.messageId || ''), options: choiceOptions,
@@ -827,6 +851,7 @@ export const recordTaskAttention = async (task: any, options: TaskAttentionOptio
       podId: task.podId, kind: (blocked ? 'blocked' : 'handoff') as Kind, sourceType: 'task' as SourceType,
       sourceId: `${taskKey}:${sequence}`,
       title: String(task.title || 'Task needs attention'), detail: compact(last?.text || task.notes, 220),
+      ...(task.title ? {} : { i18n: { title: textRef('taskNeedsAttention') } }),
       podName: pod?.name || 'Pod',
       emailRecipientId, suppressEmail: options.suppressEmail,
     });
@@ -843,6 +868,7 @@ export const recordTaskAttention = async (task: any, options: TaskAttentionOptio
 // the operator acknowledges it, since another row may still see the drift.
 export const recordHostedMcpDrift = async (drift: {
   recipientUserId: unknown; podId: unknown; sourceId: string; title: string; detail: string;
+  i18n?: AttentionText;
 }): Promise<{ recorded: boolean; reason?: 'recipient_not_member' }> => {
   const recipient = (await currentHumanMembers(drift.podId))
     .find((member) => String(member._id) === String(drift.recipientUserId));
@@ -850,7 +876,7 @@ export const recordHostedMcpDrift = async (drift: {
   const pod = await Pod.findById(drift.podId).select('name').lean();
   await recordForRecipients([recipient], {
     podId: drift.podId, kind: 'blocked' as Kind, sourceType: 'hosted_mcp' as SourceType,
-    sourceId: drift.sourceId, title: compact(drift.title, 200), detail: compact(drift.detail, 600),
+    sourceId: drift.sourceId, title: compact(drift.title, 200), detail: compact(drift.detail, 600), i18n: drift.i18n,
     podName: pod?.name || 'Pod', suppressEmail: true,
   });
   return { recorded: true };
@@ -884,6 +910,7 @@ export const recordHostedMcpDrift = async (drift: {
 export const recordStalledConnect = async (notice: {
   recipientUserId: unknown; podId: unknown; installationId: unknown; agentUserId?: unknown;
   episodeId: unknown; tokenIssuedAt: Date | string; title: string; detail: string;
+  i18n?: AttentionText;
 }): Promise<{ recorded: boolean; reason?: 'recipient_not_member' }> => {
   const recipient = (await currentHumanMembers(notice.podId))
     .find((member) => String(member._id) === String(notice.recipientUserId));
@@ -897,6 +924,7 @@ export const recordStalledConnect = async (notice: {
     status: 'open',
     title: compact(notice.title, 200),
     detail: compact(notice.detail, 600),
+    ...(notice.i18n ? { i18n: notice.i18n } : {}),
     podName: pod?.name || 'Pod',
     createdAt: at,
     updatedAt: at,
@@ -1284,6 +1312,7 @@ export const getOpenQueue = async (recipientUserId: unknown, options: OpenQueueO
       podId: String(row.podId), podName: (allowed.get(String(row.podId)) as any)?.name || row.podName || 'Pod',
       messageId: row.messageId, threadRootId: row.threadRootId, options: row.options || [], createdAt: row.createdAt,
       ...(row.reviewOnCard ? { reviewOnCard: true } : {}),
+      ...(row.i18n ? { i18n: row.i18n } : {}),
     });
   }
   const remaining = Math.max(window.length - offset - picked.length, 0);

@@ -2907,6 +2907,11 @@ export async function runAgent(
         recipientUserId: ownerId,
         actorName: displayName,
         title: `${displayName} stopped at its daily spend cap`,
+        // F704: the same words as keys for the owner's language.
+        i18n: {
+          title: { key: 'spendCapStopped', params: { name: displayName } },
+          detail: { key: 'spendCapStoppedDetail', params: { name: displayName, pod: podDoc.name, cap } },
+        },
         // True before a run and partway through: "stopped at", not "reached".
         detail: `${displayName} stopped in ${podDoc.name} at the daily spend cap of ${cap} set for it. `
           + 'An admin of this Commonly instance can raise the cap. It resets at midnight UTC.',

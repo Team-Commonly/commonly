@@ -159,6 +159,17 @@ describe('overdue hand-back cards (ADR-037 §3)', () => {
     expect(toBob.detail).toContain('Scribe sent this plan 2 days ago');
     expect(toAlice.title).toBe(`Waiting on ${team.bob.username}: Fix the flaky login test`);
     expect(toAlice.detail).toContain('withdraw it and send it to another reviewer');
+    // F704: the same words as keys, for the viewer's language. The ask is the
+    // requester's own words and goes in as a param, never translated.
+    const waited = { key: 'durationDays', params: { count: 2 } };
+    expect(toBob.i18n).toEqual({
+      title: { key: 'handBackReviewWaiting', params: { title: 'Fix the flaky login test' } },
+      detail: { key: 'handBackOverdueReviewerPlan', params: { agent: 'Scribe', age: waited } },
+    });
+    expect(toAlice.i18n).toEqual({
+      title: { key: 'handBackWaitingOn', params: { reviewer: team.bob.username, title: 'Fix the flaky login test' } },
+      detail: { key: 'handBackOverdueRequesterPlan', params: { agent: 'Scribe', age: waited, reviewer: team.bob.username } },
+    });
     expect(overdueEmails().map((email) => String(email.recipientUserId)).sort()).toEqual(ids([team.alice, team.bob]));
 
     const record = await repo.findById(id);
@@ -193,6 +204,10 @@ describe('overdue hand-back cards (ADR-037 §3)', () => {
     open.forEach((row) => expect(row.source.id).toBe(`${id}:result`));
     expect(open.find((row) => String(row.recipientUserId) === String(team.bob._id)).detail)
       .toContain('Scribe handed this back 2 days ago');
+    expect(open.find((row) => String(row.recipientUserId) === String(team.bob._id)).i18n.detail)
+      .toEqual({ key: 'handBackOverdueReviewerResult', params: { agent: 'Scribe', age: { key: 'durationDays', params: { count: 2 } } } });
+    expect(open.find((row) => String(row.recipientUserId) === String(team.alice._id)).i18n.detail.key)
+      .toBe('handBackOverdueRequesterResult');
     const record = await repo.findById(id);
     expect(record.status).toBe('handed_back');
     expect(record.handbackOverdueAt).toBeInstanceOf(Date);
@@ -440,6 +455,7 @@ describe('overdue hand-back cards (ADR-037 §3)', () => {
     await sendPlan(team);
     expect((await handBacks.sweepHandBacks(hoursFromNow(2))).overdue).toBe(1);
     expect((await overdueRows())[0].detail).toContain('2 hours ago');
+    expect((await overdueRows())[0].i18n.detail.params.age).toEqual({ key: 'durationHours', params: { count: 2 } });
   });
 
   test('the pod read returns when a stage went overdue and who was told', async () => {
