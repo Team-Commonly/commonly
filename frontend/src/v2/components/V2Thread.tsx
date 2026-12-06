@@ -352,6 +352,10 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   // Start time of the newest decision read applied in this pod (see the
   // decision poll below).
   const newestDecisionReadRef = useRef(0);
+  // F709: whether the viewer's own reads (their queue, and the owner's waiting
+  // read) have each answered once in this pod. Until both have, a read-only
+  // copy could stand in for a card the viewer rules or owns.
+  const ownReadsSeenRef = useRef({ queue: false, waiting: false });
   const starterHostedGenerationRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -667,6 +671,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     }
     let active = true;
     newestDecisionReadRef.current = 0;
+    ownReadsSeenRef.current = { queue: false, waiting: false };
     const load = async () => {
       // Stamped on the open cards: a refused ruling clears only on a read that
       // began after it (V2DecisionCard).
@@ -751,8 +756,14 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
           && Array.isArray(item.options)
           && item.options.length > 0
         )).map((item) => ({ ...item, readStartedAt }));
-        if (queueData) setQueueDecisions(openCards(queueData.items));
-        if (waitingData) setWaitingDecisions(openCards(waitingData.items || []));
+        if (queueData) {
+          setQueueDecisions(openCards(queueData.items));
+          ownReadsSeenRef.current.queue = true;
+        }
+        if (waitingData) {
+          setWaitingDecisions(openCards(waitingData.items || []));
+          ownReadsSeenRef.current.waiting = true;
+        }
         // A successful empty history page is authoritative and clears rows
         // that are no longer ruled. A failed history read is not authoritative
         // and must preserve settled cards already rendered in this mount.
@@ -769,8 +780,10 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
           setSettledHandBacks(settled.filter((item) => item.subject?.type === 'hand_back' && Array.isArray(item.options)));
         }
         // F709: a failed read keeps the read-only cards already shown, as the
-        // queue does; a successful one replaces them.
-        if (readOnlyData) {
+        // queue does; a successful one replaces them. None show until the
+        // viewer's own reads have answered once: after a failed first queue or
+        // waiting read, a copy would stand in for the viewer's own card.
+        if (readOnlyData && ownReadsSeenRef.current.queue && ownReadsSeenRef.current.waiting) {
           setReadOnlyCards((readOnlyData.items || []).filter((item) => (
             item.kind === 'decision'
             && item.podId === podId

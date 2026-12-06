@@ -925,6 +925,83 @@ describe('V2Thread decision cards', () => {
     options: [{ label: 'Merge' }, { label: 'Hold' }], viewerMayRule: false, viewerReason: 'owner', viewerIsOwner: true,
   };
 
+  // F709: the open-card read returns every pending card in the pod, the
+  // viewer's own included. Until the viewer's own reads have answered once, a
+  // copy would stand in for their card, so none shows.
+  const firstReadFails = (failing, ownCards) => {
+    let ownReads = 0;
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/pods/pod-1/decision-cards') {
+        const { viewerMayRule, viewerReason, viewerIsOwner, allowedValues, ...card } = ownCards[0];
+        return Promise.resolve({ data: { items: [{ ...card, readOnly: true, waitingOn: ['Lily'] }] } });
+      }
+      if (url === failing) {
+        ownReads += 1;
+        return ownReads === 1 ? Promise.reject(new Error('429')) : Promise.resolve({ data: { items: ownCards, hasMore: false } });
+      }
+      if (url === '/api/activity/decision-queue' || url === '/api/activity/decision-waiting') {
+        return Promise.resolve({ data: { items: [], hasMore: false } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    return () => ownReads;
+  };
+
+  test('a decider whose first queue read fails never sees their own card read-only', async () => {
+    const mine = {
+      id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',
+      actorName: 'Sprint impl', title: 'Choose the workspace cutover',
+      options: [{ label: 'Ship the rebuilt workspace' }, { label: 'Keep the legacy chat' }],
+    };
+    const reads = firstReadFails('/api/activity/decision-queue', [mine]);
+    jest.useFakeTimers();
+    try {
+      render(
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/api/pods/pod-1/decision-cards', expect.anything()));
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.queryByTestId('decision-card-waiting')).not.toBeInTheDocument();
+      expect(screen.getByText('Choose one of the following approaches in prose.')).toBeInTheDocument();
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(reads()).toBe(2));
+      expect(await screen.findByRole('button', { name: 'Ship the rebuilt workspace' })).toBeEnabled();
+      expect(screen.queryByTestId('decision-card-waiting')).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('an owner whose first waiting read fails gets the owner\'s card once it answers, never the read-only copy', async () => {
+    const reads = firstReadFails('/api/activity/decision-waiting', [waitingCard]);
+    jest.useFakeTimers();
+    try {
+      render(
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/api/pods/pod-1/decision-cards', expect.anything()));
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.queryByTestId('decision-card-waiting')).not.toBeInTheDocument();
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(reads()).toBe(2));
+      expect(await screen.findByRole('button', { name: 'Close card' })).toBeEnabled();
+      expect(screen.queryByTestId('decision-card-waiting')).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   // F709 next to F655: the owner's card from decision-waiting (disabled
   // choices, the owner's close) wins over the read-only copy of the same card
   // that the pod-wide open-card read also returns.
