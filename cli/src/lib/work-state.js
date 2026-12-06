@@ -455,14 +455,24 @@ export const createWorkReporter = ({
           if (result && Object.prototype.hasOwnProperty.call(result, 'work')) {
             // The owner can change sharing while the read runs, so the mode is
             // asked again just before the post: off sends nothing (not even a
-            // clear), and anything but `files` sends no path.
+            // clear), and `branch` sends no path and no untracked count, as a
+            // branch read would.
             const mode = currentMode ? currentMode(plan.podId) : plan.mode;
             if (!isWorkMode(mode)) {
               log('work not reported: work sharing was turned off during the read');
               return;
             }
+            // Widened while a branch read ran: that read holds no paths, and
+            // sent as a `files` report it would say nothing changed. The next
+            // turn reads the files.
+            if (result.work && mode === 'files' && plan.mode !== 'files') {
+              log('work not reported: work sharing widened during the read; the next turn reads the files');
+              return;
+            }
             const work = result.work && mode !== 'files'
-              ? { ...result.work, paths: [], pathsTruncated: false } : result.work;
+              ? {
+                ...result.work, paths: [], pathsTruncated: false, untrackedCount: 0,
+              } : result.work;
             await post(WORK_EVENT_PATH, { event: 'work', podId: plan.podId, work });
           } else if (result?.skip) {
             log(`work not reported: ${result.skip}`);

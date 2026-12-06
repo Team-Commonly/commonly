@@ -200,6 +200,15 @@ describe('reading a workspace (outside a sandbox)', () => {
     });
   });
 
+  // git failing outright (not "detached" or "no commit yet", which exit 1) is
+  // no answer, so nothing is sent rather than a report with no branch or head.
+  test('under branch mode, a repository git can\'t read sends nothing', async () => {
+    const dir = workspace();
+    writeFileSync(join(dir, '.git/HEAD'), 'not a ref\n');
+    expect(await read(dir, { mode: 'branch', checkSetup: async () => [] }))
+      .toEqual({ skip: expect.stringMatching(/branch/) });
+  });
+
   // Branch, head and the committed paths all come from the one commit the
   // status read saw, even if HEAD moves while the read runs.
   test('the committed-paths diff runs against the head the status read saw, not a moving HEAD', async () => {
@@ -403,6 +412,15 @@ describe('reading a workspace inside the sandbox', () => {
     }
   });
 
+  // Each branch-mode call on its own: git failing (exit 2, not the 1 that
+  // means detached or no commit yet) sends nothing.
+  test.each(['symbolic-ref', 'rev-parse'])('under branch mode, a %s git can\'t answer sends nothing', async (failing) => {
+    const wrap = (argv) => (argv.includes(failing) ? ['sh', '-c', 'exit 2'] : argv);
+    expect(await read(workspace(), {
+      mode: 'branch', confined: true, wrap, git: 'git', platform: 'darwin',
+    })).toEqual({ skip: expect.stringMatching(/branch/) });
+  });
+
   test('with no git given, the sandbox runs git by its absolute path', async () => {
     const wrap = jest.fn((argv) => argv);
     const result = await read(workspace(), { confined: true, wrap, platform: 'darwin' });
@@ -502,7 +520,7 @@ describe('the reporter', () => {
     reporter.afterTurn(PLAN, '/ws');
     await reporter.pending();
     expect(post).toHaveBeenLastCalledWith('/api/agents/runtime/observation', {
-      event: 'work', podId: POD, work: { ...work, paths: [], pathsTruncated: false },
+      event: 'work', podId: POD, work: { ...work, paths: [], pathsTruncated: false, untrackedCount: 0 },
     });
 
     mode = 'files';
@@ -510,6 +528,22 @@ describe('the reporter', () => {
     await reporter.pending();
     expect(post).toHaveBeenLastCalledWith('/api/agents/runtime/observation', { event: 'work', podId: POD, work });
     expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  // A branch read holds no paths; sent as a files report it would say nothing
+  // changed. A clear (no repository) is true under either mode.
+  test('sharing widened to files during a branch read sends nothing, but a clear still goes', async () => {
+    const post = jest.fn(async () => {});
+    const BRANCH_PLAN = { ...PLAN, mode: 'branch' };
+    const work = { repo: 'github.com/team/app', branch: 'main', headSha: null, paths: [], pathsTruncated: false, untrackedCount: 0 };
+    const widened = createWorkReporter({ post, read: async () => ({ work }), currentMode: () => 'files' });
+    widened.afterTurn(BRANCH_PLAN, '/ws');
+    await widened.pending();
+    expect(post).not.toHaveBeenCalled();
+    const clear = createWorkReporter({ post, read: async () => ({ work: null }), currentMode: () => 'files' });
+    clear.afterTurn(BRANCH_PLAN, '/ws');
+    await clear.pending();
+    expect(post).toHaveBeenCalledWith('/api/agents/runtime/observation', { event: 'work', podId: POD, work: null });
   });
 
   test('a clear is not sent once sharing is off, and a throw from the check sends nothing', async () => {
