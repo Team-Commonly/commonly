@@ -588,6 +588,9 @@ describe('Connectors page: tools', () => {
     ['connector_secret_not_found', "Commonly couldn't find the stored credential", 'Commonly 找不到已存的凭据'],
     ['ECONNRESET', 'the provider could not be reached', '无法连接服务商'],
     ['ERR_BAD_REQUEST', 'the provider returned an error', '服务商返回了错误'],
+    ['ERR_NETWORK', 'the provider could not be reached', '无法连接服务商'],
+    // A local fault (a full disk) is Commonly's own, never the provider's.
+    ['ENOSPC', 'the broker failed', '代理服务出错'],
   ];
   it.each([['en', 1], ['zh-CN', 2]])('F707: every grant and seat failure reads as words, in %s', async (language, column) => {
     await i18nReady;

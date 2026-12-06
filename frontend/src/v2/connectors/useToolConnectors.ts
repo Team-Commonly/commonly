@@ -52,6 +52,13 @@ const seatNamesWhere = (
   .filter((seat) => narrowed(seat))
   .map((seat) => [seat.userId || `${seat.name}:${seat.instanceId || 'default'}`, seat.displayName || seat.name])).values()];
 
+// Library codes for a provider that couldn't be reached: socket and DNS
+// errnos, and axios's network and cancelled codes.
+const PROVIDER_UNREACHABLE_CODES = new Set([
+  'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN',
+  'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH', 'ERR_NETWORK', 'ERR_CANCELED',
+]);
+
 export const useToolConnectors = (
   pods: V2Pod[],
   manualRevokeNotice: HostedMcpManualRevokeNotice | null = null,
@@ -432,9 +439,12 @@ export const useToolConnectors = (
     // Own keys only: a code such as `constructor` or `__proto__` must show as itself, not as an inherited member.
     if (Object.prototype.hasOwnProperty.call(labels, reason)) return labels[reason];
     // F707: an HTTP client or network error passed through from the provider
-    // call keeps its library code (ECONNRESET, ERR_BAD_REQUEST, ...).
-    if (/^E[A-Z]+$/.test(reason)) return labels.provider_unreachable;
-    if (/^ERR_[A-Z_]+$/.test(reason)) return labels.provider_error;
+    // call keeps its library code. Only network codes mean the provider was out
+    // of reach; any other errno or Node code (a full disk, a bad argument) is
+    // Commonly's own fault, so it never blames the provider.
+    if (PROVIDER_UNREACHABLE_CODES.has(reason)) return labels.provider_unreachable;
+    if (reason === 'ERR_BAD_REQUEST' || reason === 'ERR_BAD_RESPONSE') return labels.provider_error;
+    if (/^(E[A-Z]+|ERR_[A-Z_]+)$/.test(reason)) return labels.broker_error;
     return reason;
   };
   // F94: the mint's refusals of a named agent, in the page's words. A code
