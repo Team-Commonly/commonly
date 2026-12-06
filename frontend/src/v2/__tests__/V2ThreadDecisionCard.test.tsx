@@ -914,6 +914,59 @@ describe('V2Thread decision cards', () => {
     }
   });
 
+  // A slow hand-back read overlaps the next poll. Each read still applies when
+  // its records land, in order: a read is dropped only for a newer one that
+  // has already applied, never for one still out.
+  test('reads whose hand-back records land after the next poll still apply, in order', async () => {
+    let queueReads = 0;
+    const answerHandBacks = [];
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') {
+        queueReads += 1;
+        return Promise.resolve({ data: { items: [{
+          id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',
+          actorName: 'claude', title: `Plan v${queueReads}`,
+          options: [{ label: 'Accept' }, { label: 'Refuse' }],
+          subject: { type: 'hand_back', id: 'hb-1', stage: 'plan' },
+        }] } });
+      }
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/pods/pod-1/hand-backs') return new Promise((resolve) => { answerHandBacks.push(resolve); });
+      return Promise.resolve({ data: {} });
+    });
+    const record = (n) => ({ data: {
+      handBacks: [{ id: 'hb-1', status: 'plan_sent', asked: { text: 'Fix it', provenance: 'task' }, plan: { text: `Plan text ${n}` } }],
+      people: {},
+    } });
+    jest.useFakeTimers();
+    const nextPoll = async (reads) => {
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(answerHandBacks).toHaveLength(reads));
+    };
+    try {
+      render(
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      await waitFor(() => expect(answerHandBacks).toHaveLength(1));
+      await nextPoll(2);
+      await act(async () => { answerHandBacks[0](record(1)); });
+      expect(await screen.findByText('Plan v1')).toBeInTheDocument();
+      await nextPoll(3);
+      await act(async () => { answerHandBacks[1](record(2)); });
+      expect(await screen.findByText('Plan v2')).toBeInTheDocument();
+      await act(async () => { answerHandBacks[2](record(3)); });
+      expect(await screen.findByText('Plan v3')).toBeInTheDocument();
+      expect(screen.getByText('Plan text 3')).toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('the owner sees their own agent\'s approval card from decision-waiting, options disabled', async () => {
     mockGet.mockImplementation((url) => {
       if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
