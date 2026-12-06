@@ -20,6 +20,7 @@ import { logAgentInstallRefusal } from '../middleware/logAgentInstallRefusal';
 import { daemonRevokedReasonsForMachines, machineHasLiveAuthorization } from '../services/machineService';
 import { createRateLimitRejectionLog, RateLimitedRequest } from '../utils/rateLimitLog';
 import { DUPLICATE_DAEMON_429_ERROR } from '../utils/daemonDuplicates';
+import { projectWorkSharing } from '../services/agentWorkState';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const auth = require('../middleware/auth');
@@ -390,6 +391,9 @@ router.get('/assigned', bindingRateLimit, daemonAuth('agents:adopt'), async (req
     }).select('_id botMetadata.agentName botMetadata.instanceId botMetadata.machineId botMetadata.requestedMachineId botMetadata.reconnectRequestedAt').lean() as AssignedIdentity[];
 
     const grantServers = await grantServersForIdentities(identities, byIdentity);
+    // ADR-038 (F657): the pods each agent may report its workspace for, and
+    // at which mode. An agent with none runs no git at all.
+    const workSharing = await projectWorkSharing(machine.ownerUserId);
 
     const agents = identities.flatMap((identity: AssignedIdentity) => {
       const meta = identity.botMetadata || {};
@@ -432,6 +436,7 @@ router.get('/assigned', bindingRateLimit, daemonAuth('agents:adopt'), async (req
         // otherwise have to guess: server-side refusals only (a daemon-side
         // refusal is a separate reporting channel, TASK-063).
         ...(grantProjection?.refusal ? { grantBrokerRefusal: grantProjection.refusal } : {}),
+        ...(workSharing.get(key) ? { workSharing: workSharing.get(key) } : {}),
       }];
     });
     return res.json({ agents });

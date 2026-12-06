@@ -58,7 +58,9 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
   const SHA = 'a'.repeat(40);
   const person = async (name, extra = {}) => {
     seq += 1;
-    return User.create({ username: `${name}-${seq}`, email: `${name}-${seq}@example.com`, password: 'unused', ...extra });
+    return User.create({
+      username: `${name}-${seq}`, email: `${name}-${seq}@example.com`, password: 'unused', ...extra,
+    });
   };
   /** An agent bound to its owner's computer, with that computer's daemon key. */
   const agent = async (owner, name) => {
@@ -106,6 +108,7 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
     untrackedCount: 2, ...extra,
   });
   const stored = async (seat) => (await Observation.findOne({ agentUserId: seat.bot._id }).lean())?.work;
+  const consent = (owner, mode = 'files') => ({ mode, setBy: owner._id, setAt: new Date() });
 
   /** alice owns claude; bob is a teammate; both are in a private pod with it. */
   const team = async () => {
@@ -181,16 +184,19 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
   });
 
   describe('who sees it', () => {
-    test.each(['agent-room', 'agent-dm', 'agent-admin'])('a %s pod refuses consent and the report, and never shows a record', async (type) => {
+    const DM_TYPES = ['agent-room', 'agent-dm', 'agent-admin'];
+    test.each(DM_TYPES)('a %s pod refuses consent and the report, and shows nothing', async (type) => {
       const alice = await person('alice');
       const claude = await agent(alice, 'claude');
+      // The owner also has it in a team pod, so the refusal is the DM rule's.
+      await install(claude, await privatePod(alice, [alice, claude.bot]));
       const pod = await privatePod(alice, [alice, claude.bot], { type });
       const row = await install(claude, pod);
       expect((await share(alice, claude, pod, 'files')).status).toBe(409);
 
       // Even with consent written straight to the row, the report is refused
       // and a stored record stays hidden.
-      await AgentInstallation.updateOne({ _id: row._id }, { $set: { workSharing: { mode: 'files', setBy: alice._id, setAt: new Date() } } });
+      await AgentInstallation.updateOne({ _id: row._id }, { $set: { workSharing: consent(alice) } });
       expect((await report(claude, pod, tree())).status).toBe(403);
       await Observation.create({
         agentUserId: claude.bot._id, machineId: claude.machineId, connectedAt: new Date(), lastSeenAt: new Date(),
@@ -330,12 +336,14 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect((await workOf(alice, pod, claude)).overlap).toBeUndefined();
     });
 
-    test('a record stored under files shows no paths and no overlap once the mode is branch, even if the write\'s unset never ran', async () => {
+    // Even if the mode change's own unset never ran.
+    test('a record stored under files shows no paths and no overlap once the mode is branch', async () => {
       const { alice, claude, codex, pod } = await twoAgents();
       await report(claude, pod, tree(['src/auth.ts']));
       await report(codex, pod, tree(['src/auth.ts']));
       // The mode moves to branch without the route's unset: the read narrows.
-      await AgentInstallation.updateOne({ agentName: 'codex', podId: pod._id }, { $set: { 'workSharing.mode': 'branch' } });
+      await AgentInstallation.updateOne({ agentName: 'codex', podId: pod._id },
+        { $set: { 'workSharing.mode': 'branch' } });
 
       const theirs = await workOf(alice, pod, codex);
       expect(theirs.paths).toBeUndefined();
@@ -355,11 +363,13 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       const patched = await request(app).patch(`/api/registry/pods/${pod._id}/agents/${claude.name}`).set(as(alice))
         .send({ workSharing: { mode: 'files' }, config: { workSharing: { mode: 'files' } } });
       expect(patched.status).toBeLessThan(500);
-      expect((await AgentInstallation.findOne({ podId: pod._id, agentName: claude.name }).lean()).workSharing).toBeUndefined();
+      const row = await AgentInstallation.findOne({ podId: pod._id, agentName: claude.name }).lean();
+      expect(row.workSharing).toBeUndefined();
       expect((await report(claude, pod, tree())).status).toBe(403);
     });
 
-    test('a second installer of the agent, a mention-installer, can\'t set it, and nor can the owner while they share it', async () => {
+    // A mention-installer is a second installer; the owner loses the right while they share it.
+    test('a second installer of the agent can\'t set it, and nor can the owner while it has one', async () => {
       const { alice, bob, claude, pod } = await team();
       const elsewhere = await privatePod(bob, [bob, claude.bot]);
       await install(claude, elsewhere, bob);
@@ -368,7 +378,7 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect((await share(alice, claude, pod, 'files')).status).toBe(403);
     });
 
-    test('the owner lists every pod the agent is in, with each pod\'s name, member count, mode and whether it can share', async () => {
+    test('the owner lists each pod the agent is in: name, member count, mode, and whether it can share', async () => {
       const { alice, claude, pod } = await team();
       const open = await privatePod(alice, [alice, claude.bot], { joinPolicy: 'open', name: 'Open pod' });
       await install(claude, open);
@@ -377,8 +387,10 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       const res = await sharing(alice, claude);
       expect(res.status).toBe(200);
       const byPod = Object.fromEntries(res.body.pods.map((row) => [row.podId, row]));
-      expect(byPod[String(pod._id)]).toMatchObject({ podName: pod.name, memberCount: 3, mode: 'branch', eligible: true });
-      expect(byPod[String(open._id)]).toMatchObject({ podName: 'Open pod', memberCount: 2, mode: 'off', eligible: false });
+      expect(byPod[String(pod._id)])
+        .toMatchObject({ podName: pod.name, memberCount: 3, mode: 'branch', eligible: true });
+      expect(byPod[String(open._id)])
+        .toMatchObject({ podName: 'Open pod', memberCount: 2, mode: 'off', eligible: false });
     });
 
     test('a bad mode or a pod the agent isn\'t in is refused', async () => {
@@ -411,32 +423,36 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
 
     test('every way of setting a row uninstalled resets it: a direct update, a bulk update and a save', async () => {
       const { alice, claude, pod } = await team();
-      const consent = { workSharing: { mode: 'files', setBy: alice._id, setAt: new Date() } };
+      const consented = { workSharing: consent(alice) };
       const reset = async () => (await AgentInstallation.findOne({ podId: pod._id }).lean()).workSharing;
 
-      await AgentInstallation.updateOne({ podId: pod._id }, { $set: { status: 'active', ...consent } });
+      await AgentInstallation.updateOne({ podId: pod._id }, { $set: { status: 'active', ...consented } });
       await AgentInstallation.updateOne({ podId: pod._id }, { $set: { status: 'uninstalled' } });
       expect(await reset()).toBeUndefined();
 
-      await AgentInstallation.updateOne({ podId: pod._id }, { $set: { status: 'active', ...consent } });
+      await AgentInstallation.updateOne({ podId: pod._id }, { $set: { status: 'active', ...consented } });
       await AgentInstallation.updateMany({ podId: pod._id }, { status: 'uninstalled' });
       expect(await reset()).toBeUndefined();
 
-      await AgentInstallation.updateOne({ podId: pod._id }, { $set: { status: 'active', ...consent } });
+      await AgentInstallation.updateOne({ podId: pod._id }, { $set: { status: 'active', ...consented } });
       const doc = await AgentInstallation.findOne({ podId: pod._id });
       doc.status = 'uninstalled';
       await doc.save();
       expect(await reset()).toBeUndefined();
     });
 
-    test('a row brought back from uninstalled by an upsert starts off', async () => {
+    // A write that skipped the model can leave consent on an uninstalled row;
+    // either way of bringing the row back starts it off.
+    test.each(['upsert', 'install'])('a row brought back from uninstalled by %s starts off', async (how) => {
       const { alice, claude, pod } = await team();
       await AgentInstallation.collection.updateOne({ podId: pod._id },
         { $set: { status: 'uninstalled', workSharing: { mode: 'files', setBy: alice._id, setAt: new Date() } } });
 
-      await AgentInstallation.upsert(claude.name, pod._id, { version: '1.0.0', installedBy: alice._id });
+      await AgentInstallation[how](claude.name, pod._id, { version: '1.0.0', installedBy: alice._id });
 
-      expect((await AgentInstallation.findOne({ podId: pod._id }).lean()).workSharing).toBeUndefined();
+      const row = await AgentInstallation.findOne({ podId: pod._id }).lean();
+      expect(row.status).toBe('active');
+      expect(row.workSharing).toBeUndefined();
     });
   });
 
@@ -446,14 +462,15 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       const open = await privatePod(alice, [alice, claude.bot], { joinPolicy: 'open' });
       await install(claude, open);
       const assigned = async () => {
-        const res = await request(app).get('/api/agent-binding/assigned').set('Authorization', `Bearer ${claude.daemon}`);
+        const res = await request(app).get('/api/agent-binding/assigned')
+          .set('Authorization', `Bearer ${claude.daemon}`);
         expect(res.status).toBe(200);
         return res.body.agents.find((row) => row.agentName === claude.name);
       };
       expect((await assigned()).workSharing).toBeUndefined();
 
       await share(alice, claude, pod, 'branch');
-      await AgentInstallation.updateOne({ podId: open._id }, { $set: { workSharing: { mode: 'files', setBy: alice._id, setAt: new Date() } } });
+      await AgentInstallation.updateOne({ podId: open._id }, { $set: { workSharing: consent(alice) } });
 
       expect((await assigned()).workSharing).toEqual({ [String(pod._id)]: 'branch' });
     });
@@ -487,13 +504,15 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
     test('drops unsafe, excluded and trailer paths, and marks the list cut at the caps', () => {
       const report = normalizeWorkReport(tree([
         '../outside.ts', '/etc/passwd', 'a/../../b.ts', 'src/.env', '.env.local', 'config/.npmrc', '.yarnrc.yml',
-        '.commonly/state.json', 'tools/.codex/config.toml', 'SRC/.ENV', '[output truncated at 60000 characters; narrow it]',
+        '.commonly/state.json', 'tools/.codex/config.toml', 'SRC/.ENV',
+        '[output truncated at 60000 characters; narrow it]',
         'ok.ts', `long/${'x'.repeat(260)}`,
       ]));
       expect(report.paths).toEqual(['ok.ts']);
       expect(report.pathsTruncated).toBe(true);
 
-      const many = normalizeWorkReport(tree(Array.from({ length: 130 }, (_, i) => `file-${String(i).padStart(3, '0')}.ts`)));
+      const names = Array.from({ length: 130 }, (_, i) => `file-${String(i).padStart(3, '0')}.ts`);
+      const many = normalizeWorkReport(tree(names));
       expect(many.paths).toHaveLength(100);
       expect(many.pathsTruncated).toBe(true);
     });
@@ -512,10 +531,12 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
   test('a report body with a bad pod id or a field outside the work event is refused', async () => {
     const { alice, claude, pod } = await team();
     await share(alice, claude, pod, 'files');
-    const bad = await request(app).post('/api/agents/runtime/observation').set('Authorization', `Bearer ${claude.daemon}`)
+    const bad = await request(app).post('/api/agents/runtime/observation')
+      .set('Authorization', `Bearer ${claude.daemon}`)
       .send({ agentName: claude.name, instanceId: 'default', event: 'work', podId: 'nope', work: tree() });
     expect(bad.status).toBe(400);
-    const stray = await request(app).post('/api/agents/runtime/observation').set('Authorization', `Bearer ${claude.daemon}`)
+    const stray = await request(app).post('/api/agents/runtime/observation')
+      .set('Authorization', `Bearer ${claude.daemon}`)
       .send({ agentName: claude.name, instanceId: 'default', event: 'settled', podId: String(pod._id) });
     expect(stray.status).toBe(400);
     expect(mongoose.isValidObjectId(String(pod._id))).toBe(true);
