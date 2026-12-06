@@ -274,9 +274,14 @@ export const createDaemonSupervisor = ({
   // `provider` is host-local authority: /assigned intentionally omits it.
   // Ignore a provider field even if a future or malformed row carries one,
   // then restore only the local token record's value during adoption.
-  const withoutServerProvider = (environment) => {
+  // `provider` and `acp` are authored on this host only (environmentForServer
+  // keeps both off the server): a provider picks an endpoint and a key file,
+  // and `acp.command` is an argv this host runs. One from a server row is
+  // never taken, and the local record's is put back.
+  const HOST_LOCAL_KEYS = ['provider', 'acp'];
+  const withoutHostLocal = (environment) => {
     const safe = { ...(environment || {}) };
-    delete safe.provider;
+    for (const key of HOST_LOCAL_KEYS) delete safe[key];
     return safe;
   };
 
@@ -370,7 +375,9 @@ export const createDaemonSupervisor = ({
       let adapterChanged = false;
       let nextAdapter = existing.adapter;
       if (declaredAdapter) {
-        const detectedAdapter = await resolveAdapter(row.runtime || null);
+        // The seat's local record carries what only this host knows, such as
+        // acp's `acp.command`, which the server never holds.
+        const detectedAdapter = await resolveAdapter(row.runtime || null, existing.environment || null);
         // resolveAdapterForRuntime historically probes fallbacks when a
         // declared adapter is absent. A configuration edit must never accept
         // that fallback: it would report claude while running codex (or vice
@@ -395,15 +402,14 @@ export const createDaemonSupervisor = ({
         return false;
       }
       if (wanted) {
-        const serverEnvironment = withoutServerProvider(wanted.value);
+        const serverEnvironment = withoutHostLocal(wanted.value);
         const merged = wanted.declared
           ? serverEnvironment
           : { ...(existing.environment || {}), ...serverEnvironment };
-        // The provider chooses a network endpoint and reads a host key file,
-        // so it is authored on this host. /assigned omits it; rehydrate the
-        // local block after applying the server's declared environment.
-        if (existing.environment?.provider) {
-          merged.provider = existing.environment.provider;
+        // /assigned omits the host-local blocks; rehydrate the local ones
+        // after applying the server's environment, declared or not.
+        for (const key of HOST_LOCAL_KEYS) {
+          if (existing.environment?.[key]) merged[key] = existing.environment[key];
         }
         // A server-declared environment replaces the local one, so a seat whose
         // declaration carries no mcp[] would come back tool-less. Re-apply the
@@ -515,7 +521,7 @@ export const createDaemonSupervisor = ({
     // operator-authored, so this seat also gets the sandbox default — the
     // self-serve install's seat used to be born unconfined (TASK-052).
     const recordEnvironment = derive(
-      environment ? withoutServerProvider(environment.value) : null,
+      environment ? withoutHostLocal(environment.value) : null,
       adapter,
       { sandbox: true },
     );
