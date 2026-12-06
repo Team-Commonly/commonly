@@ -32,6 +32,7 @@ import mongoose from 'mongoose';
 import Pod from '../models/Pod';
 import User from '../models/User';
 import { deletePodCascade } from './podDeletionService';
+import { POD_CLOSING_TTL_MS } from './podWriteFence';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Message = require('../models/Message');
@@ -70,7 +71,7 @@ export const AGENT_ROOM_ONE_TO_ONE_SINCE = new Date('2026-05-10T00:00:00Z');
 
 type PodRow = {
   _id: unknown; type?: unknown; members?: unknown[]; createdBy?: unknown; createdAt?: unknown; __v?: unknown;
-  soloCheck?: { personId?: unknown; at?: unknown; version?: unknown } | null;
+  soloCheck?: { personId?: unknown; at?: unknown; version?: unknown; closing?: unknown } | null;
 };
 
 /**
@@ -277,9 +278,15 @@ export type SoloPodOutcome = 'deleted' | 'kept' | 'waiting';
  *
  * - Two checks, at least soloPodSettle apart. The first that finds the pod
  *   solo marks it with the time and its version, and the pod waits. A check
- *   after the wait deletes it if it's still solo and its version hasn't moved.
- *   A message let in before its author left lands within the wait, so the
- *   second check sees it and the pod stays.
+ *   after the wait goes on to the delete if it's still solo and its version
+ *   hasn't moved. The wait lets most writes already under way land first, so
+ *   the pod is seen as shared before it's ever closed.
+ * - Then the pod is closed to writes and scanned one last time
+ *   (podWriteFence). A person's write that lands before that scan keeps the
+ *   pod. One that lands after finds the pod closing or gone, withdraws itself
+ *   and is refused. Nothing bounds how long a write takes, so this order is
+ *   what protects it, not the wait. A close that's abandoned (the scan finds
+ *   someone else, the pod changed, anything throws) opens the pod again.
  * - The pod record goes only if its members, its version and its mark are
  *   still the ones checked. Every way into a pod (join, invite, an agent's
  *   install) adds to that list and bumps the version, so a join and this
@@ -313,13 +320,37 @@ export const deleteSoloPod = async (podId: string, personId: string): Promise<So
       if (marked.matchedCount !== 1) throw new SoloPodChangedError();
     }
     if (Date.now() - since.getTime() < soloPodSettle.ms) return 'waiting';
-    const removed = await Pod.deleteOne({
-      _id: podId,
-      members: Array.isArray(pod.members) ? pod.members : { $exists: false },
-      ...atVersion,
-      'soloCheck.at': since,
-    });
-    if (removed.deletedCount !== 1) throw new SoloPodChangedError();
+    // Closed by the database's clock, which is the one the write fence reads.
+    const closingToken = new mongoose.Types.ObjectId().toString();
+    const closed = await Pod.updateOne({ _id: podId, ...atVersion, 'soloCheck.at': since },
+      { $set: { 'soloCheck.closingToken': closingToken }, $currentDate: { 'soloCheck.closing': true } },
+      { timestamps: false });
+    if (closed.matchedCount !== 1) throw new SoloPodChangedError();
+    let removed = false;
+    try {
+      if ((await soloVerdict(pod, personId)).verdict !== 'solo') {
+        await Pod.updateOne({ _id: podId }, { $unset: { soloCheck: 1 } }, { timestamps: false });
+        return 'kept';
+      }
+      const result = await Pod.deleteOne({
+        _id: podId,
+        members: Array.isArray(pod.members) ? pod.members : { $exists: false },
+        ...atVersion,
+        'soloCheck.closingToken': closingToken,
+        // Only while the flag still holds with time to spare: the fence stops
+        // honouring it after POD_CLOSING_TTL_MS.
+        $expr: { $gt: ['$soloCheck.closing', { $subtract: ['$$NOW', POD_CLOSING_TTL_MS / 2] }] },
+      });
+      if (result.deletedCount !== 1) throw new SoloPodChangedError();
+      removed = true;
+    } finally {
+      // An abandoned close opens the pod again now, not when the flag expires.
+      if (!removed) {
+        await Pod.updateOne({ _id: podId, 'soloCheck.closingToken': closingToken },
+          { $unset: { 'soloCheck.closing': 1, 'soloCheck.closingToken': 1 } }, { timestamps: false })
+          .catch((err: Error) => console.warn('[soloPodService] closing flag left to expire:', err.message));
+      }
+    }
   }
   await deletePodLeftovers(podId);
   await deletePodCascade(podId, { requireAll: true });

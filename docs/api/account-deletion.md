@@ -101,17 +101,40 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     The first check that finds the pod solo marks it (`Pod.soloCheck`: the
     person, the time and the version) without moving its version or
     `updatedAt`, and the pod stays on the list. A check on a pass at least
-    `soloPodSettle` (15 minutes) later deletes it if it's still solo and its
-    version hasn't moved; by then any such message has landed, and a pod it
-    lands in stays and drops its mark. The sweep runs every minute over a batch
-    of receipts, so a solo pod goes 15 minutes or more after the request: on
-    its receipt's first turn after the wait.
+    `soloPodSettle` (15 minutes) later goes on to the delete if it's still solo
+    and its version hasn't moved. The wait lets almost every write already
+    under way land first, so the pod shows as shared before it's ever closed.
+    The sweep runs every minute over a batch of receipts, so a solo pod goes 15
+    minutes or more after the request: on its receipt's first turn after the
+    wait.
+  - **Closed, then one last look.** Nothing bounds how long a write takes, so
+    the wait alone can't protect one. Before its final scan the delete flags
+    the pod closing (`soloCheck.closing`, by the database's clock, with a token
+    for this run). Every path that writes a person's content into a pod checks
+    the pod right after its write (`podWriteFence.keepWriteIfPodOpen`). That
+    covers both message routes, the Mongo-only fallback, chat bridges,
+    decision-ruling replies and reactions. A write that landed before the scan
+    is in it and keeps the pod. A write that lands after finds the pod closing
+    or gone, removes itself, and answers 409 `pod_closing` or 404 `pod_gone`.
+    The composer keeps the draft and shows the error, and a bridge fails the
+    line as it would a failed write. An abandoned close (the scan finds
+    someone else, the pod changed, anything throws) clears the flag at once. A
+    flag left by a process that died stops counting after
+    `POD_CLOSING_TTL_MS` (10 minutes), and the delete runs only while its own
+    flag, by its token, is under half that age. So the fence and the delete
+    never disagree about whether the flag holds, as long as the database
+    nodes' clocks (a failover moves `$$NOW` to another node) stay within 5
+    minutes of each other and none jumps backwards. The check after a write
+    is new work on every send and reaction: one indexed read of the pod, and
+    if that read fails, the write is withdrawn and the send fails, so a
+    failed send is never a stored one.
   - **The delete.** The pod record goes only if its members, its version
-    (`__v`) and its mark are still the ones checked. Every member add bumps the
+    (`__v`) and its closing flag are still the ones checked. Every member add bumps the
     version, so a join and the delete can't both succeed, even when the person
     joins, writes and leaves in between: a join before the mark leaves the pod
-    shared, one after the mark starts the wait again, and one after the delete
-    finds no pod, and `joinPod` answers 404 without writing the PG mirror.
+    shared, one after the mark starts the wait again, one after the flag stops
+    the delete and opens the pod, and one after the delete finds no pod, and
+    `joinPod` answers 404 without writing the PG mirror.
   - **Every part, or it stays listed.** The rest is keyed to the pod's id and
     runs after the record goes, with `deletePodCascade(podId, { requireAll:
     true })`: a part that fails throws once every part has been tried. The pod
@@ -246,6 +269,14 @@ Self-serve re-attachment requires the original owner, so it is unavailable after
 that owner is deleted. No ownership transfer or administrator recovery is introduced.
 
 ## Remaining bounds
+
+The write fence covers chat messages, on every path that writes one, and
+reactions. The other content the solo check reads (posts and comments, files,
+pod assets, tasks and task notes, announcements, links and hand-backs) isn't
+fenced yet. For those, a write that its author started while still a member,
+and that lands more than 15 minutes later, after the final scan, can still be
+deleted with the pod. Fencing one is a single `keepWriteIfPodOpen` call after
+its write, plus a test.
 
 Receipts deliberately retain the opaque id after cleanup because not every late
 producer is fenced. With N retained receipts, a healthy 100-per-minute sweep can

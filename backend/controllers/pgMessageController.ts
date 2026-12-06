@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { platformAuthoredKind } from '../services/platformAuthoredMessage';
+import { keepWriteIfPodOpen, PodClosedError } from '../services/podWriteFence';
 
 // eslint-disable-next-line global-require
 const PGPod = require('../models/pg/Pod');
@@ -167,6 +168,8 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
     const newMessage = actor
       ? await PGMessage.create(podId, userId, content, 'text', null, null, null, null, null, null, false, null, actor)
       : await PGMessage.create(podId, userId, content);
+    // F718: a pod being deleted keeps no write that lands after its final check.
+    await keepWriteIfPodOpen(podId, () => PGMessage.delete(String(newMessage.id)));
     // Match the primary controller: the post-write JOIN supplies the author
     // for the response and wake frame, while the INSERT row remains a valid
     // persisted-message fallback if that re-read is unavailable.
@@ -188,6 +191,10 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
   } catch (err) {
     const e = err as { message?: string; kind?: string };
     console.error('Error in PG createMessage:', e.message);
+    if (err instanceof PodClosedError) {
+      res.status(err.status).json({ msg: err.message, code: err.code });
+      return;
+    }
     if (e.kind === 'ObjectId') {
       res.status(404).json({ msg: 'Pod not found' });
       return;

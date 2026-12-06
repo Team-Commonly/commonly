@@ -128,9 +128,13 @@ export interface IPod extends Document {
   conventions?: { text: string; updatedAt: Date; updatedBy: Types.ObjectId } | null;
   conventionsRevision?: number;
   // F718: set when account deletion first finds the pod is one person's
-  // alone. It's deleted on a later pass, once any write already under way
-  // has landed and a fresh check still agrees (soloPodService.deleteSoloPod).
-  soloCheck?: { personId: string; at: Date; version: number | null } | null;
+  // alone. It's deleted on a later pass, once a fresh check still agrees
+  // (soloPodService.deleteSoloPod). `closing` is set, by the database's
+  // clock, while that pass makes its final scan; writes that land then are
+  // withdrawn (podWriteFence).
+  soloCheck?: {
+    personId: string; at: Date; version: number | null; closing?: Date | null; closingToken?: string | null;
+  } | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -230,6 +234,8 @@ const PodSchema = new Schema<IPod>(
       personId: { type: String },
       at: { type: Date },
       version: { type: Number },
+      closing: { type: Date },
+      closingToken: { type: String },
     },
     createdAt: { type: Date, default: Date.now },
     updatedAt: { type: Date, default: Date.now },

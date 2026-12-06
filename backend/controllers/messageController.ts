@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { listPodMessages } from '../repositories/messageRepository';
 import { platformAuthoredKind } from '../services/platformAuthoredMessage';
+import { keepWriteIfPodOpen, PodClosedError } from '../services/podWriteFence';
 
 // eslint-disable-next-line global-require
 const Pod = require('../models/Pod');
@@ -310,6 +311,8 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
         content: messageContent || '',
         messageType: 'text',
       });
+      // F718: a pod being deleted keeps no write that lands after its final check.
+      await keepWriteIfPodOpen(podId, () => MongoMessage.deleteOne({ _id: mongoMsg._id }));
       const populated = await MongoMessage.findById(mongoMsg._id)
         .populate('userId', 'username profilePicture');
       message = normalizeMongo(populated || mongoMsg);
@@ -335,6 +338,8 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
             null,
             resolvedThreadRootId,
           );
+        // F718: a pod being deleted keeps no write that lands after its final check.
+        await keepWriteIfPodOpen(podId, async () => { if (created?.id) await PGMessage.delete(String(created.id)); });
         // create() returns the raw INSERT row with no users JOIN, so the
         // response would lack username/profile_picture and the v2 chat would
         // render the author as "Unknown" until a refresh pulled the joined
@@ -350,6 +355,10 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
         }
         message = (populated || created) as NormalizedMessage;
       } catch (pgErr) {
+        if (pgErr instanceof PodClosedError) {
+          res.status(pgErr.status).json({ error: pgErr.message, code: pgErr.code });
+          return;
+        }
         // PostgreSQL is the only message store (TASK-503). A failed write is
         // a failed send the client can retry, never a silent MongoDB row that
         // pod chat (which reads PG) cannot show.
@@ -457,6 +466,10 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
   } catch (err) {
     const e = err as { message?: string; kind?: string };
     console.error('Error in createMessage:', e.message);
+    if (err instanceof PodClosedError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
     if (e.kind === 'ObjectId') {
       res.status(404).json({ error: 'Pod not found' });
       return;

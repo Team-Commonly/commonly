@@ -8,6 +8,7 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const MessageReaction = require('../models/pg/MessageReaction').default;
+import { keepWriteIfPodOpen, PodClosedError } from '../services/podWriteFence';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { decorateReactionSummaries } = require('../services/reactionAttributionService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -263,6 +264,8 @@ export async function addReaction(req: AuthedReq, res: AuthedRes): Promise<void>
       return;
     }
     const added = await MessageReaction.add(message.pgId, userId, emoji);
+    // F718: a pod being deleted keeps no write that lands after its final check.
+    if (added) await keepWriteIfPodOpen(podId, () => MessageReaction.remove(message.pgId, userId, emoji));
     const rawSummaries = await MessageReaction.listForMessage(message.pgId, userId);
     const reactions = await decorateReactionSummaries(rawSummaries);
     void emitReactionChange(messageId, podId, reactions);
@@ -282,6 +285,10 @@ export async function addReaction(req: AuthedReq, res: AuthedRes): Promise<void>
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error('Error in addReaction:', (err as Error).message);
+    if (err instanceof PodClosedError) {
+      res.status(err.status).json({ msg: err.message, code: err.code });
+      return;
+    }
     res.status(500).json({ msg: 'Server Error' });
   }
 }

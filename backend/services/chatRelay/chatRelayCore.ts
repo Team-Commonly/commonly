@@ -611,6 +611,11 @@ export const writeInboundAsLinkedUser = async (opts: {
     threadRootId = await resolveThreadRoot({ podId, replyToMessageId, threadRootId: lateReplyThreadRootId });
   }
   const created = await PGMessage.create(podId, linkedUserId, content, 'text', replyToMessageId, null, threadRootId);
+  // F718: a pod being deleted keeps no write that lands after its final check. A refusal
+  // fails like a failed write: nothing is kept, and the bridge may deliver it again.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { keepWriteIfPodOpen } = require('../podWriteFence');
+  await keepWriteIfPodOpen(podId, async () => { if (created?.id) await PGMessage.delete(String(created.id)); });
   let message: Record<string, unknown> = created;
   try {
     const populated = created?.id ? await PGMessage.findById(created.id) : null;
