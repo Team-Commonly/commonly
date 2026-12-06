@@ -956,6 +956,35 @@ describe('the owner-only cue on a login', () => {
     }
   });
 
+  // The real Codex reader settles a failed read as `unknown`, not a thrown
+  // error, so this goes through it: the guard reads the key, then the cue's
+  // read of config.toml fails (a folder where the file should be).
+  test('the real Codex reader: a config.toml read that fails for the cue keeps the admitted key', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-codex-cue-read-'));
+    fs.writeFileSync(path.join(home, 'auth.json'), JSON.stringify({ auth_mode: 'apikey' }));
+    const saved = { CODEX_HOME: process.env.CODEX_HOME, CODEX_API_KEY: process.env.CODEX_API_KEY };
+    process.env.CODEX_HOME = home;
+    delete process.env.CODEX_API_KEY;
+    let reads = 0;
+    const turnCredential = async (ctx) => {
+      reads += 1;
+      if (reads === 2) fs.mkdirSync(path.join(home, 'config.toml'));
+      return codexTurnCredential(ctx);
+    };
+    try {
+      const out = await run({ events: [mention({ pod: TEAM })], adapterName: 'codex', turnCredential });
+      expect(reads).toBe(2);
+      expect(out.spawn).toHaveBeenCalledTimes(1);
+      expect(promptOf(out)).not.toContain('which is theirs alone');
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   // A cue read that works wins over the guard's: a seat its owner moved to a
   // login since the guard read runs this turn on the login, so it is told.
   test('a cue read that finds a login after the guard admitted on a key tells the turn', async () => {

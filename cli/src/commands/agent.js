@@ -4207,9 +4207,12 @@ export const performRun = ({
   // F700: whether this seat's turns run on an API key or on its owner's
   // personal login, read fresh. An adapter that can't say, or a read that
   // fails, counts as a login; `onFailure` hears why.
+  // An adapter that couldn't settle it says `unknown` (Codex, on a read that
+  // failed), which is a failure here like a throw: a login, and the caller
+  // is told.
   const readSeatCredential = async (onFailure) => {
     try {
-      return (await adapter.turnCredential?.({
+      const credential = await adapter.turnCredential?.({
         env: process.env,
         environment: seatEnvironment,
         hostUnconfined: hostUnconfined === true || codexUnconfined === true,
@@ -4220,7 +4223,10 @@ export const performRun = ({
         // The folder a turn that can read its seat's own files runs in:
         // where a relative CODEX_HOME resolves.
         cwd: agentCwd,
-      })) === 'key' ? 'key' : 'login';
+      });
+      if (credential === 'key') return 'key';
+      if (credential === 'unknown') onFailure?.(new Error('its credential files could not be read'));
+      return 'login';
     } catch (err) {
       onFailure?.(err);
       return 'login';
