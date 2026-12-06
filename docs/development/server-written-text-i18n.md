@@ -49,8 +49,9 @@ them in their own language. F704 keys them in the message itself.
   client that doesn't know the key.
 - **The key rides in the message payload** as `{ kind: 'kernel-line', line,
   params? }` (`kernelLinePayload` in `backend/services/nativeRuntimeService.ts`).
-  Only a fixed line gets one: `KERNEL_LINE_KEYS` maps each exact English line to
-  its key, and any other text posts plain.
+  `KERNEL_LINE_KEYS` maps each fixed English stop line to its key, and other
+  text posts plain. The hosted model-failure line is built with its key and a
+  `model` param directly.
 - **The provider's words stay as written.** A native agent's model-failure line
   carries the provider's reason and no key. A hosted agent's carries only the
   model name, as a param.

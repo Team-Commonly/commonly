@@ -810,8 +810,10 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
           setQueueDecisions([]);
           setWaitingDecisions([]);
           // With the viewer's own cards cleared, a read-only copy could stand
-          // in for a card they may rule, so it goes too.
+          // in for a card they may rule, so it goes too, and so does what the
+          // own reads covered: a message waits for its next good reads again.
           setReadOnlyCards([]);
+          ownReadsCoverRef.current = { queue: new Set<string>(), waiting: new Set<string>() };
         }
       }
     };

@@ -1064,6 +1064,49 @@ describe('V2Thread decision cards', () => {
     }
   });
 
+  // A poll that throws clears the viewer's own cards, so what their reads
+  // covered goes too: a read-only copy waits for the next good reads.
+  test('after a poll that throws, a read-only card waits for the viewer\'s next good reads', async () => {
+    let queueReads = 0;
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-waiting') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-queue') {
+        queueReads += 1;
+        if (queueReads === 2) return Promise.resolve({ data: { items: [null] } });
+        if (queueReads === 3) return Promise.reject(new Error('429'));
+        return Promise.resolve({ data: { items: [] } });
+      }
+      if (url === '/api/pods/pod-1/decision-cards') return Promise.resolve({ data: { items: [openReadOnly] } });
+      if (url === '/api/pods/pod-1/hand-backs') return Promise.resolve(planRecord);
+      return Promise.resolve({ data: {} });
+    });
+    jest.useFakeTimers();
+    try {
+      render(
+        <AuthContext.Provider value={auth}>
+          <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      expect(await screen.findByTestId('decision-card-waiting')).toBeInTheDocument();
+      for (const poll of [2, 3]) {
+        // eslint-disable-next-line no-await-in-loop
+        await act(async () => {
+          jest.advanceTimersByTime(15_000);
+          await Promise.resolve();
+        });
+        // eslint-disable-next-line no-await-in-loop
+        await waitFor(() => expect(queueReads).toBe(poll));
+        // eslint-disable-next-line no-await-in-loop
+        await act(async () => { await Promise.resolve(); });
+      }
+      expect(screen.queryByTestId('decision-card-waiting')).not.toBeInTheDocument();
+      expect(screen.getByText('Choose one of the following approaches in prose.')).toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   // A read covers the messages it asked about, not ones that loaded while it
   // was out.
   test('a message that loads while the reads are out is not covered by them', async () => {
