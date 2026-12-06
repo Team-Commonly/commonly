@@ -1,5 +1,6 @@
 // Admin-only registry routes — extracted from registry.js (GH#112)
 import { assertAgentRuntimeMayJoinPod, OutsiderGrantAgentJoinError } from '../../services/outsiderGrantAgentJoinPolicy';
+import { recordInstaller } from '../../repositories/agentInstallerRepository';
 const express = require('express');
 const auth = require('../../middleware/auth');
 const adminAuth = require('../../middleware/adminAuth');
@@ -445,6 +446,10 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       }
     }
 
+    // F722: the installer ledger first, so no install lands that it missed.
+    // This path brings a row back without restamping installedBy, so the
+    // ledger is the only place the person attaching now is recorded.
+    await recordInstaller('claude-code', instanceId, req.user._id);
     // Upsert AgentInstallation so agentRuntimeAuth authorizes this pod for the token
     await AgentInstallation.findOneAndUpdate(
       { agentName: 'claude-code', podId, instanceId },

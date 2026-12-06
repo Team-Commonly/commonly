@@ -55,6 +55,11 @@ jest.mock('../../../scripts/seed-native-agents', () => ({
 jest.mock('../../../services/agentMessageService', () => ({
   postMessage: (...args) => mockPostMessage(...args),
 }));
+// F722: every install path records its installer before the install write.
+const mockRecordInstaller = jest.fn().mockResolvedValue(undefined);
+jest.mock('../../../repositories/agentInstallerRepository', () => ({
+  recordInstaller: (...args) => mockRecordInstaller(...args),
+}));
 
 const { createHash } = require('crypto');
 const authController = require('../../../controllers/authController');
@@ -65,6 +70,24 @@ const conventionId = (userId) => `u${createHash('sha256').update(String(userId))
 
 describe('workspace onboarding guide identity fork (2026-08-13)', () => {
   beforeEach(() => jest.clearAllMocks());
+
+  test('records the new user as the guide\'s installer before installing it', async () => {
+    await authController.finishWorkspaceOnboarding({ _id: 'pod-123' }, 'User-1');
+
+    const [filter] = mockInstallUpsert.mock.calls[0];
+    expect(mockRecordInstaller).toHaveBeenCalledWith(filter.agentName, conventionId('User-1'), 'User-1');
+    expect(mockRecordInstaller.mock.invocationCallOrder[0]).toBeLessThan(mockInstallUpsert.mock.invocationCallOrder[0]);
+  });
+
+  test('a ledger write that fails skips the guide install, and onboarding still finishes', async () => {
+    mockRecordInstaller.mockRejectedValueOnce(new Error('postgres is down'));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(authController.finishWorkspaceOnboarding({ _id: 'pod-123' }, 'User-1')).resolves.not.toThrow();
+
+    expect(mockInstallUpsert).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith('[register] guide agent install failed:', 'postgres is down');
+  });
 
   test('installs the guide under the convention instanceId — short, opaque, never default', async () => {
     await authController.finishWorkspaceOnboarding({ _id: 'pod-123' }, 'User-1');

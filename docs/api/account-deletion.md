@@ -103,7 +103,7 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     `soloPodsDue` (both receipt writers set it on insert: the delete request and
     the admin delete). A receipt from an earlier deletion never runs the pass.
     Those accounts saw a screen that promised nothing about their pods, and their
-    pods are a separate, gated backfill.
+    pods are a separate, gated backfill (below).
   - **Listed with the receipt.** `soloPodService.candidatePodIdsOf` lists every
     pod they created or are in, from Mongo, and both receipt writers put that
     list (`soloPodIds`) into the receipt in the same write that creates it. So
@@ -219,6 +219,42 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   linkage is removed. Cancellation failure refuses deletion rather than leaving
   an unreachable recurring charge. Stripe is an external billing boundary;
   cancellation is mocked in the service tests.
+
+## Earlier deletions and the installer ledger
+
+- **The backfill (F719).** `scripts/backfill-solo-pods.ts` runs the same rule
+  and the same delete over the pods of accounts deleted before F718. For each
+  such receipt, the person is the receipt's id, its User row is gone, and its
+  shared memberships were already removed. A dry run counts solo, shared and
+  unclear (each with its `because`) and freezes the solo set. An export copies
+  every row the delete would remove, without credentials. An apply needs an
+  export of the same plan. Steps and gates are in the
+  [runbook](../runbooks/solo-pod-backfill.md).
+- **The installer ledger (F722).** Agent memory (ADR-003) is one record per
+  identity, so it can't go with a person unless we can tell that the agent only
+  ever worked with them. An install row can't tell: a pod delete removes its
+  install rows, and bringing an uninstalled row back can overwrite
+  `installedBy`. So `agent_installers` (migration 0033, ADR-034's store for new
+  state, read and written only through `repositories/agentInstallerRepository`)
+  keeps one row per identity and per person an install path names as its
+  installer, never deleted. `agent_installers_since` records when it started.
+  Every install path writes it before its install write: `install()` and
+  `upsert()`, the Claude Code session attach, signup's guide, persona hire,
+  both approval installs and both seeds. A ledger write that fails fails the
+  install. `agentInstallerLedger.test.js` fails on a new production write that
+  creates or brings back an install row without a ledger call before it. Names
+  and instances are stored lowercased. An install made by a replica still on
+  the old image during the deploy that adds the ledger has no ledger row; its
+  install row still names its installer.
+- **The memory rule.** `agentMemoryRetention.memoryVerdict` says `goes` only
+  when all three hold. The ledger covers the identity's whole life (its memory,
+  install rows and bot users all postdate `agent_installers_since`). The ledger
+  and every install row name only the leaving person. And every pod its memory
+  is tied to passes the solo test: the pods its memory entries name, and every
+  pod an install row names. Someone else involved means `stays`, and anything
+  it can't check means `unclear`. Both keep the memory. Today the rule only
+  feeds the backfill's dry-run count. Account deletion still keeps every
+  agent's identity and memory.
 
 ## Failures and retries
 

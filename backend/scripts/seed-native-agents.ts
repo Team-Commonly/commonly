@@ -17,6 +17,7 @@
 
 import mongoose from 'mongoose';
 import { AgentRegistry, AgentInstallation } from '../models/AgentRegistry';
+import { recordInstaller } from '../repositories/agentInstallerRepository';
 import { FIRST_PARTY_APPS } from '../config/native-agents/apps';
 import type { NativeAgentDefinition } from '../config/native-agents/apps';
 import { normalizeAvatarUrl } from '../services/avatarService';
@@ -453,6 +454,8 @@ async function seedOneApp(app: NativeAgentDefinition): Promise<void> {
   const configObj = buildInstallationConfig(app);
 
   try {
+    // F722: the installer ledger first, so no install lands that it missed.
+    await recordInstaller(app.agentName, 'default', INSTALLED_BY_USER_ID);
     await AgentInstallation.findOneAndUpdate(
       {
         agentName: app.agentName,

@@ -1,0 +1,294 @@
+/**
+ * F722: the installer ledger. Every install path records who installed an
+ * agent identity, before its install write, and nothing ever deletes the row:
+ * not an uninstall, not a pod delete. A ledger write that fails fails the
+ * install, so no install lands that the ledger missed. Account deletion reads
+ * it to tell whether the leaving person was an agent's only installer.
+ */
+process.env.PG_HOST = process.env.PG_HOST || 'pg-mem';
+
+const fs = require('fs');
+const path = require('path');
+const express = require('express');
+const request = require('supertest');
+const {
+  setupMongoDb, closeMongoDb, clearMongoDb, setupPgDb, closePgDb, clearPgDb,
+} = require('../utils/testUtils');
+
+let mockPg;
+let mockFailLedger = false;
+jest.mock('../../config/db-pg', () => ({
+  pool: {
+    query: (sql, params) => (mockFailLedger && /INSERT INTO agent_installers/.test(sql)
+      ? Promise.reject(new Error('postgres is down'))
+      : mockPg.query(sql, params)),
+  },
+}));
+const mockCaller = { value: null };
+jest.mock('../../middleware/auth', () => jest.fn((req, _res, next) => {
+  const user = mockCaller.value;
+  req.user = { _id: user._id, id: String(user._id), role: 'admin' };
+  req.userId = String(user._id);
+  next();
+}));
+jest.mock('../../middleware/adminAuth', () => jest.fn((_req, _res, next) => next()));
+jest.mock('../../services/nativeOutsiderGrantPolicy', () => ({
+  podHasOutsiderWritableGrant: jest.fn().mockResolvedValue(false),
+}));
+
+const User = require('../../models/User');
+const Pod = require('../../models/Pod');
+const { AgentInstallation } = require('../../models/AgentRegistry');
+const { deletePodCascade } = require('../../services/podDeletionService');
+const { installersOf } = require('../../repositories/agentInstallerRepository');
+const registryRoutes = require('../../routes/registry');
+const { seedNativeAgents } = require('../../scripts/seed-native-agents');
+
+describe('the installer ledger (F722)', () => {
+  let seq = 0;
+  let app;
+
+  beforeAll(async () => {
+    await setupMongoDb();
+    mockPg = await setupPgDb();
+    if (process.env.INTEGRATION_TEST !== 'true') {
+      await mockPg.query(fs.readFileSync(path.join(__dirname, '../../config/migrations/0029_hand_backs.sql'), 'utf8'));
+    }
+    app = express();
+    app.use(express.json());
+    app.use('/api/registry', registryRoutes);
+  });
+  afterEach(async () => {
+    mockFailLedger = false;
+    jest.clearAllMocks();
+    await clearMongoDb();
+    await clearPgDb();
+  });
+  afterAll(async () => {
+    await closeMongoDb();
+    await closePgDb();
+  });
+
+  const person = (fields = {}) => {
+    seq += 1;
+    return User.create({
+      username: `person-${seq}`, email: `person-${seq}@example.test`, password: 'x-password-123', ...fields,
+    });
+  };
+  const pod = async (creator) => {
+    seq += 1;
+    return Pod.create({ name: `Pod ${seq}`, type: 'chat', createdBy: creator._id, members: [creator._id] });
+  };
+  const installers = async (agentName, instanceId = 'default') => (
+    (await installersOf([agentName], instanceId)).installers.sort()
+  );
+  const install = (where, by, extra = {}) => AgentInstallation.install('scout', where._id, {
+    version: '1.0.0', installedBy: by._id, ...extra,
+  });
+
+  describe('every install path records its installer', () => {
+    test('install() on a new row', async () => {
+      const ada = await person();
+      await install(await pod(ada), ada);
+      expect(await installers('scout')).toEqual([String(ada._id)]);
+    });
+
+    test('install() bringing a row back on purpose, which also restamps installedBy', async () => {
+      const ada = await person();
+      const bob = await person();
+      const where = await pod(ada);
+      await install(where, ada);
+      await AgentInstallation.uninstall('scout', where._id, 'default');
+
+      await install(where, bob, { stampInstaller: true });
+
+      expect(String((await AgentInstallation.findOne({ podId: where._id }).lean()).installedBy)).toBe(String(bob._id));
+      expect(await installers('scout')).toEqual([String(ada._id), String(bob._id)].sort());
+    });
+
+    test('install() bringing a row back on someone\'s behalf records them, though installedBy stays', async () => {
+      const ada = await person();
+      const guest = await person();
+      const where = await pod(ada);
+      await install(where, ada);
+      await AgentInstallation.uninstall('scout', where._id, 'default');
+
+      await install(where, guest);
+
+      expect(String((await AgentInstallation.findOne({ podId: where._id }).lean()).installedBy)).toBe(String(ada._id));
+      expect(await installers('scout')).toEqual([String(ada._id), String(guest._id)].sort());
+    });
+
+    // The ledger is written before the install, so a refused install still
+    // counts its caller. It only ever over-counts, which keeps memory.
+    test('an install refused as already installed still records its caller', async () => {
+      const ada = await person();
+      const bob = await person();
+      const where = await pod(ada);
+      await install(where, ada);
+      await expect(install(where, bob)).rejects.toThrow('Agent already installed');
+      expect(await installers('scout')).toEqual([String(ada._id), String(bob._id)].sort());
+    });
+
+    test('upsert() on a new row and when it brings one back', async () => {
+      const ada = await person();
+      const bob = await person();
+      const where = await pod(ada);
+      await AgentInstallation.upsert('scout', where._id, { version: '1.0.0', installedBy: ada._id });
+      await AgentInstallation.uninstall('scout', where._id, 'default');
+
+      await AgentInstallation.upsert('scout', where._id, { version: '1.0.0', installedBy: bob._id });
+
+      expect(await installers('scout')).toEqual([String(ada._id), String(bob._id)].sort());
+    });
+
+    test('the Claude Code session attach, on a new row and when it brings one back', async () => {
+      const ada = await person({ role: 'admin' });
+      const bob = await person({ role: 'admin' });
+      const where = await pod(ada);
+      const attach = (who) => {
+        mockCaller.value = who;
+        return request(app).post('/api/registry/admin/agents/claude-code/session-token')
+          .send({ podId: String(where._id), instanceId: 'happy' });
+      };
+
+      expect((await attach(ada)).status).toBe(200);
+      await AgentInstallation.updateOne(
+        { podId: where._id, agentName: 'claude-code' }, { $set: { status: 'uninstalled' } },
+      );
+      expect((await attach(bob)).status).toBe(200);
+
+      // The attach keeps installedBy when it brings a row back, so only the ledger has bob.
+      expect(String((await AgentInstallation.findOne({ podId: where._id }).lean()).installedBy)).toBe(String(ada._id));
+      expect(await installers('claude-code', 'happy')).toEqual([String(ada._id), String(bob._id)].sort());
+    });
+
+    test('the native-agent seed, for every agent it installs', async () => {
+      const ada = await person();
+      // The seed installs into the team demo pod.
+      const demo = await Pod.create({
+        _id: '69dade8019b75dc81f51f318', name: 'Demo', type: 'chat', createdBy: ada._id, members: [ada._id],
+      });
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      await seedNativeAgents();
+
+      const rows = await AgentInstallation.find({ podId: demo._id }).lean();
+      expect(rows.length).toBeGreaterThan(0);
+      for (const row of rows) {
+        // eslint-disable-next-line no-await-in-loop
+        expect(await installers(row.agentName)).toEqual([String(row.installedBy)]);
+      }
+    });
+
+    test('names are stored lowercased, and the default instance under its name', async () => {
+      const ada = await person();
+      await AgentInstallation.install('Scout', (await pod(ada))._id, { version: '1.0.0', installedBy: ada._id });
+      const { rows } = await mockPg.query('SELECT agent_name, instance_id FROM agent_installers');
+      expect(rows).toEqual([{ agent_name: 'scout', instance_id: 'default' }]);
+    });
+
+    test('an instance is one identity whatever its casing', async () => {
+      const ada = await person();
+      await AgentInstallation.install('scout', (await pod(ada))._id, {
+        version: '1.0.0', installedBy: ada._id, instanceId: 'Happy',
+      });
+      expect(await installers('scout', 'happy')).toEqual([String(ada._id)]);
+      expect(await installers('scout', 'HAPPY')).toEqual([String(ada._id)]);
+    });
+  });
+
+  test('a ledger write that fails fails the install, and no install row is written', async () => {
+    const ada = await person();
+    const where = await pod(ada);
+    mockFailLedger = true;
+
+    await expect(install(where, ada)).rejects.toThrow('postgres is down');
+    await expect(AgentInstallation.upsert('scout', where._id, { version: '1.0.0', installedBy: ada._id }))
+      .rejects.toThrow('postgres is down');
+
+    expect(await AgentInstallation.countDocuments({ podId: where._id })).toBe(0);
+  });
+
+  test('the row outlives the uninstall, the install row and the pod', async () => {
+    const ada = await person();
+    const where = await pod(ada);
+    await install(where, ada);
+    await AgentInstallation.uninstall('scout', where._id, 'default');
+
+    await deletePodCascade(String(where._id));
+
+    expect(await AgentInstallation.countDocuments({ podId: where._id })).toBe(0);
+    expect(await installers('scout')).toEqual([String(ada._id)]);
+  });
+
+  test('the ledger knows when it started', async () => {
+    const { since } = await installersOf(['scout'], 'default');
+    expect(since).toBeInstanceOf(Date);
+    expect(since.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  // A new way to create or bring back an install row has to write the ledger
+  // too. Every write in production code that could (a create, an upsert, a
+  // $set of status 'active') must have a recordInstaller call just before it.
+  // install() and upsert() record at their top, so their callers are covered.
+  test('no production code creates or brings back an install row outside the paths that record it', () => {
+    const root = path.join(__dirname, '../..');
+    const files = [];
+    const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).forEach((entry) => {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!['node_modules', '__tests__', 'dist', 'coverage', '.cache'].includes(entry.name)) walk(full);
+      } else if (/\.(ts|js)$/.test(entry.name) && !entry.name.endsWith('.d.ts')) {
+        files.push(full);
+      }
+    });
+    ['routes', 'services', 'controllers', 'models', 'scripts', 'utils', 'middleware', 'repositories']
+      .forEach((dir) => { if (fs.existsSync(path.join(root, dir))) walk(path.join(root, dir)); });
+
+    const callAt = (text, start) => {
+      let depth = 0;
+      for (let i = text.indexOf('(', start); i < text.length; i += 1) {
+        if (text[i] === '(') depth += 1;
+        if (text[i] === ')') { depth -= 1; if (depth === 0) return text.slice(start, i + 1); }
+      }
+      return text.slice(start);
+    };
+    const found = [];
+    files.forEach((file) => {
+      const text = fs.readFileSync(file, 'utf8');
+      const rel = path.relative(root, file);
+      if (/AgentInstallation\.(create|insertMany|bulkWrite|replaceOne)\(|new AgentInstallation\(/.test(text)) {
+        found.push(`${rel}: create`);
+      }
+      if (/AgentInstallation\.collection\.(insert|update|findOneAndUpdate|bulkWrite|replaceOne)/.test(text)) {
+        found.push(`${rel}: raw collection write`);
+      }
+      const writes = /AgentInstallation\.(findOneAndUpdate|updateOne|updateMany)\(/g;
+      let match = writes.exec(text);
+      while (match) {
+        const call = callAt(text, match.index);
+        const recorded = /recordInstaller\(/.test(text.slice(Math.max(0, match.index - 400), match.index));
+        if (recorded) { match = writes.exec(text); continue; } // eslint-disable-line no-continue
+        if (/upsert:\s*true/.test(call)) found.push(`${rel}: upsert`);
+        // A status set inside the $set itself (not the filter), quoted either
+        // way or as shorthand.
+        const setPart = call.slice(call.indexOf('$set'));
+        if (/\$set:\s*\{[^{}]*\bstatus\b/.test(call) && !/status:\s*['"](?!active)/.test(setPart)) {
+          found.push(`${rel}: reactivate`);
+        }
+        match = writes.exec(text);
+      }
+    });
+
+    expect(found.sort()).toEqual([
+      // Brings back stale native rows with the installer they already had.
+      // (reviveDmRows in the model does the same for DM rows retired with
+      // their agent, through the model it's handed.)
+      'scripts/revive-native-installations.ts: reactivate',
+      // Pauses and resumes an identity's existing rows; their installers were
+      // recorded when the rows were made.
+      'services/runtimeIdentityOwnership.ts: reactivate',
+    ]);
+  });
+});

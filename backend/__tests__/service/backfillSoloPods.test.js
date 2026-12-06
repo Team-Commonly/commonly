@@ -1,0 +1,510 @@
+/**
+ * F719: the backfill for accounts deleted before F718. A dry run counts the
+ * pods those people left with nothing from anyone else and freezes that set;
+ * an export copies every row the delete would remove, readable by its owner
+ * alone; an apply deletes the set, each pod checked again, and only with an
+ * export of the same plan. The dry run also reports, for the agents those
+ * people installed, what F722's memory rule would say (agentMemoryRetention).
+ */
+process.env.PG_HOST = process.env.PG_HOST || 'pg-mem';
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const {
+  setupMongoDb, closeMongoDb, clearMongoDb, setupPgDb, closePgDb, clearPgDb,
+} = require('../utils/testUtils');
+
+let mockPg;
+jest.mock('../../config/db-pg', () => ({ pool: { query: (...args) => mockPg.query(...args) } }));
+
+const User = require('../../models/User');
+const Pod = require('../../models/Pod');
+const Task = require('../../models/Task');
+const Integration = require('../../models/Integration');
+const Announcement = require('../../models/Announcement');
+const AgentMemory = require('../../models/AgentMemory');
+const AccountDeletion = require('../../models/AccountDeletion');
+const { AgentInstallation } = require('../../models/AgentRegistry');
+const {
+  planBackfill, summarize, exportPlan, applyRefusal, runBackfill,
+} = require('../../scripts/backfill-solo-pods');
+const { memoryVerdict } = require('../../services/agentMemoryRetention');
+const { soloPodSettle } = require('../../services/soloPodService');
+const { recordInstaller } = require('../../repositories/agentInstallerRepository');
+
+describe('backfill of the pods earlier deletions left (F719)', () => {
+  let seq = 0;
+  let dir;
+
+  beforeAll(async () => {
+    await setupMongoDb();
+    mockPg = await setupPgDb();
+    await mockPg.query(`CREATE TABLE IF NOT EXISTS message_claims (message_id TEXT PRIMARY KEY,
+      pod_id TEXT NOT NULL, claimed_by TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL)`);
+    await mockPg.query(`CREATE TABLE IF NOT EXISTS message_reactions (id SERIAL PRIMARY KEY,
+      message_id TEXT NOT NULL, user_id VARCHAR(24) NOT NULL, emoji VARCHAR(32) NOT NULL)`);
+    if (process.env.INTEGRATION_TEST !== 'true') {
+      await mockPg.query(fs.readFileSync(path.join(__dirname, '../../config/migrations/0029_hand_backs.sql'), 'utf8'));
+    }
+  });
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'solo-backfill-'));
+  });
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    fs.rmSync(dir, { recursive: true, force: true });
+    await clearMongoDb();
+    await clearPgDb();
+    await mockPg.query('DELETE FROM message_claims');
+    await mockPg.query('DELETE FROM message_reactions');
+    await mockPg.query('DELETE FROM hand_backs');
+  });
+  afterAll(async () => {
+    await closeMongoDb();
+    await closePgDb();
+  });
+
+  const person = (fields = {}) => {
+    seq += 1;
+    return User.create({
+      username: `person-${seq}`, email: `person-${seq}@example.test`, password: 'x-password-123', ...fields,
+    });
+  };
+  const agent = () => person({ isBot: true });
+  const pod = async (creator, members, type = 'chat') => {
+    seq += 1;
+    const created = await Pod.create({
+      name: `Pod ${seq}`, type, createdBy: creator._id, members: members.map((member) => member._id),
+    });
+    await mockPg.query('INSERT INTO pods (id,name,type,created_by) VALUES ($1,$2,$3,$4)',
+      [String(created._id), created.name, type, String(creator._id)]);
+    for (const member of members) {
+      // eslint-disable-next-line no-await-in-loop
+      await mockPg.query('INSERT INTO pod_members (pod_id,user_id) VALUES ($1,$2)',
+        [String(created._id), String(member._id)]);
+    }
+    return created;
+  };
+  const say = (where, who, content = 'hello') => {
+    seq += 1;
+    return mockPg.query('INSERT INTO messages (id,pod_id,user_id,content,message_type) VALUES ($1,$2,$3,$4,$5)',
+      [String(seq), String(where._id), String(who._id), content, 'text']);
+  };
+  /** An account deleted the way it was before F718: receipt kept, user gone, shared memberships pulled. */
+  const deletedEarlier = async (user) => {
+    await AccountDeletion.create({ _id: user._id });
+    await Pod.updateMany({ members: user._id, type: { $nin: ['agent-room', 'agent-dm'] } },
+      { $pull: { members: user._id } });
+    await mockPg.query(`DELETE FROM pod_members WHERE user_id = $1
+      AND pod_id NOT IN (SELECT id FROM pods WHERE type IN ('agent-room', 'agent-dm'))`, [String(user._id)]);
+    await User.deleteOne({ _id: user._id });
+  };
+  const exists = async (where) => Boolean(await Pod.exists({ _id: where._id }));
+  const pgCount = async (sql, where) => (await mockPg.query(sql, [String(where._id)])).rows.length;
+  const ID = /[0-9a-f]{24}/i;
+  const DAY = 24 * 60 * 60 * 1000;
+
+  describe('the dry run', () => {
+    test('counts solo, shared and unclear pods, with why, and freezes only the solo ones', async () => {
+      const ada = await person();
+      const bob = await person();
+      const scout = await agent();
+      const workspace = await pod(ada, [ada, scout]);
+      await say(workspace, ada);
+      await say(workspace, scout);
+      const sharedPod = await pod(ada, [ada, bob]);
+      await say(sharedPod, bob);
+      const unclearPod = await pod(ada, [ada]);
+      await Task.collection.insertOne({ podId: unclearPod._id, title: 'old', source: 'human', createdByUserId: null });
+      await deletedEarlier(ada);
+
+      const plan = await planBackfill();
+
+      expect(plan.deletions).toBe(1);
+      expect(plan.pods).toEqual({
+        solo: 1, shared: 1, unclear: 1, sharedBecause: { members: 1 }, unclearBecause: { tasks: 1 },
+      });
+      expect(plan.planned).toEqual([{ podId: String(workspace._id), personId: String(ada._id) }]);
+    });
+
+    test('a person who wrote and left still makes the pod shared', async () => {
+      const ada = await person();
+      const bob = await person();
+      const left = await pod(ada, [ada]);
+      await say(left, bob);
+      await deletedEarlier(ada);
+
+      const plan = await planBackfill();
+
+      expect(plan.pods.shared).toBe(1);
+      expect(plan.pods.sharedBecause).toEqual({ messages: 1 });
+      expect(plan.planned).toEqual([]);
+    });
+
+    test('leaves out deletions since F718 and deletions still running', async () => {
+      const ada = await person();
+      const cy = await person();
+      const dee = await person();
+      await pod(ada, [ada]);
+      await pod(cy, [cy]);
+      await pod(dee, [dee]);
+      await deletedEarlier(ada);
+      // Since F718: the receipt opts in, so the deletion pass handles its pods.
+      await deletedEarlier(cy);
+      await AccountDeletion.updateOne({ _id: cy._id }, { $set: { soloPodsDue: true } });
+      // A receipt whose account still exists is a deletion still running.
+      await AccountDeletion.create({ _id: dee._id });
+
+      const plan = await planBackfill();
+
+      expect(plan.deletions).toBe(1);
+      expect(plan.stillRunning).toBe(1);
+      expect(plan.planned.map((planned) => planned.personId)).toEqual([String(ada._id)]);
+    });
+
+    test('a DM the deleted person kept with an agent is solo; one with another person is not', async () => {
+      const ada = await person();
+      const bob = await person();
+      const scout = await agent();
+      const room = await pod(ada, [ada, scout], 'agent-dm');
+      const dm = await pod(ada, [ada, bob], 'agent-dm');
+      await deletedEarlier(ada);
+
+      const plan = await planBackfill();
+
+      expect(plan.planned).toEqual([{ podId: String(room._id), personId: String(ada._id) }]);
+      expect(plan.pods.shared).toBe(1);
+      expect(await exists(dm)).toBe(true);
+    });
+
+    test('the report carries counts only, and --out freezes the plan for its owner alone, never over a file',
+      async () => {
+      const ada = await person();
+      await pod(ada, [ada]);
+      await deletedEarlier(ada);
+      const out = path.join(dir, 'plan.json');
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      await runBackfill({ apply: false, outPath: out });
+
+      const printed = log.mock.calls.map((call) => call.join(' ')).join('\n');
+      expect(printed).toContain('pods solo (to delete): 1');
+      expect(printed.split('\n').filter((line) => !line.includes(out)).join('\n')).not.toMatch(ID);
+      // eslint-disable-next-line no-bitwise
+      expect(fs.statSync(out).mode & 0o777).toBe(0o600);
+      expect(JSON.parse(fs.readFileSync(out, 'utf8')).planned).toHaveLength(1);
+      await expect(runBackfill({ apply: false, outPath: out })).rejects.toThrow(/EEXIST/);
+    });
+
+    test('summarize names no pod, person or agent', async () => {
+      const ada = await person();
+      await pod(ada, [ada]);
+      await deletedEarlier(ada);
+      expect(summarize(await planBackfill())).not.toMatch(ID);
+    });
+  });
+
+  describe('the agent line (F722 rule, counted only)', () => {
+    const memory = (name, entries = {}) => AgentMemory.create({
+      agentName: name, instanceId: 'default', content: '', sections: entries,
+    });
+    const install = (name, where, by, status = 'active') => AgentInstallation.collection.insertOne({
+      agentName: name, podId: where._id, instanceId: 'default', installedBy: by._id, status,
+      version: '1.0.0', createdAt: new Date(), updatedAt: new Date(),
+    });
+    const bot = (name) => person({ isBot: true, botMetadata: { agentName: name, instanceId: 'default' } });
+    const backdate = async () => {
+      await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() + DAY)]);
+    };
+    afterEach(async () => {
+      await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date()]);
+    });
+
+    test('an agent the person alone installed, in pods they alone used, born after the ledger: memory goes',
+      async () => {
+      const ada = await person();
+      await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() - DAY)]);
+      await bot('scout');
+      const workspace = await pod(ada, [ada]);
+      await recordInstaller('scout', 'default', ada._id);
+      await install('scout', workspace, ada);
+      await memory('scout', { cycles: { entries: [{ ts: new Date(), podId: String(workspace._id), content: 'x' }] } });
+      await deletedEarlier(ada);
+
+      const plan = await planBackfill();
+
+      expect(plan.agents).toEqual(expect.objectContaining({ goes: 1, stays: 0, unclear: 0 }));
+    });
+
+    test('an agent from before the ledger is unclear, and counted as held back only by that', async () => {
+      const ada = await person();
+      await bot('scout');
+      const workspace = await pod(ada, [ada]);
+      await install('scout', workspace, ada);
+      await memory('scout');
+      await backdate();
+      await deletedEarlier(ada);
+
+      const plan = await planBackfill();
+
+      expect(plan.agents).toEqual(expect.objectContaining({
+        goes: 0, unclear: 1, unclearBecause: { 'before the ledger': 1 }, onlyBeforeTheLedger: 1,
+      }));
+    });
+
+    test('an install row naming someone else keeps the memory, ledger or not', async () => {
+      const ada = await person();
+      const bob = await person();
+      await bot('scout');
+      const mine = await pod(ada, [ada]);
+      const theirs = await pod(bob, [bob]);
+      await install('scout', mine, ada);
+      await install('scout', theirs, bob, 'uninstalled');
+      await memory('scout');
+      await deletedEarlier(ada);
+
+      const plan = await planBackfill();
+
+      expect(plan.agents.stays).toBe(1);
+      expect(plan.agents.staysBecause).toEqual(expect.objectContaining({ 'another installer': 1, 'a shared pod': 1 }));
+    });
+
+    test('a pod its memory names that is gone, or shared, keeps the memory', async () => {
+      const ada = await person();
+      const bob = await person();
+      await bot('scout');
+      const workspace = await pod(ada, [ada]);
+      const shared = await pod(bob, [bob, ada]);
+      await recordInstaller('scout', 'default', ada._id);
+      await install('scout', workspace, ada);
+      await memory('scout', {
+        system_exchanges: {
+          entries: [
+            { ts: new Date(), kind: 'task-completed', surfacePodId: '0123456789abcdef01234567', takeaway: 'x' },
+            { ts: new Date(), kind: 'task-completed', surfacePodId: String(shared._id), takeaway: 'y' },
+          ],
+        },
+      });
+
+      const identity = { agentName: 'scout', instanceId: 'default' };
+      const found = await memoryVerdict(identity, String(ada._id), async (podId) => {
+        if (podId === String(workspace._id)) return 'solo';
+        if (podId === String(shared._id)) return 'shared';
+        return 'gone';
+      });
+
+      expect(found.verdict).toBe('stays');
+      expect(found.blockers).toEqual(['a pod that is gone', 'a shared pod']);
+    });
+
+    test('a default bot with no instance on it still dates the identity', async () => {
+      const ada = await person();
+      await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() - DAY)]);
+      // Born before the ledger, and stored with no instanceId at all.
+      seq += 1;
+      await User.collection.insertOne({
+        username: `scout-bot-${seq}`, isBot: true, botMetadata: { agentName: 'scout' },
+        createdAt: new Date(Date.now() - 2 * DAY),
+      });
+      await memory('scout');
+      await recordInstaller('scout', 'default', ada._id);
+
+      const identity = { agentName: 'scout', instanceId: 'default' };
+      const found = await memoryVerdict(identity, String(ada._id), async () => 'solo');
+
+      expect(found).toEqual({ verdict: 'unclear', blockers: ['before the ledger'] });
+    });
+
+    test('a ledger naming nobody, or someone else, keeps the memory', async () => {
+      const ada = await person();
+      const bob = await person();
+      await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() - DAY)]);
+      await bot('scout');
+      await memory('scout');
+      const check = async () => 'solo';
+
+      const unrecorded = await memoryVerdict({ agentName: 'scout', instanceId: 'default' }, String(ada._id), check);
+      await recordInstaller('scout', 'default', bob._id);
+      const other = await memoryVerdict({ agentName: 'scout', instanceId: 'default' }, String(ada._id), check);
+
+      expect(unrecorded).toEqual({ verdict: 'unclear', blockers: ['no installer recorded'] });
+      expect(other).toEqual({ verdict: 'stays', blockers: ['another installer'] });
+    });
+  });
+
+  describe('the export', () => {
+    const planWith = async () => {
+      const ada = await person();
+      const scout = await agent();
+      const workspace = await pod(ada, [ada, scout]);
+      await say(workspace, ada, 'my note');
+      await Announcement.collection.insertOne({ podId: workspace._id, createdBy: ada._id, title: 'Mine' });
+      await Integration.collection.insertOne({
+        podId: workspace._id, type: 'discord', config: { botToken: 'live-secret-bot-token' },
+        ingestTokens: [{ tokenHash: 'live-ingest-hash' }],
+      });
+      await AgentInstallation.collection.insertOne({
+        agentName: 'scout', podId: workspace._id, instanceId: 'default', installedBy: ada._id, status: 'paused',
+        version: '1.0.0',
+        config: { webhookSecret: 'live-webhook-secret' },
+        runtimeTokens: [{ tokenHash: 'live-rt-hash' }],
+      });
+      await deletedEarlier(ada);
+      return { plan: await planBackfill(), workspace };
+    };
+
+    test('copies every row the delete removes, without any credential, for its owner alone', async () => {
+      const { plan, workspace } = await planWith();
+      const out = path.join(dir, 'backup.json');
+
+      expect(await exportPlan(plan, out)).toBe(1);
+
+      // eslint-disable-next-line no-bitwise
+      expect(fs.statSync(out).mode & 0o777).toBe(0o600);
+      const text = fs.readFileSync(out, 'utf8');
+      const [copy] = JSON.parse(text).pods;
+      expect(copy.podId).toBe(String(workspace._id));
+      expect(copy.mongo.Pod).toHaveLength(1);
+      expect(copy.pg.messages.map((row) => row.content)).toEqual(['my note']);
+      expect(copy.mongo.Integration).toHaveLength(1);
+      expect(copy.mongo.Announcement).toHaveLength(1);
+      expect(copy.mongo.AgentInstallation).toHaveLength(1);
+      ['live-secret-bot-token', 'live-ingest-hash', 'live-webhook-secret', 'live-rt-hash']
+        .forEach((secret) => expect(text).not.toContain(secret));
+    });
+
+    test('never writes over an existing file', async () => {
+      const { plan } = await planWith();
+      const out = path.join(dir, 'backup.json');
+      fs.writeFileSync(out, 'earlier backup', { mode: 0o600 });
+
+      await expect(exportPlan(plan, out)).rejects.toThrow(/EEXIST/);
+      expect(fs.readFileSync(out, 'utf8')).toBe('earlier backup');
+    });
+  });
+
+  describe('the apply', () => {
+    const SETTLE = soloPodSettle.ms;
+    // F718's delete checks a pod twice, a wait apart; every case here but the
+    // last runs with no wait, so one --apply checks and deletes.
+    beforeEach(() => { soloPodSettle.ms = 0; });
+    afterEach(() => { soloPodSettle.ms = SETTLE; });
+    const ready = async () => {
+      const ada = await person();
+      const scout = await agent();
+      const workspace = await pod(ada, [ada, scout]);
+      await say(workspace, ada);
+      await deletedEarlier(ada);
+      const plan = await planBackfill();
+      const planPath = path.join(dir, 'plan.json');
+      fs.writeFileSync(planPath, JSON.stringify(plan), { mode: 0o600 });
+      const exportPath = path.join(dir, 'backup.json');
+      await exportPlan(plan, exportPath);
+      return { plan, planPath, exportPath, workspace, ada };
+    };
+
+    test('refuses without an export of this plan, readable by its owner alone, covering every pod', async () => {
+      const { plan, exportPath } = await ready();
+      expect(applyRefusal(plan, undefined)).toMatch(/no export/);
+      expect(applyRefusal(plan, path.join(dir, 'missing.json'))).toMatch(/no export/);
+      expect(applyRefusal({ ...plan, createdAt: new Date(0).toISOString() }, exportPath)).toMatch(/different plan/);
+      expect(applyRefusal({ ...plan, planned: [...plan.planned, { podId: 'x', personId: 'y' }] }, exportPath))
+        .toMatch(/missing a planned pod/);
+      expect(applyRefusal({ kind: 'other' }, exportPath)).toMatch(/not a dry run plan/);
+      fs.chmodSync(exportPath, 0o644);
+      expect(applyRefusal(plan, exportPath)).toMatch(/readable by others/);
+      fs.chmodSync(exportPath, 0o600);
+      expect(applyRefusal(plan, exportPath)).toBeNull();
+    });
+
+    test('an apply that is refused deletes nothing', async () => {
+      const { planPath, workspace } = await ready();
+      await expect(runBackfill({ apply: true, planPath, exportPath: path.join(dir, 'none.json') }))
+        .rejects.toThrow(/refusing to apply/);
+      await expect(runBackfill({ apply: true })).rejects.toThrow(/--plan/);
+      expect(await exists(workspace)).toBe(true);
+    });
+
+    test('deletes each planned pod from both stores and reports deleted = planned', async () => {
+      const { planPath, exportPath, workspace } = await ready();
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      const report = await runBackfill({ apply: true, planPath, exportPath });
+
+      expect(report).toEqual({ planned: 1, deleted: 1, kept: 0, waiting: 0, alreadyGone: 0, failed: 0 });
+      expect(await exists(workspace)).toBe(false);
+      expect(await pgCount('SELECT 1 FROM messages WHERE pod_id = $1', workspace)).toBe(0);
+      expect(await pgCount('SELECT 1 FROM pods WHERE id = $1', workspace)).toBe(0);
+    });
+
+    test('a pod someone else wrote in since the dry run is kept; one already gone is counted as gone', async () => {
+      const ada = await person();
+      const bob = await person();
+      const first = await pod(ada, [ada]);
+      const second = await pod(ada, [ada]);
+      await deletedEarlier(ada);
+      const plan = await planBackfill();
+      const planPath = path.join(dir, 'plan.json');
+      fs.writeFileSync(planPath, JSON.stringify(plan), { mode: 0o600 });
+      const exportPath = path.join(dir, 'backup.json');
+      await exportPlan(plan, exportPath);
+      await say(first, bob);
+      await Pod.deleteOne({ _id: second._id });
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      const report = await runBackfill({ apply: true, planPath, exportPath });
+
+      expect(report).toEqual({ planned: 2, deleted: 0, kept: 1, waiting: 0, alreadyGone: 1, failed: 0 });
+      expect(await exists(first)).toBe(true);
+    });
+
+    test('a pod whose delete fails is reported, the rest still go, and the run fails for a retry', async () => {
+      const ada = await person();
+      const first = await pod(ada, [ada]);
+      const second = await pod(ada, [ada]);
+      await deletedEarlier(ada);
+      const plan = await planBackfill();
+      const planPath = path.join(dir, 'plan.json');
+      fs.writeFileSync(planPath, JSON.stringify(plan), { mode: 0o600 });
+      const exportPath = path.join(dir, 'backup.json');
+      await exportPlan(plan, exportPath);
+      const realDeleteOne = Pod.deleteOne.bind(Pod);
+      let failedOnce = false;
+      jest.spyOn(Pod, 'deleteOne').mockImplementation((filter, ...rest) => {
+        if (!failedOnce && String(filter?._id) === String(first._id)) {
+          failedOnce = true;
+          throw new Error('mongo is down');
+        }
+        return realDeleteOne(filter, ...rest);
+      });
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      await expect(runBackfill({ apply: true, planPath, exportPath })).rejects.toThrow(/1 pod\(s\) failed/);
+
+      expect(log.mock.calls.flat().join('\n')).toContain(`${first._id} failed`);
+      expect(await exists(second)).toBe(false);
+      jest.restoreAllMocks();
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+      expect(await runBackfill({ apply: true, planPath, exportPath }))
+        .toEqual({ planned: 2, deleted: 1, kept: 0, waiting: 0, alreadyGone: 1, failed: 0 });
+    });
+
+    test('with the real wait, the first --apply marks the pods and a run after the wait deletes them', async () => {
+      soloPodSettle.ms = SETTLE;
+      const { planPath, exportPath, workspace } = await ready();
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      expect(await runBackfill({ apply: true, planPath, exportPath }))
+        .toEqual({ planned: 1, deleted: 0, kept: 0, waiting: 1, alreadyGone: 0, failed: 0 });
+      expect(await exists(workspace)).toBe(true);
+      expect(log.mock.calls.flat().join('\n')).toMatch(/1 pod\(s\) waiting: run the same --apply again after \d{4}-/);
+      await Pod.updateOne({ _id: workspace._id },
+        { $set: { 'soloCheck.at': new Date(Date.now() - SETTLE - 1000) } }, { timestamps: false });
+
+      expect(await runBackfill({ apply: true, planPath, exportPath }))
+        .toEqual({ planned: 1, deleted: 1, kept: 0, waiting: 0, alreadyGone: 0, failed: 0 });
+      expect(await exists(workspace)).toBe(false);
+    });
+  });
+});

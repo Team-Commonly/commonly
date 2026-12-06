@@ -209,6 +209,12 @@ const setupPgDb = async () => {
       )
     `);
 
+    // F722: install paths write the installer ledger before they install.
+    // The shipped migration itself, so the tests run on the table that ships.
+    await pgPool.query(require('fs').readFileSync(
+      require('path').join(__dirname, '../../config/migrations/0033_agent_installers.sql'), 'utf8',
+    ));
+
     await pgPool.query(`
       CREATE TABLE IF NOT EXISTS pod_members (
         pod_id VARCHAR(24) NOT NULL,
@@ -245,10 +251,13 @@ const clearPgDb = async () => {
     // Real PG: TRUNCATE ... CASCADE handles FK ordering; pg-mem doesn't support TRUNCATE.
     if (useRealServices()) {
       await pgPool.query('TRUNCATE TABLE messages, pod_members, pods, users RESTART IDENTITY CASCADE');
+      // The ledger's start marker (agent_installers_since) stays.
+      await pgPool.query('TRUNCATE TABLE agent_installers');
     } else {
       await pgPool.query('DELETE FROM messages');
       await pgPool.query('DELETE FROM pod_members');
       await pgPool.query('DELETE FROM pods');
+      await pgPool.query('DELETE FROM agent_installers');
     }
   } catch (error) {
     console.error('Error clearing PostgreSQL data:', error);

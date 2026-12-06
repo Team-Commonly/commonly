@@ -1,6 +1,7 @@
 import mongoose, { Document, Model, Schema, Types } from 'mongoose';
 import { declaredRuntimeIdentity } from '../utils/runtimeIdentity';
 import { IDENTITY_COLLATION, installationIdentityFilter } from '../services/agentInstallationIdentity';
+import { recordInstaller } from '../repositories/agentInstallerRepository';
 
 type RegistryType = 'commonly-official' | 'commonly-community' | 'private';
 type RegistryStatus = 'active' | 'deprecated' | 'unpublished' | 'pending-review';
@@ -528,6 +529,8 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
     keepStoredConfig = [],
   } = options;
   const config = withoutSchedule(options.config);
+  // F722: the installer ledger first, so no install lands that it missed.
+  await recordInstaller(agentName, instanceId, installedBy);
   for (let attempt = 1; ; attempt += 1) {
     // eslint-disable-next-line no-await-in-loop
     const existing: any = await (this as unknown as IAgentInstallationRegistryModel).rowInPod(agentName, podId, instanceId);
@@ -633,6 +636,8 @@ AgentInstallationSchema.statics.upsert = async function (agentName: string, podI
     version, scopes, githubIssueWrite, installedBy, instanceId = 'default', displayName,
   } = options;
   const config = withoutSchedule(options.config);
+  // F722: the installer ledger first, so no install lands that it missed.
+  await recordInstaller(agentName, instanceId, installedBy);
   // A row already here is written only as it was read: back from uninstalled
   // only while it is still uninstalled at the generation read, otherwise only
   // while it isn't uninstalled. Two concurrent calls that both read the row

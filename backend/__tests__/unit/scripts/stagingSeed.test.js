@@ -41,6 +41,7 @@ describe('staging seed', () => {
       // eslint-disable-next-line no-await-in-loop
       await applyTable(pool, table);
     }
+    await pool.query(fs.readFileSync(path.join(__dirname, '../../../config/migrations/0033_agent_installers.sql'), 'utf8'));
     // Never the operator's real credential store (AX audit: a default root once
     // made a test write into ~/.commonly/credentials).
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'staging-seed-'));
@@ -145,6 +146,14 @@ describe('staging seed', () => {
   it('installs the agents as the seat, so its owner views have them', async () => {
     const installs = await AgentInstallation.find({ podId: seedObjectId(POD.key) }).lean();
     installs.forEach((i) => expect(String(i.installedBy)).toBe(String(seedObjectId(SEAT.key))));
+  });
+
+  // F722: on the pool the seed is handed, not the backend's own.
+  it('records the seat in the installer ledger for every agent it installs', async () => {
+    const { rows } = await pool.query('SELECT agent_name, instance_id, user_id FROM agent_installers');
+    expect(rows.map((row) => `${row.agent_name}:${row.instance_id}`).sort())
+      .toEqual(AGENTS.map((agent) => `${agent.agentName.toLowerCase()}:${agent.instanceId || 'default'}`).sort());
+    rows.forEach((row) => expect(row.user_id).toBe(String(seedObjectId(SEAT.key))));
   });
 
   it('writes long agent messages, a run of task-claimed lines, a valid ui card and a thread', async () => {

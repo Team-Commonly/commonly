@@ -1,0 +1,158 @@
+// F722: whether deleting a person's account takes an agent's memory with it.
+//
+// The agent's identity row always stays. Its memory (one AgentMemory per
+// identity, ADR-003) goes only when we can tell the agent only ever worked
+// with that person:
+// - the installer ledger (agentInstallerRepository) covers the identity's
+//   whole life and names that person and nobody else, and no install row
+//   names anyone else either;
+// - every pod its memory is tied to is theirs alone (soloVerdict): the pods
+//   its memory entries name (system exchanges, cycles) and every pod an
+//   install row names, whatever its status.
+// Anything else keeps the memory: someone else involved ('stays'), or
+// something we can't check ('unclear'). Runtime-side files (a runtime's own
+// MEMORY.md, files on someone's computer) are out of reach either way.
+import User from '../models/User';
+import { IDENTITY_COLLATION } from './agentInstallationIdentity';
+import { installersOf, identitiesInstalledBy } from '../repositories/agentInstallerRepository';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const AgentMemory = require('../models/AgentMemory');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { AgentInstallation } = require('../models/AgentRegistry');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const AgentIdentityService = require('./agentIdentityService');
+
+/** One agent identity: memory, install rows and ledger rows all key on this. */
+export type AgentIdentity = { agentName: string; instanceId: string };
+
+/** What the solo test says about one pod, or that the pod is gone. */
+export type PodCheck = (podId: string) => Promise<'solo' | 'shared' | 'unclear' | 'gone'>;
+
+/**
+ * Why the memory stays. The first two kinds mean someone else is involved,
+ * so it stays whatever else is true; the rest mean we can't tell.
+ */
+export const STAYS_BECAUSE = ['another installer', 'a shared pod'] as const;
+export const UNCLEAR_BECAUSE = [
+  'ledger unavailable', 'before the ledger', 'no installer recorded', 'an unclear pod', 'a pod that is gone',
+] as const;
+export type Blocker = typeof STAYS_BECAUSE[number] | typeof UNCLEAR_BECAUSE[number];
+
+/** 'goes' only with no blockers; every blocker found is listed, in check order. */
+export type MemoryVerdict = { verdict: 'goes' | 'stays' | 'unclear'; blockers: Blocker[] };
+
+const namesOf = (agentName: string): string[] => {
+  const names = AgentIdentityService.identityNames(agentName) as string[] | undefined;
+  return [...new Set([agentName, ...(names || [])].map((name) => String(name).toLowerCase()))];
+};
+
+const instanceFilter = (instanceId: string) => (instanceId === 'default'
+  ? { $or: [{ instanceId: 'default' }, { instanceId: null }] }
+  : { instanceId });
+
+// A default-instance bot can carry no instanceId at all.
+const botInstanceFilter = (instanceId: string) => (instanceId === 'default'
+  ? { $or: [{ 'botMetadata.instanceId': 'default' }, { 'botMetadata.instanceId': null }] }
+  : { 'botMetadata.instanceId': instanceId });
+
+const timeOf = (value: unknown): number => {
+  const at = value instanceof Date ? value : new Date(String(value ?? ''));
+  return Number.isNaN(at.getTime()) ? NaN : at.getTime();
+};
+
+type MemoryRow = {
+  createdAt?: unknown;
+  sections?: {
+    system_exchanges?: { entries?: { surfacePodId?: unknown }[] };
+    cycles?: { entries?: { podId?: unknown }[] };
+  };
+};
+
+/** Whether this identity's memory goes with `personId`'s account. Read-only. */
+export const memoryVerdict = async (
+  identity: AgentIdentity, personId: string, podCheck: PodCheck,
+): Promise<MemoryVerdict> => {
+  const instanceId = identity.instanceId || 'default';
+  const names = namesOf(identity.agentName);
+  const person = String(personId);
+  const blockers: Blocker[] = [];
+  const block = (kind: Blocker) => { if (!blockers.includes(kind)) blockers.push(kind); };
+
+  const [ledger, memory, rows, bots] = await Promise.all([
+    installersOf(names, instanceId),
+    AgentMemory.findOne({ agentName: { $in: names }, ...instanceFilter(instanceId) })
+      .collation(IDENTITY_COLLATION)
+      .select('createdAt sections.system_exchanges.entries.surfacePodId sections.cycles.entries.podId')
+      .lean() as Promise<MemoryRow | null>,
+    AgentInstallation.find({ agentName: { $in: names }, ...instanceFilter(instanceId) })
+      .collation(IDENTITY_COLLATION).select('podId installedBy createdAt').lean() as Promise<
+        { podId?: unknown; installedBy?: unknown; createdAt?: unknown }[]>,
+    User.find({ isBot: true, 'botMetadata.agentName': { $in: names }, ...botInstanceFilter(instanceId) })
+      .collation(IDENTITY_COLLATION).select('createdAt').lean() as Promise<{ createdAt?: unknown }[]>,
+  ]);
+
+  // Who installed it. An install row naming someone else proves it, ledger
+  // or not; only the ledger can show that nobody else ever did.
+  if (rows.some((row) => row.installedBy != null && String(row.installedBy) !== person)) block('another installer');
+  if (!ledger || !ledger.since) {
+    block('ledger unavailable');
+  } else {
+    const born = [memory?.createdAt, ...rows.map((row) => row.createdAt), ...bots.map((bot) => bot.createdAt)]
+      .map(timeOf).filter((at) => !Number.isNaN(at));
+    // An identity with no date at all can't be shown to postdate the ledger.
+    const before = !born.length || Math.min(...born) < ledger.since.getTime();
+    if (before) block('before the ledger');
+    if (ledger.installers.some((id) => id !== person)) block('another installer');
+    // Only news for an identity the ledger covers: one from before it has
+    // gaps either way.
+    if (!ledger.installers.length && !before) block('no installer recorded');
+  }
+
+  // Every pod the memory is tied to.
+  const pods = new Set<string>();
+  (memory?.sections?.system_exchanges?.entries || []).forEach((entry) => {
+    if (entry?.surfacePodId) pods.add(String(entry.surfacePodId));
+  });
+  (memory?.sections?.cycles?.entries || []).forEach((entry) => {
+    if (entry?.podId) pods.add(String(entry.podId));
+  });
+  rows.forEach((row) => { if (row.podId) pods.add(String(row.podId)); });
+  for (const podId of pods) {
+    // eslint-disable-next-line no-await-in-loop
+    const verdict = await podCheck(podId);
+    if (verdict === 'shared') block('a shared pod');
+    else if (verdict === 'unclear') block('an unclear pod');
+    else if (verdict === 'gone') block('a pod that is gone');
+  }
+
+  if (!blockers.length) return { verdict: 'goes', blockers };
+  const stays = blockers.some((kind) => (STAYS_BECAUSE as readonly string[]).includes(kind));
+  return { verdict: stays ? 'stays' : 'unclear', blockers };
+};
+
+/**
+ * The identities a person installed that have memory to lose: every identity
+ * an install row (any status) or the ledger names them for, with a memory
+ * record.
+ */
+export const identitiesWithMemoryInstalledBy = async (personId: string): Promise<AgentIdentity[]> => {
+  const rows = await AgentInstallation.find({ installedBy: personId }).select('agentName instanceId').lean() as
+    { agentName?: string; instanceId?: string | null }[];
+  const fromLedger = await identitiesInstalledBy(personId);
+  const found = new Map<string, AgentIdentity>();
+  [...rows, ...fromLedger].forEach((row) => {
+    if (!row.agentName) return;
+    const identity = { agentName: String(row.agentName).toLowerCase(), instanceId: row.instanceId || 'default' };
+    found.set(`${identity.agentName}:${identity.instanceId.toLowerCase()}`, identity);
+  });
+  const withMemory: AgentIdentity[] = [];
+  for (const identity of found.values()) {
+    // eslint-disable-next-line no-await-in-loop
+    const exists = await AgentMemory.exists({
+      agentName: { $in: namesOf(identity.agentName) }, ...instanceFilter(identity.instanceId),
+    }).collation(IDENTITY_COLLATION);
+    if (exists) withMemory.push(identity);
+  }
+  return withMemory;
+};
