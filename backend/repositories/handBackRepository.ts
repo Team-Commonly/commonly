@@ -255,28 +255,37 @@ export const markReceivedEnqueued = async (id: string, now: Date): Promise<boole
 
 // ADR-037 §3 overdue cards. Each stage waits on its ruling from its own start:
 // a plan from when it was sent, a result from when it was handed back.
-const OVERDUE: Record<OverdueStage, { status: HandBackStatus; at: string; told: string; since: string }> = {
+// `card` is the stage's card: a stage without one has nothing to rule on yet.
+const OVERDUE: Record<OverdueStage, { status: HandBackStatus; at: string; told: string; since: string; card: string }> = {
   plan: {
-    status: 'plan_sent', at: 'plan_overdue_at', told: 'plan_overdue_told', since: 'created_at',
+    status: 'plan_sent', at: 'plan_overdue_at', told: 'plan_overdue_told', since: 'created_at', card: 'plan_decision_id',
   },
   result: {
-    status: 'handed_back', at: 'handback_overdue_at', told: 'handback_overdue_told', since: 'handed_back_at',
+    status: 'handed_back',
+    at: 'handback_overdue_at',
+    told: 'handback_overdue_told',
+    since: 'handed_back_at',
+    card: 'handback_decision_id',
   },
 };
 
 /**
  * Records still waiting at `stage`, not yet stamped overdue, whose stage
- * started between `startedAfter` and `startedBefore`.
+ * started between `startedAfter` and `startedBefore`. A stage whose card isn't
+ * attached is left out before the limit, so a backlog of them can't keep an
+ * attached one off the list.
  */
 export const listOverdue = async (
   stage: OverdueStage, startedBefore: Date, startedAfter: Date, limit = 100,
 ): Promise<HandBackRecord[]> => {
   const pool = loadPool();
   if (!pool) return [];
-  const { status, at, since } = OVERDUE[stage];
+  const {
+    status, at, since, card,
+  } = OVERDUE[stage];
   const { rows } = await pool.query(
     `SELECT * FROM hand_backs
-      WHERE status = $1 AND ${at} IS NULL AND ${since} < $2 AND ${since} > $3
+      WHERE status = $1 AND ${at} IS NULL AND ${card} IS NOT NULL AND ${since} < $2 AND ${since} > $3
       ORDER BY ${since} ASC LIMIT $4`,
     [status, startedBefore, startedAfter, limit],
   );

@@ -355,6 +355,46 @@ describe('overdue hand-back cards (ADR-037 §3)', () => {
     expect(await overdueRows({ 'source.id': `${id}:result` })).toHaveLength(2);
   });
 
+  test('a stage whose card is not attached does not keep an attached one off a full list', async () => {
+    const waiting = await sendPlan(await teamPod());
+    const attached = await sendPlan(await teamPod());
+    await pool.query('UPDATE hand_backs SET plan_decision_id = NULL, created_at = $2 WHERE id = $1', [waiting.id, hoursFromNow(-60)]);
+    await pool.query('UPDATE hand_backs SET created_at = $2 WHERE id = $1', [attached.id, hoursFromNow(-50)]);
+    // One record per list: the older, unattached stage would take the slot.
+    const listed = await repo.listOverdue('plan', hoursFromNow(-48), hoursFromNow(-14 * 24), 1);
+    expect(listed.map((row) => row.id)).toEqual([attached.id]);
+  });
+
+  test('two sweeps that lost the stamp and merge at once keep both their people and the first time', async () => {
+    const team = await teamPod();
+    const { id } = await sendPlan(team);
+    const first = hoursFromNow(49);
+    expect(await repo.stampOverdue(id, 'plan', [String(team.alice._id)], first)).toBe(true);
+    // Both read the list before either writes.
+    const real = pool.query.bind(pool);
+    let reads = 0;
+    let bothRead;
+    const gate = new Promise((resolve) => { bothRead = resolve; });
+    jest.spyOn(pool, 'query').mockImplementation(async (text, params) => {
+      const sql = String(text).trim();
+      if (sql.startsWith('UPDATE hand_backs SET plan_overdue_told')) await gate;
+      const result = await real(text, params);
+      if (sql.startsWith('SELECT plan_overdue_told')) {
+        reads += 1;
+        if (reads === 2) bothRead();
+      }
+      return result;
+    });
+    await Promise.all([
+      repo.addOverdueTold(id, 'plan', [String(team.bob._id)]),
+      repo.addOverdueTold(id, 'plan', ['someone-else']),
+    ]);
+    pool.query.mockRestore();
+    const record = await repo.findById(id);
+    expect([...record.planOverdueTold].sort()).toEqual([String(team.alice._id), String(team.bob._id), 'someone-else'].sort());
+    expect(record.planOverdueAt.getTime()).toBe(first.getTime());
+  });
+
   test('a row marked handled before the retry stamps stays handled, and sends nothing', async () => {
     const team = await teamPod();
     await sendPlan(team);

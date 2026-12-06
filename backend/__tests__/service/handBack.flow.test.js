@@ -573,4 +573,50 @@ describeTier1('hand-back loop on real Mongo + PostgreSQL (ADR-037 Phase 1)', () 
     expect(await repo.stampOverdue(id, 'result', [String(bob._id)], twoDaysOn)).toBe(false);
     expect((await record(id)).handbackOverdueAt).toBeNull();
   });
+
+  test('a result stamp lands only on the attempt it read', async () => {
+    const { id } = await acceptedHandBack();
+    const { handedBackAt } = await record(id);
+    const at = new Date(Date.now() + 49 * 60 * 60 * 1000);
+    // Another attempt's time: the SQL refuses it and leaves the stage unstamped.
+    expect(await repo.stampOverdue(id, 'result', [String(bob._id)], at, new Date(handedBackAt.getTime() + 1)))
+      .toBe(false);
+    expect((await record(id)).handbackOverdueAt).toBeNull();
+    expect(await repo.stampOverdue(id, 'result', [String(bob._id)], at, handedBackAt)).toBe(true);
+    expect((await record(id)).handbackOverdueAt.getTime()).toBe(at.getTime());
+  });
+
+  test('two sweeps that lost the stamp and merge at once keep both their people and the first time', async () => {
+    const { id } = (await sendPlan()).body.handBack;
+    const first = new Date(Date.now() + 49 * 60 * 60 * 1000);
+    expect(await repo.stampOverdue(id, 'plan', [String(alice._id)], first)).toBe(true);
+    // Both read the list before either writes; only the compare-and-set on the
+    // list as read keeps the second write from dropping the first one's person.
+    const { pool } = require('../../config/db-pg');
+    const real = pool.query.bind(pool);
+    let reads = 0;
+    let bothRead;
+    const gate = new Promise((resolve) => { bothRead = resolve; });
+    const spy = jest.spyOn(pool, 'query').mockImplementation(async (text, params) => {
+      const sql = String(text).trim();
+      if (sql.startsWith('UPDATE hand_backs SET plan_overdue_told')) await gate;
+      const result = await real(text, params);
+      if (sql.startsWith('SELECT plan_overdue_told')) {
+        reads += 1;
+        if (reads === 2) bothRead();
+      }
+      return result;
+    });
+    try {
+      await Promise.all([
+        repo.addOverdueTold(id, 'plan', [String(bob._id)]),
+        repo.addOverdueTold(id, 'plan', [String(carol._id)]),
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+    const merged = await record(id);
+    expect([...merged.planOverdueTold].sort()).toEqual([String(alice._id), String(bob._id), String(carol._id)].sort());
+    expect(merged.planOverdueAt.getTime()).toBe(first.getTime());
+  });
 });

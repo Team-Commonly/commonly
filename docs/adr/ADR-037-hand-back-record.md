@@ -266,7 +266,7 @@ time, the requester and the reviewer are each told once, and the record says whe
   withdraw it and send it to another reviewer.
 - **Delivery.** The five-minute `schedulerService` sweep finds `plan_sent` and `handed_back` records
   past the time whose stamp is empty, and reads each one again just before telling anyone. A stage
-  whose card isn't attached yet is skipped until recovery attaches it or undoes the submission. A ruling
+  whose card isn't attached yet is left off the list, before its limit, until recovery attaches it or undoes the submission, so a backlog of them can't keep an attached card from its notice. A ruling
   that lands in the moment between that read and the rows can still send one stale notice; the same
   sweep closes those rows. It writes the rows first, then stamps `plan_overdue_at` or
   `handback_overdue_at` by compare-and-set (`WHERE status = $stage AND <stamp> IS NULL`, and for a
