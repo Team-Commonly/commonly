@@ -564,14 +564,21 @@ describeTier1('hand-back loop on real Mongo + PostgreSQL (ADR-037 Phase 1)', () 
     const rows = await AttentionItem.find({ 'source.type': 'hand_back', 'source.id': `${id}:plan` }).lean();
     expect(rows.map((row) => String(row.recipientUserId)).sort()).toEqual(people);
     // The compare-and-set itself, on real PostgreSQL: a second stamp is refused
-    // and leaves the first alone, and a stage the record isn't in is refused.
+    // and leaves the first alone.
     expect(await repo.stampOverdue(id, 'plan', ['someone-else'], new Date(twoDaysOn.getTime() + 60 * 60 * 1000)))
       .toBe(false);
     expect(await record(id)).toMatchObject({
       planOverdueAt: stamped.planOverdueAt, planOverdueTold: stamped.planOverdueTold,
     });
-    expect(await repo.stampOverdue(id, 'result', [String(bob._id)], twoDaysOn)).toBe(false);
-    expect((await record(id)).handbackOverdueAt).toBeNull();
+  });
+
+  test('a plan stamp on a plan already ruled is refused, and the stage stays unstamped', async () => {
+    // The SQL's status check: the record has left plan_sent with no stamp.
+    const { id, decisionId } = (await sendPlan()).body.handBack;
+    await choose(bob, decisionId, { value: 'Accept', reason: 'go' }).expect(200);
+    expect(await repo.stampOverdue(id, 'plan', [String(alice._id)], new Date(Date.now() + 49 * 60 * 60 * 1000)))
+      .toBe(false);
+    expect(await record(id)).toMatchObject({ planOverdueAt: null, planOverdueTold: null });
   });
 
   test('the overdue list leaves out a stage whose card is not attached, before its limit', async () => {

@@ -334,6 +334,14 @@ describe('overdue hand-back cards (ADR-037 §3)', () => {
     expect(await repo.stampOverdue(id, 'result', [String(team.bob._id)], hoursFromNow(49), handedBackAt)).toBe(true);
   });
 
+  test('a plan stamp on a plan already ruled is refused, and the stage stays unstamped', async () => {
+    const team = await teamPod();
+    const { id, decisionId } = await sendPlan(team);
+    expect((await choose(team, decisionId)).status).toBe(200);
+    expect(await repo.stampOverdue(id, 'plan', [String(team.alice._id)], hoursFromNow(49))).toBe(false);
+    expect(await repo.findById(id)).toMatchObject({ planOverdueAt: null, planOverdueTold: null });
+  });
+
   test('a result whose card is not attached yet is neither told nor stamped; once attached, it is', async () => {
     const team = await teamPod();
     const { id, decisionId } = await sendPlan(team);
