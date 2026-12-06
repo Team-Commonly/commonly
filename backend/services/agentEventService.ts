@@ -84,6 +84,32 @@ const digestConsumedBy = (outcome?: string, reason?: string): boolean => outcome
   || outcome === 'acknowledged'
   || (outcome === 'no_action' && (!reason || reason === 'silent_or_empty'));
 
+// F705: native stops the kernel makes on purpose, and tells the person about:
+// the owner's daily spend cap and the per-user daily ceiling. They settle as
+// no_action with the kind as the reason, like the floor cap, so delivery health
+// doesn't count them as faults. A cap count that failed (spend_cap_check_failed)
+// is a fault and stays failed.
+const DELIBERATE_NATIVE_STOPS = new Set(['spend_cap', 'user_ceiling']);
+// The longest native failure line kept on the event.
+const NATIVE_FAILURE_LINE_MAX = 500;
+const nativeFailureLine = (runResult: { errorKind?: string; errorMessage?: string }): string => {
+  const detail = [runResult.errorKind, runResult.errorMessage].filter(Boolean).join(': ');
+  return `native runtime failed: ${detail || 'turn failed'}`.slice(0, NATIVE_FAILURE_LINE_MAX);
+};
+// The ack for a native run that didn't fail: a deliberate stop, a stop the run
+// named (the floor cap), a turn that ran, or no turn at all.
+const nativeAckDelivery = (
+  runResult: { errorKind?: string; runId?: string; totalTurns?: number; noActionReason?: string },
+  deliberateStop: boolean,
+): { outcome: 'no_action' | 'acknowledged'; reason: string } => {
+  if (deliberateStop) return { outcome: 'no_action', reason: String(runResult.errorKind) };
+  if (runResult?.noActionReason) return { outcome: 'no_action', reason: runResult.noActionReason };
+  if (runResult?.runId && Number(runResult.totalTurns) > 0) {
+    return { outcome: 'acknowledged', reason: 'native-runtime-completed' };
+  }
+  return { outcome: 'no_action', reason: 'native-no-turn' };
+};
+
 // TASK-264: how many stuck in-process events one sweep re-runs, and how long a
 // 'queued'/'running' AgentRun may sit before it counts as abandoned.
 const STUCK_REDISPATCH_BATCH = 50;
@@ -2434,33 +2460,32 @@ class AgentEventService {
       // to runAgent alone. Both terminal calls swallow their own errors so
       // this stays fire-and-forget for the caller.
         (runResult: {
-          status?: string; error?: string; runId?: string; totalTurns?: number; noActionReason?: string;
+          status?: string; errorKind?: string; errorMessage?: string; runId?: string;
+          totalTurns?: number; noActionReason?: string;
         }) => {
           turnFinished();
           if (runResult?.status === 'drained') return undefined;
-          return (runResult?.status === 'failed'
-          ? this.recordFailure(
+          const deliberateStop = runResult?.status === 'failed'
+            && DELIBERATE_NATIVE_STOPS.has(String(runResult.errorKind || ''));
+          if (runResult?.status === 'failed' && !deliberateStop) {
+            return this.recordFailure(
+              eventIdStr,
+              agentName,
+              instanceId,
+              nativeFailureLine(runResult),
+              nativeDeliveryId,
+            ).catch(() => undefined);
+          }
+          return this.acknowledge(
             eventIdStr,
             agentName,
             instanceId,
-            `native runtime failed: ${runResult.error || 'turn failed'}`,
+            nativeAckDelivery(runResult, deliberateStop),
             nativeDeliveryId,
-          ).catch(() => undefined)
-          : this.acknowledge(
-          eventIdStr,
-          agentName,
-          instanceId,
-          // eslint-disable-next-line no-nested-ternary
-          runResult?.noActionReason
-            ? { outcome: 'no_action', reason: runResult.noActionReason }
-            : runResult?.runId && Number(runResult.totalTurns) > 0
-              ? { outcome: 'acknowledged', reason: 'native-runtime-completed' }
-              : { outcome: 'no_action', reason: 'native-no-turn' },
-          nativeDeliveryId,
-          'native',
-        ).catch((ackErr: Error) => {
-          console.warn('[native-runtime] ack after successful run failed:', ackErr?.message || ackErr);
-        }));
+            'native',
+          ).catch((ackErr: Error) => {
+            console.warn('[native-runtime] ack after successful run failed:', ackErr?.message || ackErr);
+          });
         },
         (err: Error) => {
           turnFinished();

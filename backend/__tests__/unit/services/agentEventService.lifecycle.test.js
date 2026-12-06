@@ -655,6 +655,85 @@ describe('driver paths reach a terminal state', () => {
       acknowledge.mockRestore();
     });
 
+    // F705: a cap the owner set, or the per-user daily ceiling, stops the run on
+    // purpose and tells the person so. That is a decision, not a fault: it ends
+    // as no_action with the stop's kind, the way the floor cap does.
+    test.each(['spend_cap', 'user_ceiling'])('a run stopped by %s settles as no_action with that reason, not failed',
+      async (kind) => {
+      AgentEvent.find.mockReturnValue({ sort: () => ({ limit: () => ({ lean: () => Promise.resolve([]) }) }) });
+      runAgent.mockResolvedValue({
+        status: 'failed', runId: '', totalTurns: 0, errorKind: kind, errorMessage: 'cap reached',
+      });
+      const acknowledge = jest.spyOn(AgentEventService, 'acknowledge').mockResolvedValue({});
+      const recordFailure = jest.spyOn(AgentEventService, 'recordFailure').mockResolvedValue({});
+      await enqueueNative();
+      expect(acknowledge).toHaveBeenCalledWith(
+        'evt-n', 'clerk', 'default',
+        { outcome: 'no_action', reason: kind },
+        null, 'native',
+      );
+      expect(recordFailure).not.toHaveBeenCalled();
+      acknowledge.mockRestore();
+      recordFailure.mockRestore();
+    });
+
+    test('a spend cap that stops a run after part of the answer still settles as no_action', async () => {
+      AgentEvent.find.mockReturnValue({ sort: () => ({ limit: () => ({ lean: () => Promise.resolve([]) }) }) });
+      runAgent.mockResolvedValue({
+        status: 'failed', runId: 'run-2', totalTurns: 2, errorKind: 'spend_cap', errorMessage: 'cap reached',
+      });
+      const acknowledge = jest.spyOn(AgentEventService, 'acknowledge').mockResolvedValue({});
+      await enqueueNative();
+      expect(acknowledge).toHaveBeenCalledWith(
+        'evt-n', 'clerk', 'default',
+        { outcome: 'no_action', reason: 'spend_cap' },
+        null, 'native',
+      );
+      // Not a read: the digest stays unread for the next turn.
+      expect(AgentEvent.updateMany).not.toHaveBeenCalled();
+      acknowledge.mockRestore();
+    });
+
+    test.each([
+      ['llm_error', 'LiteLLM HTTP 502', /^native runtime failed: llm_error: LiteLLM HTTP 502$/],
+      ['spend_cap_check_failed', 'spend cap count failed (failing closed): mongo away',
+        /^native runtime failed: spend_cap_check_failed: spend cap count failed/],
+    ])('a %s run stays failed and records its kind and message', async (kind, message, expected) => {
+      AgentEvent.find.mockReturnValue({ sort: () => ({ limit: () => ({ lean: () => Promise.resolve([]) }) }) });
+      runAgent.mockResolvedValue({
+        status: 'failed', runId: '', totalTurns: 0, errorKind: kind, errorMessage: message,
+      });
+      const acknowledge = jest.spyOn(AgentEventService, 'acknowledge').mockResolvedValue({});
+      AgentEvent.findOneAndUpdate.mockResolvedValue({
+        _id: 'evt-n', agentName: 'clerk', instanceId: 'default', podId: POD_P1,
+        type: 'task.assigned', payload: {}, status: 'failed',
+      });
+      await enqueueNative();
+      expect(acknowledge).not.toHaveBeenCalled();
+      const failed = AgentEvent.findOneAndUpdate.mock.calls
+        .find(([, update]) => update.$set?.status === 'failed');
+      expect(failed[1].$set.error).toMatch(expected);
+      acknowledge.mockRestore();
+    });
+
+    test('a failed run with no kind or message keeps the old line, and a long message is cut', async () => {
+      AgentEvent.find.mockReturnValue({ sort: () => ({ limit: () => ({ lean: () => Promise.resolve([]) }) }) });
+      AgentEvent.findOneAndUpdate.mockResolvedValue({ _id: 'evt-n', status: 'failed' });
+      runAgent.mockResolvedValue({ status: 'failed' });
+      await enqueueNative();
+      let failed = AgentEvent.findOneAndUpdate.mock.calls.find(([, update]) => update.$set?.status === 'failed');
+      expect(failed[1].$set.error).toBe('native runtime failed: turn failed');
+
+      jest.clearAllMocks();
+      AgentEvent.find.mockReturnValue({ sort: () => ({ limit: () => ({ lean: () => Promise.resolve([]) }) }) });
+      AgentEvent.findOneAndUpdate.mockResolvedValue({ _id: 'evt-n', status: 'failed' });
+      runAgent.mockResolvedValue({ status: 'failed', errorKind: 'tool_error', errorMessage: 'x'.repeat(2000) });
+      await enqueueNative();
+      failed = AgentEvent.findOneAndUpdate.mock.calls.find(([, update]) => update.$set?.status === 'failed');
+      expect(failed[1].$set.error.length).toBeLessThanOrEqual(500);
+      expect(failed[1].$set.error).toMatch(/^native runtime failed: tool_error: x+/);
+    });
+
     test('a podId shaped like a query operator is never looked up or run in-process', async () => {
       AgentInstallation.findOne.mockReturnValue({ lean: () => Promise.resolve(nativeInstall) });
       AgentEvent.create.mockResolvedValue({ _id: 'evt-x', agentName: 'clerk', instanceId: 'default', type: 'chat.mention', payload: {} });
