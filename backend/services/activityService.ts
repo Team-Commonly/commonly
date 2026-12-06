@@ -712,8 +712,9 @@ class ActivityService {
           : {}),
         // Who it waits on, by the name people read, as the ruling check counts
         // them (decisionRequestService.choose): the deciders still in the pod;
-        // all of them when the card has no fallback; none (any member may
-        // rule) when every decider has left and a fallback applies.
+        // all of them when the card has no fallback; none when every decider
+        // has left and a fallback applies (any member may then rule; see the
+        // follow-up on queue rows for that case).
         waitingOn: (() => {
           const listed = row.deciders || [];
           const present = listed.filter((decider: any) => isListedPodMember(pod, String(decider.userId || '')));

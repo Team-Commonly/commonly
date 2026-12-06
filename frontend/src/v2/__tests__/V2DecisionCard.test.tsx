@@ -131,8 +131,9 @@ describe('V2DecisionCard', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('This card was withdrawn. Nothing to rule.');
   });
 
-  // F709: a read-only card names who it waits on in the reader's language,
-  // and with nobody named, says anyone in the pod may decide.
+  // F709: a read-only card names who it waits on in the reader's language.
+  // With nobody named it says only that nobody has decided: the reader may be
+  // able to rule it, so it never says someone else is on it.
   test('a read-only card says who it waits on, in Chinese too, and offers no choice', async () => {
     const readOnly = { ...handBackCard, readOnly: true, waitingOn: ['Bea Ruiz', 'Dan'] };
     const { unmount } = render(<V2DecisionCard decision={readOnly} />);
@@ -146,7 +147,7 @@ describe('V2DecisionCard', () => {
       expect(screen.getByTestId('decision-card-waiting')).toHaveTextContent('等待 Bea Ruiz和Dan 裁定。');
       unmountZh();
       render(<V2DecisionCard decision={{ ...readOnly, waitingOn: [] }} />);
-      expect(screen.getByTestId('decision-card-waiting')).toHaveTextContent('等待这个 Pod 里的人裁定。');
+      expect(screen.getByTestId('decision-card-waiting')).toHaveTextContent('还没有人裁定。');
     } finally {
       await i18n.changeLanguage('en');
     }

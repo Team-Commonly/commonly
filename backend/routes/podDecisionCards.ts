@@ -3,8 +3,10 @@
  * /api/pods, before podRoutes' catch-all). The open cards behind messages a
  * person already has, read-only, for a pod member who isn't in the card's
  * decider queue: a hand-back's requester sees the card, who it waits on, and
- * its history. Keyed by message ids, so it lists nothing new; the service
- * checks DMService.canViewPod before it reads anything. People only (`auth`).
+ * its history. Keyed by message ids, not a listing: ids are sequential, so a
+ * pod viewer could step through them, but only within a pod whose messages
+ * they can already read. The service checks DMService.canViewPod before it
+ * reads anything. People only (`auth`).
  */
 import express from 'express';
 import rateLimit from 'express-rate-limit';

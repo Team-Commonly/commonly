@@ -90,7 +90,10 @@ export interface V2DecisionCardData {
    * requester). It shows who it waits on in place of the choices.
    */
   readOnly?: boolean;
-  /** F709: the names of the people who may rule it; empty means anyone in the pod. */
+  /**
+   * F709: the names of the people it waits on. Empty when nobody is named (every
+   * decider left, or none were): the line then says only that nobody has decided.
+   */
   waitingOn?: string[];
 }
 
@@ -535,7 +538,7 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
             ? t('activity.decision.waitingOn', {
               names: nameList(decision.waitingOn, i18n.resolvedLanguage || i18n.language || 'en'),
             })
-            : t('activity.decision.waitingOnPod')}
+            : t('activity.decision.notDecided')}
         </p>
       )}
       {!ruling && !closed && !closePending && !decision.readOnly && (

@@ -259,12 +259,16 @@ the reader already has, marked `readOnly`, and the thread shows each one read-on
 its decider queue: the record, its history and who it waits on, with no way to rule it. The read:
 - calls `DMService.canViewPod` before it reads anything, and answers a pod the reader can't see as not
   found;
-- looks cards up only by the message ids asked (at most 200), so it lists nothing new, and returns
-  only `pending` cards in this pod;
+- looks cards up only by the message ids asked (at most 200) and returns only `pending` cards in this
+  pod. Message ids are sequential, so a pod viewer could step through them, but that reaches only
+  cards in a pod whose messages the viewer can already read;
 - leaves out `allowedValues`. The choose route still decides who may rule, so a read-only card grants
   nothing;
 - counts the deciders it `waitingOn` the way the ruling check does: those still in the pod; every named
-  one when the card has `deciderFallback: 'none'`; none (anyone in the pod) once they have all left.
+  one when the card has `deciderFallback: 'none'`; none once they have all left. Then any member may
+  rule, but queue rows are written only when the card is created, so no member has the card in their
+  queue and every member sees it read-only. The card says only that nobody has decided yet. Giving
+  that case queue rows is a follow-up (F710).
 
 The decider's own card always wins over the read-only copy. Tests:
 `backend/__tests__/service/podDecisionCards.test.js` and the read-only cases in

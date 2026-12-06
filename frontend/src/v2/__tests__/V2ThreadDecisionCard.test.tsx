@@ -594,10 +594,25 @@ describe('V2Thread decision cards', () => {
     expect(screen.getByText('Choose one of the following approaches in prose.')).toBeInTheDocument();
   });
 
-  test('a failed read-only refresh keeps the card already shown', async () => {
+  // A failed read-only refresh keeps the card, and its record too: another
+  // hand-back card in the thread still triggers a record fetch on that poll,
+  // and that fetch never asked for the kept card's record.
+  test('a failed read-only refresh keeps the card already shown, with its record', async () => {
     let openReads = 0;
-    mockGet.mockImplementation((url) => {
-      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+    let handBackReads = 0;
+    const mine = {
+      id: 'decision-43', kind: 'decision', podId: 'pod-1', messageId: '43', status: 'pending',
+      actorName: 'claude', title: 'Plan: tidy the login page',
+      options: [{ label: 'Accept' }, { label: 'Refuse' }],
+      allowedValues: [{ value: 'Accept', reasonRequired: true }, { value: 'Refuse', reasonRequired: true }],
+      subject: { type: 'hand_back', id: 'hb-9', stage: 'plan' },
+    };
+    const records = {
+      'hb-1': planRecord.data.handBacks[0],
+      'hb-9': { ...planRecord.data.handBacks[0], id: 'hb-9', plan: { text: 'Move the button.' } },
+    };
+    mockGet.mockImplementation((url, config) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [mine] } });
       if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
       if (url === '/api/pods/pod-1/decision-cards') {
         openReads += 1;
@@ -605,23 +620,40 @@ describe('V2Thread decision cards', () => {
           ? Promise.resolve({ data: { items: [openReadOnly] } })
           : Promise.reject(new Error('read unavailable'));
       }
-      if (url === '/api/pods/pod-1/hand-backs') return Promise.resolve(planRecord);
+      if (url === '/api/pods/pod-1/hand-backs') {
+        handBackReads += 1;
+        const handBacks = String(config?.params?.ids || '').split(',').map((id) => records[id]).filter(Boolean);
+        return Promise.resolve({ data: { ...planRecord.data, handBacks } });
+      }
       return Promise.resolve({ data: {} });
     });
+    const twoCards = {
+      ...detail,
+      messages: [...detail.messages, {
+        id: '43', pod_id: 'pod-1', user_id: 'agent-1', user: { username: 'sprint-impl', isBot: true },
+        content: 'A second plan in prose.', message_type: 'text', created_at: '2026-09-05T12:05:00.000Z',
+      }],
+    };
     jest.useFakeTimers();
     try {
       render(
         <AuthContext.Provider value={auth}>
-          <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+          <MemoryRouter><V2Thread detail={twoCards} /></MemoryRouter>
         </AuthContext.Provider>,
       );
       expect(await screen.findByTestId('decision-card-waiting')).toBeInTheDocument();
+      expect(await screen.findByText('Pin the clock.')).toBeInTheDocument();
+      const readsBefore = handBackReads;
       await act(async () => {
         jest.advanceTimersByTime(15_000);
         await Promise.resolve();
       });
       await waitFor(() => expect(openReads).toBe(2));
+      await waitFor(() => expect(handBackReads).toBeGreaterThan(readsBefore));
+      await act(async () => { await Promise.resolve(); });
       expect(screen.getByTestId('decision-card-waiting')).toHaveTextContent('Waiting on Bea Ruiz and Dan to decide.');
+      expect(screen.getByText('Pin the clock.')).toBeInTheDocument();
+      expect(screen.getByText('Move the button.')).toBeInTheDocument();
     } finally {
       jest.useRealTimers();
     }

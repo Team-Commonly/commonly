@@ -1,4 +1,4 @@
-// "A, B and C" in the reader's language ("A、B 和 C" in Chinese). Intl.ListFormat
+// "A, B and C" in the reader's language ("A、B和C" in Chinese). Intl.ListFormat
 // is in every browser we support but not in this TS lib; an engine without it,
 // or a locale it doesn't know, gets a comma list.
 export const nameList = (labels: string[], language: string): string => {

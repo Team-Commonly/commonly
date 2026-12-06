@@ -455,7 +455,7 @@
       "ruledWithReason": "{{by}} ruled: {{value}}. {{reason}}",
       "closed": "This card was withdrawn. Nothing to rule.",
       "waitingOn": "Waiting on {{names}} to decide.",
-      "waitingOnPod": "Waiting on someone in this pod to decide.",
+      "notDecided": "No one has decided this yet.",
       "movedOn": "This card has moved on. Reload to see where it stands.",
       "ownerCannotRule": "This card approves your agent's work, so someone else in the pod rules it, not you. If nobody here can, close the card.",
       "ownerCannotRuleHandBack": "This card approves your agent's work, so someone else in the pod rules it, not you. If nobody here can, withdraw the hand-back.",
