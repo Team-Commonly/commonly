@@ -657,6 +657,9 @@ const CHAIN_LIMIT = 50;
  * F687: oldest-first attempts linked to `record` by `supersedes`, among the
  * records read: earlier attempts, later redos, and both branches of a fork
  * (two redos of one refused attempt). Nearest attempts win when the limit bites.
+ * F708: an attempt always comes before its redos, even when a clock or a
+ * backdated row says it is newer; otherwise time sets the order, branches of a
+ * fork included.
  */
 const chainOf = (record: HandBackRecordWire, byId: Map<string, HandBackRecordWire>): HandBackRecordWire[] => {
   const redosOf = new Map<string, HandBackRecordWire[]>();
@@ -674,7 +677,42 @@ const chainOf = (record: HandBackRecordWire, byId: Map<string, HandBackRecordWir
       queue.push(next);
     });
   }
-  return [...found.values()].sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+  // Oldest first, but an attempt waits until the one it redoes is placed.
+  // Equal or missing times fall back to the id, so every render gives one order.
+  const pending = [...found.values()].sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+    || a.id.localeCompare(b.id));
+  const placed = new Set<string>();
+  const ordered: HandBackRecordWire[] = [];
+  // An attempt waits on its parent only when that parent is another attempt in
+  // this chain: no parent, one not in this chain, or itself (bad data) frees it.
+  const waitsOn = (item: HandBackRecordWire) => (
+    item.supersedes && item.supersedes !== item.id && found.has(item.supersedes) ? item.supersedes : null
+  );
+  // On a cycle: following what each attempt redoes comes back to it.
+  const onCycle = (item: HandBackRecordWire) => {
+    let parent = waitsOn(item);
+    for (let steps = 0; parent && steps < found.size; steps += 1) {
+      if (parent === item.id) return true;
+      const above = found.get(parent);
+      parent = above ? waitsOn(above) : null;
+    }
+    return false;
+  };
+  while (pending.length) {
+    let next = pending.findIndex((item) => {
+      const parent = waitsOn(item);
+      return !parent || placed.has(parent);
+    });
+    // Only a cycle (bad data) and the attempts that descend from it can be
+    // left waiting. The cycle is broken at its oldest attempt, so each
+    // descendant still comes after the attempt it redoes.
+    if (next < 0) next = pending.findIndex(onCycle);
+    if (next < 0) return [...ordered, ...pending];
+    const [item] = pending.splice(next, 1);
+    placed.add(item.id);
+    ordered.push(item);
+  }
+  return ordered;
 };
 
 const RESULT_STATUSES = new Set(['handed_back', 'accepted', 'refused']);
