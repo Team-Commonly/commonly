@@ -389,6 +389,13 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
   const activePodIdRef = useRef<string | null>(podId);
   const connectionRef = useRef({ podId: null as string | null, wasConnected: false, hasConnected: false });
   const refreshSequenceRef = useRef(0);
+  // Agent reads can overlap (the load's read and a refreshAgents after a
+  // welcome start). A list applies only if it is newer than the last one
+  // applied, so a slow first read can't put back a list without the agent
+  // that just joined. A failed read never counts as applied, so it can't
+  // block an older read that answered.
+  const agentsRequestRef = useRef(0);
+  const agentsAppliedRef = useRef(0);
   const messagesRef = useRef<V2Message[]>([]);
   // Set while a reconnect catch-up is in flight: the fields socket updates
   // touched, by message id. Only the newest catch-up applies, so its own
@@ -662,6 +669,7 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
   }, [searchOlderForMessage]);
 
   const fetchAgents = useCallback(async (id: string, { keepOnError = false }: { keepOnError?: boolean } = {}) => {
+    const request = ++agentsRequestRef.current;
     try {
       const data = await api.get<AgentsResponse>(`/api/registry/pods/${id}/agents`, { timeout: REQUEST_TIMEOUT_MS });
       // Registry returns each agent with `name` (e.g. "openclaw"), but the
@@ -673,9 +681,12 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
         ...a,
         agentName: a.agentName || a.name || '',
       }));
-      if (activePodIdRef.current === id) setAgents(normalized);
+      if (activePodIdRef.current === id && request > agentsAppliedRef.current) {
+        agentsAppliedRef.current = request;
+        setAgents(normalized);
+      }
     } catch {
-      if (!keepOnError && activePodIdRef.current === id) setAgents([]);
+      if (!keepOnError && activePodIdRef.current === id && request > agentsAppliedRef.current) setAgents([]);
     }
   }, [api]);
 

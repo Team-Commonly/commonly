@@ -63,6 +63,34 @@ describe('useV2PodDetail refreshAgents (F716)', () => {
     expect(result.current.messages).toBe(messagesBefore);
   });
 
+  it('a slow first read that answers after refreshAgents does not put back the older list', async () => {
+    let answerFirst;
+    agentsAnswer = () => new Promise((resolve) => { answerFirst = resolve; });
+    const { result } = renderHook(() => useV2PodDetail('p1'));
+    await waitFor(() => expect(answerFirst).toBeDefined());
+    agentsAnswer = () => Promise.resolve({ agents: [SCOUT, OWN] });
+
+    await act(async () => { await result.current.refreshAgents(); });
+    expect(result.current.agents.map((a) => a.agentName)).toEqual(['scout', 'maya-agent']);
+
+    await act(async () => { answerFirst({ agents: [SCOUT] }); });
+    await waitFor(() => expect(result.current.initialLoadComplete).toBe(true));
+    expect(result.current.agents.map((a) => a.agentName)).toEqual(['scout', 'maya-agent']);
+  });
+
+  it('a newer read that fails does not stop an older one that answers', async () => {
+    let answerFirst;
+    agentsAnswer = () => new Promise((resolve) => { answerFirst = resolve; });
+    const { result } = renderHook(() => useV2PodDetail('p1'));
+    await waitFor(() => expect(answerFirst).toBeDefined());
+    agentsAnswer = () => Promise.reject(new Error('timeout'));
+
+    await act(async () => { await result.current.refreshAgents(); });
+    await act(async () => { answerFirst({ agents: [SCOUT, OWN] }); });
+    await waitFor(() => expect(result.current.initialLoadComplete).toBe(true));
+    expect(result.current.agents.map((a) => a.agentName)).toEqual(['scout', 'maya-agent']);
+  });
+
   it('a failed read keeps the agents it had', async () => {
     const { result } = await loaded();
     agentsAnswer = () => Promise.reject(new Error('timeout'));

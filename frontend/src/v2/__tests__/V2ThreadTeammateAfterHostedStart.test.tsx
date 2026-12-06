@@ -97,7 +97,7 @@ const OWN_AGENT = { agentName: 'maya-agent', instanceId: 'default', displayName:
 // Stands in for useV2PodDetail: refreshAgents reads the agents the server
 // now has, which include the one the welcome just started.
 let pushMessage = null;
-const Harness = ({ refreshAgentsSpy }) => {
+const Harness = ({ refreshAgentsSpy, refreshSpy }) => {
   const [messages, setMessages] = useState([welcome, asked]);
   const [agents, setAgents] = useState([SCOUT]);
   pushMessage = (message) => setMessages((current) => [...current, message]);
@@ -115,17 +115,21 @@ const Harness = ({ refreshAgentsSpy }) => {
     error: null,
     initialLoadComplete: true,
     initialMessagesLoaded: true,
-    refresh: jest.fn(),
+    refresh: refreshSpy,
     refreshAgents,
   };
   return <V2Thread detail={detail} />;
 };
 
+// The full refresh is a stable spy too: it reads the messages again, which
+// a start must never cause.
+let refreshSpy = null;
 const renderThread = (refreshAgentsSpy = jest.fn()) => {
+  refreshSpy = jest.fn();
   render(
     <AuthContext.Provider value={authValue}>
       <MemoryRouter>
-        <Harness refreshAgentsSpy={refreshAgentsSpy} />
+        <Harness refreshAgentsSpy={refreshAgentsSpy} refreshSpy={refreshSpy} />
       </MemoryRouter>
     </AuthContext.Provider>,
   );
@@ -135,13 +139,16 @@ const renderThread = (refreshAgentsSpy = jest.fn()) => {
 const teammateCard = () => document.querySelector('section.v2-teammate');
 
 describe('V2Thread: the workspace teammate card after a welcome hosted start (F716)', () => {
-  test('the pod reads its agents again once the start is live, and not before', async () => {
+  test('the pod reads its agents again once the start is live, and not before, and nothing else', async () => {
     const refreshAgentsSpy = renderThread();
     expect(refreshAgentsSpy).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: HOSTED }));
     await waitFor(() => expect(refreshAgentsSpy).toHaveBeenCalledTimes(1));
     const provisioned = axios.post.mock.calls.findIndex(([url]) => url === '/api/hosted/provision');
     expect(provisioned).toBeGreaterThanOrEqual(0);
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 50); }); });
+    expect(refreshAgentsSpy).toHaveBeenCalledTimes(1);
+    expect(refreshSpy).not.toHaveBeenCalled();
   });
 
   test("the own agent's answer gets the card with no reload", async () => {
