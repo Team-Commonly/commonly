@@ -869,6 +869,14 @@ describe('the codex adapter in a microVM', () => {
       expect(leftBehind().config).toBe(true);
     });
 
+    // F717: the guest's reply is scrubbed of what this turn was handed too.
+    test('a guest reply that echoes the host key or the seat token posts with them redacted', async () => {
+      fakeMsb([]);
+      const { impl } = recorder({ reply: `key ${HOST_KEY}, token ${SEAT_TOKEN}` });
+      const result = await withFlag('1', () => run(impl, { extra: { _startProviderProxy: proxyStub().start } }));
+      expect(result.text).toBe('key [redacted], token [redacted]');
+    });
+
     test('a live VM of this seat is stopped before the HOME is touched, and the turn runs; another seat\'s is left', async () => {
       const vms = [
         { name: 'msb-left0ver', status: 'Running', label: seatLabel() },
