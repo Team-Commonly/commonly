@@ -70,7 +70,19 @@ describe('Self-serve account deletion', () => {
       username VARCHAR(100), profile_picture TEXT, is_bot BOOLEAN DEFAULT false,
       created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW())`);
     // A deleted pod's claims go with it (F718).
-    await mockPg.query('CREATE TABLE IF NOT EXISTS message_claims (message_id TEXT PRIMARY KEY, pod_id TEXT NOT NULL)');
+    await mockPg.query(`CREATE TABLE IF NOT EXISTS message_claims (message_id TEXT PRIMARY KEY,
+      pod_id TEXT NOT NULL, claimed_by TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL)`);
+    await mockPg.query(`CREATE TABLE IF NOT EXISTS pod_read_points (pod_id VARCHAR(255) NOT NULL,
+      user_id VARCHAR(255) NOT NULL, last_read_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (pod_id, user_id))`);
+    // A solo pod's cascade must finish every part (requireAll), and since F714
+    // one part deletes its hand-back records, so pg-mem needs that table too.
+    if (process.env.INTEGRATION_TEST !== 'true') {
+      // eslint-disable-next-line global-require
+      const { readFileSync } = require('fs');
+      // eslint-disable-next-line global-require
+      const { join } = require('path');
+      await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0029_hand_backs.sql'), 'utf8'));
+    }
     app = express(); app.use(express.json());
     app.use('/api/users', routes); app.use('/api/uploads', uploads);
     app.use('/api/admin/users', adminRoutes);
@@ -91,6 +103,7 @@ describe('Self-serve account deletion', () => {
     await mockPg.query('DELETE FROM record_openings');
     await mockPg.query("DELETE FROM record_chains WHERE run_id = 'run'");
     await mockPg.query('DELETE FROM users');
+    await mockPg.query('DELETE FROM pod_read_points');
   });
   afterAll(async () => { await new Promise((resolve) => app.close(resolve)); await closeMongoDb(); await closePgDb(); });
 

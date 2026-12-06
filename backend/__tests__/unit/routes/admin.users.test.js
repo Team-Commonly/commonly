@@ -2,6 +2,8 @@
 // across Mongo in service/adminRoleConcurrency.test.js.
 jest.mock('../../../repositories/recordChainRepository', () => ({ deleteOpeningsFor: jest.fn().mockResolvedValue(0) }));
 jest.mock('../../../models/AccountDeletion', () => ({ updateOne: jest.fn().mockResolvedValue({}) }));
+// F718: the pods to check go into the receipt in the same write.
+jest.mock('../../../services/soloPodService', () => ({ candidatePodIdsOf: jest.fn().mockResolvedValue(['pod-a']) }));
 jest.mock('../../../services/adminUserMutationService', () => ({
   withAdminUserMutation: (_actor, operation) => operation(() => {}),
   AdminUserMutationError: class extends Error {},
@@ -147,7 +149,9 @@ describe('admin users routes', () => {
     });
     expect(res.json).toHaveBeenCalledWith({ message: 'User deleted successfully' });
     // The receipt is durable before the row goes; the ids go once the row has.
-    expect(AccountDeletion.updateOne).toHaveBeenCalledWith({ _id: target._id }, expect.anything(), { upsert: true });
+    expect(AccountDeletion.updateOne).toHaveBeenCalledWith({ _id: target._id }, {
+      $setOnInsert: { createdAt: expect.any(Date), soloPodsDue: true, soloPodIds: ['pod-a'] },
+    }, { upsert: true });
     expect(AccountDeletion.updateOne.mock.invocationCallOrder[0]).toBeLessThan(User.findOneAndDelete.mock.invocationCallOrder[0]);
     expect(deleteOpeningsFor).toHaveBeenCalledWith(target._id);
     expect(User.findOneAndDelete.mock.invocationCallOrder[0]).toBeLessThan(deleteOpeningsFor.mock.invocationCallOrder[0]);

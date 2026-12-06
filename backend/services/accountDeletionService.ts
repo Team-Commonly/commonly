@@ -112,26 +112,29 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
 };
 
 /**
- * F718: the pods only they used go with them (soloPodService: no other person
- * is a member or ever wrote there; agents don't count). Each goes through the
- * same cascade as a pod delete, so their agents' User rows and memory stay and
- * only the membership goes. A shared pod keeps their messages under the
- * anonymous author (anonymizeChatAuthor).
+ * F718: the pods nobody else used go with them (soloPodService: no other
+ * person is a member or ever used it; agents don't count; when in doubt the
+ * pod stays). Each goes through the same cascade as a pod delete, so their
+ * agents' User rows and memory stay and only the membership goes. A shared pod
+ * keeps their messages under the anonymous author (anonymizeChatAuthor).
  *
  * Only a receipt written since F718 (soloPodsDue) runs it; earlier deletions
  * saw a screen that promised nothing about their pods, and their pods are a
- * separate, gated backfill. Every pod they created or are in is listed once,
- * from Mongo, before revokeOwnedAccess takes them out of their pods, and the
- * list is saved on the receipt before any pod is checked. A retry, or a sweep
- * running beside the request, works from that list. deleteSoloPod deletes a
- * pod only if nobody else used it; a shared pod just comes off the list. One
- * pod that fails doesn't stop the rest; it stays on the list for the next
- * round, and the pass is marked done only when the list is empty.
+ * separate, gated backfill. Every pod they created or are in is written into
+ * the receipt in the same write that creates it (establishCleanupReceipt and
+ * the admin delete), so the list exists before revokeOwnedAccess takes them
+ * out of their pods. A retry, or a sweep running beside the request, works
+ * from that list. deleteSoloPod deletes a pod only if nobody else used it; a
+ * shared or unclear pod just comes off the list. One pod that fails doesn't
+ * stop the rest; it stays on the list for the next round, and the pass is
+ * marked done only when the list is empty.
  */
 const deleteSoloPods = async (userId: string): Promise<void> => {
   const receipt = await AccountDeletion.findById(userId).select('soloPodsDue soloPodIds soloPodsDeletedAt').lean();
   if (!receipt?.soloPodsDue || receipt.soloPodsDeletedAt) return;
   let podIds = receipt.soloPodIds;
+  // Both writers put the list in the receipt; this only fills one that lacks
+  // it, as a backstop.
   if (!Array.isArray(podIds)) {
     const found = await candidatePodIdsOf(userId);
     // The first list written wins, so a request and a sweep agree on it.
@@ -214,8 +217,13 @@ const establishCleanupReceipt = async (user: IUser, releaseOnBillingFailure = tr
       }
       throw error;
     }
+    // F718: the pods to check go in with the receipt, in one write, so a
+    // receipt never exists without them. A failed read leaves no receipt, and
+    // nothing has been revoked yet: the request fails, and the stranded
+    // recovery in the sweep tries again with every membership still in place.
+    const soloPodIds = await candidatePodIdsOf(userId);
     await AccountDeletion.updateOne({ _id: userId },
-      { $setOnInsert: { createdAt: new Date(), soloPodsDue: true } }, { upsert: true });
+      { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, soloPodIds } }, { upsert: true });
   }
 };
 

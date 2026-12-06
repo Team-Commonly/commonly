@@ -46,7 +46,9 @@ const AccountDeletion = require('../../models/AccountDeletion');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const { issueSessionToken } = require('../../services/sessionTokenService');
 const { sweepAccountDeletions } = require('../../services/accountDeletionService');
-const { usedOnlyBy, soloPodIdsOf } = require('../../services/soloPodService');
+const {
+  usedOnlyBy, soloPodIdsOf, soloVerdict, FIRST_MESSAGE_MARK_SINCE,
+} = require('../../services/soloPodService');
 const podDeletionService = require('../../services/podDeletionService');
 const routes = require('../../routes/users');
 const adminRoutes = require('../../routes/admin/users');
@@ -65,7 +67,20 @@ describe('account deletion takes the pods only that person used (F718)', () => {
     await mockPg.query(`CREATE TABLE IF NOT EXISTS users (_id VARCHAR(24) PRIMARY KEY,
       username VARCHAR(100), profile_picture TEXT, is_bot BOOLEAN DEFAULT false,
       created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW())`);
-    await mockPg.query('CREATE TABLE IF NOT EXISTS message_claims (message_id TEXT PRIMARY KEY, pod_id TEXT NOT NULL)');
+    // pg-mem only; with INTEGRATION_TEST the real migrations make both.
+    await mockPg.query(`CREATE TABLE IF NOT EXISTS message_claims (message_id TEXT PRIMARY KEY,
+      pod_id TEXT NOT NULL, claimed_by TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL)`);
+    await mockPg.query(`CREATE TABLE IF NOT EXISTS pod_read_points (pod_id VARCHAR(255) NOT NULL,
+      user_id VARCHAR(255) NOT NULL, last_read_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (pod_id, user_id))`);
+    // A solo pod's cascade must finish every part (requireAll), and since F714
+    // one part deletes its hand-back records, so pg-mem needs that table too.
+    if (process.env.INTEGRATION_TEST !== 'true') {
+      // eslint-disable-next-line global-require
+      const { readFileSync } = require('fs');
+      // eslint-disable-next-line global-require
+      const { join } = require('path');
+      await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0029_hand_backs.sql'), 'utf8'));
+    }
     app = express();
     app.use(express.json());
     app.use('/api/users', routes);
@@ -78,6 +93,7 @@ describe('account deletion takes the pods only that person used (F718)', () => {
     await clearPgDb();
     await mockPg.query('DELETE FROM users');
     await mockPg.query('DELETE FROM message_claims');
+    await mockPg.query('DELETE FROM pod_read_points');
   });
   afterAll(async () => {
     await new Promise((resolve) => app.close(resolve));
@@ -127,8 +143,10 @@ describe('account deletion takes the pods only that person used (F718)', () => {
       await model.collection.insertOne({ podId: podIdFor(model, where) });
     }
     seq += 1;
-    await mockPg.query('INSERT INTO message_claims (message_id, pod_id) VALUES ($1, $2)',
-      [`claim-${seq}`, String(where._id)]);
+    await mockPg.query(
+      'INSERT INTO message_claims (message_id, pod_id, claimed_by, expires_at) VALUES ($1, $2, $3, $4)',
+      [`claim-${seq}`, String(where._id), 'scout', new Date(Date.now() + 3_600_000)],
+    );
   };
   const leftoversIn = async (where) => [
     ...await Promise.all(LEFTOVERS.map((model) => model.collection.countDocuments({ podId: podIdFor(model, where) }))),
@@ -228,6 +246,14 @@ describe('account deletion takes the pods only that person used (F718)', () => {
       await Pod.updateOne({ _id: p._id }, { $set: { createdBy: other._id } });
     }, false],
     ['an agent that wrote', async ({ p, scout }) => { await say(p, scout); }, true],
+    // Chat messages expire after 30 days; these marks outlive them.
+    ['a person whose messages expired but who spoke there once', async ({ p, other }) => {
+      await PodMemberFirstMessage.create({ podId: p._id, userId: other._id });
+    }, false],
+    ['a former member who opened it once', async ({ p, other }) => {
+      await mockPg.query('INSERT INTO pod_read_points (pod_id, user_id, last_read_at) VALUES ($1, $2, NOW())',
+        [String(p._id), String(other._id)]);
+    }, false],
     ['someone whose account is gone', async ({ p }) => { await say(p, new mongoose.Types.ObjectId()); }, false],
     ['an author id that isn\'t an account id', async ({ p }) => { await say(p, 'bridge-user-1'); }, false],
   ])('%s', async (_label, arrange, solo) => {
@@ -237,7 +263,7 @@ describe('account deletion takes the pods only that person used (F718)', () => {
     const p = await pod(human, [human, scout]);
     await say(p, human);
     await arrange({ p, other, scout, human });
-    const read = await Pod.findById(p._id).select('_id members createdBy').lean();
+    const read = await Pod.findById(p._id).select('_id members createdBy createdAt').lean();
     expect(await usedOnlyBy(read, String(human._id))).toBe(solo);
     expect(await soloPodIdsOf(String(human._id))).toEqual(solo ? [String(p._id)] : []);
   });
@@ -250,6 +276,8 @@ describe('account deletion takes the pods only that person used (F718)', () => {
     const scout = await agent();
     const joined = await pod(scout, [scout, human]);
     await adminDelete(human);
+    // The list went in with the receipt, before any sweep.
+    expect((await AccountDeletion.findById(human._id).lean()).soloPodIds).toEqual([String(joined._id)]);
 
     await sweepAccountDeletions();
     expect(await Pod.findById(joined._id)).toBeNull();
@@ -281,13 +309,16 @@ describe('account deletion takes the pods only that person used (F718)', () => {
     expect((await AgentCredential.findById(credential._id)).status).toBe('revoked');
     expect(await User.findById(human._id)).toBeNull();
     expect(await Pod.findById(workspace._id)).toBeNull();
-    expect((await Pod.findById(joined._id)).members.map(String)).toEqual([String(scout._id)]);
+    // Its record went first (nobody can join it now), but the rest is still
+    // there, and the receipt keeps it on the list.
+    expect(await Pod.findById(joined._id)).toBeNull();
+    expect(await pgRows('SELECT id FROM pods WHERE id = $1', joined)).toHaveLength(1);
     const receipt = await AccountDeletion.findById(human._id).lean();
     expect({ list: receipt.soloPodIds, done: receipt.soloPodsDeletedAt })
       .toEqual({ list: [String(joined._id)], done: undefined });
 
     await sweepAccountDeletions();
-    expect(await Pod.findById(joined._id)).toBeNull();
+    expect(await pgRows('SELECT id FROM pods WHERE id = $1', joined)).toEqual([]);
     expect((await AccountDeletion.findById(human._id).lean()).soloPodsDeletedAt).toBeInstanceOf(Date);
   });
 
@@ -315,6 +346,141 @@ describe('account deletion takes the pods only that person used (F718)', () => {
 
     await sweepAccountDeletions();
     expect(await Pod.findById(joined._id)).toBeNull();
+  });
+
+  // A part of the cascade that fails keeps the pod on the list until every
+  // part is gone, even though its record already went.
+  test('a cascade part that fails keeps the pod listed until the sweep finishes it', async () => {
+    const human = await person();
+    const scout = await agent();
+    const workspace = await pod(human, [human, scout]);
+    await Post.create({ podId: workspace._id, userId: human._id, content: 'mine' });
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    jest.spyOn(Post, 'deleteMany').mockRejectedValueOnce(new Error('mongo hiccup'));
+
+    await deleteAccount(human).expect(204);
+    expect(await Pod.findById(workspace._id)).toBeNull();
+    expect(await Post.countDocuments({ podId: workspace._id })).toBe(1);
+    expect(await pgRows('SELECT id FROM pods WHERE id = $1', workspace)).toHaveLength(1);
+    expect((await AccountDeletion.findById(human._id).lean()).soloPodIds).toEqual([String(workspace._id)]);
+
+    await sweepAccountDeletions();
+    expect(await Post.countDocuments({ podId: workspace._id })).toBe(0);
+    expect(await pgRows('SELECT id FROM pods WHERE id = $1', workspace)).toEqual([]);
+    const receipt = await AccountDeletion.findById(human._id).lean();
+    expect(receipt.soloPodIds).toEqual([]);
+    expect(receipt.soloPodsDeletedAt).toBeInstanceOf(Date);
+  });
+
+  // The check and the delete can't both lose to a join: the record goes only
+  // if its members are still the ones checked.
+  test('a person who joins while the pod is checked keeps it', async () => {
+    const human = await person();
+    const other = await person();
+    const scout = await agent();
+    const workspace = await pod(human, [human, scout]);
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const realCount = User.countDocuments.bind(User);
+    let joined = false;
+    // The last read of the check: someone joins right after it.
+    jest.spyOn(User, 'countDocuments').mockImplementation(async (...args) => {
+      const counted = await realCount(...args);
+      if (!joined) {
+        joined = true;
+        await Pod.updateOne({ _id: workspace._id }, { $addToSet: { members: other._id } });
+      }
+      return counted;
+    });
+
+    await deleteAccount(human).expect(204);
+    expect(joined).toBe(true);
+    expect((await Pod.findById(workspace._id)).members.map(String)).toEqual([String(scout._id), String(other._id)]);
+    expect((await AccountDeletion.findById(human._id).lean()).soloPodIds).toEqual([String(workspace._id)]);
+
+    await sweepAccountDeletions();
+    expect(await Pod.findById(workspace._id)).not.toBeNull();
+    expect((await AccountDeletion.findById(human._id).lean()).soloPodIds).toEqual([]);
+  });
+
+  // Retention may have erased who wrote in a pod older than the first-message
+  // mark, so it's kept, and so is one with no creation date.
+  test('a pod older than the first-message mark, or undated, is unclear and stays', async () => {
+    const human = await person();
+    const scout = await agent();
+    const old = await pod(human, [human, scout]);
+    const undated = await pod(human, [human, scout]);
+    const fresh = await pod(human, [human, scout]);
+    await Pod.collection.updateOne({ _id: old._id },
+      { $set: { createdAt: new Date(FIRST_MESSAGE_MARK_SINCE.getTime() - 1000) } });
+    await Pod.collection.updateOne({ _id: undated._id }, { $unset: { createdAt: 1 } });
+    const read = (p) => Pod.findById(p._id).select('_id members createdBy createdAt').lean();
+    expect(await soloVerdict(await read(old), String(human._id))).toBe('unclear');
+    expect(await soloVerdict(await read(undated), String(human._id))).toBe('unclear');
+    expect(await soloVerdict(await read(fresh), String(human._id))).toBe('solo');
+
+    await deleteAccount(human).expect(204);
+    expect(await Pod.findById(old._id)).not.toBeNull();
+    expect(await Pod.findById(undated._id)).not.toBeNull();
+    expect(await Pod.findById(fresh._id)).toBeNull();
+    const receipt = await AccountDeletion.findById(human._id).lean();
+    expect(receipt.soloPodIds).toEqual([]);
+    expect(receipt.soloPodsDeletedAt).toBeInstanceOf(Date);
+  });
+
+  // The list goes in with the receipt, in one write. A read that fails leaves
+  // no receipt and revokes nothing, and the sweep's stranded recovery finishes
+  // with every membership still in place.
+  test('a list read that fails leaves no receipt, and the sweep starts over with memberships intact', async () => {
+    const human = await person();
+    const scout = await agent();
+    const joined = await pod(scout, [scout, human]);
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const realFind = Pod.find.bind(Pod);
+    let failedOnce = false;
+    jest.spyOn(Pod, 'find').mockImplementation((filter, ...rest) => {
+      if (!failedOnce && filter?.$or) {
+        failedOnce = true;
+        throw new Error('mongo down');
+      }
+      return realFind(filter, ...rest);
+    });
+
+    const res = await deleteAccount(human);
+    expect(failedOnce).toBe(true);
+    expect(res.status).toBeGreaterThanOrEqual(500);
+    expect(await AccountDeletion.findById(human._id)).toBeNull();
+    expect((await Pod.findById(joined._id)).members.map(String)).toEqual([String(scout._id), String(human._id)]);
+
+    // Past the five-minute billing lease, the sweep recovers it.
+    await User.updateOne({ _id: human._id }, { $set: { accountDeletionRequestedAt: new Date(Date.now() - 600_000) } });
+    await sweepAccountDeletions();
+    expect(await Pod.findById(joined._id)).toBeNull();
+    expect((await AccountDeletion.findById(human._id).lean()).soloPodsDeletedAt).toBeInstanceOf(Date);
+  });
+
+  // The receipt carries the list from its first write, so the pass never has
+  // to list them again, and a list read that would fail afterwards (when
+  // their memberships are already gone) loses nothing.
+  test('the receipt carries the list from the start, so no later read is needed', async () => {
+    const human = await person();
+    const scout = await agent();
+    const joined = await pod(scout, [scout, human]);
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const realFind = Pod.find.bind(Pod);
+    let lists = 0;
+    jest.spyOn(Pod, 'find').mockImplementation((filter, ...rest) => {
+      if (filter?.$or) {
+        lists += 1;
+        if (lists > 1) throw new Error('mongo down');
+      }
+      return realFind(filter, ...rest);
+    });
+
+    await deleteAccount(human).expect(204);
+    expect(lists).toBe(1);
+    expect(await Pod.findById(joined._id)).toBeNull();
+    expect((await AccountDeletion.findById(human._id).lean()).soloPodIds).toEqual([]);
   });
 
   // Someone who writes in a listed pod before it's deleted keeps it.

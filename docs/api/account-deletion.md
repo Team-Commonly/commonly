@@ -42,14 +42,22 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   independent agent `User` identities, memory and pod memberships survive
   (ADR-001). Installations made by other humans remain active. Legacy agent
   tokens that carry no human ownership are not reclassified as the human's token.
-- **Pods only they used are deleted (F718)**, their private workspace and their
-  DMs with agents included. A pod counts when, besides the deleting person, nobody
-  who could be a person created it, is a member (`Pod.members` or the PG
-  `pod_members` mirror) or ever wrote there: a PG or Mongo chat message other
-  than a system line, a post, a comment on a post, or a pod asset they made.
-  Only an id that resolves to an agent `User` (`isBot`) is set aside. An unknown,
-  deleted or non-ObjectId id counts as a person, so a pod is deleted only on
-  positive evidence that nobody else used it (`soloPodService.usedOnlyBy`).
+- **Pods nobody else used are deleted (F718)**, their private workspace and
+  their DMs with agents included. A pod counts when, besides the deleting
+  person, nobody who could be a person created it, is a member (`Pod.members` or
+  the PG `pod_members` mirror), ever wrote there or ever opened it: a PG or Mongo
+  chat message other than a system line, a post, a comment on a post, a pod asset
+  they made, a first-message mark (`PodMemberFirstMessage`) or a read point (PG
+  `pod_read_points`, kept when a member leaves). Only an id that resolves to an
+  agent `User` (`isBot`) is set aside. An unknown, deleted or non-ObjectId id
+  counts as a person. **When in doubt the pod stays**: a delete can't be undone
+  (`soloPodService.soloVerdict` answers `solo`, `shared` or `unclear`, and only
+  `solo` is deleted).
+  - **Retention.** PG chat messages are deleted after 30 days, so a person who
+    wrote and left can vanish from them. The first-message mark and the read
+    point outlive that, but the mark only exists since
+    `FIRST_MESSAGE_MARK_SINCE` (2026-08-11, a week after it merged). A pod
+    created before then, or with no creation date, is `unclear` and stays.
   - **What goes.** Each pod first loses the rows keyed to it that its cascade
     doesn't remove: tasks, agent events (a mention's payload holds message text),
     agent runs, approvals, first-message and silence marks, and PG message claims.
@@ -65,21 +73,29 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     the admin delete). A receipt from an earlier deletion never runs the pass.
     Those accounts saw a screen that promised nothing about their pods, and their
     pods are a separate, gated backfill.
-  - **Listing them once.** `soloPodService.candidatePodIdsOf` lists every pod they
-    created or are in, from Mongo alone, before memberships are removed: in the
-    delete request, and first in each sweep round, which is where an admin
-    delete's cleanup happens. The list is saved on the receipt (`soloPodIds`)
-    before any pod is checked, and the first list written wins, so a retry, or a
-    sweep running beside the request, works from it rather than from memberships
-    that may be gone, and a check that fails can't lose a pod.
-  - **Each pod on its own.** `deleteSoloPod` checks each listed pod when it's
-    about to be deleted, not when it was listed, so a shared pod, or one someone
-    joined or wrote in since, stays. Every pod comes off the list once it's
-    deleted, already gone or shared. A pod that fails stays on the list for the
-    next round without stopping the others, and a failure in the request doesn't
-    hold back revoking access. A pod still on the list after a failure is checked
-    again on the retry, so if the other person left it in between without ever
-    writing, the retry deletes it. Once the list is empty the receipt is stamped
+  - **Listed with the receipt.** `soloPodService.candidatePodIdsOf` lists every
+    pod they created or are in, from Mongo, and both receipt writers put that
+    list (`soloPodIds`) into the receipt in the same write that creates it. So
+    no receipt exists without its list, and no membership is removed before the
+    list is saved. A failed read leaves no receipt and revokes nothing: the
+    request fails, and the sweep's stranded recovery tries again with every
+    membership still in place.
+  - **The check and the delete.** `deleteSoloPod` checks each listed pod when
+    it's about to be deleted, not when it was listed. The pod record then goes
+    only if its members are still exactly the ones checked, so a join and the
+    delete can't both succeed: a join that lands first makes the delete throw,
+    and the retry finds the pod shared; one that lands after finds no pod.
+  - **Every part, or it stays listed.** The rest is keyed to the pod's id and
+    runs after the record goes, with `deletePodCascade(podId, { requireAll:
+    true })`: a part that fails throws once every part has been tried. The pod
+    stays on the list, and the retry finds the record gone and runs the rest
+    again. So does a pod someone else deleted; every step is idempotent.
+  - **One pod at a time.** A pod comes off the list once it's deleted, shared or
+    unclear. A pod that fails stays on the list for the next round without
+    stopping the others, and a failure in the request doesn't hold back revoking
+    access. A pod still on the list after a failure is checked again on the
+    retry, so if the other person left it in between without leaving a trace,
+    the retry deletes it. Once the list is empty the receipt is stamped
     `soloPodsDeletedAt` and the pass never runs again, so a pod that becomes solo
     after that is never deleted by it.
 - The deleted human is removed from ordinary pods' `Pod.members` and PG
@@ -176,10 +192,12 @@ identity/memory continuity, token revocation, failed-cleanup retries and an
 upload that crosses deletion, including storage cleanup failure and a failed
 metadata save after the human row is gone. The positive OAuth case consumes a real one-time
 exchange code rather than constructing the accepted JWT claim in the fixture.
-`backend/__tests__/service/accountDeletionSoloPods.test.js` covers the pods only
-they used: what is deleted and what stays, each rule for who counts as another
-person, the sweep's pass for an admin delete, and a failed pass that the sweep
-finishes.
+`backend/__tests__/service/accountDeletionSoloPods.test.js` covers the pods
+nobody else used: what is deleted and what stays, each rule for who counts as
+another person (expired messages included), a pod older than the first-message
+mark, the list written with the receipt, a join during the check, a cascade
+part that fails, the sweep's pass for an admin delete, and a failed pass that
+the sweep finishes.
 
 ## Request quotas
 

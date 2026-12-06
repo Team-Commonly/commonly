@@ -42,11 +42,23 @@ beforeEach(async () => {
   (axios.get as jest.Mock).mockResolvedValue({ data: { providers: [{ id: 'github', label: 'GitHub' }] } });
 });
 
+// The notice is the last thing read before an irreversible delete, so its
+// Chinese is pinned too: key parity alone wouldn't catch a reverted string.
+test('reads the deletion notice in Chinese under zh-CN', async () => {
+  await i18n.changeLanguage('zh-CN');
+  renderDeletion();
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('settings.deleteAccount.title') }));
+  expect(screen.getByText(/永久删除你的账户/)).toHaveTextContent(
+    '没有其他人用过的 Pod 会被删除，包括你的私人工作空间，以及你和智能体的私信。'
+    + '你在与他人共享的 Pod 里发的消息会保留，但不会再显示是你发的。不过，消息正文里出现的你的名字不会被删除。',
+  );
+});
+
 test('requires an exact deliberate confirmation, explains retention, and cancel clears sensitive fields', () => {
   renderDeletion();
   expect(screen.queryByRole('form')).not.toBeInTheDocument();
   openDeletion();
-  expect(screen.getByText(/permanently deletes your account and uploads/)).toHaveTextContent('cancels any active Stripe subscription. Pods nobody else used are deleted, including your private workspace and your chats with agents. Messages in pods you shared with others are kept without your name. Agent runtimes you installed stop. Their identities and memory survive.');
+  expect(screen.getByText(/permanently deletes your account and uploads/)).toHaveTextContent('cancels any active Stripe subscription. Pods nobody else used are deleted, including your private workspace and your chats with agents. Messages in pods you shared with others are kept, but they no longer show you as their author. A name typed inside a message stays as written. Agent runtimes you installed stop. Their identities and memory survive.');
   expect(screen.getByLabelText('Type DELETE to confirm')).toHaveFocus();
   confirmDeletion('delete');
   expect(screen.getByRole('button', { name: 'Permanently delete account' })).toBeDisabled();

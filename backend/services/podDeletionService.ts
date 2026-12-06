@@ -25,7 +25,16 @@ if (process.env.PG_HOST) {
   PGMessage = require('../models/pg/Message');
 }
 
-export const deletePodCascade = async (podId: string): Promise<void> => {
+/**
+ * `requireAll` (account deletion's solo pods): when any of the parts deleted
+ * together fails, throw after trying them all, before the pod's own rows go,
+ * so the caller can retry the whole cascade. Without it a failed part is
+ * dropped, as a pod delete always has.
+ */
+export const deletePodCascade = async (
+  podId: string,
+  { requireAll = false }: { requireAll?: boolean } = {},
+): Promise<void> => {
   // An agent whose last install was in this pod loses its runtime token, as
   // on uninstall. Uninstall the rows and revoke before deleting anything:
   // if a revoke throws, the rows are still here and a retried delete finds
@@ -56,7 +65,7 @@ export const deletePodCascade = async (podId: string): Promise<void> => {
     await PGMessage.deleteByPodId(podId);
   }
 
-  await Promise.allSettled([
+  const settled = await Promise.allSettled([
     Post.deleteMany({ podId }),
     Summary.deleteMany({ podId }),
     PodAsset.deleteMany({ podId }),
@@ -67,6 +76,8 @@ export const deletePodCascade = async (podId: string): Promise<void> => {
     ExternalLink.deleteMany({ podId }),
     ...(/^[0-9a-f]{24}$/i.test(String(podId)) ? [getObjectStore().deletePrefix(`qr/${podId}/`)] : []),
   ]);
+  const failed = settled.filter((result) => result.status === 'rejected').length;
+  if (requireAll && failed) throw new Error(`${failed} of the pod's deletions failed`);
 
   if (PGPod) {
     await PGPod.delete(podId);
