@@ -4215,14 +4215,10 @@ export const performRun = ({
     // refusals in open pods and other DMs stand, since a stranger's turn on the
     // owner's key is still the owner's bill (docs/agents/byo-account-use.md).
     // Read once per call, only for an event that isn't the owner's. An adapter
-    // that can't say counts as a login. A read that throws leaves it unknown:
-    // a 'team' event then waits, unacked, for the retry, as when the pod read
-    // fails below, so a passing fault never refuses a request for good, and
-    // nothing runs on the login meanwhile. A redelivered one stays out.
+    // that can't say, or a read that fails, counts as a login.
     let credential = null;
-    let credentialError = null;
     const turnCredential = async () => {
-      if (credential === null && credentialError === null) {
+      if (credential === null) {
         try {
           credential = (await adapter.turnCredential?.({
             env: process.env,
@@ -4237,12 +4233,12 @@ export const performRun = ({
             cwd: agentCwd,
           })) === 'key' ? 'key' : 'login';
         } catch (err) {
-          credentialError = err;
+          credential = 'login';
           log(`Could not tell whether this agent runs on a login or an API key (${err.message}), `
-            + 'so a request from someone other than its owner waits to be tried again.');
+            + 'so it takes requests only from its owner for now.');
         }
       }
-      return credential || 'unknown';
+      return credential;
     };
     const judged = [];
     for (const event of events) {
@@ -4263,27 +4259,12 @@ export const performRun = ({
       }
       let verdict = accountUseVerdict({ event, adapterName: adapter.name, facts });
       if (verdict === 'defer' && settled.has(event)) verdict = 'refuse';
-      let credentialUnknown = false;
       if (verdict === 'team' || verdict === 'refuse') {
         // eslint-disable-next-line no-await-in-loop
         const seatCredential = await turnCredential();
-        if (verdict === 'team') {
-          if (seatCredential === 'key') verdict = 'run';
-          else if (seatCredential === 'login' || settled.has(event)) verdict = 'refuse';
-          else {
-            verdict = 'defer';
-            credentialUnknown = true;
-          }
-        }
-        // The refusal notice words itself by it, an unknown one as a login.
-        facts = { ...facts, credential: seatCredential === 'key' ? 'key' : 'login' };
-      }
-      if (credentialUnknown) {
-        throw Object.assign(
-          new Error(`turn deferred, because whether this agent runs on a login or an API key could not be read: ${credentialError.message}`,
-            { cause: credentialError }),
-          { status: credentialError.status },
-        );
+        if (verdict === 'team') verdict = seatCredential === 'key' ? 'run' : 'refuse';
+        // The refusal notice words itself by it.
+        facts = { ...facts, credential: seatCredential };
       }
       if (verdict === 'defer') {
         const cause = fallback?.readError;
