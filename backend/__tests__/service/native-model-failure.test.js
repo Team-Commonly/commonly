@@ -144,6 +144,8 @@ describe('F234: a person a stopped turn owes a word, through the real message pi
     await runAgent(nativeInstall({ dailyRunCap: 1 }), asked());
     await runAgent(nativeInstall({ dailyRunCap: 1 }), asked());
     expect((await inPod()).map((row) => row.content)).toEqual([ROOM_TURNS_USED_LINE]);
+    // F704: the key is stored with the line, so the shell can read it in the app's language.
+    expect((await inPod()).map((row) => row.payload)).toEqual([{ kind: 'kernel-line', line: 'podTurnsUsed' }]);
     expect(requests).toHaveLength(0);
   });
 

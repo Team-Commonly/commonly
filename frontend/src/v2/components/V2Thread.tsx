@@ -436,7 +436,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       readPoints: threadState.readPoints,
       readTrackingSince: threadState.readTrackingSince,
     });
-  }, [messages, pod?._id, threadState.byRoot, threadState.readPoints, threadState.readTrackingSince, currentUser?._id]);
+    // The language too: a chip previewing a platform stop line reads in it (F704).
+  }, [messages, pod?._id, threadState.byRoot, threadState.readPoints, threadState.readTrackingSince, currentUser?._id,
+    i18n.language]);
 
   // Scout's starts (first session, direction B, ruled 2026-10-15). A message
   // whose payload offers starts shows them as buttons until this person has

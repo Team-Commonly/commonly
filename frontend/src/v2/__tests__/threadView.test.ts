@@ -2,6 +2,7 @@ import {
   buildThreadView, freezeOrphanReplyIds, plainPreviewText, threadReadPoint, unreadRepliesOf,
 } from '../utils/threadView';
 import { V2ThreadState } from '../hooks/useV2ThreadState';
+import i18n from '../../i18n';
 
 const msg = (id: number, opts: Partial<any> = {}) => ({
   id: String(id),
@@ -268,6 +269,25 @@ describe('read point, unread count and the latest-reply preview', () => {
     expect(c.latestReply.userId).toBe('bot');
     expect(c.latestReply.text).toBe('Plan Ship the fix then test it');
     expect(c.latestReply.isCard).toBe(false);
+  });
+
+  // F704: a platform stop line posted in a thread previews in the app's
+  // language, as its row reads, and as plain text, not a card.
+  test('a stop line previews in the app language', async () => {
+    const stopLine = {
+      ...msg(2, { thread_root_id: 1, user_id: 'bot', user: agent, created_at: at(1) }),
+      author_kind: 'kernel',
+      content: 'There are no turns left in this pod today, so I can\'t answer this one. They reset at midnight UTC.',
+      payload: { kind: 'kernel-line', line: 'podTurnsUsed' },
+    };
+    await i18n.changeLanguage('zh-CN');
+    try {
+      expect(view([msg(1, { created_at: at(0) }), stopLine]).latestReply)
+        .toMatchObject({ isCard: false, text: '这个 Pod 今天的轮数用完了，这条我没法回答。轮数会在 UTC 零点重置。' });
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+    expect(view([msg(1, { created_at: at(0) }), stopLine]).latestReply.text).toBe(stopLine.content);
   });
 
   test('a card message previews its summary, or leaves the text empty for the chip to say "sent a card"', () => {

@@ -95,6 +95,17 @@ describe('isGroupedWithPrevious', () => {
     ).toBe(false);
   });
 
+  // F704: a stop line's payload only carries its translation key, so two in a
+  // row group as the plain text they are, and a card next to one still doesn't.
+  it('platform stop lines group like plain text', () => {
+    const line = (over = {}) => msg({ author_kind: 'kernel', payload: { kind: 'kernel-line' }, ...over });
+    expect(isGroupedWithPrevious(line({ created_at: at(1000) }), line())).toBe(true);
+    expect(isGroupedWithPrevious(
+      msg({ author_kind: 'kernel', payload: { kind: 'approval-card' }, created_at: at(1000) }),
+      line(),
+    )).toBe(false);
+  });
+
   it('out-of-order or unparsable timestamps never group', () => {
     expect(
       isGroupedWithPrevious(msg(), msg({ created_at: at(1000) })),

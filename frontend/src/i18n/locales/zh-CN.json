@@ -1201,6 +1201,17 @@
       "notMember": "加入这个 Pod 后才能在这里设置每日运行。"
     }
   },
+  "kernelLine": {
+    "hostedRunFailed": "这条我没能回复完，这次不计入今天的轮数。你可以再问一次，或者换个问法。",
+    "hostedRunBudget": "这一轮的工作额度在我回复前就用完了，这次不计入今天的轮数。你可以再问一次，或者把问题拆小一点。",
+    "nativeRunFailed": "这条我没能回复完。你可以再问一次，或者换个问法。",
+    "hostedTurnsUsed": "今天的轮数用完了，这条我没法回答。轮数会在 UTC 零点重置。",
+    "podTurnsUsed": "这个 Pod 今天的轮数用完了，这条我没法回答。轮数会在 UTC 零点重置。",
+    "spendCap": "我今天的花费已达到设定的每日上限，这条没法继续了。这个 Commonly 实例的管理员可以调高上限，花费会在 UTC 零点清零。",
+    "stoppedPartway": "我中途停下了，这里发的回答不完整。你可以再问一次。",
+    "turnUnavailable": "我现在没法回答，跟你的操作无关。请稍后再试。",
+    "hostedModelFailed": "{{model}} 刚才没能回答。这条我没能回复完，这次不计入今天的轮数。你可以再问一次，或者换个问法。"
+  },
   "landing": {
     "nav": {
       "primary": "主导航",
