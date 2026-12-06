@@ -46,7 +46,7 @@ export function boundAgentRun(run: {
       promptTokens: original.promptTokens, completionTokens: original.completionTokens,
       totalTokens: original.totalTokens, elapsedMs: original.elapsedMs,
       liteLLMCallId: text(original.liteLLMCallId), servedModel: text(original.servedModel),
-      fallbacks: original.fallbacks,
+      fallbacks: original.fallbacks, returnedAt: original.returnedAt,
       llmResponseText: text(original.llmResponseText, 4096), toolCalls: [],
     };
     if (original.llmResponseText !== turn.llmResponseText) truncated = true;

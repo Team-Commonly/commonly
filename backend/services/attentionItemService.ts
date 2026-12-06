@@ -25,7 +25,7 @@ const { humansAnsweredBy } = require('./agentAnswerService');
 const { isListedPodMember } = require('../utils/isPodMember');
 
 type SourceType = 'message' | 'approval' | 'approval_action' | 'decision_request' | 'task' | 'initiative'
-  | 'hosted_mcp' | 'stalled_connect' | 'hand_back';
+  | 'hosted_mcp' | 'stalled_connect' | 'hand_back' | 'spend_cap';
 type Kind = 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
 type MentionOptions = {
   isAlreadyAcknowledged?: (recipientUserId: unknown, legacyMentionId: string) => boolean;
@@ -33,6 +33,10 @@ type MentionOptions = {
 };
 type TaskAttentionOptions = { includeBlocked?: boolean; suppressEmail?: boolean };
 type RecordOptions = { suppressEmail?: boolean };
+type NeedsYouEmail = {
+  _id: unknown; recipientUserId: unknown; title: string; detail: string;
+  podName: string; actorName: string; podId: unknown;
+};
 
 const compact = (value: unknown, max = 220): string => String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
 const sourceKey = (type: SourceType, id: unknown): string => String(id || '').trim();
@@ -83,7 +87,8 @@ const installerForAgent = async (
 const recordForRecipients = async (
   recipients: Array<{ _id: unknown }>,
   payload: Record<string, unknown>,
-): Promise<void> => {
+): Promise<NeedsYouEmail[]> => {
+  const deferred: NeedsYouEmail[] = [];
   await Promise.all(recipients.map(async (recipient) => {
     const result = await AttentionItem.updateOne(
       { recipientUserId: recipient._id, 'source.type': payload.sourceType, 'source.id': payload.sourceId },
@@ -112,14 +117,19 @@ const recordForRecipients = async (
     // another member's copy of the same ask cannot send a second alert.
     if (result?.upsertedId && !payload.suppressEmail && payload.kind !== 'mention'
       && String(payload.emailRecipientId || '') === String(recipient._id)) {
-      await sendNeedsYouEmail({
+      const email: NeedsYouEmail = {
         _id: result.upsertedId, recipientUserId: recipient._id,
         title: String(payload.title || ''), detail: String(payload.detail || ''),
         podName: String(payload.podName || ''), actorName: String(payload.actorName || ''),
         podId: payload.podId,
-      });
+      };
+      // A caller that may close the row it just wrote sends the email itself,
+      // once it knows the row is still open.
+      if (payload.deferEmail) deferred.push(email);
+      else await sendNeedsYouEmail(email);
     }
   }));
+  return deferred;
 };
 
 const resolveAuthorName = async (authorId: unknown): Promise<string> => {
@@ -469,6 +479,92 @@ export const sweepStaleBlockedAttention = async (
     { $set: { status: 'resolved', resolvedAt: now, resolvedBy: 'missed' } },
   );
   return { eligible, aged: Number(result.modifiedCount || 0) };
+};
+
+// Only the newest day of a spend cap scope stays open.
+const closeEarlierSpendCapDays = async (recipientUserId: unknown, sourceId: string): Promise<void> => {
+  // The scope is everything up to the last ':', and the day is the rest.
+  const cut = sourceId.lastIndexOf(':');
+  if (cut < 1) return;
+  const scope = sourceId.slice(0, cut + 1);
+  const day = sourceId.slice(cut + 1);
+  const escaped = scope.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // One segment after the scope: a hosted agent's `agent:instance:` never
+  // matches a native row's `agent:instance:pod:day`.
+  const rows = await AttentionItem.find({
+    recipientUserId,
+    'source.type': 'spend_cap',
+    'source.id': { $regex: new RegExp(`^${escaped}[^:]+$`) },
+  }).select('_id source.id status').lean() as Array<{ _id: unknown; source?: { id?: string }; status?: string }>;
+  // Only the newest day stays open (ISO dates sort as text). The newest day is
+  // read across every row, handled ones too: a call that waited past midnight
+  // closes its own late row, whether the next day's row is open or handled.
+  const dayOf = (row: { source?: { id?: string } }) => String(row.source?.id || '').slice(scope.length);
+  const newest = rows.reduce((max, row) => (dayOf(row) > max ? dayOf(row) : max), day);
+  const older = rows.filter((row) => row.status === 'open' && dayOf(row) < newest).map((row) => row._id);
+  if (!older.length) return;
+  await AttentionItem.updateMany(
+    { _id: { $in: older }, status: 'open' },
+    { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'missed' } },
+  );
+};
+
+/**
+ * F695 (ADR-023 A4): tell an install's owner its agent stopped at the daily
+ * spend cap. One row a day for what the cap counts (the source id is
+ * `<scope>:<day>`), with its email on first insert, sent once the row is
+ * known to stay open. Each hit moves the open
+ * row to the pod it happened in, because a hosted agent's row spans its pods
+ * and the queue shows a row only in a pod its reader is in. The row's
+ * `sourceCreatedAt` is its latest hit, and an earlier hit that finishes later
+ * doesn't move it back. Writing a day's row leaves only the newest day's row
+ * open for that scope, so a cap hit every day leaves one row, not a pile.
+ * Throws rather than logs; the caller logs.
+ */
+export const recordSpendCapHit = async (input: {
+  podId: unknown;
+  podName?: string;
+  sourceId: string;
+  recipientUserId: unknown;
+  title: string;
+  detail: string;
+  actorName?: string;
+  /** When the cap stopped the run, taken before anything awaited. */
+  hitAt?: Date;
+}): Promise<void> => {
+  const sourceId = sourceKey('spend_cap', input.sourceId);
+  // The order the hits happened in, not the order their writes finish.
+  const hitAt = input.hitAt || new Date();
+  const emails = await recordForRecipients([{ _id: input.recipientUserId }], {
+    kind: 'blocked',
+    sourceType: 'spend_cap',
+    sourceId,
+    podId: input.podId,
+    podName: input.podName,
+    title: compact(input.title, 200),
+    detail: compact(input.detail, 1000),
+    actorName: input.actorName,
+    sourceCreatedAt: hitAt,
+    emailRecipientId: String(input.recipientUserId),
+    deferEmail: true,
+  });
+  await AttentionItem.updateOne(
+    {
+      recipientUserId: input.recipientUserId,
+      'source.type': 'spend_cap',
+      'source.id': sourceId,
+      status: 'open',
+      $or: [{ sourceCreatedAt: { $lte: hitAt } }, { sourceCreatedAt: null }],
+    },
+    { $set: { podId: input.podId, podName: input.podName, detail: compact(input.detail, 1000), sourceCreatedAt: hitAt } },
+  );
+  await closeEarlierSpendCapDays(input.recipientUserId, sourceId);
+  // The first write's email goes out only now, and only if its row is still
+  // open: a late hit for a day that's over closes its own row just above, and
+  // an email for an item Activity hides would also use up one of the day's.
+  await Promise.all(emails.map(async (email) => {
+    if (await AttentionItem.exists({ _id: email._id, status: 'open' })) await sendNeedsYouEmail(email);
+  }));
 };
 
 /**
@@ -1261,6 +1357,6 @@ export const hasEverHadAttention = async (recipientUserId: unknown): Promise<boo
 // excluding true decisions and approvals.
 export const acknowledgeMention = acknowledgeAttention;
 
-export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
+export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };
+module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };

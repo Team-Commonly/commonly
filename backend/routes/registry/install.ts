@@ -1003,6 +1003,20 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     const wakeDefault = personAgentWakeDefault(installConfig);
     if (wakeDefault) Object.assign(installConfig, wakeDefault);
 
+    // F695 (ADR-023 A4): only an admin sets an install's spend cap, here as on
+    // PATCH (configWriteGuard). A non-admin's body can't set or lift it, and a
+    // reinstall over a stored row (a paused one is replaced whole) keeps the cap
+    // stored there. That holds for every runtime, so a round trip through a
+    // runtime the cap doesn't apply to (webhook, then hosted) can't drop it.
+    // The install itself keeps the stored cap at its write (keepStoredConfig),
+    // so an admin's change after this read isn't overwritten.
+    if (!isAdminInstaller) {
+      delete installConfig.spendCapUsdPerDay;
+      const stored = await AgentInstallation.rowInPod(agentName, podId, normalizedInstanceId);
+      const storedConfig = stored?.config instanceof Map ? Object.fromEntries(stored.config) : (stored?.config || {});
+      if (storedConfig.spendCapUsdPerDay !== undefined) installConfig.spendCapUsdPerDay = storedConfig.spendCapUsdPerDay;
+    }
+
     const installationKey = { agentName: agentName.toLowerCase(), podId, instanceId: normalizedInstanceId };
     const previousRow = installsInProcess
       ? await AgentInstallation.rowInPod(agentName, podId, normalizedInstanceId)
@@ -1015,6 +1029,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       installedBy: userId,
       instanceId: normalizedInstanceId,
       displayName: effectiveDisplayName,
+      ...(isAdminInstaller ? {} : { keepStoredConfig: ['spendCapUsdPerDay'] }),
       // A row brought back here is the caller's, as a new one would be. Not in a
       // DM: a guest can be the caller, so its row keeps the name it has.
       stampInstaller: !AgentIdentityService.DM_POD_TYPES_GUARD?.has(String(pod.type)),

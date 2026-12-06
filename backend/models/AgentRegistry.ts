@@ -261,7 +261,7 @@ interface IAgentInstallationRegistryModel extends Model<IAgentInstallationRegist
   getInstalledAgents(podId: Types.ObjectId): mongoose.Query<IAgentInstallationRegistry[], IAgentInstallationRegistry>;
   isInstalled(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<boolean>;
   rowInPod(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<IAgentInstallationRegistry | null>;
-  install(agentName: string, podId: Types.ObjectId, options: { version: string; config?: Map<string, unknown>; scopes?: string[]; githubIssueWrite?: boolean; installedBy: Types.ObjectId; instanceId?: string; displayName?: string; stampInstaller?: boolean }): Promise<IAgentInstallationRegistry>;
+  install(agentName: string, podId: Types.ObjectId, options: { version: string; config?: Map<string, unknown>; scopes?: string[]; githubIssueWrite?: boolean; installedBy: Types.ObjectId; instanceId?: string; displayName?: string; stampInstaller?: boolean; keepStoredConfig?: string[] }): Promise<IAgentInstallationRegistry>;
   upsert(agentName: string, podId: Types.ObjectId, options: { version: string; config?: Map<string, unknown>; scopes?: string[]; githubIssueWrite?: boolean; installedBy: Types.ObjectId; instanceId?: string; displayName?: string }): Promise<IAgentInstallationRegistry>;
   uninstall(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<mongoose.UpdateWriteOpResult>;
   reviveDmRows(agentName: string, instanceId: string, config?: unknown): Promise<void>;
@@ -449,23 +449,64 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
   instanceId?: string;
   displayName?: string;
   stampInstaller?: boolean;
+  /**
+   * Config keys a replaced row keeps from what is stored, whatever `config`
+   * says (F695: a non-admin's reinstall keeps the spend cap). The save is
+   * conditional on the value it read, and retried, so a write between the
+   * read and the save is kept, not overwritten.
+   */
+  keepStoredConfig?: string[];
 }) {
   const {
     version, scopes, githubIssueWrite, installedBy, instanceId = 'default', displayName, stampInstaller,
+    keepStoredConfig = [],
   } = options;
   const config = withoutSchedule(options.config);
-  const existing: any = await (this as unknown as IAgentInstallationRegistryModel).rowInPod(agentName, podId, instanceId);
-  if (existing) {
+  for (let attempt = 1; ; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const existing: any = await (this as unknown as IAgentInstallationRegistryModel).rowInPod(agentName, podId, instanceId);
+    if (!existing) break;
     if (existing.status === 'active') throw new Error('Agent already installed');
+    const storedValue = (key: string): unknown => (
+      existing.config instanceof Map ? existing.config.get(key) : existing.config?.[key]
+    );
+    const kept = keepStoredConfig.map((key) => [key, storedValue(key)] as const);
+    let rowConfig: any = config;
+    if (kept.length) {
+      // The type says Map; the install route passes a plain object.
+      const passed: unknown = config;
+      rowConfig = passed instanceof Map ? new Map(passed) : { ...((passed || {}) as Record<string, unknown>) };
+      kept.forEach(([key, value]) => {
+        if (rowConfig instanceof Map) {
+          if (value === undefined) rowConfig.delete(key); else rowConfig.set(key, value);
+        } else if (value === undefined) delete rowConfig[key];
+        else rowConfig[key] = value;
+      });
+      existing.$where = Object.fromEntries(kept.map(([key, value]) => (
+        [`config.${key}`, value === undefined ? { $exists: false } : value]
+      )));
+    }
     if (stampInstaller && existing.status === 'uninstalled') existing.installedBy = installedBy;
     existing.status = 'active';
     existing.version = version;
-    existing.config = config;
+    existing.config = rowConfig;
     existing.scopes = scopes;
     if (githubIssueWrite !== undefined) existing.githubIssueWrite = githubIssueWrite === true;
     existing.retiredWithAgentAt = undefined;
-    const saved = await existing.save();
-    await reviveDmRows(this, agentName, instanceId, config);
+    let saved;
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      saved = await existing.save();
+    } catch (err) {
+      // The kept value changed since the read (or the row went): read again.
+      // A save that also replaced an array is versioned, and the same miss
+      // then surfaces as a VersionError.
+      const missed = ['DocumentNotFoundError', 'VersionError'].includes(String((err as Error)?.name));
+      if (missed && kept.length && attempt < 3) continue;
+      throw err;
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await reviveDmRows(this, agentName, instanceId, rowConfig);
     return saved;
   }
   const created = await this.create({

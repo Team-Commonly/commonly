@@ -366,6 +366,28 @@ export const HOSTED_TURNS_USED_LINE = 'There are no turns left today, so I can\'
 export const ROOM_TURNS_USED_LINE = 'There are no turns left in this room today, so I can\'t answer this one. '
   + 'They reset at midnight UTC.';
 
+// F695 (ADR-023 A4): what an agent posts when its install's daily spend cap
+// stops a turn, before it starts or partway through. Fixed text with no
+// amount: the person asking may not be the owner. Only an admin may change the
+// cap (configWriteGuard), so the line names who can.
+export const SPEND_CAP_LINE = 'I\'ve hit the daily spend cap set for me, so I can\'t go on with this one. '
+  + 'An admin of this Commonly instance can raise it, and it resets at midnight UTC.';
+// F695: a run that had posted part of its answer and then stopped because its
+// spend couldn't be counted. It names no amount and claims no turn back.
+export const STOPPED_PARTWAY_LINE = 'I had to stop partway, so what I posted here isn\'t the whole answer. '
+  + 'You can ask again.';
+
+/**
+ * F695: the install's daily spend cap in USD, or null for none. Only a
+ * positive number (or numeric string) sets one; anything else, absent
+ * included, is no cap, so nothing is counted.
+ */
+export const spendCapOf = (cfg: Record<string, unknown> | null | undefined): number | null => {
+  const raw = cfg?.spendCapUsdPerDay;
+  const value = typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '') ? Number(raw) : NaN;
+  return Number.isFinite(value) && value > 0 ? value : null;
+};
+
 // What an agent posts when a person addressed it and no turn can run at all:
 // no model is reachable, or hosted turns are switched off. The person can't fix
 // either, and this text doesn't say which it was.
@@ -2654,9 +2676,14 @@ export async function runAgent(
   // before: that is the loop the cap exists to end. No answeringMessageId: this
   // line isn't an answer, and that field would close the first-task card on it.
   // A failed post doesn't change the stop, and doesn't stand for the next ask.
-  const tellAddressedPerson = async (content: string, opts: { lasting?: boolean } = {}): Promise<void> => {
+  const tellAddressedPerson = async (
+    content: string,
+    // threadRootId: where the turn's answer went, for a line that follows a
+    // partial answer (F695); otherwise the trigger's own thread.
+    opts: { lasting?: boolean; threadRootId?: number | null } = {},
+  ): Promise<void> => {
     if (!await personAddressedThisTurn(trigger)) return;
-    const threadRootId = threadRootOfTrigger(trigger.payload) ?? null;
+    const threadRootId = opts.threadRootId !== undefined ? opts.threadRootId : (threadRootOfTrigger(trigger.payload) ?? null);
     const asker = String((trigger.payload as { userId?: unknown } | null)?.userId || '');
     const saidKey = [agentName, instanceId, podId, threadRootId ?? 'root', asker, content].join(':');
     if (opts.lasting && stopLineAlreadySaid(saidKey)) return;
@@ -2838,6 +2865,86 @@ export async function runAgent(
           `per-user ceiling count failed (failing closed): ${(err as Error).message}`,
         );
       }
+    }
+  }
+
+  // F695 (ADR-023 A4): an opt-in daily spend cap. It counts the runs the turn
+  // cap above counts, priced the way the spend alarm prices them. Unlike the
+  // turn cap, a failed count fails closed: it is a spend bound, like the
+  // per-user ceiling. With no cap set, nothing is counted. Read from the
+  // install's own config: a hosted run's config is built fresh and carries
+  // none of the install's keys.
+  const spendCap = spendCapOf(installedCfg);
+  let spentToday = 0;
+  let spendScope: Record<string, unknown> = {};
+  // hitAt: when the cap stopped the run, taken before anything awaited, so
+  // the owner's row follows the order the stops happened in.
+  const tellOwnerOfSpendCap = async (hitAt: Date): Promise<void> => {
+    const ownerId = installation.installedBy ? String(installation.installedBy) : '';
+    if (!ownerId || spendCap === null) return;
+    try {
+      /* eslint-disable global-require, @typescript-eslint/no-require-imports */
+      const UserModel = require('../models/User');
+      const PodModel = require('../models/Pod');
+      const { isListedPodMember } = require('../utils/isPodMember');
+      const { recordSpendCapHit } = require('./attentionItemService');
+      /* eslint-enable global-require, @typescript-eslint/no-require-imports */
+      const [owner, podDoc] = await Promise.all([
+        UserModel.findById(ownerId).select('_id isBot').lean(),
+        PodModel.findById(podId).select('_id name members').lean(),
+      ]);
+      // The owner of a pod they've left, or a bot owner, gets no row.
+      if (!owner || owner.isBot || !podDoc || !isListedPodMember(podDoc, ownerId)) return;
+      const day = hitAt.toISOString().slice(0, 10);
+      const cap = `$${spendCap.toFixed(2)}`;
+      await recordSpendCapHit({
+        hitAt,
+        podId,
+        podName: podDoc.name,
+        // One row a day for what the cap counts: a hosted agent across its
+        // pods, any other native agent in this pod.
+        sourceId: hostedNative ? `${agentName}:${instanceId}:${day}` : `${agentName}:${instanceId}:${String(podId)}:${day}`,
+        recipientUserId: ownerId,
+        actorName: displayName,
+        title: `${displayName} stopped at its daily spend cap`,
+        // True before a run and partway through: "stopped at", not "reached".
+        detail: `${displayName} stopped in ${podDoc.name} at the daily spend cap of ${cap} set for it. `
+          + 'An admin of this Commonly instance can raise the cap. It resets at midnight UTC.',
+      });
+    } catch (err) {
+      console.warn('[native-runtime] spend cap row not written:', (err as Error).message);
+    }
+  };
+  if (spendCap !== null) {
+    try {
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const { agentSpendForDay } = require('./spendAlarmService');
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const mongoose = require('mongoose');
+      // An aggregate doesn't cast, so the pod id is cast here.
+      const podKey = mongoose.Types.ObjectId.isValid(String(installation.podId))
+        ? new mongoose.Types.ObjectId(String(installation.podId)) : installation.podId;
+      spendScope = {
+        agentName,
+        instanceId,
+        ...(hostedNative
+          ? (installation.installedBy ? { userId: String(installation.installedBy) } : {})
+          : { podId: podKey }),
+      };
+      spentToday = await agentSpendForDay(spendScope);
+    } catch (err) {
+      await tellAddressedPerson(hostedNative ? HOSTED_RUN_FAILED_LINE : NATIVE_RUN_FAILED_LINE);
+      return failedResult('', 'spend_cap_check_failed', `spend cap count failed (failing closed): ${(err as Error).message}`);
+    }
+    if (spentToday >= spendCap) {
+      const hitAt = new Date();
+      console.warn(
+        `[native-runtime] ${agentName}:${instanceId} reached its daily spend cap ($${spendCap}) `
+        + `in pod ${podId} — declining until UTC midnight`,
+      );
+      await tellAddressedPerson(SPEND_CAP_LINE, { lasting: true });
+      await tellOwnerOfSpendCap(hitAt);
+      return failedResult('', 'spend_cap', `daily spend cap ($${spendCap}) reached`);
     }
   }
 
@@ -3154,6 +3261,14 @@ export async function runAgent(
     && run.totalTokens + tokensAhead < MAX_TOKENS
   );
   let finalMessage: string | undefined;
+  // F695: a returned call is saved the moment it returns (other runs read
+  // saved turns only), and the full turn replaces that record when its round
+  // ends. A record the trace bound already left out stays out.
+  let spendCapHitAt: Date | null = null;
+  const recordTurn = (done: Record<string, unknown>): void => {
+    const slot = run.turns.findIndex((saved: any) => saved.turnIndex === done.turnIndex);
+    if (slot >= 0) run.turns.splice(slot, 1, done);
+  };
   let turnIndex = 0;
   let postedViaTool = false;
   let modelFailureReason: string | undefined;
@@ -3437,6 +3552,41 @@ export async function runAgent(
         run.errorMessage = `exceeded MAX_WALL_CLOCK_MS (${MAX_WALL_CLOCK_MS}ms)`;
         break;
       }
+      // F695: stop before a call that would take the day past the spend cap.
+      // Before each call after the first (the count before the run admits the
+      // first), the day's spend is read again, leaving this run out, so runs
+      // in other pods count as they go; this run's own calls are added from memory. The
+      // next call reads at least as much as the last one did, so it is priced
+      // as the last one. Sandbox seconds are known only at the end. A failed
+      // read stops the run, as a failed first count does. This run's calls
+      // count by when they returned, and its searches on the day it started,
+      // as other runs count them.
+      if (spendCap !== null && run.turns.length) {
+        // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+        const { agentSpendForDay, turnCostUsd, WEB_SEARCH_USD } = require('./spendAlarmService');
+        const dayStartMs = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
+        try {
+          spentToday = await agentSpendForDay({ ...spendScope, _id: { $ne: run._id } });
+        } catch (err) {
+          run.status = 'failed';
+          run.errorKind = 'spend_cap_check_failed';
+          run.errorMessage = `spend cap count failed (failing closed): ${(err as Error).message}`;
+          break;
+        }
+        const costs: number[] = run.turns.map((turn: any) => turnCostUsd(turn));
+        const startedToday = new Date(run.startedAt).getTime() >= dayStartMs;
+        // A turn with no stamp counts, rather than slip past the cap.
+        const runCost = run.turns.reduce((sum: number, turn: any, index: number) => (
+          !turn.returnedAt || new Date(turn.returnedAt).getTime() >= dayStartMs ? sum + costs[index] : sum
+        ), 0) + (startedToday ? (dispatchCtx.webSearches || 0) * WEB_SEARCH_USD : 0);
+        if (spentToday + runCost + costs[costs.length - 1] > spendCap) {
+          spendCapHitAt = new Date();
+          run.status = 'failed';
+          run.errorKind = 'spend_cap';
+          run.errorMessage = `the next model call would pass the daily spend cap ($${spendCap})`;
+          break;
+        }
+      }
 
       const turnStart = Date.now();
       const inPodOnly = await inPodOnlyNow();
@@ -3602,8 +3752,30 @@ export async function runAgent(
         llmResponseText: (msg.content as string | null) || undefined,
         elapsedMs: 0,
         liteLLMCallId: extractCallId(llmResponse, responseHeaders),
+        // F695: when the call returned, so other runs count it on the right day.
+        returnedAt: new Date(),
         ...servedModelOf(llmResponse, responseHeaders),
       };
+      // F695: the call counts against the spend cap now, not when its tools
+      // finish. Without its text: a refusal keeps none. If it can't be saved,
+      // a capped run stops here rather than go on unseen by other runs' counts
+      // (it fails closed, as a failed count does); the run's last save records
+      // the call.
+      run.turns.push({ ...turn, llmResponseText: undefined, toolCalls: [] });
+      try {
+        await run.save();
+      } catch (err) {
+        if (spendCap !== null) {
+          run.status = 'failed';
+          run.errorKind = 'spend_cap_check_failed';
+          run.errorMessage = `returned model call not recorded (failing closed): ${(err as Error).message}`;
+          // The call returned, so its tokens are the run's: the loop's own
+          // counts below are never reached from here.
+          run.totalTokens += Number(usage.total_tokens || 0);
+          break;
+        }
+        console.warn('[native-runtime] returned call not saved yet; its round saves it:', (err as Error).message);
+      }
 
       // A refusal (Anthropic's stop_reason "refusal", which LiteLLM reports as
       // "content_filter"; DeepSeek uses the same value when it filters). Claude
@@ -3612,7 +3784,7 @@ export async function runAgent(
       // Nothing of the partial answer is posted or kept, and no tool it named
       // runs; the run reads as blocked, like a guardrail rejection.
       if (choice?.finish_reason === 'content_filter') {
-        run.turns.push({ ...turn, llmResponseText: undefined });
+        // Already recorded, without the text.
         run.status = 'failed';
         run.errorKind = 'guardrail_blocked';
         run.errorMessage = `Model ${model} declined this request (refusal); nothing was posted.`;
@@ -3829,7 +4001,7 @@ export async function runAgent(
         roundEnds.push(messages.length);
 
         turn.elapsedMs = Date.now() - turnStart;
-        run.turns.push(turn);
+        recordTurn(turn);
         run.totalTokens += Number(usage.total_tokens || 0);
         await run.save();
 
@@ -3876,7 +4048,7 @@ export async function runAgent(
 
       // No tool calls → treat msg.content as the final assistant response.
       turn.elapsedMs = Date.now() - turnStart;
-      run.turns.push(turn);
+      recordTurn(turn);
       run.totalTokens += Number(usage.total_tokens || 0);
 
       const textOut = typeof msg.content === 'string' ? msg.content.trim() : '';
@@ -4005,12 +4177,29 @@ export async function runAgent(
       : 'The model ended the turn on an empty completion.';
   }
 
+  // F695: a run the spend cap stopped says so, even after it posted part of an
+  // answer, so the half isn't taken for the whole. Nothing posted costs no turn,
+  // as with any failed hosted run.
+  if (run.errorKind === 'spend_cap') {
+    if (hostedNative && !postedViaTool && !finalMessage) run.metered = false;
+    // Beside the partial answer: in the thread the turn answered in.
+    await tellAddressedPerson(SPEND_CAP_LINE, { lasting: true, threadRootId: dispatchCtx.answeringThreadRootId ?? null });
+    await tellOwnerOfSpendCap(spendCapHitAt || new Date());
+  }
+  // A count that failed after part of the answer went out: say it stopped
+  // there, in the answer's thread. With nothing posted, the generic failed
+  // line below says so and the turn costs nothing; here it still counts.
+  if (run.errorKind === 'spend_cap_check_failed' && (postedViaTool || finalMessage)) {
+    await tellAddressedPerson(STOPPED_PARTWAY_LINE, { threadRootId: dispatchCtx.answeringThreadRootId ?? null });
+  }
+
   // A hosted turn that failed (a guard stop or an error) and posted nothing
   // costs the person no turn. Model failures name the model, with a safe reason
   // on native turns; a hosted run past its budget says so (F479); other hosted
   // failures keep the fixed line. A turn that declined (NO_REPLY, a silent
   // group-pod turn) ended succeeded and never reaches this. The per-user spend ceiling still counts the run.
-  if ((hostedNative || modelFailureReason || personAsked) && run.status === 'failed' && !postedViaTool && !finalMessage) {
+  if ((hostedNative || modelFailureReason || personAsked) && run.status === 'failed' && !postedViaTool && !finalMessage
+    && run.errorKind !== 'spend_cap') {
     if (hostedNative) run.metered = false;
     // A native agent's model-failure line carries the provider's reason, so a
     // tainted turn can't post it in a bridged pod. Every other line is our own
@@ -4119,6 +4308,46 @@ export async function runAgent(
     await run.save();
   } catch (saveErr) {
     console.error('[native-runtime] failed to persist AgentRun:', (saveErr as Error).message);
+    // F695: the model calls are what every spend count reads, so they are
+    // written again on their own: a plain update, without the document's
+    // validation, which is how a save fails for one run alone. Each turn keeps
+    // what its trace reads (timings, tool names, ids and outcomes), so a trail
+    // an earlier save wrote isn't lost; the content (tool arguments and
+    // results, the model's text) stays out, so the update stays small. A run
+    // that starts while writes are down fails at its first write, before any
+    // model call; a capped run already going when they stop can make one call
+    // that isn't recorded: its save fails, it stops, and this update fails too.
+    try {
+      await AgentRun.updateOne({ _id: run._id }, {
+        $set: {
+          status: run.status,
+          completedAt: run.completedAt,
+          totalTokens: run.totalTokens,
+          // Set only after the loop, so no earlier save wrote them, and the
+          // spend count prices both.
+          ...(run.sandboxSeconds != null ? { sandboxSeconds: run.sandboxSeconds } : {}),
+          ...(run.webSearches ? { webSearches: run.webSearches } : {}),
+          ...(run.webFetches ? { webFetches: run.webFetches } : {}),
+          turns: run.turns.map((turn: any) => ({
+            turnIndex: turn.turnIndex,
+            model: turn.model,
+            promptTokens: turn.promptTokens,
+            completionTokens: turn.completionTokens,
+            totalTokens: turn.totalTokens,
+            servedModel: turn.servedModel,
+            fallbacks: turn.fallbacks,
+            elapsedMs: turn.elapsedMs,
+            liteLLMCallId: turn.liteLLMCallId,
+            returnedAt: turn.returnedAt,
+            toolCalls: (turn.toolCalls || []).map((call: any) => ({
+              name: call.name, elapsedMs: call.elapsedMs, callId: call.callId, outcome: call.outcome,
+            })),
+          })),
+        },
+      });
+    } catch (spendErr) {
+      console.error('[native-runtime] model calls not recorded either:', (spendErr as Error).message);
+    }
   }
 
   const completedSilently = run.status === 'succeeded'
