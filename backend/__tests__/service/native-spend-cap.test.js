@@ -503,6 +503,10 @@ describe('during a run', () => {
     expect(saved.turns).toHaveLength(1);
     expect(await agentSpendForDay({ agentName: 'cap-agent', instanceId: 'default', userId: String(owner._id) }))
       .toBeCloseTo(0.01, 6);
+    // Its tokens are the run's too, saved and reported.
+    expect(saved.turns[0].totalTokens).toBeGreaterThan(0);
+    expect(saved.totalTokens).toBe(saved.turns[0].totalTokens);
+    expect(result.totalTokens).toBe(saved.turns[0].totalTokens);
   });
 
   test('when every save after the call fails, the call is still recorded for later runs to count', async () => {
@@ -526,6 +530,27 @@ describe('during a run', () => {
     expect(await runAgent(install({ spendCapUsdPerDay: 0.009 }), ask(owner, 'msg-2')))
       .toMatchObject({ status: 'failed', errorKind: 'spend_cap' });
     expect(requests).toHaveLength(1);
+  });
+
+  test('a last save that fails keeps the tool trail an earlier save wrote', async () => {
+    const realSave = AgentRun.prototype.save;
+    // Every save works until the last one, which fails for this run alone.
+    jest.spyOn(AgentRun.prototype, 'save').mockImplementation(function save(...args) {
+      if (this.completedAt) return Promise.reject(new Error('validation failed'));
+      return realSave.apply(this, args);
+    });
+    script = [
+      toolRound([call('c1', 'commonly_read_memory')], promptFor(0.01)),
+      textRound('All done.', 10),
+    ];
+    const result = await runAgent(install({ spendCapUsdPerDay: 5 }), ask());
+    AgentRun.prototype.save.mockRestore();
+    const saved = await AgentRun.findById(result.runId).lean();
+    expect(saved.completedAt).toBeInstanceOf(Date);
+    expect(saved.turns).toHaveLength(2);
+    expect(saved.turns[0].toolCalls.map((tc) => tc.name)).toEqual(['commonly_read_memory']);
+    expect(saved.turns[0].toolCalls[0].elapsedMs).toEqual(expect.any(Number));
+    expect(saved.totalTokens).toBe(saved.turns[0].totalTokens + saved.turns[1].totalTokens);
   });
 
   test('a search counts toward the cap on the day its run started', async () => {

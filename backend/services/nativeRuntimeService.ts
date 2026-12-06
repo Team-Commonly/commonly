@@ -3768,6 +3768,9 @@ export async function runAgent(
           run.status = 'failed';
           run.errorKind = 'spend_cap_check_failed';
           run.errorMessage = `returned model call not recorded (failing closed): ${(err as Error).message}`;
+          // The call returned, so its tokens are the run's: the loop's own
+          // counts below are never reached from here.
+          run.totalTokens += Number(usage.total_tokens || 0);
           break;
         }
         console.warn('[native-runtime] returned call not saved yet; its round saves it:', (err as Error).message);
@@ -4306,13 +4309,19 @@ export async function runAgent(
     console.error('[native-runtime] failed to persist AgentRun:', (saveErr as Error).message);
     // F695: the model calls are what every spend count reads, so they are
     // written again on their own: a plain update, without the document's
-    // validation, which is how a save fails for one run alone. If writes are
-    // down altogether, no run gets far enough to call the model.
+    // validation, which is how a save fails for one run alone. Each turn keeps
+    // what its trace reads (timings, tool names, ids and outcomes), so a trail
+    // an earlier save wrote isn't lost; the content (tool arguments and
+    // results, the model's text) stays out, so the update stays small. A run
+    // that starts while writes are down fails at its first write, before any
+    // model call; a capped run already going when they stop can make one call
+    // that isn't recorded: its save fails, it stops, and this update fails too.
     try {
       await AgentRun.updateOne({ _id: run._id }, {
         $set: {
           status: run.status,
           completedAt: run.completedAt,
+          totalTokens: run.totalTokens,
           turns: run.turns.map((turn: any) => ({
             turnIndex: turn.turnIndex,
             model: turn.model,
@@ -4320,8 +4329,13 @@ export async function runAgent(
             completionTokens: turn.completionTokens,
             totalTokens: turn.totalTokens,
             servedModel: turn.servedModel,
+            fallbacks: turn.fallbacks,
+            elapsedMs: turn.elapsedMs,
+            liteLLMCallId: turn.liteLLMCallId,
             returnedAt: turn.returnedAt,
-            toolCalls: [],
+            toolCalls: (turn.toolCalls || []).map((call: any) => ({
+              name: call.name, elapsedMs: call.elapsedMs, callId: call.callId, outcome: call.outcome,
+            })),
           })),
         },
       });
