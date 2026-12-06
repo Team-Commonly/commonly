@@ -358,8 +358,14 @@ export const readonlyGitEnv = ({ root, baseEnv = process.env }) => {
   };
 };
 
-const execGit = (git, argv, { root, baseEnv, timeoutMs }) => new Promise((done) => {
-  execFile(git, argv, {
+// `wrap` turns `[git, ...argv]` into the argv that runs it, for a caller that
+// confines each call itself (work-state.js under Seatbelt). Unset, git runs as
+// it is.
+const execGit = (git, argv, {
+  root, baseEnv, timeoutMs, wrap = null,
+}) => new Promise((done) => {
+  const [file, ...args] = wrap ? wrap([git, ...argv]) : [git, ...argv];
+  execFile(file, args, {
     cwd: root,
     env: readonlyGitEnv({ root, baseEnv }),
     timeout: timeoutMs,
@@ -404,7 +410,7 @@ const unnamedRevisions = (args) => {
  * blob for it.
  */
 export const blobNamedById = async ({
-  args, root, git = 'git', baseEnv = process.env, timeoutMs = DEFAULT_TIMEOUT_MS,
+  args, root, git = 'git', baseEnv = process.env, timeoutMs = DEFAULT_TIMEOUT_MS, wrap = null,
 }) => {
   // One budget for every check, so many arguments can't stretch the call.
   const deadline = Date.now() + timeoutMs;
@@ -415,7 +421,9 @@ export const blobNamedById = async ({
     const { error, stdout } = await execGit(
       git,
       [...TOP_LEVEL, 'cat-file', '-t', `${revision}^{}`],
-      { root, baseEnv, timeoutMs: left },
+      {
+        root, baseEnv, timeoutMs: left, wrap,
+      },
     );
     // A check that was stopped proves nothing, so the call is refused.
     if (error?.killed || error?.signal) return { revision, unchecked: true };
@@ -433,13 +441,14 @@ const truncate = (text) => (text.length <= MAX_OUTPUT_CHARS
  * `git` is the binary to run (the adapter resolves it outside the sandbox).
  */
 export const runReadonlyGit = async ({
-  subcommand, args, root, git = 'git', baseEnv = process.env, timeoutMs = DEFAULT_TIMEOUT_MS,
+  subcommand, args, root, git = 'git', baseEnv = process.env, timeoutMs = DEFAULT_TIMEOUT_MS, wrap = null,
 }) => {
   const checked = readonlyGitArgv({ subcommand, args, root });
   if (!checked.ok) return { ok: false, text: checked.reason };
   if (subcommand === 'show') {
+    // Inside the caller's wrapper too: `wrap` confines every git call made here.
     const blob = await blobNamedById({
-      args, root, git, baseEnv, timeoutMs,
+      args, root, git, baseEnv, timeoutMs, wrap,
     });
     if (blob?.unchecked) {
       return { ok: false, text: `${blob.revision} is refused: git did not say in time whether it is a blob` };
@@ -451,13 +460,65 @@ export const runReadonlyGit = async ({
       };
     }
   }
-  const { error, stdout: out, stderr } = await execGit(git, checked.argv, { root, baseEnv, timeoutMs });
+  const { error, stdout: out, stderr } = await execGit(git, checked.argv, {
+    root, baseEnv, timeoutMs, wrap,
+  });
   if (!error) return { ok: true, text: truncate(out || '(no output)') };
   const detail = stderr.trim() || error.message;
   return { ok: false, text: truncate([out.trim(), detail].filter(Boolean).join('\n')) };
 };
 
+/**
+ * The repository's own `remote.origin.url`, for ADR-038's work-state read: the
+ * one git call it makes outside the five subcommands. A fixed argv with the
+ * same top-level flags and environment as every call here; `config` is never
+ * added to READONLY_GIT_SUBCOMMANDS, since the seat's own tool shares that list
+ * and `config` has write forms. `--local --no-includes` reads only the
+ * repository's config file. Resolves `{ ok: true, url }`, with url null when
+ * no origin is set (git exits 1), or `{ ok: false }` when git couldn't say
+ * (stopped, timed out, or a config it can't parse).
+ */
+export const readOriginUrl = async ({
+  root, git = 'git', baseEnv = process.env, timeoutMs = DEFAULT_TIMEOUT_MS, wrap = null,
+}) => {
+  const { error, stdout } = await execGit(
+    git,
+    [...TOP_LEVEL, 'config', '--local', '--no-includes', '--get', 'remote.origin.url'],
+    {
+      root, baseEnv, timeoutMs, wrap,
+    },
+  );
+  if (error && error.code !== 1) return { ok: false };
+  return { ok: true, url: (error ? '' : stdout.trim()) || null };
+};
+
+/**
+ * The branch and the head commit, and nothing under the working tree: no
+ * status, so no file name is read. `{ ok, branch, headSha }`; branch is null
+ * when HEAD is detached, headSha null on a branch with no commit yet. Not a
+ * seat tool: fixed arguments, like readOriginUrl.
+ */
+export const readBranchHead = async ({
+  root, git = 'git', baseEnv = process.env, timeoutMs = DEFAULT_TIMEOUT_MS, wrap = null,
+}) => {
+  const deadline = Date.now() + timeoutMs;
+  const left = () => Math.max(1, deadline - Date.now());
+  // Exit 1 with --quiet: HEAD is not a symbolic ref, so it is detached.
+  const ref = await execGit(git, [...TOP_LEVEL, 'symbolic-ref', '--quiet', '--short', 'HEAD'], {
+    root, baseEnv, timeoutMs: left(), wrap,
+  });
+  if (ref.error && ref.error.code !== 1) return { ok: false };
+  // Exit 1 with --verify --quiet: no commit yet.
+  const head = await execGit(git, [...TOP_LEVEL, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], {
+    root, baseEnv, timeoutMs: left(), wrap,
+  });
+  if (head.error && head.error.code !== 1) return { ok: false };
+  const headSha = head.error ? null : head.stdout.trim();
+  if (headSha !== null && !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(headSha)) return { ok: false };
+  return { ok: true, branch: (ref.error ? '' : ref.stdout.trim()) || null, headSha };
+};
+
 export default {
   READONLY_GIT_SUBCOMMANDS, DENIED_LONG_OPTIONS, DENIED_SHORT_OPTIONS, blobNamedById, readonlyGitArgv, readonlyGitEnv,
-  runReadonlyGit,
+  readBranchHead, readOriginUrl, runReadonlyGit,
 };

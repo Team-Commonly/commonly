@@ -5,6 +5,7 @@ import { loadDaemonRecord } from '../lib/daemon-store.js';
 import { daemonSeatLogPath, logSize, readAppended, readLogTail } from '../lib/daemon-logs.js';
 import { WALKED_HARNESSES } from '../lib/runtime-inventory.js';
 import { createRuntimeReporter } from '../lib/runtime-observation.js';
+import { createWorkReporter, loadWorkSharing, workReadPlan } from '../lib/work-state.js';
 /**
  * commonly agent <subcommand>
  *
@@ -2373,6 +2374,12 @@ export const performRun = ({
   readGrantBrokers = false,
   resolveOwnProviderKey = null,
   runtimeReportClient = null,
+  // ADR-038: () => { podId: 'branch' | 'files' }, the pods whose owner turned
+  // on work sharing, as the daemon last wrote them (work-state.js). Read after
+  // each turn. Unset, the seat never reads its workspace for a work report.
+  readWorkSharing = null,
+  // Tests only: the workspace read (work-state.js readWorkState).
+  readWorkStateImpl = undefined,
   refusalHandoff = null,
   // Each spawn runs under the seats supervisor (stall window, wall-clock
   // backstop, a named failure on every settle) when superviseRuns is true.
@@ -2427,6 +2434,43 @@ export const performRun = ({
     harness: adapter.name, detect: () => adapter.detect(),
   });
   const runtimeConnected = reportRuntime ? runtimeReporter.connect() : Promise.resolve();
+  // ADR-038 phase 1: after each turn, the workspace's repo, branch and changed
+  // files, for the one pod the turn served, when its owner turned sharing on.
+  // Fire-and-forget: the read never holds the turn, its acks or the next poll.
+  // Closed by stop(), which the daemon's SIGTERM reaches: a seat told to stop
+  // starts no read and posts none, even from a read already running. The
+  // daemon stops a seat whose list on disk shares more than its owner allows,
+  // and this is what makes that stop hold for the turn it lets finish.
+  let workSharingClosed = false;
+  const workReporter = reportRuntime && runtimeReportClient && readWorkSharing
+    ? createWorkReporter({
+      post: (path, body) => runtimeReportClient.post(path, body),
+      log,
+      // Asked again just before the post: the owner may have changed sharing
+      // while the read ran.
+      currentMode: (podId) => {
+        if (workSharingClosed) return null;
+        const sharing = readWorkSharing() || {};
+        return Object.prototype.hasOwnProperty.call(sharing, podId) ? sharing[podId] : null;
+      },
+      ...(readWorkStateImpl ? { read: readWorkStateImpl } : {}),
+    }) : null;
+  const reportWorkAfterTurn = ({ placement, event, eventPodId }) => {
+    if (!workReporter) return;
+    try {
+      const turnEvents = Array.isArray(event?.turnEvents) && event.turnEvents.length ? event.turnEvents : [event];
+      workReporter.afterTurn(workReadPlan({
+        adapterName: adapter?.name,
+        placement,
+        unconfined: hostUnconfined === true || codexUnconfined === true
+          || seatRunsUnconfined({ environment: placement?.environment, adapterName: adapter?.name }),
+        turnPodIds: turnEvents.map((item) => item?.podId || eventPodId),
+        workSharing: workSharingClosed ? null : readWorkSharing(),
+      }), placement?.cwd);
+    } catch (error) {
+      log(`work not reported: ${error.message}`);
+    }
+  };
   const turnReporter = !reportRuntime && reportTurns && adapter?.name
     ? createTurnReporter({ client, harness: adapter.name, detect: () => adapter.detect?.() })
     : null;
@@ -3661,6 +3705,9 @@ export const performRun = ({
         if (reportRuntime) {
           await runtimeReporter.settled(observedSpawn ? spawnCompleted ? 'completed' : 'failed' : null,
             observedSpawn && !spawnCompleted ? spawnFailureReason(spawnFailure) : null);
+          // After the settled report, whatever the outcome: a failed turn may
+          // still have changed files.
+          if (spawnStarted) reportWorkAfterTurn({ placement, event, eventPodId });
         } else if (turnReporter && spawnStarted && !(spawnCompleted && result?.upstream)) {
           // Fired, not awaited: a slow instance never holds the turn. The code
           // is the only thing read from the failure. A refused route is
@@ -5898,6 +5945,7 @@ export const performRun = ({
     // back its own carry when it ends; an idle run does it here. A second
     // stop() returns the same promise.
     stop: () => {
+      workSharingClosed = true;
       if (stopped) return stopped;
       stopped = new Promise((resolve) => { resolveStopped = resolve; });
       running = false;
@@ -6952,6 +7000,8 @@ Docs:
         resolveOwnProviderKey: createOwnKeyResolver({ instanceUrl: record.instanceUrl,
           machineId: record.machineId, agentName: record.agentName, instanceId: record.instanceId }),
         reportRuntime: Boolean(record.machineId || process.env.COMMONLY_MANAGED_RUNNER === '1'),
+        // Only a daemon-managed seat: the daemon writes the list beside the record.
+        ...(process.env.COMMONLY_MANAGED_RUNNER === '1' ? { readWorkSharing: () => loadWorkSharing(name) } : {}),
         reportTurns: !record.machineId && process.env.COMMONLY_MANAGED_RUNNER !== '1',
         readSavedControls: !record.machineId && process.env.COMMONLY_MANAGED_RUNNER !== '1',
         standaloneMachineRun: Boolean(record.machineId) && process.env.COMMONLY_MANAGED_RUNNER !== '1',
