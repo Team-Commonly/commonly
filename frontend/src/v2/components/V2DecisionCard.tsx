@@ -211,6 +211,47 @@ const HandBackHistory: React.FC<{ handBack: V2HandBackView; history: V2HandBackA
   );
 };
 
+const RULING_STEPS = {
+  plan: { accept: 'planAccepted', refuse: 'planRefused', waiting: 'planSent' },
+  result: { accept: 'accepted', refuse: 'refused', waiting: 'waiting' },
+} as const;
+
+/**
+ * The card's own ruling, put into the current attempt's history the way
+ * `stepsOf` will once the record is polled, so the history doesn't keep
+ * saying "Waiting on Bea" after the card has settled. A history that already
+ * shows the ruling, or an attempt that was withdrawn, is returned as it is.
+ */
+export const withCardRuling = (
+  history: V2HandBackAttempt[],
+  stage: V2HandBackView['stage'],
+  ruling: V2DecisionRuling | null | undefined,
+  reviewerName?: string,
+): V2HandBackAttempt[] => {
+  const verdict = ruling?.value?.trim().toLowerCase();
+  if (verdict !== 'accept' && verdict !== 'refuse') return history;
+  const kinds = RULING_STEPS[stage];
+  const index = history.findIndex((attempt) => attempt.current);
+  const current = history[index];
+  if (!current || current.steps.some((step) => (
+    step.kind === kinds.accept || step.kind === kinds.refuse || step.kind === 'withdrawn'
+  ))) return history;
+  const last = current.steps.length - 1;
+  // A result's waiting step always goes once it's ruled. A plan's sent step
+  // goes only when nothing came after it, as in stepsOf.
+  const steps = current.steps.filter((step, at) => (
+    step.kind !== kinds.waiting || (stage === 'plan' && at !== last)
+  ));
+  steps.push({
+    kind: verdict === 'accept' ? kinds.accept : kinds.refuse,
+    // The ruler's name, then the reviewer's, as stepsOf names it; the handle
+    // only when neither is known.
+    name: ruling?.byName || reviewerName || ruling?.by || '',
+    ...(ruling?.reason ? { reason: ruling.reason } : {}),
+  });
+  return history.map((attempt, at) => (at === index ? { ...attempt, steps } : attempt));
+};
+
 interface V2DecisionCardProps {
   decision: V2DecisionCardData;
   onRuled?: (decisionId: string, ruling: V2DecisionRuling) => void;
@@ -329,7 +370,12 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
     : decision.options;
 
   const history = decision.handBack?.history?.length
-    ? <HandBackHistory handBack={decision.handBack} history={decision.handBack.history} />
+    ? (
+      <HandBackHistory
+        handBack={decision.handBack}
+        history={withCardRuling(decision.handBack.history, decision.handBack.stage, ruling, decision.handBack.reviewerName)}
+      />
+    )
     : null;
 
   return (

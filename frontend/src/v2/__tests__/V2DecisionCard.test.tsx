@@ -1,6 +1,6 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import V2DecisionCard, { toHandBackView } from '../components/V2DecisionCard';
+import V2DecisionCard, { toHandBackView, withCardRuling } from '../components/V2DecisionCard';
 
 const mockPost = jest.fn();
 
@@ -207,6 +207,105 @@ describe('V2DecisionCard', () => {
       { kind: 'withdrawn', name: 'Alice Wu', reason: 'Wrong reviewer' },
     ]);
     expect(withdrawn.isRedo).toBe(false);
+  });
+
+  // The card settles from the choose response at once; its history used to
+  // wait for the next poll and kept saying "Waiting on Bea" until then.
+  const stepTexts = (history: HTMLElement, attemptId: string) => within(
+    history.querySelector(`[data-attempt="${attemptId}"]`) as HTMLElement,
+  ).getAllByRole('listitem').map((item) => item.textContent);
+
+  test('the history shows the ruling from the same response the card settles from, before any poll', async () => {
+    // The ruler's name differs from the reviewer's, so the step shows whose it is.
+    mockPost.mockResolvedValue({ decision: { ruling: { value: 'Accept', by: 'bea', byName: 'Bea Ruiz', reason: 'Green 50 times' } } });
+    const waiting = toHandBackView(attempt('hb-11', {
+      status: 'handed_back', planRuling: ruling('Accept', 'Fine'), handedBackAt: '2026-12-01T11:00:00.000Z',
+    }), {}, 'result', { byId: new Map(), names });
+    render(<V2DecisionCard decision={{ ...handBackCard, handBack: { ...handBackCard.handBack, ...waiting } }} />);
+    const history = screen.getByTestId('handback-history');
+    expect(stepTexts(history, 'hb-11')).toContain('Waiting on Bea');
+    fireEvent.change(screen.getByLabelText('Your reason (required)'), { target: { value: 'Green 50 times' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Bea Ruiz ruled: Accept. Green 50 times');
+    expect(stepTexts(history, 'hb-11')).toEqual([
+      'Asked by Carl', 'Plan accepted by Bea \u201cFine\u201d', 'Handed back by Scribe', 'Accepted by Bea Ruiz \u201cGreen 50 times\u201d',
+    ]);
+  });
+
+  test('the added step names the ruler, then the reviewer, then the handle', () => {
+    const sent = toHandBackView(attempt('hb-17', {}), {}, 'plan', { byId: new Map(), names }).history || [];
+    const namedBy = (ruling: { value: string; by?: string; byName?: string }, reviewerName?: string) => (
+      withCardRuling(sent, 'plan', ruling, reviewerName)[0].steps.slice(-1)[0].name
+    );
+    expect(namedBy({ value: 'Accept', by: 'bea', byName: 'Bea Ruiz' }, 'Bea')).toBe('Bea Ruiz');
+    expect(namedBy({ value: 'Accept', by: 'bea' }, 'Bea')).toBe('Bea');
+    expect(namedBy({ value: 'Accept', by: 'bea' })).toBe('bea');
+  });
+
+  test('a ruled plan drops its sent step only when nothing follows it; a ruling the poll shows is not added twice', () => {
+    const sent = toHandBackView(attempt('hb-12', {}), {}, 'plan', { byId: new Map(), names });
+    expect(withCardRuling(sent.history || [], 'plan', { value: 'Refuse', byName: 'Bea', reason: 'Too broad' }, 'Bea')[0].steps)
+      .toEqual([{ kind: 'asked', name: 'Carl' }, { kind: 'planRefused', name: 'Bea', reason: 'Too broad' }]);
+    // The poll catches up: the record's own ruling stands, nothing doubles.
+    const polled = toHandBackView(attempt('hb-12', { status: 'plan_refused', planRuling: ruling('Refuse', 'Too broad') }),
+      {}, 'plan', { byId: new Map(), names });
+    const settled = withCardRuling(polled.history || [], 'plan', { value: 'Refuse', byName: 'Bea', reason: 'Too broad' }, 'Bea');
+    expect(settled).toEqual(polled.history);
+    expect(settled[0].steps).toEqual(withCardRuling(sent.history || [], 'plan', {
+      value: 'Refuse', byName: 'Bea', reason: 'Too broad',
+    }, 'Bea')[0].steps);
+    // A sent step with a later step after it (a wait that was noted) stays.
+    const noted = [{ id: 'hb-13', current: true, steps: [
+      { kind: 'asked' as const, name: 'Carl' }, { kind: 'planSent' as const, name: 'Bea' },
+      { kind: 'handedBack' as const, name: 'Scribe' },
+    ] }];
+    expect(withCardRuling(noted, 'plan', { value: 'Accept', byName: 'Bea' }, 'Bea')[0].steps.map((step) => step.kind))
+      .toEqual(['asked', 'planSent', 'handedBack', 'planAccepted']);
+    // A result's waiting step goes on a refusal too, with the reason.
+    const waiting = toHandBackView(attempt('hb-16', {
+      status: 'handed_back', planRuling: ruling('Accept', 'Fine'), handedBackAt: '2026-12-01T11:00:00.000Z',
+    }), {}, 'result', { byId: new Map(), names });
+    expect(withCardRuling(waiting.history || [], 'result', { value: 'Refuse', byName: 'Bea', reason: 'Still flaky' }, 'Bea')[0]
+      .steps.slice(-2)).toEqual([{ kind: 'handedBack', name: 'Scribe' }, { kind: 'refused', name: 'Bea', reason: 'Still flaky' }]);
+  });
+
+  test('a ruling that lost to another tab puts the standing ruling in the history', async () => {
+    mockPost.mockRejectedValue({ response: { status: 409, data: { decision: { ruling: {
+      value: 'Refuse', by: 'bea', byName: 'Bea', reason: 'Already refused',
+    } } } } });
+    const waiting = toHandBackView(attempt('hb-17', {
+      status: 'handed_back', planRuling: ruling('Accept', 'Fine'), handedBackAt: '2026-12-01T11:00:00.000Z',
+    }), {}, 'result', { byId: new Map(), names });
+    render(<V2DecisionCard decision={{ ...handBackCard, handBack: { ...handBackCard.handBack, ...waiting } }} />);
+    fireEvent.change(screen.getByLabelText('Your reason (required)'), { target: { value: 'Looks good' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Bea ruled: Refuse. Already refused');
+    const steps = stepTexts(screen.getByTestId('handback-history'), 'hb-17');
+    expect(steps).not.toContain('Waiting on Bea');
+    expect(steps[steps.length - 1]).toBe('Refused by Bea \u201cAlready refused\u201d');
+  });
+
+  test('only the current attempt takes the ruling, and a value that is neither Accept nor Refuse changes nothing', () => {
+    const view0 = (redo: ReturnType<typeof attempt>) => toHandBackView(
+      redo, {}, 'result', { byId: new Map([[first.id, first], [redo.id, redo]]), names },
+    );
+    const redo = attempt('hb-14', { status: 'handed_back', supersedes: 'hb-1', createdAt: '2026-12-01T12:00:00.000Z',
+      planRuling: ruling('Accept', 'Ok'), handedBackAt: '2026-12-01T13:00:00.000Z' });
+    expect(view0(redo).history?.map((item) => item.id)).toEqual(['hb-1', 'hb-14']);
+    const view = view0(redo);
+    const ruled = withCardRuling(view.history || [], 'result', { value: 'accept', by: 'bea' }, 'Bea');
+    expect(ruled[0]).toBe(view.history?.[0]);
+    expect(ruled[1].steps.map((step) => step.kind)).toEqual(['asked', 'planAccepted', 'handedBack', 'accepted']);
+    // No display name on the ruling: the reviewer's name, never the handle.
+    expect(ruled[1].steps[3]).toEqual({ kind: 'accepted', name: 'Bea' });
+    expect(withCardRuling(view.history || [], 'result', { value: 'Accept', by: 'bea' })[1].steps[3])
+      .toEqual({ kind: 'accepted', name: 'bea' });
+    expect(withCardRuling(view.history || [], 'result', { value: 'Ship it anyway' }, 'Bea')).toBe(view.history);
+    expect(withCardRuling(view.history || [], 'result', null, 'Bea')).toBe(view.history);
+    // A withdrawn attempt takes no ruling.
+    const gone = toHandBackView(attempt('hb-15', { status: 'withdrawn', withdrawnBy: { kind: 'agent' } }),
+      {}, 'plan', { byId: new Map(), names });
+    expect(withCardRuling(gone.history || [], 'plan', { value: 'Accept' }, 'Bea')).toBe(gone.history);
   });
 
   test('a hand-back card names the agent and its owner, and marks a redo', () => {
