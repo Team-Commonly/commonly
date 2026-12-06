@@ -25,9 +25,11 @@ const NEVER_ON_THE_TRAIL = new Set([
   'missing_expiry',
 ]);
 
-// A throw whose code is an expression, not a literal, by file. Each one
-// forwards codes read below from their own source; a new one (in any file)
-// must be added here with its source read, or the test fails.
+// A thrown or recorded code that is anything but one whole string literal, by
+// file. Each one forwards codes read below from their own source; a new one
+// (in any file) must be added here with its source read, or the test fails.
+// Literals inside an expression are read too, but an expression that mixes
+// them with anything else still needs its entry here.
 const KNOWN_CODE_EXPRESSIONS = new Set([
   // Hosted tool verdicts and credential codes, read below.
   'backend/services/hostedMcpToolDefinitions.ts: code',
@@ -49,6 +51,13 @@ const KNOWN_CODE_EXPRESSIONS = new Set([
   'backend/services/toolBrokerService.ts: error.code',
   // An approval refusal, rethrown with its own code.
   'backend/services/toolBrokerService.ts: cause.code',
+  // Ternaries of two literals, both read.
+  "backend/services/hostedMcpCredentialService.ts: definitive ? 'connection_error' : 'refresh_unreachable'",
+  "backend/services/toolBrokerService.ts: input.tool === 'github.push_branch' ? 'host_github_push_rate_limited' : 'budget_exhausted'",
+  // recordCall's reason: the upstream tool error literal, or no reason on success.
+  "backend/services/toolBrokerService.ts: upstreamToolError ? 'upstream_tool_error' : undefined",
+  // recordCall's reason: the `const code =` just above, its literals read.
+  'backend/services/toolBrokerService.ts: code',
 ]);
 
 // Error classes a call can let through with a plain `code` field, which
@@ -62,37 +71,90 @@ const backendSources = (dir: string): string[] => fs.readdirSync(path.join(ROOT,
     return /\.(ts|js)$/.test(entry.name) && !/\.d\.ts$/.test(entry.name) ? [rel] : [];
   });
 
-/** The first argument of each `new <Error>(` call, as source text. */
-const firstArguments = (source: string): string[] => {
-  const args: string[] = [];
-  for (const match of source.matchAll(/new\s+(?:RoomGrantError|SeatPushError|HostedMcpCredentialError)\(/g)) {
-    let depth = 0;
-    let end = match.index! + match[0].length;
-    for (; end < source.length; end += 1) {
-      const char = source[end];
-      if (char === "'" || char === '"' || char === '`') end = source.indexOf(char, end + 1);
-      else if ('([{'.includes(char)) depth += 1;
-      else if (')]}'.includes(char)) { if (depth === 0) break; depth -= 1; } else if (char === ',' && depth === 0) break;
-    }
-    args.push(source.slice(match.index! + match[0].length, end).replace(/\s+/g, ' ').trim());
+const THROWN = /new\s+(?:RoomGrantError|SeatPushError|HostedMcpCredentialError)\(/g;
+// The broker's call record: its fifth argument is the reason the trail shows.
+const RECORDED = /(?<![\w.])recordCall\(/g;
+
+/** Where a quoted string that opens at `from` closes, past escapes; -1 if it never does. */
+const closingQuote = (source: string, from: number): number => {
+  for (let at = from + 1; at < source.length; at += 1) {
+    if (source[at] === '\\') at += 1;
+    else if (source[at] === source[from]) return at;
   }
-  return args;
+  return -1;
 };
+
+/** Each call's top-level arguments, as source text, and where the call starts. */
+export const callArguments = (source: string, call: RegExp): Array<{ at: number; args: string[] }> => (
+  Array.from(source.matchAll(call), (match) => {
+    const args: string[] = [];
+    let depth = 0;
+    let start = match.index! + match[0].length;
+    for (let end = start; end < source.length; end += 1) {
+      const char = source[end];
+      // Strings and comments are skipped whole, so an apostrophe in a comment
+      // opens nothing; one that never closes ends the read.
+      let skipTo: number | null = null;
+      if (char === "'" || char === '"' || char === '`') skipTo = closingQuote(source, end);
+      else if (char === '/' && source[end + 1] === '/') skipTo = source.indexOf('\n', end);
+      else if (char === '/' && source[end + 1] === '*') {
+        const close = source.indexOf('*/', end + 2);
+        skipTo = close < 0 ? -1 : close + 1;
+      }
+      if (skipTo !== null) {
+        if (skipTo < 0) break;
+        end = skipTo;
+      } else if ('([{'.includes(char)) {
+        depth += 1;
+      } else if (depth === 0 && (char === ',' || ')]}'.includes(char))) {
+        args.push(source.slice(start, end).replace(/\s+/g, ' ').trim());
+        if (char !== ',') break;
+        start = end + 1;
+      } else if (')]}'.includes(char)) {
+        depth -= 1;
+      }
+    }
+    return { at: match.index!, args };
+  })
+);
 
 const literalsIn = (text: string): string[] => Array.from(text.matchAll(CODE), (match) => match[1]);
 const block = (file: string, pattern: RegExp): string => read(file).match(pattern)?.[1] || '';
+const WHOLE_LITERAL = /^(['"])[a-z][a-z_]*\1$/;
+
+/**
+ * Reads one thrown or recorded code: its literals count, and anything but one
+ * whole literal must be a known expression. A bare local also gives the
+ * literals of its nearest `const` above the call.
+ */
+export const readCode = (
+  file: string, arg: string, before: string, codes: Set<string>, unknownExpressions: Set<string>,
+): void => {
+  literalsIn(arg).forEach((code) => codes.add(code));
+  if (/^[A-Za-z_$][\w$]*$/.test(arg)) {
+    const definitions = Array.from(before.matchAll(new RegExp(`const ${arg}\\s*=([^;]*);`, 'g')));
+    if (definitions.length) literalsIn(definitions[definitions.length - 1][1]).forEach((code) => codes.add(code));
+  }
+  if (!WHOLE_LITERAL.test(arg) && !KNOWN_CODE_EXPRESSIONS.has(`${file}: ${arg}`)) unknownExpressions.add(`${file}: ${arg}`);
+};
 
 const scan = () => {
   const codes = new Set<string>();
   const unknownExpressions = new Set<string>();
   backendSources('backend/services').concat(backendSources('backend/routes')).forEach((file) => {
-    firstArguments(read(file)).forEach((arg) => {
-      const literals = literalsIn(arg).filter((code) => !code.includes('.'));
-      if (literals.length) literals.forEach((code) => codes.add(code));
-      else if (!KNOWN_CODE_EXPRESSIONS.has(`${file}: ${arg}`)) unknownExpressions.add(`${file}: ${arg}`);
+    const source = read(file);
+    callArguments(source, THROWN).forEach(({ at, args }) => {
+      if (args[0]) readCode(file, args[0], source.slice(0, at), codes, unknownExpressions);
+    });
+    callArguments(source, RECORDED).forEach(({ at, args }) => {
+      if (args[4]) readCode(file, args[4], source.slice(0, at), codes, unknownExpressions);
     });
   });
   const add = (list: string[]) => list.forEach((code) => codes.add(code));
+  // The code an approved call ends under when its write may have landed.
+  add(literalsIn(block('backend/services/brokerWriteOutcome.ts', /(APPROVAL_OUTCOME_UNKNOWN\s*=\s*['"][a-z_]+['"])/)));
+  // safeReason's code for an error that carries none.
+  add(literalsIn(block('backend/services/toolBrokerService.ts', /const safeReason[\s\S]*?(return\s+['"][a-z_]+['"];)\s*\};/)));
   add(literalsIn(block('backend/services/hostedMcpCredentialError.ts', /HostedMcpCredentialErrorCode\s*=([\s\S]*?);/)));
   add(Array.from(block('backend/services/roomGrantService.ts', /GRANT_OWNER_MESSAGES\s*=\s*\{([\s\S]*?)\}/)
     .matchAll(/^\s*([a-z_]+):/gm), (match) => match[1]));
@@ -129,9 +191,33 @@ describe('every code a call can record has a trail label (F707)', () => {
       'stale_branch', 'non_fast_forward', 'host_github_push_rate_limited', 'client_unavailable',
       'grant_owner_deleted', 'tool_drift', 'hosted_no_shared_owner', 'connection_owner_banned',
       'outsider_grant_pod_bridged', 'grant_broker_unconfined', 'pr_attribution_trailer', 'github_repository_required',
-      'connector_secret_not_found',
+      'connector_secret_not_found', 'approval_outcome_unknown', 'broker_error', 'upstream_tool_error', 'approval_card_refused',
     ].forEach((code) => expect(codes).toContain(code));
     expect(labelled.size).toBeGreaterThan(60);
+  });
+
+  // A code that mixes a literal with an expression must not pass on its
+  // literal alone: the expression part could be any code.
+  it('reads a mixed literal and expression as an expression, keeping its literals', () => {
+    const source = "if (x) throw new RoomGrantError(revoked ? 'grant_revoked' : dynamicCode, 'refused', 403);";
+    const [call] = callArguments(source, /new\s+RoomGrantError\(/g);
+    expect(call.args).toEqual(["revoked ? 'grant_revoked' : dynamicCode", "'refused'", '403']);
+    const found = new Set<string>();
+    const unknown = new Set<string>();
+    readCode('backend/services/example.ts', call.args[0], '', found, unknown);
+    expect(Array.from(found)).toEqual(['grant_revoked']);
+    expect(Array.from(unknown)).toEqual(["backend/services/example.ts: revoked ? 'grant_revoked' : dynamicCode"]);
+    readCode('backend/services/example.ts', "'grant_revoked'", '', found, unknown);
+    expect(unknown.size).toBe(1);
+  });
+
+  it('reads a bare local from its nearest const above the call', () => {
+    const found = new Set<string>();
+    const unknown = new Set<string>();
+    const before = "const code = 'old_code';\nconst other = 1;\nconst code = busy ? 'queue_full' : 'unavailable';\n";
+    readCode('backend/services/example.ts', 'code', before, found, unknown);
+    expect(Array.from(found).sort()).toEqual(['queue_full', 'unavailable']);
+    expect(Array.from(unknown)).toEqual(['backend/services/example.ts: code']);
   });
 
   it('knows where every code passed as an expression comes from', () => {
