@@ -403,6 +403,14 @@ describe('the sharing list a seat reads', () => {
     expect(readdirSync(join(home, '.commonly', 'work-sharing'))).toEqual(['wren.json']);
   });
 
+  test('a write that can\'t be renamed into place leaves no temporary file behind', () => {
+    const home = join(root, 'home-rename');
+    // A folder where the list file goes, so the rename fails.
+    mkdirSync(join(home, '.commonly', 'work-sharing', 'wren.json'), { recursive: true });
+    expect(() => saveWorkSharing('wren', { a: 'files' }, { home })).toThrow();
+    expect(readdirSync(join(home, '.commonly', 'work-sharing'))).toEqual(['wren.json']);
+  });
+
   test('refuses a seat key that is not a plain file name', () => {
     expect(() => saveWorkSharing('../escape', { a: 'files' }, { home: join(root, 'home') })).toThrow();
   });

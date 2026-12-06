@@ -48,18 +48,26 @@ const loadGitModules = () => {
     wrapArgvWithSeatbelt: seatbelt.wrapArgvWithSeatbelt,
     codeRunningGitSetupAsync: gitConfig.codeRunningGitSetupAsync,
     execFileRun: gitConfig.execFileRun,
-  }));
+  })).catch((error) => {
+    // Not kept, so the next read tries the import again.
+    gitModules = null;
+    throw error;
+  });
   return gitModules;
 };
 
 // The git binary itself, as an absolute path: `git --exec-path` holds the real
 // one. Outside a sandbox a bare `git` would be looked up on PATH with the
 // workspace as cwd; inside one, macOS's /usr/bin/git shim fails. Resolved once
-// per process, without blocking, and only after a successful answer.
+// per process, without blocking, and only after a successful answer. The
+// lookup itself runs from the home folder, never from wherever the daemon
+// was started.
 let realGit = null;
 const resolveGitBinary = async (execFileRun) => {
   if (realGit) return realGit;
-  const result = await execFileRun('git', ['--exec-path'], { encoding: 'utf8', timeout: 2000, windowsHide: true });
+  const result = await execFileRun('git', ['--exec-path'], {
+    cwd: homedir(), encoding: 'utf8', timeout: 2000, windowsHide: true,
+  });
   const execDir = result?.status === 0 ? String(result.stdout || '').trim() : '';
   if (!execDir) return null;
   try {
@@ -426,8 +434,13 @@ export const saveWorkSharing = (key, map, { home = homedir() } = {}) => {
   chmodSync(workSharingDir(home), 0o700);
   const temporary = `${file}.${process.pid}.tmp`;
   writeFileSync(temporary, JSON.stringify(onlyModes(map)), { encoding: 'utf8', mode: 0o600 });
-  chmodSync(temporary, 0o600);
-  renameSync(temporary, file);
+  try {
+    chmodSync(temporary, 0o600);
+    renameSync(temporary, file);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
 };
 
 export const loadWorkSharing = (key, { home = homedir() } = {}) => {
