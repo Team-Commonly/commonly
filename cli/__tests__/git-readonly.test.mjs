@@ -320,6 +320,18 @@ describe('read-only git keeps .npmrc, .yarnrc, .commonly and .codex out of reach
 // was committed at. Ids show up in diff headers and can be computed from a
 // guessed content, so `show` takes a blob only as <rev>:<path>.
 describe('read-only git shows a blob only through a path it can check', () => {
+  // `wrap` confines every git call a caller makes, the blob check included.
+  test('the blob check for show runs inside the caller\'s wrapper too', async () => {
+    const wrapped = [];
+    const wrap = (argv) => { wrapped.push(argv); return argv; };
+    const result = await runReadonlyGit({
+      subcommand: 'show', args: ['HEAD'], root: repo, git: GIT, baseEnv: testGitEnv, wrap,
+    });
+    expect(result.ok).toBe(true);
+    expect(wrapped.some((argv) => argv.includes('cat-file'))).toBe(true);
+    expect(wrapped.some((argv) => argv.includes('show'))).toBe(true);
+  });
+
   const SECRET = 'BLOB_BY_ID_SECRET';
   const run = (args) => runReadonlyGit({
     subcommand: 'show', args, root: repo, git: GIT,

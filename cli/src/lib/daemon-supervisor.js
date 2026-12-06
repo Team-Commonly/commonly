@@ -107,6 +107,8 @@ export const createDaemonSupervisor = ({
   // ADR-038: (recordKey, { podId: mode }) => void. The pods a seat may report
   // its workspace for, written beside its record (work-state.js), never in it.
   saveWorkSharing = () => {},
+  // (recordKey) => void: takes a seat's list away when a save fails.
+  clearWorkSharing = () => {},
   log = () => {},
   isTerminalAuthError = () => false,
   onTerminalAuthError = () => {},
@@ -606,15 +608,20 @@ export const createDaemonSupervisor = ({
       seat.recordKey = recordKey;
       // Before the seat starts, so its first turn reads the current list. A
       // change is written without touching the record, so it restarts nothing.
-      const workSharing = onlyModes(row.workSharing);
-      const workSharingKey = `${recordKey}:${JSON.stringify(Object.entries(workSharing).sort())}`;
-      if (seat.workSharingKey !== workSharingKey) {
-        try {
-          saveWorkSharing(recordKey, workSharing);
-          seat.workSharingKey = workSharingKey;
-        } catch (error) {
-          log(`[${row.agentName}] could not save which pods it shares work with: ${error.message}`);
+      // Saved on every tick, changed or not: the seat trusts the list only
+      // while the daemon keeps confirming it (work-state.js
+      // WORK_SHARING_LEASE_MS). A save that fails takes the old list away at
+      // once, so a narrowed or revoked grant can't stay readable; if that
+      // fails too, the lease runs out and the seat reads no list at all.
+      try {
+        saveWorkSharing(recordKey, onlyModes(row.workSharing));
+        seat.workSharingFailed = false;
+      } catch (error) {
+        if (!seat.workSharingFailed) {
+          log(`[${row.agentName}] could not save which pods it shares work with, so it shares none until a save works: ${error.message}`);
         }
+        seat.workSharingFailed = true;
+        try { clearWorkSharing(recordKey); } catch { /* the lease runs out instead */ }
       }
       // eslint-disable-next-line no-await-in-loop
       const ready = await ensureToken(row, recordKey);

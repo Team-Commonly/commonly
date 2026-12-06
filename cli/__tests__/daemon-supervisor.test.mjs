@@ -44,7 +44,7 @@ const boundRow = (over = {}) => ({
 
 const makeHarness = ({
   rows, tokens = {}, mintResponses = [], resolveAdapter = async () => 'claude', persistState = jest.fn(), log = () => {}, machineReport,
-  saveWorkSharing,
+  saveWorkSharing, clearWorkSharing,
 } = {}) => {
   const children = [];
   const timers = [];
@@ -75,6 +75,7 @@ const makeHarness = ({
     log,
     ...(machineReport ? { machineReport } : {}),
     ...(saveWorkSharing ? { saveWorkSharing } : {}),
+    ...(clearWorkSharing ? { clearWorkSharing } : {}),
     setTimeoutFn: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimeoutFn: jest.fn(),
   });
@@ -1119,7 +1120,9 @@ describe('tick', () => {
 // record nor restarts the seat.
 describe('the work-sharing list', () => {
   const POD = '665f1f77bcf86cd799439011';
-  test('is saved for each bound seat on every change, and an unchanged list is not rewritten', async () => {
+  // Saved on every tick, changed or not: the seat trusts the list only while
+  // the daemon keeps confirming it (work-state.js WORK_SHARING_LEASE_MS).
+  test('is confirmed for each bound seat on every tick, and a change restarts nothing', async () => {
     const tokens = { 'wren-test': { agentName: 'wren-test', runtimeToken: 'cm_agent_x', adapter: 'claude' } };
     let workSharing = { [POD]: 'files' };
     const saveWorkSharing = jest.fn();
@@ -1132,7 +1135,8 @@ describe('the work-sharing list', () => {
     const recordWrites = saveToken.mock.calls.length;
 
     await supervisor.tick();
-    expect(saveWorkSharing).toHaveBeenCalledTimes(1);
+    expect(saveWorkSharing).toHaveBeenCalledTimes(2);
+    expect(saveWorkSharing).toHaveBeenLastCalledWith('wren-test', { [POD]: 'files' });
 
     workSharing = { [POD]: 'branch' };
     await supervisor.tick();
@@ -1140,22 +1144,46 @@ describe('the work-sharing list', () => {
     workSharing = undefined;
     await supervisor.tick();
     expect(saveWorkSharing).toHaveBeenLastCalledWith('wren-test', {});
-    expect(saveWorkSharing).toHaveBeenCalledTimes(3);
+    expect(saveWorkSharing).toHaveBeenCalledTimes(4);
     expect(children[0].child.kill).not.toHaveBeenCalled();
     expect(saveToken.mock.calls.length).toBe(recordWrites);
   });
 
-  test('a failed save is logged and the seat still starts', async () => {
+  // A save that fails can't leave an old grant readable: the list is taken
+  // away at once, and if that fails too, the lease runs out on its own.
+  test('a failed save takes the old list away, is logged once, and the seat still starts', async () => {
     const log = jest.fn();
     const saveWorkSharing = jest.fn(() => { throw new Error('disk full'); });
+    const clearWorkSharing = jest.fn();
     const { supervisor, children } = makeHarness({
-      rows: () => [boundRow({ workSharing: { [POD]: 'files' } })],
+      rows: () => [boundRow({ workSharing: { [POD]: 'branch' } })],
       tokens: { 'wren-test': { agentName: 'wren-test', runtimeToken: 'cm_agent_x', adapter: 'claude' } },
-      saveWorkSharing, log,
+      saveWorkSharing, clearWorkSharing, log,
     });
     await supervisor.tick();
     expect(children).toHaveLength(1);
-    expect(log).toHaveBeenCalledWith(expect.stringContaining('disk full'));
+    expect(clearWorkSharing).toHaveBeenCalledWith('wren-test');
+    await supervisor.tick();
+    expect(clearWorkSharing).toHaveBeenCalledTimes(2);
+    expect(log.mock.calls.filter(([line]) => String(line).includes('disk full'))).toHaveLength(1);
+
+    // Saved again: the next failure is news, so it's logged again.
+    saveWorkSharing.mockImplementationOnce(() => {});
+    await supervisor.tick();
+    await supervisor.tick();
+    expect(log.mock.calls.filter(([line]) => String(line).includes('disk full'))).toHaveLength(2);
+  });
+
+  test('a clear that fails too still starts the seat', async () => {
+    const saveWorkSharing = jest.fn(() => { throw new Error('disk full'); });
+    const clearWorkSharing = jest.fn(() => { throw new Error('read-only file system'); });
+    const { supervisor, children } = makeHarness({
+      rows: () => [boundRow({ workSharing: { [POD]: 'files' } })],
+      tokens: { 'wren-test': { agentName: 'wren-test', runtimeToken: 'cm_agent_x', adapter: 'claude' } },
+      saveWorkSharing, clearWorkSharing,
+    });
+    await expect(supervisor.tick()).resolves.not.toThrow();
+    expect(children).toHaveLength(1);
   });
 });
 

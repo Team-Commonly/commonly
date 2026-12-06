@@ -25,11 +25,13 @@
  * sends a clear (`work: null`), so a stale record doesn't outlive its repo.
  */
 import {
-  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync,
+  chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from 'fs';
 import { realpath } from 'fs/promises';
 import { homedir, tmpdir } from 'os';
-import { join, resolve } from 'path';
+import {
+  delimiter, isAbsolute, join, resolve,
+} from 'path';
 import { effectiveSandboxTrust } from './environment.js';
 
 // The git and sandbox modules load on the first read, not when agent.js or the
@@ -42,6 +44,7 @@ const loadGitModules = () => {
     import('./sandbox/seatbelt.js'),
     import('./sandbox/workspace-git-config.js'),
   ]).then(([gitReadonly, seatbelt, gitConfig]) => ({
+    readBranchHead: gitReadonly.readBranchHead,
     readOriginUrl: gitReadonly.readOriginUrl,
     readonlyGitEnv: gitReadonly.readonlyGitEnv,
     runReadonlyGit: gitReadonly.runReadonlyGit,
@@ -63,10 +66,17 @@ const loadGitModules = () => {
 // lookup itself runs from the home folder, never from wherever the daemon
 // was started.
 let realGit = null;
+// git is looked up by name once, along the absolute PATH entries only: a
+// relative entry such as `.` would resolve against the current folder.
+const absolutePath = (pathValue = '') => String(pathValue).split(delimiter).filter((entry) => isAbsolute(entry)).join(delimiter);
 const resolveGitBinary = async (execFileRun) => {
   if (realGit) return realGit;
   const result = await execFileRun('git', ['--exec-path'], {
-    cwd: homedir(), encoding: 'utf8', timeout: 2000, windowsHide: true,
+    cwd: homedir(),
+    env: { ...process.env, PATH: absolutePath(process.env.PATH) },
+    encoding: 'utf8',
+    timeout: 2000,
+    windowsHide: true,
   });
   const execDir = result?.status === 0 ? String(result.stdout || '').trim() : '';
   if (!execDir) return null;
@@ -253,15 +263,18 @@ export const workReadPlan = ({
 };
 
 // ── The read ───────────────────────────────────────────────────────────────
-// Outside a sandbox, git must open the repository at the workspace root
-// through a plain `.git` folder: a link or a `gitdir:` file could point it
-// anywhere. Null when there is no `.git` at all.
-const plainGitFolder = (root) => {
-  const dotGit = join(root, '.git');
-  let stat;
-  try { stat = lstatSync(dotGit); } catch { return null; }
-  return stat.isDirectory() && !stat.isSymbolicLink();
+// What is at `<root>/.git`, without following it: `{ stat }`, `{ absent }`
+// when there is nothing there, or `{ error }` when it can't be looked at. Only
+// "no such file" is absence; an access or I/O error is not proof that the
+// workspace has no repository, so it must never clear the record.
+const lookAtDotGit = (root) => {
+  try {
+    return { stat: lstatSync(join(root, '.git')) };
+  } catch (error) {
+    return error?.code === 'ENOENT' ? { absent: true } : { error };
+  }
 };
+const unreadableDotGit = (error) => ({ skip: `.git at the workspace root can't be looked at (${error?.code || 'error'})` });
 
 const withTimeout = (promise, ms) => {
   let timer;
@@ -278,7 +291,8 @@ const readWorkStateInner = async ({
   root, mode, confined, git, baseEnv, deadline, wrap: wrapOverride, checkSetup: checkOverride, platform,
 }) => {
   const {
-    readOriginUrl, readonlyGitEnv, runReadonlyGit, wrapArgvWithSeatbelt, codeRunningGitSetupAsync, execFileRun,
+    readBranchHead, readOriginUrl, readonlyGitEnv, runReadonlyGit, wrapArgvWithSeatbelt, codeRunningGitSetupAsync,
+    execFileRun,
   } = await loadGitModules();
   const wrap = wrapOverride || wrapArgvWithSeatbelt;
   const checkSetup = checkOverride || codeRunningGitSetupAsync;
@@ -300,14 +314,28 @@ const readWorkStateInner = async ({
         processInfo: 'self',
         denyRegistryConfig: true,
       });
-      if (!existsSync(join(workspace, '.git'))) return { work: null };
+      // Inside the sandbox git may follow a link or a `gitdir:` file, since it
+      // can read nothing outside the workspace anyway.
+      const dotGit = lookAtDotGit(workspace);
+      if (dotGit.absent) return { work: null };
+      if (dotGit.error) return unreadableDotGit(dotGit.error);
     } else {
-      const plain = plainGitFolder(workspace);
-      if (plain === null) return { work: null };
-      if (!plain) return { skip: '.git at the workspace root is not a plain folder' };
+      // Outside a sandbox, git must open the repository at the workspace root
+      // through a plain `.git` folder: a link or a `gitdir:` file could point
+      // it anywhere.
+      const dotGit = lookAtDotGit(workspace);
+      if (dotGit.absent) return { work: null };
+      if (dotGit.error) return unreadableDotGit(dotGit.error);
+      if (!dotGit.stat.isDirectory() || dotGit.stat.isSymbolicLink()) {
+        return { skip: '.git at the workspace root is not a plain folder' };
+      }
       let findings;
       try {
-        findings = await checkSetup(workspace, { env: readonlyGitEnv({ root: workspace, baseEnv }), deadline });
+        // The resolved git, never git by name: PATH can hold a relative entry
+        // that finds a program inside the workspace.
+        findings = await checkSetup(workspace, {
+          env: readonlyGitEnv({ root: workspace, baseEnv }), deadline, git: gitBinary,
+        });
       } catch (error) {
         return { skip: `the repository check failed: ${error?.message || error}` };
       }
@@ -318,12 +346,37 @@ const readWorkStateInner = async ({
     const run = (subcommand, args) => runReadonlyGit({
       subcommand, args, root: workspace, git: gitBinary, baseEnv, timeoutMs: left(), wrap: wrapCall,
     });
+    const readOrigin = () => readOriginUrl({
+      root: workspace, git: gitBinary, baseEnv, timeoutMs: left(), wrap: wrapCall,
+    });
+
+    // Under `branch`, git is asked for the branch and the head only. No status
+    // and no diff run, so no file name, tracked or untracked, is read at all,
+    // and the untracked count is 0. The server's report always carries the two
+    // path fields, so they go empty; the server stores none either way.
+    if (mode !== 'files') {
+      const head = await readBranchHead({
+        root: workspace, git: gitBinary, baseEnv, timeoutMs: left(), wrap: wrapCall,
+      });
+      if (!head.ok) return { skip: 'git did not say what the branch is' };
+      const origin = await readOrigin();
+      if (!origin.ok) return { skip: 'git did not say what the origin is' };
+      return {
+        work: {
+          repo: normalizeOriginUrl(origin.url),
+          branch: sendableBranch(head.branch),
+          headSha: head.headSha,
+          untrackedCount: 0,
+          paths: [],
+          pathsTruncated: false,
+        },
+      };
+    }
+
     const status = await run('status', ['-z', '--porcelain=v2', '--branch', '--ignore-submodules=all']);
     if (!status.ok) return { skip: 'git status did not answer' };
     const parsed = parseStatusV2(status.text);
-    const origin = await readOriginUrl({
-      root: workspace, git: gitBinary, baseEnv, timeoutMs: left(), wrap: wrapCall,
-    });
+    const origin = await readOrigin();
     if (!origin.ok) return { skip: 'git did not say what the origin is' };
     const work = {
       repo: normalizeOriginUrl(origin.url),
@@ -331,16 +384,15 @@ const readWorkStateInner = async ({
       headSha: parsed.headSha,
       untrackedCount: parsed.untrackedCount,
     };
-    // The server's report always carries the two path fields; under `branch`
-    // they're empty, and the server stores none either way.
-    if (mode !== 'files') return { work: { ...work, paths: [], pathsTruncated: false } };
 
     let committed = { paths: [], truncated: false };
     if (parsed.headSha) {
       for (const base of MERGE_BASES) {
-        // A base that doesn't exist is "try the next", never "no repo".
+        // A base that doesn't exist is "try the next", never "no repo". Against
+        // the head the status read saw, not HEAD, which can move during the
+        // read: branch, head and paths all come from one commit.
         // eslint-disable-next-line no-await-in-loop
-        const diff = await run('diff', ['--name-only', '-z', `${base}...HEAD`]);
+        const diff = await run('diff', ['--name-only', '-z', `${base}...${parsed.headSha}`]);
         if (diff.ok) {
           committed = parseNameOnly(diff.text);
           break;
@@ -388,7 +440,9 @@ export const readWorkState = async ({
  * read at a time; a turn that ends while one is running sends nothing of its
  * own. A refused or failed post is dropped: the server decides what lands.
  */
-export const createWorkReporter = ({ post, read = readWorkState, log = () => {} }) => {
+export const createWorkReporter = ({
+  post, read = readWorkState, log = () => {}, currentMode = null,
+}) => {
   let inFlight = null;
   return {
     afterTurn(plan, root, options = {}) {
@@ -399,7 +453,17 @@ export const createWorkReporter = ({ post, read = readWorkState, log = () => {} 
             root, mode: plan.mode, confined: plan.confined, ...options,
           });
           if (result && Object.prototype.hasOwnProperty.call(result, 'work')) {
-            await post(WORK_EVENT_PATH, { event: 'work', podId: plan.podId, work: result.work });
+            // The owner can change sharing while the read runs, so the mode is
+            // asked again just before the post: off sends nothing (not even a
+            // clear), and anything but `files` sends no path.
+            const mode = currentMode ? currentMode(plan.podId) : plan.mode;
+            if (!isWorkMode(mode)) {
+              log('work not reported: work sharing was turned off during the read');
+              return;
+            }
+            const work = result.work && mode !== 'files'
+              ? { ...result.work, paths: [], pathsTruncated: false } : result.work;
+            await post(WORK_EVENT_PATH, { event: 'work', podId: plan.podId, work });
           } else if (result?.skip) {
             log(`work not reported: ${result.skip}`);
           }
@@ -426,14 +490,21 @@ const workSharingFile = (key, home) => {
 export const onlyModes = (map) => Object.fromEntries(Object.entries(map && typeof map === 'object' && !Array.isArray(map) ? map : {})
   .filter(([podId, mode]) => /^[A-Za-z0-9]{1,64}$/.test(podId) && isWorkMode(mode)));
 
+// The daemon confirms each seat's list on every poll (DEFAULT_POLL_MS, 30
+// seconds), and a seat trusts a list only this long after its last
+// confirmation. A save that keeps failing, or a daemon that stopped, can't
+// leave an old grant readable: once the lease runs out the list reads as no
+// sharing, whatever is on disk.
+export const WORK_SHARING_LEASE_MS = 2 * 60_000;
+
 // Written to a temporary name and renamed into place, so a seat reading at
 // the same moment sees the old list or the new one, never half of one.
-export const saveWorkSharing = (key, map, { home = homedir() } = {}) => {
+export const saveWorkSharing = (key, map, { home = homedir(), now = Date.now } = {}) => {
   const file = workSharingFile(key, home);
   mkdirSync(workSharingDir(home), { recursive: true, mode: 0o700 });
   chmodSync(workSharingDir(home), 0o700);
   const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify(onlyModes(map)), { encoding: 'utf8', mode: 0o600 });
+  writeFileSync(temporary, JSON.stringify({ savedAt: now(), modes: onlyModes(map) }), { encoding: 'utf8', mode: 0o600 });
   try {
     chmodSync(temporary, 0o600);
     renameSync(temporary, file);
@@ -443,10 +514,19 @@ export const saveWorkSharing = (key, map, { home = homedir() } = {}) => {
   }
 };
 
-export const loadWorkSharing = (key, { home = homedir() } = {}) => {
+export const loadWorkSharing = (key, { home = homedir(), now = Date.now, leaseMs = WORK_SHARING_LEASE_MS } = {}) => {
   try {
-    return onlyModes(JSON.parse(readFileSync(workSharingFile(key, home), 'utf8')));
+    const saved = JSON.parse(readFileSync(workSharingFile(key, home), 'utf8'));
+    const age = now() - Number(saved?.savedAt);
+    // No confirmation, an old one, or one from the future: no sharing.
+    if (typeof saved?.savedAt !== 'number' || !(Math.abs(age) <= leaseMs)) return {};
+    return onlyModes(saved.modes);
   } catch {
     return {};
   }
+};
+
+/** Take a seat's list away. A missing list is fine; a bad key throws. */
+export const clearWorkSharing = (key, { home = homedir() } = {}) => {
+  rmSync(workSharingFile(key, home), { force: true });
 };

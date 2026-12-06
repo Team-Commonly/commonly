@@ -286,6 +286,20 @@ describe('the same check, run without blocking', () => {
     expect(findings).toEqual([expect.objectContaining({ key: expect.stringMatching(/no time left/) })]);
   });
 
+  // The caller resolves git to an absolute path; a bare name would follow PATH,
+  // which can hold a relative entry that finds a program in the workspace.
+  test('runs the git it is given, never git by name', async () => {
+    const dir = repo();
+    const files = new Set();
+    const run = async (file, argv, options) => {
+      files.add(file);
+      const result = spawnSync('git', argv, options);
+      return { status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr };
+    };
+    expect(await codeRunningGitSetupAsync(dir, { env: ENV, run, git: '/opt/resolved/git' })).toEqual([]);
+    expect([...files]).toEqual(['/opt/resolved/git']);
+  });
+
   test('a git that stops answering after the repository is found still refuses, not skips the submodules', async () => {
     const top = repo('top');
     embed(top);

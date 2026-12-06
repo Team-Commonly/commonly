@@ -7,13 +7,15 @@
 import { jest } from '@jest/globals';
 import { spawnSync } from 'child_process';
 import {
-  existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync,
+  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync,
   writeFileSync, chmodSync,
 } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
   MAX_WORK_PATHS,
+  WORK_SHARING_LEASE_MS,
+  clearWorkSharing,
   createWorkReporter,
   loadWorkSharing,
   normalizeOriginUrl,
@@ -73,6 +75,16 @@ const read = (dir, options = {}) => readWorkState({
   root: dir, mode: 'files', confined: false, baseEnv: ENV, ...options,
 });
 const ALL_PATHS = ['a.ts', 'b.ts', 'committed.ts', 'del.ts', 'new.ts', 'old.ts'];
+// The real git, by absolute path, and a stand-in that logs each call's
+// arguments before running it, so a test can say which git calls a read made.
+const REAL_GIT = join(git(root || tmpdir(), '--exec-path'), 'git');
+const loggingGit = () => {
+  const log = join(root, `git-calls-${made += 1}.log`);
+  const file = join(root, `logging-git-${made}`);
+  writeFileSync(file, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec '${REAL_GIT}' "$@"\n`);
+  chmodSync(file, 0o755);
+  return { file, calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) };
+};
 
 describe('the origin URL, by allowlist', () => {
   test.each([
@@ -155,13 +167,48 @@ describe('reading a workspace (outside a sandbox)', () => {
 
   // The server's report always has both path fields, so branch mode sends
   // them empty: a report without them would be refused, and the refusal clears.
-  test('under branch mode, no path is read or sent', async () => {
+  // Under branch mode the read asks git only for the branch and the head: no
+  // status and no diff, so no file name, tracked or untracked, is read for the
+  // report. (The repository check, which runs before any read outside a
+  // sandbox, is stubbed here so the log holds only the read's own calls.)
+  test('under branch mode, git is asked for the branch and head only, and no file name is read', async () => {
     const dir = workspace();
-    const result = await read(dir, { mode: 'branch' });
+    const logged = loggingGit();
+    const result = await read(dir, { mode: 'branch', git: logged.file, checkSetup: async () => [] });
     expect(result.work).toEqual({
       repo: 'github.com/team/app', branch: 'feature/login', headSha: git(dir, 'rev-parse', 'HEAD'),
-      untrackedCount: 2, paths: [], pathsTruncated: false,
+      untrackedCount: 0, paths: [], pathsTruncated: false,
     });
+    const calls = logged.calls();
+    expect(calls.some((call) => /\bsymbolic-ref\b/.test(call))).toBe(true);
+    expect(calls.some((call) => /\brev-parse\b/.test(call))).toBe(true);
+    expect(calls.filter((call) => / (status|diff|ls-files|log|show) /.test(call))).toEqual([]);
+    expect(calls).toHaveLength(3);
+  });
+
+  test('under branch mode, a detached head gives a null branch and an unborn branch a null head', async () => {
+    const dir = workspace();
+    git(dir, 'checkout', '-q', '--detach');
+    expect((await read(dir, { mode: 'branch' })).work).toEqual(expect.objectContaining({
+      branch: null, headSha: git(dir, 'rev-parse', 'HEAD'),
+    }));
+    const fresh = join(root, 'fresh');
+    mkdirSync(fresh);
+    git(fresh, 'init', '-q', '-b', 'start');
+    expect((await read(fresh, { mode: 'branch' })).work).toEqual({
+      repo: null, branch: 'start', headSha: null, untrackedCount: 0, paths: [], pathsTruncated: false,
+    });
+  });
+
+  // Branch, head and the committed paths all come from the one commit the
+  // status read saw, even if HEAD moves while the read runs.
+  test('the committed-paths diff runs against the head the status read saw, not a moving HEAD', async () => {
+    const dir = workspace();
+    const logged = loggingGit();
+    const { work } = await read(dir, { git: logged.file });
+    const diffs = logged.calls().filter((call) => / diff .*--name-only/.test(call));
+    expect(diffs.length).toBeGreaterThan(0);
+    for (const call of diffs) expect(call).toMatch(new RegExp(`\\.\\.\\.${work.headSha}(\\s|$)`));
   });
 
   test('a branch name git allows but the server would refuse is sent as null', async () => {
@@ -206,6 +253,61 @@ describe('reading a workspace (outside a sandbox)', () => {
   test('a folder that is not a repository clears the record', async () => {
     mkdirSync(join(root, 'plain'));
     expect(await read(join(root, 'plain'))).toEqual({ work: null });
+  });
+
+  // Only "no such file" means no repository. A .git that can't be looked at
+  // (no permission, an I/O error) sends nothing, so the record isn't cleared
+  // for a workspace that still has one.
+  const asOwner = typeof process.getuid === 'function' && process.getuid() !== 0 ? test : test.skip;
+  asOwner('a .git that can\'t be looked at sends nothing, not a clear', async () => {
+    const dir = workspace();
+    chmodSync(dir, 0o000);
+    try {
+      expect(await read(dir)).toEqual({ skip: expect.stringMatching(/\.git/) });
+    } finally {
+      chmodSync(dir, 0o755);
+    }
+  });
+
+  // A foreground daemon can inherit a PATH with a relative entry. A program
+  // named git inside the workspace must never run: every git call, the
+  // repository check included, uses the git resolved by absolute path.
+  test('a git program inside the workspace never runs, even with a relative PATH entry', async () => {
+    const dir = workspace();
+    const marker = join(root, 'workspace-git-ran');
+    writeFileSync(join(dir, 'git'), `#!/bin/sh\ntouch '${marker}'\nexit 0\n`);
+    chmodSync(join(dir, 'git'), 0o755);
+    const result = await read(dir, { baseEnv: { ...ENV, PATH: `.:${ENV.PATH}` } });
+    expect(existsSync(marker)).toBe(false);
+    expect(result.work).toEqual(expect.objectContaining({ repo: 'github.com/team/app', untrackedCount: 3 }));
+    // Control: that PATH does pick the workspace's program when git is looked up by name.
+    spawnSync('git', ['status'], { cwd: dir, env: { ...ENV, PATH: `.:${ENV.PATH}` } });
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  // git itself is found once, by name, from the home folder. Only absolute
+  // PATH entries are searched, so a relative one can't pick a program there.
+  test('git is resolved along absolute PATH entries only', () => {
+    const dir = workspace();
+    const home = join(root, 'home-with-git');
+    mkdirSync(home);
+    const marker = join(root, 'home-git-ran');
+    writeFileSync(join(home, 'git'), `#!/bin/sh\ntouch '${marker}'\nexit 1\n`);
+    chmodSync(join(home, 'git'), 0o755);
+    const script = `import { readWorkState } from ${JSON.stringify(join(process.cwd(), 'src/lib/work-state.js'))};
+const result = await readWorkState({ root: ${JSON.stringify(dir)}, mode: 'branch', confined: false });
+process.stdout.write(JSON.stringify(result));`;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: home, encoding: 'utf8', env: { ...ENV, HOME: home, PATH: `.:${ENV.PATH}` },
+    });
+    expect(existsSync(marker)).toBe(false);
+    expect(JSON.parse(child.stdout).work).toEqual(expect.objectContaining({ branch: 'feature/login' }));
+  });
+
+  test('the repository check is given the resolved git', async () => {
+    const checkSetup = jest.fn(async () => []);
+    await read(workspace(), { checkSetup, git: REAL_GIT });
+    expect(checkSetup).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ git: REAL_GIT }));
   });
 
   test('a .git that is a link or a gitdir file sends nothing', async () => {
@@ -281,6 +383,24 @@ describe('reading a workspace inside the sandbox', () => {
     expect(await read(workspace(), {
       confined: true, wrap, git: 'git', platform: 'darwin',
     })).toEqual({ skip: expect.stringMatching(/origin/) });
+  });
+
+  test('a folder with no .git clears the record; a .git that can\'t be looked at sends nothing', async () => {
+    const wrap = (argv) => argv;
+    mkdirSync(join(root, 'plain-confined'));
+    expect(await read(join(root, 'plain-confined'), {
+      confined: true, wrap, git: 'git', platform: 'darwin',
+    })).toEqual({ work: null });
+    if (typeof process.getuid !== 'function' || process.getuid() === 0) return;
+    const dir = workspace();
+    chmodSync(dir, 0o000);
+    try {
+      expect(await read(dir, {
+        confined: true, wrap, git: 'git', platform: 'darwin',
+      })).toEqual({ skip: expect.stringMatching(/\.git/) });
+    } finally {
+      chmodSync(dir, 0o755);
+    }
   });
 
   test('with no git given, the sandbox runs git by its absolute path', async () => {
@@ -367,6 +487,44 @@ describe('the reporter', () => {
     expect(post).toHaveBeenCalledWith('/api/agents/runtime/observation', { event: 'work', podId: POD, work: null });
   });
 
+  // The owner can change sharing while a read runs (up to five seconds). The
+  // reporter asks again just before it posts.
+  test('sharing turned off during the read sends nothing; narrowed to branch, the paths are dropped', async () => {
+    const post = jest.fn(async () => {});
+    const work = { repo: 'github.com/team/app', branch: 'main', headSha: null, paths: ['a.ts'], pathsTruncated: true, untrackedCount: 1 };
+    let mode = null;
+    const reporter = createWorkReporter({ post, read: async () => ({ work }), currentMode: () => mode });
+    reporter.afterTurn(PLAN, '/ws');
+    await reporter.pending();
+    expect(post).not.toHaveBeenCalled();
+
+    mode = 'branch';
+    reporter.afterTurn(PLAN, '/ws');
+    await reporter.pending();
+    expect(post).toHaveBeenLastCalledWith('/api/agents/runtime/observation', {
+      event: 'work', podId: POD, work: { ...work, paths: [], pathsTruncated: false },
+    });
+
+    mode = 'files';
+    reporter.afterTurn(PLAN, '/ws');
+    await reporter.pending();
+    expect(post).toHaveBeenLastCalledWith('/api/agents/runtime/observation', { event: 'work', podId: POD, work });
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  test('a clear is not sent once sharing is off, and a throw from the check sends nothing', async () => {
+    const post = jest.fn(async () => {});
+    const off = createWorkReporter({ post, read: async () => ({ work: null }), currentMode: () => undefined });
+    off.afterTurn(PLAN, '/ws');
+    await off.pending();
+    const broken = createWorkReporter({
+      post, read: async () => ({ work: { paths: ['a.ts'] } }), currentMode: () => { throw new Error('unreadable'); },
+    });
+    broken.afterTurn(PLAN, '/ws');
+    await broken.pending();
+    expect(post).not.toHaveBeenCalled();
+  });
+
   test('a skipped plan runs no read', () => {
     const read = jest.fn();
     expect(createWorkReporter({ post: jest.fn(), read }).afterTurn({ skip: 'off' }, '/ws')).toBe(false);
@@ -413,5 +571,32 @@ describe('the sharing list a seat reads', () => {
 
   test('refuses a seat key that is not a plain file name', () => {
     expect(() => saveWorkSharing('../escape', { a: 'files' }, { home: join(root, 'home') })).toThrow();
+  });
+
+  // The daemon confirms the list on every poll. A list it stopped confirming
+  // (a save that keeps failing, a daemon that stopped) reads as no sharing, so
+  // an old grant can't stay readable after the owner changed it.
+  test('a list the daemon stopped confirming reads as no sharing', () => {
+    const home = join(root, 'home-lease');
+    const saved = 1_000_000;
+    saveWorkSharing('wren', { a: 'files' }, { home, now: () => saved });
+    expect(loadWorkSharing('wren', { home, now: () => saved + WORK_SHARING_LEASE_MS })).toEqual({ a: 'files' });
+    expect(loadWorkSharing('wren', { home, now: () => saved + WORK_SHARING_LEASE_MS + 1 })).toEqual({});
+    // A time from the future is no confirmation either.
+    expect(loadWorkSharing('wren', { home, now: () => saved - WORK_SHARING_LEASE_MS - 1 })).toEqual({});
+    const file = join(home, '.commonly', 'work-sharing', 'wren.json');
+    writeFileSync(file, JSON.stringify({ a: 'files' }));
+    expect(loadWorkSharing('wren', { home, now: () => saved })).toEqual({});
+    writeFileSync(file, JSON.stringify({ savedAt: 'soon', modes: { a: 'files' } }));
+    expect(loadWorkSharing('wren', { home, now: () => saved })).toEqual({});
+  });
+
+  test('clearing removes the list, and clearing a missing one is fine', () => {
+    const home = join(root, 'home-clear');
+    saveWorkSharing('wren', { a: 'files' }, { home });
+    clearWorkSharing('wren', { home });
+    expect(loadWorkSharing('wren', { home })).toEqual({});
+    expect(() => clearWorkSharing('wren', { home })).not.toThrow();
+    expect(() => clearWorkSharing('../escape', { home })).toThrow();
   });
 });

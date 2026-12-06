@@ -274,9 +274,11 @@ export const codeRunningGitSetup = (workspace, { run = spawnSync, env = process.
  * check fits inside `deadline` (an epoch ms). A call left with no time gets no
  * answer, which the steps read as git not saying, so the check reports a
  * finding instead of passing. Never cached: every call asks git again.
+ * `git` is the binary to run; callers pass the one they resolved by absolute
+ * path, since a bare name follows PATH, which can hold a relative entry.
  */
 export const codeRunningGitSetupAsync = async (workspace, {
-  run = execFileRun, env = process.env, deadline = Infinity, now = Date.now,
+  run = execFileRun, env = process.env, deadline = Infinity, now = Date.now, git = 'git',
 } = {}) => {
   const { findings, steps } = runInspection(workspace, env);
   let next = steps.next();
@@ -285,7 +287,7 @@ export const codeRunningGitSetupAsync = async (workspace, {
     const left = Math.min(GIT_CALL_TIMEOUT_MS, deadline - now());
     const result = left > 0
       // eslint-disable-next-line no-await-in-loop
-      ? await run('git', argv, {
+      ? await run(git, argv, {
         cwd, env: callEnv, encoding: 'utf8', timeout: Math.ceil(left), maxBuffer: MAX_GIT_OUTPUT, windowsHide: true,
       })
       : { status: null, signal: null, stdout: '', stderr: '', error: new Error('no time left for git to answer') };

@@ -2441,6 +2441,12 @@ export const performRun = ({
     ? createWorkReporter({
       post: (path, body) => runtimeReportClient.post(path, body),
       log,
+      // Asked again just before the post: the owner may have changed sharing
+      // while the read ran.
+      currentMode: (podId) => {
+        const sharing = readWorkSharing() || {};
+        return Object.prototype.hasOwnProperty.call(sharing, podId) ? sharing[podId] : null;
+      },
       ...(readWorkStateImpl ? { read: readWorkStateImpl } : {}),
     }) : null;
   const reportWorkAfterTurn = ({ placement, event, eventPodId }) => {
