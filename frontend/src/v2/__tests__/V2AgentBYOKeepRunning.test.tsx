@@ -51,10 +51,12 @@ const API = getApiBaseUrl().replace(/\/+$/, '');
 let machines = [];
 let connected = false;
 
-const issue = async (buttonName = /^Get my connect command/) => {
-  axios.post
-    .mockResolvedValueOnce({ data: { ok: true } })
-    .mockResolvedValueOnce({ data: { token: 'cm_agent_test_token' } });
+const issue = async (buttonName = /^Get my connect command/, { queue = true } = {}) => {
+  if (queue) {
+    axios.post
+      .mockResolvedValueOnce({ data: { ok: true } })
+      .mockResolvedValueOnce({ data: { token: 'cm_agent_test_token' } });
+  }
   render(
     <AuthContext.Provider value={authValue}>
       <MemoryRouter><V2AgentBYO /></MemoryRouter>
@@ -150,6 +152,74 @@ describe('Keep it running on this computer', () => {
     await issue();
     await goGreen();
     expect(screen.queryByTestId('byo-keep-running')).toBeNull();
+  });
+
+  // The block's own instructions end on the page: copy, run, and the computer
+  // shows up without a reload, so the block goes and "On my computer" appears.
+  const arrive = async () => {
+    machines = [{ id: 'm1', machineId: 'mach-a', name: 'Sam’s MacBook', status: 'online', agentStates: [] }];
+    for (let i = 0; i < 3; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await act(async () => { jest.advanceTimersByTime(5000); });
+      // eslint-disable-next-line no-await-in-loop
+      await act(async () => { await Promise.resolve(); });
+    }
+  };
+
+  test('copying the line watches for the computer: the block says so, then goes once it arrives', async () => {
+    jest.useFakeTimers();
+    setUserAgent(MAC);
+    await issue();
+    await goGreen();
+    const block = screen.getByTestId('byo-keep-running');
+    await act(async () => { fireEvent.click(within(block).getByRole('button', { name: 'Copy' })); });
+    expect(within(block).getByTestId('byo-keep-running-watch')).toHaveTextContent('Waiting for your computer');
+    await arrive();
+    expect(screen.queryByTestId('byo-keep-running')).toBeNull();
+    expect(screen.getByTestId('byo-result-on-my-computer')).toBeInTheDocument();
+  });
+
+  test('a hand copy of the line, when the clipboard is refused, watches too', async () => {
+    jest.useFakeTimers();
+    setUserAgent(MAC);
+    await issue();
+    await goGreen();
+    const block = screen.getByTestId('byo-keep-running');
+    await act(async () => { fireEvent.copy(block.querySelector('pre')); });
+    expect(within(block).getByTestId('byo-keep-running-watch')).toHaveTextContent('Waiting for your computer');
+    await arrive();
+    expect(screen.queryByTestId('byo-keep-running')).toBeNull();
+  });
+
+  test('the block coming into view mints the setup code, and its line carries it, as the Add-a-computer line does', async () => {
+    jest.useFakeTimers();
+    setUserAgent(MAC);
+    const CODE = 'Ab3_dE9-xY2zQw7K';
+    const StockObserver = global.IntersectionObserver;
+    // A browser in which only the keep-running block is in view: the
+    // add-a-computer block sits in a closed fold on the result page.
+    global.IntersectionObserver = class {
+      constructor(callback) { this.callback = callback; }
+      observe(el) {
+        this.callback([{ isIntersecting: el.getAttribute('data-testid') === 'byo-keep-running', target: el }], this);
+      }
+      unobserve() {}
+      disconnect() {}
+    };
+    axios.post.mockImplementation((url) => {
+      if (url === '/api/machines/setup-code') return Promise.resolve({ data: { code: CODE } });
+      if (url.endsWith('/runtime-tokens')) return Promise.resolve({ data: { token: 'cm_agent_test_token' } });
+      return Promise.resolve({ data: { ok: true } });
+    });
+    try {
+      await issue(/^Get my connect command/, { queue: false });
+      await goGreen();
+      const line = screen.getByTestId('byo-keep-running').querySelector('pre').textContent;
+      expect(line).toContain(`--code ${CODE}`);
+    } finally {
+      global.IntersectionObserver = StockObserver;
+      axios.post.mockReset();
+    }
   });
 
   test('zh-CN reads in Chinese', async () => {

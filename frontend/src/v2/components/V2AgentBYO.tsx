@@ -672,6 +672,8 @@ const V2AgentBYO: React.FC = () => {
   const [machinesRead, setMachinesRead] = useState(false);
   // The add-a-computer block, while it is in the page.
   const [addComputerEl, setAddComputerEl] = useState<HTMLDivElement | null>(null);
+  // F642: the keep-running block, which carries the same line on the result page.
+  const [keepRunningEl, setKeepRunningEl] = useState<HTMLDivElement | null>(null);
   const [setupReport, setSetupReport] = useState<SetupReport | null>(null);
   // The watch run, counted at the copy itself. A report read from an earlier
   // run that lands before its effect is cleaned up checks this and writes
@@ -1076,11 +1078,14 @@ const V2AgentBYO: React.FC = () => {
   // or a computer added again after its key was revoked). The server keeps one code per
   // person for a day, so a reload keeps the line. A refusal (an instance
   // without Postgres answers 503), an error, or a browser without
-  // IntersectionObserver keeps the plain line.
+  // IntersectionObserver keeps the plain line. F642: the keep-running block
+  // leads the result page with the same line while the add-a-computer block
+  // sits in a closed fold, so either one coming into view mints.
   useEffect(() => {
     // isConnected: the commit that reads a computer can remove the block in the
     // same pass, leaving this render the element it just unmounted.
-    if (!machinesRead || !addComputerEl?.isConnected || setupCodeAskedRef.current) return undefined;
+    const targets = [addComputerEl, keepRunningEl].filter((el): el is HTMLDivElement => Boolean(el?.isConnected));
+    if (!machinesRead || targets.length === 0 || setupCodeAskedRef.current) return undefined;
     if (typeof IntersectionObserver === 'undefined') return undefined;
     const observer = new IntersectionObserver((entries) => {
       if (setupCodeAskedRef.current || !entries.some((entry) => entry.isIntersecting)) return;
@@ -1092,9 +1097,9 @@ const V2AgentBYO: React.FC = () => {
         })
         .catch(() => { /* the plain line */ });
     }, { rootMargin: '200px 0px' });
-    observer.observe(addComputerEl);
+    targets.forEach((el) => observer.observe(el));
     return () => observer.disconnect();
-  }, [api, machinesRead, addComputerEl]);
+  }, [api, machinesRead, addComputerEl, keepRunningEl]);
 
   // F693: while the watch runs, read what setup reported against the copied
   // line's code. The code lasts a day, so an earlier run's stages are still on
@@ -2055,13 +2060,12 @@ const V2AgentBYO: React.FC = () => {
       if (key === 'claude') byoStep('mcp-command-copied', 'mcp-claude');
       else if (key === 'cursor') byoStep('mcp-command-copied', 'mcp-cursor');
       else if (key === 'listen') byoStep('cli-command-copied', 'listen');
-      else if (key === 'daemon-setup') {
+      // F642: the keep-running line is the add-a-computer line, so its copy
+      // starts the same watch, and the page shows the computer once it connects.
+      else if (key === 'daemon-setup' || key === 'keep-running') {
         byoStep('daemon-command-copied', 'daemon');
         startSetupWatch();
       }
-      // F642: the keep-running command carries no setup code, so it starts no
-      // setup watch; the machines list shows the computer once it connects.
-      else if (key === 'keep-running') byoStep('daemon-command-copied', 'daemon');
       else if (key === 'tok') byoStep('token-copied', 'token');
     } catch {
       // Clipboard may be unavailable (non-HTTPS, sandbox); user can select manually.
@@ -2212,6 +2216,23 @@ const V2AgentBYO: React.FC = () => {
     })
     : daemonCommand, setupCode);
   const setupReportText = setupReportKey(setupReport);
+  // While a copied setup line is being watched: what setup reported, else
+  // waiting, else what usually stops it. The add-a-computer block and the
+  // keep-running block (F642) carry the same line, so they say the same thing;
+  // each in its own block's note style.
+  const setupWatchLine = (testId: string, className: string) => (setupWatch === 'off' ? null : (
+    <p className={className} data-testid={testId} role="status">
+      {/* What setup reported wins over the generic lines: it says where it is. */}
+      {setupReportText && t(setupReportText)}
+      {!setupReportText && setupWatch !== 'quiet' && t('agentByo.addComputer.watching')}
+      {!setupReportText && setupWatch === 'quiet' && machinesNeedUpdate && t('agentByo.addComputer.quietUpdate')}
+      {!setupReportText && setupWatch === 'quiet' && !machinesNeedUpdate && (
+        <Trans i18nKey="agentByo.addComputer.quiet" components={{ cmd: <code /> }} />
+      )}
+    </p>
+  ));
+  const addComputerWatchLine = setupWatchLine('byo-add-computer-watch', 'v2-byo__hint');
+  const keepRunningWatchLine = setupWatchLine('byo-keep-running-watch', 'v2-byo__listen-note');
   const addComputerBlock = machines.length === 0 || machinesNeedUpdate || machineRevokedWithReason ? (
     <div className="v2-byo__add-computer" data-testid="byo-add-computer" ref={setAddComputerEl}>
       <span className="v2-byo__label">{t(machinesNeedUpdate ? 'agentByo.addComputer.updateTitle' : 'agentByo.addComputer.title')}</span>
@@ -2272,17 +2293,7 @@ const V2AgentBYO: React.FC = () => {
         </p>
       )}
       <p className="v2-byo__hint">{t(machinesNeedUpdate ? 'agentByo.addComputer.afterUpdate' : 'agentByo.addComputer.after')}</p>
-      {setupWatch !== 'off' && (
-        <p className="v2-byo__hint" data-testid="byo-add-computer-watch" role="status">
-          {/* What setup reported wins over the generic lines: it says where it is. */}
-          {setupReportText && t(setupReportText)}
-          {!setupReportText && setupWatch !== 'quiet' && t('agentByo.addComputer.watching')}
-          {!setupReportText && setupWatch === 'quiet' && machinesNeedUpdate && t('agentByo.addComputer.quietUpdate')}
-          {!setupReportText && setupWatch === 'quiet' && !machinesNeedUpdate && (
-            <Trans i18nKey="agentByo.addComputer.quiet" components={{ cmd: <code /> }} />
-          )}
-        </p>
-      )}
+      {addComputerWatchLine}
       {/* Setup is where people stop, so the way to ask for help sits here. */}
       <p className="v2-byo__hint" data-testid="byo-discord-help">
         <Trans
@@ -3106,21 +3117,28 @@ const V2AgentBYO: React.FC = () => {
           <h2>{t('agentByo.result.heading')} <code>{issued.agentName}</code></h2>
 
           {showKeepRunning && (
-            <div className="v2-byo__snippet" data-testid="byo-keep-running">
+            <div className="v2-byo__snippet" data-testid="byo-keep-running" ref={setKeepRunningEl}>
               <h3 className="v2-byo__snippet-head">{t('agentByo.keepRunning.title')}</h3>
               <p className="v2-byo__needs">
                 {t(setupOs === 'windows' ? 'agentByo.keepRunning.bodyWindows' : 'agentByo.keepRunning.body', { name: issued.agentName })}
               </p>
-              <div className="v2-byo__command">
-                <pre className="v2-byo__pre">{daemonCommand}</pre>
+              {/* The add-a-computer line itself (no computer on file, so nothing
+                  revoked): it carries the setup code once one is minted, and a
+                  copy, by button or by hand, starts the same watch. */}
+              <div
+                className="v2-byo__command"
+                onCopy={() => { byoStep('daemon-command-copied', 'daemon'); startSetupWatch(); }}
+              >
+                <pre className="v2-byo__pre">{addComputerCommand}</pre>
                 <button
                   type="button"
-                  onClick={() => copy('keep-running', daemonCommand)}
+                  onClick={() => copy('keep-running', addComputerCommand)}
                   className="v2-byo__copy"
                 >
                   {copied === 'keep-running' ? t('agentByo.actions.copied') : t('agentByo.actions.copy')}
                 </button>
               </div>
+              {keepRunningWatchLine}
             </div>
           )}
 

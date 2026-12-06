@@ -114,6 +114,35 @@ test.each([
   expect(onAnswered).not.toHaveBeenCalled();
 });
 
+// NO_REPLY closes the turn's own output, not the answer: an agent that posted
+// through its tool and then said NO_REPLY did answer the person.
+test('an answer posted through the agent\'s tool, then NO_REPLY, is an answer', async () => {
+  const onAnswered = jest.fn();
+  let spawned = false;
+  const get = jest.fn(async (route) => {
+    if (!route.endsWith('/messages')) return { events: [makeEvent()], inboxCount: 1 };
+    return { messages: spawned ? [{ _id: 'm-tool', isBot: true, self: true, content: 'hello back' }] : [] };
+  });
+  const post = jest.fn(async () => ({}));
+  createClient.mockReturnValue({ get, post });
+  const { stop } = performRun({
+    instanceUrl: 'http://localhost:5000',
+    token: 'cm_agent_test',
+    adapter: {
+      name: 'stub',
+      detect: stubAdapter.detect,
+      spawn: jest.fn(async () => { spawned = true; return { text: 'NO_REPLY' }; }),
+    },
+    agentName: 'my-stub',
+    setTimeoutImpl: noopTimeout,
+    onAnswered,
+  });
+  await drain();
+  stop();
+  expect(post.mock.calls.filter(([route]) => route === '/api/agents/runtime/pods/pod-abc/messages')).toEqual([]);
+  expect(onAnswered).toHaveBeenCalledTimes(1);
+});
+
 test('a notice that throws never fails the turn: the reply stands and the event is acked', async () => {
   const onAnswered = jest.fn(() => { throw new Error('notice broke'); });
   const posts = await turn(makeEvent(), 'hello back', onAnswered);
