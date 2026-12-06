@@ -453,6 +453,93 @@ describe('BYO on-my-computer mode', () => {
     expect(screen.queryByText(/Couldn.t check existing agent names/)).not.toBeInTheDocument();
   });
 
+  // A computer removed while the page is open, with nothing else offered: the
+  // page falls back to Bring your own, never an empty computer picker with no
+  // way out (CodeRabbit on #4448).
+  test('the only computer removed while machine mode is open falls back to Bring your own', async () => {
+    mockGet();
+    const listOk = axios.get.getMockImplementation();
+    let machineList = [machineRow];
+    let machineReads = 0;
+    axios.get.mockImplementation((url) => {
+      if (url === '/api/pods') {
+        return Promise.resolve({ data: [
+          { _id: 'p1', name: 'Workspace', type: 'chat', createdBy: { _id: 'u1' } },
+          { _id: 'p2', name: 'Launch', type: 'chat', createdBy: { _id: 'u1' } },
+        ] });
+      }
+      if (url === '/api/machines') {
+        machineReads += 1;
+        return Promise.resolve({ data: { machines: machineList, offlineAfterMs: 90000 } });
+      }
+      return listOk(url);
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('byo-mode-machine')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('byo-mode-machine'));
+    expect(screen.getByTestId('byo-machine-select')).toBeInTheDocument();
+
+    machineList = [];
+    const before = machineReads;
+    fireEvent.change(screen.getByRole('combobox', { name: /pod it joins/i }), { target: { value: 'p2' } });
+    await waitFor(() => expect(machineReads).toBe(before + 1));
+
+    await waitFor(() => expect(screen.queryByTestId('byo-machine-select')).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /^Get my connect command/ })).toBeInTheDocument();
+    expect(screen.getByTestId('byo-add-computer')).toBeInTheDocument();
+  });
+
+  // "Install anyway" while a name lookup is out: the click is refused before
+  // anything changes, so the notice stays and nothing is filed. Once the lookup
+  // answers, Install anyway places the typed name (CodeRabbit on #4448).
+  test('Install anyway waits for a name lookup that is out, and the notice stays', async () => {
+    mockGet();
+    const listOk = axios.get.getMockImplementation();
+    let holdLookups = false;
+    let answerName;
+    axios.get.mockImplementation((url) => {
+      if (url.startsWith('/api/registry/agents/next-free-name?') && holdLookups) {
+        return new Promise((resolve) => { answerName = resolve; });
+      }
+      return listOk(url);
+    });
+    const narrowing = {
+      code: 'outsider_grant_runtime_narrowed',
+      losesWrites: [{ podId: 'hq', name: 'Team HQ' }],
+      hiddenLosesWritesCount: 0,
+      targetWritable: true,
+    };
+    axios.post.mockImplementation((url, body) => {
+      if (url === '/api/registry/install' && !body.confirmNarrowing) {
+        return Promise.reject({ response: { status: 409, data: { code: 'outsider_grant_narrowing_confirm_required', narrowing } } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('byo-mode-machine')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('byo-mode-machine'));
+    fireEvent.change(screen.getByPlaceholderText('my-mcp-agent'), { target: { value: 'review-bot' } });
+    await waitFor(() => expect(screen.getByText('Add to this computer')).toBeEnabled());
+    fireEvent.click(screen.getByText('Add to this computer'));
+    expect(await screen.findByTestId('byo-narrowing-pods')).toHaveTextContent('Team HQ');
+
+    // A new adapter asks for names again; hold that lookup.
+    holdLookups = true;
+    fireEvent.change(screen.getByTestId('byo-adapter-select'), { target: { value: 'codex' } });
+    await waitFor(() => expect(answerName).toBeDefined());
+    const posted = axios.post.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Install anyway' }));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByTestId('byo-narrowing-pods')).toBeInTheDocument();
+    expect(axios.post.mock.calls.slice(posted)).toEqual([]);
+
+    await act(async () => { answerName({ data: { name: 'review-bot' } }); });
+    fireEvent.click(screen.getByRole('button', { name: 'Install anyway' }));
+    await waitFor(() => expect(axios.post.mock.calls.some(([u]) => u === '/api/agent-binding/request')).toBe(true));
+    expect(axios.post.mock.calls.filter(([u]) => u === '/api/registry/install').at(-1)[1])
+      .toMatchObject({ agentName: 'review-bot', confirmNarrowing: true });
+  });
+
   // F164: a placement an outside-writable grant would narrow is answered 409
   // first; no placement request is filed until "Install anyway".
   test('an install that would narrow its writes warns first and files no placement until confirmed', async () => {

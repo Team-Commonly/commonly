@@ -333,6 +333,48 @@ describe('Keep an agent running on this computer', () => {
     expect(screen.getByTestId('byo-keep-running')).toBeInTheDocument();
   });
 
+  // The setup watch can publish a computer while a pod change's read is out.
+  // That read began before the computer arrived, so its empty answer is older
+  // than the list the watch wrote and can't put "no computer" back.
+  test('a pod change read that answers empty after the setup watch found a computer keeps the computer', async () => {
+    jest.useFakeTimers();
+    setUserAgent(MAC);
+    const listOk = axios.get.getMockImplementation();
+    let machineReads = 0;
+    let answerPodRead;
+    axios.get.mockImplementation((url) => {
+      if (url === '/api/pods') {
+        return Promise.resolve({ data: [
+          { _id: 'p1', name: 'Workspace', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } },
+          { _id: 'p2', name: 'Launch', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } },
+        ] });
+      }
+      if (url === '/api/machines') {
+        machineReads += 1;
+        if (machineReads === 2) return new Promise((resolve) => { answerPodRead = resolve; });
+      }
+      return listOk(url);
+    });
+    render(
+      <AuthContext.Provider value={authValue}>
+        <MemoryRouter><V2AgentBYO /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    fireEvent.click(await screen.findByTestId('byo-mode-byo'));
+    await waitFor(() => expect(machineReads).toBe(1));
+    await act(async () => {
+      fireEvent.click(within(screen.getByTestId('byo-add-computer')).getByRole('button', { name: 'Copy' }));
+    });
+    fireEvent.change(screen.getByRole('combobox', { name: /pod it joins/i }), { target: { value: 'p2' } });
+    await waitFor(() => expect(machineReads).toBe(2));
+    await arrive();
+    expect(screen.getByTestId('byo-mode-machine')).toBeInTheDocument();
+
+    await act(async () => { answerPodRead({ data: { machines: [], offlineAfterMs: 90000 } }); });
+    expect(screen.getByTestId('byo-mode-machine')).toBeInTheDocument();
+    expect(screen.queryByTestId('byo-add-computer')).toBeNull();
+  });
+
   // The block's copy promises a NEW agent. On a reconnect link the page holds
   // the link's agent's name, so its On my computer asks for an unused name
   // instead of placing the agent the link names.

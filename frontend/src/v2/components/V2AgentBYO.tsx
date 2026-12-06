@@ -783,8 +783,15 @@ const V2AgentBYO: React.FC = () => {
   machinesNeedUpdateRef.current = machinesNeedUpdate;
   const machineOffered = placeableMachines.length > 0;
   const choosingMode = !choicesKnown || hostedOffered || machineOffered;
+  // A machine choice with no computer to place on falls back too: a computer
+  // removed while the page is open, or a machine link with none on file, would
+  // leave an empty picker and, with nothing else offered, no way back to Bring
+  // your own. It counts once the first reads have answered; a second instance
+  // waits on none, as before. A wrapper Reconnect places nothing, so it keeps
+  // its machine mode.
   const modeUnavailable = (chosenMode === 'hosted' && !hostedOffered)
-    || (chosenMode === 'machine' && Boolean(secondInstance) && !wrapperReconnect && !machineOffered);
+    || (chosenMode === 'machine' && !wrapperReconnect && !machineOffered
+      && (Boolean(secondInstance) || choicesKnown));
   const mode = modeUnavailable
     ? (choosingMode ? null : 'byo')
     : chosenMode ?? (choosingMode ? null : 'byo');
