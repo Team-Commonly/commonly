@@ -88,19 +88,31 @@ const TRAIL_WRITES: Array<[RegExp, number]> = [
   [/(?<![\w.])recordToolCallDecision\(/g, 2],
 ];
 
-/** Where a quoted string that opens at `from` closes, past escapes; -1 if it never does. */
+/**
+ * Where a quoted string that opens at `from` closes, past escapes; -1 if it
+ * never does. A ' or " string ends at its line, as in JS, so a stray
+ * apostrophe (a regex literal's, say) can't pair with a quote lines below.
+ */
 const closingQuote = (source: string, from: number): number => {
   for (let at = from + 1; at < source.length; at += 1) {
     if (source[at] === '\\') at += 1;
     else if (source[at] === source[from]) return at;
+    else if (source[at] === '\n' && source[from] !== '`') return -1;
   }
   return -1;
 };
 
-/** Each call's top-level arguments, as source text, and where the call starts. */
-export const callArguments = (source: string, call: RegExp): Array<{ at: number; args: string[] }> => (
+/**
+ * Each call's top-level arguments, as source text, and where the call starts.
+ * `complete` is false when the read never reached the call's closing paren:
+ * then `args` holds only the arguments before the part it couldn't read.
+ */
+export const callArguments = (
+  source: string, call: RegExp,
+): Array<{ at: number; args: string[]; complete: boolean }> => (
   Array.from(source.matchAll(call), (match) => {
     const args: string[] = [];
+    let complete = false;
     let depth = 0;
     let start = match.index! + match[0].length;
     for (let end = start; end < source.length; end += 1) {
@@ -121,13 +133,16 @@ export const callArguments = (source: string, call: RegExp): Array<{ at: number;
         depth += 1;
       } else if (depth === 0 && (char === ',' || ')]}'.includes(char))) {
         args.push(source.slice(start, end).replace(/\s+/g, ' ').trim());
-        if (char !== ',') break;
+        if (char !== ',') {
+          complete = true;
+          break;
+        }
         start = end + 1;
       } else if (')]}'.includes(char)) {
         depth -= 1;
       }
     }
-    return { at: match.index!, args };
+    return { at: match.index!, args, complete };
   })
 );
 
@@ -151,17 +166,25 @@ export const readCode = (
   if (!WHOLE_LITERAL.test(arg) && !KNOWN_CODE_EXPRESSIONS.has(`${file}: ${arg}`)) unknownExpressions.add(`${file}: ${arg}`);
 };
 
+/**
+ * Reads the code argument of every matching call. A call whose arguments
+ * don't read to the closing paren fails the scan rather than dropping the
+ * arguments after the part it couldn't read.
+ */
+export const readCalls = (
+  file: string, source: string, call: RegExp, argAt: number, codes: Set<string>, unknownExpressions: Set<string>,
+): void => callArguments(source, call).forEach(({ at, args, complete }) => {
+  if (!complete) unknownExpressions.add(`${file}: unparsed call on line ${source.slice(0, at).split('\n').length}`);
+  else if (args[argAt]) readCode(file, args[argAt], source.slice(0, at), codes, unknownExpressions);
+});
+
 const scan = () => {
   const codes = new Set<string>();
   const unknownExpressions = new Set<string>();
   backendSources('backend/services').concat(backendSources('backend/routes')).forEach((file) => {
     const source = read(file);
-    callArguments(source, THROWN).forEach(({ at, args }) => {
-      if (args[0]) readCode(file, args[0], source.slice(0, at), codes, unknownExpressions);
-    });
-    TRAIL_WRITES.forEach(([call, reasonAt]) => callArguments(source, call).forEach(({ at, args }) => {
-      if (args[reasonAt]) readCode(file, args[reasonAt], source.slice(0, at), codes, unknownExpressions);
-    }));
+    readCalls(file, source, THROWN, 0, codes, unknownExpressions);
+    TRAIL_WRITES.forEach(([call, reasonAt]) => readCalls(file, source, call, reasonAt, codes, unknownExpressions));
   });
   const add = (list: string[]) => list.forEach((code) => codes.add(code));
   // The code an approved call ends under when its write may have landed.
@@ -215,7 +238,7 @@ describe('every code a call can record has a trail label (F707)', () => {
   it('reads a mixed literal and expression as an expression, keeping its literals', () => {
     const source = "if (x) throw new RoomGrantError(revoked ? 'grant_revoked' : dynamicCode, 'refused', 403);";
     const [call] = callArguments(source, /new\s+RoomGrantError\(/g);
-    expect(call.args).toEqual(["revoked ? 'grant_revoked' : dynamicCode", "'refused'", '403']);
+    expect(call).toMatchObject({ args: ["revoked ? 'grant_revoked' : dynamicCode", "'refused'", '403'], complete: true });
     const found = new Set<string>();
     const unknown = new Set<string>();
     readCode('backend/services/example.ts', call.args[0], '', found, unknown);
@@ -223,6 +246,38 @@ describe('every code a call can record has a trail label (F707)', () => {
     expect(Array.from(unknown)).toEqual(["backend/services/example.ts: revoked ? 'grant_revoked' : dynamicCode"]);
     readCode('backend/services/example.ts', "'grant_revoked'", '', found, unknown);
     expect(unknown.size).toBe(1);
+  });
+
+  it('reads past a block comment, a line comment with an apostrophe, and an escaped quote', () => {
+    const source = [
+      'f(a, /* x, y */ b);',
+      "f(a, // it's a note, not a quote",
+      '  b, c);',
+      "f('it\\'s', b);",
+    ].join('\n');
+    expect(callArguments(source, /(?<![\w.])f\(/g).map(({ args, complete }) => ({ args, complete }))).toEqual([
+      { args: ['a', '/* x, y */ b'], complete: true },
+      { args: ['a', "// it's a note, not a quote b", 'c'], complete: true },
+      { args: ["'it\\'s'", 'b'], complete: true },
+    ]);
+  });
+
+  // A regex literal holding a quote is beyond this reader. It must fail the
+  // scan, not drop the arguments after it and pass.
+  it('fails the scan on a call it can\'t read to its closing paren', () => {
+    const source = "const z = 1;\nrecordCall(a, b, c, d, /'/.test(v) ? 'new_code' : 'broker_error');\nconst y = 2;\n";
+    const call = /(?<![\w.])recordCall\(/g;
+    expect(callArguments(source, call)).toEqual([{ at: 13, args: ['a', 'b', 'c', 'd'], complete: false }]);
+    const found = new Set<string>();
+    const unknown = new Set<string>();
+    readCalls('backend/services/example.ts', source, call, 4, found, unknown);
+    expect(Array.from(unknown)).toEqual(['backend/services/example.ts: unparsed call on line 2']);
+    expect(found.size).toBe(0);
+  });
+
+  it('never pairs a stray quote with one on a later line', () => {
+    const source = "function x() {\n  f(/'/.test(v), b);\n  // it's fine\n}\n";
+    expect(callArguments(source, /(?<![\w.])f\(/g)).toEqual([{ at: 17, args: [], complete: false }]);
   });
 
   it('reads a bare local from its nearest const above the call', () => {
