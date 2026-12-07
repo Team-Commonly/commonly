@@ -224,8 +224,8 @@ describe('acp adapter: registry and environment', () => {
 describe('acp adapter: the stderr it keeps', () => {
   const KEY = 'pk-live-SECRET-provider-value-0123456789';
   const WITHHELD = /^its stderr is withheld: it echoed a credential and ran past the last 100 characters/;
-  const collect = (credentials, chunks, tailChars = 100) => {
-    const log = stderrCollector(credentials, { tailChars, marker: '[m]' });
+  const collect = (credentials, chunks, tailChars = 100, marker = '[m]') => {
+    const log = stderrCollector(credentials, { tailChars, marker });
     for (const chunk of chunks) log.push(chunk);
     return log.text();
   };
@@ -234,8 +234,9 @@ describe('acp adapter: the stderr it keeps', () => {
     expect(collect([KEY], [`rejected ${KEY.slice(0, 15)}`, `${KEY.slice(15)} ${'x'.repeat(200)}`])).toMatch(WITHHELD);
   });
 
+  // The marker is the value itself, so replacing leaves the text unchanged.
   test('a value equal to the marker text still counts as an echo', () => {
-    expect(collect(['[redacted]'], [`[redacted]${'x'.repeat(200)}`])).toMatch(WITHHELD);
+    expect(collect(['[redacted]'], [`[redacted]${'x'.repeat(200)}`], 100, '[redacted]')).toMatch(WITHHELD);
   });
 
   test('a long stream that never echoed shows its last characters', () => {
