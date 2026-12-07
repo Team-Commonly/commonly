@@ -40,8 +40,11 @@ const V2InspectorWorkLine: React.FC<Props> = ({ work, agentLabel, labelFor, owns
   const summaryId = useId();
   if (!work) return null;
 
+  // An empty list that was cut short (every path too long to keep) still had
+  // changes, so it never reads as "no changed files".
   const files = work.paths
-    ? (work.paths.length === 0 ? t('inspector.workspace.work.noFiles')
+    ? (work.paths.length === 0
+      ? t(work.pathsTruncated ? 'inspector.workspace.work.filesUnlisted' : 'inspector.workspace.work.noFiles')
       : work.pathsTruncated ? t('inspector.workspace.work.filesAtLeast', { count: work.paths.length })
         : t('inspector.workspace.work.files', { count: work.paths.length }))
     : null;

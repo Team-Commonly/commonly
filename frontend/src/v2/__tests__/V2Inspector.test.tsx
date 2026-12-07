@@ -1,7 +1,7 @@
 /* eslint-disable react/display-name */
 import React from 'react';
 import {
-  fireEvent, render, screen, waitFor, within,
+  act, fireEvent, render, screen, waitFor, within,
 } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import V2Inspector, { INSPECTOR_OPEN_KEY, threadRowsFrom } from '../components/V2Inspector';
@@ -622,5 +622,28 @@ describe('V2Inspector: where agents are working', () => {
     unmount();
     renderInspector({ agentStates: [{ agentName: 'wren', instanceId: 'default', work: { paths: 'nope' } }] });
     expect(screen.queryByRole('button', { name: /is working$/ })).not.toBeInTheDocument();
+  });
+
+  // The server stops sending a record after 20 minutes. When no new read comes
+  // to replace it, the inspector drops it itself, and keeps a fresh one.
+  it('drops a record past 20 minutes without a new read, and keeps a fresh one', () => {
+    jest.useFakeTimers();
+    try {
+      const start = Date.parse('2026-12-06T10:00:00.000Z');
+      jest.setSystemTime(start);
+      renderInspector({ agentStates: [
+        { agentName: 'wren', instanceId: 'default', work: work({ receivedAt: new Date(start - 18 * 60_000).toISOString() }) },
+        { agentName: 'kai', instanceId: 'default', work: work({ receivedAt: new Date(start - 21 * 60_000).toISOString() }) },
+      ] });
+      expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Where Kai is working' })).not.toBeInTheDocument();
+
+      act(() => { jest.advanceTimersByTime(60_000); });
+      expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
+      act(() => { jest.advanceTimersByTime(2 * 60_000); });
+      expect(screen.queryByRole('button', { name: 'Where Wren is working' })).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

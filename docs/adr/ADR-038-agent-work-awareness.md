@@ -464,8 +464,17 @@ What the code settles that the sections above leave to it:
 settings; the line is `V2InspectorWorkLine` under each agent in the pod inspector, fed by the
 thread's `agent-states` read (`frontend/src/v2/utils/agentWork.ts` reads the record and shows nothing
 for a malformed one). What it settles:
-- A pod that can't carry work offers only Off. A save the server refuses says why, by its code, and
-  the 409 for a pod that isn't private leaves that pod at Off.
+- A pod that can't carry work offers only Off. A save the server refuses says why, by its code. The
+  409 for a pod that isn't private is refused before anything is stored, so the mode chosen earlier
+  stays stored (the read hides the work while the pod is public), and the control offers only Off,
+  which withdraws it.
+- A save whose outcome is unknown (the 409 for a reinstall, a 5xx, a lost connection) reads the
+  pod's row again. If that read fails too, the row shows no choice as stored: Off can still be sent,
+  and anything else asks first, as if from Off. A successful save takes the pod's eligibility from
+  the answer.
+- A consent write emits `agentWorkChanged` (the pod id only) to the pod's room, and the thread reads
+  the agent states again at once. Only the latest read applies, and a failed read drops the work
+  records it can't vouch for, keeping the agents.
 - The overlap sentence names files only to a viewer who owns one of the agents (§5). Everyone else
   sees a mark on the shared files, with words a screen reader reads. With two or more peers the
   record's paths are a union, so the sentence names the files and the peers, not which peer changed

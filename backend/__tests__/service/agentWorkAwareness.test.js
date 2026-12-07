@@ -23,7 +23,9 @@ jest.mock('../../middleware/auth', () => {
   mw.touchLastActive = () => {};
   return mw;
 });
-jest.mock('../../config/socket', () => ({ getIO: () => null }));
+const mockEmit = jest.fn();
+const mockTo = jest.fn(() => ({ emit: mockEmit }));
+jest.mock('../../config/socket', () => ({ getIO: () => ({ to: mockTo }) }));
 
 const express = require('express');
 const request = require('supertest');
@@ -154,6 +156,28 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       });
       expect(work.receivedAt).toBeTruthy();
       expect(work.podId).toBeUndefined();
+    });
+
+    // A narrowed or withdrawn record has to go from open views at once, not at
+    // their next minute's poll, so a consent write tells the pod to read again.
+    test('a consent write tells the pod\'s open views to read again, with no work in the event', async () => {
+      const { alice, claude, pod } = await team();
+      mockTo.mockClear();
+      mockEmit.mockClear();
+      expect((await share(alice, claude, pod, 'files')).status).toBe(200);
+      expect((await share(alice, claude, pod, 'off')).status).toBe(200);
+
+      expect(mockTo).toHaveBeenCalledWith(`pod_${pod._id}`);
+      expect(mockEmit.mock.calls).toEqual([
+        ['agentWorkChanged', { podId: String(pod._id) }],
+        ['agentWorkChanged', { podId: String(pod._id) }],
+      ]);
+
+      // A refused write stores nothing and announces nothing.
+      mockEmit.mockClear();
+      const outsider = await person('carol');
+      expect((await share(outsider, claude, pod, 'files')).status).toBe(403);
+      expect(mockEmit).not.toHaveBeenCalled();
     });
 
     test('a pod with no consent refuses the report and stores nothing', async () => {

@@ -68,6 +68,15 @@ describe('where an agent is working, in the pod inspector', () => {
     expect(screen.getByRole('button', { name: 'Where Wren is working' })).toHaveTextContent('team/app · feature/login · no changed files');
   });
 
+  // Every path was too long to keep, so the list came back empty but cut:
+  // there were changes, so it never reads as "no changed files".
+  it('an empty list that was cut short says the files aren\'t listed', async () => {
+    renderLine(record({ paths: [], pathsTruncated: true }));
+    const toggle = screen.getByRole('button', { name: 'Where Wren is working' });
+    expect(toggle).toHaveTextContent('team/app · feature/login · files not listed');
+    expect(toggle).not.toHaveTextContent('no changed files');
+  });
+
   it('leaves out a repo or a branch it does not have', () => {
     renderLine(record({ repo: null, branch: null }));
     expect(screen.getByRole('button', { name: 'Where Wren is working' })).toHaveTextContent(/^2 files$/);
@@ -142,6 +151,27 @@ describe('where an agent is working, in the pod inspector', () => {
     expect(readWork({ repo: 'github.com/team/app', branch: 'main', paths: ['a.ts', 3] })).toBeNull();
   });
 
+  it('counts untracked files only from a number or a numeric string, and never throws', () => {
+    const base = { repo: 'github.com/team/app', branch: 'main' };
+    // Number() on this throws: it has neither toString nor valueOf.
+    const hostile = { toString: null, valueOf: null };
+    expect(() => readWork({ ...base, untrackedCount: hostile })).not.toThrow();
+    expect(readWork({ ...base, untrackedCount: hostile })?.untrackedCount).toBe(0);
+    expect(readWork({ ...base, untrackedCount: [3] })?.untrackedCount).toBe(0);
+    expect(readWork({ ...base, untrackedCount: '3' })?.untrackedCount).toBe(3);
+    expect(readWork({ ...base, untrackedCount: 3 })?.untrackedCount).toBe(3);
+  });
+
+  it('with a clock, a record past 20 minutes reads as nothing; a fresh one, or one with no time, still reads', () => {
+    const now = Date.parse('2026-12-06T10:00:00.000Z');
+    const at = (minutes: number) => ({ repo: 'github.com/team/app', branch: 'main', receivedAt: new Date(now - minutes * 60_000).toISOString() });
+    expect(readWork(at(21), { now })).toBeNull();
+    expect(readWork(at(19), { now })).not.toBeNull();
+    expect(readWork({ repo: 'github.com/team/app', branch: 'main' }, { now })).not.toBeNull();
+    // Without a clock nothing expires here; the server's window still holds.
+    expect(readWork(at(21))).not.toBeNull();
+  });
+
   it('matches an agent whatever the case of its name or instance, and a missing instance as default', () => {
     expect(agentKey('Wren', 'Default')).toBe(agentKey('wren', 'default'));
     expect(agentKey('wren', undefined)).toBe('wren:default');
@@ -176,6 +206,16 @@ describe('where an agent is working, in the pod inspector', () => {
       expect(screen.getByText('由 Ana 共享 · 3分钟前')).toBeInTheDocument();
       // Read-aloud punctuation belongs to the locale: full-width brackets, no leading space.
       expect(item('src/auth.ts')).toHaveTextContent(/^src\/auth\.ts（Kai 也改了这个文件）$/);
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+
+  it('in Chinese, an empty cut list says 文件未列出', async () => {
+    await i18n.changeLanguage('zh-CN');
+    try {
+      renderLine(record({ paths: [], pathsTruncated: true }));
+      expect(screen.getByRole('button', { name: 'Wren 的工作位置' })).toHaveTextContent('team/app · feature/login · 文件未列出');
     } finally {
       await i18n.changeLanguage('en');
     }

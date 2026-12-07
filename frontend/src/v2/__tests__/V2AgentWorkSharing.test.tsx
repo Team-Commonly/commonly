@@ -205,27 +205,106 @@ describe('where the agent is working, shared per pod', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.refusedReinstalled', { pod: 'Launch' }));
   });
 
-  it('after a reinstall race, a second read that fails leaves the rows as they were', async () => {
-    client.put.mockRejectedValue(refusal(409, 'work_sharing_install_changed'));
+  // A reinstall resets the choice to Off, so the row's old Branch and files is
+  // stale. If the second read fails, nothing shows as stored: a retry of Branch
+  // only asks first (it may be turning sharing on), and Off still goes at once.
+  it('after a reinstall race, a second read that fails shows no choice as stored; a retry asks first', async () => {
+    client.get.mockResolvedValue({ data: { pods: [{ ...POD, mode: 'files' }, PUBLIC_POD] } });
+    client.put.mockRejectedValueOnce(refusal(409, 'work_sharing_install_changed'));
+    renderSharing();
+    const row = await rowFor('Launch');
+    client.get.mockRejectedValue(new Error('down'));
+    // Narrowing from files never asks.
+    fireEvent.click(choice(row, 'Branch only'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.unconfirmed', { pod: 'Launch' }));
+    expect(client.get).toHaveBeenCalledTimes(2);
+    ['Off', 'Branch only', 'Branch and files'].forEach((label) => {
+      expect(choice(row, label)).not.toBeChecked();
+      expect(choice(row, label)).not.toBeDisabled();
+    });
+    expect(await rowFor('Lobby')).toBeInTheDocument();
+
+    fireEvent.click(choice(row, 'Branch only'));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(client.put).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Turn on' }));
+    await waitFor(() => expect(client.put).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
+  });
+
+  it('a row whose stored choice is unknown can be turned off without asking', async () => {
+    client.put.mockRejectedValueOnce(refusal(500, 'work_sharing_unavailable'));
     renderSharing();
     const row = await rowFor('Launch');
     client.get.mockRejectedValue(new Error('down'));
     await turnOnBranch(row);
+    await waitFor(() => expect(choice(row, 'Off')).not.toBeChecked());
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.refusedReinstalled', { pod: 'Launch' }));
-    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
-    expect(choice(row, 'Off')).toBeChecked();
-    expect(choice(row, 'Branch only')).not.toBeDisabled();
-    expect(await rowFor('Lobby')).toBeInTheDocument();
+    fireEvent.click(choice(row, 'Off'));
+    await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(
+      '/api/registry/agents/codex/work-sharing/pods/pod-1', { mode: 'off', instanceId: 'laptop' },
+    ));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(choice(row, 'Off')).toBeChecked());
   });
 
-  it('a 409 the shell doesn\'t know reads as a failed save and leaves the pod open', async () => {
+  // The server stores the choice before its cleanup, so a 500 can follow a
+  // save that landed. The row shows what a second read says is stored.
+  it('a failed save reads the pod again, and shows a choice that was stored anyway', async () => {
+    client.put.mockRejectedValue(refusal(500, 'work_sharing_unavailable'));
+    renderSharing();
+    const row = await rowFor('Launch');
+    client.get.mockResolvedValue({ data: { pods: [{ ...POD, mode: 'branch' }, PUBLIC_POD] } });
+    await turnOnBranch(row);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.saveFailed'));
+    await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
+    expect(client.get).toHaveBeenCalledTimes(2);
+  });
+
+  it('a save lost on the way back reads the pod again too', async () => {
+    client.put.mockRejectedValue(new Error('Network Error'));
+    renderSharing();
+    const row = await rowFor('Launch');
+    client.get.mockResolvedValue({ data: { pods: [{ ...POD, mode: 'branch' }, PUBLIC_POD] } });
+    await turnOnBranch(row);
+
+    await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
+    expect(client.get).toHaveBeenCalledTimes(2);
+  });
+
+  it('a saved answer says whether the pod can still see work', async () => {
+    client.get.mockResolvedValue({ data: { pods: [{ ...PUBLIC_POD, mode: 'files' }] } });
+    client.put.mockResolvedValueOnce({ data: { ...PUBLIC_POD, mode: 'off', eligible: true } });
+    renderSharing();
+    const row = await rowFor('Lobby');
+    expect(choice(row, 'Branch only')).toBeDisabled();
+    fireEvent.click(choice(row, 'Off'));
+    await waitFor(() => expect(choice(row, 'Off')).toBeChecked());
+    // The pod went private again since the list was read.
+    await waitFor(() => expect(choice(row, 'Branch only')).not.toBeDisabled());
+  });
+
+  it('a saved answer that says the pod went public leaves only Off', async () => {
+    client.put.mockResolvedValueOnce({ data: { ...POD, mode: 'branch', eligible: false } });
+    renderSharing();
+    const row = await rowFor('Launch');
+    await turnOnBranch(row);
+    await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
+    expect(choice(row, 'Branch and files')).toBeDisabled();
+    expect(choice(row, 'Off')).not.toBeDisabled();
+  });
+
+  it('a 409 the shell doesn\'t know reads as a failed save, reads the pod again and leaves it open', async () => {
     client.put.mockRejectedValue(refusal(409));
     renderSharing();
     const row = await rowFor('Launch');
     await turnOnBranch(row);
 
     expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.saveFailed'));
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+    expect(choice(row, 'Off')).toBeChecked();
     expect(choice(row, 'Branch only')).not.toBeDisabled();
   });
 
@@ -301,11 +380,60 @@ describe('where the agent is working, shared per pod', () => {
     await waitFor(() => expect(container).toBeEmptyDOMElement());
   });
 
-  it('shows nothing when the list cannot be read', async () => {
-    client.get.mockRejectedValue(refusal(500));
-    const { container } = renderSharing();
-    await waitFor(() => expect(client.get).toHaveBeenCalled());
-    await waitFor(() => expect(container).toBeEmptyDOMElement());
+  // Sharing may be on, so a list that can't be read says so rather than
+  // looking like there's nothing to manage.
+  it('says when the list cannot be read, and reads it again on retry', async () => {
+    client.get.mockRejectedValueOnce(refusal(500));
+    renderSharing();
+    expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.loadFailed'));
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('agentSettings.workSharing.retry') }));
+
+    const row = await rowFor('Launch');
+    expect(choice(row, 'Off')).toBeChecked();
+    expect(client.get).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('a list lost on the way says so too', async () => {
+    client.get.mockRejectedValueOnce(new Error('Network Error'));
+    renderSharing();
+    expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.loadFailed'));
+  });
+
+  it('reads the list again when the page adds the agent to a pod', async () => {
+    const { rerender } = renderSharing();
+    await rowFor('Launch');
+    client.get.mockResolvedValue({ data: { pods: [POD, PUBLIC_POD, { ...POD, podId: 'pod-3', podName: 'Design' }] } });
+    rerender(<MemoryRouter><V2AgentWorkSharing agentName="codex" instanceId="laptop" refreshKey={1} /></MemoryRouter>);
+    expect(await rowFor('Design')).toBeInTheDocument();
+    expect(client.get).toHaveBeenCalledTimes(2);
+  });
+
+  // The read was served before the save landed, and arrives after it: Launch
+  // still reads Off there, and the row keeps the saved answer.
+  it('a read for an added pod never undoes a save that landed while it was on the way', async () => {
+    let finishSave: (value: unknown) => void = () => {};
+    let finishRead: (value: unknown) => void = () => {};
+    client.put.mockImplementationOnce(() => new Promise((resolve) => { finishSave = resolve; }));
+    const { rerender } = renderSharing();
+    const row = await rowFor('Launch');
+    await turnOnBranch(row);
+    await waitFor(() => expect(client.put).toHaveBeenCalledTimes(1));
+
+    client.get.mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }));
+    rerender(<MemoryRouter><V2AgentWorkSharing agentName="codex" instanceId="laptop" refreshKey={1} /></MemoryRouter>);
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+
+    await act(async () => { finishSave({ data: { ...POD, mode: 'branch', eligible: true } }); });
+    await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
+    await act(async () => {
+      finishRead({ data: { pods: [POD, { ...PUBLIC_POD, podName: 'Lobby renamed' }, { ...POD, podId: 'pod-3', podName: 'Design' }] } });
+    });
+
+    expect(await rowFor('Design')).toBeInTheDocument();
+    // Rows the save didn't touch take the read.
+    expect(await rowFor('Lobby renamed')).toBeInTheDocument();
+    expect(choice(row, 'Branch only')).toBeChecked();
   });
 
   it('an agent in no pod shows nothing', async () => {

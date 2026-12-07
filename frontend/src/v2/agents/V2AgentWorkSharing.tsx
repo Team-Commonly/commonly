@@ -21,6 +21,8 @@ interface SharedPod {
   /** Private, invite-only and not a DM: the only pods that may see it. */
   eligible: boolean;
   mode: WorkMode;
+  /** A save whose outcome is unknown and a read that couldn't confirm it: no choice shows as stored. */
+  uncertain?: boolean;
 }
 
 const statusOf = (error: unknown): number | undefined => (error as { response?: { status?: number } })?.response?.status;
@@ -37,14 +39,26 @@ const rowsFrom = (data: { pods?: unknown } | undefined): SharedPod[] => (Array.i
     mode: isMode(pod.mode) ? pod.mode : 'off',
   }));
 
-const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = ({ agentName, instanceId }) => {
+// `refreshKey` changes when the agent's pods may have changed (the page added
+// one), so the list is read again without a reload.
+const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refreshKey?: number }> = ({
+  agentName, instanceId, refreshKey = 0,
+}) => {
   const { t } = useTranslation();
   const identity = `${agentName}:${instanceId}`;
-  const [pods, setPods] = useState<{ identity: string; rows: SharedPod[] } | null>(null);
+  // `failed`: the owner's list couldn't be read (anything but a 403), so the
+  // section says so and offers a retry instead of disappearing.
+  const [pods, setPods] = useState<{ identity: string; rows: SharedPod[]; failed?: boolean } | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   // One save per pod at a time; other pods stay usable while one saves. The ref
   // stops a double click that lands before the state does.
   const [busyPods, setBusyPods] = useState<string[]>([]);
   const busyRef = useRef(new Set<string>());
+  // Counts each save's start and end; each pod remembers the count at its
+  // latest one, so a read can tell which rows a save touched after it was sent.
+  // A read that was sent first was served without that save's answer.
+  const saveCount = useRef(0);
+  const savedAt = useRef(new Map<string, number>());
   const [error, setError] = useState<string | null>(null);
   const identityRef = useRef(identity);
   identityRef.current = identity;
@@ -57,6 +71,7 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = 
     setError(null);
     setBusyPods([]);
     busyRef.current = new Set();
+    savedAt.current = new Map();
     // Wrapped, so a client that answers nothing, or throws at once, reads as a
     // failed read rather than breaking the page.
     Promise.resolve()
@@ -64,18 +79,69 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = 
       .then((response) => {
         if (active) setPods({ identity, rows: rowsFrom(response?.data) });
       })
-      // Not the owner, or the list can't be read: nothing shows, rather than a
-      // control that can't save.
-      .catch(() => { if (active) setPods({ identity, rows: [] }); });
+      // Not the owner: nothing shows, rather than a control that can't save.
+      // Any other failure shows a line and a retry, since sharing may be on.
+      .catch((readError) => { if (active) setPods({ identity, rows: [], failed: statusOf(readError) !== 403 }); });
     return () => { active = false; };
-  }, [base, identity, instanceId]);
+  }, [base, identity, instanceId, reloadKey]);
+
+  // A pod added on this page: the list is read again. A row saved since the
+  // read was sent, or still saving, keeps what it shows, so the read can't undo
+  // that save's answer. A failed read leaves the list as it is.
+  const refreshSeen = useRef(refreshKey);
+  useEffect(() => {
+    if (refreshKey === refreshSeen.current) return undefined;
+    refreshSeen.current = refreshKey;
+    let active = true;
+    const sentAt = saveCount.current;
+    Promise.resolve()
+      .then(() => axios.get(`${base}?instanceId=${encodeURIComponent(instanceId)}`))
+      .then((response) => {
+        if (!active) return;
+        const fresh = rowsFrom(response?.data);
+        const keep = (podId: string) => busyRef.current.has(podId) || (savedAt.current.get(podId) || 0) > sentAt;
+        setPods((current) => (current && current.identity === identity ? {
+          identity,
+          rows: fresh.map((row) => (keep(row.podId)
+            ? current.rows.find((shown) => shown.podId === row.podId) || row
+            : row)),
+        } : current));
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [refreshKey, base, identity, instanceId]);
+
+  const updateRows = (requested: string, change: (rows: SharedPod[]) => SharedPod[]) => setPods((current) => (
+    current && current.identity === requested ? { ...current, rows: change(current.rows) } : current));
+
+  // After a save whose outcome is unknown: this pod's row shows what is
+  // stored now, or goes if the agent is no longer there. Only this row:
+  // another pod's save may land after the read. If the read fails too, the
+  // row shows no choice as stored; Off can still be sent, and anything else
+  // asks first.
+  const reread = async (pod: SharedPod, requested: string) => {
+    try {
+      const { data } = await axios.get(`${base}?instanceId=${encodeURIComponent(instanceId)}`);
+      if (identityRef.current !== requested) return;
+      const fresh = rowsFrom(data).find((row) => row.podId === pod.podId);
+      updateRows(requested, (rows) => (fresh
+        ? rows.map((row) => (row.podId === pod.podId ? fresh : row))
+        : rows.filter((row) => row.podId !== pod.podId)));
+    } catch {
+      if (identityRef.current !== requested) return;
+      updateRows(requested, (rows) => rows.map((row) => (row.podId === pod.podId ? { ...row, uncertain: true } : row)));
+      setError(t('agentSettings.workSharing.unconfirmed', { pod: pod.podName }));
+    }
+  };
 
   const choose = async (pod: SharedPod, mode: WorkMode) => {
-    if (mode === pod.mode || busyRef.current.has(pod.podId)) return;
+    if ((mode === pod.mode && !pod.uncertain) || busyRef.current.has(pod.podId)) return;
     const requested = identity;
     // Turning it on, or adding file names, is when the owner learns who sees
     // what. Narrowing or turning it off only shows less, so it never asks.
-    if (WIDTH[mode] > WIDTH[pod.mode]) {
+    // A row whose stored choice is unknown counts as Off: a reinstall resets
+    // it, so anything but Off may be turning it on.
+    if (WIDTH[mode] > WIDTH[pod.uncertain ? 'off' : pod.mode]) {
       const confirmed = await confirm({
         message: t(mode === 'files' ? 'agentSettings.workSharing.confirmFiles' : 'agentSettings.workSharing.confirmBranch', {
           count: pod.memberCount, pod: pod.podName,
@@ -85,54 +151,50 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = 
       if (!confirmed || identityRef.current !== requested || busyRef.current.has(pod.podId)) return;
     }
     busyRef.current.add(pod.podId);
+    saveCount.current += 1;
+    savedAt.current.set(pod.podId, saveCount.current);
     setBusyPods([...busyRef.current]);
     setError(null);
     try {
       const { data } = await axios.put(`${base}/pods/${encodeURIComponent(pod.podId)}`, { mode, instanceId });
       if (identityRef.current !== requested) return;
       const saved = isMode(data?.mode) ? data.mode : mode;
-      setPods((current) => current && ({
-        ...current,
-        rows: current.rows.map((row) => (row.podId === pod.podId ? { ...row, mode: saved } : row)),
-      }));
+      // The answer says whether the pod can still see work, which may have
+      // changed since the list was read.
+      const eligible = typeof data?.eligible === 'boolean' ? { eligible: data.eligible as boolean } : {};
+      updateRows(requested, (rows) => rows.map((row) => (row.podId === pod.podId
+        ? { ...row, mode: saved, uncertain: false, ...eligible } : row)));
     } catch (requestError) {
       if (identityRef.current !== requested) return;
       const status = statusOf(requestError);
       const code = codeOf(requestError);
-      const updateRows = (change: (rows: SharedPod[]) => SharedPod[]) => setPods((current) => (
-        current && current.identity === requested ? { ...current, rows: change(current.rows) } : current));
       if (status === 409 && code === 'work_sharing_pod_not_private') {
-        // The pod stopped being private and invite-only: only Off is left, so
-        // a retry can't run into the same refusal.
-        updateRows((rows) => rows.map((row) => (row.podId === pod.podId ? { ...row, eligible: false } : row)));
+        // Refused before anything was stored. The pod stopped being private
+        // and invite-only: only Off is left, so a retry can't run into the
+        // same refusal.
+        updateRows(requested, (rows) => rows.map((row) => (row.podId === pod.podId ? { ...row, eligible: false } : row)));
         setError(t('agentSettings.workSharing.refusedNotPrivate', { pod: pod.podName }));
       } else if (status === 404 && code === 'agent_not_in_pod') {
         // The agent left the pod, or the owner did: there's nothing to choose.
-        updateRows((rows) => rows.filter((row) => row.podId !== pod.podId));
+        updateRows(requested, (rows) => rows.filter((row) => row.podId !== pod.podId));
         setError(t('agentSettings.workSharing.refusedGone', { pod: pod.podName }));
-      } else if (status === 409 && code === 'work_sharing_install_changed') {
-        // The agent was removed from the pod, or removed and added back, while
-        // this saved, so nothing was stored. The list is read again, so this
-        // pod's row shows what is stored now, or goes if the agent is no longer
-        // there. Only this row: another pod's save may land after the read.
-        setError(t('agentSettings.workSharing.refusedReinstalled', { pod: pod.podName }));
-        try {
-          const { data } = await axios.get(`${base}?instanceId=${encodeURIComponent(instanceId)}`);
-          const fresh = rowsFrom(data).find((row) => row.podId === pod.podId);
-          if (identityRef.current === requested) {
-            updateRows((rows) => (fresh
-              ? rows.map((row) => (row.podId === pod.podId ? fresh : row))
-              : rows.filter((row) => row.podId !== pod.podId)));
-          }
-        } catch {
-          // The rows stay as they were; the line above already says to retry.
-        }
+      } else if (status === 403) {
+        setError(t('agentSettings.workSharing.refusedOwner'));
       } else {
-        setError(status === 403 ? t('agentSettings.workSharing.refusedOwner') : t('agentSettings.workSharing.saveFailed'));
+        // Nothing here says what is stored now. A reinstall during the save
+        // (409) stored nothing but reset the choice to Off; a 500 can come
+        // after the choice was stored (its cleanup failed); a lost connection
+        // says nothing at all. So the row is read again.
+        setError(status === 409 && code === 'work_sharing_install_changed'
+          ? t('agentSettings.workSharing.refusedReinstalled', { pod: pod.podName })
+          : t('agentSettings.workSharing.saveFailed'));
+        await reread(pod, requested);
       }
     } finally {
       if (identityRef.current === requested) {
         busyRef.current.delete(pod.podId);
+        saveCount.current += 1;
+        savedAt.current.set(pod.podId, saveCount.current);
         setBusyPods([...busyRef.current]);
       }
     }
@@ -140,7 +202,7 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = 
 
   // With no pods left (the last one refused the save as gone), the section
   // still shows while there's a line saying why.
-  if (!pods || pods.identity !== identity || (!pods.rows.length && !error)) return null;
+  if (!pods || pods.identity !== identity || (!pods.rows.length && !error && !pods.failed)) return null;
 
   return (
     <section className="v2-agent-settings-page__group v2-agent-work-sharing" aria-labelledby="agent-work-sharing">
@@ -151,6 +213,14 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = 
       </h2>
       <p className="v2-agent-work-sharing__intro">{t('agentSettings.workSharing.intro')}</p>
       {error && <p className="v2-agent-work-sharing__error" role="alert">{error}</p>}
+      {pods.failed && (
+        <p className="v2-agent-work-sharing__error" role="alert">
+          {t('agentSettings.workSharing.loadFailed')}{' '}
+          <button type="button" className="v2-agent-work-sharing__retry" onClick={() => setReloadKey((key) => key + 1)}>
+            {t('agentSettings.workSharing.retry')}
+          </button>
+        </p>
+      )}
       <div className="list">
         {pods.rows.map((pod) => (
           <div className="lrow v2-agent-work-sharing__pod" key={pod.podId} data-pod={pod.podId}>
@@ -164,7 +234,7 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string }> = 
                 {MODES.map((mode) => (
                   <label key={mode}>
                     <input type="radio" name={`work-sharing-${pod.podId}`} value={mode}
-                      checked={pod.mode === mode}
+                      checked={!pod.uncertain && pod.mode === mode}
                       disabled={busyPods.includes(pod.podId) || (mode !== 'off' && !pod.eligible)}
                       onChange={() => { void choose(pod, mode); }} />
                     <span>{t(`agentSettings.workSharing.mode_${mode}`)}</span>

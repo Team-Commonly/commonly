@@ -202,16 +202,27 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
   const threads = useMemo(() => threadRowsFrom(detail.messages || []), [detail.messages]);
   // ADR-038 (F657): where each agent is working, by agent, when its owner
   // shares it with this pod. The server sends it only to members who are people.
+  // The minute clock drops a record past the server's 20 minutes even when no
+  // new read arrives to replace it.
+  const [workClock, setWorkClock] = useState(() => Date.now());
+  const hasWork = (agentStates || []).some((row) => Boolean(row && typeof row === 'object' && (row as { work?: unknown }).work));
+  useEffect(() => {
+    if (!hasWork) return undefined;
+    setWorkClock(Date.now());
+    const timer = setInterval(() => setWorkClock(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [hasWork]);
   const workByAgent = useMemo(() => {
     const map = new Map<string, AgentWorkRecord>();
+    const now = Math.max(workClock, Date.now());
     (agentStates || []).forEach((row) => {
       const { agentName, instanceId, work } = (row || {}) as { agentName?: unknown; instanceId?: unknown; work?: unknown };
       if (typeof agentName !== 'string' || !agentName) return;
-      const record = readWork(work);
+      const record = readWork(work, { now });
       if (record) map.set(agentKey(agentName, typeof instanceId === 'string' ? instanceId : undefined), record);
     });
     return map;
-  }, [agentStates]);
+  }, [agentStates, workClock]);
   const toggleGroup = (group: InspectorGroup) => {
     setOpenGroups((current) => {
       const next = new Set(current);

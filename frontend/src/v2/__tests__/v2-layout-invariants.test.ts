@@ -7196,4 +7196,29 @@ describe('the inspector work line wraps long paths', () => {
   it('places the shared-path mark beside the path', () => {
     expect(ruleBody(css, '.v2-workspace-inspector__work-paths li[data-shared="true"]::before')).toContain('position: absolute;');
   });
+  it('scrolls a long path list inside its own box and clips the summary', () => {
+    // Without the cap a 50-path record pushes every agent below it out of the inspector.
+    const paths = ruleBody(css, '.v2-workspace-inspector__work-paths');
+    expect(paths).toContain('max-height: 180px;');
+    expect(paths).toContain('overflow-y: auto;');
+    // The ellipsis needs overflow hidden on both, or a long branch spills past the column.
+    expect(ruleBody(css, '.v2-workspace-inspector__work-summary')).toContain('overflow: hidden;');
+    expect(ruleBody(css, '.v2-workspace-inspector__work-part')).toContain('overflow: hidden;');
+  });
+});
+
+// F657: the owner's work-sharing list on agent Settings. At 390 the three
+// choices don't fit beside the pod's name, so the phone block drops them onto
+// a full-width row under it (browser check, 12-06).
+describe('the work-sharing list stacks its choices on a phone', () => {
+  const surface = read('../agents/v2-agent-settings-surface.css');
+  const phone = blockContaining(surface, '@media (max-width: 600px)', '.v2-agent-work-sharing__pod');
+  it('keeps two columns for the name and puts the choices on their own row', () => {
+    expect(phone).not.toBe('');
+    expect(selectorRuleBody(phone, '.v2-agent-settings-page .v2-agent-work-sharing__pod {'))
+      .toContain('grid-template-columns: minmax(0, 1fr) auto;');
+    const choices = selectorRuleBody(phone, '.v2-agent-settings-page .v2-agent-work-sharing__pod .ac');
+    expect(choices).toContain('grid-column: 1 / -1;');
+    expect(choices).toContain('justify-content: flex-start;');
+  });
 });

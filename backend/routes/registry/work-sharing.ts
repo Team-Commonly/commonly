@@ -191,6 +191,18 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
       before = await writeConsent(grant, { 'workSharing.grantId': standing ? { $eq: standing } : null });
     }
     if (!before) return res.status(409).json({ code: 'work_sharing_install_changed' });
+    // The pod's open views read the agents' states again, so a narrowed or
+    // withdrawn record goes at once rather than at their next poll. The event
+    // carries no work: each view reads through the members-only route.
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+      const { getIO } = require('../../config/socket') as {
+        getIO: () => { to: (room: string) => { emit: (event: string, data: unknown) => void } } | null;
+      };
+      getIO()?.to(`pod_${String(pod._id)}`).emit('agentWorkChanged', { podId: String(pod._id) });
+    } catch (emitError) {
+      console.warn('work-sharing change not announced:', (emitError as Error).message);
+    }
     const replaced = before.workSharing?.grantId;
     const revision = (Number(before.workSharingRevision) || 0) + 1;
     const withdrawn: Record<string, unknown>[] = [{

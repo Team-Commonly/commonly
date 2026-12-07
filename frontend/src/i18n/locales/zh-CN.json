@@ -1865,6 +1865,7 @@
         "filesAtLeast_one": "至少{{count}}个文件",
         "filesAtLeast_other": "至少{{count}}个文件",
         "noFiles": "没有文件改动",
+        "filesUnlisted": "文件未列出",
         "branchOnly": "所有者只共享了分支，没有共享文件。",
         "untracked_one": "{{count}}个未跟踪文件",
         "untracked_other": "{{count}}个未跟踪文件",
@@ -3969,7 +3970,10 @@
       "refusedOwner": "只有智能体的所有者能更改。",
       "refusedGone": "这个智能体或你已不在 {{pod}} 里，所以列表中不再显示这个 Pod。",
       "refusedReinstalled": "保存时，这个智能体刚好从 {{pod}} 移除，或移除后又重新添加，所以这次更改没有保存。请重试。",
-      "saveFailed": "无法保存，请重试。"
+      "saveFailed": "无法保存，请重试。",
+      "unconfirmed": "无法确认 {{pod}} 现在保存的设置，请重新选择。选「关闭」总能停止共享。",
+      "loadFailed": "无法读取这个智能体的工作位置共享设置。",
+      "retry": "重试"
     }
   },
   "agentPolicy": {

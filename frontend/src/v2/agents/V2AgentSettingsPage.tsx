@@ -53,6 +53,9 @@ const V2AgentSettingsPage: React.FC = () => {
   const [keys, setKeys] = useState<RuntimeKey[]>([]);
   const [keysReadyFor, setKeysReadyFor] = useState<string | null>(null);
   const quietRefresh = useRef(false);
+  // Bumped when this page adds the agent to a pod or removes it from one, so
+  // the work-sharing list reads its pods again (ADR-038, F657).
+  const [podsVersion, setPodsVersion] = useState(0);
   const [keysForbidden, setKeysForbidden] = useState(false);
   // The list couldn't be read. Only the key row depends on it, so the page stays up.
   const [keysFailed, setKeysFailed] = useState(false);
@@ -449,7 +452,7 @@ const V2AgentSettingsPage: React.FC = () => {
           {phone && <>{tabs}<div className="v2-agent-settings-page__phonestatus">{status}</div></>}
           {roomFailed && <p role="alert" className="v2-agent-settings__error">{roomFailed}</p>}
           <V2AgentWakePods agentName={agentName} instanceId={instanceId} updatePod={updatePod}
-            onRemoved={(...removed) => { setAddedPod(null); onRemoved(...removed); }}
+            onRemoved={(...removed) => { setAddedPod(null); setPodsVersion((version) => version + 1); onRemoved(...removed); }}
             displayName={displayName}
             addedPod={addedPod?.identity === `${agentName}:${instanceId}` ? addedPod.name : null}
             onAdded={(name) => {
@@ -459,10 +462,10 @@ const V2AgentSettingsPage: React.FC = () => {
               void refresh().catch((requestError) => {
                 quietRefresh.current = false;
                 setError(errorLabel(requestError, t('agentSettings.unavailable')));
-              }).finally(() => setAddedPod(added));
+              }).finally(() => { setAddedPod(added); setPodsVersion((version) => version + 1); });
             }} />
           {/* ADR-038 (F657): only the agent's owner gets this list; anyone else sees nothing. */}
-          <V2AgentWorkSharing agentName={agentName} instanceId={instanceId} />
+          <V2AgentWorkSharing agentName={agentName} instanceId={instanceId} refreshKey={podsVersion} />
           <section className="v2-agent-settings-page__group" aria-labelledby="agent-identity-access">
             <h2 id="agent-identity-access" className="gtitle"><V2AgentSettingsIcon name="id" />{t('agentSettings.identityAccess')}</h2>
             <div className="list">

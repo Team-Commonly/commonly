@@ -121,6 +121,15 @@ interface AgentStateRow {
 }
 const REACH_IS_ACTIVE = new Set<AgentReachState>(['listening', 'reachable']);
 
+// The rows without their work records (ADR-038, F657): what a failed read
+// leaves, since this view can't tell which records were withdrawn since.
+const withoutWork = (rows: AgentStateRow[]): AgentStateRow[] => rows.map((row) => {
+  if (!row || typeof row !== 'object' || !('work' in row)) return row;
+  const { work, ...rest } = row;
+  void work;
+  return rest;
+});
+
 interface DirectAgentIdentity {
   username: string;
   displayName: string;
@@ -902,27 +911,56 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   // A ref, so a new callback from the layout never restarts the 60s read.
   const onAgentStatesRef = useRef(onAgentStates);
   onAgentStatesRef.current = onAgentStates;
+  const agentStatesRef = useRef({ podId: agentStatesPodId, rows: agentStates });
+  agentStatesRef.current = { podId: agentStatesPodId, rows: agentStates };
   useEffect(() => {
     const podId = pod?._id;
     if (!podId) return undefined;
     let cancelled = false;
+    // Only the latest read applies: a slow one that lands after a newer one
+    // would bring back rows from before the owner narrowed or withdrew.
+    let latestRead = 0;
     const load = async () => {
+      latestRead += 1;
+      const read = latestRead;
       try {
         const data = await api.get<{ agents?: AgentStateRow[] }>(`/api/pods/${podId}/agent-states`);
-        if (!cancelled) {
+        if (!cancelled && read === latestRead) {
           const rows = Array.isArray(data?.agents) ? data.agents : [];
           setAgentStates(rows);
           setAgentStatesPodId(podId);
           onAgentStatesRef.current?.(podId, rows);
         }
       } catch {
-        // Honesty surface is best-effort: silence over a wrong dot.
+        // Honesty surface is best-effort: silence over a wrong dot. Work
+        // records are different (ADR-038): this view can't tell which were
+        // withdrawn or went stale since the last read, so a failed read stops
+        // showing all of them. The next good read brings back what's shared.
+        if (cancelled || read !== latestRead) return;
+        const kept = agentStatesRef.current;
+        if (kept.podId !== podId || !kept.rows.some((row) => row && 'work' in row)) return;
+        const rows = withoutWork(kept.rows);
+        setAgentStates(rows);
+        onAgentStatesRef.current?.(podId, rows);
       }
     };
     load();
     const timer = setInterval(load, 60_000);
     return () => { cancelled = true; clearInterval(timer); };
   }, [pod?._id, api, agentStatesReload]);
+
+  // The owner changed what this pod sees of an agent's work (ADR-038). The
+  // event carries no work; the states are read again at once, so a withdrawn
+  // record goes now rather than at the next minute's read.
+  useEffect(() => {
+    const podId = pod?._id;
+    if (!socket || !podId) return undefined;
+    const onWorkChanged = (payload?: { podId?: string }) => {
+      if (payload?.podId === podId) setAgentStatesReload((n) => n + 1);
+    };
+    socket.on('agentWorkChanged', onWorkChanged);
+    return () => { socket.off('agentWorkChanged', onWorkChanged); };
+  }, [pod?._id, socket]);
 
   // Lookup by every handle a mention could use: instanceId (what the
   // dropdown inserts for non-default instances) and agentName.

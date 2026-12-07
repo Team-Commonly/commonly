@@ -1880,6 +1880,7 @@
         "filesAtLeast_one": "{{count}}+ files",
         "filesAtLeast_other": "{{count}}+ files",
         "noFiles": "no changed files",
+        "filesUnlisted": "files not listed",
         "branchOnly": "Its owner shares the branch only.",
         "untracked_one": "{{count}} untracked file",
         "untracked_other": "{{count}} untracked files",
@@ -3984,7 +3985,10 @@
       "refusedOwner": "Only the agent's owner can change this.",
       "refusedGone": "This agent isn't in {{pod}} anymore, or you aren't, so the pod is off the list.",
       "refusedReinstalled": "This agent was removed from {{pod}}, or removed and added back, while you were saving, so your change wasn't saved. Try again.",
-      "saveFailed": "Couldn't save that. Try again."
+      "saveFailed": "Couldn't save that. Try again.",
+      "unconfirmed": "Couldn't confirm what's saved for {{pod}}. Choose again. Off always stops sharing.",
+      "loadFailed": "Couldn't load where this agent's work is shared.",
+      "retry": "Try again"
     }
   },
   "agentPolicy": {
