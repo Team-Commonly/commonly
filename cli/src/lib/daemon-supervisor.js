@@ -231,22 +231,29 @@ export const createDaemonSupervisor = ({
     }
     recentStarts.push(at);
     const key = seat.recordKey || seat.agentName;
-    seat.child = spawnChild(key);
-    // F706: marked once the seat has started, so a start that throws never
-    // stops a terminal run of this agent with nothing serving it. A mark that
-    // can't be written never keeps the seat from running.
-    try {
-      markStarted(key);
-    } catch (error) {
-      log(`[${key}] could not mark the seat's start: ${error.message}`);
-    }
+    const child = spawnChild(key);
+    seat.child = child;
+    // F706: marked once Node reports the child started ('spawn'), so a start
+    // that throws or fails never stops a terminal run of this agent with
+    // nothing serving it. A mark that can't be written never keeps the seat
+    // from running.
+    let spawned = false;
+    child.on('spawn', () => {
+      spawned = true;
+      try {
+        markStarted(key);
+      } catch (error) {
+        log(`[${key}] could not mark the seat's start: ${error.message}`);
+      }
+    });
     seat.state = 'running';
     seat.pid = Number.isInteger(seat.child?.pid) ? seat.child.pid : null;
     seat.lastTurnAt = new Date().toISOString();
     seat.lastError = null;
     persist();
     log(`[${seat.recordKey || seat.agentName}] supervising (restarts so far: ${seat.restarts})`);
-    seat.child.on('exit', (code) => {
+    // `failure`: the child never started, so there is no exit code.
+    const onGone = (code, failure = null) => {
       seat.child = null;
       seat.pid = null;
       if (stopped || !seat.desired || seat.sharingHeld) {
@@ -254,8 +261,9 @@ export const createDaemonSupervisor = ({
         persist();
         return;
       }
-      seat.state = code === 0 ? 'stopped' : 'crashed';
-      seat.lastError = code === 0 ? null : `child exited with code ${code}`;
+      seat.state = code === 0 && !failure ? 'stopped' : 'crashed';
+      seat.lastError = failure ? `child failed to start: ${failure}`
+        : code === 0 ? null : `child exited with code ${code}`;
       if (!seat.tokenReady) {
         // A token check is still running (tick): it decides. A pass respawns
         // with the usual restart count and backoff, and a refusal or a throw
@@ -275,6 +283,18 @@ export const createDaemonSupervisor = ({
         return;
       }
       respawnAfterBackoff(seat, code);
+    };
+    child.on('exit', (code) => onGone(code));
+    // Node reports a child that fails to spawn (EAGAIN, ENOENT, ...) with
+    // 'error' and never 'exit', so that error is the seat's exit: it is
+    // cleared and respawned like one. After a start, an 'error' (a kill that
+    // failed) is only logged; the child's own exit still comes.
+    child.on('error', (error) => {
+      if (spawned) {
+        log(`[${key}] child error: ${error.message}`);
+        return;
+      }
+      onGone(null, error.message);
     });
   };
 

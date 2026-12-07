@@ -839,6 +839,11 @@ const V2AgentBYO: React.FC = () => {
   // the form drops it. A pod change or leaving the form also hands the name
   // back to the page's suggestion, since the move set it, not the person.
   const [movingAgent, setMovingAgent] = useState<string | null>(null);
+  // F706: a move the person left by choosing another mode. Back on the machine
+  // form it's a new agent under a free name, as before the move existed (the
+  // old freshSetup): the reconnect link's name would place the listening agent
+  // again, without the move's harness check (CodeRabbit on #4472).
+  const [moveLeft, setMoveLeft] = useState(false);
   // F706: not while moving the agent that is listening. Its connection can
   // still read revoked or stale from before it listened, and the move binds
   // it to a computer rather than giving it a new key.
@@ -925,13 +930,13 @@ const V2AgentBYO: React.FC = () => {
   // A card's name is the lookup's base only while the card is on screen.
   // Once the person goes back to the start, the runner names the install.
   // Any other link keeps its ?name= prefill as before.
-  const namePrefill = prefill.fromCard && !onCardStart ? '' : prefill.name;
+  const namePrefill = moveLeft || (prefill.fromCard && !onCardStart) ? '' : prefill.name;
   useEffect(() => {
     if (!choicesKnown) return undefined;
     // A reconnect link's name is its agent in the link's pod; in another pod
     // the person picks, it is checked like any other name. Back in the link's
     // pod, a name the page suggested elsewhere gives way to the link's again.
-    if (prefill.reconnect && prefill.name && !podPicked) {
+    if (prefill.reconnect && prefill.name && !podPicked && !moveLeft) {
       const suggested = lastSuggestedName.current;
       lastSuggestedName.current = null;
       setName((current) => (!nameTouched || current === suggested ? prefill.name : current));
@@ -977,8 +982,8 @@ const V2AgentBYO: React.FC = () => {
       })
       .catch(() => { if (!cancelled) setNameLookupError(true); });
     return () => { cancelled = true; };
-  }, [api, choicesKnown, defaultAgentName, heldNameLink, mode, movingAgent, namePrefill, nameLookupRetry, nameTouched,
-    personaCard, podId, podPicked, prefill.reconnect, prefill.name]);
+  }, [api, choicesKnown, defaultAgentName, heldNameLink, mode, moveLeft, movingAgent, namePrefill, nameLookupRetry,
+    nameTouched, personaCard, podId, podPicked, prefill.reconnect, prefill.name]);
   const [placed, setPlaced] = useState<{
     agentName: string; instanceId: string; machineId: string; machineName: string; harness: string;
     // F706: the agent moved here from the window it listened in.
@@ -1047,8 +1052,14 @@ const V2AgentBYO: React.FC = () => {
   // A signed-out harness is re-read the same way, so a sign-in clears its note (F458).
   const harnessMissing = mode === 'machine' && Boolean(adapter)
     && (machineInventory.some((row) => row.harness === adapter && !row.installed) || harnessSignedOut(machineInventory, adapter));
+  // F706: a move needs its harness reported installed, and a computer that
+  // hasn't reported its adapters yet (no row for it) is re-read the same way,
+  // so a retry after its first report doesn't read the old list.
+  const moveHarnessUnreported = mode === 'machine' && Boolean(movingAgent) && Boolean(adapter)
+    && !machineInventory.some((row) => row.harness === adapter);
+  const recheckHarness = harnessMissing || moveHarnessUnreported;
   useEffect(() => {
-    if (!harnessMissing) return undefined;
+    if (!recheckHarness) return undefined;
     let cancelled = false;
     const timer = setInterval(async () => {
       try {
@@ -1060,7 +1071,7 @@ const V2AgentBYO: React.FC = () => {
       } catch { /* the next tick tries again */ }
     }, HARNESS_RECHECK_MS);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [api, harnessMissing]);
+  }, [api, recheckHarness]);
 
   // F692: watch for the computer the copied setup line adds. A computer the
   // list didn't hold at the copy is the one, once it reports online; the page
@@ -1530,8 +1541,8 @@ const V2AgentBYO: React.FC = () => {
     setSubmitting(true);
     try {
       // F706: the move keeps the adapter the agent listens with. The daemon
-      // runs the adapter saved on the agent's seat if that CLI is installed on
-      // the computer, and otherwise picks one itself. So the computer must
+      // runs the adapter saved on the agent's seat, and doesn't start the seat
+      // when that CLI isn't installed on the computer. So the computer must
       // report it installed, checked here before anything is written, and the
       // binding request names it, so the server refuses a seat saved with
       // another adapter or none (codes mapped below).
@@ -2179,6 +2190,7 @@ const V2AgentBYO: React.FC = () => {
       // The move set the name, not the person, so the page suggests one again
       // and waits for it before a submit.
       setMovingAgent(null);
+      setMoveLeft(true);
       setNameTouched(false);
       setNamesReady(false);
       lastSuggestedName.current = null;

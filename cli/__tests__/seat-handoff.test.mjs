@@ -115,10 +115,45 @@ describe('the daemon marks each seat start', () => {
     const timers = [];
     const { supervisor, children, order } = supervisorFor({ markStarted: () => {}, timers });
     await supervisor.tick();
+    expect(order).toEqual(['spawn scout']);
+    children[0].emit('spawn');
     expect(order).toEqual(['spawn scout', 'mark scout']);
     children[0].emit('exit', 1);
     timers.at(-1).fn();
+    children[1].emit('spawn');
     expect(order).toEqual(['spawn scout', 'mark scout', 'spawn scout', 'mark scout']);
+  });
+
+  // Node reports a child that fails to spawn with 'error' and never 'exit'
+  // (CodeRabbit on #4472).
+  test('a child that fails to spawn writes no mark, and is cleared and respawned like an exit', async () => {
+    const timers = [];
+    const { supervisor, children, order } = supervisorFor({ markStarted: () => {}, timers });
+    await supervisor.tick();
+    children[0].emit('error', Object.assign(new Error('spawn node EAGAIN'), { code: 'EAGAIN' }));
+    expect(order).toEqual(['spawn scout']);
+    expect(supervisor.agentStates()[0]).toMatchObject({
+      state: 'crashed', restarts: 1, lastError: 'child failed to start: spawn node EAGAIN',
+    });
+    timers.at(-1).fn();
+    children[1].emit('spawn');
+    expect(order).toEqual(['spawn scout', 'spawn scout', 'mark scout']);
+    expect(supervisor.agentStates()[0].state).toBe('running');
+  });
+
+  test('an error after the child started is only logged; its exit still decides', async () => {
+    const timers = [];
+    const lines = [];
+    const { supervisor, children } = supervisorFor({ markStarted: () => {}, timers, log: (line) => lines.push(line) });
+    await supervisor.tick();
+    children[0].emit('spawn');
+    const armed = timers.length;
+    children[0].emit('error', new Error('kill EPERM'));
+    expect(lines.join('\n')).toContain('[scout] child error: kill EPERM');
+    expect(timers).toHaveLength(armed);
+    expect(supervisor.agentStates()[0].state).toBe('running');
+    children[0].emit('exit', 1);
+    expect(timers).toHaveLength(armed + 1);
   });
 
   // A start that fails leaves nothing serving the agent, so it must not stop
@@ -136,6 +171,7 @@ describe('the daemon marks each seat start', () => {
       log: (line) => lines.push(line),
     });
     await supervisor.tick();
+    children[0].emit('spawn');
     expect(children).toHaveLength(1);
     expect(lines.join('\n')).toContain("[scout] could not mark the seat's start: read-only folder");
   });
@@ -156,8 +192,11 @@ describe('the daemon marks each seat start', () => {
     });
     tick();
     expect(stop).not.toHaveBeenCalled();
-    const { supervisor } = supervisorFor({ markStarted: (key) => markSeatStarted(key, { home }) });
+    const { supervisor, children } = supervisorFor({ markStarted: (key) => markSeatStarted(key, { home }) });
     await supervisor.tick();
+    tick();
+    expect(stop).not.toHaveBeenCalled();
+    children[0].emit('spawn');
     tick();
     expect(stop).toHaveBeenCalledTimes(1);
     expect(lines).toEqual([takenByDaemonLine()]);
