@@ -138,6 +138,8 @@ describe("a public seat's hand-back reaches a reviewer who isn't the owner (F731
   const strangerTurn = async (messageId) => {
     const minted = await publicTurn(messageId, carol);
     expect(minted.ownerWoken).toBe(false);
+    // The CLI offers the hand-back tools on this turn only because of this.
+    expect(minted.turnBound).toBe(true);
     const row = await AgentCredential.findById(minted.credentialId).lean();
     expect(row.scopes).toEqual(['spawn', 'public-seat']);
     expect(row.turnEventIds).toEqual([minted.eventId]);
@@ -221,6 +223,7 @@ describe("a public seat's hand-back reaches a reviewer who isn't the owner (F731
       .set('Authorization', `Bearer ${SEAT_TOKEN}`)
       .send({ spawnId: 'claude:9108', publicSeat: true, eventIds: ['not-an-event'] });
     expect(minted.status).toBe(201);
+    expect(minted.body.turnBound).toBe(false);
     expect((await AgentCredential.findById(minted.body.credentialId).lean()).turnEventIds).toEqual([]);
     const sent = await sendPlan(minted.body.token, '9108', bob);
     expect(sent.status).toBe(400);
@@ -230,6 +233,7 @@ describe("a public seat's hand-back reaches a reviewer who isn't the owner (F731
   test('a turn its owner woke may still send a plan with no source, as the owner asking', async () => {
     const minted = await publicTurn('9105', alice);
     expect(minted.ownerWoken).toBe(true);
+    expect(minted.turnBound).toBe(false);
     expect((await AgentCredential.findById(minted.credentialId).lean()).turnEventIds).toBeUndefined();
     const sent = await request(app).post(`/api/agents/runtime/pods/${pod._id}/hand-backs`)
       .set('Authorization', `Bearer ${minted.token}`)

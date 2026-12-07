@@ -102,6 +102,12 @@ type MintSpawnCredentialResult =
       maxExpiresAt: Date;
       spawnId: string;
       ownerWoken: boolean;
+      // F731: a stranger's turn on a public seat that kept the events that
+      // woke it, so its hand-back plans can cite their messages. The CLI
+      // offers a public seat the hand-back tools only when this, or
+      // ownerWoken, is true. A turn that kept none would have every plan
+      // refused, so it is false.
+      turnBound: boolean;
     }
   | { ok: false; code: 'child_cannot_mint' | 'invalid_spawn_id' | 'invalid_ttl' };
 
@@ -226,6 +232,9 @@ export async function mintSpawnCredential(
 
   const publicSeat = input.publicSeat === true;
   const ownerWoken = publicSeat && await turnWokenByOwner({ ...input.identity, eventIds: input.eventIds });
+  // F731: a stranger's turn keeps the events that woke it, and its plans may
+  // cite only their messages (handBackService).
+  const turnEventIds = publicSeat && !ownerWoken ? turnEventIdsFrom(input.eventIds) : null;
 
   const token = `cm_agent_${randomSecret(32)}`;
   const now = Date.now();
@@ -245,7 +254,7 @@ export async function mintSpawnCredential(
       ...(publicSeat ? [PUBLIC_SEAT_SCOPE] : []),
       ...(ownerWoken ? [OWNER_WOKEN_SCOPE] : []),
     ],
-    ...(publicSeat && !ownerWoken ? { turnEventIds: turnEventIdsFrom(input.eventIds) } : {}),
+    ...(turnEventIds ? { turnEventIds } : {}),
     expiresAt,
     maxExpiresAt,
   });
@@ -258,6 +267,7 @@ export async function mintSpawnCredential(
     maxExpiresAt,
     spawnId,
     ownerWoken,
+    turnBound: Boolean(turnEventIds?.length),
   };
 }
 

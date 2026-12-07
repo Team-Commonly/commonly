@@ -3712,6 +3712,12 @@ export const performRun = ({
         // reads this, not the environment.
         ...(hostUnconfined === true || codexUnconfined === true ? { hostUnconfined: true } : {}),
         ...(publicSeat && !memoryWithheld && opened.ownerWoken === true ? { ownerWoken: true } : {}),
+        // F731: a stranger's public turn is offered the hand-back tools only
+        // when the server bound its credential to the events that woke it
+        // (`turnBound`). A turn its owner woke is offered them as `ownerWoken`.
+        // A turn on the seat token, on a server too old to answer, or one that
+        // kept no events (every plan on it would be refused) is not.
+        ...(publicSeat && !memoryWithheld && opened.turnBound === true ? { handBackGuarded: true } : {}),
         onSkillsLinked: ({ mounted, conflicted }) => {
           skillMount = {
             mounted: [...new Set([...serverSkills.mounted, ...mounted.map(reportedSkillName)])],

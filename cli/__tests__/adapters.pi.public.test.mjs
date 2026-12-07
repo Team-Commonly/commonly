@@ -25,7 +25,7 @@ import pi, {
 } from '../src/lib/adapters/pi.js';
 import { registrableTools } from '../src/lib/adapters/pi-mcp-client.mjs';
 import { buildSeatbeltProfile } from '../src/lib/sandbox/seatbelt.js';
-import { PUBLIC_SEAT_WITHHELD_TOOLS, PUBLIC_WITHHELD_TOOLS } from '../src/lib/public-withheld-tools.js';
+import { HAND_BACK_TOOLS, PUBLIC_SEAT_WITHHELD_TOOLS, PUBLIC_WITHHELD_TOOLS } from '../src/lib/public-withheld-tools.js';
 
 const ADAPTERS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'lib', 'adapters');
 
@@ -166,7 +166,8 @@ describe('a public pi turn runs inside Seatbelt', () => {
     expect(inner).toContain('--no-approve');
     // ...and the bridge is told the same list, so it never registers them.
     const servers = JSON.parse(calls[0].proc.fd3Payload);
-    expect(servers[0].withheldTools).toEqual([...PUBLIC_SEAT_WITHHELD_TOOLS]);
+    // F731: an unguarded turn withholds the hand-back tools too.
+    expect(servers[0].withheldTools).toEqual([...PUBLIC_SEAT_WITHHELD_TOOLS, ...HAND_BACK_TOOLS]);
   });
 
   describe('F145: memory writes on a turn the owner woke', () => {

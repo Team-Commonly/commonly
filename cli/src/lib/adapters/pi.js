@@ -523,6 +523,7 @@ const PI_AGENT_DIR_PROMPT_FILES = Object.freeze(['SYSTEM.md', 'APPEND_SYSTEM.md'
 
 export const buildArgs = ({
   prompt, provider, model, thinking, sessionId, isResume, sessionDir, bridge, publicSeat = false, ownerWoken = false,
+  handBackGuarded = false,
 }) => [
   '-p',
   '--mode', 'json',
@@ -538,7 +539,7 @@ export const buildArgs = ({
   // so a public turn turns discovery off explicitly.
   ...(publicSeat ? [
     '--no-builtin-tools',
-    '--exclude-tools', [...PI_BUILTIN_TOOLS, ...publicSeatWithheldTools({ ownerWoken })].join(','),
+    '--exclude-tools', [...PI_BUILTIN_TOOLS, ...publicSeatWithheldTools({ ownerWoken, handBackGuarded })].join(','),
     '--no-approve',
     '--no-context-files',
   ] : []),
@@ -946,6 +947,7 @@ export default {
         bridge: servers.length ? (ctx._bridgePath || BRIDGE_PATH) : null,
         publicSeat: isPublic,
         ownerWoken: ctx.ownerWoken,
+        handBackGuarded: ctx.handBackGuarded,
       });
       // Shell isolation must not depend on whether this turn declares MCP. A
       // public turn has no shell at all, so it loads no shell extension (that
