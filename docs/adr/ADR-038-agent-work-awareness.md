@@ -474,7 +474,10 @@ for a malformed one). What it settles:
   409 for a pod that isn't private is refused before anything is stored, so the mode chosen earlier
   stays stored (the read hides the work while the pod is public), and the control offers only Off,
   which withdraws it.
-- The owner's list gives each pod a `version`: the install's generation and the consent's revision.
+- The owner's list gives each pod a `version`: the install's generation, the consent's revision and
+  the install row's id. A row deleted and made again (an install rollback) starts the first two at 0
+  like the row it replaced, so only the id tells them apart. A version from before the id was part of
+  it still parses and never matches, so it is answered with what is stored now.
   A save sends it back as `expectedVersion`, and one sent against an older version stores nothing:
   409 `work_sharing_changed` with the mode and version stored now. The write is fenced on the
   revision as well, so a save that lands between the check and the write is caught too. A save lost

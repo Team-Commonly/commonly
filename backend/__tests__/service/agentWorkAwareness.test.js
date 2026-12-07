@@ -1150,7 +1150,8 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
     test('the list gives a version; a save with it lands and answers the next; older clients send none', async () => {
       const { alice, claude, pod } = await team();
       const first = await versionIn(alice, claude, pod);
-      expect(first).toMatch(/^\d+\.\d+$/);
+      // The generation, the revision, and the row it was read from.
+      expect(first).toMatch(/^\d+\.\d+\.[a-f0-9]{24}$/);
 
       const saved = await shareAt(alice, claude, pod, 'files', first);
       expect(saved.status).toBe(200);
@@ -1192,6 +1193,32 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect(await modeOf(claude, pod)).toBe('off');
     });
 
+    // A row deleted and made again starts at generation 0 and revision 0 like
+    // the one it replaced, so only the row's id tells them apart. A save lost
+    // on the old row never lands on the new one.
+    test('a save from before the row was replaced is refused, and sharing stays off', async () => {
+      const { alice, claude, pod } = await team();
+      const seen = await versionIn(alice, claude, pod);
+      await AgentInstallation.deleteOne({ agentName: claude.name, podId: pod._id });
+      await install(claude, pod);
+      expect((await versionIn(alice, claude, pod)).split('.').slice(0, 2)).toEqual(seen.split('.').slice(0, 2));
+
+      const late = await shareAt(alice, claude, pod, 'files', seen);
+      expect([late.status, late.body.code, late.body.mode]).toEqual([409, 'work_sharing_changed', 'off']);
+      expect(late.body.version).toBe(await versionIn(alice, claude, pod));
+      expect(await modeOf(claude, pod)).toBe('off');
+    });
+
+    // A tab read before versions named their row holds generation.revision.
+    // It can't say which row it read, so it's answered with what is stored now.
+    test('a version that names no row is answered with what is stored now', async () => {
+      const { alice, claude, pod } = await team();
+      const old = (await versionIn(alice, claude, pod)).split('.').slice(0, 2).join('.');
+      const res = await shareAt(alice, claude, pod, 'files', old);
+      expect([res.status, res.body.code, res.body.mode]).toEqual([409, 'work_sharing_changed', 'off']);
+      expect(await modeOf(claude, pod)).toBe('off');
+    });
+
     // The version is checked when the save is read, and the write is fenced on
     // it too. Here a save of the same mode again lands in between: it keeps the
     // grant, so only the revision tells the two apart.
@@ -1224,7 +1251,7 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
 
     test('a version that isn\'t one is refused', async () => {
       const { alice, claude, pod } = await team();
-      for (const bad of ['abc', 3, '1.2.3', '']) {
+      for (const bad of ['abc', 3, '1.2.3', '', `1.2.${'g'.repeat(24)}`]) {
         const res = await shareAt(alice, claude, pod, 'off', bad);
         expect([res.status, res.body.code]).toEqual([400, 'invalid_expected_version']);
       }

@@ -53,15 +53,20 @@ const ownerRefusal = async (req: express.Request, agentName: string, instanceId:
 };
 
 /**
- * Which consent a client saw: the install's generation and the consent's
- * revision. An uninstall or a return from uninstalled moves the first, and every
- * consent write moves the second, so a save sent against an older version is
- * refused instead of landing after a newer choice or a reinstall.
+ * Which consent a client saw: the install's generation, the consent's revision,
+ * and the row they were read from. An uninstall or a return from uninstalled
+ * moves the first, and every consent write moves the second, so a save sent
+ * against an older version is refused instead of landing after a newer choice
+ * or a reinstall. A row deleted and made again starts both at 0 like the one it
+ * replaced, so the row's id is part of it too.
+ * A version from before ids were part of it still parses, and never matches.
  */
-type ConsentRow = { installGeneration?: number; workSharingRevision?: number; workSharing?: { mode?: string } };
-const VERSION = /^\d{1,15}\.\d{1,15}$/;
+type ConsentRow = {
+  _id?: unknown; installGeneration?: number; workSharingRevision?: number; workSharing?: { mode?: string };
+};
+const VERSION = /^\d{1,15}\.\d{1,15}(\.[a-f0-9]{24})?$/;
 const versionOf = (row: ConsentRow) => (
-  `${Number(row.installGeneration) || 0}.${Number(row.workSharingRevision) || 0}`
+  `${Number(row.installGeneration) || 0}.${Number(row.workSharingRevision) || 0}.${String(row._id)}`
 );
 
 /** What the owner is shown when choosing: the pod's name and how many members will see it. */
@@ -98,7 +103,7 @@ router.get('/agents/:name/work-sharing', limiter, auth, async (req: express.Requ
         return {
           ...describePod(pod),
           mode: installation?.workSharing?.mode || 'off',
-          version: installation ? versionOf(installation) : '0.0',
+          version: installation ? versionOf(installation) : null,
         };
       }),
     });
@@ -259,7 +264,8 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     if (replaced && String(replaced) !== String(grant)) withdrawn.push({ 'work.grantId': { $eq: replaced } });
     await clearWork({ $or: withdrawn });
     const { eligible, ...shown } = describePod(pod);
-    return res.json({ ...shown, mode, eligible, version: `${Number(generation) || 0}.${revision}` });
+    const version = versionOf({ _id: installation._id, installGeneration: generation, workSharingRevision: revision });
+    return res.json({ ...shown, mode, eligible, version });
   } catch (error) {
     console.error('work-sharing write failed:', (error as Error).message);
     return res.status(500).json({ code: 'work_sharing_unavailable' });
