@@ -771,18 +771,33 @@ const V2AgentBYO: React.FC = () => {
   const wrapperReconnect = existingConnection?.runtimeType === 'wrapper'
     && (Boolean(prefill.reconnect) || ['revoked', 'stale'].includes(existingConnection.connection.state))
     && (existingConnection.installedBy === String(currentUser?._id) || currentUser?.role === 'admin');
+  // F706: the agent the keep-running block moves onto a computer. While set,
+  // the machine form keeps its name (no free-name lookup), so the placement
+  // binds this same agent and the computer's daemon takes it over from the
+  // window it listens in. Editing the name, choosing another pod or leaving
+  // the form drops it. A pod change or leaving the form also hands the name
+  // back to the page's suggestion, since the move set it, not the person.
+  const [movingAgent, setMovingAgent] = useState<string | null>(null);
+  // The instance the move's key was issued for, set with movingAgent: the
+  // move clears `issued` as it opens the computer form.
+  const movingInstance = useRef('default');
   // "On my computer" places a second instance only on a computer whose daemon
   // keeps a key per instance (F427, CLI 0.1.328): an older one keeps one key per
   // agent name and refuses it. A computer that has not checked in since its
   // upgrade reads as older until it does. A wrapper Reconnect places nothing,
   // and its instance may run on an older computer, so it lists every one.
+  // A move places the instance its key was issued for, which for a persona
+  // (`scout`) isn't the default though `secondInstance` is null (CodeRabbit on
+  // #4472). movingInstance is set in the same handler as movingAgent.
+  const placedInstance = movingAgent ? movingInstance.current : secondInstance;
+  const placesOtherInstance = Boolean(placedInstance) && placedInstance !== 'default';
   const placeableMachines = useMemo(
-    () => (secondInstance && !wrapperReconnect ? machines.filter((m) => keepsInstanceKeys(m.cliVersion)) : machines),
-    [machines, secondInstance, wrapperReconnect],
+    () => (placesOtherInstance && !wrapperReconnect ? machines.filter((m) => keepsInstanceKeys(m.cliVersion)) : machines),
+    [machines, placesOtherInstance, wrapperReconnect],
   );
   // Computers on file, none of which can take this instance yet: the page says
   // how to update one, in place of the line that adds a computer.
-  const machinesNeedUpdate = Boolean(secondInstance) && machines.length > 0 && placeableMachines.length === 0;
+  const machinesNeedUpdate = placesOtherInstance && machines.length > 0 && placeableMachines.length === 0;
   const machinesNeedUpdateRef = useRef(machinesNeedUpdate);
   machinesNeedUpdateRef.current = machinesNeedUpdate;
   const machineOffered = placeableMachines.length > 0;
@@ -832,16 +847,6 @@ const V2AgentBYO: React.FC = () => {
     ? harnessDeviceDetail(machineInventory, adapter, harnessLabel(harnessCatalog, adapter),
       machineDisplayName(selectedMachine, machines, t, i18n.language), t)
     : '';
-  // F706: the agent the keep-running block moves onto a computer. While set,
-  // the machine form keeps its name (no free-name lookup), so the placement
-  // binds this same agent and the computer's daemon takes it over from the
-  // window it listens in. Editing the name, choosing another pod or leaving
-  // the form drops it. A pod change or leaving the form also hands the name
-  // back to the page's suggestion, since the move set it, not the person.
-  const [movingAgent, setMovingAgent] = useState<string | null>(null);
-  // The instance the move's key was issued for, set with movingAgent: the
-  // move clears `issued` as it opens the computer form.
-  const movingInstance = useRef('default');
   // F706: a move the person left by choosing another mode or another pod.
   // Back on the machine form, or back in the link's pod, it's a new agent
   // under a free name, as before the move existed (the old freshSetup): the

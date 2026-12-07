@@ -172,10 +172,13 @@ describe('Keep an agent running on this computer', () => {
 
   // The block's own instructions end on the page: copy, run, and the computer
   // shows up without a reload, so the block goes and "On my computer" appears.
-  const arrive = async (runtimeInventory?: unknown[]) => {
-    machines = [{
+  const arrive = async (runtimeInventory?: unknown[], { cliVersion, before = [] }: {
+    cliVersion?: string; before?: unknown[];
+  } = {}) => {
+    machines = [...before, {
       id: 'm1', machineId: 'mach-a', name: 'Sam’s MacBook', status: 'online', agentStates: [],
       ...(runtimeInventory ? { runtimeInventory } : {}),
+      ...(cliVersion ? { cliVersion } : {}),
     }];
     for (let i = 0; i < 3; i += 1) {
       // eslint-disable-next-line no-await-in-loop
@@ -484,11 +487,78 @@ describe('Keep an agent running on this computer', () => {
       expect(issuedFor?.[1]).toMatchObject({ instanceId: 'scout' });
       await goGreen();
       await act(async () => { fireEvent.click(within(screen.getByTestId('byo-keep-running')).getByRole('button', { name: 'Copy' })); });
-      await arrive([{ harness: 'claude', installed: true, version: '2.1', models: null, efforts: [], signedIn: true }]);
+      await arrive([{ harness: 'claude', installed: true, version: '2.1', models: null, efforts: [], signedIn: true }],
+        { cliVersion: '0.1.328' });
       await act(async () => {
         fireEvent.click(within(screen.getByTestId('byo-keep-running-added')).getByTestId('byo-result-on-my-computer'));
       });
       await waitFor(() => expect(screen.getByTestId('byo-machine-moving')).toBeInTheDocument());
+      axios.post.mockReset();
+      axios.post.mockImplementation((url) => (url === '/api/registry/install'
+        ? Promise.reject({ response: { data: { error: 'Agent sam-claude is already installed in this pod' } } })
+        : Promise.resolve({ data: {} })));
+      await act(async () => { jest.advanceTimersByTime(500); });
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { fireEvent.click(screen.getByText('Add to this computer')); });
+      await act(async () => { await Promise.resolve(); });
+      const sent = (target) => axios.post.mock.calls.find(([url]) => url === target)?.[1];
+      expect(sent('/api/registry/install')).toMatchObject({ agentName: 'sam-claude', instanceId: 'scout' });
+      expect(sent('/api/agent-binding/request')).toMatchObject({ agentName: 'sam-claude', instanceId: 'scout', machineId: 'mach-a' });
+    } finally {
+      window.history.pushState({}, '', '/');
+      axios.post.mockReset();
+    }
+  });
+
+  // CodeRabbit on #4472: the move places the persona's instance, and a daemon
+  // older than CLI 0.1.328 keeps one key per agent name and would refuse it,
+  // so such a computer isn't offered for the move, as for a second instance.
+  test('on a persona\'s reconnect link, the move offers only a computer that keeps a key per instance', async () => {
+    jest.useFakeTimers();
+    setUserAgent(MAC);
+    const listOk = axios.get.getMockImplementation();
+    axios.get.mockImplementation((url) => {
+      if (url === '/api/pods') {
+        return Promise.resolve({ data: [{ _id: 'a1', name: 'Workspace', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } }] });
+      }
+      if (url === '/api/registry/pods/a1/agents') {
+        return Promise.resolve({ data: { agents: [{ name: 'sam-claude', instanceId: 'scout', installedBy: 'u1',
+          runtime: { runtimeType: 'webhook' }, connection: { state: 'revoked', lastSeenAt: null } }] } });
+      }
+      if (url === '/api/users/me/agent-connection' && connected) {
+        return Promise.resolve({ data: {
+          issued: true, connected: true, lastUsedAt: new Date(Date.now() + 1000).toISOString(),
+          connectedAgent: { agentName: 'sam-claude', instanceId: 'scout', podId: 'a1' },
+        } });
+      }
+      return listOk(url);
+    });
+    axios.post.mockResolvedValue({ data: { token: 'cm_agent_test_token' } });
+    const path = '/v2/agents/byo?pod=a1&name=sam-claude&persona=scout&instanceId=scout&reconnect=1';
+    window.history.pushState({}, '', path);
+    try {
+      render(
+        <AuthContext.Provider value={authValue}>
+          <MemoryRouter initialEntries={[path]}><V2AgentBYO /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Reconnect' }, { timeout: 5000 }));
+      await screen.findByTestId('byo-listen');
+      const issuedFor = axios.post.mock.calls.find(([url]) => /runtime-tokens/.test(url));
+      expect(issuedFor?.[1]).toMatchObject({ instanceId: 'scout' });
+      await goGreen();
+      await act(async () => { fireEvent.click(within(screen.getByTestId('byo-keep-running')).getByRole('button', { name: 'Copy' })); });
+      await arrive([{ harness: 'claude', installed: true, version: '2.1', models: null, efforts: [], signedIn: true }],
+        {
+          cliVersion: '0.1.328',
+          before: [{ id: 'm0', machineId: 'mach-old', name: 'Old iMac', status: 'online', agentStates: [], cliVersion: '0.1.300' }],
+        });
+      await act(async () => {
+        fireEvent.click(within(screen.getByTestId('byo-keep-running-added')).getByTestId('byo-result-on-my-computer'));
+      });
+      await waitFor(() => expect(screen.getByTestId('byo-machine-moving')).toBeInTheDocument());
+      // The older computer, listed first, isn't offered: the binding below goes to mach-a.
+      expect(screen.queryByRole('option', { name: /Old iMac/ })).toBeNull();
       axios.post.mockReset();
       axios.post.mockImplementation((url) => (url === '/api/registry/install'
         ? Promise.reject({ response: { data: { error: 'Agent sam-claude is already installed in this pod' } } })

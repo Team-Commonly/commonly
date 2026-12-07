@@ -188,12 +188,15 @@ A poller's `reportedCli` is display only and never counts.
 The page never tells the person to close the window the agent listened in.
 It can't tell when the seat serves: a seat reads running once the daemon
 spawns it, and its first answered poll is private to the computer. So the
-page says to leave the window open until it says to close it. On a computer
-whose daemon and CLI write and watch the mark (below), the run in that window
+page says to leave the window open until it says to close it. What stops the
+run in that window depends on whether the daemon shares its `$HOME` (below).
+On the same `$HOME`, with a daemon and CLI that write and watch the mark, it
 stops on its own after its current turn once the seat serves, and its line
 says to close the window. A seat that never serves leaves it running. On an
-older one, nothing stops it and the two split the agent's messages until the
-person stops it.
+older computer with the same `$HOME`, nothing stops it, and the two split the
+agent's messages until the person stops it. Under another `$HOME` the daemon
+rotates the key before the seat starts, so the run stops after three 401s
+whether or not the seat ever serves.
 
 The move binds the instance the page issued the key for. The page offers it
 only after the server has seen the listener check in as that name and
@@ -219,8 +222,10 @@ What happens to the terminal run depends on whether the daemon shares its
   line and stops after its current turn, the same way ctrl+c does. A mark
   for another server under the same record name (a name reused after
   `detach --force`) is ignored.
-- **Another `$HOME`.** The daemon has no record, so its mint rotates the key.
-  The terminal run's polls get 401s, and it stops after three refusals.
+- **Another `$HOME`.** The daemon has no record, so its mint rotates the key
+  before the seat starts. The terminal run's polls get 401s, and it stops
+  after three refusals, whether or not the seat ever serves. The person
+  doesn't need to stop it.
 
 A seat the daemon started prints `run by the daemon on this computer, so it
 keeps running without a terminal` where a foreground run prints its
