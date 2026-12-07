@@ -10,10 +10,10 @@ export const HOSTED_SHUTDOWN_WATCHDOG_MS = 165_000;
 // F597: how long the exit waits for held event polls still answering (one
 // that was claiming after a wake when the shutdown began).
 export const HELD_POLL_EXIT_BOUND_MS = 2_000;
-// F737: how long the exit waits for HTTP requests still being answered,
-// counted from the signal. The drain runs in the same window, so a drain that
-// takes longer adds nothing, and the exit stays far inside the watchdog.
+// F737: how long the exit waits, once the drain is done, for HTTP requests
+// still being answered. Capped so the exit still comes before the watchdog.
 export const HTTP_REQUEST_EXIT_BOUND_MS = 30_000;
+const WATCHDOG_MARGIN_MS = 1_000;
 
 // Socket.IO's polling transport holds a request open until its next packet or
 // ping. Like its WebSockets (an 'upgrade', never a 'request'), it carries no
@@ -36,10 +36,12 @@ export interface InFlightRequests {
  *
  * `server.close()` alone does not end a busy keep-alive connection: Node keeps
  * answering requests on it, with keep-alive, after the close (measured on
- * Node 22 and 26). So once the shutdown starts, each response says
- * `Connection: close`, and its connection ends with it. A request that still
- * arrives on an open connection after the signal is answered the same way,
- * and waited for too.
+ * Node 22 and 26). The shutdown keeps that during the drain: with one
+ * backend, a proxy connection that was busy at the signal (an agent's held
+ * poll, say) can carry the next requests until the drain is done. Then
+ * `endKeepAlive()` makes each response say `Connection: close`, so its
+ * connection ends with it, and a request that still arrives on an open
+ * connection is answered the same way and waited for too.
  */
 export const trackInFlightRequests = (server: Server): InFlightRequests => {
   const inFlight = new Set<ServerResponse>();
@@ -68,7 +70,8 @@ export const trackInFlightRequests = (server: Server): InFlightRequests => {
     },
     settled: (boundMs) => {
       if (inFlight.size === 0) return Promise.resolve(true);
-      if (boundMs <= 0) return Promise.resolve(false);
+      // A bound at or below zero (a drain that ran to the watchdog's margin)
+      // fires on the next timer tick.
       return new Promise((resolve) => {
         const done = () => {
           clearTimeout(timer);
@@ -101,7 +104,7 @@ export const installHostedShutdown = (server: Server): void => {
   const shutdown = () => {
     if (stopping) return;
     stopping = true;
-    const requestDeadline = Date.now() + HTTP_REQUEST_EXIT_BOUND_MS;
+    const watchdogAt = Date.now() + HOSTED_SHUTDOWN_WATCHDOG_MS;
     const watchdog = setTimeout(() => {
       console.error('[shutdown] hosted drain exceeded shutdown budget');
       process.exit(1);
@@ -112,22 +115,26 @@ export const installHostedShutdown = (server: Server): void => {
     endAllWaits();
     // Do not await WebSocket/keepalive clients: their lifetime does not bound
     // agent execution. The drain waits through its own terminal DB writes.
+    // A connection busy now stays open and keeps answering until the drain is
+    // done (trackInFlightRequests).
     server.close();
     server.closeIdleConnections();
-    // F737: a request mid-answer (a handler awaiting its Mongo write) is
-    // waited for below; its connection ends with its response.
-    requests.endKeepAlive();
-    // Run `exit` once no request is mid-answer, or at the deadline. Synchronous
-    // when none is, so an idle shutdown exits exactly as it did before.
+    // F737: the drain is done. Stop answering on the connections still open,
+    // and run `exit` once no request is mid-answer (a handler awaiting its
+    // Mongo write), bounded, and before the watchdog. Synchronous when none
+    // is, so an idle shutdown exits exactly as it did before.
     const afterRequests = (exit: () => void): void => {
+      requests.endKeepAlive();
+      server.closeIdleConnections();
       if (requests.count() === 0) {
         exit();
         return;
       }
-      void requests.settled(Math.max(0, requestDeadline - Date.now())).then((answered) => {
+      const boundMs = Math.min(HTTP_REQUEST_EXIT_BOUND_MS, watchdogAt - WATCHDOG_MARGIN_MS - Date.now());
+      void requests.settled(boundMs).then((answered) => {
         if (!answered) {
           console.warn(`[shutdown] ${requests.count()} HTTP request(s) still open `
-            + `${HTTP_REQUEST_EXIT_BOUND_MS / 1000}s after the signal; exiting`);
+            + `${Math.max(0, Math.round(boundMs / 1000))}s after the drain; exiting`);
         }
         exit();
       });

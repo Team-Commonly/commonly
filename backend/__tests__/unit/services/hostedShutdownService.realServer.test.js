@@ -14,54 +14,75 @@ const waitFor = async (check, ms = 2000) => {
     await new Promise((resolve) => { setTimeout(resolve, 10); });
   }
 };
+const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 let server;
 let agent;
 afterEach(async () => {
   agent?.destroy();
+  // A failed run can leave a handler waiting: drop its socket, or close never ends.
+  server?.closeAllConnections();
   if (server?.listening) await new Promise((resolve) => { server.close(resolve); });
   jest.restoreAllMocks();
 });
 
-test('a request mid-answer at SIGTERM is answered before the exit, and its connection ends with it', async () => {
+test('a connection busy at SIGTERM answers through the drain; a request mid-answer then finishes first', async () => {
   const handlers = {};
   jest.spyOn(process, 'on').mockImplementation((name, handler) => { handlers[name] = handler; return process; });
   const exit = jest.spyOn(process, 'exit').mockImplementation(() => {});
   jest.spyOn(console, 'log').mockImplementation(() => {});
-  service.drainInProcess.mockResolvedValue({ timedOut: false, requeued: 0 });
+  let finishDrain;
+  service.drainInProcess.mockImplementation(() => new Promise((done) => { finishDrain = done; }));
 
-  let entered = false;
-  let release;
-  const written = new Promise((resolve) => { release = resolve; });
+  // A handler awaiting its database write, one gate per path.
+  const gates = {};
+  const entered = new Set();
+  const gate = (path) => {
+    let open;
+    gates[path] = new Promise((resolve) => { open = resolve; });
+    return open;
+  };
   server = http.createServer(async (req, res) => {
-    if (req.url === '/write') {
-      entered = true;
-      await written; // a handler awaiting its database write
-    }
+    entered.add(req.url);
+    await gates[req.url];
     res.end(`answered ${req.url}`);
   });
   installHostedShutdown(server);
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  const { port } = server.address();
   agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
   const get = (path) => new Promise((resolve) => {
-    http.get({ host: '127.0.0.1', port: server.address().port, path, agent }, (res) => {
+    http.get({ host: '127.0.0.1', port, path, agent }, (res) => {
       let body = '';
       res.on('data', (chunk) => { body += chunk; });
       res.on('end', () => resolve({ connection: res.headers.connection, body }));
     }).on('error', (error) => resolve({ error: error.code }));
   });
 
-  expect(await get('/warm')).toEqual({ connection: 'keep-alive', body: 'answered /warm' });
-  const write = get('/write');
-  // Queued behind /write on the one kept-alive socket.
-  const next = get('/next');
-  await waitFor(() => entered);
+  const openPoll = gate('/poll');
+  const poll = get('/poll');
+  await waitFor(() => entered.has('/poll'));
 
   handlers.SIGTERM();
-  await new Promise((resolve) => { setTimeout(resolve, 50); });
+  // The drain is running. The connection that was busy at the signal is still
+  // answered with keep-alive, and carries the next request too.
+  openPoll();
+  expect(await poll).toEqual({ connection: 'keep-alive', body: 'answered /poll' });
+  gate('/during')();
+  expect(await get('/during')).toEqual({ connection: 'keep-alive', body: 'answered /during' });
+
+  const openWrite = gate('/write');
+  const write = get('/write');
+  // Queued behind /write on the one kept-alive socket.
+  gate('/next')();
+  const next = get('/next');
+  await waitFor(() => entered.has('/write'));
+
+  finishDrain({ timedOut: false, requeued: 0 });
+  await pause(50);
   expect(exit).not.toHaveBeenCalled();
 
-  release();
+  openWrite();
   expect(await write).toEqual({ connection: 'close', body: 'answered /write' });
   await waitFor(() => exit.mock.calls.length > 0);
   expect(exit).toHaveBeenCalledWith(0);
