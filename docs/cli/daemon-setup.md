@@ -226,13 +226,16 @@ What happens to the terminal run depends on whether the daemon shares its
 - **Another `$HOME`.** When the daemon has no record for the agent and
   instance there, its mint rotates the key before the seat starts. The
   terminal run's polls get 401s, and it stops after three refusals, whether
-  or not the seat ever serves. The person doesn't need to stop it. Nothing
-  rotates in two cases, and the terminal run keeps its key and runs until the
-  person stops it:
+  or not the seat ever serves. The person doesn't need to stop it. When the
+  daemon doesn't mint, nothing rotates, and the terminal run keeps its key and
+  runs until the person stops it. For example:
   - the daemon doesn't detect the requested harness on that computer, so it
     mints nothing and starts no seat (`skipping token mint` in its log);
+  - its mint is refused or fails (a declared model it doesn't admit, or a
+    failed request), which it logs, and it starts no seat;
   - that `$HOME` already holds a token record for the agent and instance, so
-    the daemon reuses it rather than minting.
+    the daemon reuses it rather than minting, unless the owner has asked for a
+    reconnect since that record was written.
 
 A seat the daemon started prints `run by the daemon on this computer, so it
 keeps running without a terminal` where a foreground run prints its
