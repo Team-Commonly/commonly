@@ -231,14 +231,16 @@ export const finishAccepting = async (
  * A run that failed lets go of its accepting record at once, so the recipient
  * can press Accept again, and the sweep's next pass takes it, without waiting
  * out the lease. Only while it still holds it: a run that outlived its lease
- * never lets go of the record for the run that took it over.
+ * never lets go of the record for the run that took it over. Says whether this
+ * run held it.
  */
-export const releaseAccepting = async (id: string, lease: string | null): Promise<void> => {
-  if (!lease) return;
-  await requirePool().query(
+export const releaseAccepting = async (id: string, lease: string | null): Promise<boolean> => {
+  if (!lease) return false;
+  const result = await requirePool().query(
     "UPDATE ownership_transfers SET updated_at = $3 WHERE id = $1 AND status = 'accepting' AND accept_lease = $2",
     [id, lease, new Date(0)],
   );
+  return (result.rowCount ?? 0) > 0;
 };
 
 /** The recipient's Activity row is written. Only a pending record. */

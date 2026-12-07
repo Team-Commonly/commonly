@@ -817,16 +817,74 @@ describe('handing an agent or a pod to another person (F659)', () => {
       const second = await transferRepo.leaseAccepting(offered.id, staleBefore());
       expect(second.acceptLease).not.toBe(first.acceptLease);
       // The first run fails late: its release and its cancel leave the second run's hold alone.
-      await transferRepo.releaseAccepting(offered.id, first.acceptLease);
+      expect(await transferRepo.releaseAccepting(offered.id, first.acceptLease)).toBe(false);
       expect(await transferRepo.finishAccepting(offered.id, first.acceptLease, 'cancelled')).toBeNull();
       expect(await transferRepo.leaseAccepting(offered.id, staleBefore())).toBeNull();
       expect(await transferRepo.holdsAccepting(offered.id, second.acceptLease)).toBe(true);
       expect(await transferRepo.holdsAccepting(offered.id, first.acceptLease)).toBe(false);
       // The holder fails: the next run takes it at once.
-      await transferRepo.releaseAccepting(offered.id, second.acceptLease);
+      expect(await transferRepo.releaseAccepting(offered.id, second.acceptLease)).toBe(true);
       const third = await transferRepo.leaseAccepting(offered.id, staleBefore());
       expect(third).not.toBeNull();
       expect(await transferRepo.finishAccepting(offered.id, third.acceptLease, 'accepted')).toMatchObject({ status: 'accepted' });
+    });
+
+    test('a run that outlived its lease after the owner moved stops, and a user token the recipient made since stays', async () => {
+      const { ana, ben, cy, seat, podA } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      const realUpdateMany = AgentInstallation.updateMany.bind(AgentInstallation);
+      let stalled = false;
+      let second;
+      let bens;
+      let bensToken;
+      // This run stalls while it hands the pod rows over. Meanwhile Ben's next
+      // Accept takes the record over and finishes it, and Ben makes a user token.
+      // Other calls get the query back as is: some chain `.collation()` on it.
+      jest.spyOn(AgentInstallation, 'updateMany').mockImplementation((filter, update, ...rest) => {
+        if (stalled || !update?.$set?.installedBy) return realUpdateMany(filter, update, ...rest);
+        stalled = true;
+        return (async () => {
+          await leaseRunsOut(offered.id);
+          second = await post(ben, `/${offered.id}/accept`);
+          bens = await browserUserToken(ben, podA);
+          bensToken = await userTokenOf(seat);
+          // And pod A's row has changed hands again since this run read it.
+          await AgentInstallation.updateOne({ podId: podA._id, agentName: 'claude' }, { $set: { installedBy: cy._id } });
+          return realUpdateMany(filter, update, ...rest);
+        })();
+      });
+      const first = await post(ben, `/${offered.id}/accept`);
+      expect(second.status).toBe(200);
+      expect(bens.status).toBe(200);
+      expect(bensToken).toBeTruthy();
+      expect(first.status).toBe(409);
+      expect(first.body.error).toBe('accept_in_progress');
+      expect(await userTokenOf(seat)).toBe(bensToken);
+      expect(String((await AgentInstallation.findOne({ podId: podA._id, agentName: 'claude' }).lean()).installedBy)).toBe(String(cy._id));
+      expect(await transferStatus(offered.id)).toBe('accepted');
+      const actions = (await AuditLog.find({ target: offered.id }).lean()).map((row) => row.action).sort();
+      expect(actions).toEqual(['ownership.transfer.accept', 'ownership.transfer.start']);
+    });
+
+    test('a run that outlived its lease and then fails writes no audit row, and leaves the record to the run holding it', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      let other;
+      const grants = require('../../services/roomGrantService');
+      jest.spyOn(grants, 'endOwnerGrantsToAgent').mockImplementationOnce(async () => {
+        await leaseRunsOut(offered.id);
+        other = await transferRepo.leaseAccepting(offered.id, new Date(Date.now() - 120_000));
+        throw new Error('db down');
+      });
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        expect((await post(ben, `/${offered.id}/accept`)).status).toBe(500);
+      } finally {
+        console.error.mockRestore();
+      }
+      expect(other).not.toBeNull();
+      expect(await transferRepo.holdsAccepting(offered.id, other.acceptLease)).toBe(true);
+      expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.accept_incomplete' })).toBe(0);
     });
 
     test('a recipient who added it to a pod after the offer can\'t accept, and nothing of theirs is revoked', async () => {
@@ -876,7 +934,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
     });
 
     test('an owner who left one of its pods gets no candidates and can\'t offer it', async () => {
-      const { ana, ben, seat, podB } = await scene();
+      const { ana, ben, seat, podA, podB } = await scene();
       await Pod.updateOne({ _id: podB._id }, { $pull: { members: ana._id } });
       const options = await request(app).get('/api/ownership-transfers/options')
         .query({ kind: 'agent', agentName: 'claude' }).set(as(ana));
@@ -887,6 +945,13 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(res.status).toBe(409);
       expect(res.body.error).toBe('owner_not_in_every_pod');
       expect(await transferRecords()).toHaveLength(0);
+      // Someone else installed it too: that stays the reason shown, since the
+      // owner can act on it first.
+      await AgentInstallation.updateOne({ podId: podA._id, agentName: 'claude' }, { $set: { installedBy: ben._id } });
+      const both = await request(app).get('/api/ownership-transfers/options')
+        .query({ kind: 'agent', agentName: 'claude' }).set(as(ana));
+      expect(both.body.blocked).toBe('another_installer');
+      expect(both.body.candidates).toEqual([]);
     });
 
     test.each([

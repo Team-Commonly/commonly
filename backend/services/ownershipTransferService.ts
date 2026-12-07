@@ -688,11 +688,19 @@ const acceptAgent = async (transfer: Transfer) => {
   }
   // From here the agent is the recipient's. The last owner's rows that are
   // still installed name the recipient: their pod rows, and the DMs that carry
-  // on (the ones the recipient is in; the rest ended above).
+  // on (the ones the recipient is in; the rest ended above). Compare-and-set on
+  // who installed each row, so a late run never hands back a row that changed
+  // since it read them.
   const ownRows = rows.filter((row) => sameId(row.installedBy, from)).map((row) => row._id);
   const rewritten = ownRows.length ? (await AgentInstallation.updateMany(
-    { _id: { $in: ownRows }, status: { $ne: 'uninstalled' } }, { $set: { installedBy: to } },
+    { _id: { $in: ownRows }, installedBy: from, status: { $ne: 'uninstalled' } }, { $set: { installedBy: to } },
   )).modifiedCount : 0;
+  // The late keys end only while this run still holds the record: a run that
+  // outlived its lease would otherwise end a user token the recipient made
+  // after another run finished.
+  if (!(await transfers.holdsAccepting(transfer.id, transfer.acceptLease))) {
+    return fail(409, 'accept_in_progress', 'This handover is still being finished');
+  }
   await endLateKeys(bot._id, from);
   return { rowsRewritten: rewritten, ...fenced, ...(resumed ? { resumed: true } : {}) };
 };
@@ -816,19 +824,26 @@ const carryOut = async (transfer: Transfer, actorId: unknown) => {
       throw error;
     }
     console.error('[ownership] accept of %s stopped partway; it carries on later:', transfer.id, (error as Error).message);
+    // Only the run that holds the record records it as incomplete: a run that
+    // outlived its lease leaves the record, and its audit, to the run that
+    // took it over. If the release itself fails, this run most likely still
+    // holds it.
+    let held = true;
     try {
-      await transfers.releaseAccepting(transfer.id, transfer.acceptLease);
+      held = await transfers.releaseAccepting(transfer.id, transfer.acceptLease);
     } catch (releaseError) {
       console.error('[ownership] releasing the accept lease failed:', (releaseError as Error).message);
     }
-    await audit('accept_incomplete', transfer, actorId);
+    if (held) await audit('accept_incomplete', transfer, actorId);
     throw error;
   }
   const done = await transfers.finishAccepting(transfer.id, transfer.acceptLease, 'accepted');
-  await resolveOfferRow(transfer);
   // A run that finds it already accepted (another run finished first) adds no
-  // second accept audit.
-  if (done) await audit('accept', transfer, actorId, result);
+  // second accept audit, and leaves the Activity row to that run.
+  if (done) {
+    await resolveOfferRow(transfer);
+    await audit('accept', transfer, actorId, result);
+  }
   return { transfer: (await viewsOf([done || transfer]))[0], ...result };
 };
 
@@ -978,8 +993,9 @@ export const transferOptions = async (input: {
     else if (!ctx.podRows.length) blocked = 'agent_in_no_pod';
     if (!(await ownerSeesEveryPod(input.actorId, ctx.podRows))) {
       // No candidates at all: who could receive it depends on a pod the owner
-      // can't see.
-      blocked = 'owner_not_in_every_pod';
+      // can't see. Another installer stays the reason shown: it's the one the
+      // owner can act on first.
+      blocked = blocked || 'owner_not_in_every_pod';
     } else {
       const podIds = [...new Set(ctx.podRows.map((row) => String(row.podId)))];
       const pods = await Pod.find({ _id: { $in: podIds } }).select('_id members').lean();

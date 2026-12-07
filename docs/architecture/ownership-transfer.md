@@ -159,7 +159,11 @@ left the pod is refused with `not_member`.
 5. The old owner's rows that are still installed get `installedBy` set to the
    new owner: the pod rows, and the DMs that carry on (a hosted room names the
    agent's owner). A hosted agent's turns and caps then count against the new
-   owner.
+   owner. The rewrite is a compare-and-set on who installed each row, so a
+   late run never hands back a row that changed since it read them. The next
+   step runs only while the run still holds the record: a run that outlived
+   its lease stops with `accept_in_progress`, so it can't end a user token the
+   new owner made after another run finished.
 6. The keys the old owner made during the handover end, on every run. Until
    step 5, the old owner still passes the key routes' installer check, so they
    can make a key after the revoke in step 3. Every runtime credential the old
@@ -175,9 +179,10 @@ left the pod is refused with `not_member`.
    hosted routes pass their rule.
 7. The record moves to `accepted`, and the Activity row closes.
 
-Any other failure leaves the record `accepting`, writes an
-`ownership.transfer.accept_incomplete` audit row, and lets go of the record if
-this run still holds it. The recipient's Activity row stays, so their next
+Any other failure leaves the record `accepting`. If this run still holds the
+record, it lets go of it and writes an `ownership.transfer.accept_incomplete`
+audit row; a run that outlived its lease does neither, and leaves both to the
+run that took over. The recipient's Activity row stays, so their next
 Accept carries it on, and so does the hourly job otherwise. A run holds the
 record for at most 2 minutes before another may take it over. While a record is
 accepting, Decline and Take it back answer `accept_in_progress`: the recipient

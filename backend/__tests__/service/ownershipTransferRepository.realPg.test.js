@@ -66,7 +66,7 @@ real('handover records on real PostgreSQL (F659)', () => {
     const first = await repo.claimAccepting(record.id);
     const leaseBefore = new Date(Date.now() - 120_000);
     expect(await repo.leaseAccepting(record.id, leaseBefore)).toBeNull();
-    await repo.releaseAccepting(record.id, first.acceptLease);
+    expect(await repo.releaseAccepting(record.id, first.acceptLease)).toBe(true);
     expect(await repo.listStalledAccepting(leaseBefore)).toHaveLength(1);
     const second = await repo.leaseAccepting(record.id, leaseBefore);
     expect(second.status).toBe('accepting');
@@ -75,7 +75,7 @@ real('handover records on real PostgreSQL (F659)', () => {
     // Only the run that holds it ends or releases it.
     expect(await repo.holdsAccepting(record.id, first.acceptLease)).toBe(false);
     expect(await repo.finishAccepting(record.id, first.acceptLease, 'accepted')).toBeNull();
-    await repo.releaseAccepting(record.id, first.acceptLease);
+    expect(await repo.releaseAccepting(record.id, first.acceptLease)).toBe(false);
     expect(await repo.leaseAccepting(record.id, leaseBefore)).toBeNull();
     expect((await repo.finishAccepting(record.id, second.acceptLease, 'accepted')).status).toBe('accepted');
   });
