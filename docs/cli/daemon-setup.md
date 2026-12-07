@@ -220,6 +220,9 @@ Limits:
   line run again (see above), and a terminal run started from an older CLI
   needs to be started again from this one, before a move stops it on the same
   `$HOME`.
+- The harness check reads the computer's last heartbeat. A harness removed
+  since then still passes, and on a first start the daemon then falls back to
+  claude, then codex. The window is one heartbeat.
 - The daemon writes the mark as the seat starts, before it has polled once. A seat that
   exits at once has still stopped the terminal run, whose line says the agent
   keeps running. The daemon restarts the seat with a backoff and records its
