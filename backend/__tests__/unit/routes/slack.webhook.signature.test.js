@@ -5,7 +5,7 @@ const express = require('express');
 
 jest.mock('../../../models/Integration', () => ({ find: jest.fn(), findById: jest.fn() }));
 jest.mock('../../../integrations', () => ({ get: jest.fn() }));
-jest.mock('../../../models/WebhookDelivery', () => ({ create: jest.fn(), deleteOne: jest.fn() }));
+jest.mock('../../../models/WebhookDelivery', () => ({ create: jest.fn(), deleteOne: jest.fn(), updateOne: jest.fn() }));
 jest.mock('../../../services/slackBridgeService', () => ({ relaySlackMessageToPod: jest.fn() }));
 
 const deliveries = require('../../../models/WebhookDelivery');
@@ -36,6 +36,7 @@ describe('installable Slack webhook signature and acknowledgement', () => {
     jest.clearAllMocks();
     deliveries.create.mockResolvedValue({});
     deliveries.deleteOne.mockResolvedValue({});
+    deliveries.updateOne.mockResolvedValue({});
   });
   afterAll(() => delete process.env.SLACK_SIGNING_SECRET);
 
@@ -114,6 +115,13 @@ describe('installable Slack webhook signature and acknowledgement', () => {
     expect(deliveries.create).toHaveBeenCalledWith(expect.objectContaining({
       provider: 'slack', deliveryId: 'T1:Ev1',
     }));
+    // The event rides on the claim, written before the ack, so a later run has it.
+    const [claim] = deliveries.create.mock.calls[0];
+    expect(claim.relayRetry).toMatchObject({
+      teamId: 'T1', attempts: 0, event: { channel: 'D1', user: 'U1', text: 'hello', channel_type: 'im' },
+    });
+    expect(claim.relayRetry.nextAttemptAt.getTime()).toBeGreaterThan(Date.now());
+    expect(claim.relayRetry.event).not.toHaveProperty('type');
     expect(Integration.find).toHaveBeenCalledWith(expect.objectContaining({
       type: 'slack', 'config.teamId': 'T1', 'config.chatId': 'D1', 'config.chatType': 'im', isActive: true,
     }));
@@ -163,18 +171,52 @@ describe('installable Slack webhook signature and acknowledgement', () => {
     }));
   });
 
-  test('keeps the claim when relay reports a post-write failure', async () => {
+  test('a relay that fails before the write keeps the claim and is run again later', async () => {
     Integration.find.mockReturnValue({ limit: () => ({ lean: async () => [{
       _id: 'integration-1', type: 'slack', config: { teamId: 'T1', chatId: 'D1', chatType: 'im', liveRelay: true },
     }] }) });
     const bridge = require('../../../services/slackBridgeService');
-    bridge.relaySlackMessageToPod.mockRejectedValueOnce(Object.assign(new Error('write completed'), { postWrite: true }));
+    bridge.relaySlackMessageToPod.mockRejectedValueOnce(new Error('connection reset'));
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
 
     const response = await request(app).post('/api/webhooks/slack/events').set(signatureHeaders(eventBody)).send(eventBody);
+    await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
 
     expect(response.status).toBe(200);
     expect(deliveries.deleteOne).not.toHaveBeenCalled();
+    const lease = deliveries.create.mock.calls[0][0].relayRetry.nextAttemptAt;
+    expect(deliveries.updateOne).toHaveBeenCalledWith(
+      { provider: 'slack', deliveryId: 'T1:Ev1', 'relayRetry.nextAttemptAt': lease },
+      { $set: { 'relayRetry.attempts': 1, 'relayRetry.nextAttemptAt': expect.any(Date) } },
+    );
+    logged.mockRestore();
+  });
+
+  test('a relay that fails once the message may be stored is not run again', async () => {
+    Integration.find.mockReturnValue({ limit: () => ({ lean: async () => [{
+      _id: 'integration-1', type: 'slack', config: { teamId: 'T1', chatId: 'D1', chatType: 'im', liveRelay: true },
+    }] }) });
+    const bridge = require('../../../services/slackBridgeService');
+    bridge.relaySlackMessageToPod.mockImplementationOnce(async ({ progress }) => {
+      await progress.beforeWrite();
+      progress.mayHaveWritten = true;
+      throw new Error('write timed out');
+    });
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    await request(app).post('/api/webhooks/slack/events').set(signatureHeaders(eventBody)).send(eventBody);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(deliveries.updateOne).toHaveBeenCalledWith(
+      { provider: 'slack', deliveryId: 'T1:Ev1', relayRetry: { $exists: true } },
+      { $set: { 'relayRetry.unsure': true } },
+    );
+    expect(deliveries.updateOne).toHaveBeenLastCalledWith(
+      expect.objectContaining({ provider: 'slack', deliveryId: 'T1:Ev1' }), { $unset: { relayRetry: 1 } },
+    );
+    logged.mockRestore();
   });
 
   test('a failure after the ack logs the channel and timestamp, never the text', async () => {
@@ -192,7 +234,7 @@ describe('installable Slack webhook signature and acknowledgement', () => {
     // Rendered as console renders it, so a value in the format string would show.
     expect(logged.mock.calls.every(([format]) => !String(format).includes('171234'))).toBe(true);
     const line = logged.mock.calls.map((call) => util.format(...call)).find((text) => text.includes('[slack-events]'));
-    expect(line).toContain('not relayed after the ack channel=D1 ts=171234.9999');
+    expect(line).toContain('not relayed yet, will try again channel=D1 ts=171234.9999');
     expect(line).toContain('connection reset');
     expect(line).not.toContain('hello');
     logged.mockRestore();

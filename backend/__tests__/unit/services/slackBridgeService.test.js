@@ -30,6 +30,10 @@ jest.mock('../../../services/slackApi', () => {
 // witness the WIRING: which channel and which result reach it.
 jest.mock('../../../services/connectorDeliveryFailureService', () => ({
   noteBoundChatDeliveryFailure: jest.fn().mockResolvedValue(false),
+  // Pure: which Slack errors say the chat is gone for good. The real one, so a
+  // reply kept for a retry is decided by the same list the relay uses.
+  classifySlackDeliveryFailure: jest.requireActual('../../../services/connectorDeliveryFailureService')
+    .classifySlackDeliveryFailure,
 }));
 
 const util = require('util');
@@ -706,5 +710,52 @@ describe('Slack installable bridge', () => {
       'D1',
       'This connector has no active pod. Choose one in Commonly first.',
     );
+  });
+});
+
+// F727: a reply to the chat that didn't send is sent again from the delivery
+// row. Each answer says whether to keep the reply for another try.
+describe('sending a kept reply again', () => {
+  const { sendSlackNoticeAgain } = require('../../../services/slackBridgeService');
+  const id = '64b000000000000000000001';
+  let post;
+  beforeEach(() => {
+    jest.clearAllMocks();
+    post = jest.fn();
+    SlackApi.mockImplementation(() => ({ postMessage: post }));
+    connectorSecrets.get.mockResolvedValue('xoxb-test');
+    Integration.findOne.mockReturnValue({ lean: jest.fn().mockResolvedValue(integration) });
+  });
+
+  test('sends to the bound chat, only while the connector is live', async () => {
+    post.mockResolvedValue({ ok: true });
+    await expect(sendSlackNoticeAgain(id, 'kept text')).resolves.toBe('sent');
+    expect(post).toHaveBeenCalledWith('D1', 'kept text');
+    expect(Integration.findOne).toHaveBeenCalledWith({
+      _id: id, type: 'slack', isActive: true, status: { $ne: 'error' },
+    });
+  });
+
+  test.each([
+    ['a throw', () => post.mockRejectedValue(new Error('socket hang up')), 'retry'],
+    ['a rate limit', () => post.mockResolvedValue({ ok: false, error: 'ratelimited' }), 'retry'],
+    ['a chat that is gone', () => post.mockResolvedValue({ ok: false, error: 'channel_not_found' }), 'final'],
+    ['the shared app\'s auth', () => post.mockResolvedValue({ ok: false, error: 'invalid_auth' }), 'final'],
+  ])('%s answers %s', async (_name, arrange, expected) => {
+    arrange();
+    await expect(sendSlackNoticeAgain(id, 'kept text')).resolves.toBe(expected);
+  });
+
+  test('a connector switched off, or an id that isn\'t one, sends nothing', async () => {
+    Integration.findOne.mockReturnValue({ lean: jest.fn().mockResolvedValue(null) });
+    await expect(sendSlackNoticeAgain(id, 'kept text')).resolves.toBe('final');
+    await expect(sendSlackNoticeAgain({ $ne: null }, 'kept text')).resolves.toBe('final');
+    await expect(sendSlackNoticeAgain('not-an-id', 'kept text')).resolves.toBe('final');
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  test('a lookup that throws is tried again', async () => {
+    Integration.findOne.mockReturnValue({ lean: jest.fn().mockRejectedValue(new Error('connection reset')) });
+    await expect(sendSlackNoticeAgain(id, 'kept text')).resolves.toBe('retry');
   });
 });

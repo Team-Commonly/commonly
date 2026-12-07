@@ -52,6 +52,31 @@ target. The HTTP events route accepts signed `message.im` events;
 the relay requires an active DM binding. `/commonly status` reports the relay
 mode, and `/commonly mode mirror|attention` changes it for that binding.
 
+## When a relay fails after the ack
+
+Slack needs an answer within 3 seconds, so `/events` answers 200 first and
+relays afterwards. Slack never sends an acknowledged event again, so the
+delivery claim (`WebhookDelivery`) carries the event and the retry:
+
+- The claim stores the fields the relay reads (channel, ts, text, user, thread,
+  profile name) before the ack. A relay that fails before the message is stored
+  (a database error, a stopped process) is run again by the minute sweep
+  (`slackInboundRetryService`) after 1, 5, 15 and 60 minutes, then given up.
+- Just before the pod write, the run marks the row `unsure`. A run that fails,
+  or stops, after that mark is never run again, because the message may already
+  be stored. A decision-card reply that throws counts the same way, because the
+  ruling may already be recorded. Losing a message there is the trade for never
+  posting it twice.
+- A reply to the chat that doesn't send (no active pod, the quoted pod is out of
+  reach, the pod is being deleted, no lead) is kept on the row and sent again
+  on the same backoff. A Slack error that says the chat is gone, or the shared
+  app's auth failing, isn't retried.
+- The sweep claims a row by moving its next-run time forward 10 minutes, and
+  every later write checks that time, so replicas never run a row twice at once.
+- The message text stays on the row until the relay succeeds, gives up, or the
+  claim's 24-hour expiry deletes the row. Logs give the channel and Slack ts,
+  never the text.
+
 The old `POST /api/webhooks/slack/:integrationId` route still accepts events
 for legacy rows. It is not the install path above. Its per-row `signingSecret`
 is ignored; the instance's `SLACK_SIGNING_SECRET` verifies both routes. New

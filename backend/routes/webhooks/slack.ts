@@ -15,7 +15,7 @@ const {
 } = require('../../services/webhookDeliveryService');
 const { verifySlackSignature: verifySlackRequestSignature } = require('../../services/webhookVerificationService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-const { relaySlackMessageToPod } = require('../../services/slackBridgeService');
+const { finishSlackEvent, slackRelayRetryFields } = require('../../services/slackInboundRetryService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
 const { cloudflareIpRateLimitKeyGenerator } = require('../../middleware/ipRateLimit');
 import { applyRelayCommand } from '../../services/chatRelay/chatRelayCore';
@@ -76,56 +76,6 @@ const signed = (req: any, res: any, next: () => void) => {
   return next();
 };
 
-const finishEvent = async (deliveryId: string, teamId: string, event: any): Promise<void> => {
-  let relayStarted = false;
-  // Where and when, never what: a failure line names the channel and Slack's
-  // timestamp, and no message text.
-  const where = `channel=${String(event?.channel || '').replace(/[^a-zA-Z0-9_-]/g, '')} `
-    + `ts=${String(event?.ts || '').replace(/[^0-9.]/g, '')}`;
-  try {
-    // Keep provider input scalar before it reaches Mongoose. The direct
-    // String/strip form is intentionally adjacent to the selector so both
-    // the runtime boundary and CodeQL's NoSQL-injection model see the fence.
-    const safeTeamId = String(teamId || '').replace(/[^a-zA-Z0-9_-]/g, '');
-    const channelId = String(event?.channel || '').replace(/[^a-zA-Z0-9_-]/g, '');
-    if (!safeTeamId || !channelId) {
-      return;
-    }
-    const integrations = await Integration.find({
-      type: 'slack',
-      isActive: true,
-      'config.teamId': safeTeamId,
-      'config.chatId': channelId,
-      'config.chatType': 'im',
-      'config.liveRelay': true,
-      'config.adminPause': { $exists: false },
-      status: { $ne: 'error' },
-    }).limit(2).lean();
-    if (integrations.length > 1) {
-      console.error('[slack-events] ambiguous active DM binding:', safeTeamId, channelId);
-      return;
-    }
-    const integration = integrations[0];
-    if (integration) {
-      relayStarted = true;
-      await relaySlackMessageToPod({ integration, event });
-    }
-  } catch (error) {
-    // After the ack Slack won't send this event again, so a failure past the
-    // relay's start is a lost line (F727 tracks retry); before it, the claim is
-    // released and Slack's retry can run.
-    // The format string stays constant: channel and ts come from Slack.
-    console.error('[slack-events] %s %s: %s', relayStarted ? 'not relayed after the ack' : 'processing failed',
-      where, (error as Error).message);
-    // Once relay starts it may already have written the pod message. Keep the
-    // claim on every downstream throw; only pre-relay lookup failures are safe
-    // to release for a provider retry.
-    if (!relayStarted) {
-      await releaseDelivery(PROVIDER, deliveryId);
-    }
-  }
-};
-
 /**
  * Installable Slack Events API endpoint. It is intentionally separate from
  * the legacy /:integrationId provider route below: one Slack app has one
@@ -144,9 +94,12 @@ router.post('/events', slackWebhookIpRateLimit, slackWebhookRateLimit, signed, a
   if (!teamId) return res.status(400).json({ error: 'Missing Slack team id' });
   const eventId = String(body.event_id);
   const deliveryId = `${teamId}:${eventId}`;
+  // The event rides on the claim (F727): Slack never sends an acknowledged
+  // event again, so a relay that fails after the ack is run again from here.
+  const retryFields = slackRelayRetryFields(teamId, event);
   let claimed: string;
   try {
-    claimed = await claimDelivery(PROVIDER, deliveryId, WEBHOOK_DELIVERY_TTL_MS);
+    claimed = await claimDelivery(PROVIDER, deliveryId, WEBHOOK_DELIVERY_TTL_MS, retryFields);
   } catch (error) {
     // claimDelivery normally degrades to an unclaimed delivery when Mongo is
     // unavailable; retain a defensive 503 if a replacement store throws.
@@ -156,9 +109,9 @@ router.post('/events', slackWebhookIpRateLimit, slackWebhookRateLimit, signed, a
   if (claimed === 'unavailable') return res.status(503).json({ error: 'Slack event delivery unavailable' });
   if (claimed !== 'claimed') return res.status(200).json({ ok: true });
   // Ack before the bridge's database/PG work. Slack's 3s deadline is a
-  // transport concern; WebhookDelivery carries the work claim.
+  // transport concern; WebhookDelivery carries the work claim and its retry.
   res.status(200).json({ ok: true });
-  setImmediate(() => { void finishEvent(deliveryId, teamId, event); });
+  setImmediate(() => { void finishSlackEvent(deliveryId, teamId, event, retryFields.relayRetry.nextAttemptAt); });
   return undefined;
 });
 

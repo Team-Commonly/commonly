@@ -576,9 +576,15 @@ export const writeInboundAsLinkedUser = async (opts: {
   replyToMessageId: string | null;
   lateReplyThreadRootId?: number | string | null;
   logPrefix: string;
+  /**
+   * Runs just before the message is stored, after every check that can refuse
+   * it. A bridge that retries a failed relay records here that the message may
+   * now exist (F727); if this throws, nothing is stored.
+   */
+  beforeWrite?: () => Promise<void>;
 }): Promise<void> => {
   const {
-    podId, podType, sender, linkedUser, content, replyToMessageId, lateReplyThreadRootId, logPrefix,
+    podId, podType, sender, linkedUser, content, replyToMessageId, lateReplyThreadRootId, logPrefix, beforeWrite,
   } = opts;
   // First, before anything is loaded or written: an unproven sender is a
   // programming error, and it must fail where nothing exists yet to duplicate.
@@ -615,6 +621,7 @@ export const writeInboundAsLinkedUser = async (opts: {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { refuseIfPodClosed } = require('../podWriteFence');
   await refuseIfPodClosed(podId);
+  if (beforeWrite) await beforeWrite();
   const created = await PGMessage.create(podId, linkedUserId, content, 'text', replyToMessageId, null, threadRootId);
   let message: Record<string, unknown> = created;
   try {

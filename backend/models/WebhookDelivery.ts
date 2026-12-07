@@ -21,10 +21,38 @@ import mongoose, { Document, Schema } from 'mongoose';
 // account namespace their deliveryId with the account identity (for example,
 // Slack `team:event` and Discord `webhook:event`). Telegram serves one bot and
 // retains its sequential update_id as-is.
+//
+// Retry after the ack (F727, Slack only today). A provider that never sends an
+// acknowledged delivery again leaves the retry to us, so the row also holds it:
+//   - `relayRetry`: the event, written with the claim, so a failure or a crash
+//     after the ack can run the relay again. Cleared once the relay finishes.
+//     `unsure` is set just before the pod write; from then on a failure is
+//     never retried, because the message may already be stored.
+//   - `noticeRetry`: a reply to the chat (a refusal, or "no lead") whose send
+//     failed. Only that text is sent again.
+// Each is claimed by moving its `nextAttemptAt` (the lease), and goes on
+// success or after its last attempt. The TTL above bounds both.
+interface IRelayRetry {
+  teamId: string;
+  event: Record<string, unknown>;
+  attempts: number;
+  nextAttemptAt: Date;
+  unsure?: boolean;
+}
+
+interface INoticeRetry {
+  integrationId: string;
+  text: string;
+  attempts: number;
+  nextAttemptAt: Date;
+}
+
 interface IWebhookDelivery extends Document {
   provider: string;
   deliveryId: string;
   expiresAt: Date;
+  relayRetry?: IRelayRetry;
+  noticeRetry?: INoticeRetry;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -34,11 +62,32 @@ const WebhookDeliverySchema = new Schema<IWebhookDelivery>(
     provider: { type: String, required: true },
     deliveryId: { type: String, required: true },
     expiresAt: { type: Date, required: true, index: { expires: 0 } },
+    relayRetry: {
+      type: new Schema<IRelayRetry>({
+        teamId: { type: String, required: true },
+        event: { type: Schema.Types.Mixed, required: true },
+        attempts: { type: Number, default: 0 },
+        nextAttemptAt: { type: Date, required: true },
+        unsure: { type: Boolean },
+      }, { _id: false }),
+      default: undefined,
+    },
+    noticeRetry: {
+      type: new Schema<INoticeRetry>({
+        integrationId: { type: String, required: true },
+        text: { type: String, required: true },
+        attempts: { type: Number, default: 0 },
+        nextAttemptAt: { type: Date, required: true },
+      }, { _id: false }),
+      default: undefined,
+    },
   },
   { timestamps: true, collection: 'webhook_deliveries' },
 );
 
 WebhookDeliverySchema.index({ provider: 1, deliveryId: 1 }, { unique: true });
+WebhookDeliverySchema.index({ 'relayRetry.nextAttemptAt': 1 }, { sparse: true });
+WebhookDeliverySchema.index({ 'noticeRetry.nextAttemptAt': 1 }, { sparse: true });
 
 export default mongoose.model<IWebhookDelivery>('WebhookDelivery', WebhookDeliverySchema);
 // CJS compat: let require() return the default export directly
