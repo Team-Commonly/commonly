@@ -1231,9 +1231,12 @@ const V2AgentBYO: React.FC = () => {
         const seat = machine?.agentStates?.find((s) => s.agentName === placed.agentName
           && String(s.instanceId || 'default').toLowerCase() === placed.instanceId.toLowerCase());
         // A computer that stopped checking in keeps its last seat states, so
-        // a seat reads running only while its computer is online. Otherwise a
-        // move could say "close the window" with nothing listening
-        // (CodeRabbit on #4472). An offline one runs into the slow state.
+        // a seat reads running only while its computer is online. An offline
+        // one runs into the slow state. Running here means spawned, not yet
+        // serving: the seat's first answered poll is private to the computer.
+        // So a move never says to close the window it listened in. That
+        // window stops itself once the seat serves, and says when to close it
+        // (CodeRabbit on #4472).
         if (seat?.state === 'running' && machine?.status === 'online') {
           setPlacedState('running');
           // The daemon rechecks a signed-out harness within a heartbeat or
@@ -1552,6 +1555,12 @@ const V2AgentBYO: React.FC = () => {
       // binding request names it, so the server refuses a seat saved with
       // another adapter or none (codes mapped below).
       const moving = movingAgent === cleanName;
+      // The move binds the instance this page issued the key for. It is
+      // offered only once the server has seen the listener check in as that
+      // same name and instance (checkedInSinceIssue), so it is the one
+      // listening. A persona whose display name derived another instance at
+      // install never reads as listening here, so it is never offered the
+      // move (CodeRabbit on #4472).
       if (moving && (!adapter || !machineInventory.some((row) => row.harness === adapter && row.installed))) {
         setError(adapter
           ? t('agentByo.machine.moveAdapterMissing', {

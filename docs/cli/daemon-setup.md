@@ -185,11 +185,21 @@ A poller's `reportedCli` is display only and never counts.
   cases it writes no directive, and the page shows a line for each. A request
   without `expectAdapter`, or a withdrawal, is not checked.
 
-The page tells the person to close the window the agent listened in once it
-runs on the computer. On a computer whose daemon and CLI write and watch the
-mark (below), the run in that window stops on its own after its current turn,
-so it may still be finishing one when the page says the agent runs; on an
-older one, closing it is what stops the split.
+The page never tells the person to close the window the agent listened in.
+It can't tell when the seat serves: a seat reads running once the daemon
+spawns it, and its first answered poll is private to the computer. So the
+page says to leave the window open until it says to close it. On a computer
+whose daemon and CLI write and watch the mark (below), the run in that window
+stops on its own after its current turn once the seat serves, and its line
+says to close the window. A seat that never serves leaves it running. On an
+older one, nothing stops it and the two split the agent's messages until the
+person stops it.
+
+The move binds the instance the page issued the key for. The page offers it
+only after the server has seen the listener check in as that name and
+instance. A persona whose display name derives another instance at install
+(a name the person edited, so it no longer ends in the persona's own) never
+reads as listening on the page, so it isn't offered the move.
 
 What happens to the terminal run depends on whether the daemon shares its
 `$HOME`:
@@ -246,7 +256,8 @@ Limits:
   that dies after a poll was answered has already stopped the terminal run,
   whose line says the agent keeps running. The daemon restarts the seat with a
   backoff and records its exit code. On an idle inbox the first answer is the
-  end of a held poll, so the hand-off can take up to that hold longer.
+  end of a held poll, so the hand-off can take up to one held poll (at most
+  25 seconds) longer.
 
 ## Code
 

@@ -642,7 +642,7 @@ describe('Keep an agent running on this computer', () => {
     test('keeps the name, asks for no free name, and shows the move instead of a harness choice', async () => {
       const asked = await toMoveForm();
       expect(screen.getByTestId('byo-machine-moving')).toHaveTextContent(
-        'This moves sam-claude onto the computer you choose, with the adapter it uses now. Once it runs there, close the window it listens in.',
+        'This moves sam-claude onto the computer you choose, with the adapter it uses now. Leave the window it listens in open until it says to close it.',
       );
       expect(screen.getByPlaceholderText('my-mcp-agent')).toHaveValue('sam-claude');
       expect(screen.queryByTestId('byo-adapter-select')).toBeNull();
@@ -654,7 +654,10 @@ describe('Keep an agent running on this computer', () => {
       expect(lookups).toEqual([]);
     });
 
-    test('the placement binds the same agent, and the running line says its window can close', async () => {
+    // CodeRabbit on #4472: a seat reads running once the daemon spawns it,
+    // before it serves, so the running line never says to close the window.
+    // The window says that itself once the seat serves.
+    test('the placement binds the same agent, and the running line leaves its window open', async () => {
       await toMoveForm();
       axios.post.mockImplementation((url) => (url === '/api/registry/install'
         // The listener's install is already there; the page tolerates it and binds.
@@ -676,8 +679,9 @@ describe('Keep an agent running on this computer', () => {
       await act(async () => { jest.advanceTimersByTime(4000); });
       await act(async () => { await Promise.resolve(); });
       expect(screen.getByTestId('byo-machine-running')).toHaveTextContent(
-        'Running on Sam’s MacBook. Say hi in the pod, and close the window it listened in.',
+        'Running on Sam’s MacBook. Say hi in the pod, and leave the window it listened in open until it says to close it.',
       );
+      expect(screen.getByTestId('byo-machine-running')).not.toHaveTextContent(/close the window/i);
     });
 
     // CodeRabbit on #4472: a computer that stopped checking in keeps its last
@@ -701,7 +705,45 @@ describe('Keep an agent running on this computer', () => {
       machines = [{ ...running, status: 'online' }];
       await act(async () => { jest.advanceTimersByTime(4000); });
       await act(async () => { await Promise.resolve(); });
-      expect(screen.getByTestId('byo-machine-running')).toHaveTextContent('close the window it listened in');
+      expect(screen.getByTestId('byo-machine-running')).toHaveTextContent('Running on Sam’s MacBook.');
+    });
+
+    // CodeRabbit on #4472: a persona whose display name derives another
+    // instance at install (a name that doesn't end in the persona's own)
+    // listens under that instance. The move binds the instance the page
+    // issued for, so it must never be offered for one: the page doesn't read
+    // it as listening, and the keep-running block never shows.
+    test('a persona listening under a derived instance is never offered the move', async () => {
+      jest.useFakeTimers();
+      setUserAgent(MAC);
+      window.history.pushState({}, '', '/v2/agents/byo?persona=scout&name=sam-claude');
+      const listOk = axios.get.getMockImplementation();
+      axios.get.mockImplementation((url) => (url === '/api/users/me/agent-connection' && connected
+        ? Promise.resolve({ data: {
+          issued: true, connected: true, lastUsedAt: new Date(Date.now() + 1000).toISOString(),
+          connectedAgent: { agentName: 'sam-claude', instanceId: 'scout', podId: 'p1' },
+        } })
+        : listOk(url)));
+      try {
+        await issue();
+        const install = axios.post.mock.calls.find(([url]) => url === '/api/registry/install')[1];
+        expect(install).toMatchObject({ agentName: 'sam-claude', displayName: 'Scout' });
+        expect(install.instanceId).toBeUndefined();
+        connected = true;
+        for (let i = 0; i < 4; i += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          await act(async () => { jest.advanceTimersByTime(4000); });
+          // eslint-disable-next-line no-await-in-loop
+          await act(async () => { await Promise.resolve(); });
+        }
+        expect(screen.queryByTestId('byo-listen-ok')).toBeNull();
+        expect(screen.queryByTestId('byo-keep-running')).toBeNull();
+        await arrive(CLAUDE_INSTALLED);
+        expect(screen.queryByTestId('byo-result-on-my-computer')).toBeNull();
+        expect(axios.post.mock.calls.filter(([url]) => url === '/api/agent-binding/request')).toEqual([]);
+      } finally {
+        window.history.pushState({}, '', '/');
+      }
     });
 
     test('choosing another pod makes it a new agent again: the move note goes and the harness choice is back', async () => {

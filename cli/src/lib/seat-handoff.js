@@ -10,7 +10,7 @@
 // hangs or fails, writes nothing, so a working foreground run is never stopped
 // for a seat that isn't serving (CodeRabbit on #4472). A foreground run that sees a
 // mark newer than its own start, for the same server and agent, stops after its
-// current turn. A run started after the seat is left alone, as before. The
+// current turn. A run started after the seat's mark is left alone. The
 // mark holds its time as text, so it doesn't depend on a filesystem's mtime,
 // and names the server and agent, so a record name reused for an agent on
 // another server never stops this one.
