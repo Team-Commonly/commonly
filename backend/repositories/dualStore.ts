@@ -42,9 +42,12 @@ interface PgAdapter {
   /**
    * Deletes the row unless the stored one is at `version` or newer. With
    * `tombstones`, writes a tombstone at `version` instead, under the same guard,
-   * inserting one when there is no row.
+   * inserting one when there is no row, and returns false when a live row at
+   * `version` or newer refused it (one Mongo never wrote); true when a
+   * tombstone at `version` or newer is in place. Without tombstones it returns
+   * nothing the store reads.
    */
-  remove(id: string, version: number): Promise<void>;
+  remove(id: string, version: number): Promise<boolean | void>;
   /** pg mode: writes the row at `version + 1` only if it is still at `version` (and live); true when applied. */
   replace(row: Row, version: number): Promise<boolean>;
   /**
@@ -235,8 +238,17 @@ export function pgTableAdapter(
       return (result.rowCount ?? 0) > 0;
     },
     async remove(rowId, version) {
-      if (tombstones) await pool.query(tombstoneSql, [rowId, version]);
-      else await pool.query(`DELETE FROM ${t} WHERE ${id} = $1 AND pg_version < $2`, [rowId, version]);
+      if (!tombstones) {
+        await pool.query(`DELETE FROM ${t} WHERE ${id} = $1 AND pg_version < $2`, [rowId, version]);
+        return undefined;
+      }
+      // rowCount is 0 when the guard refused the update, as for upsert.
+      const written = await pool.query(tombstoneSql, [rowId, version]);
+      if ((written.rowCount ?? 0) > 0) return true;
+      // Refused: the stored row is at this version or newer. A tombstone (a
+      // retried delete) is enough; a live row is not.
+      const { rows } = await pool.query(`SELECT pg_deleted FROM ${t} WHERE ${id} = $1`, [rowId]);
+      return !rows[0] || rows[0].pg_deleted === true;
     },
     async replace(row, version) {
       const result = await pool.query(replaceSql, [row[id], ...cols.map((c) => bind(row, c)), version]);
@@ -663,6 +675,12 @@ export function createDualStore(
   /** A document marked pgDeleted reads as absent in every mode. */
   const alive = (id: Id) => ({ _id: id, pgDeleted: { $ne: true } });
   let flagged: { value: boolean; at: number } | null = null;
+  /** Counts raises, so a flag check that began before one never overwrites it. */
+  let raises = 0;
+  const raiseFlag = () => {
+    raises += 1;
+    flagged = { value: true, at: Date.now() };
+  };
   /**
    * Where this process's next repair pass starts. Passes walk the flagged
    * documents in `_id` order and wrap around, so documents that fail on every
@@ -723,7 +741,11 @@ export function createDualStore(
   /** True while any document is flagged. Never trusted across a restart: a new instance asks Mongo. */
   const anyFlagged = async (): Promise<boolean> => {
     if (flagged && Date.now() - flagged.at < FLAG_CACHE_MS) return flagged.value;
+    const raisesBefore = raises;
     const value = Boolean(await Model.exists({ pgPending: { $exists: true } }));
+    // A flag raised while the query was out (a failed tombstone, say) is newer
+    // than what the query saw: keep it.
+    if (raises !== raisesBefore) return true;
     flagged = { value, at: Date.now() };
     return value;
   };
@@ -750,18 +772,18 @@ export function createDualStore(
         // Mongo, and say so. A late copy of a deleted document is expected.
         if (inPg && (inPg as { deleted?: boolean }).deleted && latest && !latest.pgDeleted) {
           if (countFailure) mismatch(name, id, 'tombstoned');
-          flagged = { value: true, at: Date.now() };
+          raiseFlag();
           return false;
         }
         if (inPg && latest && inPg.version > Number(latest.pgVersion ?? 0)) {
           if (countFailure) mismatch(name, id, 'pg-ahead');
-          flagged = { value: true, at: Date.now() };
+          raiseFlag();
           return false;
         }
       }
     } catch {
       if (countFailure) mismatch(name, id, 'pg-write-failed');
-      flagged = { value: true, at: Date.now() };
+      raiseFlag();
       return false;
     }
     // The copy landed and the caller's Mongo write is committed, so a failure
@@ -785,7 +807,7 @@ export function createDualStore(
         }
       }
     } catch (error) {
-      flagged = { value: true, at: Date.now() };
+      raiseFlag();
       console.warn(`[dual-store] marker clear failed model=${name}; repair finishes it:`, (error as Error)?.message);
     }
     return true;
@@ -1151,7 +1173,7 @@ export function createDualStore(
     try {
       doc = await reveal(Model.findOne({ _id: before._id, pgVersion: version })).lean() as Doc | null;
     } catch (error) {
-      flagged = { value: true, at: Date.now() };
+      raiseFlag();
       console.warn(`[dual-store] post-image read failed model=${name}; repair copies it:`,
         (error as Error)?.message);
       return;
@@ -1187,11 +1209,21 @@ export function createDualStore(
     const marked = await Model.findOneAndUpdate(live, stages, { new: true }).lean() as Doc | null;
     if (!marked) return false;
     const version = marked.pgVersion as number;
+    let tombstoned: boolean | void;
     try {
-      await pg.remove(String(marked._id), version);
+      tombstoned = await pg.remove(String(marked._id), version);
     } catch {
       mismatch(name, marked._id, 'pg-write-failed');
-      flagged = { value: true, at: Date.now() };
+      raiseFlag();
+      return true;
+    }
+    if (tombstoned === false) {
+      // Postgres holds a live row at this version or newer, one Mongo never
+      // wrote. Deleting the document would leave that row for pg-read to
+      // return, with no marker left for repair. Keep the marker, so pg-read
+      // stays on Mongo, where the document reads as deleted, and say so.
+      mismatch(name, marked._id, 'pg-ahead');
+      raiseFlag();
       return true;
     }
     await Model.deleteOne({ _id: marked._id, pgPending: version });
@@ -1244,17 +1276,20 @@ export function createDualStore(
     async removeWhere(filter) {
       const mode = storeMode(name);
       checkMongoFilter('removeWhere', filter);
-      // A document a dual delete left marked reads as absent, as remove's alive(id) treats it.
-      if (mode === 'mongo') return (await Model.deleteOne({ ...filter, pgDeleted: { $ne: true } })).deletedCount > 0;
+      // A document a dual delete left marked reads as absent, as remove's
+      // alive(id) treats it. $and keeps the caller's own condition on the
+      // marker, where a spread would replace it.
+      const live = { $and: [filter, { pgDeleted: { $ne: true } }] };
+      if (mode === 'mongo') return (await Model.deleteOne(live)).deletedCount > 0;
       if (!tombstones) throw refuseDeletes('removeWhere', mode);
       if (mode === 'pg') throw notYetInPg('removeWhere');
-      return removeMarked({ ...filter, pgDeleted: { $ne: true } });
+      return removeMarked(live);
     },
 
     async removeManyWhere(filter) {
       const mode = storeMode(name);
       checkMongoFilter('removeManyWhere', filter);
-      if (mode === 'mongo') return (await Model.deleteMany({ ...filter, pgDeleted: { $ne: true } })).deletedCount;
+      if (mode === 'mongo') return (await Model.deleteMany({ $and: [filter, { pgDeleted: { $ne: true } }] })).deletedCount;
       if (!tombstones) throw refuseDeletes('removeManyWhere', mode);
       if (mode === 'pg') throw notYetInPg('removeManyWhere');
       let removed = 0;
@@ -1565,10 +1600,14 @@ export function createDualStore(
         if (doc.pgDeleted) {
           try {
             // eslint-disable-next-line no-await-in-loop -- one document at a time keeps the order
-            await pg.remove(String(doc._id), version);
-            // eslint-disable-next-line no-await-in-loop
-            await Model.deleteOne({ _id: doc._id, pgPending: version });
-            counts.deleted += 1;
+            if (await pg.remove(String(doc._id), version) === false) {
+              // A live row at this version or newer: keep the marker, as removeMarked does.
+              counts.failed += 1;
+            } else {
+              // eslint-disable-next-line no-await-in-loop
+              await Model.deleteOne({ _id: doc._id, pgPending: version });
+              counts.deleted += 1;
+            }
           } catch {
             counts.failed += 1;
           }

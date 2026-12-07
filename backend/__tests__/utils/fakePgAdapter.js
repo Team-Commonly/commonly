@@ -50,11 +50,18 @@ const fakePg = ({ presenceColumns = [], tombstones = false } = {}) => {
       rows.set(row.id, { row: { ...row }, version });
       return true;
     }),
+    // With tombstones: false when a live row at `version` or newer refused it.
     remove: (id, version) => run('remove', () => {
       const current = rows.get(id);
       if (tombstones) {
-        if (!current || current.version < version) tombstone(id, version);
-      } else if (current && current.version < version) rows.delete(id);
+        if (!current || current.version < version) {
+          tombstone(id, version);
+          return true;
+        }
+        return Boolean(current.deleted);
+      }
+      if (current && current.version < version) rows.delete(id);
+      return undefined;
     }),
     // pg mode's compare-and-set: applies only to the live row still at `version`.
     replace: (row, version) => run('replace', () => {

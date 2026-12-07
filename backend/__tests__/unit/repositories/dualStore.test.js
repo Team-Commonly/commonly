@@ -103,11 +103,11 @@ describe('dual-store helper (ADR-034 D3)', () => {
 
     expect(await s.removeWhere({ title: 'b' })).toBe(true);
     expect(deleteOne).toHaveBeenCalledTimes(1);
-    expect(deleteOne).toHaveBeenCalledWith({ title: 'b', pgDeleted: { $ne: true } });
+    expect(deleteOne).toHaveBeenCalledWith({ $and: [{ title: 'b' }, { pgDeleted: { $ne: true } }] });
     expect(await s.removeWhere({ title: 'none' })).toBe(false);
     expect(await s.removeManyWhere({ title: 'c' })).toBe(2);
     expect(deleteMany).toHaveBeenCalledTimes(1);
-    expect(deleteMany).toHaveBeenCalledWith({ title: 'c', pgDeleted: { $ne: true } });
+    expect(deleteMany).toHaveBeenCalledWith({ $and: [{ title: 'c' }, { pgDeleted: { $ne: true } }] });
     expect(await s.remove((await Widget.findOne({ title: 'd' }).lean())._id)).toBe(true);
     // No mark, no key release, no id read: one delete call each.
     expect(findOneAndUpdate).not.toHaveBeenCalled();
@@ -2379,6 +2379,71 @@ describe('dual-store helper (ADR-034 D3)', () => {
       await store(plainPg).create({ title: 'c' });
       expect('tombstones' in await store(plainPg).verify()).toBe(false);
       expect(pg.calls.filter((call) => call === 'scan').length).toBeGreaterThan(0);
+    });
+
+    describe('a delete Postgres refuses, a flag raised mid-check, and a caller filter on the marker', () => {
+      it('a live row newer than the delete refuses its tombstone: the document stays marked and reads as deleted', async () => {
+        const { pg, s } = dual();
+        const doc = await s.create({ title: 'v1' });
+        const id = String(doc._id);
+        // A row Mongo never wrote, above the version the delete takes (2).
+        pg.rows.set(id, { row: { ...pg.live(id).row, title: 'pg-only' }, version: 7 });
+        expect(await s.remove(doc._id)).toBe(true);
+        expect(await Widget.findById(doc._id).lean()).toMatchObject({ pgDeleted: true, pgPending: 2 });
+        expect(pg.live(id)).toMatchObject({ version: 7 });
+        expect(dualStoreStats(NAME)['pg-ahead']).toBe(1);
+        process.env[ENV] = 'pg-read';
+        expect(await s.findById(doc._id)).toBeNull();
+        // Repair keeps the marker while the live row stands.
+        expect(await s.repair({ limit: 10 })).toMatchObject({ deleted: 0, failed: 1 });
+        expect(await Widget.findById(doc._id).lean()).toMatchObject({ pgDeleted: true, pgPending: 2 });
+        expect(await s.findById(doc._id)).toBeNull();
+      });
+
+      it('a retried delete over its own tombstone still finishes', async () => {
+        const { pg, s } = dual();
+        const doc = await s.create({ title: 'v1' });
+        const deleteOne = jest.spyOn(Widget, 'deleteOne').mockRejectedValueOnce(new Error('crash'));
+        await expect(s.remove(doc._id)).rejects.toThrow('crash');
+        deleteOne.mockRestore();
+        expect(pg.rows.get(String(doc._id))).toMatchObject({ deleted: true, version: 2 });
+        expect(await s.repair({ limit: 10 })).toMatchObject({ deleted: 1, failed: 0 });
+        expect(await Widget.findById(doc._id).lean()).toBeNull();
+      });
+
+      it('a flag check that began before a failed tombstone does not clear the flag it raised', async () => {
+        process.env[ENV] = 'pg-read';
+        const pg = fakePg({ tombstones: true });
+        const s = store(pg);
+        const doc = await s.create({ title: 'v1' });
+        // The first flag check sees no marker, and answers only once the delete has failed.
+        let answer;
+        const exists = jest.spyOn(Widget, 'exists')
+          .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+        const reading = s.findById(doc._id);
+        await new Promise((resolve) => { setImmediate(resolve); });
+        expect(exists).toHaveBeenCalledTimes(1);
+        pg.failNext('remove');
+        expect(await s.remove(doc._id)).toBe(true);
+        answer(null);
+        // Postgres still holds the live row; both reads must come from Mongo.
+        expect(pg.live(String(doc._id))).toBeDefined();
+        expect(await reading).toBeNull();
+        expect(await s.findById(doc._id)).toBeNull();
+      });
+
+      it("removeWhere and removeManyWhere keep a caller's own condition on the marker", async () => {
+        process.env[ENV] = 'mongo';
+        const mongoStore = store(fakePg({ tombstones: true }));
+        await mongoStore.create({ title: 'live' });
+        expect(await mongoStore.removeWhere({ pgDeleted: true })).toBe(false);
+        expect(await mongoStore.removeManyWhere({ pgDeleted: true })).toBe(0);
+        expect(await Widget.countDocuments({})).toBe(1);
+        const { s } = dual();
+        expect(await s.removeWhere({ pgDeleted: true })).toBe(false);
+        expect(await s.removeManyWhere({ pgDeleted: true })).toBe(0);
+        expect(await Widget.countDocuments({ pgDeleted: { $ne: true } })).toBe(1);
+      });
     });
   });
 });

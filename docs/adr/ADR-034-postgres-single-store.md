@@ -128,7 +128,10 @@ from `pg-read` to `dual` never loses an acknowledged write: Mongo has every one 
 an update or delete applies only to the row version it read, and re-reads on a lost race, so an update
 racing a delete never brings the row back. A Postgres row at a version Mongo never wrote, which a
 rollback from `pg` without carrying `pg_version` back would produce, counts as a `pg-ahead` mismatch and
-keeps the document flagged, so reads stay on Mongo instead of serving the row.
+keeps the document flagged, so reads stay on Mongo instead of serving the row. The same holds for a
+delete: a live row at or above the delete's version refuses its tombstone, so the delete and repair both
+keep the marked document rather than delete it and leave that row for `pg-read` to serve. A retried delete
+that finds its own tombstone already in place finishes.
 
 Step 4 is the only one-way door, and it is taken per model. **A model reaches step 3 when the
 `commonly verify` scenarios pass against both stores and the compare log shows zero unexplained

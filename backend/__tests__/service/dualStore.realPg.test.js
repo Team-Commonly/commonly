@@ -335,6 +335,22 @@ real('tombstone deletes on real PostgreSQL', () => {
     expect(await raw('never')).toMatchObject({ pg_deleted: false, deleted_at: null, label: 'payload' });
   });
 
+  it('says whether a tombstone at the version or newer is in place: a live row at or above it refuses one', async () => {
+    // Applied over an older live row, and over no row at all.
+    expect(await adapter.upsert(ROW('a', 'd-1'), 1)).toBe(true);
+    expect(await adapter.remove('a', 2)).toBe(true);
+    expect(await adapter.remove('fresh', 3)).toBe(true);
+    // A retry at the same version, or an older one, finds its tombstone: still in place.
+    expect(await adapter.remove('a', 2)).toBe(true);
+    expect(await adapter.remove('a', 1)).toBe(true);
+    // A live row at or above the delete's version refuses it, and stays live.
+    expect(await adapter.upsert(ROW('b', 'd-2'), 7)).toBe(true);
+    expect(await adapter.remove('b', 3)).toBe(false);
+    expect(await adapter.remove('b', 7)).toBe(false);
+    expect(await raw('b')).toMatchObject({ pg_version: 7, pg_deleted: false, label: 'payload' });
+    expect(await adapter.remove('b', 8)).toBe(true);
+  });
+
   it('pg mode: removeAt is a compare-and-set to a tombstone at the next version; replace never touches one', async () => {
     await adapter.upsert(ROW('a', 'd-1'), 1);
     expect(await adapter.removeAt('a', 0)).toBe(false);
