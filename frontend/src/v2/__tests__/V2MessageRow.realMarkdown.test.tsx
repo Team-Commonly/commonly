@@ -138,6 +138,12 @@ describe('a link written without a scheme', () => {
     expect(links).toEqual(['https://github.com/o/r']);
   });
 
+  it('a bare link in brackets opens without the bracket', () => {
+    expect(linksFor('see [github.com/o/r] first')).toEqual([
+      { text: 'github.com/o/r', href: 'https://github.com/o/r' },
+    ]);
+  });
+
   it('a stray placeholder character in the text does not swallow a link', () => {
     expect(linksFor('\u00010\u0001 and github.com/o/r')).toEqual([
       { text: 'github.com/o/r', href: 'https://github.com/o/r' },

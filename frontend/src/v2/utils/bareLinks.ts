@@ -8,17 +8,20 @@
 // Any other text without a scheme stays text, so a file name like `notes.md`
 // or a version like `v1.2` never becomes a link.
 //
-// A link stops at whitespace, `<`, `>` and `"`. Trailing sentence punctuation
-// and emphasis marks stay outside it, and so does a closing paren the link
-// does not open: "(see github.com/o/r)." links `github.com/o/r`.
+// A link stops at whitespace, `<`, `>` and `"`. Trailing sentence punctuation,
+// emphasis and code marks stay outside it, and so does a closing paren or
+// bracket the link does not open: "(see github.com/o/r)." links
+// `github.com/o/r`, and so do "[github.com/o/r]" and "`github.com/o/r`".
 // U+0000 and U+0001 are the placeholders the message renderer masks code and
 // existing links with, so a link never runs into one.
 
 const URL_CHARS = String.raw`[^\s<>"\u0000\u0001]`;
 // Without a scheme, the host must start a word: not `api.github.com`,
 // `me@github.com`, `<github.com>`, or the host inside `https://github.com/...`.
-// An opening paren or bracket is fine: "(github.com/o/r)".
-const SCHEMELESS = String.raw`(?<![<\w@./:-])(?:www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+|(?:gist\.)?github\.com(?![\w-]))${URL_CHARS}*`;
+// An opening paren or bracket is fine: "(github.com/o/r)". The host must also
+// end where github.com does, so `github.com.example.net` and
+// `github.com@example.net` (a host that only starts with it) stay text.
+const SCHEMELESS = String.raw`(?<![<\w@./:-])(?:www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+|(?:gist\.)?github\.com(?![\w-]|[.@:][\w-]))${URL_CHARS}*`;
 
 /**
  * A fresh global matcher for bare links (it is stateful under `g`). In
@@ -39,18 +42,34 @@ export interface BareLink {
   href: string;
 }
 
-/** Splits one match into the link and the punctuation that trails it. */
+const TRAILING = new Set(['.', ',', '!', '?', ';', ':', '*', "'", '’', '”', '`']);
+const OPENER: Record<string, string> = { ')': '(', ']': '[' };
+
+/**
+ * Splits one match into the link and the punctuation that trails it. One pass
+ * from the end, with the brackets counted once, so a long run of closers costs
+ * no more than its length.
+ */
 export const trimBareLink = (raw: string): BareLink => {
-  let url = raw;
-  for (;;) {
-    const before = url;
-    url = url.replace(/[.,!?;:*'’”]+$/, '');
-    if (url.endsWith(')') && (url.match(/\(/g) || []).length < (url.match(/\)/g) || []).length) {
-      url = url.slice(0, -1);
-    }
-    if (url === before) break;
+  const count: Record<string, number> = { '(': 0, ')': 0, '[': 0, ']': 0 };
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw[i] in count) count[raw[i]] += 1;
   }
-  return { url, rest: raw.slice(url.length), href: /^https?:\/\//i.test(url) ? url : `https://${url}` };
+  let end = raw.length;
+  while (end > 0) {
+    const ch = raw[end - 1];
+    const opener = OPENER[ch];
+    if (TRAILING.has(ch)) {
+      end -= 1;
+    } else if (opener && count[ch] > count[opener]) {
+      count[ch] -= 1;
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  const url = raw.slice(0, end);
+  return { url, rest: raw.slice(end), href: /^https?:\/\//i.test(url) ? url : `https://${url}` };
 };
 
 export interface LinkSegment {

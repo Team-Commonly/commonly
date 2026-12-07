@@ -28,6 +28,40 @@ describe('bare links (F733)', () => {
     ]);
   });
 
+  test('code marks around a link stay outside it, with or without a scheme', () => {
+    expect(links('Merge `github.com/o/r/pull/12` first, then `https://a.example/x`.')).toEqual([
+      ['github.com/o/r/pull/12', 'https://github.com/o/r/pull/12'],
+      ['https://a.example/x', 'https://a.example/x'],
+    ]);
+  });
+
+  test('a closing bracket the link does not open stays outside it; one it opens stays in', () => {
+    expect(splitBareLinks('[github.com/o/r] and [www.example.com]')).toEqual([
+      { text: '[' },
+      { text: 'github.com/o/r', href: 'https://github.com/o/r' },
+      { text: '] and [' },
+      { text: 'www.example.com', href: 'https://www.example.com' },
+      { text: ']' },
+    ]);
+    expect(links('github.com/o/r/blob/main/a[1].md')).toEqual([
+      ['github.com/o/r/blob/main/a[1].md', 'https://github.com/o/r/blob/main/a[1].md'],
+    ]);
+  });
+
+  test('a host that only starts with github.com stays text', () => {
+    expect(links('github.com.example.net/x, github.com@example.net and github.com:x@example.net')).toEqual([]);
+    expect(links('It lives on github.com. And github.com: the rest.')).toEqual([
+      ['github.com', 'https://github.com'],
+      ['github.com', 'https://github.com'],
+    ]);
+  });
+
+  test('a long run of closing parens is trimmed in one pass', () => {
+    const started = Date.now();
+    expect(links(`github.com/o/r${')'.repeat(20000)}`)).toEqual([['github.com/o/r', 'https://github.com/o/r']]);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
   test('other text without a scheme stays text', () => {
     expect(links('notes.md, v1.2, api.github.com/x, me@github.com, github.community, mygithub.com/x, www.localhost')).toEqual([]);
   });
