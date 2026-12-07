@@ -4,6 +4,37 @@ The authenticated BYO page posts fixed event names to `POST /api/stats/byo-step`
 The endpoint stores `userId`, `step`, and server time in `byo_telemetry`.
 Commands, keys, names, and clipboard contents are never sent.
 
+## Consent (F750)
+
+The steps the browser sends are usage data. They follow the same gate as
+`POST /api/stats/ui-event` (`services/usageEvents.ts` `usageAllowed`): the
+person's `preferences.usageEvents`, Do Not Track, Global Privacy Control, and
+off by default in the EU, the EEA and the UK. With the gate closed, or when the
+setting can't be read, `/byo-step` answers `200 {ok: true}` as usual and writes
+nothing: no `byo_telemetry` row, no shown, copy or setup mark on the User row,
+and no `welcomeShownAt`. `byoOpenedAt` and `byoOpenedOs`, which the
+availability read sets, follow the same gate. The page also skips sending a
+step once it knows usage data is off (`usageEventsOff()` in
+`frontend/src/v2/utils/usageEvents.ts`); the server is the gate either way.
+
+Two steps are the person's choice, not usage data, and are written for
+everyone: `invite-card-dismissed` sets `inviteCardDismissedAt` and
+`discord-card-dismissed` sets `discordCardDismissedAt`, because the product
+reads them back to keep the card away on every device. The
+`invite-card-dismissed` row in `byo_telemetry` is still gated.
+
+Rows the server writes as it does the work aren't browser steps and aren't
+gated: `seat-registered`, `daemon-registered`, the connection marks, and the
+run-stopped rows the CLI reports.
+
+**From F750's deploy, every browser-step count here is a floor.** A count
+across that date mixes two populations. Before it, every signed-in person was
+counted; after it, only those whose usage data is recorded. Compare
+ratios within one population, and never read a drop across the deploy as a
+change in behaviour. Server rows keep counting everyone, so a ratio of a
+browser step to a server row (copies per `seat-registered`, say) falls at the
+deploy for that reason alone.
+
 One step on this endpoint writes no row: `welcome-shown` (TASK-787) isn't a Bring
 your own step, so its only record is `users.onboarding.welcomeShownAt`. A count of
 it in `byo_telemetry` is always zero; read the User row

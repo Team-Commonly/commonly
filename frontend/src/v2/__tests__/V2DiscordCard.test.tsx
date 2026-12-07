@@ -5,7 +5,7 @@ import axios from 'axios';
 import { AuthContext } from '../../context/AuthContext';
 import V2DiscordCard, { resetDiscordCardForTest } from '../components/V2DiscordCard';
 import { noteOwnPost, resetOwnPostForTest } from '../utils/ownPost';
-import { trackUsage } from '../utils/usageEvents';
+import { trackUsage, usageEventsOff } from '../utils/usageEvents';
 import { DISCORD_INVITE_URL } from '../utils/feedbackLinks';
 
 jest.mock('axios', () => {
@@ -19,7 +19,7 @@ jest.mock('axios', () => {
   };
   return { __esModule: true, default: mock, ...mock };
 });
-jest.mock('../utils/usageEvents', () => ({ trackUsage: jest.fn() }));
+jest.mock('../utils/usageEvents', () => ({ trackUsage: jest.fn(), usageEventsOff: jest.fn(() => false) }));
 
 const DAY = 24 * 60 * 60 * 1000;
 const person = (overrides = {}) => ({
@@ -75,6 +75,21 @@ describe('V2DiscordCard', () => {
   test('a Scout start already posted counts as a first post', () => {
     renderCard(person({ createdAt: new Date().toISOString(), onboarding: { firstStartAt: new Date().toISOString() } }));
     expect(screen.getByRole('region', { name: 'Discord' })).toBeInTheDocument();
+  });
+
+  // F750: the shown count is usage data; the dismissal is the person's choice
+  // and keeps the card away on every device.
+  test('with usage data off, the card counts no showing but still stores the dismissal', () => {
+    usageEventsOff.mockReturnValue(true);
+    try {
+      renderCard(person());
+      expect(screen.getByRole('region', { name: 'Discord' })).toBeInTheDocument();
+      expect(stepsSent()).toEqual([]);
+      fireEvent.click(screen.getByRole('button', { name: 'Hide the Discord invite' }));
+      expect(stepsSent()).toEqual(['discord-card-dismissed']);
+    } finally {
+      usageEventsOff.mockReturnValue(false);
+    }
   });
 
   test('dismissing hides it, stores the dismissal on the account, and counts no click', () => {

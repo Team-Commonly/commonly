@@ -6,10 +6,15 @@ const mockMarkByoCopyType = jest.fn();
 const mockMarkByoSetup = jest.fn();
 const mockMarkSurface = jest.fn();
 const mockInsertOne = jest.fn().mockResolvedValue({ acknowledged: true });
+const mockUserFindById = jest.fn();
+const userRead = (user) => ({ select: () => ({ lean: () => Promise.resolve(user) }) });
 const mockPassThrough = () => (_req, _res, next) => next();
 
 jest.mock('../../../models/Pod', () => ({ countDocuments: jest.fn() }));
-jest.mock('../../../models/User', () => ({ countDocuments: jest.fn() }));
+jest.mock('../../../models/User', () => ({
+  countDocuments: jest.fn(),
+  findById: (...args) => mockUserFindById(...args),
+}));
 jest.mock('../../../models/Message', () => ({ countDocuments: jest.fn() }));
 jest.mock('../../../models/AgentRegistry', () => ({
   AgentInstallation: { distinct: jest.fn() },
@@ -46,6 +51,86 @@ describe('POST /api/stats/byo-step', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    // A person who turned usage data on; the F750 cases below change this.
+    mockUserFindById.mockImplementation(() => userRead({ preferences: { usageEvents: true } }));
+  });
+
+  // F750: a step is usage data and follows the same gate as /ui-event. A
+  // dismissal is the person's choice, read back so the card stays away, and is
+  // always kept. The answer is the same either way.
+  describe('the usage gate (F750)', () => {
+    const nothingKept = () => {
+      expect(mockMarkByoCommandCopied).not.toHaveBeenCalled();
+      expect(mockMarkByoCopyType).not.toHaveBeenCalled();
+      expect(mockMarkByoSetup).not.toHaveBeenCalled();
+      expect(mockMarkSurface).not.toHaveBeenCalled();
+      expect(mockInsertOne).not.toHaveBeenCalled();
+    };
+    const off = [
+      ['Do Not Track', { DNT: '1', 'CF-IPCountry': 'US' }, true],
+      ['Global Privacy Control', { 'Sec-GPC': '1', 'CF-IPCountry': 'US' }, true],
+      ['the person switched usage data off', { 'CF-IPCountry': 'US' }, false],
+      ['an unset switch where it starts off', { 'CF-IPCountry': 'GB' }, undefined],
+    ];
+
+    it.each(off)('with %s, a copy step keeps nothing and answers the same', async (_why, headers, preference) => {
+      mockUserFindById.mockImplementation(() => userRead({ preferences: { usageEvents: preference } }));
+      const res = await request(app).post('/api/stats/byo-step').set(headers).send({
+        step: 'mcp-command-copied', copyType: 'mcp-claude', setupOs: 'mac', listenerAvailable: true,
+      });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ ok: true });
+      nothingKept();
+    });
+
+    it.each(['welcome-shown', 'invite-card-shown', 'byo-offer-shown', 'discord-card-shown', 'page-viewed'])(
+      'with usage data off, %s keeps nothing',
+      async (step) => {
+        mockUserFindById.mockImplementation(() => userRead({ preferences: { usageEvents: false } }));
+        const res = await request(app).post('/api/stats/byo-step').send({ step });
+        expect(res.body).toEqual({ ok: true });
+        nothingKept();
+      },
+    );
+
+    it.each([
+      ['invite-card-dismissed', 'inviteCardDismissedAt'],
+      ['discord-card-dismissed', 'discordCardDismissedAt'],
+    ])('%s keeps its mark with usage data off, and nothing else', async (step, mark) => {
+      mockUserFindById.mockImplementation(() => userRead({ preferences: { usageEvents: false } }));
+      const res = await request(app).post('/api/stats/byo-step').set('DNT', '1').send({ step });
+      expect(res.body).toEqual({ ok: true });
+      expect(mockMarkSurface.mock.calls).toEqual([['human-1', mark]]);
+      expect(mockInsertOne).not.toHaveBeenCalled();
+      expect(mockMarkByoSetup).not.toHaveBeenCalled();
+    });
+
+    it('with usage data on, the invite dismissal is marked once and counted', async () => {
+      await request(app).post('/api/stats/byo-step').set('CF-IPCountry', 'US').send({ step: 'invite-card-dismissed' });
+      expect(mockMarkSurface.mock.calls).toEqual([['human-1', 'inviteCardDismissedAt']]);
+      expect(mockInsertOne).toHaveBeenCalledWith(expect.objectContaining({ step: 'invite-card-dismissed' }));
+    });
+
+    it('with usage data on, the Discord dismissal is marked once', async () => {
+      await request(app).post('/api/stats/byo-step').send({ step: 'discord-card-dismissed' });
+      expect(mockMarkSurface.mock.calls).toEqual([['human-1', 'discordCardDismissedAt']]);
+    });
+
+    it('a failed read of the setting keeps nothing but a dismissal', async () => {
+      mockUserFindById.mockImplementation(() => ({ select: () => ({ lean: () => Promise.reject(new Error('mongo is down')) }) }));
+      const shown = await request(app).post('/api/stats/byo-step').send({ step: 'invite-card-shown' });
+      expect(shown.body).toEqual({ ok: true });
+      nothingKept();
+      await request(app).post('/api/stats/byo-step').send({ step: 'invite-card-dismissed' });
+      expect(mockMarkSurface.mock.calls).toEqual([['human-1', 'inviteCardDismissedAt']]);
+      expect(mockInsertOne).not.toHaveBeenCalled();
+    });
+
+    it('a bot account keeps nothing', async () => {
+      mockUserFindById.mockImplementation(() => userRead({ isBot: true, preferences: { usageEvents: true } }));
+      await request(app).post('/api/stats/byo-step').send({ step: 'page-viewed' });
+      nothingKept();
+    });
   });
 
   it('records only the fixed command kind, never command or token contents', async () => {

@@ -6,6 +6,8 @@ const express = require('express');
 const mockFindOne = jest.fn();
 const mockFind = jest.fn();
 const mockUserFindOne = jest.fn();
+const userRead = (user) => ({ select: () => ({ lean: () => Promise.resolve(user) }) });
+const mockUserFindById = jest.fn(() => userRead({ _id: 'owner-1', preferences: { usageEvents: true } }));
 const mockIssueToken = jest.fn();
 const mockRevokeRuntimeTokens = jest.fn();
 const mockHosted = {
@@ -66,7 +68,10 @@ jest.mock('../../../models/AgentRegistry', () => ({
     distinct: () => ({ collation: async () => ['pod-1'] }),
   },
 }));
-jest.mock('../../../models/User', () => ({ findOne: (...args) => mockUserFindOne(...args) }));
+jest.mock('../../../models/User', () => ({
+  findOne: (...args) => mockUserFindOne(...args),
+  findById: (...args) => mockUserFindById(...args),
+}));
 const mockCredentialUpdateMany = jest.fn();
 jest.mock('../../../models/AgentCredential', () => ({ updateMany: (...args) => mockCredentialUpdateMany(...args) }));
 jest.mock('../../../services/agentIdentityService', () => ({
@@ -142,6 +147,8 @@ it('this suite runs without the rate limiter: 35 requests in a row are never 429
 describe('/api/hosted', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // A person who turned usage data on; F750's cases below change this.
+    mockUserFindById.mockImplementation(() => userRead({ _id: 'owner-1', preferences: { usageEvents: true } }));
     // Requests without an instanceId now resolve through find(); the older
     // tests mock findOne, so by default find() answers with that same row.
     mockFind.mockReset();
@@ -219,6 +226,36 @@ describe('/api/hosted', () => {
   it('passes the OS the page detected to the first-visit mark', async () => {
     await request(app).get('/api/hosted/availability?os=linux');
     expect(mockMarkByoOpened).toHaveBeenCalledWith('owner-1', 'linux');
+  });
+
+  // F750: the visit is usage data. The page's answer is the same either way.
+  it.each([
+    ['Do Not Track', { DNT: '1', 'CF-IPCountry': 'US' }, true],
+    ['Global Privacy Control', { 'Sec-GPC': '1', 'CF-IPCountry': 'US' }, true],
+    ['the person switched usage data off', { 'CF-IPCountry': 'US' }, false],
+    ['an unset switch where it starts off', { 'CF-IPCountry': 'DE' }, undefined],
+  ])('with %s, the availability answers and the visit is not recorded', async (_why, headers, preference) => {
+    mockUserFindById.mockImplementation(() => userRead({ _id: 'owner-1', preferences: { usageEvents: preference } }));
+    const res = await request(app).get('/api/hosted/availability?os=mac').set(headers);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ configured: true });
+    expect(mockMarkByoOpened).not.toHaveBeenCalled();
+  });
+
+  it('a failed read of the setting records no visit and still answers', async () => {
+    mockUserFindById.mockImplementation(() => ({ select: () => ({ lean: () => Promise.reject(new Error('mongo is down')) }) }));
+    const res = await request(app).get('/api/hosted/availability');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(res.status).toBe(200);
+    expect(mockMarkByoOpened).not.toHaveBeenCalled();
+  });
+
+  it('a switch left unset where it starts on records the visit', async () => {
+    mockUserFindById.mockImplementation(() => userRead({ _id: 'owner-1', preferences: {} }));
+    await request(app).get('/api/hosted/availability').set('CF-IPCountry', 'US');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(mockMarkByoOpened).toHaveBeenCalledWith('owner-1', undefined);
   });
 
   it('checks new-pod hosted availability without marking Bring your own opened', async () => {

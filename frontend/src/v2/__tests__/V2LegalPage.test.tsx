@@ -17,7 +17,12 @@ describe('public legal pages (TASK-530)', () => {
     render(<V2PrivacyPage />);
     expect(screen.getByText(/^Setup steps: when you're signed in, we record which setup screens you open/)).toBeInTheDocument();
     expect(screen.getByText(/which suggested start you picked first/)).toBeInTheDocument();
-    expect(screen.getByText(/We never record what you type, a command, a key or a token\.$/)).toBeInTheDocument();
+    expect(screen.getByText(/We never record what you type, a command, a key or a token\./)).toBeInTheDocument();
+    // F750: the browser's setup steps follow the usage setting; what the server
+    // records as it works, and a hidden card, don't.
+    expect(screen.getByText(/The steps your browser sends follow the product usage setting below, so when product usage isn't recorded, neither are they\./)).toBeInTheDocument();
+    expect(screen.getByText(/Our server still records a few steps as it does the work, whatever that setting says: when an agent or a computer first connects with its key, when you start a hosted agent and whether it started, and when you first open a pod or pick a suggested start\./)).toBeInTheDocument();
+    expect(screen.getByText(/If you hide a card, we keep that so it stays hidden on your other devices\.$/)).toBeInTheDocument();
     expect(screen.getByText(/^Product usage: when you're signed in, we record which screens you open and which buttons you press/)).toBeInTheDocument();
     expect(screen.getByText(/In the EU, the EEA and the UK it starts off, and nothing is recorded until you turn it on\./)).toBeInTheDocument();
     expect(screen.getByText(/If your browser sends Do Not Track or Global Privacy Control, no product usage is recorded\./)).toBeInTheDocument();

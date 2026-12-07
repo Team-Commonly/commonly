@@ -1,4 +1,5 @@
 import type { V2ApiClient } from '../hooks/useV2Api';
+import { usageEventsOff } from './usageEvents';
 
 export type ByoStep = 'page-viewed' | 'seat-created' | 'mcp-command-copied' | 'cli-command-copied'
   | 'daemon-command-copied' | 'token-copied' | 'listen-confirmed' | 'listen-timeout'
@@ -22,8 +23,14 @@ interface ByoSetupContext {
   reason?: ByoStallReason;
 }
 
+// F750: a step is usage data, so it isn't sent once the page knows usage data
+// is off. A dismissal is the person's choice, kept so the card stays away, and
+// it is always sent. The server applies the same gate.
+const skipped = (step: ByoStep): boolean => step !== 'invite-card-dismissed' && usageEventsOff();
+
 // Fixed event names only. Commands and credentials must never enter telemetry.
 export const recordByoStep = (api: V2ApiClient, step: ByoStep, context?: ByoSetupContext): void => {
+  if (skipped(step)) return;
   void api.post('/api/stats/byo-step', { step, ...context }).catch(() => {});
 };
 
@@ -34,7 +41,7 @@ export const recordByoStep = (api: V2ApiClient, step: ByoStep, context?: ByoSetu
 const sentThisLoad = new Set<string>();
 export const recordByoStepOnce = (api: V2ApiClient, step: ByoStep, viewerId: string): void => {
   const key = `${viewerId}:${step}`;
-  if (sentThisLoad.has(key)) return;
+  if (sentThisLoad.has(key) || skipped(step)) return;
   sentThisLoad.add(key);
   void api.post('/api/stats/byo-step', { step }).catch(() => { sentThisLoad.delete(key); });
 };
