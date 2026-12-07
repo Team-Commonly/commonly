@@ -483,6 +483,9 @@ export interface SlackRelayProgress {
   // F727: set once the pod write has returned, so the message is stored. Only
   // then is the kept copy of the "no lead" reply owed after a failure.
   stored?: boolean;
+  // F727: drops the kept copy of the "no lead" reply, for a message the pod
+  // refused after the mark: nothing was stored, so nobody is owed it.
+  dropPendingNotice?: () => Promise<void>;
 }
 
 export const relaySlackMessageToPod = async (opts: {
@@ -662,6 +665,18 @@ export const relaySlackMessageToPod = async (opts: {
     if (!(error instanceof PodClosedError)) throw error;
     // Nothing was stored. The event finishes as handled, so a Slack retry of
     // it is deduplicated and the chat hears this once.
+    // F727: the mark kept a "no lead" copy, owed only once the message is
+    // stored. It goes before the refusal, so a sweep that finds this row
+    // (its outcome unrecorded) can't say the message reached the pod. A drop
+    // that fails is logged: that leaves the copy only if the outcome then
+    // isn't recorded either.
+    if (progress?.pendingNotice && !progress.mayHaveWritten && progress.dropPendingNotice) {
+      try {
+        await progress.dropPendingNotice();
+      } catch (dropError) {
+        console.warn('[slack-bridge] the no-lead copy was not dropped:', (dropError as Error).message);
+      }
+    }
     await replyPodClosed(integration, error.code === 'pod_gone', event.ts, onUnsent);
     return { relayed: false };
   }

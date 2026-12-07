@@ -393,6 +393,39 @@ describe('Slack messages relayed after the ack are run again when that fails (F7
     }
   });
 
+  // The pod closed after the mark and the refusal went out, but the outcome
+  // wasn't recorded. Nothing was stored, so the mark's copy was dropped before
+  // the refusal: the sweep that finds the row never says it reached the pod.
+  test('a refusal that went out leaves no no-lead copy when its outcome is not recorded', async () => {
+    const { chatId, pod } = await setup();
+    const original = WebhookDelivery.updateOne.bind(WebhookDelivery);
+    let settleFails = 1;
+    const spy = jest.spyOn(WebhookDelivery, 'updateOne').mockImplementation(async (filter, update, ...rest) => {
+      if (update?.$set?.['relayRetry.unsure']) {
+        await Pod.collection.updateOne({ _id: pod._id }, { $set: { soloCheck: { closing: new Date(), version: 0 } } });
+      }
+      if (update?.$unset?.relayRetry && settleFails > 0) {
+        settleFails -= 1;
+        throw new Error('write concern timeout');
+      }
+      return original(filter, update, ...rest);
+    });
+    const closed = 'This pod is being deleted, so your message wasn\'t posted.';
+    try {
+      const { deliveryId } = await deliver(chatId, { text: 'plain hello' });
+      expect(mockPosts.map((post) => post.text)).toEqual([closed]);
+      const before = await row(deliveryId);
+      expect(before.relayRetry).toMatchObject({ unsure: true });
+      expect(before.relayRetry.pendingNotice).toBeUndefined();
+      await sweepSlackInboundRetries(later(11));
+      expect(mockPosts.map((post) => post.text)).toEqual([closed]);
+      expect((await row(deliveryId)).relayRetry).toBeUndefined();
+      expect(mockStored).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   // The same, in two sweeps: the reply pass sends the kept refusal before the
   // relay's lease is over, and the relay is given up later. The second sweep
   // finds no kept reply, and must still not send "reached the pod".

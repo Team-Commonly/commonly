@@ -195,6 +195,12 @@ export const runSlackRelay = async (
         marked = true;
       },
       onUnsentNotice: (text: string) => keepNotice(deliveryId, lease, { integrationId, chatId, text }),
+      dropPendingNotice: async () => {
+        await WebhookDelivery.updateOne(
+          { provider: PROVIDER, deliveryId, 'relayRetry.nextAttemptAt': lease },
+          { $unset: { 'relayRetry.pendingNotice': 1 } },
+        );
+      },
     };
     await relaySlackMessageToPod({ integration, event, progress });
     return 'done';

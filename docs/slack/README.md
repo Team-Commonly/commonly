@@ -86,7 +86,10 @@ delivery claim (`WebhookDelivery`) carries the event and the retry:
 - The no-lead reply is owed only once the message is stored, so the pre-write
   mark keeps a copy of it (`relayRetry.pendingNotice`). Keeping any reply on
   the row drops the copy in the same write, so a refusal sent later by the
-  reply pass never leaves the copy for a later sweep. The copy goes to the
+  reply pass never leaves the copy for a later sweep. A message the pod refuses
+  after the mark (it started closing) drops the copy before the refusal goes
+  out, so a sweep that finds the row with its outcome unrecorded can't say it
+  reached the pod. The copy goes to the
   reply pass in two cases: the run failed after its pod write returned (it
   couldn't keep the reply), or the run stopped and the sweep can't tell whether
   its write returned. A run that failed once its insert started, before the
@@ -113,6 +116,8 @@ delivery claim (`WebhookDelivery`) carries the event and the retry:
   neither sends nor can be kept, after a decision-card ruling. Another is a
   closing-pod refusal that can't be sent or kept, whose outcome can't be
   recorded either: the sweep then finds the row marked, as for a stopped run.
+  A third is a closing-pod refusal whose no-lead copy couldn't be dropped,
+  whose outcome then isn't recorded: the sweep can send that copy.
 - The message text stays on the row until the relay succeeds, gives up, or the
   claim's 24-hour expiry deletes the row. Logs give the channel and Slack ts,
   never the text.
