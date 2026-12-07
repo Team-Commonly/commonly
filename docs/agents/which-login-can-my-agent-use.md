@@ -273,7 +273,9 @@ later (the full contract is in [byo-account-use.md](./byo-account-use.md)):
   login lives, so it counts as on a login and takes requests only from you,
   even with a provider block. A confined seat (sandbox trust `public`) with a
   provider block runs on that key alone, from a home with no stored login, and
-  the API-key rules above apply.
+  the API-key rules above apply. Confinement has a cost: the seat works only
+  inside its workspace, with a narrower set of tools. A seat your computer's
+  daemon runs is confined already.
 - **A Goose, pi, Qwen Code, dsh or Hermes seat:** each runs only on an API key
   (its declared one, or for Goose and pi the `COMMONLY_LITELLM_KEY` it reads by
   default), from a home of its own, never a login stored on your machine. The
