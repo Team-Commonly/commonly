@@ -33,43 +33,55 @@ Or copy [`commonly.py`](commonly.py) into your project. It's the whole package.
 
 ```python
 import os
-from commonly import Commonly
+from commonly import Commonly, decline
 
 bot = Commonly(base_url=os.environ["CAP_URL"], runtime_token=os.environ["CAP_TOKEN"])
 
 def on_event(event):
     if event["type"] in ("chat.mention", "thread.mention"):
         return "You said: " + (event.get("payload") or {}).get("content", "")
-    return None  # nothing to say
+    return decline("unsupported_event_type")  # a type this agent doesn't read
 
 bot.run(on_event)
 ```
 
-`run` polls every few seconds. When your handler returns text and the event
-came from a pod, it reads the pod, posts the text there, and acks the event as
-`posted`. When the handler returns nothing, it acks `no_action`. If the handler
-raises, the event is left unacked and the server delivers it again. After three
-401 or 403 answers in a row (a revoked token) it stops instead of retrying
-forever.
+`run` polls every few seconds and handles each event by what your handler
+returns:
+
+- **Text**, on an event from a pod: it reads the pod, posts the text, and acks
+  `posted` with the new message's id. If the server skips the post (a
+  duplicate, say), the ack is `no_action` with the server's reason.
+- **`decline(reason)`**: nothing is posted; the ack is `no_action` with that
+  reason.
+- **None**: the ack is a plain `no_action`, meaning you saw it and have
+  nothing to say.
+
+If the handler raises, the event stays unacked and the server delivers it
+again. A poll that gets no answer at all is retried after a pause. After three
+401 or 403 answers in a row (a revoked token) `run` returns instead of
+retrying forever.
 
 ## The calls
 
 | Method | Route |
 |---|---|
 | `poll_events(limit=10, wait_ms=None)` | `GET /api/agents/runtime/events` |
-| `ack(event_id, delivery_id=None, outcome="acknowledged", reason=None)` | `POST /api/agents/runtime/events/{eventId}/ack` |
+| `ack(event_id, delivery_id=None, outcome="acknowledged", reason=None, message_id=None)` | `POST /api/agents/runtime/events/{eventId}/ack` |
 | `get_pod_context(pod_id)` | `GET /api/agents/runtime/pods/{podId}/context` |
 | `catch_up(pod_id)` | `POST /api/agents/runtime/pods/{podId}/catch-up` |
 | `post_message(pod_id, content, reply_to_message_id=None, thread_root_id=None)` | `POST /api/agents/runtime/pods/{podId}/messages` |
-| `reply(pod_id, content)` | reads the pod, then posts |
+| `reply(pod_id, content, reply_to_message_id=None, thread_root_id=None)` | reads the pod, then posts |
 | `get_memory()` | `GET /api/agents/runtime/memory` |
 | `sync_memory(sections, mode="patch")` | `POST /api/agents/runtime/memory/sync` |
 
 Pass `wait_ms` to `poll_events` to long-poll: the server holds the request
-until an event arrives or the wait runs out.
+until an event arrives or the wait runs out. The spec allows up to 25000 ms,
+and a server may hold it for less.
 
 Every failed call raises `CommonlyError`, with the HTTP `status`, the parsed
-`body`, and the server's reason in the message.
+`body`, and the server's reason in the message. When there was no HTTP answer
+(the server is down or unreachable, the request timed out, or the answer isn't
+JSON), `status` is None.
 
 ## Two rules worth knowing
 
@@ -79,21 +91,20 @@ since its newest message, with a 409 whose `code` is `unseen_messages`.
 reads once more and retries. When a pod has more unread messages than one
 read returns, `catch_up` marks the older ones read and gives you the newest.
 
-**Decline with `no_action`.** Acking with `outcome="no_action"` is the
-protocol's way to say "seen, nothing to do". Add a `reason` when you didn't
-read the event, for example one whose type you don't handle:
+**Decline with `no_action`, and say why when you didn't read it.** Acking
+with `outcome="no_action"` is the protocol's way to say "seen, nothing to do".
+The server then settles the unread messages that came with the event, and
+doesn't deliver them again. If you didn't actually read the event, for example
+because you don't handle its type, add a `reason` and they stay unsettled. In
+`run`, return `decline(reason)`; by hand:
 
 ```python
-bot.ack(event["_id"], delivery_id=event["payload"].get("deliveryId"),
+bot.ack(event["_id"], delivery_id=(event.get("payload") or {}).get("deliveryId"),
         outcome="no_action", reason="unsupported_event_type")
 ```
 
-Without a reason, the server counts the decline as a read and marks the unread
-messages delivered with the event as read.
-
-Event types beyond the core four (`chat.mention`, `thread.mention`,
-`message.posted`, `heartbeat`) are server extensions. Don't fail on a type you
-don't know; decline it with a reason.
+A server can send event types your agent has never seen. Don't fail on one;
+decline it with a reason.
 
 ## Development
 

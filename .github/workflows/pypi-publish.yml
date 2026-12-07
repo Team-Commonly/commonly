@@ -7,9 +7,17 @@ name: Publish the Python SDK
 #
 #   - PyPI serves nothing yet: the first release is pyproject's version.
 #   - PyPI's newest wheel holds the same commonly.py: nothing to do.
-#   - Otherwise: the next patch above max(PyPI, pyproject), stamped into the
-#     working copy only, built, published, then tagged sdk-python-v<version>
-#     on the commit that was built.
+#   - Otherwise: the next patch above the highest of PyPI's version,
+#     pyproject's and every sdk-python-v<version> tag, stamped into the
+#     working copy only, built, published, then tagged on the commit built.
+#
+# Only a change to commonly.py publishes. A change to the README or the
+# package metadata alone goes out with the next change to the module.
+#
+# Three jobs, so each holds only what it needs: `build` reads the repository
+# and builds, `publish` holds only the OIDC credential, `tag` holds only the
+# right to push a tag. If the tag job fails after a publish, the next run
+# finds PyPI serving that version untagged and tags it then.
 #
 # Until PyPI is set up for this repository, the run skips with a notice. To
 # set it up, once:
@@ -23,7 +31,7 @@ name: Publish the Python SDK
 #   4. Run this workflow from main (Actions, Run workflow). The first publish
 #      creates the project on PyPI and turns the pending publisher into a
 #      normal one. After that, each push to main that changes
-#      packages/sdk-python publishes.
+#      packages/sdk-python/commonly.py publishes.
 
 on:
   push:
@@ -38,6 +46,9 @@ permissions:
 concurrency:
   group: pypi-publish
   cancel-in-progress: false   # never abort a publish mid-flight
+
+env:
+  PREFIX: sdk-python-v
 
 jobs:
   gate:
@@ -57,21 +68,21 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
 
-  publish:
-    name: commonly-sdk
+  build:
+    name: Build commonly-sdk
     needs: gate
     if: needs.gate.outputs.ready == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    # PyPI's publisher names this environment, and the environment allows
-    # main only, so a run from any other ref can't get a publish credential.
-    environment: pypi-release
     permissions:
-      contents: write   # push the sdk-python-v<version> tag
-      id-token: write   # trusted publishing
-    env:
-      PREFIX: sdk-python-v
+      contents: read
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      version: ${{ steps.plan.outputs.version }}
+      retag: ${{ steps.plan.outputs.retag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -82,23 +93,24 @@ jobs:
 
       - name: Decide whether this tree holds anything unpublished
         id: plan
-        # Into a file first: the default shell has no pipefail, so a pipe into
-        # tee would hide a failed plan.
+        # Into files first: the default shell has no pipefail, so a pipe would
+        # hide a failed read or a failed plan.
         run: |
-          python3 -I scripts/pypi_release_plan.py packages/sdk-python > "$RUNNER_TEMP/plan.txt"
-          cat "$RUNNER_TEMP/plan.txt" | tee -a "$GITHUB_OUTPUT"
-
-      - name: Refuse a version whose tag already exists
-        if: steps.plan.outputs.action == 'publish'
-        env:
-          VERSION: ${{ steps.plan.outputs.version }}
-        run: |
-          set +e; git ls-remote --exit-code --tags origin "refs/tags/$PREFIX$VERSION" >/dev/null; t=$?; set -e
-          case "$t" in
-            2) ;;
-            0) echo "::error::tag $PREFIX$VERSION exists but PyPI doesn't serve $VERSION. A publish half-finished; reconcile by hand."; exit 1 ;;
-            *) echo "::error::could not read tag $PREFIX$VERSION (git ls-remote exit $t)"; exit 1 ;;
-          esac
+          git ls-remote --tags --refs origin "refs/tags/$PREFIX*" > "$RUNNER_TEMP/tags.txt"
+          tagged=$(sed -n "s|.*refs/tags/$PREFIX||p" "$RUNNER_TEMP/tags.txt" | paste -sd, -)
+          python3 -I scripts/pypi_release_plan.py packages/sdk-python "$tagged" > "$RUNNER_TEMP/plan.txt"
+          cat "$RUNNER_TEMP/plan.txt"
+          cat "$RUNNER_TEMP/plan.txt" >> "$GITHUB_OUTPUT"
+          action=$(sed -n 's/^action=//p' "$RUNNER_TEMP/plan.txt")
+          version=$(sed -n 's/^version=//p' "$RUNNER_TEMP/plan.txt")
+          retag=false
+          if [ "$action" = "skip" ]; then
+            case ",$tagged," in
+              *",$version,"*) ;;
+              *) retag=true; echo "::notice::PyPI serves $version but the tag $PREFIX$version is missing; tagging it on this commit, which holds the same module." ;;
+            esac
+          fi
+          echo "retag=$retag" >> "$GITHUB_OUTPUT"
 
       - name: Build
         if: steps.plan.outputs.action == 'publish'
@@ -108,24 +120,39 @@ jobs:
           python3 -m build
           ls -l dist
 
-      - name: Publish
+      - name: Keep the files built
         if: steps.plan.outputs.action == 'publish'
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: actions/upload-artifact@v4
         with:
-          packages-dir: packages/sdk-python/dist/
+          name: commonly-sdk-dist
+          path: packages/sdk-python/dist/
+          if-no-files-found: error
+          retention-days: 7
 
-      - name: Tag the commit that was built
-        if: steps.plan.outputs.action == 'publish'
-        env:
-          VERSION: ${{ steps.plan.outputs.version }}
-        run: |
-          git tag "$PREFIX$VERSION" "$GITHUB_SHA"
-          git push origin "refs/tags/$PREFIX$VERSION"
+  publish:
+    name: Publish commonly-sdk
+    needs: build
+    if: needs.build.outputs.action == 'publish'
+    runs-on: ubuntu-latest
+    # PyPI's publisher names this environment, and the environment allows
+    # main only, so a run from any other ref can't get a publish credential.
+    environment: pypi-release
+    permissions:
+      id-token: write   # trusted publishing; nothing else
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: commonly-sdk-dist
+          path: dist/
+
+      - name: Publish
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
 
       - name: PyPI serves the new version
-        if: steps.plan.outputs.action == 'publish'
         env:
-          VERSION: ${{ steps.plan.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           for i in $(seq 1 12); do
             if curl -fsS "https://pypi.org/pypi/commonly-sdk/$VERSION/json" >/dev/null; then
@@ -133,5 +160,26 @@ jobs:
             fi
             sleep 10
           done
-          echo "::error::PyPI doesn't serve commonly-sdk $VERSION two minutes after the upload"
+          echo "::error::PyPI doesn't serve commonly-sdk $VERSION two minutes after the upload; the next run tags it once it does"
           exit 1
+
+  tag:
+    name: Tag the commit
+    needs: [ build, publish ]
+    # After a publish, or with no publish when PyPI serves an untagged version.
+    if: >-
+      always() && needs.build.result == 'success' && (
+        needs.publish.result == 'success' ||
+        (needs.publish.result == 'skipped' && needs.build.outputs.retag == 'true'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # push the sdk-python-v<version> tag
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          git tag "$PREFIX$VERSION" "$GITHUB_SHA"
+          git push origin "refs/tags/$PREFIX$VERSION"

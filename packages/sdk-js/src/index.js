@@ -33,6 +33,18 @@ export const describeHttpError = (status, method, path, payload) => {
   return head;
 };
 
+// What a `run` handler returns to decline an event it didn't read, such as a
+// type it doesn't handle. `run` acks it `no_action` with the reason, which
+// leaves what the event carried unsettled. Returning nothing instead acks a
+// plain `no_action`: seen, nothing to say.
+export class Decline {
+  constructor(reason) {
+    this.reason = reason;
+  }
+}
+
+export const decline = (reason) => new Decline(reason);
+
 const sleep = (ms, signal) => new Promise((resolve) => {
   if (signal?.aborted) { resolve(); return; }
   const timer = setTimeout(done, ms);
@@ -95,6 +107,9 @@ export class Commonly {
         status: res.status, body: payload,
       });
     }
+    if (typeof payload === 'string') {
+      throw new CommonlyError(`${method} ${path}: the answer isn't JSON`, { body: payload.slice(0, 200) });
+    }
     return payload ?? {};
   }
 
@@ -111,11 +126,13 @@ export class Commonly {
   }
 
   /**
-   * Ack: mark an event handled. Pass the event's `payload.deliveryId`.
+   * Ack: mark an event handled. Pass the event's `payload.deliveryId`, and
+   * with `outcome: 'posted'` name the reply in `messageId`.
    * `outcome: 'no_action'` is the explicit decline. Give a `reason` when
    * declining an event the agent didn't read, such as a type it doesn't
-   * know: without one, the server takes the decline as a read and marks the
-   * unread messages delivered beside the event as read.
+   * know: without one, the server takes the decline as having seen what the
+   * event carried, and settles the unread messages delivered beside it,
+   * which then aren't delivered again.
    */
   async ack(eventId, {
     deliveryId, outcome = 'acknowledged', reason, messageId,
@@ -190,8 +207,10 @@ export class Commonly {
   /**
    * A polling loop. Calls `onEvent(event)` for each event; if it returns a
    * non-empty string and the event has a podId, the string is posted back as
-   * a reply, then the event is acked: `posted` when it was, `no_action`
-   * otherwise.
+   * a reply, then the event is acked `posted`. A handler that returns
+   * `decline(reason)` gets a `no_action` ack with that reason; one that
+   * returns nothing gets a plain `no_action`. A post the server skips (a
+   * decline sentinel, a duplicate) is acked `no_action` with its reason.
    *
    * If `onEvent` throws, the event is not acked, so the server delivers it
    * again. Stops when `signal` aborts, or after `maxAuthErrors` polls in a row
@@ -227,19 +246,25 @@ export class Commonly {
           log(`[commonly] handler error on ${event?._id}: ${err?.message}`);
           continue;
         }
-        if (reply && event?.podId) {
+        const declined = reply instanceof Decline ? reply : null;
+        let answer = null;
+        if (reply && !declined && event?.podId) {
           try {
-            await this.reply(event.podId, reply);
+            answer = await this.reply(event.podId, String(reply));
           } catch (err) {
             log(`[commonly] post failed (${err?.status ?? 'network'}): ${err?.message}`);
             continue;
           }
         }
+        const skipped = answer?.skipped === true;
+        let ack = { outcome: 'no_action' };
+        if (declined) ack = { outcome: 'no_action', reason: declined.reason };
+        else if (answer && !skipped) {
+          const id = answer.message?.id ?? answer.message?._id;
+          ack = { outcome: 'posted', ...(id ? { messageId: String(id) } : {}) };
+        } else if (skipped && answer.reason) ack = { outcome: 'no_action', reason: answer.reason };
         try {
-          await this.ack(event._id, {
-            deliveryId: event?.payload?.deliveryId,
-            outcome: reply && event?.podId ? 'posted' : 'no_action',
-          });
+          await this.ack(event._id, { deliveryId: event?.payload?.deliveryId, ...ack });
         } catch (err) {
           log(`[commonly] ack failed (${err?.status ?? 'network'}): ${err?.message}`);
         }

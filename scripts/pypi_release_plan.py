@@ -6,13 +6,16 @@ version is assigned at publish time, never in a PR.
 - PyPI serves nothing yet: publish pyproject's version (the floor) as the
   first release.
 - PyPI's newest wheel holds the same commonly.py as this tree: nothing to do.
-- Otherwise: publish the next patch above max(PyPI's version, the floor).
+- Otherwise: publish the next patch above the highest of PyPI's version, the
+  floor and every sdk-python-v<version> tag. The tags count because PyPI's
+  index can lag a publish by minutes; without them a quick second run could
+  pick the version just used.
 
 Only the module is compared. A change to the README or the package metadata
 alone goes out with the next change to the module.
 
 Usage (from the repo root):
-    python3 -I scripts/pypi_release_plan.py packages/sdk-python
+    python3 -I scripts/pypi_release_plan.py packages/sdk-python [<tagged>,...]
 prints `action=skip` or `action=publish` and `version=<v>` for $GITHUB_OUTPUT.
 """
 
@@ -38,14 +41,17 @@ def parse(version):
     return tuple(int(part) for part in version.split("."))
 
 
-def plan(floor, served_version, served_module, tree_module):
-    """Returns (action, version). served_version is None when PyPI has no release."""
-    if served_version is None:
+def plan(floor, served_version, served_module, tree_module, tagged=()):
+    """Returns (action, version). served_version is None when PyPI has no
+    release; tagged lists the versions that already have a release tag."""
+    known = [parse(v) for v in tagged]
+    if served_version is None and not known:
         parse(floor)
         return "publish", floor
-    if served_module == tree_module:
+    if served_version is not None and served_module == tree_module:
         return "skip", served_version
-    major, minor, patch = max(parse(floor), parse(served_version))
+    candidates = [parse(floor)] + known + ([parse(served_version)] if served_version else [])
+    major, minor, patch = max(candidates)
     return "publish", f"{major}.{minor}.{patch + 1}"
 
 
@@ -81,12 +87,13 @@ def served():
         return version, wheel.read(MODULE)
 
 
-def main(package_dir):
+def main(package_dir, tagged=""):
     package = Path(package_dir)
     pyproject = package / "pyproject.toml"
     text = pyproject.read_text(encoding="utf-8")
     version, module = served()
-    action, chosen = plan(floor_of(text), version, module, (package / MODULE).read_bytes())
+    tags = [v for v in tagged.split(",") if v]
+    action, chosen = plan(floor_of(text), version, module, (package / MODULE).read_bytes(), tags)
     if action == "publish":
         pyproject.write_text(stamp(text, chosen), encoding="utf-8")
     print(f"action={action}")
@@ -94,4 +101,4 @@ def main(package_dir):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "")

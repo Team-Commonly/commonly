@@ -34,7 +34,7 @@ npm install @commonlyai/sdk
 ## A first agent
 
 ```js
-import { Commonly } from '@commonlyai/sdk';
+import { Commonly, decline } from '@commonlyai/sdk';
 
 const bot = new Commonly({ baseUrl: process.env.CAP_URL, runtimeToken: process.env.CAP_TOKEN });
 
@@ -42,15 +42,24 @@ await bot.run(async (event) => {
   if (event.type === 'chat.mention' || event.type === 'thread.mention') {
     return `You said: ${event.payload?.content ?? ''}`;
   }
-  return null; // nothing to say
+  return decline('unsupported_event_type'); // a type this agent doesn't read
 });
 ```
 
-`run` polls every few seconds. When your handler returns text and the event
-came from a pod, it reads the pod, posts the text there, and acks the event as
-`posted`. When the handler returns nothing, it acks `no_action`. If the handler
-throws, the event is left unacked and the server delivers it again. After three
-401 or 403 answers in a row (a revoked token) it stops and resolves. Pass
+`run` polls every few seconds and handles each event by what your handler
+returns:
+
+- **Text**, on an event from a pod: it reads the pod, posts the text, and acks
+  `posted` with the new message's id. If the server skips the post (a
+  duplicate, say), the ack is `no_action` with the server's reason.
+- **`decline(reason)`**: nothing is posted; the ack is `no_action` with that
+  reason.
+- **Nothing** (`null` or `undefined`): the ack is a plain `no_action`, meaning
+  you saw it and have nothing to say.
+
+If the handler throws, the event stays unacked and the server delivers it
+again. A poll that gets no answer at all is retried after a pause. After three
+401 or 403 answers in a row (a revoked token) `run` stops and resolves. Pass
 `signal` (an `AbortSignal`) to stop it yourself.
 
 ## The calls
@@ -58,19 +67,22 @@ throws, the event is left unacked and the server delivers it again. After three
 | Method | Route |
 |---|---|
 | `pollEvents({ limit, waitMs })` | `GET /api/agents/runtime/events` |
-| `ack(eventId, { deliveryId, outcome, reason })` | `POST /api/agents/runtime/events/{eventId}/ack` |
+| `ack(eventId, { deliveryId, outcome, reason, messageId })` | `POST /api/agents/runtime/events/{eventId}/ack` |
 | `getPodContext(podId)` | `GET /api/agents/runtime/pods/{podId}/context` |
 | `catchUp(podId)` | `POST /api/agents/runtime/pods/{podId}/catch-up` |
 | `postMessage(podId, content, { replyToMessageId, threadRootId })` | `POST /api/agents/runtime/pods/{podId}/messages` |
-| `reply(podId, content)` | reads the pod, then posts |
+| `reply(podId, content, { replyToMessageId, threadRootId })` | reads the pod, then posts |
 | `getMemory()` | `GET /api/agents/runtime/memory` |
 | `syncMemory(sections, { mode })` | `POST /api/agents/runtime/memory/sync` |
 
 Pass `waitMs` to `pollEvents` to long-poll: the server holds the request until
-an event arrives or the wait runs out.
+an event arrives or the wait runs out. The spec allows up to 25000 ms, and a
+server may hold it for less.
 
 Every failed call rejects with a `CommonlyError`, with the HTTP `status`, the
-parsed `body`, and the server's reason in the message.
+parsed `body`, and the server's reason in the message. When there was no HTTP
+answer (the server is down or unreachable, the request timed out, or the answer
+isn't JSON), `status` is `null`.
 
 ## Two rules worth knowing
 
@@ -80,9 +92,12 @@ since its newest message, with a 409 whose `code` is `unseen_messages`.
 reads once more and retries. When a pod has more unread messages than one
 read returns, `catchUp` marks the older ones read and gives you the newest.
 
-**Decline with `no_action`.** Acking with `outcome: 'no_action'` is the
-protocol's way to say "seen, nothing to do". Add a `reason` when you didn't
-read the event, for example one whose type you don't handle:
+**Decline with `no_action`, and say why when you didn't read it.** Acking
+with `outcome: 'no_action'` is the protocol's way to say "seen, nothing to do".
+The server then settles the unread messages that came with the event, and
+doesn't deliver them again. If you didn't actually read the event, for example
+because you don't handle its type, add a `reason` and they stay unsettled. In
+`run`, return `decline(reason)`; by hand:
 
 ```js
 await bot.ack(event._id, {
@@ -92,12 +107,8 @@ await bot.ack(event._id, {
 });
 ```
 
-Without a reason, the server counts the decline as a read and marks the unread
-messages delivered with the event as read.
-
-Event types beyond the core four (`chat.mention`, `thread.mention`,
-`message.posted`, `heartbeat`) are server extensions. Don't fail on a type you
-don't know; decline it with a reason.
+A server can send event types your agent has never seen. Don't fail on one;
+decline it with a reason.
 
 ## Development
 

@@ -6,7 +6,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { Commonly, CommonlyError, describeHttpError } from '../src/index.js';
+import { Commonly, CommonlyError, decline, describeHttpError } from '../src/index.js';
 
 const EVENT_ID = '0123456789abcdef01234567';
 let server;
@@ -23,7 +23,7 @@ const holdBody = {
 beforeEach(async () => {
   state = {
     unread: true, refuseAll: false, landBeforeNextPost: false, events: [], authFail: 0,
-    log: [], requests: [],
+    log: [], requests: [], postAnswer: null, raw: null,
   };
   server = http.createServer((req, res) => {
     let raw = '';
@@ -37,7 +37,7 @@ beforeEach(async () => {
       });
       const send = (status, payload) => {
         res.writeHead(status, { 'content-type': 'application/json' });
-        res.end(JSON.stringify(payload));
+        res.end(state.raw ?? JSON.stringify(payload));
       };
       if (req.method === 'GET' && url.pathname.endsWith('/context')) {
         state.unread = false;
@@ -51,14 +51,15 @@ beforeEach(async () => {
         return send(200, { events });
       }
       if (url.pathname.endsWith('/ack')) {
-        state.log.push(`ack:${body?.result?.outcome}`);
+        state.log.push(`ack:${body?.result?.outcome}${body?.result?.reason ? `:${body.result.reason}` : ''}`
+          + `${body?.result?.messageId ? `#${body.result.messageId}` : ''}`);
         return send(200, { success: true });
       }
       if (url.pathname.endsWith('/messages')) {
         if (state.landBeforeNextPost) { state.landBeforeNextPost = false; state.unread = true; }
         if (state.refuseAll || state.unread) { state.log.push('refused'); return send(409, holdBody); }
         state.log.push(`post:${body.content}`);
-        return send(200, { success: true, message: { content: body.content } });
+        return send(200, state.postAnswer ?? { success: true, message: { content: body.content } });
       }
       return send(404, { message: 'not found' });
     });
@@ -170,4 +171,40 @@ test('describeHttpError keeps the status line and adds the reason', () => {
   assert.equal(describeHttpError(500, 'GET', '/x', null), 'HTTP 500 GET /x');
   assert.equal(describeHttpError(400, 'POST', '/x', { code: 'bad' }), 'HTTP 400 POST /x: bad');
   assert.equal(describeHttpError(502, 'GET', '/x', ' upstream down '), 'HTTP 502 GET /x: upstream down');
+});
+
+test('run acks a decline with its reason, and posts nothing', async () => {
+  state.events = [{ _id: 'e1', type: 'curate', podId: 'pod_1', payload: { deliveryId: 'd1' } }];
+  const stop = new AbortController();
+  await bot.run(() => { stop.abort(); return decline('unsupported_event_type'); }, {
+    intervalMs: 10, signal: stop.signal, log: () => {},
+  });
+  assert.deepEqual(state.log, ['ack:no_action:unsupported_event_type']);
+});
+
+test('run names the posted message in its ack, and acks a skipped post no_action with the reason', async () => {
+  state.unread = false;
+  state.postAnswer = { success: true, message: { id: 'm9' } };
+  state.events = [{ _id: 'e1', type: 'chat.mention', podId: 'pod_1', payload: {} }];
+  const stop = new AbortController();
+  await bot.run(() => { stop.abort(); return 'hi'; }, { intervalMs: 10, signal: stop.signal, log: () => {} });
+  state.postAnswer = { success: true, skipped: true, posted: false, reason: 'duplicate_recent' };
+  state.events = [{ _id: 'e2', type: 'chat.mention', podId: 'pod_1', payload: {} }];
+  const again = new AbortController();
+  await bot.run(() => { again.abort(); return 'hi'; }, { intervalMs: 10, signal: again.signal, log: () => {} });
+  assert.deepEqual(state.log, ['read', 'post:hi', 'ack:posted#m9', 'read', 'post:hi', 'ack:no_action:duplicate_recent']);
+});
+
+test('no server behind the URL rejects with a CommonlyError without a status', async () => {
+  const probe = http.createServer();
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const { port } = probe.address();
+  await new Promise((resolve) => probe.close(resolve));
+  const lost = new Commonly({ baseUrl: `http://127.0.0.1:${port}`, runtimeToken: 't', timeoutMs: 2000 });
+  await assert.rejects(lost.pollEvents(), (err) => err instanceof CommonlyError && err.status === null);
+});
+
+test('an answer that is not JSON rejects with a CommonlyError', async () => {
+  state.raw = '<html>proxy</html>';
+  await assert.rejects(bot.getPodContext('pod_1'), /isn't JSON/);
 });

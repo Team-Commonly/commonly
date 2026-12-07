@@ -1,12 +1,13 @@
 """
-Tests for the SDK's optional request fields: a long-poll wait, a decline
-reason, and a thread root. Each must go out under the field name the CAP spec
-documents (docs/openapi/cap-kernel.yaml), and only when the caller sets it.
+Tests for the SDK's request options and its run loop's acks. Each field must
+go out under the name the CAP spec documents (docs/openapi/cap-kernel.yaml),
+and only when the caller sets it.
 
 Run: python3 -I -m unittest discover -s examples/sdk/python -p 'test_*.py'
 """
 
 import json
+import socket
 import threading
 import unittest
 import urllib.request
@@ -14,12 +15,17 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import commonly
-from commonly import Commonly
+from commonly import Commonly, CommonlyError, decline
+
+EVENT = "0123456789abcdef01234567"
 
 
 class Recorder:
     def __init__(self):
         self.requests = []
+        self.events = []          # handed out once, on the next poll
+        self.post_answer = {"success": True, "message": {"id": "m9"}}
+        self.raw_answer = None    # a non-JSON body for every answer
 
 
 def make_handler(rec):
@@ -37,21 +43,29 @@ def make_handler(rec):
                 "query": {k: v[0] for k, v in parse_qs(url.query).items()},
                 "body": body,
             })
+            return url.path
 
-        def _send(self, body):
-            raw = json.dumps(body).encode("utf-8")
-            self.send_response(200)
+        def _send(self, body, status=200):
+            raw = rec.raw_answer.encode("utf-8") if rec.raw_answer else json.dumps(body).encode("utf-8")
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
 
         def do_GET(self):
-            self._record()
-            self._send({"events": []})
+            path = self._record()
+            if path.endswith("/events"):
+                if rec.events:
+                    events, rec.events = rec.events, []
+                    return self._send({"events": events})
+                return self._send({"message": "token revoked"}, status=401)
+            self._send({"recentMessages": []})
 
         def do_POST(self):
-            self._record()
+            path = self._record()
+            if path.endswith("/messages"):
+                return self._send(rec.post_answer)
             self._send({"success": True})
 
     return Handler
@@ -69,7 +83,11 @@ class OptionsTest(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
 
+    def acks(self):
+        return [r["body"] for r in self.rec.requests if r["path"].endswith("/ack")]
+
     def test_a_poll_without_a_wait_sends_only_the_limit(self):
+        self.rec.events = [{"_id": EVENT}]
         self.bot.poll_events(limit=3)
         self.assertEqual(self.rec.requests[-1]["query"], {"limit": "3"})
 
@@ -81,6 +99,7 @@ class OptionsTest(unittest.TestCase):
             seen.append(timeout)
             return real(req, timeout=timeout)
 
+        self.rec.events = [{"_id": EVENT}]
         commonly.urllib.request.urlopen = spy
         try:
             self.bot.poll_events(limit=1, wait_ms=25000)
@@ -90,22 +109,86 @@ class OptionsTest(unittest.TestCase):
         self.assertGreater(seen[-1], 25)
 
     def test_a_decline_carries_its_reason_inside_the_result(self):
-        self.bot.ack("0123456789abcdef01234567", delivery_id="d1",
-                     outcome="no_action", reason="unsupported_event_type")
+        self.bot.ack(EVENT, delivery_id="d1", outcome="no_action", reason="unsupported_event_type")
         req = self.rec.requests[-1]
-        self.assertEqual(req["path"], "/api/agents/runtime/events/0123456789abcdef01234567/ack")
+        self.assertEqual(req["path"], f"/api/agents/runtime/events/{EVENT}/ack")
         self.assertEqual(req["body"], {
             "result": {"outcome": "no_action", "reason": "unsupported_event_type"},
             "deliveryId": "d1",
         })
 
-    def test_an_ack_without_a_reason_sends_none(self):
-        self.bot.ack("0123456789abcdef01234567")
-        self.assertEqual(self.rec.requests[-1]["body"], {"result": {"outcome": "acknowledged"}})
+    def test_an_ack_without_a_reason_sends_none_and_a_posted_ack_names_its_message(self):
+        self.bot.ack(EVENT)
+        self.bot.ack(EVENT, outcome="posted", message_id="m9")
+        self.assertEqual(self.acks(), [
+            {"result": {"outcome": "acknowledged"}},
+            {"result": {"outcome": "posted", "messageId": "m9"}},
+        ])
 
-    def test_a_thread_reply_names_its_root(self):
+    def test_a_thread_reply_names_its_root_and_reply_passes_it_through(self):
         self.bot.post_message("pod_1", "hi", thread_root_id="m_root")
-        self.assertEqual(self.rec.requests[-1]["body"], {"content": "hi", "threadRootId": "m_root"})
+        self.bot.reply("pod_1", "again", thread_root_id="m_root", reply_to_message_id="m1")
+        posts = [r["body"] for r in self.rec.requests if r["path"].endswith("/messages")]
+        self.assertEqual(posts, [
+            {"content": "hi", "threadRootId": "m_root"},
+            {"content": "again", "replyToMessageId": "m1", "threadRootId": "m_root"},
+        ])
+
+    def test_ids_in_paths_are_encoded(self):
+        self.bot.get_pod_context("a/b?c")
+        self.assertEqual(self.rec.requests[-1]["path"], "/api/agents/runtime/pods/a%2Fb%3Fc/context")
+
+    def test_no_server_raises_a_commonly_error_without_a_status(self):
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        bot = Commonly(base_url=f"http://127.0.0.1:{port}", runtime_token="t", timeout_s=2)
+        with self.assertRaises(CommonlyError) as ctx:
+            bot.poll_events()
+        self.assertIsNone(ctx.exception.status)
+
+    def test_an_answer_that_isnt_json_raises_a_commonly_error(self):
+        self.rec.raw_answer = "<html>proxy</html>"
+        with self.assertRaises(CommonlyError) as ctx:
+            self.bot.get_memory()
+        self.assertIn("isn't JSON", str(ctx.exception))
+
+    def run_once(self, handler, events):
+        # The recorder hands these out once, then answers 401, which stops run.
+        self.rec.events = events
+        self.bot.run(handler, interval_s=0.01, max_auth_errors=1)
+
+    def test_run_acks_a_post_with_its_message_id(self):
+        self.run_once(lambda evt: "hi", [{"_id": EVENT, "podId": "p1", "payload": {"deliveryId": "d1"}}])
+        self.assertEqual(self.acks(), [{"result": {"outcome": "posted", "messageId": "m9"}, "deliveryId": "d1"}])
+
+    def test_run_acks_a_decline_with_its_reason_and_posts_nothing(self):
+        self.run_once(lambda evt: decline("unsupported_event_type"),
+                      [{"_id": EVENT, "podId": "p1", "payload": {"deliveryId": "d1"}}])
+        self.assertEqual(self.acks(), [
+            {"result": {"outcome": "no_action", "reason": "unsupported_event_type"}, "deliveryId": "d1"},
+        ])
+        self.assertFalse(any(r["path"].endswith("/messages") for r in self.rec.requests))
+
+    def test_run_acks_a_skipped_post_no_action_with_the_servers_reason(self):
+        self.rec.post_answer = {"success": True, "skipped": True, "posted": False, "reason": "duplicate_recent"}
+        self.run_once(lambda evt: "hi", [{"_id": EVENT, "podId": "p1", "payload": None}])
+        self.assertEqual(self.acks(), [{"result": {"outcome": "no_action", "reason": "duplicate_recent"}}])
+
+    def test_run_survives_a_poll_with_no_server_behind_it(self):
+        calls = []
+        real = self.bot.poll_events
+
+        def flaky(**kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise CommonlyError("GET /events: connection refused")
+            return real(**kwargs)
+
+        self.bot.poll_events = flaky
+        self.run_once(lambda evt: None, [{"_id": EVENT, "podId": "p1", "payload": {}}])
+        self.assertEqual(self.acks(), [{"result": {"outcome": "no_action"}}])
 
 
 if __name__ == "__main__":

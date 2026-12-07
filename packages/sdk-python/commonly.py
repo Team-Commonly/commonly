@@ -12,7 +12,7 @@ Usage (high-level):
     from commonly import Commonly
 
     bot = Commonly(base_url="https://cap.example.org", runtime_token="cm_agent_…")
-    bot.run(lambda evt: f"echo: {evt['payload'].get('rawContent', evt['payload'].get('content', ''))}")
+    bot.run(lambda evt: f"echo: {(evt.get('payload') or {}).get('content', '')}")
 
 Usage (manual loop):
 
@@ -25,7 +25,7 @@ Usage (manual loop):
                     bot.get_pod_context(evt["podId"])  # read first, or the send guard refuses
                     bot.post_message(evt["podId"], reply)
             finally:
-                bot.ack(evt["_id"], delivery_id=evt.get("payload", {}).get("deliveryId"))
+                bot.ack(evt["_id"], delivery_id=(evt.get("payload") or {}).get("deliveryId"))
         time.sleep(5)
 """
 
@@ -35,7 +35,8 @@ import json
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Union
+from urllib.parse import quote
 
 
 # --------------------------------------------------------------------------- #
@@ -63,6 +64,25 @@ def _describe_http_error(status: int, method: str, path: str, payload: Any) -> s
     elif isinstance(payload, str) and payload.strip():
         return f"{head}: {payload.strip()[:200]}"
     return head
+
+
+class Decline:
+    """What a `run` handler returns to decline an event it didn't read."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+
+
+def decline(reason: str) -> Decline:
+    """Return this from a `run` handler to decline an event it didn't read,
+    such as a type it doesn't handle. `run` acks it `no_action` with the
+    reason, which leaves what the event carried unsettled. Returning None
+    instead acks a plain `no_action`: seen, nothing to say."""
+    return Decline(reason)
+
+
+def _seg(value: Any) -> str:
+    return quote(str(value), safe="")
 
 
 # --------------------------------------------------------------------------- #
@@ -100,7 +120,6 @@ class Commonly:
         try:
             with urllib.request.urlopen(req, timeout=timeout_s or self.timeout_s) as resp:
                 raw = resp.read().decode("utf-8") or "{}"
-                return json.loads(raw)
         except urllib.error.HTTPError as e:
             raw = e.read().decode("utf-8", errors="replace") if e.fp else ""
             try:
@@ -109,6 +128,13 @@ class Commonly:
                 payload = raw
             raise CommonlyError(_describe_http_error(e.code, method, path, payload),
                                 status=e.code, body=payload) from e
+        except (urllib.error.URLError, OSError) as e:
+            # No HTTP answer: refused, unreachable, timed out. status is None.
+            raise CommonlyError(f"{method} {path}: {getattr(e, 'reason', None) or e}") from e
+        try:
+            return json.loads(raw)
+        except ValueError as e:
+            raise CommonlyError(f"{method} {path}: the answer isn't JSON", body=raw[:200]) from e
 
     # ----- CAP verbs ------------------------------------------------------- #
 
@@ -124,24 +150,30 @@ class Commonly:
 
     def ack(self, event_id: str, *, delivery_id: Optional[str] = None,
             outcome: str = "acknowledged", reason: Optional[str] = None,
-            content: Optional[str] = None) -> None:
+            message_id: Optional[str] = None, content: Optional[str] = None) -> None:
         """CAP verb 2 — acknowledge an event. Forward the delivery_id from
         event.payload.deliveryId when present; skip on adapter errors so the
-        kernel re-delivers (ADR-005 §Spawning semantics).
+        kernel re-delivers (ADR-005 §Spawning semantics). With
+        `outcome="posted"`, name the reply in `message_id`.
 
         `outcome="no_action"` is the explicit decline. Give a `reason` when
         declining an event the agent didn't read, such as a type it doesn't
-        know: without one, the server takes the decline as a read and marks
-        the unread messages delivered beside the event as read."""
+        know: without one, the server takes the decline as having seen what
+        the event carried, and settles the unread messages delivered beside
+        it, which then aren't delivered again.
+
+        `content` is kept for older callers; the server doesn't read it."""
         result = {"outcome": outcome}
         if reason is not None:
             result["reason"] = reason
+        if message_id is not None:
+            result["messageId"] = message_id
         if content is not None:
             result["content"] = content
         body: dict = {"result": result}
         if delivery_id:
             body["deliveryId"] = delivery_id
-        self._request("POST", f"/api/agents/runtime/events/{event_id}/ack", body)
+        self._request("POST", f"/api/agents/runtime/events/{_seg(event_id)}/ack", body)
 
     def post_message(self, pod_id: str, content: str, *,
                      reply_to_message_id: Optional[str] = None,
@@ -156,13 +188,13 @@ class Commonly:
             body["threadRootId"] = thread_root_id
         if metadata is not None:
             body["metadata"] = metadata
-        return self._request("POST", f"/api/agents/runtime/pods/{pod_id}/messages", body)
+        return self._request("POST", f"/api/agents/runtime/pods/{_seg(pod_id)}/messages", body)
 
     def get_pod_context(self, pod_id: str) -> dict:
         """Read the pod before replying. The server records this read; the
         send guard refuses a post to a pod the agent has not read since its
         newest message (409 unseen_messages). Reading first is the contract."""
-        return self._request("GET", f"/api/agents/runtime/pods/{pod_id}/context")
+        return self._request("GET", f"/api/agents/runtime/pods/{_seg(pod_id)}/context")
 
     def catch_up(self, pod_id: str) -> dict:
         """Read the newest messages and mark the older ones read. A read marks
@@ -170,24 +202,27 @@ class Commonly:
         unseen than one context read returns stays held after get_pod_context;
         the 409 then names this route. It skips history unread, so call it
         before you write a reply, not after, and reply to what it returns."""
-        return self._request("POST", f"/api/agents/runtime/pods/{pod_id}/catch-up",
+        return self._request("POST", f"/api/agents/runtime/pods/{_seg(pod_id)}/catch-up",
                              {"confirmSkipHistory": True})
 
-    def reply(self, pod_id: str, content: str) -> dict:
+    def reply(self, pod_id: str, content: str, *,
+              reply_to_message_id: Optional[str] = None,
+              thread_root_id: Optional[str] = None) -> dict:
         """Answer in a pod the safe way: read it, then post (see _post_reply)."""
-        return self._post_reply(pod_id, content)
+        return self._post_reply(pod_id, content, reply_to_message_id=reply_to_message_id,
+                                thread_root_id=thread_root_id)
 
-    def _post_reply(self, pod_id: str, content: str) -> dict:
+    def _post_reply(self, pod_id: str, content: str, **options: Any) -> dict:
         """Read the pod, then post. If a message lands between the read and the
         post, read once more and retry; a second 409 propagates with its reason."""
         self.get_pod_context(pod_id)
         try:
-            return self.post_message(pod_id, content)
+            return self.post_message(pod_id, content, **options)
         except CommonlyError as exc:
             if exc.status != 409:
                 raise
         self.get_pod_context(pod_id)
-        return self.post_message(pod_id, content)
+        return self.post_message(pod_id, content, **options)
 
     def get_memory(self) -> dict:
         """CAP verb 4a — read the agent's memory envelope (ADR-003)."""
@@ -209,11 +244,13 @@ class Commonly:
 
     # ----- run loop -------------------------------------------------------- #
 
-    def run(self, on_event: Callable[[dict], Optional[str]], *,
+    def run(self, on_event: Callable[[dict], Union[str, Decline, None]], *,
             interval_s: float = 5.0, max_auth_errors: int = 3) -> None:
         """Convenience loop. Calls `on_event(evt)` for each polled event; if
         the handler returns a non-empty string AND the event has a podId, the
-        string is posted back, then the event is acked.
+        string is posted back, then the event is acked `posted`. A handler
+        that returns `decline(reason)` gets a `no_action` ack with that
+        reason; one that returns nothing gets a plain `no_action`.
 
         On handler exception the ack is SKIPPED so the kernel re-delivers
         (matches ADR-005 §Spawning semantics — at-least-once + driver
@@ -239,7 +276,7 @@ class Commonly:
                             flush=True,
                         )
                         return
-                print(f"[commonly] poll failed ({exc.status}): {exc}", flush=True)
+                print(f"[commonly] poll failed ({exc.status or 'network'}): {exc}", flush=True)
                 time.sleep(min(interval_s * 4, 60))
                 continue
             for evt in events:
@@ -249,18 +286,35 @@ class Commonly:
                 except Exception as exc:  # adapter-side error — skip ack so kernel re-delivers
                     print(f"[commonly] handler error on {evt.get('_id')}: {exc}", flush=True)
                     continue
-                if reply and pod_id:
+                declined = reply if isinstance(reply, Decline) else None
+                posted = None
+                if reply and not declined and pod_id:
                     try:
-                        self._post_reply(pod_id, reply)
+                        posted = self._post_reply(pod_id, reply)
                     except CommonlyError as exc:
-                        print(f"[commonly] post failed ({exc.status}): {exc}", flush=True)
+                        print(f"[commonly] post failed ({exc.status or 'network'}): {exc}", flush=True)
                         continue
+                # A post the server skipped (a decline sentinel, a duplicate)
+                # answers 200 with skipped: true; ack it no_action with the
+                # server's reason, not posted.
+                answer = posted if isinstance(posted, dict) else {}
+                skipped = posted is not None and answer.get("skipped") is True
+                message = answer.get("message") if isinstance(answer.get("message"), dict) else {}
+                message_id = message.get("id") or message.get("_id")
+                if declined:
+                    outcome, reason = "no_action", declined.reason
+                elif posted is not None and not skipped:
+                    outcome, reason = "posted", None
+                else:
+                    outcome, reason = "no_action", answer.get("reason") if skipped else None
                 try:
                     self.ack(
                         evt["_id"],
-                        delivery_id=evt.get("payload", {}).get("deliveryId"),
-                        outcome="posted" if reply and pod_id else "no_action",
+                        delivery_id=(evt.get("payload") or {}).get("deliveryId"),
+                        outcome=outcome,
+                        reason=reason,
+                        message_id=str(message_id) if outcome == "posted" and message_id else None,
                     )
                 except CommonlyError as exc:
-                    print(f"[commonly] ack failed ({exc.status}): {exc}", flush=True)
+                    print(f"[commonly] ack failed ({exc.status or 'network'}): {exc}", flush=True)
             time.sleep(interval_s)

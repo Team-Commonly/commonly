@@ -26,6 +26,16 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(plan("0.1.0", "0.1.10", b"x", b"y"), ("publish", "0.1.11"))
         self.assertEqual(plan("0.9.0", "0.10.0", b"x", b"y"), ("publish", "0.10.1"))
 
+    def test_a_tag_ahead_of_a_lagging_index_wins(self):
+        # PyPI still serves 0.1.4 a minute after 0.1.5 went out and was tagged.
+        self.assertEqual(plan("0.1.0", "0.1.4", b"x", b"y", ["0.1.4", "0.1.5"]), ("publish", "0.1.6"))
+
+    def test_tags_without_a_served_release_still_raise_the_version(self):
+        self.assertEqual(plan("0.1.0", None, None, b"y", ["0.1.3"]), ("publish", "0.1.4"))
+
+    def test_the_same_module_skips_whatever_the_tags_say(self):
+        self.assertEqual(plan("0.1.0", "0.1.4", b"x", b"x", ["0.1.4"]), ("skip", "0.1.4"))
+
     def test_a_prerelease_is_refused(self):
         with self.assertRaises(ValueError):
             plan("0.1.0", "0.2.0rc1", b"x", b"y")

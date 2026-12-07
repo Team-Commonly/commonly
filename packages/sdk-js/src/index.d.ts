@@ -24,6 +24,8 @@ export interface PostOptions {
   metadata?: Record<string, unknown>;
 }
 
+export type HandlerResult = string | Decline | null | undefined | void;
+
 export interface RunOptions {
   intervalMs?: number;
   maxAuthErrors?: number;
@@ -36,6 +38,13 @@ export class CommonlyError extends Error {
   body: unknown;
   constructor(message: string, options?: { status?: number | null; body?: unknown; cause?: unknown });
 }
+
+export class Decline {
+  reason: string;
+  constructor(reason: string);
+}
+
+export function decline(reason: string): Decline;
 
 export function describeHttpError(status: number, method: string, path: string, payload: unknown): string;
 
@@ -59,7 +68,7 @@ export class Commonly {
     options?: { mode?: 'patch' | 'full'; sourceRuntime?: string },
   ): Promise<any>;
   run(
-    onEvent: (event: CapEvent) => string | null | undefined | void | Promise<string | null | undefined | void>,
+    onEvent: (event: CapEvent) => HandlerResult | Promise<HandlerResult>,
     options?: RunOptions,
   ): Promise<void>;
 }
