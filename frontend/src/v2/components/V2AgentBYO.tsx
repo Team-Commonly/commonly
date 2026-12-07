@@ -464,8 +464,8 @@ const V2AgentBYO: React.FC = () => {
   const personaCard = PERSONA_CARDS.find((c) => c.key === prefill.persona) || null;
   const [pods, setPods] = useState<V2Pod[]>([]);
   const [podId, setPodId] = useState<string>(prefill.pod);
-  // Whether the person chose the pod (the picker), as opposed to the link or
-  // the page's default choosing it.
+  // Whether the person picked a pod other than the link's (the picker), as
+  // opposed to the link or the page's default choosing it.
   const [podPicked, setPodPicked] = useState(false);
   // Personalized default: a global-namespace collision guard (#613) means a
   // shared literal default ("my-mcp-agent") 409s for every user after the
@@ -928,9 +928,13 @@ const V2AgentBYO: React.FC = () => {
   const namePrefill = prefill.fromCard && !onCardStart ? '' : prefill.name;
   useEffect(() => {
     if (!choicesKnown) return undefined;
-    // A reconnect link's name is its agent in the pod the page opened on; in a
-    // pod the person picks after that, it is checked like any other name.
+    // A reconnect link's name is its agent in the link's pod; in another pod
+    // the person picks, it is checked like any other name. Back in the link's
+    // pod, a name the page suggested elsewhere gives way to the link's again.
     if (prefill.reconnect && prefill.name && !podPicked) {
+      const suggested = lastSuggestedName.current;
+      lastSuggestedName.current = null;
+      setName((current) => (!nameTouched || current === suggested ? prefill.name : current));
       setNamesReady(true);
       return undefined;
     }
@@ -3011,7 +3015,7 @@ const V2AgentBYO: React.FC = () => {
                 <span className="v2-byo__label">{t('agentByo.form.podLabel')}</span>
                 <select
                   value={podId}
-                  onChange={(e) => { setErrorField(null); if (movingAgent) setNameTouched(false); setMovingAgent(null); setPendingReplacement(null); setPodPicked(true); setPodId(e.target.value); }}
+                  onChange={(e) => { setErrorField(null); if (movingAgent) setNameTouched(false); setMovingAgent(null); setPendingReplacement(null); setPodPicked(e.target.value !== prefill.pod); setPodId(e.target.value); }}
                   className="v2-byo__input"
                 >
                   {pods.length === 0 && <option value="">{t('agentByo.form.loadingPods')}</option>}
@@ -3045,7 +3049,7 @@ const V2AgentBYO: React.FC = () => {
             <span className="v2-byo__label">{t('agentByo.form.podLabel')}</span>
             <select
               value={podId}
-              onChange={(e) => { setErrorField(null); if (movingAgent) setNameTouched(false); setMovingAgent(null); setPendingReplacement(null); setPodPicked(true); setPodId(e.target.value); }}
+              onChange={(e) => { setErrorField(null); if (movingAgent) setNameTouched(false); setMovingAgent(null); setPendingReplacement(null); setPodPicked(e.target.value !== prefill.pod); setPodId(e.target.value); }}
               className="v2-byo__input"
             >
               {pods.length === 0 && <option value="">{t('agentByo.form.loadingPods')}</option>}

@@ -444,7 +444,7 @@ describe('Keep an agent running on this computer', () => {
 
   // A reconnect link's name is the link's agent in the link's pod. In another
   // pod it is checked like any name (CodeRabbit on #4472).
-  test('on a reconnect link, choosing another pod checks the name there', async () => {
+  test('on a reconnect link, choosing another pod checks the name there, and coming back restores it', async () => {
     const listOk = axios.get.getMockImplementation();
     axios.get.mockImplementation((url) => {
       if (url === '/api/pods') {
@@ -474,6 +474,12 @@ describe('Keep an agent running on this computer', () => {
       await waitFor(() => expect(axios.get.mock.calls.slice(asked)
         .some(([url]) => url.startsWith('/api/registry/agents/next-free-name?base=sam-claude'))).toBe(true));
       await waitFor(() => expect(screen.getByPlaceholderText('my-mcp-agent')).toHaveValue('sam-claude-2'));
+      // Back in the link's pod, the name is the link's agent again, unchecked.
+      const back = axios.get.mock.calls.length;
+      await act(async () => { fireEvent.change(podPicker, { target: { value: 'a1' } }); });
+      await waitFor(() => expect(screen.getByPlaceholderText('my-mcp-agent')).toHaveValue('sam-claude'));
+      expect(axios.get.mock.calls.slice(back)
+        .filter(([url]) => url.startsWith('/api/registry/agents/next-free-name?'))).toEqual([]);
     } finally {
       window.history.pushState({}, '', '/');
     }
