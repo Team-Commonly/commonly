@@ -1,4 +1,5 @@
 import { podMemberPopulate } from '../services/podMemberPopulate';
+import { attachWorkRecords } from '../services/agentWorkState';
 import { closeAgentRoom, reopenAgentRoom } from '../services/agentRoomCloseService';
 import { addPodMemberByUsername } from '../services/podMemberAddService';
 import { noteUnsandboxedPodSettingsChange, podQualifiesForUnsandboxed } from '../services/unsandboxedPodLineService';
@@ -825,7 +826,7 @@ router.get('/:podId/agent-states', agentStatesRateLimit, auth, async (req: AuthR
     const { ownsRuntimeIdentity } = require('../services/runtimeIdentityOwnership');
 
     const installations = await AgentInstallation.find({ podId, status: 'active' })
-      .select('agentName instanceId displayName installedBy config runtimeTokens webhookDelivery')
+      .select('agentName instanceId displayName installedBy config runtimeTokens webhookDelivery workSharing')
       .lean();
     if (!installations.length) return res.json({ agents: [] });
 
@@ -840,8 +841,10 @@ router.get('/:podId/agent-states', agentStatesRateLimit, auth, async (req: AuthR
     const userTokensByIdentity = new Map<string, Array<{ lastListenedAt?: Date }>>();
     const machineByIdentity = new Map<string, unknown>();
     const listenReasonByIdentity = new Map<string, unknown>();
+    const botByIdentity = new Map<string, any>();
     (agentUsers || []).forEach((u: any) => {
       const key = `${String(u.botMetadata?.agentName || '').toLowerCase()}:${String(u.botMetadata?.instanceId || 'default').toLowerCase()}`;
+      botByIdentity.set(key, u);
       userTokensByIdentity.set(key, u.agentRuntimeTokens || []);
       machineByIdentity.set(key, u.botMetadata?.machineId);
       listenReasonByIdentity.set(key, listenReasonFor(u.botMetadata));
@@ -906,6 +909,19 @@ router.get('/:podId/agent-states', agentStatesRateLimit, auth, async (req: AuthR
         row.noSavedKey = true;
       }));
     }
+
+    // ADR-038 (F657): where each agent is working, for the pod's listed
+    // members only, with the collision hint. The rules live in agentWorkState.
+    await attachWorkRecords({
+      pod: pod as never,
+      podId,
+      callerId,
+      candidates: installations.map((inst: any, index: number) => {
+        const agentType = AgentIdentityService.resolveAgentType(String(inst.agentName || '').toLowerCase());
+        const key = `${agentType}:${String(inst.instanceId || 'default').toLowerCase()}`;
+        return { installation: inst, row: agents[index], bot: botByIdentity.get(key) };
+      }),
+    }).catch((error: Error) => console.warn('Could not read where the pod\'s agents are working:', error.message));
 
     return res.json({ agents });
   } catch (error) {

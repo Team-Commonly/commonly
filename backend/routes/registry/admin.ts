@@ -260,6 +260,30 @@ adminRouter.delete('/admin/installations/:installationId/runtime-tokens/:tokenId
 });
 
 /**
+ * What an uninstall does after its row is uninstalled: end the rows that only
+ * existed for it, revoke the bearer after the last one, and take the agent's
+ * profile and membership out of the pod. Each step reads the current state,
+ * so running it twice for the same uninstall changes nothing more.
+ */
+type UninstalledRow = { agentName: string; instanceId?: string; podId: unknown; installedBy?: unknown };
+const finishUninstall = async (row: UninstalledRow) => {
+  const instanceId = row.instanceId || 'default';
+  await retireHostedRoomRows(row.agentName, instanceId, row.installedBy);
+  await retireDmRowsWithAgent(row.agentName, instanceId, row.podId);
+  await revokeRuntimeTokensAfterLastUninstall(row.agentName, instanceId);
+  await AgentProfile.deleteOne({ agentId: buildAgentProfileId(row.agentName, instanceId), podId: row.podId });
+  try {
+    const resolvedType = AgentIdentityService.resolveAgentType(row.agentName);
+    await AgentIdentityService.removeAgentFromPod(
+      AgentIdentityService.buildAgentUsername(resolvedType, instanceId),
+      row.podId,
+    );
+  } catch (identityError: unknown) {
+    console.warn('Failed to remove agent user from pod:', (identityError as Error).message);
+  }
+};
+
+/**
  * DELETE /api/registry/admin/installations/:installationId
  * Uninstall an agent instance from a pod (admin only)
  */
@@ -276,28 +300,41 @@ adminRouter.delete('/admin/installations/:installationId', auth, adminAuth, asyn
       return res.json({ success: true, alreadyUninstalled: true });
     }
 
-    installation.status = 'uninstalled';
-    await installation.save();
-
-    const podId = installation.podId;
-    const agentName = installation.agentName;
-    const instanceId = installation.instanceId;
-
-    await retireHostedRoomRows(agentName, instanceId, installation.installedBy);
-    await retireDmRowsWithAgent(agentName, instanceId, podId);
-    await revokeRuntimeTokensAfterLastUninstall(agentName, instanceId);
-
-    await AgentProfile.deleteOne({ agentId: buildAgentProfileId(agentName, instanceId), podId });
-
-    try {
-      const resolvedType = AgentIdentityService.resolveAgentType(agentName);
-      await AgentIdentityService.removeAgentFromPod(
-        AgentIdentityService.buildAgentUsername(resolvedType, instanceId),
-        podId,
-      );
-    } catch (identityError: unknown) {
-      console.warn('Failed to remove agent user from pod:', (identityError as Error).message);
+    // One conditional write, on the row as it was read: the model's update
+    // hook resets work sharing and moves the generation with $inc, so a
+    // reinstall that lands between the read and this write is never
+    // overwritten with an older generation (ADR-038 §4). A miss reads again.
+    const readGeneration = installation.installGeneration || 0;
+    const written = await AgentInstallation.updateOne({
+      _id: installation._id,
+      status: installation.status,
+      installGeneration: readGeneration ? readGeneration : { $in: [null, 0] },
+    }, { $set: { status: 'uninstalled' } });
+    if (!written.matchedCount) {
+      const now = await AgentInstallation.findById(installationId)
+        .select('status agentName instanceId podId installedBy installGeneration').lean() as {
+          status?: string; agentName: string; instanceId?: string; podId: unknown; installedBy?: unknown;
+          installGeneration?: number;
+        } | null;
+      if (!now) return res.status(404).json({ error: 'Installation not found' });
+      if (now.status === 'uninstalled') {
+        // An uninstall and a reinstall each move the generation by one, so
+        // one step past the read means another request uninstalled this very
+        // install. Its cleanup may not have finished (or may have failed), so
+        // this request finishes it too before answering. Further along, a
+        // reinstall came in between, and that later uninstall's own request
+        // does its cleanup: this one only revokes.
+        if ((now.installGeneration || 0) === readGeneration + 1) await finishUninstall(now);
+        else await revokeRuntimeTokensAfterLastUninstall(now.agentName, now.instanceId || 'default');
+        return res.json({ success: true, alreadyUninstalled: true });
+      }
+      return res.status(409).json({
+        error: 'This installation changed while it was being uninstalled. Reload and try again.',
+        code: 'installation_changed',
+      });
     }
+
+    await finishUninstall(installation);
 
     return res.json({ success: true });
   } catch (error) {
