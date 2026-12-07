@@ -109,9 +109,11 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     decision ruling whose reply is refused answers 503 `ruling_not_posted`,
     as for any reply that couldn't be posted, and its card stays open. The
     composer keeps the draft and shows the error. A bridge fails the line as
-    it would a failed write, and the Slack bridge, which has acknowledged the
-    event by then, says in the chat that the message wasn't posted. Nothing
-    was stored, so nothing is taken back.
+    it would a failed write. The Slack bridge has acknowledged the event by
+    then, so it tries to say in the chat that the message wasn't posted. That
+    reply is best effort: if Slack refuses it, or the chat is no longer bound,
+    the failure is logged and the sender gets no notice. Nothing was stored,
+    so nothing is taken back.
     The check is new work on every send and reaction: one indexed read of the
     pod from the primary.
   - **A wait, then one last look.** A write is let in when its request starts
@@ -306,8 +308,10 @@ once, before the first of its two writes, so a pod that closes between them
 still gets the claim release. While a pod is closed, its agents' writes
 through these paths are refused too; the pod is about to go. A hand-back
 names whoever asked, from a message or task in the pod, or the agent's owner
-when it names neither. Outside a 1:1 agent-room, which is solo by type, the
-scan counts that person. The final scan
+when it names neither. Outside an agent-room that is solo by type (one created
+since `AGENT_ROOM_ONE_TO_ONE_SINCE`, see *Agent rooms*), the scan counts that
+person. An older agent-room gets the content check like any other pod, its
+hand-back requesters included. The final scan
 reads every Mongo collection from the primary. The one write the delete can
 miss is one let in before the close that takes longer than the wait to land
 (see *A wait, then one last look*).
@@ -319,9 +323,12 @@ imports and skill archives. So a person's edit of an asset an agent created
 in it, and that is a stated bound: such an edit goes unseen only if its writer
 is a former member, because a current member already makes the pod not solo
 and the memory and skill routes are open only to members. A former member
-can't read the pod, and once its owner's account is deleted nobody can invite
-them back, so what goes is content its writer already can't reach. The one
-edge is an open-join pod, which a former member could rejoin. The backfill for
+can't read the pod, and once its owner's account is deleted nobody can send a
+new invite, so what goes is content its writer already can't reach. Two edges
+remain where a former member could rejoin: an open-join pod, and an invite-only
+pod with an invite link made before the deletion that is still usable (not
+revoked, expired or used up). Deleting an account doesn't revoke the links its
+owner made, and a join opens a closing pod again. The backfill for
 earlier deletions (F719) must still count the solo pods holding an agent-made
 asset that changed after it was created, before it deletes anything.
 

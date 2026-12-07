@@ -794,6 +794,52 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       expect(receipt.soloPodsCheckAt).toBeUndefined();
     });
 
+    // A request and a sweep can work one receipt at once. A pass that ends
+    // with no pod waiting clears only the deadline it read, never one the
+    // other pass saved while it ran.
+    test('a pass that ends with no pod waiting leaves a deadline another pass saved meanwhile', async () => {
+      const human = await person();
+      const friend = await person();
+      const shared = await pod(human, [human, friend]);
+      await adminDelete(human);
+      // The pass reads a deadline that is due, so it would clear it.
+      const due = new Date(Date.now() - 60 * 1000);
+      await AccountDeletion.updateOne({ _id: human._id }, { $set: { soloPodsCheckAt: due } });
+      const saved = new Date(Date.now() + 10 * 60 * 1000);
+      const real = AccountDeletion.updateOne.bind(AccountDeletion);
+      const spy = jest.spyOn(AccountDeletion, 'updateOne').mockImplementation(async (filter, update, ...rest) => {
+        const result = await real(filter, update, ...rest);
+        // The shared pod comes off this pass's list; the other pass saves its
+        // closed pod's deadline just then.
+        if (update?.$pull?.soloPodIds) await real({ _id: human._id }, { $set: { soloPodsCheckAt: saved } });
+        return result;
+      });
+      try {
+        await sweepAccountDeletions();
+        expect(spy.mock.calls.some(([, update]) => update?.$pull?.soloPodIds)).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect(await Pod.findById(shared._id)).not.toBeNull();
+      const receipt = await AccountDeletion.findById(human._id).lean();
+      expect(receipt.soloPodIds).toEqual([]);
+      expect(receipt.soloPodsCheckAt?.getTime()).toBe(saved.getTime());
+    });
+
+    test('a pass that ends with no pod waiting clears the deadline it read', async () => {
+      const human = await person();
+      const friend = await person();
+      await pod(human, [human, friend]);
+      await adminDelete(human);
+      const due = new Date(Date.now() - 60 * 1000);
+      await AccountDeletion.updateOne({ _id: human._id }, { $set: { soloPodsCheckAt: due } });
+
+      await sweepAccountDeletions();
+
+      expect((await AccountDeletion.findById(human._id).lean()).soloPodsCheckAt).toBeUndefined();
+    });
+
     test('a finished list drops a schedule left on it, so it doesn\'t hold a due slot', async () => {
       const human = await person();
       await AccountDeletion.create({

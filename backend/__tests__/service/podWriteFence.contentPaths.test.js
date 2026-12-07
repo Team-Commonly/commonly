@@ -26,6 +26,7 @@ const Pod = require('../../models/Pod');
 const Post = require('../../models/Post');
 const File = require('../../models/File');
 const PodAsset = require('../../models/PodAsset');
+const PodAssetService = require('../../services/podAssetService');
 const Task = require('../../models/Task');
 const Announcement = require('../../models/Announcement');
 const ExternalLink = require('../../models/ExternalLink');
@@ -178,6 +179,35 @@ describe('a content write into a pod being deleted is refused before it lands (F
     expect(assets).toHaveLength(1);
     expect(assets[0].content).toBe('# Deploys\nfirst');
     expect(String(assets[0].createdBy)).toBe(String(owner._id));
+  });
+
+  test('a skill archive', async () => {
+    const { owner, pod } = await teamPod();
+    const other = await person();
+    await Pod.updateOne({ _id: pod._id }, { $push: { members: other._id } });
+    for (const name of ['deploys', 'reviews']) {
+      // eslint-disable-next-line no-await-in-loop
+      expect((await request(app).post('/api/skills/import').set(as(owner))
+        .send({ podId: String(pod._id), name, content: `# ${name}` })).status).toBe(201);
+    }
+    const archive = (who, name) => request(app).delete(`/api/skills/pods/${pod._id}/imported`)
+      .query({ name, scope: 'pod' }).set(as(who));
+    expect((await archive(other, 'deploys')).status).toBe(200);
+
+    await closing(pod);
+    // Refused before the update: neither the status nor the writers change.
+    const update = jest.spyOn(PodAsset, 'findOneAndUpdate');
+    refused(await archive(other, 'reviews'));
+    expect(update).not.toHaveBeenCalled();
+    update.mockRestore();
+
+    const named = (name) => PodAsset.findOne({
+      podId: pod._id, type: 'skill', 'metadata.skillKey': PodAssetService.buildScopedSkillKey({ name, scope: 'pod' }),
+    }).lean();
+    expect((await named('deploys')).status).toBe('archived');
+    const reviews = await named('reviews');
+    expect(reviews.status).toBe('active');
+    expect((reviews.writers || []).map(String)).not.toContain(String(other._id));
   });
 
   test('an announcement', async () => {

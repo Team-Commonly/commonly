@@ -168,9 +168,17 @@ const deleteSoloPods = async (userId: string): Promise<void> => {
       failed += 1;
     }
   }
-  await AccountDeletion.updateOne({ _id: userId }, checkAt === null
-    ? { $unset: { soloPodsCheckAt: 1 } }
-    : { $set: { soloPodsCheckAt: new Date(checkAt) } });
+  // A request and a sweep can run this beside each other. A deadline always
+  // lands: one gone stale costs one early visit, which clears it. Clearing
+  // lands only on the deadline this pass read, so a pass that ends with no pod
+  // waiting (one threw, say) can't clear a deadline another pass saved
+  // meanwhile, which would leave that pod to the rotation.
+  if (checkAt !== null) {
+    await AccountDeletion.updateOne({ _id: userId }, { $set: { soloPodsCheckAt: new Date(checkAt) } });
+  } else if (receipt.soloPodsCheckAt) {
+    await AccountDeletion.updateOne({ _id: userId, soloPodsCheckAt: { $eq: receipt.soloPodsCheckAt } },
+      { $unset: { soloPodsCheckAt: 1 } });
+  }
   if (failed) throw new Error(`${failed} of their pods not deleted yet`);
   await AccountDeletion.updateOne({ _id: userId, soloPodIds: { $size: 0 } },
     { $set: { soloPodsDeletedAt: new Date() } });

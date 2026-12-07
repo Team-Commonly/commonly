@@ -22,6 +22,7 @@ const { AgentInstallation } = require('../models/AgentRegistry');
 const User = require('../models/User');
 // eslint-disable-next-line global-require
 const PodAssetService = require('../services/podAssetService');
+const { refuseIfPodClosed } = require('../services/podWriteFence');
 // eslint-disable-next-line global-require
 const SkillsCatalogService = require('../services/skillsCatalogService');
 // eslint-disable-next-line global-require
@@ -146,7 +147,7 @@ const ensureAgentSkillEditor = async (podId: string, agentName: string, instance
 const skillWriteStatus = (error: PodError): number => {
   if (error.code === 'INSTALLER_ONLY' || error.code === 'POD_ACCESS_DENIED') return 403;
   if (error.code === 'AGENT_NOT_FOUND' || error.code === 'POD_NOT_FOUND') return 404;
-  // F718: the pod is being deleted (409) or is gone (404); the import was refused.
+  // F718: the pod is being deleted (409) or is gone (404); the write was refused.
   if (error.code === 'pod_closing') return 409;
   if (error.code === 'pod_gone') return 404;
   return 500;
@@ -302,6 +303,9 @@ router.delete('/pods/:podId/imported', importedSkillsWriteLimit, auth, async (re
     if (scope === 'agent' && (!agentName || !instanceId)) return res.status(400).json({ error: 'agentName and instanceId are required for agent scope.' });
     if (scope === 'agent') await ensureAgentSkillEditor(podId || '', agentName, instanceId, userId);
     const skillKey = PodAssetService.buildScopedSkillKey({ name, scope, agentName: scope === 'agent' ? agentName : undefined, instanceId: scope === 'agent' ? instanceId : undefined });
+    // F718: archiving is a write into the pod, so a pod being deleted refuses
+    // it before anything changes (podWriteFence), as an import does.
+    await refuseIfPodClosed(podId);
     // F724: archiving is a write too, so the caller joins the asset's writers.
     const archived = { $set: { status: 'archived' }, ...(userId ? { $addToSet: { writers: userId } } : {}) };
     const asset = await PodAsset.findOneAndUpdate({ podId, type: 'skill', status: 'active', 'metadata.skillKey': skillKey }, archived, { new: true }) as { _id: unknown } | null;
