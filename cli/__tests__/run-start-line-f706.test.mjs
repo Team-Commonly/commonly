@@ -39,6 +39,16 @@ await jest.unstable_mockModule('../src/lib/seat-stop.js', () => ({
     onExit: () => {},
   }),
 }));
+// A first run from a token saves the seat baseline, which turns the public
+// sandbox on, and whether this host can start that sandbox (bwrap on Linux,
+// Seatbelt on macOS) is not what this file tests: on a CI runner without bwrap
+// the run would refuse before its start line. host-sandbox-preflight.test.mjs
+// covers that refusal; here the host can always confine the seat.
+const realHostCheck = await import('../src/lib/sandbox/host-check.js');
+await jest.unstable_mockModule('../src/lib/sandbox/host-check.js', () => ({
+  ...realHostCheck,
+  hostSandboxRefusal: () => null,
+}));
 await jest.unstable_mockModule('../src/lib/adapters/index.js', () => ({
   getAdapter: (name) => (['claude', 'stub'].includes(name) ? { name, detect: async () => true } : null),
   listAdapterNames: () => ['claude', 'stub'],
