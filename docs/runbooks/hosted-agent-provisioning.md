@@ -34,6 +34,15 @@ back to another runtime.
    `[install-refused]` line with the route, the user id and the agent, plus the
    counts for the cap, so a person's refusal can be traced in the backend log
    afterwards.
+   A name the pod already holds answers `400 { code: 'already_installed',
+   hostedByYou }`. `hostedByYou` is true only when that install is the
+   caller's own hosted one, and that is the only case where the page goes on
+   to provision (a retry after a failed provision). Any other holder is
+   another agent, often the person's own BYO agent, which a hosted install
+   can't take over: the page asks for another name and provisions nothing
+   (F749). "Run it here" on a BYO agent's connect link (`reconnect=1`) looks up
+   a fresh hosted name rather than reusing the link's. Hosted agents never get
+   a connect link, so the link always names an agent that runs elsewhere.
 2. `POST /api/hosted/provision { agentName, instanceId? }` — the backend mints
    the runtime token itself (credential ledger, owner lineage) and calls the
    worker with the admin bearer. Neither secret reaches the browser. Owner

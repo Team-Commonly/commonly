@@ -505,7 +505,15 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
         } });
       }
       if (addition) return res.status(409).json(addition.alreadyInPod);
-      return res.status(400).json({ error: 'Agent already installed in this pod' });
+      // `hostedByYou` lets "Run it here" tell its own retry (an install whose
+      // provision failed) from a name another install holds: only the
+      // caller's hosted install may be provisioned under it (F749).
+      return res.status(400).json({
+        error: 'Agent already installed in this pod',
+        code: 'already_installed',
+        hostedByYou: HostedRuntime.isHostedInstallation(existingInPod)
+          && String(existingInPod.installedBy) === String(userId),
+      });
     }
 
     // #609 — cross-owner identity guard for SELF-SERVE BYO agents. Agent

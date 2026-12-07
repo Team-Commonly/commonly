@@ -918,7 +918,14 @@ const V2AgentBYO: React.FC = () => {
   const namePrefill = freshSetup || (prefill.fromCard && !onCardStart) ? '' : prefill.name;
   useEffect(() => {
     if (!choicesKnown) return undefined;
-    if (prefill.reconnect && prefill.name && !freshSetup) {
+    // F749: a connect link names an agent that runs elsewhere (a BYO or
+    // computer install), so "Run it here" on it is a new agent with a name of
+    // its own, looked up below. Back on its own agent, the link's name returns.
+    if (prefill.reconnect && prefill.name && !freshSetup && mode !== 'hosted') {
+      // Read before the update: React runs the updater later.
+      const suggested = lastSuggestedName.current;
+      lastSuggestedName.current = null;
+      if (suggested) setName((current) => (current === suggested ? prefill.name : current));
       setNamesReady(true);
       return undefined;
     }
@@ -930,7 +937,7 @@ const V2AgentBYO: React.FC = () => {
       return undefined;
     }
     let cancelled = false;
-    const base = sanitizeAgentName(namePrefill || defaultAgentName);
+    const base = sanitizeAgentName((mode === 'hosted' && prefill.reconnect ? '' : namePrefill) || defaultAgentName);
     setNamesReady(false);
     setNameLookupError(false);
     // The pod lets the server hand back this person's own install there whose
@@ -1432,10 +1439,19 @@ const V2AgentBYO: React.FC = () => {
           setPendingNarrowing({ agentName: cleanName, narrowing });
           return false;
         }
-        const data = (installErr as { response?: { data?: { error?: string; code?: string; cap?: number; holders?: Array<{ agentName?: string }> } } })
-          ?.response?.data;
+        const data = (installErr as { response?: { data?: {
+          error?: string; code?: string; cap?: number; holders?: Array<{ agentName?: string }>; hostedByYou?: boolean;
+        } } })?.response?.data;
         if (data?.code === 'hosted_cap_reached') {
           setError(hostedCapNotice(t, data, hosting?.caps.agentsPerUser));
+          return;
+        }
+        // F749: only the person's own hosted install under this name goes on
+        // to provision (a retry after its provision failed). Any other install
+        // holding it is another agent, which a hosted one can't become.
+        if (data?.code === 'already_installed' && data.hostedByYou === false) {
+          setErrorField('name');
+          setError(t('agentByo.errors.hostedNameHeld', { name: cleanName }));
           return;
         }
         if (!/already installed/i.test(data?.error || '')) throw installErr;
@@ -1446,13 +1462,20 @@ const V2AgentBYO: React.FC = () => {
     } catch (err) {
       const e = err as { response?: { data?: { error?: string; message?: string; code?: string } }; message?: string };
       const code = e.response?.data?.code;
-      if (code === IN_PROCESS_NAME_CODE) {
+      // Each refusal gets a line that says what to do, never the server's text (F749).
+      if (code === IN_PROCESS_NAME_CODE || code === 'agent_identity_conflict' || code === 'agent_name_reserved') {
+        setErrorField('name');
         setError(t('agentByo.errors.hostedNameTaken', { name: cleanName }));
+        return;
+      }
+      if (code === 'not_hosted') {
+        setErrorField('name');
+        setError(t('agentByo.errors.hostedNameHeld', { name: cleanName }));
         return;
       }
       setError(code === 'hosted_runtime_unconfigured'
         ? t('agentByo.errors.hostedUnavailable')
-        : (e.response?.data?.message || e.response?.data?.error || e.message || t('agentByo.errors.installFailed')));
+        : t('agentByo.errors.hostedStartFailed'));
     } finally {
       setSubmitting(false);
     }
@@ -1577,7 +1600,9 @@ const V2AgentBYO: React.FC = () => {
     // placement under it would bind that agent. The buttons wait too. Checked
     // first, so a refused click leaves an open notice (the narrowing confirm)
     // where it was.
-    if ((mode === 'byo' || mode === 'machine') && !namesReady) return;
+    // F749: "Run it here" too: on a connect link the field still holds the
+    // link's agent until the lookup answers, and a hosted install can't take it.
+    if ((mode === 'byo' || mode === 'machine' || mode === 'hosted') && !namesReady) return;
     setError(null);
     setErrorField(null);
     setPendingReplacement(null);
@@ -2641,6 +2666,7 @@ const V2AgentBYO: React.FC = () => {
             </p>
           )}
           {error && <div className="v2-byo__error">{error}</div>}
+          {nameLookupError && mode === 'hosted' && <div className="v2-byo__error">{t('agentByo.errors.nameLookupFailed')} <button type="button" className="v2-byo__link" onClick={() => setNameLookupRetry((n) => n + 1)}>{t('agentByo.actions.retry')}</button></div>}
           {!hostedHeld && (
             <button
               type="button"
@@ -2648,7 +2674,7 @@ const V2AgentBYO: React.FC = () => {
                 recordByoStep(api, 'hosted-offer-clicked');
                 void submit();
               }}
-              disabled={submitting || !podId || mode !== 'hosted'}
+              disabled={submitting || !podId || mode !== 'hosted' || !namesReady}
               className="v2-byo__submit"
             >
               {submitting ? t('agentByo.actions.starting') : t('agentByo.actions.runHere')}
@@ -2690,7 +2716,7 @@ const V2AgentBYO: React.FC = () => {
               {t('agentByo.finishConnect', { name: sanitizeAgentName(name) })}
             </div>
           )}
-          {nameLookupError && (mode === 'byo' || mode === 'machine') && <div className="v2-byo__error">{t('agentByo.errors.nameLookupFailed')} <button type="button" className="v2-byo__link" onClick={() => setNameLookupRetry((n) => n + 1)}>{t('agentByo.actions.retry')}</button></div>}
+          {nameLookupError && (mode === 'byo' || mode === 'machine' || mode === 'hosted') && <div className="v2-byo__error">{t('agentByo.errors.nameLookupFailed')} <button type="button" className="v2-byo__link" onClick={() => setNameLookupRetry((n) => n + 1)}>{t('agentByo.actions.retry')}</button></div>}
           {/* Enabled once the pod list confirms the pod: a link's pod the person
               cannot install into is replaced by their own, and that is the line
               above the button, so the click never lands somewhere unshown. */}
@@ -2999,7 +3025,7 @@ const V2AgentBYO: React.FC = () => {
               {t('agentByo.finishConnect', { name: sanitizeAgentName(name) })}
             </div>
           )}
-          {nameLookupError && (mode === 'byo' || mode === 'machine') && <div className="v2-byo__error">{t('agentByo.errors.nameLookupFailed')} <button type="button" className="v2-byo__link" onClick={() => setNameLookupRetry((n) => n + 1)}>{t('agentByo.actions.retry')}</button></div>}
+          {nameLookupError && (mode === 'byo' || mode === 'machine' || mode === 'hosted') && <div className="v2-byo__error">{t('agentByo.errors.nameLookupFailed')} <button type="button" className="v2-byo__link" onClick={() => setNameLookupRetry((n) => n + 1)}>{t('agentByo.actions.retry')}</button></div>}
           {mode === null ? (
             // Signal §3 not yet: a muted line where the act will be, until a
             // place to run it is chosen. Plain text, not a box, so it can't
@@ -3024,7 +3050,7 @@ const V2AgentBYO: React.FC = () => {
               // hides it on mousedown, this button can move before mouseup.
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => { void submit(); }}
-              disabled={submitting || ((mode === 'byo' || mode === 'machine') && !namesReady) || !podId || machineBlocked}
+              disabled={submitting || ((mode === 'byo' || mode === 'machine' || mode === 'hosted') && !namesReady) || !podId || machineBlocked}
               className="v2-byo__submit"
             >
               {(() => {

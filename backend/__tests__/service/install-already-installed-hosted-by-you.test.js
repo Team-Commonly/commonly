@@ -1,0 +1,105 @@
+// F749: "Run it here" in a pod where the person's own agent already has the
+// name. The install route's "already installed" answer says whether that
+// install is the caller's own hosted one, the only one "Run it here" may go
+// on to provision (its retry after a provision failed). A BYO agent's name,
+// or another person's hosted agent, is not, so the page picks another name
+// instead of provisioning into a 409.
+const express = require('express');
+const request = require('supertest');
+const jwt = require('jsonwebtoken');
+
+jest.mock('../../services/agentMessageService', () => ({ postMessage: jest.fn().mockResolvedValue(true) }));
+jest.mock('../../services/firstContactService', () => ({ maybeFireFirstContact: jest.fn().mockResolvedValue(false) }));
+jest.mock('../../services/starterTaskService', () => ({
+  ...jest.requireActual('../../services/starterTaskService'),
+  completeConnectAgentStarterTask: jest.fn().mockResolvedValue(undefined),
+}));
+
+const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
+const User = require('../../models/User');
+const Pod = require('../../models/Pod');
+const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
+const installRouter = require('../../routes/registry/install');
+
+const SECRET = 'install-already-installed-test';
+const NAME = 'walk-claude';
+const bearer = (user) => `Bearer ${jwt.sign({ id: String(user._id) }, SECRET)}`;
+
+describe('install: an agent already in the pod', () => {
+  let app; let owner; let other; let pod;
+  const saved = {};
+
+  const seedRow = (installedBy, runtimeType) => AgentInstallation.collection.insertOne({
+    agentName: NAME,
+    instanceId: 'default',
+    podId: pod._id,
+    installedBy,
+    version: '1.0.0',
+    status: 'active',
+    displayName: NAME,
+    config: { runtime: runtimeType === 'hosted' ? { runtimeType } : { runtimeType, host: 'byo', adapter: 'claude' } },
+  });
+  const seedRegistry = () => AgentRegistry.create({
+    agentName: NAME,
+    displayName: NAME,
+    description: 'A connected agent.',
+    manifest: { name: NAME, version: '1.0.0', description: 'A connected agent.', capabilities: [], context: { required: [], optional: [] }, runtime: { type: 'standalone', connection: 'rest' } },
+    latestVersion: '1.0.0',
+    versions: [{ version: '1.0.0', manifest: { name: NAME, version: '1.0.0', description: 'A connected agent.', runtime: { type: 'standalone', connection: 'rest' } }, publishedAt: new Date() }],
+    registry: 'private',
+    publisher: { userId: owner._id, name: 'owner' },
+    ephemeral: true,
+  });
+  const installHosted = (user) => request(app).post('/api/registry/install')
+    .set('Authorization', bearer(user))
+    .send({ agentName: NAME, podId: String(pod._id), scopes: [], displayName: NAME, config: { runtime: { runtimeType: 'hosted' } } });
+
+  beforeAll(async () => {
+    saved.JWT_SECRET = process.env.JWT_SECRET;
+    process.env.JWT_SECRET = SECRET;
+    await setupMongoDb();
+    app = express();
+    app.use(express.json());
+    app.use('/api/registry', installRouter);
+    owner = await User.create({ username: 'walk', email: 'walk@test.com', password: 'password123' });
+    other = await User.create({ username: 'walk-other', email: 'walk-other@test.com', password: 'password123' });
+    pod = await Pod.create({ name: 'Team', type: 'chat', createdBy: owner._id, members: [owner._id, other._id] });
+  });
+
+  afterAll(async () => {
+    if (saved.JWT_SECRET === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = saved.JWT_SECRET;
+    await closeMongoDb();
+  });
+
+  beforeEach(async () => {
+    await AgentInstallation.deleteMany({});
+    await AgentRegistry.deleteMany({});
+    await seedRegistry();
+  });
+
+  it('says a BYO install of the caller\'s is not theirs to run here', async () => {
+    await seedRow(owner._id, 'webhook');
+    const res = await installHosted(owner);
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'Agent already installed in this pod', code: 'already_installed', hostedByYou: false });
+    // Nothing changed: the BYO install is still the only row, still a webhook.
+    const rows = await AgentInstallation.find({ agentName: NAME }).lean();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].config.runtime.runtimeType).toBe('webhook');
+  });
+
+  it('says the caller\'s own hosted install is theirs, so a retry can provision it', async () => {
+    await seedRow(owner._id, 'hosted');
+    const res = await installHosted(owner);
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: 'already_installed', hostedByYou: true });
+  });
+
+  it('says another person\'s hosted install is not the caller\'s', async () => {
+    await seedRow(other._id, 'hosted');
+    const res = await installHosted(owner);
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: 'already_installed', hostedByYou: false });
+  });
+});
