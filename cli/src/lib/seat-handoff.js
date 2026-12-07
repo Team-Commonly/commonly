@@ -89,21 +89,29 @@ export const watchForDaemonSeat = ({
 /**
  * What `agent run` does once its loop is up, after every start check. A seat
  * the daemon started (`COMMONLY_MANAGED_RUNNER=1`) is the replacement: it
- * marks that it is listening, and never watches. A mark that can't be written
+ * marks that it is listening once `serving` settles (the server answered its
+ * first inbox poll), or at once without one, and never watches. A mark that can't be written
  * is logged and the seat keeps running. A foreground run watches for that
  * mark, then prints one line and stops after its turn, as on ctrl+c. Returns
  * the watch's stop function, or null when nothing was armed.
  */
 export const armForegroundHandoff = ({
-  env = process.env, recordKey, identity, startedAt, log, stop,
+  env = process.env, recordKey, identity, startedAt, log, stop, serving = null,
   watch = watchForDaemonSeat, mark = markSeatStarted, ...rest
 }) => {
   if (env.COMMONLY_MANAGED_RUNNER === '1') {
-    try {
-      mark(recordKey, { identity, ...(rest.home ? { home: rest.home } : {}) });
-    } catch (error) {
-      log(`could not mark this seat as listening: ${error.message}`);
-    }
+    const write = () => {
+      try {
+        mark(recordKey, { identity, ...(rest.home ? { home: rest.home } : {}) });
+      } catch (error) {
+        log(`could not mark this seat as listening: ${error.message}`);
+      }
+    };
+    // `agent run` passes `serving`, which settles once the server has
+    // answered the run's first inbox poll. A first poll that hangs or fails
+    // writes no mark, so a foreground run keeps serving until one succeeds.
+    if (serving) serving.then(write, () => {});
+    else write();
     return null;
   }
   return watch({

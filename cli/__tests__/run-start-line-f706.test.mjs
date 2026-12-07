@@ -199,10 +199,46 @@ describe('the hand-off to the daemon', () => {
     }
   });
 
-  test('a seat the daemon started marks itself listening once its loop is up, and never stops for a mark', async () => {
+  // CodeRabbit on #4472: the mark waits for a poll the server answered.
+  test('a seat the daemon started writes no mark while its first poll is unanswered', async () => {
     process.env.COMMONLY_MANAGED_RUNNER = '1';
     fs.rmSync(seatMarkPath('byo-test', homeTmpDir), { force: true });
     await run();
+    await jest.advanceTimersByTimeAsync(10000);
+    expect(fs.existsSync(seatMarkPath('byo-test', homeTmpDir))).toBe(false);
+  });
+
+  test('a first poll that fails writes no mark; the first one the server answers does', async () => {
+    process.env.COMMONLY_MANAGED_RUNNER = '1';
+    fs.rmSync(seatMarkPath('byo-test', homeTmpDir), { force: true });
+    let answer = false;
+    createClientMock.mockImplementation(() => ({
+      get: jest.fn(async (path) => {
+        if (!String(path).includes('/events')) return {};
+        if (!answer) throw new Error('socket hang up');
+        return { events: [] };
+      }),
+      post: jest.fn(async () => ({})),
+    }));
+    await run();
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(fs.existsSync(seatMarkPath('byo-test', homeTmpDir))).toBe(false);
+    answer = true;
+    await jest.advanceTimersByTimeAsync(120000);
+    expect(JSON.parse(fs.readFileSync(seatMarkPath('byo-test', homeTmpDir), 'utf8'))).toMatchObject({
+      instanceUrl: 'https://api.commonly.me', agentName: 'byo-test', instanceId: 'default',
+    });
+  });
+
+  test('a seat the daemon started marks itself listening once the server answers its poll, and never stops for a mark', async () => {
+    process.env.COMMONLY_MANAGED_RUNNER = '1';
+    fs.rmSync(seatMarkPath('byo-test', homeTmpDir), { force: true });
+    createClientMock.mockImplementation(() => ({
+      get: jest.fn(async (path) => (String(path).includes('/events') ? { events: [] } : {})),
+      post: jest.fn(async () => ({})),
+    }));
+    await run();
+    await jest.advanceTimersByTimeAsync(1000);
     expect(JSON.parse(fs.readFileSync(seatMarkPath('byo-test', homeTmpDir), 'utf8'))).toMatchObject({
       instanceUrl: 'https://api.commonly.me', agentName: 'byo-test', instanceId: 'default',
     });

@@ -233,6 +233,34 @@ describe('agent run: the seat marks, the foreground watches', () => {
     expect(mark).toHaveBeenCalledWith('scout', { identity: ID });
   });
 
+  // CodeRabbit on #4472: a seat whose first poll hangs must not mark, or the
+  // foreground run stops while nothing receives the agent's messages.
+  test('a seat marks only once its run is serving, and never while its first poll is unanswered', async () => {
+    const mark = jest.fn();
+    let serve;
+    const serving = new Promise((resolve) => { serve = resolve; });
+    armForegroundHandoff({
+      env: { COMMONLY_MANAGED_RUNNER: '1' }, recordKey: 'scout', identity: ID, startedAt: 0, log: () => {}, stop: () => {}, mark, serving,
+    });
+    await Promise.resolve();
+    expect(mark).not.toHaveBeenCalled();
+    serve();
+    await serving;
+    await Promise.resolve();
+    expect(mark).toHaveBeenCalledWith('scout', { identity: ID });
+  });
+
+  test('a run that never serves never marks', async () => {
+    const mark = jest.fn();
+    const serving = Promise.reject(new Error('stopped before a poll was answered'));
+    armForegroundHandoff({
+      env: { COMMONLY_MANAGED_RUNNER: '1' }, recordKey: 'scout', identity: ID, startedAt: 0, log: () => {}, stop: () => {}, mark, serving,
+    });
+    await serving.catch(() => {});
+    await Promise.resolve();
+    expect(mark).not.toHaveBeenCalled();
+  });
+
   test("a mark that can't be written is logged and the seat keeps running", () => {
     const lines = [];
     const armed = armForegroundHandoff({

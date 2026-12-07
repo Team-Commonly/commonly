@@ -2473,6 +2473,11 @@ export const performRun = ({
   // waiting on one. `agent run` uses it to say once how to keep the agent
   // running. A throw here never fails the turn.
   onAnswered = null,
+  // F706: called once, after the first inbox poll the server answered, so
+  // the run is known to be receiving its messages. `agent run` marks a seat
+  // the daemon started as listening only then. A throw here never fails the
+  // poll.
+  onServing = null,
 }) => {
   const stateKey = localKey || agentName;
   const supervising = superviseRuns ?? superviseRunsByDefault(adapter?.name);
@@ -5374,6 +5379,13 @@ export const performRun = ({
   // the idle stop or the in-flight tick's end performs it.
   let stopped = null;
   let resolveStopped = () => {};
+  let servingNoted = false;
+  const noteServing = () => {
+    if (servingNoted || !onServing) return;
+    servingNoted = true;
+    try { onServing(); } catch { /* the mark never fails the poll */ }
+  };
+
   const tick = async () => {
     tickTimer = null;
     if (!running) return;
@@ -5427,6 +5439,7 @@ export const performRun = ({
       if (pollStalled) return;
       // stop() ended a held poll: nothing was claimed, nothing to hand back.
       if (page === STOPPED_HOLD) return;
+      noteServing();
       const { events = [], inboxCount } = page;
       // An empty answer the server held: the next poll goes at once, since the
       // hold was the wait. One that came back fast (an older server that
@@ -5971,6 +5984,7 @@ export const performRun = ({
       const page = await client.get('/api/agents/runtime/events', inboxQuery({ inOutage: true }));
       pollLiveness.arm();
       if (pollStalled) return;
+      noteServing();
       const fetched = page?.events || [];
       // A carried id comes back only after the server requeued it, so the
       // fetched copy holds the live deliveryId and the carried one's is dead.
@@ -7047,6 +7061,10 @@ Docs:
         .then((notice) => { if (notice) console.warn(`${stamp()} [${name}] ${notice}`); })
         .catch(() => {});
 
+      // F706: settles once the server has answered this run's first inbox
+      // poll (performRun's onServing), so the run is receiving its messages.
+      let markServing;
+      const serving = new Promise((resolve) => { markServing = resolve; });
       const { stop } = performRun({
         instanceUrl: record.instanceUrl,
         token: record.runtimeToken,
@@ -7109,6 +7127,7 @@ Docs:
           instanceUrl: record.instanceUrl,
           log: (line) => console.log(`${stamp()} [${name}] ${line}`),
         }),
+        onServing: () => markServing(),
       });
 
       // SIGTERM is the daemon's idle-boundary handoff signal. `stop()` stops
@@ -7127,14 +7146,17 @@ Docs:
       // F706: "On my computer" places this same agent on this computer's
       // daemon. On the same HOME its seat shares this run's token, so nothing
       // else stops this run, and the two would split the agent's messages.
-      // Here, past every start check with its loop up, a run the daemon
-      // started marks that it is listening. A foreground run that began before
-      // that mark, for the same server and agent, finishes its turn and stops,
-      // as on ctrl+c.
+      // A run the daemon started marks that it is listening once the server
+      // has answered its first inbox poll (`serving`): past every start check,
+      // with its loop up and its token accepted. A poll that hangs or fails
+      // writes no mark, so the foreground run keeps serving. A foreground run
+      // that began before the mark, for the same server and agent, finishes
+      // its turn and stops, as on ctrl+c.
       armForegroundHandoff({
         recordKey: handoffKey,
         identity: { instanceUrl: record.instanceUrl, agentName: record.agentName, instanceId: record.instanceId },
         startedAt: runStartedAt,
+        serving,
         log: (line) => console.log(`\n${stamp()} [${name}] ${line}`),
         stop: () => seatStop.requestStop('daemon-handoff'),
       });

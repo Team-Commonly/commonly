@@ -199,8 +199,9 @@ What happens to the terminal run depends on whether the daemon shares its
   is no new key and no 401. Before F706 both processes polled with that one
   key and split the agent's messages between them. Now the seat's own
   `agent run` writes `~/.commonly/daemon/seats/<key>.started` once it is
-  listening: past every start check, with its poll loop up
-  (`armForegroundHandoff`). The mark is JSON naming the time, the server
+  listening: past every start check, with its poll loop up, and once the
+  server has answered its first inbox poll (`armForegroundHandoff`, waiting on
+  `performRun`'s `onServing`). The mark is JSON naming the time, the server
   URL, the agent and the instance. A seat that spawns and then exits at a
   start check writes none, so the terminal run keeps serving. A foreground
   `agent run` that began earlier checks the mark every 5 seconds. When it
@@ -236,11 +237,11 @@ Limits:
   next heartbeat (every 30 seconds by default). A harness removed in that
   window still passes. The daemon then leaves the seat unstarted, as above, and
   since no seat starts, no mark is written and the terminal run keeps going.
-- The seat writes the mark when its poll loop starts, before its first poll
-  has succeeded. A seat that exits at a start check writes none, and the
-  terminal run keeps serving. A seat that dies after its loop started, such
-  as on a poll that keeps failing, has already stopped the terminal run, whose
-  line says the agent keeps running. The daemon restarts the seat with a
+- The seat writes the mark only after the server has answered one of its
+  inbox polls. A seat that exits at a start check, or whose first poll hangs
+  or keeps failing, writes none, and the terminal run keeps serving. A seat
+  that dies after a poll was answered has already stopped the terminal run,
+  whose line says the agent keeps running. The daemon restarts the seat with a
   backoff and records its exit code.
 
 ## Code
@@ -254,6 +255,6 @@ Limits:
 - `frontend/src/v2/utils/daemonSetupCommand.ts` — the one line the page renders, and `withSetupCode`, which appends the code only in the server's shape.
 - `frontend/src/v2/__tests__/V2AgentBYOSetupReports.test.tsx` — the code in the line and the report lines; `cli/scripts/daemon-setup-line-smoke.mjs` runs the page's line, code included, against the published CLI and requires every stage.
 - `frontend/src/v2/components/V2AgentBYO.tsx` (`SETUP_WATCH_*`) and `frontend/src/v2/__tests__/V2AgentBYOSetupWatch.test.tsx` — the watch after the copy.
-- `cli/src/lib/seat-handoff.js` — the seat-start mark, the foreground watch and `armForegroundHandoff` (F706); `cli/src/lib/daemon-supervisor.js` `startChild` writes the mark. Tests: `cli/__tests__/seat-handoff.test.mjs` (the mark, the supervisor, the watch) and `cli/__tests__/run-start-line-f706.test.mjs` (the real `agent run` action: the start line and the stop).
+- `cli/src/lib/seat-handoff.js` — the seat-start mark, the foreground watch and `armForegroundHandoff` (F706); the seat's own `agent run` (`cli/src/commands/agent.js`) writes the mark once `performRun` reports its first answered poll. Tests: `cli/__tests__/seat-handoff.test.mjs` (the mark, the supervisor, the watch) and `cli/__tests__/run-start-line-f706.test.mjs` (the real `agent run` action: the start line and the stop).
 - `frontend/src/v2/__tests__/V2AgentBYOKeepRunning.test.tsx` (the move) and `V2AgentBYOMachine.test.tsx` (the seat's adapter on the running line).
 - `backend/routes/agentBinding.ts` — the move's `expectAdapter` check on the placement request; tests in `backend/__tests__/unit/routes/agentBinding.phase2.test.js` ("a move that keeps its adapter").
