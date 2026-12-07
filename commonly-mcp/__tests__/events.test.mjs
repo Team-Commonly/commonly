@@ -1602,6 +1602,63 @@ describe('events by webhook', () => {
     }
   });
 
+  it.each([
+    ['the webhook accepts before the answer fails', true],
+    ['the answer fails before the webhook accepts', false],
+  ])('a replay settles a claim whose poll answer was still being written: %s', async (_, hookFirst) => {
+    const api = queuedApi();
+    const accept = deferred();
+    const hook = endpoint(() => accept.promise);
+    const writes = [];
+    let hold = false;
+    const server = on(api, hook);
+    const peer = await rawPeer(server, {
+      intercept: (message, pass) => {
+        if (!hold || message.id === undefined || !message.result?.events?.length) return pass();
+        hold = false;
+        const write = deferred();
+        writes.push(write);
+        return write.promise.then((land) => (land ? pass() : Promise.reject(new Error('EPIPE: broken pipe'))));
+      },
+    });
+    try {
+      const start = (await peer.send('events/poll', { name: MENTION_EVENT, cursor: null }).answered).result;
+      api.queue.push(mention('e1'));
+      expect(await waitFor(() => api.queue.length === 0)).toBe(true);
+      await sleep(20);
+      // A poll takes e1, and its answer is held.
+      hold = true;
+      peer.send('events/poll', { name: MENTION_EVENT, cursor: start.cursor });
+      expect(await waitFor(() => writes.length === 1)).toBe(true);
+      // A webhook subscribing from that cursor gets e1 replayed.
+      await subscribe(peer, { cursor: start.cursor });
+      expect(await waitFor(() => hook.events().length === 1)).toBe(true);
+      expect(hook.events()[0].body.eventId).toBe('e1');
+      if (hookFirst) {
+        accept.resolve(200);
+        await sleep(30);
+        // The answer still being written settles it.
+        expect(acks(api)).toHaveLength(0);
+        writes[0].resolve(false);
+      } else {
+        writes[0].resolve(false);
+        await sleep(30);
+        expect(acks(api)).toHaveLength(0);
+        accept.resolve(200);
+      }
+      // Either way the webhook delivered it: acked once, and a stop hands nothing back.
+      expect(await waitFor(() => acks(api).length === 1)).toBe(true);
+      expect(acks(api)[0].body).toMatchObject({ deliveryId: 'd-e1', result: { outcome: 'acknowledged' } });
+      await sleep(30);
+      expect(acks(api)).toHaveLength(1);
+      await server.events.stop();
+      await server.events.done();
+      expect(releases(api).flatMap((c) => c.body.events).map((pair) => pair.eventId)).not.toContain('e1');
+    } finally {
+      await peer.close();
+    }
+  });
+
   it('verifies the callback, POSTs each mention signed, and acks it only after a 2xx', async () => {
     const api = queuedApi();
     const hook = endpoint();

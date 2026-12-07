@@ -451,7 +451,8 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   running out of retries. If the answer can't be written, or the poll is
   cancelled, nothing in it is acked; the next poll that returns those events
   settles them, or a webhook that subscribes from an earlier cursor and
-  accepts one. A cancelled request gets no answer even when its id is `0`,
+  accepts one, whether it accepts while the answer is still being written or
+  after the write failed. A cancelled request gets no answer even when its id is `0`,
   which the MCP SDK's own cancel handling skips. A held event goes to one
   taker: a stream that opens while a poll takes it leaves it to the poll.
   A held event older than a poll's `maxAgeMs` stays held for a poll without

@@ -784,6 +784,19 @@ export const createEventsHub = ({
             say(`delivered ${entry.occurrence.name} ${id} to webhook ${sub.id}`);
             if (job.owesAck && running) {
               await ack(job.event, { outcome: 'acknowledged', reason: 'delivered as an MCP event (webhook)' });
+            } else if (running) {
+              // A replay owes nothing of its own, but a poll may have taken
+              // this claim: if its answer is still being written, that answer
+              // now settles it as delivered whether or not it lands. If its
+              // answer already failed, this delivery settles it here.
+              const pending = pollPending.get(id);
+              if (pending) {
+                pending.delivered = true;
+              } else if (unsettled.has(id)) {
+                const owed = unsettled.get(id);
+                unsettled.delete(id);
+                await ack(owed, { outcome: 'acknowledged', reason: 'delivered as an MCP event (webhook)' });
+              }
             }
           }
           if (outcome === 'declined') job.declined += 1;
@@ -1312,6 +1325,7 @@ export const createEventsHub = ({
     // lease runs out.
     whenResponded(extra, async (sent) => {
       const settled = [];
+      const byHook = [];
       for (const [id, pending] of carried) {
         pending.polls -= 1;
         // stop() handed it back already, or another answer carrying it landed.
@@ -1321,10 +1335,15 @@ export const createEventsHub = ({
           remember(id);
           settled.push(pending.event);
         } else if (pending.polls === 0) {
-          // Nobody received it: kept for the poll that returns it again, a
-          // kernel re-offer, or the stop that hands it back.
           pollPending.delete(id);
-          unsettled.set(id, pending.event);
+          // A webhook replay delivered it while this answer was written.
+          if (pending.delivered) {
+            byHook.push(pending.event);
+          } else {
+            // Nobody received it: kept for the poll that returns it again, a
+            // kernel re-offer, or the stop that hands it back.
+            unsettled.set(id, pending.event);
+          }
         }
       }
       for (const [id, job] of owed) {
@@ -1344,8 +1363,15 @@ export const createEventsHub = ({
           await finishDispatch(id, job);
         }
       }
+      for (const event of byHook) {
+        // eslint-disable-next-line no-await-in-loop
+        await ack(event, { outcome: 'acknowledged', reason: 'delivered as an MCP event (webhook)' });
+      }
       if (!sent) {
-        if (carried.length || owed.length) say(`a poll answer with ${carried.length + owed.length} event(s) was not written; nothing acked`);
+        if (carried.length || owed.length) {
+          say(`a poll answer with ${carried.length + owed.length} event(s) was not written; `
+            + `${byHook.length ? `acked only the ${byHook.length} a webhook delivered meanwhile` : 'nothing acked'}`);
+        }
         return;
       }
       for (const event of settled) {
