@@ -316,12 +316,18 @@ export type SoloPodOutcome = 'deleted' | 'kept' | 'waiting';
 export const deleteSoloPod = async (podId: string, personId: string): Promise<SoloPodOutcome> => {
   const pod = await Pod.findById(podId).select(POD_FIELDS).lean() as PodRow | null;
   if (pod) {
+    // Taken before the scan: the wait has to be over before the final scan starts.
+    const scanStartedAt = Date.now();
     const version = typeof pod.__v === 'number' ? pod.__v : null;
     const atVersion = { __v: version ?? { $exists: false } };
     const mark = pod.soloCheck;
     if ((await soloVerdict(pod, personId)).verdict !== 'solo') {
-      // A pod that stays drops its mark: it's open again, and a later check starts over.
-      if (mark) await Pod.updateOne({ _id: podId }, { $unset: { soloCheck: 1 } }, { timestamps: false });
+      // A pod that stays drops this person's mark: it's open again, and a later
+      // check starts over. Another person's close is theirs to end.
+      if (mark) {
+        await Pod.updateOne({ _id: podId, 'soloCheck.personId': String(personId) }, { $unset: { soloCheck: 1 } },
+          { timestamps: false });
+      }
       return 'kept';
     }
     const markedAt = mark?.at instanceof Date ? mark.at : null;
@@ -350,7 +356,8 @@ export const deleteSoloPod = async (podId: string, personId: string): Promise<So
       }, { timestamps: false });
       if (closed.matchedCount !== 1) throw new SoloPodChangedError();
     }
-    if (Date.now() - since.getTime() < soloPodSettle.ms) return 'waiting';
+    // A close made this pass is scanned again below, after this check.
+    if ((closedForThis ? scanStartedAt : Date.now()) - since.getTime() < soloPodSettle.ms) return 'waiting';
     // The final scan runs after the close and the wait. The check above did,
     // unless this pass made the close (a wait of zero, as in tests).
     if (!closedForThis && (await soloVerdict(pod, personId)).verdict !== 'solo') {

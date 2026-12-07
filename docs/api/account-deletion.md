@@ -123,10 +123,15 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     sweep runs every minute over a batch of receipts, so a solo pod goes 15
     minutes or more after the request, on its receipt's first turn after the
     wait.
-  - **Opening again.** A close ends when the pass keeps the pod, or when the
-    pod's version moves past the marked one. Every member add bumps the
-    version, so a join opens the pod to writes in the same write that adds the
-    member, and no route has to clear the flag. A flag left by a sweep that
+  - **Opening again.** A close ends when this person's pass keeps the pod, or
+    when the pod's version moves past the marked one. Every member add the app
+    makes bumps the version, so a join opens the pod to writes in the same
+    write that adds the member, and no route has to clear the flag. (A one-off
+    script that adds members without the bump leaves the person refused until
+    the next pass, a minute later, finds them and keeps the pod.) Other array
+    changes saved on the pod bump it too, and reopen it; the next pass closes
+    it again and waits again, so a pod whose version moved every few minutes
+    would never finish a close. A flag left by a sweep that
     stopped running stops counting after `POD_CLOSING_TTL_MS` (60 minutes) by
     the database's clock. The delete runs only while its own flag, by its
     token, is under half that age, and a pass whose close is older than that

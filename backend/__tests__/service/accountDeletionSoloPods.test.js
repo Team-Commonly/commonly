@@ -1027,6 +1027,39 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       expect(await Pod.findById(visited._id)).not.toBeNull();
     });
 
+    test('the wait is measured to the start of the final scan, not its end', async () => {
+      const human = await person();
+      const visited = await pod(human, [human]);
+      expect(await check(visited, human)).toBe('waiting');
+      // The wait runs out while the scan is still reading.
+      await Pod.updateOne({ _id: visited._id },
+        { $set: { 'soloCheck.at': new Date(Date.now() - SETTLE + 300) } }, { timestamps: false });
+      const realQuery = mockPg.query.bind(mockPg);
+      jest.spyOn(mockPg, 'query').mockImplementation(async (sql, ...rest) => {
+        if (/^SELECT user_id FROM pod_members/.test(sql)) await new Promise((done) => { setTimeout(done, 600); });
+        return realQuery(sql, ...rest);
+      });
+
+      expect(await check(visited, human)).toBe('waiting');
+      expect(await Pod.findById(visited._id)).not.toBeNull();
+    });
+
+    test('another person\'s pass that keeps the pod leaves this person\'s close in place', async () => {
+      const human = await person();
+      const other = await person();
+      const visited = await pod(human, [human]);
+      expect(await check(visited, human)).toBe('waiting');
+
+      // The other person's deletion also listed this pod; they find someone else in it.
+      expect(await check(visited, other)).toBe('kept');
+
+      const { soloCheck } = await Pod.findById(visited._id).lean();
+      expect(soloCheck.personId).toBe(String(human._id));
+      expect(soloCheck.closing).toBeInstanceOf(Date);
+      await waitOut(visited);
+      expect(await check(visited, human)).toBe('deleted');
+    });
+
     test('a join between the final scan and the delete stops it, and the pod opens again', async () => {
       const human = await person();
       const visited = await pod(human, [human]);
