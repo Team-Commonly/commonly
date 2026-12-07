@@ -450,6 +450,9 @@ describe('Keep an agent running on this computer', () => {
       );
       expect(screen.getByPlaceholderText('my-mcp-agent')).toHaveValue('sam-claude');
       expect(screen.queryByTestId('byo-adapter-select')).toBeNull();
+      // The agent exists and is listening in its window: not a draft.
+      expect(screen.getByTestId('byo-preview')).toHaveTextContent('listening');
+      expect(screen.getByTestId('byo-preview')).not.toHaveTextContent('not created yet');
       const lookups = axios.get.mock.calls.slice(asked).map(([url]) => url)
         .filter((url) => url.startsWith('/api/registry/agents/next-free-name?'));
       expect(lookups).toEqual([]);
@@ -482,18 +485,30 @@ describe('Keep an agent running on this computer', () => {
 
     test('choosing another pod makes it a new agent again: the move note goes and the harness choice is back', async () => {
       const listOk = axios.get.getMockImplementation();
-      axios.get.mockImplementation((url) => (url === '/api/pods'
-        ? Promise.resolve({ data: [
-          { _id: 'p1', name: 'Workspace', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } },
-          { _id: 'p2', name: 'Launch', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } },
-        ] })
-        : listOk(url)));
+      let installed = false;
+      axios.get.mockImplementation((url) => {
+        if (url === '/api/pods') {
+          return Promise.resolve({ data: [
+            { _id: 'p1', name: 'Workspace', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } },
+            { _id: 'p2', name: 'Launch', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } },
+          ] });
+        }
+        // Once the listener is installed, its name is taken.
+        if (installed && url.startsWith('/api/registry/agents/next-free-name?base=sam-claude')) {
+          return Promise.resolve({ data: { name: 'sam-claude-2' } });
+        }
+        return listOk(url);
+      });
       await toMoveForm();
+      installed = true;
       expect(screen.getByTestId('byo-machine-moving')).toBeInTheDocument();
       const podPicker = screen.getAllByRole('combobox').find((el) => (el as HTMLSelectElement).value === 'p1');
       fireEvent.change(podPicker, { target: { value: 'p2' } });
+      await act(async () => { await Promise.resolve(); });
       expect(screen.queryByTestId('byo-machine-moving')).toBeNull();
       expect(screen.getByTestId('byo-adapter-select')).toBeInTheDocument();
+      // The name was the move's, so the page suggests a free one again.
+      expect(screen.getByPlaceholderText('my-mcp-agent')).toHaveValue('sam-claude-2');
     });
 
     test('editing the name makes it a new agent again: the move note goes and the harness choice is back', async () => {

@@ -915,7 +915,9 @@ const V2AgentBYO: React.FC = () => {
   // F706: the agent the keep-running block moves onto a computer. While set,
   // the machine form keeps its name (no free-name lookup), so the placement
   // binds this same agent and the computer's daemon takes it over from the
-  // window it listens in. Editing the name or leaving the form drops it.
+  // window it listens in. Editing the name, choosing another pod or leaving
+  // the form drops it. A pod change also hands the name back to the page's
+  // suggestion, since the move set it, not the person.
   const [movingAgent, setMovingAgent] = useState<string | null>(null);
   const namePrefill = prefill.fromCard && !onCardStart ? '' : prefill.name;
   useEffect(() => {
@@ -1404,6 +1406,8 @@ const V2AgentBYO: React.FC = () => {
   const previewStatus: 'draft' | 'waiting' | 'starting' | 'live' = (() => {
     if (hosted) return hostedState === 'running' ? 'live' : 'starting';
     if (placed) return placedState === 'running' ? 'live' : 'starting';
+    // F706: the agent being moved is listening in its window, not un-created.
+    if (movingAgent) return 'live';
     // A token has been issued and the agent has not checked in yet. That is not
     // 'draft' — the install succeeded, and the page says so beside this rail.
     // A timeout reads the same way: still waiting, not un-created.
@@ -2966,7 +2970,7 @@ const V2AgentBYO: React.FC = () => {
                 <span className="v2-byo__label">{t('agentByo.form.podLabel')}</span>
                 <select
                   value={podId}
-                  onChange={(e) => { setErrorField(null); setMovingAgent(null); setPendingReplacement(null); setPodId(e.target.value); }}
+                  onChange={(e) => { setErrorField(null); if (movingAgent) setNameTouched(false); setMovingAgent(null); setPendingReplacement(null); setPodId(e.target.value); }}
                   className="v2-byo__input"
                 >
                   {pods.length === 0 && <option value="">{t('agentByo.form.loadingPods')}</option>}
@@ -3000,7 +3004,7 @@ const V2AgentBYO: React.FC = () => {
             <span className="v2-byo__label">{t('agentByo.form.podLabel')}</span>
             <select
               value={podId}
-              onChange={(e) => { setErrorField(null); setMovingAgent(null); setPendingReplacement(null); setPodId(e.target.value); }}
+              onChange={(e) => { setErrorField(null); if (movingAgent) setNameTouched(false); setMovingAgent(null); setPendingReplacement(null); setPodId(e.target.value); }}
               className="v2-byo__input"
             >
               {pods.length === 0 && <option value="">{t('agentByo.form.loadingPods')}</option>}
