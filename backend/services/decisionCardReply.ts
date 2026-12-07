@@ -41,6 +41,11 @@ export const resolveDecisionCardReply = async (input: {
   provider: 'telegram' | 'slack';
   text: string;
   replyToExternalId?: string;
+  /**
+   * F727: runs just before the ruling, the first write this makes beyond its
+   * card stamps. A failure in it stops the reply before anything is ruled.
+   */
+  beforeRuling?: () => Promise<void>;
 }): Promise<CardReplyResult> => {
   const cards = Array.isArray(input.cards) ? input.cards : [];
   if (!cards.length) return { handled: false };
@@ -137,6 +142,7 @@ export const resolveDecisionCardReply = async (input: {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { chooseDecision } = require('./decisionRequestService');
   let outcome: { status: number; body: Record<string, any> };
+  if (input.beforeRuling) await input.beforeRuling();
   try {
     outcome = await chooseDecision({
       decisionId: String(row._id),

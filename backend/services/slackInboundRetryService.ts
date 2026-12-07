@@ -8,11 +8,17 @@
 //   - a run marks the row `unsure` just before the pod write, durably, so a
 //     message that may already be stored is never relayed twice;
 //   - a reply to the chat that failed (a refusal, or "no lead") is kept on its
-//     own and only that text is sent again.
-// The sweep runs every minute on every replica. A row is claimed by moving its
-// `nextAttemptAt` forward (the lease), and every later write, the pre-write
-// mark included, is fenced on that value. A run slower than its lease finds the
-// row taken over, stops before the pod write, and records nothing.
+//     own, with the chat it was written for, and only that text is sent again,
+//     only to that chat. A reply that can't be kept fails the run: a refusal
+//     sent before anything was stored is then run again whole.
+//   - a decision-card reply marks the row `unsure` just before the ruling, so a
+//     run that stops after a ruling never comes back as a late reply.
+// The sweep runs every minute on every replica. A relay row is claimed by
+// moving its `nextAttemptAt` forward (the lease). The run's writes to the row,
+// the pre-write mark, keeping a reply and recording the outcome, are fenced on
+// that value. A run slower than its lease finds the row taken over, stops
+// before the pod write, and records nothing. A kept reply has its own lease,
+// moved the same way by the reply pass.
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
 const Integration = require('../models/Integration');
@@ -79,22 +85,33 @@ export const slackRelayRetryFields = (teamId: string, event: unknown, now = Date
   },
 });
 
-const keepNotice = async (deliveryId: string, integrationId: string, text: string): Promise<void> => {
-  await WebhookDelivery.updateOne({ provider: PROVIDER, deliveryId }, {
-    $set: {
-      noticeRetry: {
-        integrationId, text, attempts: 0, nextAttemptAt: new Date(Date.now() + SLACK_RETRY_BACKOFF_MS[0]),
-      },
-    },
-  });
-};
-
 type RelayOutcome = 'done' | 'again' | 'unsure' | 'lost';
 
 /** Another run took the row over while this one was slow: it stops before the write. */
 class LeaseLost extends Error {
   constructor() { super('another run holds this delivery now'); }
 }
+
+/**
+ * Keeps a reply that didn't send, for the reply pass. Only the run that holds
+ * the row may: a run that lost its lease leaves the reply of the run that took
+ * over as it is.
+ */
+const keepNotice = async (
+  deliveryId: string,
+  lease: Date,
+  notice: { integrationId: string; chatId: string; text: string },
+): Promise<void> => {
+  const kept = await WebhookDelivery.updateOne(
+    { provider: PROVIDER, deliveryId, 'relayRetry.nextAttemptAt': lease },
+    {
+      $set: {
+        noticeRetry: { ...notice, attempts: 0, nextAttemptAt: new Date(Date.now() + SLACK_RETRY_BACKOFF_MS[0]) },
+      },
+    },
+  );
+  if (kept?.matchedCount !== 1) throw new LeaseLost();
+};
 
 /**
  * Finds the DM's binding and relays the message once, under `lease` (the
@@ -132,6 +149,8 @@ export const runSlackRelay = async (
     const integration = integrations[0];
     if (!integration) return 'done';
     const integrationId = String(integration._id);
+    const chatId = String(integration.config?.chatId || '');
+    let marked = false;
     progress = {
       mayHaveWritten: false,
       // Stored before the pod write, and only while this run still holds the
@@ -139,14 +158,18 @@ export const runSlackRelay = async (
       // so it never writes a second copy. If this process stops after the
       // mark, the sweep finds `unsure` and gives up. If the mark throws, the
       // write never runs and the relay is tried again.
+      // Once per run: a card reply that becomes a late reply marks before the
+      // ruling and again before the pod write.
       beforeWrite: async () => {
-        const marked = await WebhookDelivery.updateOne(
+        if (marked) return;
+        const mark = await WebhookDelivery.updateOne(
           { provider: PROVIDER, deliveryId, 'relayRetry.nextAttemptAt': lease },
           { $set: { 'relayRetry.unsure': true } },
         );
-        if (marked?.modifiedCount !== 1) throw new LeaseLost();
+        if (mark?.modifiedCount !== 1) throw new LeaseLost();
+        marked = true;
       },
-      onUnsentNotice: (text: string) => keepNotice(deliveryId, integrationId, text),
+      onUnsentNotice: (text: string) => keepNotice(deliveryId, lease, { integrationId, chatId, text }),
     };
     await relaySlackMessageToPod({ integration, event, progress });
     return 'done';
@@ -269,7 +292,9 @@ export const sweepSlackInboundRetries = async (clock: () => number = Date.now) =
     const fence = { provider: PROVIDER, deliveryId: row.deliveryId, 'noticeRetry.nextAttemptAt': lease };
     try {
       // eslint-disable-next-line no-await-in-loop
-      const sent = await sendSlackNoticeAgain(String(notice.integrationId), String(notice.text || ''));
+      const sent = await sendSlackNoticeAgain(
+        String(notice.integrationId), String(notice.text || ''), String(notice.chatId || ''),
+      );
       const attempts = (Number(notice.attempts) || 0) + 1;
       if (sent === 'retry' && attempts < SLACK_RETRY_MAX_ATTEMPTS) {
         const wait = SLACK_RETRY_BACKOFF_MS[Math.min(attempts, SLACK_RETRY_BACKOFF_MS.length - 1)];

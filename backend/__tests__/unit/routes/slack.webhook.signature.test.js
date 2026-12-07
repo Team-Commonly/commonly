@@ -127,6 +127,30 @@ describe('installable Slack webhook signature and acknowledgement', () => {
     }));
   });
 
+  // F727: Slack hears 200 before the relay runs, so a slow relay never makes
+  // Slack time out and send the event again.
+  test('answers Slack before the relay finishes', async () => {
+    const { relaySlackMessageToPod } = require('../../../services/slackBridgeService');
+    Integration.find.mockReturnValue({
+      limit: () => ({ lean: async () => [{ _id: 'integration-1', type: 'slack', config: { chatId: 'D1' } }] }),
+    });
+    let release;
+    let started;
+    const relayStarted = new Promise((resolve) => { started = resolve; });
+    relaySlackMessageToPod.mockImplementationOnce(() => {
+      started();
+      return new Promise((resolve) => { release = resolve; });
+    });
+
+    const response = await request(app).post('/api/webhooks/slack/events')
+      .set(signatureHeaders(eventBody)).send(eventBody);
+    expect(response.status).toBe(200);
+    // The relay began after the answer and is still held.
+    await relayStarted;
+    expect(relaySlackMessageToPod).toHaveBeenCalledTimes(1);
+    release({ relayed: true });
+  });
+
   test('acks a paused connector event, records its receipt, and relays again after resume', async () => {
     const duplicate = Object.assign(new Error('duplicate'), { code: 11000 });
     deliveries.create

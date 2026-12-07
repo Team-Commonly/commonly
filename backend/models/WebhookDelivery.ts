@@ -29,7 +29,8 @@ import mongoose, { Document, Schema } from 'mongoose';
 //     `unsure` is set just before the pod write; from then on a failure is
 //     never retried, because the message may already be stored.
 //   - `noticeRetry`: a reply to the chat (a refusal, or "no lead") whose send
-//     failed. Only that text is sent again.
+//     failed. Only that text is sent again, and only to the chat it was
+//     written for (`chatId`): a connector bound to another chat since drops it.
 // Each is claimed by moving its `nextAttemptAt` (the lease), and goes on
 // success or after its last attempt. The TTL above bounds both.
 interface IRelayRetry {
@@ -42,6 +43,7 @@ interface IRelayRetry {
 
 interface INoticeRetry {
   integrationId: string;
+  chatId: string;
   text: string;
   attempts: number;
   nextAttemptAt: Date;
@@ -75,6 +77,7 @@ const WebhookDeliverySchema = new Schema<IWebhookDelivery>(
     noticeRetry: {
       type: new Schema<INoticeRetry>({
         integrationId: { type: String, required: true },
+        chatId: { type: String, required: true },
         text: { type: String, required: true },
         attempts: { type: Number, default: 0 },
         nextAttemptAt: { type: Date, required: true },

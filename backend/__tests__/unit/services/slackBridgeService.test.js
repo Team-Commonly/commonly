@@ -51,6 +51,7 @@ const {
   routeSlackReplyContent,
   isRelayableIntegration,
   isInboundRelayableIntegration,
+  SLACK_REPLY_TIMEOUT_MS,
 } = require('../../../services/slackBridgeService');
 
 // A user-scoped Slack projection: its installer is both creator and linked user.
@@ -454,7 +455,11 @@ describe('Slack installable bridge', () => {
     );
   });
 
-  test('a stalled no-lead Slack notice cannot hold pod delivery', async () => {
+  // F727: the run waits for the no-lead notice, so a failed one is kept while
+  // it holds its row, but only until the reply timeout: a stalled Slack send
+  // can't hold it longer.
+  test('a stalled no-lead Slack notice holds the relay only until the reply timeout', async () => {
+    jest.useFakeTimers();
     Pod.findById.mockReturnValue(podWithMembers('Alpha'));
     PGMessage.create.mockResolvedValue({ id: 'pg-1' });
     PGMessage.findById.mockResolvedValue({ id: 'pg-1', content: 'relayed' });
@@ -464,17 +469,22 @@ describe('Slack installable bridge', () => {
     deliverMessageToAgents.mockResolvedValue(undefined);
     SlackApi.mockImplementationOnce(() => ({ postMessage: jest.fn(() => new Promise(() => {})) }));
 
-    const result = await relaySlackMessageToPod({
-      integration: {
-        ...integration,
-        scope: 'user',
-        config: { ...integration.config, linkedUserId: 'user-1', slackUserId: 'U1', gates: {} },
-      },
-      event: { text: 'hello', user: 'U1' },
-    });
-
-    expect(result.relayed).toBe(true);
-    expect(deliverMessageToAgents).toHaveBeenCalledTimes(1);
+    try {
+      const relay = relaySlackMessageToPod({
+        integration: {
+          ...integration,
+          scope: 'user',
+          config: { ...integration.config, linkedUserId: 'user-1', slackUserId: 'U1', gates: {} },
+        },
+        event: { text: 'hello', user: 'U1' },
+      });
+      await jest.advanceTimersByTimeAsync(SLACK_REPLY_TIMEOUT_MS);
+      const result = await relay;
+      expect(result.relayed).toBe(true);
+      expect(deliverMessageToAgents).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('does not wake a selected lead after that bot leaves the pod', async () => {
@@ -729,7 +739,7 @@ describe('sending a kept reply again', () => {
 
   test('sends to the bound chat, only while the connector is live', async () => {
     post.mockResolvedValue({ ok: true });
-    await expect(sendSlackNoticeAgain(id, 'kept text')).resolves.toBe('sent');
+    await expect(sendSlackNoticeAgain(id, 'kept text', 'D1')).resolves.toBe('sent');
     expect(post).toHaveBeenCalledWith('D1', 'kept text');
     expect(Integration.findOne).toHaveBeenCalledWith({
       _id: id,
@@ -748,19 +758,46 @@ describe('sending a kept reply again', () => {
     ['the shared app\'s auth', () => post.mockResolvedValue({ ok: false, error: 'invalid_auth' }), 'final'],
   ])('%s answers %s', async (_name, arrange, expected) => {
     arrange();
-    await expect(sendSlackNoticeAgain(id, 'kept text')).resolves.toBe(expected);
+    await expect(sendSlackNoticeAgain(id, 'kept text', 'D1')).resolves.toBe(expected);
   });
 
-  test('a connector switched off, or an id that isn\'t one, sends nothing', async () => {
+  test('a connector switched off sends nothing', async () => {
     Integration.findOne.mockReturnValue({ lean: jest.fn().mockResolvedValue(null) });
-    await expect(sendSlackNoticeAgain(id, 'kept text')).resolves.toBe('final');
-    await expect(sendSlackNoticeAgain({ $ne: null }, 'kept text')).resolves.toBe('final');
-    await expect(sendSlackNoticeAgain('not-an-id', 'kept text')).resolves.toBe('final');
+    await expect(sendSlackNoticeAgain(id, 'kept text', 'D1')).resolves.toBe('final');
     expect(post).not.toHaveBeenCalled();
+  });
+
+  test('an id that isn\'t one is never looked up', async () => {
+    await expect(sendSlackNoticeAgain({ $ne: null }, 'kept text', 'D1')).resolves.toBe('final');
+    await expect(sendSlackNoticeAgain('not-an-id', 'kept text', 'D1')).resolves.toBe('final');
+    expect(Integration.findOne).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  // A reply names the pod it came from: one written for another chat, before
+  // the connector was bound again, never goes to the new one.
+  test.each([
+    ['another chat', 'D9'],
+    ['no chat recorded', ''],
+  ])('a reply written for %s is dropped, not sent', async (_name, chatId) => {
+    await expect(sendSlackNoticeAgain(id, 'kept text', chatId)).resolves.toBe('final');
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  test('a send that stalls answers retry once the reply timeout runs out', async () => {
+    jest.useFakeTimers();
+    try {
+      post.mockImplementation(() => new Promise(() => {}));
+      const answer = sendSlackNoticeAgain(id, 'kept text', 'D1');
+      await jest.advanceTimersByTimeAsync(SLACK_REPLY_TIMEOUT_MS);
+      await expect(answer).resolves.toBe('retry');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('a lookup that throws is tried again', async () => {
     Integration.findOne.mockReturnValue({ lean: jest.fn().mockRejectedValue(new Error('connection reset')) });
-    await expect(sendSlackNoticeAgain(id, 'kept text')).resolves.toBe('retry');
+    await expect(sendSlackNoticeAgain(id, 'kept text', 'D1')).resolves.toBe('retry');
   });
 });

@@ -96,10 +96,9 @@ describe('Slack messages relayed after the ack are run again when that fails (F7
     const deliveryId = `T1:Ev${seq}-${Math.random()}`;
     const fields = slackRelayRetryFields('T1', event);
     expect(await claimDelivery('slack', deliveryId, WEBHOOK_DELIVERY_TTL_MS, fields)).toBe('claimed');
+    // The run waits for its replies, the no-lead one included, so the row is
+    // final once it returns.
     await finishSlackEvent(deliveryId, 'T1', event, fields.relayRetry.nextAttemptAt);
-    // The no-lead reply is sent without waiting on it.
-    await new Promise((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setImmediate(resolve));
     return { deliveryId, event };
   };
   const row = (deliveryId) => WebhookDelivery.findOne({ provider: 'slack', deliveryId }).lean();
@@ -194,17 +193,136 @@ describe('Slack messages relayed after the ack are run again when that fails (F7
     expect(markedAtWrite).toEqual([true]);
   });
 
-  test('a decision-card reply that throws is never run again: it may have ruled', async () => {
-    const { chatId } = await setup({
-      config: { cards: [{ podMessageId: 'm1', externalMessageId: '1699999999.000200', sentAt: new Date() }] },
+  describe('a reply to a decision card', () => {
+    const CARD_TS = '1699999999.000200';
+    const withCard = () => setup({
+      config: { cards: [{ podMessageId: 'm1', externalMessageId: CARD_TS, sentAt: new Date() }] },
     });
-    const cards = require('../../services/decisionCardReply');
-    const resolve = jest.spyOn(cards, 'resolveDecisionCardReply').mockRejectedValueOnce(new Error('after the ruling'));
-    const { deliveryId } = await deliver(chatId, { thread_ts: '1699999999.000200', text: '1' });
-    expect((await row(deliveryId)).relayRetry).toBeUndefined();
-    await sweepSlackInboundRetries(later(120));
-    expect(resolve).toHaveBeenCalledTimes(1);
-    resolve.mockRestore();
+
+    test('a card lookup that fails before the ruling runs again', async () => {
+      const { chatId } = await withCard();
+      const DecisionRequest = require('../../models/DecisionRequest');
+      const original = DecisionRequest.findOne.bind(DecisionRequest);
+      const lookup = jest.spyOn(DecisionRequest, 'findOne').mockImplementationOnce(() => ({
+        lean: () => Promise.reject(new Error('connection reset')),
+      })).mockImplementation(original);
+      try {
+        const { deliveryId } = await deliver(chatId, { thread_ts: CARD_TS, text: '1' });
+        expect((await row(deliveryId)).relayRetry).toMatchObject({ attempts: 1 });
+        expect((await row(deliveryId)).relayRetry.unsure).toBeUndefined();
+        expect((await sweepSlackInboundRetries(later(2))).relayed).toBe(1);
+        // The second run reads the card (gone here) and answers in the chat.
+        expect(lookup).toHaveBeenCalledTimes(2);
+        expect(mockPosts.map((post) => post.text)).toEqual([
+          'This card is no longer available. Open Commonly to check the thread.',
+        ]);
+        expect((await row(deliveryId)).relayRetry).toBeUndefined();
+        expect(mockStored).toHaveLength(0);
+      } finally {
+        lookup.mockRestore();
+      }
+    });
+
+    test('the row is marked before the ruling, so a failure after it never runs again or replies late', async () => {
+      const { chatId, pod, person } = await withCard();
+      const DecisionRequest = require('../../models/DecisionRequest');
+      await DecisionRequest.collection.insertOne({
+        messageId: 'm1', podId: pod._id, agentUserId: person._id, agentName: 'wren', instanceId: 'default',
+        decisionClass: 'implementation', title: 'Ship?', question: 'Ship it?', status: 'pending',
+        options: [{ label: 'Ship' }, { label: 'Hold' }],
+      });
+      const decisions = require('../../services/decisionRequestService');
+      const verdicts = require('../../services/channelVerdictService');
+      let markedAtRuling = null;
+      const choose = jest.spyOn(decisions, 'chooseDecision').mockImplementation(async () => {
+        markedAtRuling = (await WebhookDelivery.find({ provider: 'slack' }).lean())
+          .map((one) => one.relayRetry?.unsure === true);
+        return { status: 200, body: {} };
+      });
+      const after = jest.spyOn(verdicts, 'markReachedHuman').mockRejectedValue(new Error('after the ruling'));
+      try {
+        const { deliveryId } = await deliver(chatId, { thread_ts: CARD_TS, text: '1' });
+        expect(markedAtRuling).toEqual([true]);
+        expect((await row(deliveryId)).relayRetry).toBeUndefined();
+        await sweepSlackInboundRetries(later(120));
+        expect(choose).toHaveBeenCalledTimes(1);
+        expect(mockStored).toHaveLength(0);
+      } finally {
+        choose.mockRestore();
+        after.mockRestore();
+      }
+    });
+  });
+
+  // A run whose outcome comes back after the sweep took the row over (its
+  // lease ran out) records nothing: the row is the new run's.
+  test('a run that comes back after the sweep took over changes nothing, and the new run still posts', async () => {
+    const { chatId } = await setup();
+    const original = Integration.find.bind(Integration);
+    let failFirst;
+    let reachedFirst;
+    const firstReached = new Promise((resolve) => { reachedFirst = resolve; });
+    const find = jest.spyOn(Integration, 'find').mockImplementationOnce(() => ({
+      limit: () => ({
+        lean: () => {
+          reachedFirst();
+          return new Promise((_, reject) => { failFirst = reject; });
+        },
+      }),
+    })).mockImplementation(original);
+    const PGPod = require('../../models/pg/Pod');
+    let releaseSecond;
+    let reachedSecond;
+    const secondReached = new Promise((resolve) => { reachedSecond = resolve; });
+    PGPod.findById.mockImplementationOnce(async (id) => {
+      reachedSecond();
+      await new Promise((resolve) => { releaseSecond = resolve; });
+      return { id };
+    });
+    try {
+      const event = {
+        channel: chatId, channel_type: 'im', user: 'U1', text: 'taken over @nobody', ts: '1700000004.000100',
+      };
+      const fields = slackRelayRetryFields('T1', event);
+      await claimDelivery('slack', 'T1:EvStale', WEBHOOK_DELIVERY_TTL_MS, fields);
+      const first = finishSlackEvent('T1:EvStale', 'T1', event, fields.relayRetry.nextAttemptAt);
+      await firstReached;
+      // The second run holds the row and waits just before its write mark.
+      const sweep = sweepSlackInboundRetries(later(11));
+      await secondReached;
+      const takenOver = (await row('T1:EvStale')).relayRetry;
+      failFirst(new Error('connection reset'));
+      await first;
+      expect((await row('T1:EvStale')).relayRetry).toEqual(takenOver);
+      releaseSecond();
+      expect((await sweep).relayed).toBe(1);
+      expect(mockStored).toHaveLength(1);
+      expect((await row('T1:EvStale')).relayRetry).toBeUndefined();
+    } finally {
+      find.mockRestore();
+    }
+  });
+
+  // F718's fence is read after the run's mark, so the mark's round trip doesn't
+  // widen the gap before the insert.
+  test('a pod that starts closing while the row is being marked takes no message', async () => {
+    const { chatId, pod } = await setup();
+    const original = WebhookDelivery.updateOne.bind(WebhookDelivery);
+    const mark = jest.spyOn(WebhookDelivery, 'updateOne').mockImplementation(async (filter, update, ...rest) => {
+      if (update?.$set?.['relayRetry.unsure']) {
+        await Pod.collection.updateOne({ _id: pod._id }, { $set: { soloCheck: { closing: new Date(), version: 0 } } });
+      }
+      return original(filter, update, ...rest);
+    });
+    try {
+      const { deliveryId } = await deliver(chatId, { text: 'closing now @nobody' });
+      expect(mockStored).toHaveLength(0);
+      expect(mockPosts.map((post) => post.text))
+        .toEqual(['This pod is being deleted, so your message wasn\'t posted.']);
+      expect((await row(deliveryId)).relayRetry).toBeUndefined();
+    } finally {
+      mark.mockRestore();
+    }
   });
 
   // A run that stalls past its lease (a pool that waits, a slow replica) while
@@ -307,6 +425,89 @@ describe('Slack messages relayed after the ack are run again when that fails (F7
       await sweepSlackInboundRetries(later(2));
       sentTwice(text);
       expect(mockStored).toHaveLength(0);
+    });
+
+    // Every write that keeps a reply fails here; the rest go through.
+    const keepFails = (times = 1) => {
+      const original = WebhookDelivery.updateOne.bind(WebhookDelivery);
+      let left = times;
+      return jest.spyOn(WebhookDelivery, 'updateOne').mockImplementation((filter, update, ...rest) => {
+        if (update?.$set?.noticeRetry && left > 0) {
+          left -= 1;
+          return Promise.reject(new Error('write concern timeout'));
+        }
+        return original(filter, update, ...rest);
+      });
+    };
+
+    test('a refusal whose reply could not be kept leaves the run unfinished, and it runs again', async () => {
+      const { chatId } = await setup({ withPod: false });
+      mockPostResults.push(new Error('socket hang up'));
+      const keep = keepFails();
+      try {
+        const { deliveryId } = await deliver(chatId);
+        expect((await row(deliveryId)).noticeRetry).toBeUndefined();
+        expect((await row(deliveryId)).relayRetry).toMatchObject({ attempts: 1 });
+        expect((await sweepSlackInboundRetries(later(2))).relayed).toBe(1);
+        sentTwice(NO_ACTIVE_POD);
+        expect((await row(deliveryId)).relayRetry).toBeUndefined();
+        expect(mockStored).toHaveLength(0);
+      } finally {
+        keep.mockRestore();
+      }
+    });
+
+    test('a no-lead reply that could not be kept ends the run as unsure: the message is posted once', async () => {
+      const { chatId } = await setup();
+      mockPostResults.push({ ok: false, error: 'internal_error' });
+      const keep = keepFails();
+      try {
+        const { deliveryId } = await deliver(chatId, { text: 'plain hello' });
+        expect(mockStored).toHaveLength(1);
+        expect((await row(deliveryId)).relayRetry).toBeUndefined();
+        await sweepSlackInboundRetries(later(120));
+        expect(mockStored).toHaveLength(1);
+        expect(PGMessage.create).toHaveBeenCalledTimes(1);
+      } finally {
+        keep.mockRestore();
+      }
+    });
+
+    // A run that stalled in its send past its lease can't keep its reply over
+    // the one the run that took over kept, or bring back one already sent.
+    test('a run that lost its lease keeps no reply', async () => {
+      const { chatId } = await setup({ withPod: false });
+      let releaseFirst;
+      mockPostResults.push(new Promise((resolve) => { releaseFirst = resolve; }));
+      mockPostResults.push({ ok: false, error: 'ratelimited' });
+      const event = { channel: chatId, channel_type: 'im', user: 'U1', text: 'stalled send', ts: '1700000005.000100' };
+      const fields = slackRelayRetryFields('T1', event);
+      await claimDelivery('slack', 'T1:EvStalledSend', WEBHOOK_DELIVERY_TTL_MS, fields);
+      const first = finishSlackEvent('T1:EvStalledSend', 'T1', event, fields.relayRetry.nextAttemptAt);
+      while (mockPosts.length < 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      // The sweep's run sends the refusal, fails, keeps it, and its reply pass
+      // sends that one on.
+      const swept = await sweepSlackInboundRetries(later(11));
+      expect(swept).toMatchObject({ relayed: 1, noticesSent: 1 });
+      expect((await row('T1:EvStalledSend')).noticeRetry).toBeUndefined();
+      releaseFirst({ ok: false, error: 'ratelimited' });
+      await first;
+      expect((await row('T1:EvStalledSend')).noticeRetry).toBeUndefined();
+      expect(mockPosts.filter((post) => post.text === NO_ACTIVE_POD)).toHaveLength(3);
+    });
+
+    test('a reply kept for one chat is dropped once the connector is bound to another', async () => {
+      const { chatId, integration } = await setup({ withPod: false });
+      mockPostResults.push(new Error('socket hang up'));
+      const { deliveryId } = await deliver(chatId);
+      expect((await row(deliveryId)).noticeRetry).toMatchObject({ chatId, text: NO_ACTIVE_POD });
+      await Integration.updateOne({ _id: integration._id }, { $set: { 'config.chatId': 'Dnew' } });
+      expect((await sweepSlackInboundRetries(later(2))).noticesDropped).toBe(1);
+      expect(mockPosts.filter((post) => post.chatId === 'Dnew')).toHaveLength(0);
+      expect((await row(deliveryId)).noticeRetry).toBeUndefined();
     });
 
     test('a reply Slack refuses for good is not kept', async () => {

@@ -617,11 +617,13 @@ export const writeInboundAsLinkedUser = async (opts: {
     threadRootId = await resolveThreadRoot({ podId, replyToMessageId, threadRootId: lateReplyThreadRootId });
   }
   // F718: a pod being deleted takes no new writes (podWriteFence). A refusal
-  // fails like a failed write, before anything is stored.
+  // fails like a failed write, before anything is stored. It is read after the
+  // caller's pre-write hook, so the hook's own round trip doesn't widen the gap
+  // between the check and the insert.
+  if (beforeWrite) await beforeWrite();
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { refuseIfPodClosed } = require('../podWriteFence');
   await refuseIfPodClosed(podId);
-  if (beforeWrite) await beforeWrite();
   const created = await PGMessage.create(podId, linkedUserId, content, 'text', replyToMessageId, null, threadRootId);
   let message: Record<string, unknown> = created;
   try {

@@ -160,12 +160,34 @@ const worthSendingAgain = (sent: { ok?: boolean; error?: string } | undefined): 
     && !deliveryFailures.classifySlackDeliveryFailure(sent)
     && !SHARED_APP_AUTH_ERRORS.has(String(sent.error || '').toLowerCase()))
 );
+/**
+ * How long a reply to the chat may take. The run waits for each reply so a
+ * failed one is kept while it holds its row, and the Slack client sets no
+ * timeout, so a stalled send would hold the run, and on the sweep the whole
+ * pass. One that runs out counts as failed and is kept: if it lands late
+ * anyway, the chat hears it twice.
+ */
+export const SLACK_REPLY_TIMEOUT_MS = 15_000;
+
+const postWithin = (token: string, chatId: string, text: string): Promise<{ ok?: boolean; error?: string }> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('the reply took too long to send')), SLACK_REPLY_TIMEOUT_MS);
+  });
+  return Promise.race([new SlackApi(token).postMessage(chatId, text), expired])
+    .finally(() => clearTimeout(timer));
+};
+
+// A reply that couldn't be kept fails the run rather than finishing it, so a
+// log line is never the only record that the person wasn't told. Before
+// anything is stored, the run is tried again whole.
 const keepUnsent = async (onUnsent: UnsentNotice | undefined, text: string): Promise<void> => {
   if (!onUnsent) return;
   try {
     await onUnsent(text);
   } catch (error) {
     console.warn('[slack-bridge] an unsent reply could not be kept for a retry:', (error as Error).message);
+    throw error;
   }
 };
 
@@ -185,21 +207,19 @@ const postReply = async (
   try {
     const token = await connectorSecrets.get(String(botTokenRef));
     // Bound channel, so this is one of the sends that may flip the connector.
-    sent = await new SlackApi(token).postMessage(String(chatId), text);
+    sent = await postWithin(token, String(chatId), text);
   } catch (error) {
     logFailure((error as Error).message);
     await keepUnsent(onUnsent, text);
     return;
   }
-  if (!sent?.ok) {
-    logFailure(String(sent?.error || 'unknown error'));
-    if (onUnsent && worthSendingAgain(sent)) await keepUnsent(onUnsent, text);
-  }
+  if (!sent?.ok) logFailure(String(sent?.error || 'unknown error'));
   try {
     await deliveryFailures.noteBoundChatDeliveryFailure(integration, chatId, sent);
   } catch (error) {
     console.warn('[slack-bridge] could not note a reply\'s delivery failure:', (error as Error).message);
   }
+  if (!sent?.ok && onUnsent && worthSendingAgain(sent)) await keepUnsent(onUnsent, text);
 };
 
 const replyNoActivePod = (integration: SlackIntegrationDoc, onUnsent?: UnsentNotice): Promise<void> => postReply(
@@ -258,12 +278,14 @@ const replyNoLead = (integration: SlackIntegrationDoc, onUnsent?: UnsentNotice):
 
 /**
  * F727: send a reply that failed again, from the retry sweep. 'final' when it
- * can't help: the connector is gone, off or unbound, or Slack's error won't
- * clear.
+ * can't help: the connector is gone, off or unbound, it is bound to a chat
+ * other than `chatId`, the one the reply was written for, or Slack's error
+ * won't clear.
  */
 export const sendSlackNoticeAgain = async (
   integrationId: string,
   text: string,
+  chatId: string,
 ): Promise<'sent' | 'retry' | 'final'> => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const mongoose = require('mongoose');
@@ -284,19 +306,25 @@ export const sendSlackNoticeAgain = async (
     console.warn('[slack-bridge] reply retry: could not read the connector:', (error as Error).message);
     return 'retry';
   }
-  const chatId = integration?.config?.chatId;
+  const boundChatId = integration?.config?.chatId;
   const botTokenRef = integration?.config?.botTokenRef;
-  if (!integration || !chatId || !botTokenRef) return 'final';
+  if (!integration || !boundChatId || !botTokenRef) return 'final';
+  // A reply names the pod it came from, so it never goes to a chat the
+  // connector was bound to after it was written.
+  if (!chatId || String(boundChatId) !== String(chatId)) {
+    console.warn('[slack-bridge] reply retry dropped: the connector is bound to another chat now');
+    return 'final';
+  }
   let sent: { ok?: boolean; error?: string } | undefined;
   try {
     const token = await connectorSecrets.get(String(botTokenRef));
-    sent = await new SlackApi(token).postMessage(String(chatId), text);
+    sent = await postWithin(token, String(boundChatId), text);
   } catch (error) {
     console.warn('[slack-bridge] reply retry failed:', (error as Error).message);
     return 'retry';
   }
   try {
-    await deliveryFailures.noteBoundChatDeliveryFailure(integration, chatId, sent);
+    await deliveryFailures.noteBoundChatDeliveryFailure(integration, boundChatId, sent);
   } catch (error) {
     console.warn('[slack-bridge] reply retry: could not note the delivery failure:', (error as Error).message);
   }
@@ -432,9 +460,10 @@ export const slackInboundAdapter: InboundRelayAdapter<SlackIntegrationDoc, { use
 // caller's selection alone.
 /**
  * F727: what a caller that retries a failed relay learns while it runs.
- * `mayHaveWritten` turns true just before anything durable is written (after
- * `beforeWrite` resolves) or when a decision-card reply throws, since it may
- * have ruled; from then on a failure must not run the relay again.
+ * `mayHaveWritten` turns true just before anything durable is written: the
+ * pod message, or a decision-card ruling (after `beforeWrite` resolves in
+ * each case). From then on a failure must not run the relay again. A failure
+ * before it, a card lookup included, may run it again.
  */
 export interface SlackRelayProgress {
   mayHaveWritten: boolean;
@@ -479,22 +508,20 @@ export const relaySlackMessageToPod = async (opts: {
     );
     return { relayed: false };
   }
-  let cardReply: Awaited<ReturnType<typeof resolveDecisionCardReply>>;
-  try {
-    cardReply = await resolveDecisionCardReply({
-      integrationId: integration._id,
-      linkedUserId: String(config.linkedUserId),
-      cards: config.cards,
-      provider: 'slack',
-      text: rawText,
-      replyToExternalId: event.thread_ts,
-    });
-  } catch (error) {
-    // It catches the ruling's own failures, so a throw comes from around a
-    // ruling that may have landed: a retry could post the reply a second time.
-    if (progress) progress.mayHaveWritten = true;
-    throw error;
-  }
+  const cardReply = await resolveDecisionCardReply({
+    integrationId: integration._id,
+    linkedUserId: String(config.linkedUserId),
+    cards: config.cards,
+    provider: 'slack',
+    text: rawText,
+    replyToExternalId: event.thread_ts,
+    // Just before the ruling: a run that stops after it is never run again,
+    // so a ruling can't come back as a late reply of the same message.
+    beforeRuling: progress ? async () => {
+      if (progress.beforeWrite) await progress.beforeWrite();
+      progress.mayHaveWritten = true;
+    } : undefined,
+  });
   if (cardReply.confirmation) {
     try {
       const token = await connectorSecrets.get(String(config.botTokenRef));
@@ -619,14 +646,17 @@ export const relaySlackMessageToPod = async (opts: {
     await replyPodClosed(integration, error.code === 'pod_gone', event.ts, onUnsent);
     return { relayed: false };
   }
-  // Slack's notice is best effort, and a slow Slack API must not hold the relay
-  // after the pod message has been stored and delivered. A send that fails is
-  // kept for a retry on its own, whenever it fails.
-  if (plainMessage && !addressedLead) void replyNoLead(integration, onUnsent);
+  // The run waits for the notice, so a send that fails is kept for its own
+  // retry while the run still holds the row. Slack has had its ack since
+  // before the relay began, so the wait holds up nothing it sees. A notice that
+  // can't be kept fails the run as unsure: the message is stored, so it is
+  // never relayed again.
+  if (plainMessage && !addressedLead) await replyNoLead(integration, onUnsent);
   return { relayed: true, routedAgent };
 };
 
 module.exports = {
+  SLACK_REPLY_TIMEOUT_MS,
   relayAgentMessageToSlack,
   relaySlackMessageToPod,
   sendSlackNoticeAgain,
