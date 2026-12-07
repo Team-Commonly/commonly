@@ -13,6 +13,8 @@ const Summary = require('../models/Summary');
 const Pod = require('../models/Pod');
 // eslint-disable-next-line global-require
 const PodAssetService = require('./podAssetService');
+// eslint-disable-next-line global-require
+const { refuseIfPodClosed } = require('./podWriteFence');
 
 // Lazy load vector search (optional dependency)
 let vectorSearchService: Record<string, unknown> | null = null;
@@ -591,6 +593,23 @@ class ContextAssemblerService {
       }
     };
 
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    await refuseIfPodClosed(podId);
+
+    // F724: who wrote it. A new asset names its writer as its creator, and
+    // every write adds the writer to `writers`, so the solo check counts a
+    // person's edit of an asset an agent made as theirs. An agent's id goes
+    // in too; the check sets agents aside.
+    const writerId = /^[a-f0-9]{24}$/i.test(String(source.userId || '')) ? String(source.userId) : null;
+    const madeBy = writerId ? { createdBy: writerId, writers: [writerId] } : {};
+    // Before the content is saved, so an edit never lands without its writer.
+    // Its own update: a whole save can't add to a list another write is adding to.
+    const stampWriter = async (asset: { _id: unknown; writers?: unknown[] }) => {
+      if (writerId && !(asset.writers || []).some((id) => String(id) === writerId)) {
+        await PodAsset.updateOne({ _id: asset._id }, { $addToSet: { writers: writerId } }, { timestamps: false });
+      }
+    };
+
     if (target === 'daily') {
       const today = new Date().toISOString().split('T')[0];
       const timestamp = new Date().toISOString().split('T')[1].substring(0, 5);
@@ -610,6 +629,7 @@ class ContextAssemblerService {
           tags: [],
           metadata,
           createdByType: normalizedAgent ? 'agent' : 'user',
+          ...madeBy,
         });
       }
 
@@ -617,6 +637,7 @@ class ContextAssemblerService {
       asset.content += entry;
       asset.tags = [...new Set([...asset.tags, ...tags])];
       asset.metadata = { ...(asset.metadata || {}), ...metadata };
+      await stampWriter(asset);
       await asset.save();
       await indexAsset(asset);
 
@@ -639,12 +660,14 @@ class ContextAssemblerService {
           tags: [],
           metadata,
           createdByType: normalizedAgent ? 'agent' : 'user',
+          ...madeBy,
         });
       }
 
       asset.content = content;
       asset.tags = [...new Set([...asset.tags, ...tags])];
       asset.metadata = { ...(asset.metadata || {}), ...metadata };
+      await stampWriter(asset);
       await asset.save();
       await indexAsset(asset);
 
@@ -659,6 +682,7 @@ class ContextAssemblerService {
         content,
         tags,
         sourceRef: source,
+        ...madeBy,
       });
       await asset.save();
       await indexAsset(asset);

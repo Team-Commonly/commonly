@@ -8,6 +8,7 @@ const Activity = require('../models/Activity');
 const AgentMentionService = require('../services/agentMentionService');
 const DMService = require('../services/dmService');
 const { callerHasPodWriteAccess } = require('../services/podWriteAccessService');
+const { refuseIfPodClosed, PodClosedError } = require('../services/podWriteFence');
 
 // The podId filter for listing surfaces (the feed with no podId, search with no
 // podId, followed threads): global posts plus `DMService.listPodIdsForListing`,
@@ -60,6 +61,8 @@ exports.createPost = async (req: any, res: any) => {
         provider: 'internal',
       };
 
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    if (resolvedPodId) await refuseIfPodClosed(resolvedPodId);
     const post = new Post({
       userId: req.userId,
       content,
@@ -72,6 +75,7 @@ exports.createPost = async (req: any, res: any) => {
     await post.save();
     res.status(201).json(post);
   } catch (err: any) {
+    if (err instanceof PodClosedError) return res.status(err.status).json({ error: err.message, code: err.code });
     res.status(400).json({ error: err.message });
   }
 };
@@ -306,6 +310,9 @@ exports.addComment = async (req: any, res: any) => {
       createdAt: new Date(),
     };
 
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    if (post.podId) await refuseIfPodClosed(post.podId);
+
     // Add the comment to the post's comments array
     post.comments.push(comment);
 
@@ -403,6 +410,7 @@ exports.addComment = async (req: any, res: any) => {
 
     res.status(201).json(newComment);
   } catch (err: any) {
+    if (err instanceof PodClosedError) return res.status(err.status).json({ error: err.message, code: err.code });
     res.status(400).json({ error: err.message });
   }
 };

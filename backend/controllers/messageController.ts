@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { listPodMessages } from '../repositories/messageRepository';
 import { platformAuthoredKind } from '../services/platformAuthoredMessage';
+import { refuseIfPodClosed, PodClosedError } from '../services/podWriteFence';
 
 // eslint-disable-next-line global-require
 const Pod = require('../models/Pod');
@@ -293,6 +294,9 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
       throw err;
     }
 
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    await refuseIfPodClosed(podId);
+
     if (!process.env.PG_HOST) {
       // No PostgreSQL configured: MongoDB is this instance's only message
       // store, as on the socket and agent paths and in the readers. Mongo
@@ -457,6 +461,10 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
   } catch (err) {
     const e = err as { message?: string; kind?: string };
     console.error('Error in createMessage:', e.message);
+    if (err instanceof PodClosedError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
     if (e.kind === 'ObjectId') {
       res.status(404).json({ error: 'Pod not found' });
       return;

@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { podMemberPopulate } from '../services/podMemberPopulate';
 import dualAuth from '../middleware/dualAuth';
+import { PodClosedError } from '../services/podWriteFence';
 import { validateAgentCardPayload } from '../services/uiCardValidation';
 import { describeSkippedPost } from '../services/skippedPostGuidance';
 import { memoryWriteOwnerOnly } from '../services/spawnCredentialService';
@@ -4932,6 +4933,9 @@ const handBackPodScope = (req: any) => (podId: string): boolean => (
   ensurePodMatch(req.agentInstallations || req.agentInstallation, podId, req.agentAuthorizedPodIds)
 );
 const handBackFailure = (res: any, error: any, label: string) => {
+  if (error instanceof PodClosedError) {
+    return res.status(error.status).json({ message: error.message, code: error.code });
+  }
   if (error instanceof HandBackService.HandBackError
     || error instanceof DecisionRequestService.DecisionRequestError) {
     return res.status(error.status).json({ message: error.message, code: error.code, ...(error.detail || {}) });

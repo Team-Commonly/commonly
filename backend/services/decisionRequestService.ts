@@ -564,6 +564,12 @@ const postRulingReply = async (
     });
   }
 
+  // F718: a pod being deleted takes no new writes (podWriteFence). A refused
+  // reply leaves the decision open, like any reply that couldn't be posted.
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { refuseIfPodClosed } = require('./podWriteFence');
+  await refuseIfPodClosed(row.podId);
+
   // We intentionally require PG here rather than falling back to Mongo. A
   // ruling without reply_to_message_id cannot be tied back to the card —
   // failing is more honest than acknowledging it.

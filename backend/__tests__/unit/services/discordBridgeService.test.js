@@ -14,6 +14,12 @@ jest.mock('../../../models/Integration', () => ({
   findById: jest.fn(),
   findByIdAndUpdate: jest.fn(),
 }));
+// This suite mocks the pod model; the write fence's own cases run on real
+// stores in accountDeletionSoloPods.test.js.
+jest.mock('../../../services/podWriteFence', () => ({
+  refuseIfPodClosed: async () => {},
+  PodClosedError: class PodClosedError extends Error {},
+}));
 jest.mock('../../../models/Pod', () => ({ findById: jest.fn() }));
 jest.mock('../../../models/User', () => ({ findById: jest.fn() }));
 jest.mock('../../../models/pg/Message', () => ({ create: jest.fn(), findById: jest.fn() }));

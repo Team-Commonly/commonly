@@ -20,6 +20,7 @@ const Integration = require('../../models/Integration');
 const { HOSTED_MCP_TYPE } = require('../../services/connectionRemovalService');
 const { deleteOpeningsFor } = require('../../repositories/recordChainRepository');
 const AccountDeletion = require('../../models/AccountDeletion');
+const { candidatePodIdsOf } = require('../../services/soloPodService');
 const { logOutboundFailure, smtp2goReason } = require('../../utils/safeErrorLog');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { cancelSubscriptionForDeletion } = require('../../services/billingService');
@@ -430,7 +431,12 @@ router.delete('/:userId', adminWriteLimiter, auth, adminAuth, async (req: any, r
       // The receipt goes before the row, so a crash from here on still reaches the
       // sweep, which also re-clears any id a late line brings back.
       try {
-        await AccountDeletion.updateOne({ _id: target._id }, { $setOnInsert: { createdAt: new Date() } }, { upsert: true });
+        // soloPodsDue: the sweep deletes the pods nobody else used (F718).
+        // The pods to check go in the same write, so no receipt is without
+        // them and no membership is removed before they're saved.
+        const soloPodIds = await candidatePodIdsOf(String(target._id));
+        await AccountDeletion.updateOne({ _id: target._id },
+          { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, soloPodIds } }, { upsert: true });
       } catch (error) {
         await User.updateOne({ _id: target._id, accountDeletionRequestedAt: claimedAt }, { $unset: { accountDeletionRequestedAt: 1 } });
         throw error;

@@ -8,6 +8,12 @@ const { gateWelcomeHostedActions } = require('../../../services/welcomeHostedSta
 
 jest.mock('../../../models/pg/Pod');
 jest.mock('../../../models/pg/Message');
+// This suite mocks the pod model; the write fence's own cases run on real
+// stores in accountDeletionSoloPods.test.js.
+jest.mock('../../../services/podWriteFence', () => ({
+  refuseIfPodClosed: async () => {},
+  PodClosedError: class PodClosedError extends Error {},
+}));
 jest.mock('../../../models/Pod');
 jest.mock('../../../services/agentMentionService');
 jest.mock('../../../models/AgentRegistry');

@@ -1,6 +1,12 @@
 const request = require('supertest');
 const express = require('express');
 
+// F718: the pod write fence reads the real pod model, which this suite mocks;
+// its own cases run on real stores (podWriteFence.contentPaths.test.js).
+jest.mock('../../../services/podWriteFence', () => ({
+  refuseIfPodClosed: async () => {},
+  PodClosedError: class PodClosedError extends Error {},
+}));
 jest.mock('../../../middleware/auth', () => (req, res, next) => {
   req.user = { id: 'user1' };
   req.userId = 'user1';

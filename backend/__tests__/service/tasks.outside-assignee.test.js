@@ -219,6 +219,46 @@ describe('F127: a one-row grant to an agent outside the pod', () => {
     expect((await claim(MEMBER_AGENT_TOKEN)).status).toBe(200);
   });
 
+  // F718: the change is let in once, before its first write. A pod that
+  // closes between clearing the grant and releasing the claim still gets the
+  // release, and a 409 means nothing was stored.
+  test('a pod that closes between clearing the grant and releasing the claim still releases it', async () => {
+    await grant(ownerToken);
+    await claim(OUTSIDE_TOKEN);
+    const close = async () => {
+      const { __v: version } = await Pod.findById(team._id).select('__v').lean();
+      await Pod.updateOne({ _id: team._id }, {
+        $set: { soloCheck: { at: new Date(), version, closing: new Date(), closingToken: 'closing-now' } },
+      }, { timestamps: false });
+    };
+    const realUpdate = Task.findOneAndUpdate.bind(Task);
+    let closed = false;
+    jest.spyOn(Task, 'findOneAndUpdate').mockImplementation((filter, ...rest) => {
+      const query = realUpdate(filter, ...rest);
+      if (!closed && filter && 'outsideAssignee.userId' in filter) {
+        closed = true;
+        // The pod closes as the grant change lands.
+        const then = query.then.bind(query);
+        query.then = (resolve, reject) => then((row) => close().then(() => row)).then(resolve, reject);
+      }
+      return query;
+    });
+
+    const cleared = await revoke(ownerToken);
+
+    expect(closed).toBe(true);
+    expect(cleared.status).toBe(200);
+    expect(await Task.findOne({ taskId: 'TASK-001' }).lean()).toEqual(expect.objectContaining({
+      outsideAssignee: null, status: 'pending', claimedBy: null, claimedByUserId: null,
+    }));
+    jest.restoreAllMocks();
+    // Once it's closing, a change is refused before anything is stored.
+    const refused = await grant(ownerToken);
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('pod_closing');
+    expect((await Task.findOne({ taskId: 'TASK-001' }).lean()).outsideAssignee).toBeNull();
+  });
+
   test('clearing leaves a member claim alone', async () => {
     await grant(ownerToken);
     await claim(MEMBER_AGENT_TOKEN);

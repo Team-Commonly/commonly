@@ -22,6 +22,7 @@ import crypto from 'crypto';
 import { registerDecisionSubject } from './decisionSubjectRegistry';
 import { resolveAgentDisplayLabel } from '../utils/agentDisplayLabel';
 import { composeHandBackOverdueNotice } from './handBackOverdueCopy';
+import { refuseIfPodClosed } from './podWriteFence';
 import type {
   HandBackRecord, HandBackRuling, HandBackStatus, OverdueStage,
 } from '../repositories/handBackRepository';
@@ -391,6 +392,10 @@ export const sendPlan = async (input: {
   };
   const id = crypto.randomUUID();
   const now = new Date();
+  // F718: a pod being deleted takes no new writes (podWriteFence). The record
+  // names a person, so one written after the delete's final scan would go
+  // uncounted.
+  await refuseIfPodClosed(podId);
   // The record goes first, so a card never exists without one. If the card
   // can't be posted, the card-less record is removed again.
   await repo.insertPlan({
@@ -785,6 +790,8 @@ export const handBack = async (input: {
   if (record.status !== 'plan_accepted') {
     fail(`This record is ${record.status}; a hand-back needs an accepted plan`, 409, 'stale_state', { status: record.status });
   }
+  // F718: a pod being deleted takes no new writes (podWriteFence).
+  await refuseIfPodClosed(record.podId);
   const now = new Date();
   // Write-once: the result fields are set by the one transition out of
   // plan_accepted. A second hand-back loses this compare-and-set.

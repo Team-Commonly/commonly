@@ -255,4 +255,33 @@ describe('a decision card raised from a turn answering a thread is top-level (F6
     const wake = events.find((event) => event.type === 'decision.ruled');
     expect(wake.payload.threadRootId).toBe(card.messageId);
   });
+  // F718: a pod being deleted takes no new writes, and a ruling's reply is
+  // one of those writes.
+  it('a ruling whose reply would land while the pod is being deleted is refused, and the card stays open', async () => {
+    const card = await raise();
+    const { __v: version } = await Pod.findById(pod._id).select('__v').lean();
+    await Pod.updateOne({ _id: pod._id }, {
+      $set: { soloCheck: { at: new Date(), version, closing: new Date(), closingToken: 'closing-now' } },
+    }, { timestamps: false });
+    // Refused before the insert, not inserted and taken back.
+    const insert = jest.spyOn(PGMessage, 'create');
+
+    await expect(chooseDecision({
+      decisionId: card.decisionId, callerUserId: String(human._id), value: 'Ship today',
+    })).rejects.toMatchObject({ status: 503, code: 'ruling_not_posted' });
+
+    expect(insert).not.toHaveBeenCalled();
+    insert.mockRestore();
+
+    const { rows } = await pool.query(
+      'SELECT id FROM messages WHERE reply_to_message_id = $1', [Number(card.messageId)],
+    );
+    expect(rows).toEqual([]);
+    // eslint-disable-next-line global-require
+    const DecisionRequest = require('../../models/DecisionRequest');
+    const after = await DecisionRequest.findById(card.decisionId).lean();
+    expect(after.status).toBe('pending');
+    // Released, so someone can rule once the pod is open again.
+    expect(after.rulingLock).toBeUndefined();
+  });
 });

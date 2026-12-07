@@ -7,6 +7,7 @@ import path from 'path';
 import fs from 'fs';
 import { createHash, randomBytes } from 'crypto';
 import { getObjectStore } from '../services/objectStore';
+import { refuseIfPodClosed, PodClosedError } from '../services/podWriteFence';
 import rateLimit from 'express-rate-limit';
 import { SharedRateLimitStore } from '../middleware/sharedRateLimitStore';
 // eslint-disable-next-line global-require
@@ -223,12 +224,17 @@ router.post('/announcement', auth, async (req: AuthReq, res: Res) => {
     const pod = await Pod.findById(podId) as { createdBy?: { toString: () => string }; announcements?: unknown[]; save: () => Promise<void> } | null;
     if (!pod) return res.status(404).json({ message: 'Pod not found' });
     if (pod.createdBy?.toString() !== req.user?.id) return res.status(403).json({ message: 'Only pod owner can create announcements' });
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    await refuseIfPodClosed(podId);
     const announcement = new Announcement({ podId, title, content, createdBy: req.user?.id });
     await announcement.save();
     pod.announcements?.push(announcement._id);
     await pod.save();
     return res.status(201).json(announcement);
   } catch (error) {
+    if (error instanceof PodClosedError) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     console.error('Error creating announcement:', error);
     return res.status(500).json({ message: 'Server error' });
   }
@@ -346,6 +352,8 @@ router.post('/external-link', externalLinkCreateRateLimit, auth, qrCodeUpload, r
     const isOwner = pod.createdBy?.toString() === userId;
     const isMember = pod.members?.some((m) => m.toString() === userId);
     if (!isOwner && !isMember) return res.status(403).json({ message: 'Only pod members can add links' });
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    await refuseIfPodClosed(podId);
     const externalLink = new ExternalLink({ podId, name, type, createdBy: userId });
     let storedKey: string | null = null;
     if (type === 'wechat' && req.file) {
@@ -365,6 +373,9 @@ router.post('/external-link', externalLinkCreateRateLimit, auth, qrCodeUpload, r
     await pod.save();
     return res.status(201).json(externalLink);
   } catch (error) {
+    if (error instanceof PodClosedError) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     console.error('Error creating external link:', error);
     return res.status(500).json({ message: 'Server error' });
   }

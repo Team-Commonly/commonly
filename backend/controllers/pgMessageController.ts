@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { platformAuthoredKind } from '../services/platformAuthoredMessage';
+import { refuseIfPodClosed, PodClosedError } from '../services/podWriteFence';
 
 // eslint-disable-next-line global-require
 const PGPod = require('../models/pg/Pod');
@@ -158,6 +159,9 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
       return;
     }
 
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    await refuseIfPodClosed(podId);
+
     // F655: a bot row posting with a user token is an agent posting; its
     // message records the agent's owner. A person's post records nothing.
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -188,6 +192,10 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
   } catch (err) {
     const e = err as { message?: string; kind?: string };
     console.error('Error in PG createMessage:', e.message);
+    if (err instanceof PodClosedError) {
+      res.status(err.status).json({ msg: err.message, code: err.code });
+      return;
+    }
     if (e.kind === 'ObjectId') {
       res.status(404).json({ msg: 'Pod not found' });
       return;

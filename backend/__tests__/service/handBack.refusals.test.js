@@ -112,6 +112,25 @@ describe('hand-back people rules (ADR-037 §3, §4)', () => {
     expect(String(alice._id)).toBeTruthy();
   });
 
+  // F718: a pod being deleted takes no new writes, and a plan names a person.
+  test('a pod being deleted refuses a plan, and stores no record and no card', async () => {
+    const { alice, bob, claude, pod } = await teamPod();
+    await delivered(pod._id, '601', alice._id);
+    const { __v: version } = await Pod.findById(pod._id).select('__v').lean();
+    await Pod.updateOne({ _id: pod._id }, {
+      $set: { soloCheck: { at: new Date(), version, closing: new Date(), closingToken: 'closing-now' } },
+    }, { timestamps: false });
+
+    const res = await sendPlan(claude.raw, pod._id, {
+      reviewerUserId: String(bob._id), asked: { text: 'Fix it', sourceMessageId: '601' },
+    });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: 'pod_closing' });
+    expect(await DecisionRequest.countDocuments()).toBe(0);
+    expect((await pool.query('SELECT * FROM hand_backs')).rows).toEqual([]);
+  });
+
   test('the installer-owner is refused as reviewer', async () => {
     const { alice, carol, claude, pod } = await teamPod();
     await delivered(pod._id, '511', carol._id);
