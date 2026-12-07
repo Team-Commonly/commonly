@@ -134,12 +134,14 @@ export interface V2HandBackMessageLinks {
 // an agent's post returns) or a `#message-<id>` anchor. A message id is a
 // Postgres serial number, or a 24-hex ObjectId on the Mongo fallback. Anything
 // else ("summary", "standup-notes") is the agent's own words and stays plain
-// text, so a word is never swapped for a link that finds nothing.
+// text, so a word is never swapped for a link that finds nothing. An ObjectId
+// comes back lowercase, the way the transcript writes it, so a ref an agent
+// wrote in capitals still finds its row.
 const MESSAGE_ID = /^(?:\d{1,20}|[a-f0-9]{24})$/i;
 export const changedMessageId = (ref: string): string | null => {
   const trimmed = String(ref || '').trim();
   const id = /^#?message-(.+)$/.exec(trimmed)?.[1] ?? trimmed;
-  return MESSAGE_ID.test(id) ? id : null;
+  return MESSAGE_ID.test(id) ? id.toLowerCase() : null;
 };
 
 // F729: a changed message is a pointer to the pod's own transcript, so it reads
@@ -899,7 +901,10 @@ export const toHandBackView = (
     unverified: record.unverified || null,
     // F729: the label people read, as for the author; the name it was
     // handed to only when the pod has no label for it.
-    nextAgent: nameOf(record.next?.agentUserId) || record.next?.agentName || undefined,
+    // The agent's label, then its install name; a username from `people` only
+    // when the record carries neither.
+    nextAgent: (record.next?.agentUserId ? names[record.next.agentUserId] : '')
+      || record.next?.agentName || nameOf(record.next?.agentUserId) || undefined,
     // Never the runtime agentName when a label is known (agentIdentityService).
     // The label people read; never the runtime name (openclaw, claude-code).
     // Without the agent's user row, a named instance is the next best label.

@@ -4493,18 +4493,25 @@ body.modern-ui.v2-canvas {
 .v2-decision-card__handback-message {
   min-width: 0;
   cursor: pointer;
-  border-radius: 0 6px 6px 0;
+  border-radius: 0 var(--v2-radius-lg) var(--v2-radius-lg) 0;
 }
 .v2-decision-card__handback-message:hover {
   border-left-color: var(--v2-border-strong);
   background: var(--v2-surface-hover);
 }
-.v2-decision-card__handback-message:focus-visible { outline: none; box-shadow: var(--v2-focus-ring); }
+/* The card's quote carries .v2-msg__quote, so in the thread it must outrank
+   `.v2-thread .v2-msg__quote:focus-visible` to show the ring. The transparent
+   outline is what forced-colors mode paints, since it drops box-shadow. */
+.v2-decision-card__handback-message:focus-visible,
+.v2-thread .v2-msg__quote.v2-decision-card__handback-message:focus-visible {
+  outline: 2px solid transparent;
+  box-shadow: var(--v2-focus-ring);
+}
 .v2-decision-card__handback-note {
   display: block;
   margin: -2px 0 4px 13px;
   color: var(--v2-text-secondary);
-  font-size: 12px;
+  font-size: var(--v2-fs-meta);
 }
 /* F687: "<agent> for <owner>", the redo mark, and the chain of attempts. */
 .v2-decision-card__handback-for,

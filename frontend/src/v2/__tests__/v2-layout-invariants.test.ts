@@ -1109,7 +1109,35 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     // F729: a changed message's quote shrinks with the card, and a keyboard
     // user can see which quote is focused.
     expect(ruleBody(v2, '.v2-decision-card__handback-message')).toContain('min-width: 0');
-    expect(ruleBody(v2, '.v2-decision-card__handback-message:focus-visible')).toContain('box-shadow: var(--v2-focus-ring)');
+    // The quote also carries .v2-msg__quote, so in the thread the thread
+    // quote's focus rule competes with the card's. Every quote focus rule in
+    // both sheets is weighed, and the card's ring must outrank each one. Its
+    // transparent outline is what forced-colors mode paints.
+    const focusRules = (css: string): Array<{ selector: string; body: string }> => {
+      const rules: Array<{ selector: string; body: string }> = [];
+      const bare = css.replace(/\/\*[\s\S]*?\*\//g, '');
+      const pattern = /([^{};]+)\{([^{}]*)\}/g;
+      let match = pattern.exec(bare);
+      while (match) {
+        const body = match[2];
+        match[1].split(',').map((part) => part.trim())
+          .filter((selector) => selector.endsWith(':focus-visible'))
+          .forEach((selector) => rules.push({ selector, body }));
+        match = pattern.exec(bare);
+      }
+      return rules;
+    };
+    const weight = (selector: string): number => (selector.match(/#[\w-]+/g) || []).length * 100
+      + (selector.match(/\.[\w-]+|:(?!:)[\w-]+|\[[^\]]*\]/g) || []).length;
+    const quoteFocus = [...focusRules(v2), ...focusRules(read('../chat/chat-message.css'))];
+    const cardFocus = quoteFocus.filter(({ selector }) => selector.includes('.v2-decision-card__handback-message'));
+    const rivals = quoteFocus.filter(({ selector }) => selector.includes('.v2-msg__quote')
+      && !selector.includes('.v2-decision-card__handback-message'));
+    expect(rivals.map(({ selector }) => selector)).toContain('.v2-thread .v2-msg__quote:focus-visible');
+    const strongest = cardFocus.reduce((best, rule) => (weight(rule.selector) > weight(best.selector) ? rule : best));
+    rivals.forEach(({ selector }) => expect(weight(strongest.selector)).toBeGreaterThan(weight(selector)));
+    expect(strongest.body).toContain('box-shadow: var(--v2-focus-ring)');
+    expect(strongest.body).toContain('outline: 2px solid transparent');
     expect(thread).toContain("loadDecisionPages<T>(");
     expect(thread).toContain("'/api/activity/decision-queue'");
     expect(thread).toContain("'/api/activity/decision-history'");

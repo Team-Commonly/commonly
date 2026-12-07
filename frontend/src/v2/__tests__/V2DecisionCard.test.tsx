@@ -689,7 +689,8 @@ describe('V2DecisionCard', () => {
       expect(changedMessageId(' #message-41 ')).toBe('41');
       expect(changedMessageId('message-41')).toBe('41');
       expect(changedMessageId('64b7f0c2e4b0a1d2c3e4f5a6')).toBe('64b7f0c2e4b0a1d2c3e4f5a6');
-      expect(changedMessageId('#message-64B7F0C2E4B0A1D2C3E4F5A6')).toBe('64B7F0C2E4B0A1D2C3E4F5A6');
+      // An ObjectId in capitals comes back lowercase, as the transcript keys it.
+      expect(changedMessageId('#message-64B7F0C2E4B0A1D2C3E4F5A6')).toBe('64b7f0c2e4b0a1d2c3e4f5a6');
       // Words and slugs an agent might write are not ids.
       expect(changedMessageId('summary')).toBeNull();
       expect(changedMessageId('standup-notes')).toBeNull();
@@ -709,6 +710,9 @@ describe('V2DecisionCard', () => {
       expect(withLabel.nextAgent).toBe('Reviewer');
       const withoutLabel = toHandBackView(handed, {}, 'result', { byId: new Map([[handed.id, handed]]), names });
       expect(withoutLabel.nextAgent).toBe('codex');
+      // A username in `people` never outranks the install name.
+      const withHandle = toHandBackView(handed, { 'agent-codex': 'codex-bot' }, 'result', { byId: new Map([[handed.id, handed]]), names });
+      expect(withHandle.nextAgent).toBe('codex');
     });
   });
 });
