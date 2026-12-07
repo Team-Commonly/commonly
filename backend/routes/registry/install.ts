@@ -934,6 +934,10 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
           : true;
         if (!iconRefused) avatarSeed = templateIcon;
       }
+      // The description names a NEW identity only. An existing one keeps its
+      // own (F739): one pod's install never rewrites the agent's card on every
+      // pod. The hosted config above still takes it; the card changes through
+      // the agent's own description edit (setAgentDescription).
       agentUser = await AgentIdentityService.getOrCreateAgentUser(agent.agentName, {
         instanceId: normalizedInstanceId,
         podId: pod._id,
