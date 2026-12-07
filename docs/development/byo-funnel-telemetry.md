@@ -25,8 +25,8 @@ reads them back to keep the card away on every device. The
 `invite-card-dismissed` row in `byo_telemetry` is still gated.
 
 Rows the server writes as it does the work aren't browser steps and aren't
-gated: `seat-registered`, `daemon-registered`, the connection marks, and the
-run-stopped rows the CLI reports.
+gated: `seat-registered`, `first-listen`, `daemon-registered`, the connection
+marks, `verifiedAt`, and the run-stopped rows the CLI reports.
 
 **From F750's deploy, every browser-step count here is a floor.** A count
 across that date mixes two populations. Before it, every signed-in person was
