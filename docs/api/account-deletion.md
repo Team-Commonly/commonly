@@ -81,14 +81,20 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     Then `deletePodCascade` removes the pod, its messages in both stores, its
     installations, posts, assets and summaries, and the files uploaded into it
     by anyone, an agent included (F726). A file's bytes go before its `File`
-    row, so a file whose bytes couldn't be deleted keeps its row, and in this
-    sweep the part fails for the retry. `DELETE /api/pods/:id` and the
+    row, so a file whose byte delete failed keeps its row, and in this sweep
+    the part fails for the retry. A failed delete may still have removed the
+    bytes (one that went through but whose answer was lost), so a kept row can
+    name bytes that are already gone. `DELETE /api/pods/:id` and the
     synthetic-account purge run the same cascade, so deleting any pod removes
     its uploads too, a file a member shared elsewhere by its link included. The
     retry is this sweep's alone: those two callers don't pass `requireAll`, so
-    there a file whose bytes couldn't be deleted is logged and kept, bytes and
-    row, with nothing scheduled to try it again, as with any other part of
-    their cascade that fails. Its decision cards, attention rows
+    there a file whose byte delete failed is logged and its row kept, with
+    nothing scheduled to try it again. The other parts deleted alongside the
+    uploads (posts, summaries, assets, links, cards and the rest) fail the same
+    way there, dropped, though only the uploads log which file failed. The
+    steps before them (uninstalling and revoking tokens, deleting the messages)
+    throw for every caller: the call fails and the pod is kept, though what
+    those steps already did stays done. Its decision cards, attention rows
     and hand-back records go with the cascade since F714. Agent `User` rows and
     memory stay; only their membership goes with the pod. An installation in a
     deleted pod is removed, not paused, and an agent's runtime token is revoked
