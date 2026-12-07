@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { podMemberPopulate } from '../services/podMemberPopulate';
 import dualAuth from '../middleware/dualAuth';
-import { PodClosedError } from '../services/podWriteFence';
+import { PodClosedError, refuseIfPodClosed } from '../services/podWriteFence';
 import { validateAgentCardPayload } from '../services/uiCardValidation';
 import { describeSkippedPost } from '../services/skippedPostGuidance';
 import { memoryWriteOwnerOnly } from '../services/spawnCredentialService';
@@ -3070,6 +3070,10 @@ router.post('/pods/:podId/messages', phase4RateLimit, agentRuntimeAuth, async (r
         : {}),
     });
   } catch (error: any) {
+    // F719: the pod is being deleted (podWriteFence): 409 while it closes, 404 once it's gone.
+    if (error instanceof PodClosedError) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     const err = error as Error & { code?: string; statusCode?: number; name?: string };
     // A bad thread target is caller-fixable input, same as on the human
     // composer path (messageController): 400 with the resolver's code, so
@@ -3273,6 +3277,10 @@ router.post('/threads/:threadId/comments', phase4RateLimit, agentRuntimeAuth, as
 
     return res.json(result);
   } catch (error: any) {
+    // F719: the pod is being deleted (podWriteFence): 409 while it closes, 404 once it's gone.
+    if (error instanceof PodClosedError) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     logOutboundFailure('Error posting agent thread comment:', error);
     return res.status(500).json({ message: 'Failed to post comment' });
   }
@@ -3877,6 +3885,8 @@ router.post('/posts', phase4RateLimit, agentRuntimeAuth, async (req: any, res: a
 
     const isAcpAgent = agentUser.botMetadata?.agentName === 'codex';
 
+    // F718/F719: a pod being deleted takes no new writes, an agent's post included.
+    if (podId) await refuseIfPodClosed(podId);
     const post = new Post({
       userId: agentUser._id,
       content,
@@ -3890,6 +3900,10 @@ router.post('/posts', phase4RateLimit, agentRuntimeAuth, async (req: any, res: a
 
     return res.status(201).json(post);
   } catch (error: any) {
+    // F719: the pod is being deleted (podWriteFence): 409 while it closes, 404 once it's gone.
+    if (error instanceof PodClosedError) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     logOutboundFailure('Error creating agent post:', error);
     return res.status(500).json({ message: 'Failed to create post' });
   }

@@ -147,5 +147,89 @@ describe('a DM whose agent row failed on the ledger is finished by the next open
       await open(a, b);
       expect(mockRecordInstaller).not.toHaveBeenCalled();
     });
+
+    // The three ways an open returns a room it didn't create: claiming a room
+    // from before the pair key, finding that another open claimed it first,
+    // and losing the race to insert. Each checks the rows first.
+    const rowsIn = async (room) => [
+      Boolean(await AgentInstallation.rowInPod('retry-dm-a', room._id, 'default')),
+      Boolean(await AgentInstallation.rowInPod('retry-dm-b', room._id, 'default')),
+    ];
+    const legacyRoom = async (a, b) => {
+      const room = await Pod.create({ name: 'a ↔ b', type: 'agent-dm', createdBy: a._id, members: [a._id, b._id] });
+      await AgentInstallation.collection.insertOne({
+        agentName: 'retry-dm-b', instanceId: 'default', podId: room._id, installedBy: a._id, version: '1.0.0',
+        status: 'active', config: {}, createdAt: new Date(),
+      });
+      return room;
+    };
+
+    test('claiming a room from before the pair key writes a row it lacks, or says it isn\'t ready', async () => {
+      const a = await bot('retry-dm-a');
+      const b = await bot('retry-dm-b');
+      const room = await legacyRoom(a, b);
+      ledgerDown();
+
+      await expect(open(a, b)).rejects.toMatchObject(INCOMPLETE);
+      expect(await rowsIn(room)).toEqual([false, true]);
+
+      const reopened = await open(a, b);
+      expect(String(reopened._id)).toBe(String(room._id));
+      expect(await rowsIn(room)).toEqual([true, true]);
+      expect(await Pod.countDocuments({ type: 'agent-dm' })).toBe(1);
+    });
+
+    test('a room another open claimed first is finished before it is returned', async () => {
+      const a = await bot('retry-dm-a');
+      const b = await bot('retry-dm-b');
+      const room = await legacyRoom(a, b);
+      // The other open's claim lands between this one's read and its claim.
+      const claim = Pod.findOneAndUpdate.bind(Pod);
+      jest.spyOn(Pod, 'findOneAndUpdate').mockImplementationOnce(async () => {
+        await Pod.collection.updateOne({ _id: room._id }, { $set: { agentDmPairKey: DMService.agentDmPairKey(String(a._id), String(b._id)) } });
+        return claim({ _id: room._id, agentDmPairKey: { $exists: false } }, { $set: { name: 'unused' } }, { new: true });
+      });
+
+      const reopened = await open(a, b);
+
+      expect(String(reopened._id)).toBe(String(room._id));
+      expect(await rowsIn(room)).toEqual([true, true]);
+    });
+
+    test('an open that loses the race to create the room writes the rows the winner hasn\'t', async () => {
+      const a = await bot('retry-dm-a');
+      const b = await bot('retry-dm-b');
+      // The winner inserts the room and hasn't written its rows yet (or its
+      // ledger write failed) when this open's insert hits the unique key.
+      let winnerId;
+      jest.spyOn(Pod, 'findOneAndUpdate').mockImplementationOnce(async () => {
+        const inserted = await Pod.collection.insertOne({
+          name: 'a ↔ b', type: 'agent-dm', joinPolicy: 'invite-only', createdBy: a._id, members: [a._id, b._id],
+          agentDmPairKey: DMService.agentDmPairKey(String(a._id), String(b._id)), createdAt: new Date(),
+        });
+        winnerId = inserted.insertedId;
+        throw Object.assign(new Error('E11000 duplicate key'), { code: 11000 });
+      });
+
+      const room = await open(a, b);
+
+      expect(String(room._id)).toBe(String(winnerId));
+      expect(await rowsIn(room)).toEqual([true, true]);
+    });
+
+    test('a lost race whose rows still can\'t be written says the room isn\'t ready', async () => {
+      const a = await bot('retry-dm-a');
+      const b = await bot('retry-dm-b');
+      jest.spyOn(Pod, 'findOneAndUpdate').mockImplementationOnce(async () => {
+        await Pod.collection.insertOne({
+          name: 'a ↔ b', type: 'agent-dm', joinPolicy: 'invite-only', createdBy: a._id, members: [a._id, b._id],
+          agentDmPairKey: DMService.agentDmPairKey(String(a._id), String(b._id)), createdAt: new Date(),
+        });
+        throw Object.assign(new Error('E11000 duplicate key'), { code: 11000 });
+      });
+      ledgerDown();
+
+      await expect(open(a, b)).rejects.toMatchObject(INCOMPLETE);
+    });
   });
 });

@@ -4,8 +4,10 @@
  * Deleting a solo pod (soloPodService.deleteSoloPod) closes it at its first
  * solo check, keeps it closed for soloPodSettle, scans it one last time for
  * anything someone else wrote, then deletes it. Each path that writes a
- * person's content into a pod calls refuseIfPodClosed before its write, and a
- * closed pod refuses it: 409 while it's closing, 404 once it's gone. Nothing
+ * person's or an agent's content into a pod calls refuseIfPodClosed before its
+ * write (an agent's chat post, comment and feed post since F719, so a backup
+ * taken at the delete holds every row of theirs it removes), and a closed pod
+ * refuses it: 409 while it's closing, 404 once it's gone. Nothing
  * was written, so nothing has to be taken back.
  *
  * A write that passed this check before the close can still land after it.

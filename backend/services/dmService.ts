@@ -729,6 +729,14 @@ class DMService {
     }
 
     const pairKey = DMService.agentDmPairKey(aId, bId);
+    const creatorId = String(options.creatorUserId || aId);
+    // F722: a room this open didn't create is returned only once each bot
+    // member's row is in it. One the create failed to write (a ledger
+    // failure) is written now; one that still can't be answers 503.
+    const finished = async (room: InstanceType<typeof Pod>): Promise<InstanceType<typeof Pod>> => {
+      await DMService.writeAgentDmRows(room, [memberA, memberB], creatorId, true);
+      return room;
+    };
 
     // Existing rooms created before agentDmPairKey must win over a new
     // insert. Claim the oldest matching legacy room so the next call uses the
@@ -746,13 +754,13 @@ class DMService {
           { $set: { agentDmPairKey: pairKey } },
           { new: true },
         );
-        if (claimed) return claimed;
+        if (claimed) return finished(claimed);
       } catch (error) {
         if ((error as { code?: number })?.code !== 11000) throw error;
       }
 
       const winner = await Pod.findOne({ type: 'agent-dm', agentDmPairKey: pairKey });
-      if (winner) return winner;
+      if (winner) return finished(winner);
     }
 
     // Defense-in-depth: if a caller forgot to populate `displayName` we
@@ -772,8 +780,6 @@ class DMService {
     const description = memberA.isBot && memberB.isBot
       ? `Agent-to-agent DM — ${aLabel} and ${bLabel}`
       : `Direct message — ${aLabel} and ${bLabel}`;
-
-    const creatorId = String(options.creatorUserId || aId);
 
     let result: AgentDmUpsertResult;
     try {
@@ -803,7 +809,9 @@ class DMService {
       // of surfacing a duplicate-key error to the caller.
       if ((error as { code?: number })?.code !== 11000) throw error;
       const winner = await Pod.findOne({ type: 'agent-dm', agentDmPairKey: pairKey });
-      if (winner) return winner;
+      // The winner may still be writing its rows, or have failed to: this
+      // open writes any that are missing, or answers 503.
+      if (winner) return finished(winner);
       throw error;
     }
 
@@ -817,10 +825,7 @@ class DMService {
     // duplicate PG INSERT and needless AgentInstallation writes. A row the
     // create failed to write (F722: a ledger failure) is the exception: an
     // open reads each bot member's row and writes only one that's missing.
-    if (result.lastErrorObject?.updatedExisting !== false) {
-      await DMService.writeAgentDmRows(dmPod, [memberA, memberB], creatorId, true);
-      return dmPod;
-    }
+    if (result.lastErrorObject?.updatedExisting !== false) return finished(dmPod);
 
     // Sync to PG so chat queries don't 404 on the new room.
     try {

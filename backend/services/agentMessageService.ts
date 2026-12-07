@@ -1870,6 +1870,16 @@ class AgentMessageService {
       }
     }
 
+    // F718/F719: a pod being deleted takes no new writes, an agent's included
+    // (podWriteFence). Every post into this pod passes here, before its
+    // duplicate check reads anything. Above, the error routes write only to
+    // the owner's admin DM, and an agent's join moves the pod's version, which
+    // opens it and stops the delete. So a deleted pod's backup holds every
+    // message the delete removes.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    const { refuseIfPodClosed } = require('./podWriteFence');
+    await refuseIfPodClosed(podId);
+
     const dedupePod = sourcePod || (await Pod.findById(podId).select('type').lean() as { type?: string } | null);
     const isAgentAdminPod = dedupePod?.type === 'agent-admin';
     if (!isAgentAdminPod) {

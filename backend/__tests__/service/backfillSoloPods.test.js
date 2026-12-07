@@ -35,6 +35,10 @@ const {
 const { memoryVerdict } = require('../../services/agentMemoryRetention');
 const { soloPodSettle } = require('../../services/soloPodService');
 const { recordInstaller } = require('../../repositories/agentInstallerRepository');
+const AgentMessageService = require('../../services/agentMessageService');
+const AgentThreadService = require('../../services/agentThreadService');
+const AgentIdentityService = require('../../services/agentIdentityService');
+const Post = require('../../models/Post');
 
 describe('backfill of the pods earlier deletions left (F719)', () => {
   let seq = 0;
@@ -537,8 +541,9 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
     });
 
     test('a row an agent writes after the pod closed is in the copy, because the copy is taken at the delete', async () => {
-      // The plan, and the first --apply's close, come before this write. An
-      // agent's post isn't fenced by the close, and doesn't make the pod shared.
+      // The plan, and the first --apply's close, come before this write: one
+      // already under way when the pod closed, which the wait lets land. An
+      // agent's post doesn't make the pod shared.
       soloPodSettle.ms = SETTLE;
       const { planPath, backupDir, workspace, scout } = await ready();
       jest.spyOn(console, 'log').mockImplementation(() => {});
@@ -556,6 +561,50 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       const [copy] = copiesIn(backupDir);
       expect(JSON.parse(copy.text).pg.messages.map((row) => row.content).sort())
         .toEqual(['hello', 'written during the wait']);
+    });
+
+    // CodeRabbit on #4480: the copy reads one store after another, so a row
+    // written after its store was read would go with the pod uncopied. The
+    // close refuses every write into the pod, an agent's included, until the
+    // delete is done, so that row is never written.
+    test('an agent post that comes after the copy read the messages is refused, so the delete loses nothing', async () => {
+      // The deleted person's agent is still a member and still running.
+      const ada = await person();
+      const lateAgent = await AgentIdentityService.getOrCreateAgentUser('late-agent', { instanceId: 'default' });
+      const workspace = await pod(ada, [ada, lateAgent]);
+      await say(workspace, ada);
+      const thread = await Post.create({ userId: ada._id, content: 'a post', podId: workspace._id });
+      await deletedEarlier(ada);
+      const { planPath, backupDir } = await frozen();
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const realQuery = mockPg.query.bind(mockPg);
+      let late = null;
+      jest.spyOn(mockPg, 'query').mockImplementation(async (sql, params) => {
+        const result = await realQuery(sql, params);
+        // The copy has read every Mongo store and now the messages.
+        if (!late && /^SELECT \* FROM messages WHERE pod_id = \$1$/.test(sql)) {
+          const attempt = (write) => write().then(() => 'written', (error) => error);
+          late = {};
+          late.message = await attempt(() => AgentMessageService.postMessage({
+            agentName: 'late-agent', podId: String(workspace._id), content: 'after the copy',
+          }));
+          late.comment = await attempt(() => AgentThreadService.postComment({
+            agentName: 'late-agent', threadId: String(thread._id), content: 'a comment after the copy',
+          }));
+        }
+        return result;
+      });
+
+      expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ deleted: 1, backups: 1 });
+
+      expect(late.message).toMatchObject({ code: 'pod_closing', status: 409 });
+      expect(late.comment).toMatchObject({ code: 'pod_closing', status: 409 });
+      const copy = JSON.parse(copiesIn(backupDir)[0].text);
+      expect(copy.pg.messages.map((row) => row.content)).toEqual(['hello']);
+      expect(copy.mongo.Post.map((row) => row.comments.length)).toEqual([0]);
+      expect((await realQuery('SELECT 1 FROM messages WHERE content = $1', ['after the copy'])).rows).toHaveLength(0);
+      expect(await Post.countDocuments({ _id: thread._id })).toBe(0);
     });
 
     test('a pod whose copy can\'t be written isn\'t deleted, and the next run copies and deletes it', async () => {
