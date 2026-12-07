@@ -76,9 +76,11 @@ export const recordRuntimeObservation = async (req: Request, res: Response): Pro
  * report wins, and so does a report for another pod.
  *
  * A stored record for this pod from another installation row is replaced only
- * once that row's consent no longer stands. That is for good: a grant never
- * comes back, and a pod holds one row per agent. While it stands, that row is
- * the one now installed, so this report's row was replaced and the report is
+ * once that row's consent can never stand again: the row is gone, uninstalled
+ * (a return resets consent), or under another grant. A grant never comes back,
+ * and a pod holds one row per agent. A paused, failed or stale row can be set
+ * active again with its grant, so it still counts. While it does, that row is
+ * the one installed, so this report's row was replaced and the report is
  * refused.
  */
 const recordWorkReport = async (
@@ -150,8 +152,9 @@ const recordWorkReport = async (
       let replaceable: unknown = null;
       if (stored && otherRow(stored)) {
         // eslint-disable-next-line no-await-in-loop
+        // Not only active: install() sets a paused row active again, consent kept.
         const stands = await AgentInstallation.exists({
-          _id: stored.installationId, status: 'active', 'workSharing.grantId': stored.grantId ?? null,
+          _id: stored.installationId, status: { $ne: 'uninstalled' }, 'workSharing.grantId': stored.grantId ?? null,
         });
         if (stands) return false;
         replaceable = stored.writeId ?? null;

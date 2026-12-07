@@ -647,6 +647,36 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect((await workOf(bob, pod, claude)).paths).toEqual(['src/new-row.ts']);
     });
 
+    // The new row is paused after its report; install() can set it active
+    // again with the same grant, so its record still stands against the old
+    // row's late report.
+    test('a delayed report from a deleted row never replaces the record of a new row that is paused', async () => {
+      const crew = await team();
+      const { alice, bob, claude, pod } = crew;
+      await share(alice, claude, pod, 'files');
+      const real = agentWorkState.workSharingForReport;
+      let calls = 0;
+      jest.spyOn(agentWorkState, 'workSharingForReport').mockImplementation(async (...args) => {
+        calls += 1;
+        const read = await real(...args);
+        if (calls === 1) {
+          await replaceRow(crew);
+          await AgentInstallation.updateOne({ podId: pod._id }, { $set: { status: 'paused' } });
+        }
+        return read;
+      });
+      let res;
+      try {
+        res = await report(claude, pod, tree(['src/old-row.ts']));
+      } finally {
+        jest.restoreAllMocks();
+      }
+
+      expect(res.body).toEqual({ recorded: false });
+      await AgentInstallation.updateOne({ podId: pod._id }, { $set: { status: 'active' } });
+      expect((await workOf(bob, pod, claude)).paths).toEqual(['src/new-row.ts']);
+    });
+
     // The new row's record lands after the old row's report looked at the
     // stored record and before its write: the write itself keeps it.
     test('a report from a deleted row that looked before the new row\'s record landed still leaves it', async () => {

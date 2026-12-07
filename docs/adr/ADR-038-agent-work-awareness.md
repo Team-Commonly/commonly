@@ -412,8 +412,10 @@ What the code settles that the sections above leave to it:
     report for another pod: consents in different pods aren't ordered, and the latest report wins
     (§7).
   - A stored record for the same pod from another installation row is replaced only once that row's
-    consent no longer stands (the row is gone, uninstalled, or under another grant). That is for
-    good, since a grant never comes back, and a pod holds one row per agent. While it stands, that
+    consent can never stand again (the row is gone, uninstalled, or under another grant). That is for
+    good, since a grant never comes back, a return from uninstalled resets consent, and a pod holds
+    one row per agent. A paused, failed or stale row can be set active again with its grant, so it
+    still counts. While it stands, that
     row is the one installed now, so this report's row was replaced and the report is refused. The
     write itself keeps any other row's record except the one found not standing, so a record that
     lands in between is looked at again.
