@@ -59,7 +59,7 @@ import { deliverSeatCredential, withholdRuntimeCredential } from '../mcp-credent
 import { prepareMcpSpawn } from '../mcp-home.js';
 import { resolveOnPath } from '../resolve-on-path.js';
 import {
-  adapterFailure, MIN_CREDENTIAL_LENGTH, redactKnownCredentials, spawnCredentials,
+  adapterFailure, redactKnownCredentials, spawnCredentials,
 } from '../upstream-refusal.js';
 import { observeSpawn } from '../runtime-observation.js';
 
@@ -228,9 +228,7 @@ const runTurn = async ({
   // beside it (upstream-refusal.js, rule 2). Plain `[redacted]` would read
   // as clean text and keep that copy.
   const stderrMarker = `[redacted ${randomUUID()}]`;
-  const markCredentials = (text) => credentials.reduce((out, value) => (
-    typeof value === 'string' && value.length >= MIN_CREDENTIAL_LENGTH ? out.split(value).join(stderrMarker) : out
-  ), text);
+  const markCredentials = (text) => redactKnownCredentials(text, credentials, { marker: stderrMarker });
   const stderrKeep = STDERR_TAIL_CHARS + Math.max(0, ...credentials.map((value) => String(value).length));
   child.stderr?.on('data', (chunk) => {
     stderr = markCredentials(stderr + String(chunk)).slice(-stderrKeep);

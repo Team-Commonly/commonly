@@ -104,7 +104,9 @@ import {
   probeWhp, startMicrovmTurn, stopOrphanSeatMsb, withSeatLock, writeMicrovmTurn,
 } from '../sandbox/microsandbox.js';
 import { MCP_BRIDGE_SECRET_ENV } from '../sandbox/microsandbox-mcp-bridge.js';
-import { adapterFailure, redactKnownCredentials, spawnCredentials } from '../upstream-refusal.js';
+import {
+  adapterFailure, redactKnownCredentials, redactKnownCredentialsCapped, spawnCredentials,
+} from '../upstream-refusal.js';
 import { publicSeatWithheldTools } from '../public-withheld-tools.js';
 import { startProviderProxy } from '../provider-proxy.js';
 import { resolveLaunch, resolveMcpCommand, resolveWindowsCommandWithReason } from '../windows-command.js';
@@ -1811,10 +1813,10 @@ export const prepareMicrovmCodexHome = async (home, ctx) => {
 // folder on the way checked again (the guest could write them during the turn).
 // `beforeStep(step)` runs before each host step and throws once the seat
 // lock's deadline has passed, so no step starts after it.
-// The reply is scrubbed of the values the turn was handed before it is cut
-// to the cap (F717): a key the cut ran through couldn't be matched after,
-// and its first part would post. So the read runs past the cap by the
-// longest credential, and any key that starts before the cap is whole in it.
+// The reply is scrubbed of the values the turn was handed as it is cut to
+// the cap (F717): the read runs past the cap by the longest credential, so
+// any key that starts before the cap is whole in it, and nothing from the
+// cap on is kept (redactKnownCredentialsCapped).
 const readMicrovmReply = async (home, name, beforeStep = () => {}, credentials = []) => {
   beforeStep('checking the replies folder');
   const replies = await ensureGuestDir(home, [GUEST_REPLIES_NAME]);
@@ -1822,11 +1824,9 @@ const readMicrovmReply = async (home, name, beforeStep = () => {}, credentials =
   const overlap = Math.max(0, ...credentials.map((value) => Buffer.byteLength(String(value))));
   const read = await readGuestFile(replies, name, { maxBytes: MICROVM_REPLY_MAX_BYTES + overlap });
   if (!read) return '';
-  const truncated = read.truncated || Buffer.byteLength(read.text) > MICROVM_REPLY_MAX_BYTES;
-  let text = redactKnownCredentials(read.text, credentials);
-  if (truncated) text = Buffer.from(text).subarray(0, MICROVM_REPLY_MAX_BYTES).toString('utf8');
-  text = text.trim();
-  return truncated ? `${text}\n\n[reply truncated at ${MICROVM_REPLY_MAX_BYTES / 1024} KB]` : text;
+  const { text, cut } = redactKnownCredentialsCapped(Buffer.from(read.text), credentials, { maxBytes: MICROVM_REPLY_MAX_BYTES });
+  const reply = text.trim();
+  return cut || read.truncated ? `${reply}\n\n[reply truncated at ${MICROVM_REPLY_MAX_BYTES / 1024} KB]` : reply;
 };
 
 // After the turn: the reply and this turn's config.toml (it names the turn's

@@ -17,6 +17,7 @@ const {
   keptRefusalDetail,
   readUpstreamRefusal,
   redactKnownCredentials,
+  redactKnownCredentialsCapped,
   spawnCredentials,
   statusFromError,
 } = await import('../src/lib/upstream-refusal.js');
@@ -193,6 +194,62 @@ describe('redactKnownCredentials and spawnCredentials', () => {
     expect(redactKnownCredentials(`token ${KEY} here`, [KEY])).toBe('token [redacted] here');
     expect(redactKnownCredentials('the number 12 appears', ['12'])).toBe('the number 12 appears');
     expect(redactKnownCredentials('untouched', [null, undefined, 7])).toBe('untouched');
+  });
+
+  test('a value inside another, or two that overlap, leave no part of either, in either order', () => {
+    const inner = 'proxy-token-1234';
+    const outer = `route-key-${inner}-tail`;
+    for (const list of [[inner, outer], [outer, inner]]) {
+      expect(redactKnownCredentials(`a ${outer} b ${inner} c`, list)).toBe('a [redacted] b [redacted] c');
+    }
+    const left = 'AAAAAAAABBBB';
+    const right = 'BBBBCCCCCCCC';
+    for (const list of [[left, right], [right, left]]) {
+      expect(redactKnownCredentials(`x AAAAAAAABBBBCCCCCCCC y`, list)).toBe('x [redacted] y');
+    }
+    expect(redactKnownCredentials(`k ${KEY}`, [KEY], { marker: '[gone]' })).toBe('k [gone]');
+  });
+
+  describe('redactKnownCredentialsCapped', () => {
+    // A key that doesn't overlap itself, so two copies are two runs.
+    const K = `sk-${'0123456789'.repeat(6)}x`;
+    const capped = (text, maxBytes, credentials = [K]) => {
+      const longest = Math.max(...credentials.map((value) => Buffer.byteLength(value)));
+      // The adapter reads at most the cap plus the longest credential.
+      return redactKnownCredentialsCapped(Buffer.from(text).subarray(0, maxBytes + longest), credentials, { maxBytes });
+    };
+
+    test('a key cut by the end of the read leaves no part, however much the runs before it shrank', () => {
+      const M = 1000;
+      const out = capped(`${K}${K}${'a'.repeat(M - 127)}${K}${'z'.repeat(100)}`, M);
+      expect(out.cut).toBe(true);
+      expect(out.text).not.toContain('sk-');
+      expect(out.text).not.toContain('0123');
+      expect(out.text).toBe(`[redacted][redacted]${'a'.repeat(M - 128)}`);
+    });
+
+    test('a key across the cap is redacted whole, and nothing after the cap is kept', () => {
+      const M = 1000;
+      const out = capped(`${'a'.repeat(M - 10)}${K}${'z'.repeat(100)}`, M);
+      expect(out).toEqual({ text: `${'a'.repeat(M - 10)}[redacted]`, cut: true });
+    });
+
+    test('markers count toward the cap, so a reply of short keys that grows past it is cut', () => {
+      const short = 'eightch8';
+      const out = capped(short.repeat(100), 800, [short]);
+      expect(out.cut).toBe(true);
+      expect(Buffer.byteLength(out.text)).toBeLessThanOrEqual(800);
+      expect(out.text).toBe('[redacted]'.repeat(80));
+    });
+
+    test('a reply under the cap comes back whole and uncut', () => {
+      expect(capped(`hi ${K} there`, 1000)).toEqual({ text: 'hi [redacted] there', cut: false });
+    });
+
+    test('a cut backs off to a character boundary', () => {
+      const out = capped(`${'a'.repeat(9)}€€`, 11, [K]);
+      expect(out).toEqual({ text: 'a'.repeat(9), cut: true });
+    });
   });
 
   test('the spawn credential list is the seat token plus the declared provider keys, and nothing guessed', () => {

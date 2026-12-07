@@ -546,7 +546,13 @@ describe('acp adapter: a turn', () => {
   test('a reply that echoes a passed-through key or the seat token posts with them redacted', async () => {
     const secret = 'pk-live-SECRET-provider-value-0123456789-and-then-some-more-characters';
     const turn = await runTurn({
-      steps: [{ chunk: `key ${secret}, ` }, { chunk: `token ${TOKEN}.` }, { stop: 'end_turn' }],
+      // One copy of the key is split across two updates, so redacting each
+      // update on its own would leave both halves.
+      steps: [
+        { chunk: `key ${secret}, split key ${secret.slice(0, 24)}` },
+        { chunk: `${secret.slice(24)}, token ${TOKEN}.` },
+        { stop: 'end_turn' },
+      ],
     }, {
       env: { PATH: process.env.PATH, HOME: root, FAKE_PROVIDER_KEY: secret },
       environment: {
@@ -555,7 +561,7 @@ describe('acp adapter: a turn', () => {
       },
     });
     expect(turn.failure).toBeUndefined();
-    expect(turn.result.text).toBe('key [redacted], token [redacted].');
+    expect(turn.result.text).toBe('key [redacted], split key [redacted], token [redacted].');
     expectNoLeftovers(turn);
   });
 
