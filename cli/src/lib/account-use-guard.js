@@ -44,22 +44,23 @@ const argvName = (part) => String(part).split(/[\\/]/).pop().replace(/\.(?:exe|c
 
 // Launcher flags that take no value in any launcher above, so the word after
 // one is still the program it starts. Any other flag may take that word as its
-// value (`node --require x.js main.js` runs main.js), so past one the program
-// is unknown.
+// value (`node --require x.js main.js` runs main.js) or mean no program follows
+// at all (`node --eval=... gemini` runs the expression), so past one the
+// program is unknown.
 const LAUNCHER_BARE_FLAGS = new Set(['-y', '--yes', '-q', '--quiet', '--silent']);
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 // The program a launcher starts, or null when its argv doesn't say for sure.
-// Skipped on the way: a flag that takes no value, a flag carrying its own
-// (`--package=x`), and for `env` alone an assignment (`NAME=value`). `--` ends
-// the flags.
+// Only these are skipped on the way: the flags above, and for `env` alone an
+// assignment (`NAME=value`). `--` ends the flags. Every other flag, a value
+// inline or not, leaves the program unknown. This only names the agent in the
+// seat's own lines; the owner-only rule never reads it.
 const launcherTarget = (launcher, args) => {
   for (let i = 0; i < args.length; i += 1) {
     const part = args[i];
     if (typeof part !== 'string') return null;
     if (part === '--') return typeof args[i + 1] === 'string' ? args[i + 1] : null;
-    const skipped = LAUNCHER_BARE_FLAGS.has(part) || /^--[^=]+=/.test(part)
-      || (launcher === 'env' && ENV_ASSIGNMENT.test(part));
+    const skipped = LAUNCHER_BARE_FLAGS.has(part) || (launcher === 'env' && ENV_ASSIGNMENT.test(part));
     if (!skipped) return part.startsWith('-') ? null : part;
   }
   return null;
