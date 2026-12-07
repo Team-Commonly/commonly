@@ -4,7 +4,9 @@
  * against a local stub instance. Then:
  * - SIGKILL, so no stop path runs: the seat must stop by itself. Before F738
  *   it kept polling until something signalled it.
- * - SIGKILL before the seat has run any code: the same.
+ * - SIGKILL before the seat has run any CLI code: the same. Its entry waits
+ *   for the daemon to be gone before it loads the CLI, so that order holds
+ *   however the two are scheduled.
  * - the daemon's own way out (SIGTERM to the seat, then exit): the seat stops
  *   once, on the signal, and doesn't also report the daemon gone.
  *
@@ -94,9 +96,8 @@ const stubInstance = async () => {
 
 // Starts the seat through the daemon's own spawnSeatChild (its env is this
 // process's, plus the daemon pid), writes its pid synchronously, then:
-// - DIE_AT_SPAWN set: SIGKILLs itself at once. The seat is then still in
-//   node's own startup, so its daemon is dead before it runs any code: an
-//   ordering, not a delay, whatever the machine's speed;
+// - DIE_AT_SPAWN set: SIGKILLs itself at once. Its seat runs HOLD_SEAT, which
+//   loads the CLI only once the daemon is gone, so the death comes first;
 // - on SIGTERM: stops the seat and exits at once, as the daemon's shutdown does;
 // - otherwise it just lives.
 const DAEMON = (cli) => `
@@ -109,6 +110,25 @@ process.on('SIGTERM', () => { seat.kill('SIGTERM'); process.exit(0); });
 setInterval(() => {}, 1000);
 `;
 
+// The seat's entry for the startup-death case: wait, with a deadline, until
+// this process is re-parented (its daemon has died), then load the real CLI
+// with the same argv. A daemon descheduled between the spawn and its own
+// SIGKILL would otherwise let a fast seat arm its watch with the daemon still
+// alive, and the next check is a whole interval later. The POSIX watch reads
+// the same signal, `process.ppid`.
+const HOLD_SEAT = (cli) => `
+const daemonPid = Number(process.env.COMMONLY_DAEMON_PID);
+const end = Date.now() + 10_000;
+while (process.ppid === daemonPid && Date.now() < end) {
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+}
+if (process.ppid === daemonPid) {
+  process.stderr.write('hold-seat: the daemon was still alive after 10 s\\n');
+  process.exit(1);
+}
+await import(${JSON.stringify(pathToFileURL(cli).href)});
+`;
+
 describePosix('a seat whose daemon is gone (F738)', () => {
   let root;
   let stub;
@@ -117,9 +137,14 @@ describePosix('a seat whose daemon is gone (F738)', () => {
   let log;
   const seatLog = () => { try { return readFileSync(log, 'utf8'); } catch { return ''; } };
 
-  const startDaemon = async (extraEnv = {}) => {
+  const startDaemon = async (extraEnv = {}, { holdSeat = false } = {}) => {
     const script = join(root, 'daemon.mjs');
-    writeFileSync(script, DAEMON(CLI));
+    let cli = CLI;
+    if (holdSeat) {
+      cli = join(root, 'hold-seat.mjs');
+      writeFileSync(cli, HOLD_SEAT(CLI));
+    }
+    writeFileSync(script, DAEMON(cli));
     daemon = spawn(process.execPath, [script], {
       stdio: ['ignore', 'pipe', 'inherit'],
       // The seat inherits this environment, as a real daemon's seats do.
@@ -172,8 +197,8 @@ describePosix('a seat whose daemon is gone (F738)', () => {
     expect(seatLog()).toMatch(GONE_LINE);
   }, 60_000);
 
-  test('a daemon SIGKILLed before the seat runs any code: the seat stops as soon as it is up', async () => {
-    await startDaemon({ DIE_AT_SPAWN: '1' });
+  test('a daemon SIGKILLed before the seat runs any CLI code: the seat stops as soon as it is up', async () => {
+    await startDaemon({ DIE_AT_SPAWN: '1' }, { holdSeat: true });
     expect(await waitFor(() => daemon.exitCode !== null || daemon.signalCode !== null, 5_000)).toBe(true);
     expect(await waitFor(() => !isRunning(seatPid), 25_000)).toBe(true);
     expect(seatLog()).toMatch(GONE_LINE);
