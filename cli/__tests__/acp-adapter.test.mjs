@@ -508,6 +508,47 @@ describe('acp adapter: a turn', () => {
     expectNoLeftovers(turn);
   });
 
+  // A structured body longer than the tail loses its opening, so the drop that
+  // takes an encoded copy with the echo can't see it is one (CodeRabbit). The
+  // plain echo is split across writes, so only a check over the joined stream
+  // finds it.
+  test('a long stderr body that echoed a key is withheld, with any encoded copy of it', async () => {
+    const secret = 'pk-live-SECRET-provider-value-0123456789';
+    const encoded = Buffer.from(secret).toString('base64');
+    const turn = await runTurn({
+      steps: [
+        { stderr: '{"error":{"message":"rejected pk-live-SECRET' },
+        { stderr: `-provider-value-0123456789","trace":"${'x'.repeat(9000)}","auth":"${encoded}"}}` },
+        { exit: 9 },
+      ],
+    }, {
+      env: { PATH: process.env.PATH, HOME: root, FAKE_PROVIDER_KEY: secret },
+      environment: {
+        acp: { command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')], passEnv: ['FAKE_PROVIDER_KEY'] },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure?.message).toMatch(/exited with code 9/);
+    expect(turn.failure.message).toContain('its stderr is withheld: it echoed a credential and ran past the last 8192 characters');
+    expect(turn.failure.message).not.toContain(encoded.slice(4, 20));
+    expect(turn.failure.message).not.toContain('SECRET');
+    expectNoLeftovers(turn);
+  });
+
+  test('a long stderr that never echoed a key still shows its tail', async () => {
+    // The error shows the start of the last 8192 characters (the x's).
+    const turn = await runTurn({ steps: [{ stderr: `${'y'.repeat(1000)}${'x'.repeat(8192)}` }, { exit: 9 }] }, {
+      env: { PATH: process.env.PATH, HOME: root, FAKE_PROVIDER_KEY: 'pk-live-never-echoed-value' },
+      environment: {
+        acp: { command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')], passEnv: ['FAKE_PROVIDER_KEY'] },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure?.message).toContain('exited with code 9: xxxxxxxxxxxxxxxx');
+    expect(turn.failure.message).not.toMatch(/withheld|yyyy/);
+    expectNoLeftovers(turn);
+  });
+
   test('a key longer than the tail, split across stderr writes, leaves no part of it in the error', async () => {
     const secret = `pk-live-${'0123456789abcdef'.repeat(560)}`;
     const turn = await runTurn({
