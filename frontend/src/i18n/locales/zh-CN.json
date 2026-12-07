@@ -613,7 +613,7 @@
     "ownershipOfferAgent": "{{name, gap(side: end)}}想把{{agent, gap}}转交给你",
     "ownershipOfferPod": "{{name, gap(side: end)}}想把{{pod, gap}}转交给你",
     "ownershipOfferPodOrphaned": "{{pod, gap(side: end)}}现在没有所有者了，你可以接手",
-    "ownershipOfferAgentDetail": "接受后你就是它的所有者。它会离线，直到你用自己的电脑连上它；它也不能再用上一任所有者的连接器了。",
+    "ownershipOfferAgentDetail": "接受后你就是它的所有者，它从此改用你的账号运行。如果它之前在上一任所有者的电脑上运行，转交后会停止运行，直到你在自己的电脑上重新连接它。它不能再用对方的连接器和密钥，所有私信也都会结束。",
     "ownershipOfferPodDetail": "接受后你就是这个 Pod 的所有者：可以移除成员、修改设置，也能删除它。"
   },
   "auth": {
@@ -4232,7 +4232,7 @@
     "recipient": "转交给谁",
     "offer": "发起转交",
     "offering": "正在发起…",
-    "confirmAgent": "把{{name, gap}}转交给{{person, gap(side: start)}}？对方接受后，它会离线，直到对方用自己的电脑连上它；它也不能再用你的连接器了。它的记忆会一起转过去。",
+    "confirmAgent": "把{{name, gap}}转交给{{person, gap(side: start)}}？对方接受后，它就改用对方的账号运行。如果它在你的电脑上运行，转交后会停止运行，直到对方在自己的电脑上重新连接它。它不能再用你的连接器和密钥，所有私信也都会结束。它的记忆会一并转给对方。",
     "confirmPod": "把{{pod, gap}}转交给{{person, gap(side: start)}}？对方接受后，就能移除成员、修改设置，也能删除这个 Pod。",
     "waiting": "正在等{{person, gap}}接受，这次转交{{date, gap}}到期。",
     "takeBack": "撤回",

@@ -10,10 +10,14 @@
  *   POST /api/ownership-transfers/:id/cancel      the person who offered it takes it back
  *   POST /api/ownership-transfers/retire-agent    admin: stop an agent whose owner is gone
  *
- * Human sessions only: an agent's runtime token can't hand anything over.
+ * Human sessions only: an agent's runtime token, or an agent holding a user
+ * token, is refused (`agent_caller_refused`).
  * The rules live in services/ownershipTransferService.ts.
  */
 import express from 'express';
+// ESM import so CodeQL recognises the limiter on these database-backed routes.
+import rateLimit from 'express-rate-limit';
+import { humanCredentialRateLimitKey } from '../middleware/credentialRateLimitKey';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const auth = require('../middleware/auth');
@@ -22,9 +26,37 @@ const service = require('../services/ownershipTransferService');
 
 const router = express.Router();
 
+// A handover is rare: an owner offers, a recipient answers. Thirty a minute per
+// session leaves room for a page's reads and retries, and caps a loop over the
+// ownership reads (every route here reads agents, pods and installations).
+const ownershipRateLimit = rateLimit({
+  windowMs: 60_000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: () => process.env.NODE_ENV === 'test',
+  keyGenerator: (req: express.Request) => humanCredentialRateLimitKey(req),
+  handler: (_req: express.Request, res: express.Response) => res.status(429).json({ error: 'rate_limited' }),
+});
+
+router.use(ownershipRateLimit);
+
 type AuthedRequest = express.Request & { user?: { id?: string }; userId?: string };
 
 const callerOf = (req: AuthedRequest): string => String(req.user?.id || req.userId || '');
+
+/**
+ * `auth` also lets an agent through with a user token (`req.botCaller`), and
+ * agents create pods and install other agents, so they can "own" both. None of
+ * these routes is theirs: a handover is a person's decision.
+ */
+const humanOnly = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  const caller = req as { botCaller?: unknown; agentUser?: unknown };
+  if (caller.botCaller || caller.agentUser) {
+    return res.status(403).json({ error: 'agent_caller_refused', message: 'Only a person can hand something over' });
+  }
+  return next();
+};
 
 const send = (res: express.Response, error: unknown, label: string) => {
   if (error instanceof service.OwnershipTransferError) {
@@ -35,7 +67,7 @@ const send = (res: express.Response, error: unknown, label: string) => {
   return res.status(500).json({ error: 'server_error', message: 'Server error' });
 };
 
-router.get('/', auth, async (req: AuthedRequest, res) => {
+router.get('/', auth, humanOnly, async (req: AuthedRequest, res) => {
   try {
     return res.json(await service.listTransfers(callerOf(req)));
   } catch (error) {
@@ -43,7 +75,7 @@ router.get('/', auth, async (req: AuthedRequest, res) => {
   }
 });
 
-router.get('/options', auth, async (req: AuthedRequest, res) => {
+router.get('/options', auth, humanOnly, async (req: AuthedRequest, res) => {
   try {
     const kind = req.query.kind === 'pod' ? 'pod' : 'agent';
     return res.json(await service.transferOptions({
@@ -58,7 +90,7 @@ router.get('/options', auth, async (req: AuthedRequest, res) => {
   }
 });
 
-router.post('/', auth, async (req: AuthedRequest, res) => {
+router.post('/', auth, humanOnly, async (req: AuthedRequest, res) => {
   try {
     const body = req.body || {};
     const toUserId = typeof body.toUserId === 'string' ? body.toUserId : '';
@@ -83,7 +115,7 @@ router.post('/', auth, async (req: AuthedRequest, res) => {
   }
 });
 
-router.post('/retire-agent', auth, async (req: AuthedRequest, res) => {
+router.post('/retire-agent', auth, humanOnly, async (req: AuthedRequest, res) => {
   try {
     const body = req.body || {};
     return res.json(await service.retireOrphanedAgent({
@@ -106,9 +138,9 @@ const ending = (fn: (input: { actorId: string; id: string }) => Promise<unknown>
   }
 );
 
-router.post('/:id/accept', auth, ending(service.acceptTransfer, 'accept'));
-router.post('/:id/decline', auth, ending(service.declineTransfer, 'decline'));
-router.post('/:id/cancel', auth, ending(service.cancelTransfer, 'cancel'));
+router.post('/:id/accept', auth, humanOnly, ending(service.acceptTransfer, 'accept'));
+router.post('/:id/decline', auth, humanOnly, ending(service.declineTransfer, 'decline'));
+router.post('/:id/cancel', auth, humanOnly, ending(service.cancelTransfer, 'cancel'));
 
 module.exports = router;
 export {};

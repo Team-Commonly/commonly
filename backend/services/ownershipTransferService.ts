@@ -10,20 +10,30 @@
  * What moves when an AGENT is accepted (the identity is never deleted or
  * renamed: its User row, memory, memberships and history stay):
  *   - `botMetadata.ownerUserId`, compare-and-set on the old owner;
- *   - `installedBy` on the old owner's pod rows (not DMs, not uninstalled);
- *   - the old owner's own DM with the agent is paused, so the new owner's
- *     runtime can't read that conversation;
- *   - the BYO binding is released and every runtime credential revoked: the
- *     agent stays offline until the new owner connects it from their own
- *     computer, so the old owner's machine never runs turns in the new owner's
- *     name, and the reverse;
+ *   - `installedBy` on the old owner's pod rows (not DMs, not uninstalled), so
+ *     a hosted agent's turns count against the new owner from then on;
+ *   - the runtime endpoint and keys on its pod rows are cleared (webhook URL
+ *     and secret, provider keys, skill env), so no event goes on to the old
+ *     owner's endpoint and the new owner never sees their secrets;
+ *   - every DM row of the agent ends (the old owner's and anyone else's), and
+ *     it leaves its admin channels, so the new owner's runtime reads none of
+ *     those conversations. A pause wouldn't hold: resuming the agent resumes
+ *     its DM rows. A hosted agent's room reopens when its person uses it;
+ *   - the BYO binding is released and every runtime credential revoked: an
+ *     agent that ran on the old owner's computer stays offline until the new
+ *     owner connects it, so the old owner's machine never runs turns in the
+ *     new owner's name, and the reverse;
  *   - every grant the old owner made the agent hold ends.
  * A shared identity (rows another person installed) is refused, and so is a
  * recipient who isn't in every pod the agent is installed in: the new owner's
  * runtime would otherwise read pods they aren't a member of.
  *
  * What moves when a POD is accepted: `createdBy`, compare-and-set on the old
- * creator, with the recipient still a member, mirrored to Postgres.
+ * creator, with the recipient still a member, mirrored to Postgres. DM pods and
+ * agent admin channels have no owner to hand over.
+ *
+ * Only a person's own session can start, answer or take back a handover: an
+ * agent holding a user token is refused at the route.
  *
  * Every step writes one AuditLog row (ids and counts only).
  */
@@ -47,7 +57,14 @@ const AgentIdentityService = require('./agentIdentityService');
 const { isListedPodMember } = require('../utils/isPodMember');
 
 const DM_TYPES: Set<string> = AgentIdentityService.DM_POD_TYPES_GUARD;
+/** Pods with no owner to hand over: DMs, and an agent's admin channel. */
+const UNOWNED_POD_TYPES: Set<string> = new Set([...DM_TYPES, 'agent-admin']);
 const IDENTITY_COLLATION = { locale: 'en', strength: 2 };
+/** The runtime endpoint and keys a pod row can carry: the owner's, never handed on. */
+const OWNER_RUNTIME_SECRETS: Record<string, ''> = Object.fromEntries(
+  ['webhookUrl', 'webhookSecret', 'authProfiles', 'skillEnv'].map((key) => [`config.runtime.${key}`, '']),
+) as Record<string, ''>;
+const HOLDS_OWNER_RUNTIME_SECRET = Object.keys(OWNER_RUNTIME_SECRETS).map((path) => ({ [path]: { $exists: true } }));
 
 export class OwnershipTransferError extends Error {
   constructor(public status: number, public code: string, message: string, public detail: Record<string, unknown> = {}) {
@@ -220,6 +237,26 @@ const createPending = async (fields: Record<string, unknown>): Promise<IOwnershi
   }
 };
 
+/**
+ * The offer couldn't be shown to the person it names, so the record ends
+ * rather than blocking the agent or pod for a week with nothing to answer.
+ * Rethrows the failure.
+ */
+const undoOffer = async (transfer: IOwnershipTransfer, error: unknown, actorId: unknown): Promise<never> => {
+  try {
+    await OwnershipTransfer.updateOne(
+      { _id: transfer._id, status: 'pending' },
+      { $set: { status: 'cancelled', endedAt: new Date() } },
+    );
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    await require('./attentionItemService').resolveActioned('ownership_transfer', transfer._id);
+  } catch (undoError) {
+    console.error('[ownership] ending an offer that failed to show:', (undoError as Error).message);
+  }
+  await audit('cancel', transfer, actorId, { reason: 'offer_failed' });
+  throw error;
+};
+
 /** A pending record past its date ends here, so it never blocks a new one. */
 const expireIfDue = async (targetKey: string): Promise<void> => {
   const due = await OwnershipTransfer.find({ targetKey, status: 'pending', expiresAt: { $lte: new Date() } });
@@ -237,7 +274,7 @@ const offerAgent = async (transfer: IOwnershipTransfer, fromName: string, label:
     podId: transfer.noticePodId,
     transferId: transfer._id,
     title: `${fromName} wants to hand you ${label}`,
-    detail: 'Accepting makes you its owner. It goes offline until you connect it from your own computer, and it loses access to its last owner\'s connectors.',
+    detail: 'Accepting makes you its owner, and it runs on your account from then on. If it ran on its last owner\'s computer, it stops until you connect it from yours. It loses their connectors and keys, and all its DMs end.',
     i18n: {
       title: textRef('ownershipOfferAgent', { name: fromName, agent: label }),
       detail: textRef('ownershipOfferAgentDetail'),
@@ -294,8 +331,12 @@ export const startAgentTransfer = async (input: {
     fromUserId: ownerId, toUserId: recipient._id, startedBy: input.actorId, starter,
     noticePodId: podRows[0].podId,
   });
-  const owner = await User.findById(ownerId).select('username displayName').lean();
-  await offerAgent(transfer, nameOf(owner) || 'Someone', agentLabel(bot));
+  try {
+    const owner = await User.findById(ownerId).select('username displayName').lean();
+    await offerAgent(transfer, nameOf(owner) || 'Someone', agentLabel(bot));
+  } catch (error) {
+    await undoOffer(transfer, error, input.actorId);
+  }
   await audit('start', transfer, input.actorId);
   return (await viewsOf([transfer]))[0];
 };
@@ -304,7 +345,9 @@ export const startPodTransfer = async (input: { actorId: string; podId: string; 
   if (!validId(input.podId)) return fail(404, 'pod_not_found', 'Pod not found');
   const pod = await Pod.findById(input.podId).select('_id name type createdBy members').lean();
   if (!pod) return fail(404, 'pod_not_found', 'Pod not found');
-  if (DM_TYPES.has(String(pod.type || ''))) return fail(409, 'pod_not_transferable', 'A direct message has no owner to hand over');
+  if (UNOWNED_POD_TYPES.has(String(pod.type || ''))) {
+    return fail(409, 'pod_not_transferable', 'A direct message or an admin channel has no owner to hand over');
+  }
   const creatorId = String(pod.createdBy || '');
   let starter: OwnershipTransferStarter = 'owner';
   if (!sameId(input.actorId, creatorId)) {
@@ -322,8 +365,12 @@ export const startPodTransfer = async (input: { actorId: string; podId: string; 
     kind: 'pod', targetKey, podId: pod._id, fromUserId: creatorId, toUserId: recipient._id,
     startedBy: input.actorId, starter, noticePodId: pod._id,
   });
-  const creator = validId(creatorId) ? await User.findById(creatorId).select('username displayName').lean() : null;
-  await offerPod(transfer, nameOf(creator) || 'Someone', String(pod.name || ''), false);
+  try {
+    const creator = validId(creatorId) ? await User.findById(creatorId).select('username displayName').lean() : null;
+    await offerPod(transfer, nameOf(creator) || 'Someone', String(pod.name || ''), false);
+  } catch (error) {
+    await undoOffer(transfer, error, input.actorId);
+  }
   await audit('start', transfer, input.actorId);
   return (await viewsOf([transfer]))[0];
 };
@@ -332,10 +379,12 @@ export const startPodTransfer = async (input: { actorId: string; podId: string; 
  * Account deletion: each pod the person created is offered to the
  * earliest-joined person still in it, who must accept. A pod with nobody to
  * offer it to waits for an instance admin. Run after the person is pulled from
- * the pods' members; safe to run again (a pending offer is left as it is).
+ * the pods' members; safe to run again (a pending offer is left as it is). An
+ * offer that fails to show ends, so a later round offers that pod again, and
+ * the other pods still go out.
  */
 export const offerOrphanedPods = async (userId: string): Promise<number> => {
-  const pods = await Pod.find({ createdBy: userId, type: { $nin: [...DM_TYPES] } })
+  const pods = await Pod.find({ createdBy: userId, type: { $nin: [...UNOWNED_POD_TYPES] } })
     .select('_id name members').lean();
   let offered = 0;
   for (const pod of pods) {
@@ -353,20 +402,32 @@ export const offerOrphanedPods = async (userId: string): Promise<number> => {
     // Pod.members grows by appending on join, so its order is join order.
     const heir = memberIds.find((id: string) => id !== String(userId) && live.has(id));
     if (!heir) continue;
+    let transfer: IOwnershipTransfer;
     try {
       // eslint-disable-next-line no-await-in-loop
-      const transfer = await createPending({
+      transfer = await createPending({
         kind: 'pod', targetKey, podId: pod._id, fromUserId: userId, toUserId: heir,
         startedBy: null, starter: 'system', noticePodId: pod._id,
       });
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'transfer_pending') continue;
+      throw error;
+    }
+    try {
       // eslint-disable-next-line no-await-in-loop
       await offerPod(transfer, '', String(pod.name || ''), true);
-      // eslint-disable-next-line no-await-in-loop
-      await audit('start', transfer, null);
-      offered += 1;
     } catch (error) {
-      if ((error as { code?: string })?.code !== 'transfer_pending') throw error;
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await undoOffer(transfer, error, null);
+      } catch {
+        console.error('[ownership] offering pod=%s failed; the next round offers it again', String(pod._id));
+      }
+      continue;
     }
+    // eslint-disable-next-line no-await-in-loop
+    await audit('start', transfer, null);
+    offered += 1;
   }
   return offered;
 };
@@ -443,17 +504,54 @@ const acceptAgent = async (transfer: IOwnershipTransfer) => {
     await require('../routes/registry/tokens').revokeEveryIdentityToken(String(transfer.agentName), String(transfer.instanceId));
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
     const grantsEnded = await require('./roomGrantService').endOwnerGrantsToAgent({ ownerId: from, agentUserId: String(bot._id) });
+    // The old owner's endpoint and keys stay theirs, on every pod row,
+    // including the ones the agent added itself.
+    const configCleared = podRows.length ? (await AgentInstallation.updateMany(
+      { _id: { $in: podRows.map((row) => row._id) }, $or: HOLDS_OWNER_RUNTIME_SECRET },
+      { $unset: OWNER_RUNTIME_SECRETS },
+    )).modifiedCount : 0;
     const ownRows = podRows.filter((row) => sameId(row.installedBy, from)).map((row) => row._id);
     const rewritten = ownRows.length
       ? (await AgentInstallation.updateMany({ _id: { $in: ownRows } }, { $set: { installedBy: to } })).modifiedCount : 0;
-    const ownDms = rows.filter((row) => row.podType === 'agent-room' && sameId(row.installedBy, from) && row.status === 'active')
-      .map((row) => row._id);
-    const pausedDms = ownDms.length
-      ? (await AgentInstallation.updateMany({ _id: { $in: ownDms } }, { $set: { status: 'paused' } })).modifiedCount : 0;
-    return { rowsRewritten: rewritten, dmsPaused: pausedDms, grantsEnded, bindingReleased: true };
+    // Every DM row ends, whoever opened it: those conversations were had with
+    // the last owner's agent. Ended, not paused, because resuming the agent
+    // resumes paused DM rows (setIdentityDmRowsStatus).
+    const dmRows = rows.filter((row) => isDmRow(row)).map((row) => row._id);
+    const dmsEnded = dmRows.length ? (await AgentInstallation.updateMany(
+      { _id: { $in: dmRows } }, { $set: { status: 'uninstalled' }, $unset: OWNER_RUNTIME_SECRETS },
+    )).modifiedCount : 0;
+    const adminPodsLeft = await leaveAdminChannels(bot._id);
+    return {
+      rowsRewritten: rewritten, configCleared, dmsEnded, adminPodsLeft, grantsEnded, bindingReleased: true,
+    };
   } catch (error) {
     throw Object.assign(error instanceof Error ? error : new Error(String(error)), { ownerMoved: true });
   }
+};
+
+/**
+ * The agent leaves every admin channel it's in. Runtime auth lets it read any
+ * `agent-admin` pod it's a member of, and the "Admin: <agent>" channel is found
+ * by its name and the agent's membership, so it would otherwise merge the new
+ * owner into the last owner's channel. The next one is made fresh; the old one
+ * stays with its people as history.
+ */
+const leaveAdminChannels = async (agentUserId: unknown): Promise<number> => {
+  const pods = await Pod.find({ type: 'agent-admin', members: agentUserId }).select('_id').lean();
+  if (!pods.length) return 0;
+  const left = await Pod.updateMany(
+    { _id: { $in: pods.map((pod: { _id: unknown }) => pod._id) } }, { $pull: { members: agentUserId } },
+  );
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    const PGPod = require('../models/pg/Pod');
+    if (process.env.PG_HOST && PGPod?.removeMember) {
+      await Promise.all(pods.map((pod: { _id: unknown }) => PGPod.removeMember(String(pod._id), String(agentUserId))));
+    }
+  } catch (error) {
+    console.error('[ownership] the Postgres mirror kept the agent in an admin channel:', (error as Error).message);
+  }
+  return left.modifiedCount;
 };
 
 const acceptPod = async (transfer: IOwnershipTransfer) => {
@@ -587,7 +685,7 @@ export const transferOptions = async (input: {
     if (!pod) return fail(404, 'pod_not_found', 'Pod not found');
     ownerId = String(pod.createdBy || '');
     if (!sameId(input.actorId, ownerId)) return fail(403, 'not_owner', 'Only the pod\'s owner can hand it over');
-    if (DM_TYPES.has(String(pod.type || ''))) blocked = 'pod_not_transferable';
+    if (UNOWNED_POD_TYPES.has(String(pod.type || ''))) blocked = 'pod_not_transferable';
     targetKey = podTargetKey(pod._id);
     memberIds = (pod.members || []).map((member: unknown) => String((member as { _id?: unknown })?._id || member));
   }
