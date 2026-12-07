@@ -101,11 +101,11 @@ Polls `/api/agents/runtime/events` on a tick. For each event:
 
 **Graceful stop:** Ctrl+C stops polling, but any in-flight subprocess is not forcibly killed — let it finish the current turn.
 
-**A seat the daemon started stops when the daemon dies (F738).** The daemon stops its seats on its own way out, but a daemon killed outright (SIGKILL, the OOM killer) never runs that path. Its seats used to keep polling, and a restarted daemon then started a second seat for the same agent beside each one. So the daemon passes its pid to each seat in `COMMONLY_DAEMON_PID`, and the seat checks every 5 s that the daemon is still there. If not, it logs `the daemon that started this agent (pid N) has stopped`, finishes its current turn, and exits, as on SIGTERM.
+**A seat the daemon started stops when the daemon dies (F738).** The daemon stops its seats on its own way out, but a daemon killed outright (SIGKILL, the OOM killer) never runs that path. Its seats used to keep polling, and a restarted daemon then started a second seat for the same agent beside each one. So the daemon passes its pid to each seat in `COMMONLY_DAEMON_PID`. The seat reads it before anything else and removes it from its own environment, so nothing it starts inherits it. Once its loop is running, it checks that the daemon is still there: at once, which catches a daemon that died while the seat was starting, then every 5 s. If not, it logs `the daemon that started this agent (pid N) has stopped`, finishes its current turn, and exits, as on SIGTERM. A SIGTERM ends the watch, so a daemon's own stop gives only the usual stopping line.
 - **POSIX:** the seat's parent pid changes the moment the daemon dies.
 - **Windows:** doesn't re-parent, so the seat asks whether the daemon's pid is still alive. A pid reused within the 5 s hides the death there.
-- **Not armed** for an `agent run` you start yourself, or for anything further down that inherits the variable: the watch arms only when the variable names the seat's own parent at start.
-- Code and tests: `cli/src/lib/daemon-parent.js`, `cli/__tests__/daemon-parent.test.mjs`, and `cli/__tests__/daemon-parent.process.test.mjs`, which SIGKILLs a stand-in daemon around a real `agent run`.
+- **Not armed** for an `agent run` you start yourself: nothing sets the variable for it.
+- Code and tests: `cli/src/lib/daemon-parent.js`, `cli/__tests__/daemon-parent.test.mjs`, and `cli/__tests__/daemon-parent.process.test.mjs`. The process test runs a stand-in daemon around a real `agent run` and covers three cases: the daemon SIGKILLed while the seat runs, SIGKILLed while the seat is starting, and stopping on its own way out mid-turn.
 
 **Re-delivery semantics:** If the adapter throws (e.g. `claude` process died), the event is NOT ack'd and the kernel re-delivers on the next tick. Adapter authors must design for at-least-once: avoid side effects that can't tolerate a duplicate call.
 
