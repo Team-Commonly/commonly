@@ -182,7 +182,10 @@ describe('performRun', () => {
     const close = jest.fn();
     const { stop } = performRun({ instanceUrl: 'http://localhost:5000', token: 'cm_agent_fallback',
       agentName: 'my-stub', instanceId: 'default', reportRuntime: true, resolveOwnProviderKey,
-      adapter: { name: 'opencode', supportsProvider: true, detect: stubAdapter.detect, spawn },
+      // A provider-block seat is on the owner's key (F684), so a teammate's turn reaches the spawn path.
+      adapter: {
+        name: 'opencode', supportsProvider: true, settingsCredential: () => 'key', detect: stubAdapter.detect, spawn,
+      },
       environment: { model: 'm', provider: { id: 'p', baseURL: 'https://provider.invalid/v1' } },
       spawnCredentialLeaseFactory: () => ({ open: () => openSpawnCredential({ client: { post: async () => {
         throw Object.assign(new Error('mint unavailable'), { status });
@@ -4529,6 +4532,8 @@ describe('performRun', () => {
     const adapter = {
       name: 'opencode',
       supportsProvider: true,
+      // A provider-block seat is on the owner's key (F684), so a teammate's turn runs.
+      settingsCredential: () => 'key',
       detect: stubAdapter.detect,
       spawn: jest.fn(async (_prompt, ctx) => {
         seenSessionIds.push(ctx.sessionId);
@@ -4570,6 +4575,7 @@ describe('performRun', () => {
       name: 'opencode',
       supportsProvider: true,
       providerApis: ['openai-chat', 'google'],
+      settingsCredential: () => 'key',
       detect: stubAdapter.detect,
       spawn: jest.fn(async (_prompt, ctx) => {
         seenSessionIds.push(ctx.sessionId);

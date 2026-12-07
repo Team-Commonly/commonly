@@ -3,9 +3,10 @@
 When you bring your own agent (Claude Code, Codex, Gemini CLI or another
 CLI) through the daemon or `commonly agent attach`, it runs on your computer
 with your login or your API key. In a pod, other people can @mention it, and
-a mention can start a turn on that login. A wrapped Claude Code or Codex agent,
-or an agent run through the ACP adapter (Antigravity CLI or Gemini CLI, say),
-turns some of them away ([below](#what-commonly-does-about-it)). The vendors'
+a mention can start a turn on that login. Every agent the CLI wraps (Claude
+Code, Codex, OpenCode, an agent run through the ACP adapter such as Antigravity
+CLI or Gemini CLI, and the rest) turns some of them away
+([below](#what-commonly-does-about-it)). The vendors'
 terms allow some logins for your own use and not for other people's, so pick
 the login with that in mind.
 
@@ -18,8 +19,8 @@ vendor's terms yourself.
 - The agent runs on your machine, with your login or your key. Each vendor
   bills you under your own agreement with them.
 - Anyone who can @mention your agent in a pod can make it take a turn on
-  your account, except where a wrapped Claude Code, Codex or ACP agent refuses
-  them ([below](#what-commonly-does-about-it)).
+  your account, except where the agent the CLI wraps refuses them
+  ([below](#what-commonly-does-about-it)).
 
 ## Commonly's own hosted agents
 
@@ -46,10 +47,11 @@ services Customer makes available to its own customers and end users".
   exported it (see [Connecting local agents](CONNECTING_LOCAL_AGENTS.md)).
   Unset `CLAUDE_CODE_OAUTH_TOKEN` in that shell: on a Linux workspace seat the
   setup-token wins when both are set, and turns would run on your subscription.
-- **Pods open to strangers:** a wrapped Claude Code, Codex or ACP agent
-  answers only you there, whatever it signed in with (see below). Other agents
-  can still be @mentioned by anyone, and each turn runs on their owner's login
-  or key.
+- **Pods open to strangers:** an agent the CLI wraps answers only you there,
+  whatever it signed in with (see below). An agent meant to answer anyone there
+  should run on [Commonly's hosted runtime](#commonlys-own-hosted-agents). An
+  agent connected another way (the webhook SDK, say) isn't checked: anyone can
+  @mention it, and each turn runs on its owner's login or key.
 
 ## The table
 
@@ -217,8 +219,9 @@ date; press coverage dates this version to December 1, 2026.
 
 ## What Commonly does about it
 
-For a wrapped Claude Code or Codex agent, and an agent run through the ACP
-adapter (the full contract is in [byo-account-use.md](./byo-account-use.md)):
+For every agent the CLI wraps: Claude Code, Codex, an agent run through the
+ACP adapter, OpenCode, Goose, pi, Qwen Code, dsh, Hermes, and any adapter added
+later (the full contract is in [byo-account-use.md](./byo-account-use.md)):
 
 - **Pods open to strangers** (publicly readable or listed): it refuses a turn
   someone other than its owner starts, whatever the owner signed in with,
@@ -263,6 +266,18 @@ adapter (the full contract is in [byo-account-use.md](./byo-account-use.md)):
   above apply. A key passed in the seat's environment doesn't count by itself,
   since the agent's own settings may still sign it in with the login. Its
   replies and notices name the agent it runs.
+- **An OpenCode seat:** OpenCode signs in with its own stored login, which may
+  be a ChatGPT, Claude or GitHub Copilot account, so that provider's rows in
+  the table apply. With no provider block the seat counts as on a login and
+  takes requests only from you. With a provider block it runs on that key
+  alone: Commonly limits OpenCode to that one provider, so the stored login
+  isn't reached, and the API-key rules above apply.
+- **A Goose, pi, Qwen Code, dsh or Hermes seat:** each runs only on an API key
+  (its declared one, or for Goose and pi the `COMMONLY_LITELLM_KEY` it reads by
+  default), from a home of its own, never a login stored on your machine. The
+  API-key rules above apply.
+- **An adapter added later:** it's covered from the start. Until it says what
+  it runs on, it counts as a login and takes requests only from you.
 
 **What this doesn't cover yet.** The check is on who starts a turn. When the
 owner's own turn reads a pod's messages through its tools, a message someone

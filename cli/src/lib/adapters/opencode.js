@@ -1419,6 +1419,12 @@ export default {
   name: 'opencode',
   runtimeType: 'opencode',
   supportsProvider: true,
+  // F684: a provider block is the owner's API key, and the config then limits
+  // OpenCode to that provider (`enabled_providers`), so a stored login is never
+  // reached. With none, OpenCode answers on whatever its own stored login is.
+  settingsCredential: (environment) => (
+    environment?.provider && typeof environment.provider === 'object' ? 'key' : 'login'),
+  accountKeyHint: 'name the key in a provider block in its environment file',
   // `provider.api`: an OpenAI-compatible endpoint, Anthropic's Messages API
   // through OpenCode's own @ai-sdk/anthropic provider, or Gemini's own API
   // through @ai-sdk/google (private seats only).

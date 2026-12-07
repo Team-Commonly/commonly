@@ -744,6 +744,9 @@ const runPi = ({
 export default {
   requiresModel: true,
   name: 'pi',
+  // F684: always a key, its declared one or Commonly's LiteLLM key, from the
+  // seat's own home, never the operator's ~/.pi and the logins stored there.
+  settingsCredential: () => 'key',
 
   // TASK-049: the variable this adapter needs from the environment of whatever
   // process spawns it. Declared HERE because the adapter owns the provider; the

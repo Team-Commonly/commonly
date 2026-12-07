@@ -305,6 +305,9 @@ export default {
   name: 'qwen',
   runtimeType: 'qwen',
   supportsProvider: true,
+  // F684: always its declared key, through the provider proxy, in a home made
+  // fresh for every turn, so no stored Qwen login is reached.
+  settingsCredential: () => 'key',
 
   async validateEnvironment(environment, workspacePath) {
     const validation = validateEnvironmentSpec(environment);

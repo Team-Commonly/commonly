@@ -457,6 +457,15 @@ const killChild = async (child, graceMs) => {
   clearTimeout(bound);
 };
 
+// F742: a login unless the seat's settings declare an API key.
+const acpSettingsCredential = (environment) => {
+  try {
+    return validateAcpSpec(environment?.acp).credential === 'key' ? 'key' : 'login';
+  } catch {
+    return 'login';
+  }
+};
+
 export default {
   name: 'acp',
   // No stable ACP call sets the agent's model yet, so a missing model must not
@@ -481,13 +490,15 @@ export default {
   // owner's declaration makes it a key: a key in the environment proves
   // nothing, since the agent's own settings may still sign it in with the
   // login. A spec this adapter would refuse is a login.
+  // F684: settings alone say it, so the run loop and the setup line read this.
+  settingsCredential: acpSettingsCredential,
+
   turnCredential({ environment } = {}) {
-    try {
-      return validateAcpSpec(environment?.acp).credential === 'key' ? 'key' : 'login';
-    } catch {
-      return 'login';
-    }
+    return acpSettingsCredential(environment);
   },
+
+  // How the setup line tells an owner to open a login seat to the pod.
+  accountKeyHint: 'set "credential": "key" in its acp settings',
 
   // The agent's program is named by the seat's host-local `acp.command`, so
   // the daemon's resolver detects it against the seat's own record.

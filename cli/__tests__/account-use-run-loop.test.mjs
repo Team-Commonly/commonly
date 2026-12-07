@@ -37,6 +37,8 @@ const stubAdapter = (await import('../src/lib/adapters/stub.js')).default;
 const { commonlyMcpServer } = await import('../src/lib/default-environment.js');
 const { codexTurnCredential } = await import('../src/lib/adapters/codex.js');
 const acpAdapter = (await import('../src/lib/adapters/acp.js')).default;
+const opencodeAdapter = (await import('../src/lib/adapters/opencode.js')).default;
+const gooseAdapter = (await import('../src/lib/adapters/goose.js')).default;
 const { seatRunsUnconfined } = await import('../src/lib/unconfined-seat-guard.js');
 
 const drain = async () => {
@@ -101,7 +103,7 @@ const mention = ({
 const run = async ({
   events, adapterName = 'claude', installations = null, claimed = true,
   environment = { model: 'm', sandbox: { trust: 'public' } }, workspacePath, podMessages = false, failAcks = false,
-  detectBwrapImpl, inboxBatchLimit, turnCredential, hostUnconfined, codexUnconfined, spawnImpl,
+  detectBwrapImpl, inboxBatchLimit, turnCredential, settingsCredential, hostUnconfined, codexUnconfined, spawnImpl,
   noticeFailures = [], ticks = 1,
 }) => {
   let polls = 0;
@@ -152,7 +154,11 @@ const run = async ({
     instanceUrl: 'http://localhost:5000',
     token: 'cm_agent_test',
     adapter: {
-      name: adapterName, detect: stubAdapter.detect, spawn, ...(turnCredential ? { turnCredential } : {}),
+      name: adapterName,
+      detect: stubAdapter.detect,
+      spawn,
+      ...(turnCredential ? { turnCredential } : {}),
+      ...(settingsCredential ? { settingsCredential } : {}),
     },
     agentName: 'seat',
     environment,
@@ -641,7 +647,7 @@ test('an ask from an agent with another owner in a listed pod is answered with t
 // pinned as text.
 test('the agent run boot prints the account line once, for the account-bound adapters only, worded by the seat', () => {
   const source = fs.readFileSync(new URL('../src/commands/agent.js', import.meta.url), 'utf8');
-  const boot = source.match(/if \(ACCOUNT_BOUND_ADAPTERS\.has\(adapter\.name\)\) \{\n\s*console\.log\(`\$\{stamp\(\)\} \[\$\{name\}\] \$\{accountUseSetupLine\(accountSetupFacts\(\{ adapter, environment: runEnvironment, open: false \}\)\)\}`\);/g) || [];
+  const boot = source.match(/if \(accountBound\(adapter\.name\)\) \{\n\s*console\.log\(`\$\{stamp\(\)\} \[\$\{name\}\] \$\{accountUseSetupLine\(accountSetupFacts\(\{ adapter, environment: runEnvironment, open: false \}\)\)\}`\);/g) || [];
   expect(boot).toHaveLength(1);
 });
 
@@ -1138,12 +1144,20 @@ describe('an ACP seat (F742)', () => {
 
   test('its setup line says it answers only its owner until its settings declare a key', () => {
     const facts = (adapter, acp) => accountSetupFacts({ adapter, environment: acpSeat(acp), open: false });
-    expect(facts(acpAdapter, { command: GEMINI })).toEqual({ tool: 'Gemini CLI', open: false, acpLogin: true });
-    expect(facts(acpAdapter, { command: ['agy', 'acp'], credential: 'key' }))
-      .toEqual({ tool: 'Antigravity', open: false, acpLogin: false });
-    expect(facts({ name: 'claude' }, { command: GEMINI })).toEqual({ tool: 'Claude Code', open: false, acpLogin: false });
-    expect(accountSetupFacts({ adapter: acpAdapter, environment: null, open: true }))
-      .toEqual({ tool: 'ACP agent', open: true, acpLogin: true });
+    const keyHint = 'set "credential": "key" in its acp settings';
+    expect(facts(acpAdapter, { command: GEMINI })).toEqual({
+      tool: 'Gemini CLI', open: false, credential: 'login', keyHint,
+    });
+    expect(facts(acpAdapter, { command: ['agy', 'acp'], credential: 'key' })).toEqual({
+      tool: 'Antigravity', open: false, credential: 'key', keyHint,
+    });
+    // Claude Code and Codex say only at turn time, so their line keeps both cases.
+    expect(facts({ name: 'claude' }, { command: GEMINI })).toEqual({
+      tool: 'Claude Code', open: false, credential: null, keyHint: null,
+    });
+    expect(accountSetupFacts({ adapter: acpAdapter, environment: null, open: true })).toEqual({
+      tool: 'ACP agent', open: true, credential: 'login', keyHint,
+    });
   });
 
   test('an ask from another owner\'s agent is answered with the refusal, naming its agent', async () => {
@@ -1153,5 +1167,86 @@ describe('an ACP seat (F742)', () => {
     expect(out.spawn).not.toHaveBeenCalled();
     const respond = out.posts.find(([route]) => route === '/api/agents/runtime/asks/req-acp/respond');
     expect(respond[1].content).toMatch(/^I run on sam's own Gemini CLI login, which is theirs alone/);
+  });
+});
+
+// F684: every wrapped CLI is bound, and what it runs on comes from its settings
+// where they alone say it, with no turn-time read.
+describe('every wrapped CLI adapter (F684)', () => {
+  // The harness seat can't take a provider block (the run loop refuses one for
+  // an adapter that doesn't declare provider support), so its settings read
+  // applies OpenCode's own rule to the seat's environment plus one.
+  const provider = { id: 'litellm', baseURL: 'https://llm.example/v1', apiKeyEnv: 'K' };
+  const opencodeWith = (extra) => jest.fn((environment) => opencodeAdapter.settingsCredential({ ...environment, ...extra }));
+
+  test('OpenCode\'s own rule: a provider block is a key, anything else a login', () => {
+    expect(opencodeAdapter.settingsCredential({ model: 'litellm/m', provider })).toBe('key');
+    expect(opencodeAdapter.settingsCredential({ model: 'openai/gpt' })).toBe('login');
+    expect(opencodeAdapter.settingsCredential(null)).toBe('login');
+    expect(opencodeAdapter.settingsCredential({ provider: 'litellm' })).toBe('login');
+  });
+
+  test('an OpenCode seat with a provider block runs a teammate\'s turn and refuses a stranger in an open pod', async () => {
+    const turnCredential = jest.fn(() => 'login');
+    const settingsCredential = opencodeWith({ provider });
+    const team = await run({
+      events: [mention({ pod: TEAM })], adapterName: 'opencode', settingsCredential, turnCredential,
+    });
+    expect(team.spawn).toHaveBeenCalledTimes(1);
+    // It is read with the seat's environment, and settles it: the turn-time read is never made.
+    expect(settingsCredential).toHaveBeenCalledWith(expect.objectContaining({ sandbox: { trust: 'public' } }));
+    expect(turnCredential).not.toHaveBeenCalled();
+    const open = await run({
+      events: [mention({ pod: LISTED })], adapterName: 'opencode', settingsCredential: opencodeWith({ provider }),
+    });
+    expect(open.spawn).not.toHaveBeenCalled();
+    expect(open.acks[0].result).toEqual(REFUSED_ACK);
+  });
+
+  test('an OpenCode seat with no provider block is a login: a teammate is refused with the login line', async () => {
+    const out = await run({
+      events: [mention({ pod: TEAM })], adapterName: 'opencode', settingsCredential: opencodeWith({}),
+    });
+    expect(out.spawn).not.toHaveBeenCalled();
+    expect(out.acks[0].result).toEqual(REFUSED_ACK);
+    expect(out.notices).toEqual([expect.stringMatching(/own OpenCode login, which is theirs alone/)]);
+  });
+
+  test('a goose seat runs a teammate\'s turn, refuses a stranger in an open pod, and answers its owner anywhere', async () => {
+    const team = await run({ events: [mention({ pod: TEAM })], adapterName: 'goose', settingsCredential: gooseAdapter.settingsCredential });
+    expect(team.spawn).toHaveBeenCalledTimes(1);
+    const open = await run({ events: [mention({ pod: LISTED })], adapterName: 'goose', settingsCredential: gooseAdapter.settingsCredential });
+    expect(open.spawn).not.toHaveBeenCalled();
+    expect(open.notices).toEqual([expect.stringMatching(/own Goose login or API key, and this pod is open/)]);
+    const owner = await run({ events: [mention({ from: OWNER, pod: LISTED })], adapterName: 'goose', settingsCredential: gooseAdapter.settingsCredential });
+    expect(owner.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  test('a settings read that throws counts as a login', async () => {
+    const out = await run({
+      events: [mention({ pod: TEAM })], adapterName: 'some-future-cli',
+      settingsCredential: () => { throw new Error('unreadable'); },
+    });
+    expect(out.spawn).not.toHaveBeenCalled();
+    expect(out.acks[0].result).toEqual(REFUSED_ACK);
+  });
+
+  test('an adapter that says nothing is a login, a future one included', async () => {
+    const out = await run({ events: [mention({ pod: TEAM })], adapterName: 'some-future-cli' });
+    expect(out.spawn).not.toHaveBeenCalled();
+  });
+
+  test('every registered adapter but the stub is bound, and each but Claude Code and Codex says what it runs on from its settings', async () => {
+    const { getAdapter, listAdapterNames } = await import('../src/lib/adapters/index.js');
+    const { accountBound } = await import('../src/lib/account-use-guard.js');
+    const adapters = listAdapterNames().map(getAdapter);
+    expect(adapters.length).toBeGreaterThan(8);
+    for (const adapter of adapters) {
+      expect([adapter.name, accountBound(adapter.name)]).toEqual([adapter.name, adapter.name !== 'stub']);
+      if (adapter.name === 'stub') continue;
+      const turnTime = ['claude', 'codex'].includes(adapter.name);
+      expect([adapter.name, typeof adapter.settingsCredential]).toEqual([adapter.name, turnTime ? 'undefined' : 'function']);
+      expect([adapter.name, typeof adapter.turnCredential === 'function' || !turnTime]).toEqual([adapter.name, true]);
+    }
   });
 });
