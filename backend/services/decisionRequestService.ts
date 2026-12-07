@@ -8,6 +8,7 @@ import {
 } from './decisionOwnerRule';
 import { resolveAgentOwnersOrThrow, humanMemberIds, isOwner } from './agentOwnerService';
 import AgentIdentityService from './agentIdentityService';
+import { IDENTITY_COLLATION } from './agentInstallationIdentity';
 
 // eslint-disable-next-line global-require
 const DecisionRequest = require('../models/DecisionRequest');
@@ -305,9 +306,6 @@ const resolveWorkAgent = async (
   };
 };
 
-// Agent identities compare without case, as the installation reads do.
-const IDENTITY_COLLATION = { locale: 'en', strength: 2 };
-
 /**
  * The identity of the agent a card's `workOf` names, for its `ownerUserId`:
  * the pod's agent member on that install, else the identity its name and
@@ -385,9 +383,8 @@ export const requestDecision = async (input: RequestDecisionOptions): Promise<Re
   const independentReview = input.independentReview === true || Boolean(workAgent);
   // The agent whose work the card signs off: the one workOf names, else the asker.
   // `instanceId` is lowercased above and the work agent's keeps its stored case.
-  const reviewed = workAgent && !(workAgent.agentName === agentName && workAgent.instanceId.toLowerCase() === instanceId)
-    ? workAgent
-    : null;
+  const namesAsker = workAgent?.agentName === agentName && workAgent?.instanceId.toLowerCase() === instanceId;
+  const reviewed = workAgent && !namesAsker ? workAgent : null;
 
   const deciders = await resolveDeciders(podId, input.deciderUserIds);
 

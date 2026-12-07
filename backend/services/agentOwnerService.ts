@@ -14,6 +14,7 @@
  * failure answers nobody, and each caller keeps its old behaviour.
  */
 import mongoose from 'mongoose';
+import { IDENTITY_COLLATION, OLDEST_FIRST } from './agentInstallationIdentity';
 
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const User = require('../models/User');
@@ -53,9 +54,6 @@ const installKey = (
   return { agentName, instanceId: String(declared.instanceId || agent?.botMetadata?.instanceId || 'default') };
 };
 
-// Agent identities compare without case, as the other installation reads do.
-const IDENTITY_COLLATION = { locale: 'en', strength: 2 };
-
 const peopleAmong = async (ids: string[]): Promise<Set<string>> => {
   const wanted = [...new Set(ids.filter(Boolean))];
   if (!wanted.length) return new Set();
@@ -87,11 +85,14 @@ export const resolveAgentOwnersOrThrow = async (input: OwnerLookup): Promise<Age
   }
   const key = installKey(agent, { agentName: input.agentName, instanceId: input.instanceId });
   if (!podId || !key) return { ...NOBODY };
-  // Without case: an asker's instance reaches here lowercased, and a legacy
-  // installation can be stored mixed case ('ReviewSeat').
-  const installation = await AgentInstallation.findOne({
-    podId, agentName: key.agentName, instanceId: key.instanceId, status: LIVE_INSTALL,
-  }).collation(IDENTITY_COLLATION).select('installedBy').lean() as { installedBy?: unknown } | null;
+  // The row the caller named, exactly. Failing that, one that differs only by
+  // case: an asker's instance reaches here lowercased, and a legacy row can be
+  // stored mixed case ('ReviewSeat'). The unique index is case-sensitive, so
+  // both spellings can be live in one pod, and every reader takes the oldest.
+  const live = { podId, agentName: key.agentName, instanceId: key.instanceId, status: LIVE_INSTALL };
+  const installation = (await AgentInstallation.findOne(live).select('installedBy').lean()
+    || await AgentInstallation.findOne(live).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST)
+      .select('installedBy').lean()) as { installedBy?: unknown } | null;
   const installedBy = idOf(installation?.installedBy);
   const ownerUserId = idOf(agent?.botMetadata?.ownerUserId);
   const agentId = idOf(agent?._id);
