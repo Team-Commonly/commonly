@@ -186,6 +186,21 @@ describe('createTurnReporter — failure facts', () => {
     expect(post).toHaveBeenCalledTimes(2);
   });
 
+  test('a field refused while the body without it met an outage is sent again only at the refresh', async () => {
+    const post = jest.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('Bad Request'), { status: 400 }))
+      .mockRejectedValueOnce(Object.assign(new Error('Service Unavailable'), { status: 503 }))
+      .mockResolvedValue({ recorded: true });
+    const { report, advance } = reporter({ post });
+    await report.settled({ outcome: 'failed', reason: null, failure: failure() });
+    await report.settled({ outcome: 'failed', reason: null, failure: failure() });
+    expect(post).toHaveBeenCalledTimes(2);
+    advance(TURN_REPORT_REFRESH_MS);
+    await expect(report.settled({ outcome: 'failed', reason: null, failure: failure() })).resolves.toBe(true);
+    expect(post).toHaveBeenCalledTimes(3);
+    expect(post.mock.calls[2][1].failure).toEqual(failure());
+  });
+
   // A 400 the body without the field gets too was about something else, such
   // as a code a server doesn't know yet, so the field stays on.
   test('a body refused with and without the field leaves the field on for the next failure', async () => {

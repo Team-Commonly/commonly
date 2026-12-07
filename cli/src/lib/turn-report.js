@@ -130,11 +130,11 @@ export const createTurnReporter = ({ client, harness, detect, now = () => Date.n
         if (!accepted) {
           failureRefused = false;
           // Refused for good without the field as well: this failure, with
-          // it, would be refused again, so it isn't sent at the refresh.
-          if (last?.refused) {
-            sent.refused = true;
-            last = sent;
-          }
+          // it, would be refused again, so it isn't sent at the refresh. Not
+          // sent for another reason (no answer, a 5xx): it is the failure the
+          // refresh sends again, as any other.
+          if (last?.refused) sent.refused = true;
+          last = sent;
         }
         return accepted;
       }

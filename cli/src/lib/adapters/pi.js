@@ -616,8 +616,14 @@ const stoppedTurnFailure = (reply, {
       || 'the turn stopped before it finished',
     { credentials, exitCode: code, limit: 600 },
   );
-  if (upstream && cleanExit) failure.status = upstream.status;
-  else if (upstream) failure.status ??= upstream.status;
+  // upstreamStatus moves with it: a turn report names that one (F748).
+  if (upstream && cleanExit) {
+    failure.status = upstream.status;
+    failure.upstreamStatus = upstream.status;
+  } else if (upstream) {
+    failure.status ??= upstream.status;
+    failure.upstreamStatus ??= upstream.status;
+  }
   // A cut-off with no error on the stream came from outside (F293): the
   // timeout and a hook's kill return before this is built.
   // The text above drops stderr on a kill, so a status stderr named is read here.
