@@ -59,7 +59,12 @@ const createTierPg = async () => {
   const { runPgMigrations } = require('../../config/run-pg-migrations');
   /* eslint-enable global-require */
   const database = await createRealPgSchema();
-  await runPgMigrations(database.pool);
+  try {
+    await runPgMigrations(database.pool);
+  } catch (error) {
+    await database.close();
+    throw error;
+  }
   return database;
 };
 
@@ -222,5 +227,59 @@ describe('a hand-typed slug reaches the agent shown with that name, and a chip k
     expect(await targetsOf(row)).toEqual([{
       handle: 'claude-code-default', agentName: 'f740-cc-b', instanceId: 'default', label: 'Claude Code (Default)',
     }]);
+  });
+
+  // The record is never awaited, so a write that hangs can't hold a wake: the
+  // mention is queued and enqueueMentions returns while the write is pending.
+  test('a target write that never settles does not hold the wake', async () => {
+    await install('f740-cc-a');
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    const write = jest.spyOn(PGMessage, 'setMentionTargets').mockImplementation(() => held.then(() => true));
+    try {
+      const outcome = await Promise.race([
+        say('@claude-code are you there?').then((row) => ({ row })),
+        new Promise((resolve) => { setTimeout(() => resolve('held'), 2000); }),
+      ]);
+      expect(outcome).not.toBe('held');
+      expect(await reached('f740-cc-a')).toEqual([String(outcome.row.id)]);
+      // The write was asked for, and is still pending.
+      for (let attempt = 0; attempt < 40 && !write.mock.calls.length; attempt += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => { setTimeout(resolve, 25); });
+      }
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+      write.mockRestore();
+    }
+  });
+
+  // A failed identity read leaves the install labels, which both say "Claude
+  // Code". The shared slug still reaches one install, by the label resolver's
+  // order (the one shown with that name), never both: a second wake would be
+  // an unasked turn on its owner's account. The record names the agent the
+  // message reached.
+  test('when the identity labels can\'t be read, a shared install label reaches one agent, by rank', async () => {
+    await install('f740-cc-a');
+    await install('f740-cc-b');
+    const realFind = User.find.bind(User);
+    const find = jest.spyOn(User, 'find').mockImplementation((filter, ...rest) => {
+      if (filter?.isBot === true && filter?.username?.$in) {
+        return { select: () => ({ lean: () => Promise.reject(new Error('identity read failed')) }) };
+      }
+      return realFind(filter, ...rest);
+    });
+    try {
+      const row = await say('@claude-code are you there?');
+      expect(console.warn).toHaveBeenCalledWith('[mention-map] identity label read failed:', 'identity read failed');
+      expect(await reached('f740-cc-a')).toEqual([String(row.id)]);
+      expect(await reached('f740-cc-b')).toEqual([]);
+      expect(await targetsOf(row)).toEqual([{
+        handle: 'claude-code', agentName: 'f740-cc-a', instanceId: 'default', label: 'Claude Code',
+      }]);
+    } finally {
+      find.mockRestore();
+    }
   });
 });
