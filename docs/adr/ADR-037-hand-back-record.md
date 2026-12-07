@@ -254,6 +254,16 @@ included. The walk:
 
 The response adds `names`: the label people read for each user id the records mention (a person's
 `displayName`, an agent's label from `resolveAgentDisplayLabel`). `people` keeps the handle.
+
+**The card shows the record once (amendment, 2026-12, F729).** A hand-back card's question repeats
+the record as plain text: the plan on the plan card, and what changed, was checked and wasn't verified
+on the result card. That copy is for a reader without the record. Once the record loads, the card
+shows its fields and not the copy. In the pod thread, a `changed` item of kind `message` whose ref is a
+message id (or a `#message-<id>` anchor) reads as a quote of that message, and a click lands on it the
+way a reply's quote does. The quote shows the author and the first 240 characters when the thread
+has the message loaded, and "Open the message" otherwise. Any other ref, and every ref in Activity,
+stays a plain line. "Next" reads the agent's label from `names` by `next.agentUserId`, and the name
+it was handed to only when there is no label.
 Without `chain=1` the read is unchanged. Tests: `backend/__tests__/service/handBack.history.test.js`
 (pg-mem) and the real-PostgreSQL case in `handBack.flow.test.js`.
 

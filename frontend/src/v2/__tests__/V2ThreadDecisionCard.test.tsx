@@ -500,6 +500,60 @@ describe('V2Thread decision cards', () => {
     expect(screen.getByLabelText('Your reason (required)')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Other…' })).not.toBeInTheDocument();
   });
+  // F729: in the thread, a hand-back's changed message quotes the loaded
+  // message and lands on it; the record shows once; Next reads the label.
+  test('a hand-back result card quotes the changed message, lands on it, and names Next by its label', async () => {
+    const withSummary = {
+      ...detail,
+      messages: [
+        {
+          id: '41', pod_id: 'pod-1', user_id: 'human-2', user: { username: 'alice', isBot: false },
+          content: 'Here is the summary of the fix', message_type: 'text', created_at: '2026-09-05T11:59:00.000Z',
+        },
+        ...detail.messages,
+      ],
+    };
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') {
+        return Promise.resolve({ data: { items: [{
+          id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',
+          actorName: 'claude', title: 'Result: fix the flaky login test',
+          detail: 'Changed:\n- message: 41 (the summary)\n\nChecked:\n- nothing listed',
+          options: [{ label: 'Accept' }, { label: 'Refuse' }],
+          allowedValues: [{ value: 'Accept', reasonRequired: true }, { value: 'Refuse', reasonRequired: true }],
+          subject: { type: 'hand_back', id: 'hb-2', stage: 'result' },
+        }] } });
+      }
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/pods/pod-1/hand-backs') {
+        return Promise.resolve({ data: {
+          handBacks: [{
+            id: 'hb-2', status: 'handed_back',
+            asked: { text: 'Fix the flaky login test', provenance: 'task', requesterUserId: 'human-2' },
+            plan: { text: 'Pin the clock.' },
+            changed: [{ kind: 'message', ref: '41', note: 'the summary' }],
+            checked: [], unverified: [],
+            next: { agentUserId: 'agent-9', agentName: 'codex', instanceId: 'default' },
+          }],
+          people: { 'human-2': 'alice' },
+          names: { 'agent-9': 'Codex Reviewer' },
+        } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={withSummary} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    const card = (await screen.findByText('Next: Codex Reviewer')).closest('[data-testid="decision-card"]');
+    const quote = within(card).getByRole('link', { name: /alice.*Here is the summary of the fix/ });
+    expect(within(card).queryByText(/Changed:\s*- message/)).not.toBeInTheDocument();
+    Element.prototype.scrollIntoView.mockClear();
+    fireEvent.click(quote);
+    expect(Element.prototype.scrollIntoView.mock.instances.map((el) => el.id)).toContain('message-41');
+  });
+
   // F709: a pod member outside the card's decider queue (the hand-back's
   // requester) sees the open card read-only: who it waits on, the record, and
   // no way to rule it.

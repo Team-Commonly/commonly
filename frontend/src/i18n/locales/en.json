@@ -474,6 +474,7 @@
         "checked": "Checked",
         "unverified": "Not verified",
         "nothingUnverified": "Nothing left unverified, says the agent.",
+        "openMessage": "Open the message",
         "next": "Next: {{agent}}",
         "agentFor": "{{agent}} for {{owner}}",
         "redo": "Redo of an earlier attempt",

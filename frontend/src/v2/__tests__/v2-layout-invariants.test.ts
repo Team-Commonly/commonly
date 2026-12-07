@@ -1106,6 +1106,10 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     const history = ruleBody(v2, '.v2-decision-card__history');
     expect(history).toContain('min-width: 0');
     expect(history).toContain('overflow-wrap: anywhere');
+    // F729: a changed message's quote shrinks with the card, and a keyboard
+    // user can see which quote is focused.
+    expect(ruleBody(v2, '.v2-decision-card__handback-message')).toContain('min-width: 0');
+    expect(ruleBody(v2, '.v2-decision-card__handback-message:focus-visible')).toContain('box-shadow: var(--v2-focus-ring)');
     expect(thread).toContain("loadDecisionPages<T>(");
     expect(thread).toContain("'/api/activity/decision-queue'");
     expect(thread).toContain("'/api/activity/decision-history'");
