@@ -90,6 +90,25 @@ describe('seedNativeAgents and the one-runtime check', () => {
     expect(stored.botMetadata.description).toBe(app.description);
   });
 
+  it('a failed description write is logged, and that app is still installed and added to the pod (F739)', async () => {
+    const app = FIRST_PARTY_APPS.find((entry) => !entry.perUser && entry.description);
+    const original = User.updateOne.bind(User);
+    jest.spyOn(User, 'updateOne').mockImplementation((filter, update, ...rest) => (
+      update?.$set?.['botMetadata.description'] === app.description
+        ? Promise.reject(new Error('description write refused'))
+        : original(filter, update, ...rest)
+    ));
+
+    await seedNativeAgents();
+
+    expect(warn.mock.calls.some(([line, detail]) => String(line).includes('description not refreshed')
+      && String(line).includes(app.agentName) && String(detail).includes('description write refused'))).toBe(true);
+    expect((await demoRow(app.agentName))?.status).toBe('active');
+    const agentUser = await User.findOne({ 'botMetadata.agentName': app.agentName }).lean();
+    const demoPod = await Pod.findById(demoPodId).lean();
+    expect(demoPod.members.map(String)).toContain(String(agentUser._id));
+  });
+
   it('seeds every first-party app when no identity holds a token', async () => {
     await seedNativeAgents();
 

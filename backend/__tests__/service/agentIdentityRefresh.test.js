@@ -53,6 +53,33 @@ describe('a stored agent identity is kept as written (F739)', () => {
     expect([await label('alpha-agent'), await label('beta-agent')]).toEqual(['Helper', 'Helper']);
   });
 
+  // The calls above have nothing to repair, so they never reach the arm that
+  // names. This one does: beta now shares a pod with another 'Helper', and its
+  // row has no owner yet. The repair records the owner and keeps the label it
+  // stored, where re-resolving it would have renamed beta 'Helper (Default)'.
+  test('a repair made while a same-named agent shares the pod keeps the stored label', async () => {
+    const alpha = await AgentIdentityService.getOrCreateAgentUser('alpha-agent', {
+      instanceId: 'default', displayName: 'Helper', podId: podA._id,
+    });
+    await join(alpha, podA);
+    const beta = await AgentIdentityService.getOrCreateAgentUser('beta-agent', {
+      instanceId: 'default', displayName: 'Helper', podId: podB._id,
+    });
+    await join(beta, podB);
+    await join(beta, podA);
+    expect(beta.botMetadata.ownerUserId).toBeUndefined();
+
+    const repaired = await AgentIdentityService.getOrCreateAgentUser('beta-agent', {
+      instanceId: 'default', ownerUserId: owner._id,
+    });
+
+    expect(repaired.botMetadata.ownerUserId).toBe(String(owner._id));
+    const stored = (await User.findOne({ 'botMetadata.agentName': 'beta-agent' }).lean()).botMetadata;
+    expect(stored.ownerUserId).toBe(String(owner._id));
+    expect(stored.displayName).toBe('Helper');
+    expect(await label('alpha-agent')).toBe('Helper');
+  });
+
   test('a call with nothing to repair writes nothing', async () => {
     await AgentIdentityService.getOrCreateAgentUser('alpha-agent', {
       instanceId: 'default', displayName: 'Helper', podId: podA._id,
