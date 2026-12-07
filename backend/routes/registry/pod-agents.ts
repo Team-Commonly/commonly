@@ -32,6 +32,7 @@ const {
   buildAgentInstallationPayload,
   resolveSeatRuntimeIdentities,
 } = require('./helpers');
+const { takeAgentOutOfPod } = require('./uninstallCleanup');
 
 const podAgentsRouter = express.Router();
 
@@ -149,21 +150,13 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
     await retireHostedRoomRows(name, instanceId, installation.installedBy);
     await retireDmRowsWithAgent(name, instanceId, podId);
     await revokeRuntimeTokensAfterLastUninstall(name, instanceId);
-    await AgentProfile.deleteOne({ agentId: buildAgentProfileId(name, instanceId), podId });
+    // The profile and membership, fenced so a reinstall that lands meanwhile
+    // keeps both (F725).
+    await takeAgentOutOfPod(name, instanceId, podId);
 
     // ADR-006 OQ #1: ephemeral self-serve registry rows whose only
     // installation was just removed are leaked here. v1 punts; the GC
     // janitor lands when orphan-row volume warrants it.
-
-    try {
-      const resolvedType = AgentIdentityService.resolveAgentType(name);
-      await AgentIdentityService.removeAgentFromPod(
-        AgentIdentityService.buildAgentUsername(resolvedType, instanceId),
-        podId,
-      );
-    } catch (identityError: unknown) {
-      console.warn('Failed to remove agent user from pod:', (identityError as Error).message);
-    }
 
     res.json({ success: true });
   } catch (error) {

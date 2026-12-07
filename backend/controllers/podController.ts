@@ -144,6 +144,10 @@ const installDefaultAgentForPod = async ({ pod, userId }: { pod: any; userId: an
       },
       $set: {
         status: 'active',
+        // F725: an uninstall's cleanup leaves a profile stamped newer than
+        // the row it uninstalled.
+        installationId: installation._id,
+        installGeneration: installation.installGeneration || 0,
         persona: {
           tone: 'friendly',
           specialties: ['summarization', 'community updates', 'conversation starters', 'digest highlights'],

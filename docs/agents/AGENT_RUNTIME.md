@@ -247,6 +247,50 @@ setOnInsert)` so re-fires converge on the same row, and the unique
 index race-protects concurrent calls. `upsert` also reactivates an
 `uninstalled` row instead of creating a new one.
 
+**An uninstall's cleanup and a reinstall that lands while it runs (F725).**
+Both uninstall routes (`DELETE /api/registry/admin/installations/:id` and
+`DELETE /api/registry/agents/:name/pods/:podId`) mark the row uninstalled
+first and then take the agent's profile and membership out of the pod
+(`routes/registry/uninstallCleanup.ts`). There is no transaction across the
+row, the profile and the pod, so each step is fenced on its own:
+
+- the row is read first, and a row that is installed again (active, or
+  paused since) means a reinstall came in, so nothing is taken out. A paused
+  install resumes into the profile and membership it had;
+- the profile carries `installationId` and `installGeneration`, stamped by
+  every install that writes it, and the delete keeps it only when the same
+  row wrote it at a newer generation than the uninstalled row's. A profile
+  from an earlier row (a row deleted and made again starts over at
+  generation 0) or with no stamp goes;
+- after the membership is removed the row is read again, and an installed
+  row (active or paused) puts the agent back. The install route also adds the agent a second time
+  once its row is active, so whichever lands last, an active install keeps
+  its membership.
+
+A cleanup that fails partway (a read that rejects) answers 500 with the row
+already uninstalled. Retrying it is safe on both routes. The admin route's
+already-uninstalled branch runs the pod step again, fenced the same way. It
+doesn't rerun the DM and hosted-room retire steps, which on an old row could
+end DM rows opened since. It also skips a DM row retired with the agent
+(`retiredWithAgentAt`): the agent stays in that DM on purpose, a reinstall
+brings the row back, and the 1:1 guard wouldn't let the agent in again. On the
+pod route the no-installation branch takes out what is left, but only the
+pod's creator or a global admin reaches it. An installer who is neither gets
+a 404.
+
+Bounds: a 1:1 DM pod refuses a new member, so in a DM the agent can't be put
+back, and a reinstall racing the cleanup there can still lose the membership.
+A put-back, or the install route's second add, that a further uninstall
+overtakes can leave the agent a member beside an uninstalled row. It can't
+post without an active installation. A reinstall settles it, and until then
+the pod's creator or an admin can remove the leftover member through
+`DELETE /api/registry/agents/:name/pods/:podId`, whose no-installation
+branch takes the profile and membership out.
+Only the install route makes the second add; the other install paths
+(auto-join, DM creation, default pod agents) don't. The install's intro post
+also adds its author to the pod, but it's best-effort and not every install
+sends one, so nothing relies on it.
+
 Recipe — fresh agent-room install (heartbeat off because rooms are
 reactive, not scheduled):
 
