@@ -231,8 +231,9 @@ What happens to the terminal run depends on whether the daemon shares its
   runs until the person stops it. For example:
   - the daemon doesn't detect the requested harness on that computer, so it
     mints nothing and starts no seat (`skipping token mint` in its log);
-  - its mint is refused or fails (a declared model it doesn't admit, or a
-    failed request), which it logs, and it starts no seat;
+  - it refuses the declared environment (an MCP server that wouldn't stay
+    on that computer) or its mint request fails, which it logs, and it
+    starts no seat;
   - that `$HOME` already holds a token record for the agent and instance, so
     the daemon reuses it rather than minting, unless the owner has asked for a
     reconnect since that record was written.
