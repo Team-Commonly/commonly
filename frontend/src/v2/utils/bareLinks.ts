@@ -9,19 +9,24 @@
 // or a version like `v1.2` never becomes a link.
 //
 // A link stops at whitespace, `<`, `>` and `"`. Trailing sentence punctuation,
-// emphasis and code marks stay outside it, and so does a closing paren or
-// bracket the link does not open: "(see github.com/o/r)." links
-// `github.com/o/r`, and so do "[github.com/o/r]" and "`github.com/o/r`".
+// emphasis, strikethrough and code marks stay outside it, as in GFM's own
+// autolinks (which drop a trailing `_` and `~` too), and so does a closing
+// paren or bracket the link does not open: "(see github.com/o/r)." links
+// `github.com/o/r`, and so do "[github.com/o/r]", "`github.com/o/r`" and
+// "_see github.com/o/r_". An underscore inside a link stays: `o/my_repo`.
 // U+0000 and U+0001 are the placeholders the message renderer masks code and
 // existing links with, so a link never runs into one.
 
 const URL_CHARS = String.raw`[^\s<>"\u0000\u0001]`;
 // Without a scheme, the host must start a word: not `api.github.com`,
-// `me@github.com`, `<github.com>`, or the host inside `https://github.com/...`.
-// An opening paren or bracket is fine: "(github.com/o/r)". The host must also
-// end where github.com does, so `github.com.example.net` and
-// `github.com@example.net` (a host that only starts with it) stay text.
-const SCHEMELESS = String.raw`(?<![<\w@./:-])(?:www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+|(?:gist\.)?github\.com(?![\w-]|[.@:][\w-]))${URL_CHARS}*`;
+// `me@github.com`, `<github.com>`, `my_github.com`, or the host inside
+// `https://github.com/...`. An opening paren or bracket is fine:
+// "(github.com/o/r)", and so is emphasis: "_github.com/o/r_", where the
+// underscores have no letter or digit before them. The host must also end
+// where github.com does, so `github.com.example.net` and
+// `github.com@example.net` (a host that only starts with it) stay text, and
+// so does the possessive `github.com's`, which would open a host that isn't.
+const SCHEMELESS = String.raw`(?<![<@./:-])(?<![a-z0-9]_*)(?:www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+|(?:gist\.)?github\.com(?![\w-]|[.@:'’][\w-]))${URL_CHARS}*`;
 
 /**
  * A fresh global matcher for bare links (it is stateful under `g`). In
@@ -42,7 +47,7 @@ export interface BareLink {
   href: string;
 }
 
-const TRAILING = new Set(['.', ',', '!', '?', ';', ':', '*', "'", '’', '”', '`']);
+const TRAILING = new Set(['.', ',', '!', '?', ';', ':', '*', '_', '~', "'", '’', '”', '`']);
 const OPENER: Record<string, string> = { ')': '(', ']': '[' };
 
 /**

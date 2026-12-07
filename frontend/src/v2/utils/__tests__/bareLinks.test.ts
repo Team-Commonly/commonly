@@ -28,6 +28,30 @@ describe('bare links (F733)', () => {
     ]);
   });
 
+  test('underscore and tilde emphasis around a link stay outside it; an underscore inside stays', () => {
+    expect(links('_see github.com/o/r_ and ~www.example.com/x~ and __github.com/o/s__')).toEqual([
+      ['github.com/o/r', 'https://github.com/o/r'],
+      ['www.example.com/x', 'https://www.example.com/x'],
+      ['github.com/o/s', 'https://github.com/o/s'],
+    ]);
+    expect(links('_github.com/o/r_')).toEqual([['github.com/o/r', 'https://github.com/o/r']]);
+    expect(links('see github.com/o/my_repo/blob/main/a_b.md now')).toEqual([
+      ['github.com/o/my_repo/blob/main/a_b.md', 'https://github.com/o/my_repo/blob/main/a_b.md'],
+    ]);
+  });
+
+  test('a possessive on the host stays text, since it would open a host that is not github.com', () => {
+    expect(links("github.com's UI and github.com’s docs")).toEqual([]);
+    expect(links("github.com, then github.com/o/r")).toEqual([
+      ['github.com', 'https://github.com'],
+      ['github.com/o/r', 'https://github.com/o/r'],
+    ]);
+  });
+
+  test('a host inside an identifier stays text, underscores and all', () => {
+    expect(links('my_github.com/x, foo__github.com/x, v2_www.example.com, A_github.com/x')).toEqual([]);
+  });
+
   test('code marks around a link stay outside it, with or without a scheme', () => {
     expect(links('Merge `github.com/o/r/pull/12` first, then `https://a.example/x`.')).toEqual([
       ['github.com/o/r/pull/12', 'https://github.com/o/r/pull/12'],

@@ -144,10 +144,54 @@ describe('a link written without a scheme', () => {
     ]);
   });
 
-  it('a stray placeholder character in the text does not swallow a link', () => {
-    expect(linksFor('\u00010\u0001 and github.com/o/r')).toEqual([
+  it('a link in underscore emphasis links, and the emphasis stays around it', () => {
+    const { container, unmount } = render(
+      <RealReactMarkdown>{linkifyBareUrls('_github.com/o/r_ and _see github.com/o/s_')}</RealReactMarkdown>,
+    );
+    const links = Array.from(container.querySelectorAll('em a'))
+      .map((a) => ({ text: a.textContent, href: a.getAttribute('href') }));
+    unmount();
+    expect(links).toEqual([
+      { text: 'github.com/o/r', href: 'https://github.com/o/r' },
+      { text: 'github.com/o/s', href: 'https://github.com/o/s' },
+    ]);
+  });
+
+  it('a markdown link whose label runs over a line break keeps its own destination', () => {
+    expect(linksFor('[see\ngithub.com/o/r reference](https://docs.example.com)')).toEqual([
+      { text: 'see\ngithub.com/o/r reference', href: 'https://docs.example.com' },
+    ]);
+  });
+
+  it('a blank line ends a label, so the bare link after it still links', () => {
+    expect(linksFor('[a label\n\nthat never closes, then github.com/o/r and](https://x.example)')).toEqual([
       { text: 'github.com/o/r', href: 'https://github.com/o/r' },
     ]);
+  });
+
+  it('many lines of unclosed brackets cost one pass, not one per line', () => {
+    const text = `${'[x\n'.repeat(20000)}github.com/o/r`;
+    const started = Date.now();
+    const out = linkifyBareUrls(text);
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(out.endsWith('[github.com/o/r](https://github.com/o/r)')).toBe(true);
+  });
+
+  it('a stray placeholder character in the text is dropped, not read as a kept link', () => {
+    // Without the drop, the stray `\u00010\u0001` reads as the first kept
+    // link and the docs link shows twice.
+    const { container, unmount } = render(
+      <RealReactMarkdown>{linkifyBareUrls('\u00010\u0001 [docs](https://a.example/d) and github.com/o/r')}</RealReactMarkdown>,
+    );
+    const links = Array.from(container.querySelectorAll('a'))
+      .map((a) => ({ text: a.textContent, href: a.getAttribute('href') }));
+    const text = container.textContent;
+    unmount();
+    expect(links).toEqual([
+      { text: 'docs', href: 'https://a.example/d' },
+      { text: 'github.com/o/r', href: 'https://github.com/o/r' },
+    ]);
+    expect(text).toBe('0 docs and github.com/o/r');
   });
 });
 
