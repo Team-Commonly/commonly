@@ -6,7 +6,7 @@ import { AgentRegistry } from '../models/AgentRegistry';
 import { normalizeAvatarUrl } from './avatarService';
 import { isAccountDeleting } from './accountDeletionState';
 import { assertAgentRuntimeMayJoinPod, assertInstalledAgentMayJoinPod } from './outsiderGrantAgentJoinPolicy';
-import { FIRST_PARTY_DISPLAY_NAMES, isFirstPartyAgentName } from '../constants/firstPartyDisplayNames';
+import { FIRST_PARTY_DISPLAY_NAMES, holdsReservedLabel } from '../constants/firstPartyDisplayNames';
 
 let dbPg: { pool: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> } } | null;
 try {
@@ -368,12 +368,13 @@ interface GetOrCreateOptions {
  * Canonical rule (matches the one-shot script — keep these aligned):
  *   - Group claimants by displayName.
  *   - Only claimants that show beside each other collide (F730): agents that
- *     share a pod, counting the pod this call installs into. A first-party
- *     agent's default instance is the exception: its label is reserved on the
+ *     share a pod, counting the pod this call installs into. The default
+ *     instance of a first-party agent or of the platform's own bot
+ *     (holdsReservedLabel) is the exception: its label is reserved on the
  *     whole instance, so another agent can't wear it anywhere.
- *   - First-party agents only (isFirstPartyAgentName, keyed on agentName): the
- *     default instance keeps the bare name when it claims one, so a named
- *     instance gets suffixed.
+ *   - Those reserved agents only (keyed on agentName): the default instance
+ *     keeps the bare name when it claims one, so a named instance gets
+ *     suffixed.
  *   - Every other agent: the shortest instanceId keeps the bare name.
  *   - Alphabetical tiebreak. Non-canonical entries get suffixed
  *     `"<base> (<HumanizedInstanceId>)"`.
@@ -446,12 +447,12 @@ async function resolveCollisionFreeDisplayName(
 
   // F730: a label collides only where both agents show. A same-named agent
   // counts when it shares a pod with this one (its pods, plus the pod this call
-  // installs into), or when it is a first-party agent's default instance, whose
-  // label is reserved everywhere. Before, any same-named bot anywhere on the
+  // installs into), or when it is the default instance of a first-party agent
+  // or the platform's own bot, whose label is reserved everywhere. Before, any same-named bot anywhere on the
   // instance suffixed a new BYO "Claude Code" into "Claude Code (Default)" in
   // pods where no other Claude Code was.
   const reserved = (peer: { botMetadata?: { instanceId?: string; agentName?: string } }): boolean => (
-    peer.botMetadata?.instanceId === 'default' && isFirstPartyAgentName(peer.botMetadata?.agentName || '')
+    peer.botMetadata?.instanceId === 'default' && holdsReservedLabel(peer.botMetadata?.agentName || '')
   );
   const unreserved = found.filter((peer) => !reserved(peer));
   const installPods = installPodIds.map(String).filter((id) => /^[a-f0-9]{24}$/i.test(id));
@@ -479,14 +480,14 @@ async function resolveCollisionFreeDisplayName(
       agentName: p.botMetadata?.agentName || '',
     })),
   ];
-  // A first-party agent's default instance keeps the bare name over any peer
-  // (TASK-551). Length alone let a shorter named peer ('scout') win and turned
+  // A reserved default (a first-party agent's, or the platform bot's) keeps
+  // the bare name over any peer (TASK-551). Length alone let a shorter named peer ('scout') win and turned
   // the default row into "Scout (Default)". Every other claimant keeps the
   // shortest-instanceId rule it has on main. The pick is a claimant, not an
   // instanceId: a first-party and a community agent can both sit on 'default',
   // and an instanceId tie falls to agentName, so row order never decides it.
   const firstPartyDefault = (c: { instanceId: string; agentName: string }): boolean => (
-    c.instanceId === 'default' && isFirstPartyAgentName(c.agentName)
+    c.instanceId === 'default' && holdsReservedLabel(c.agentName)
   );
   const canonical = all.sort((a, b) => {
     if (firstPartyDefault(a) !== firstPartyDefault(b)) return firstPartyDefault(a) ? -1 : 1;

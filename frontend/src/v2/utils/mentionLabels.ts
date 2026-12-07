@@ -70,20 +70,63 @@ export const personDisplayLabel = (member: V2PodMember): string => (
   member.displayName?.trim() || member.username || ''
 );
 
+const MENTIONABLE_HANDLE = /^[a-z0-9_-]{2,}$/;
+
+/** True when the install's usual handle is its human-chosen instanceId, not its display slug. */
+const handleIsInstance = (agent: V2Agent): boolean => {
+  const name = rawAgentName(agent).toLowerCase();
+  const instance = (agent.instanceId || 'default').toLowerCase();
+  return Boolean(instance) && instance !== 'default' && instance !== name && !isOpaqueInstanceToken(instance);
+};
+
+const displaySlugOf = (agent: V2Agent): string => {
+  const name = rawAgentName(agent);
+  return slugifyAgentHandle(agent.displayName || agent.profile?.displayName || name) || name.toLowerCase();
+};
+
+/**
+ * Every key the backend's mention map can give this install
+ * (agentMentionService.buildMentionMap): its display slug, its instanceId, its
+ * bare name, its explicit `<agentName>-<instanceId>` key and its username.
+ */
+const mentionKeysOf = (agent: V2Agent): string[] => {
+  const name = rawAgentName(agent).toLowerCase();
+  const instance = (agent.instanceId || 'default').toLowerCase();
+  return [displaySlugOf(agent), instance, name, `${name}-${instance}`, buildAgentUsername(name, agent.instanceId)];
+};
+
+/**
+ * F730. A display slug another install in the pod also claims (two agents both
+ * labelled "Claude Code") routes to whichever install claimed it last, so the
+ * composer inserts a handle only this install answers to: its username, or,
+ * beside another install of the same agent, its explicit key.
+ */
+const ownHandleBesideSharedSlug = (agent: V2Agent, agents: V2Agent[], slug: string): string | null => {
+  const others = agents.filter((other) => other !== agent);
+  if (!others.some((other) => mentionKeysOf(other).includes(slug))) return null;
+  const name = rawAgentName(agent).toLowerCase();
+  const username = buildAgentUsername(name, agent.instanceId);
+  const sameName = others.some((other) => rawAgentName(other).toLowerCase() === name);
+  // A username other than the bare name is its own top-rank key; the bare name
+  // routes only while it is the agent's single install in the pod.
+  if (MENTIONABLE_HANDLE.test(username) && (username !== buildAgentUsername(name, 'default') || !sameName)) {
+    return username;
+  }
+  const explicit = `${name}-${(agent.instanceId || 'default').toLowerCase()}`;
+  return MENTIONABLE_HANDLE.test(explicit) ? explicit : null;
+};
+
 /**
  * The handle the composer inserts for an agent (`value`) and the handle it
  * would insert without a sibling install (`usualValue`). Mirrors the backend's
  * mention keys: a human-chosen instanceId, else the display slug.
  */
 export const agentMentionValues = (agent: V2Agent, agents: V2Agent[]): { value: string; usualValue: string } => {
-  const name = rawAgentName(agent);
-  const label = agent.displayName || agent.profile?.displayName || name;
-  const instance = (agent.instanceId || 'default').toLowerCase();
-  const usualValue = instance && instance !== 'default' && instance !== name.toLowerCase()
-    && !isOpaqueInstanceToken(instance)
-    ? instance
-    : (slugifyAgentHandle(label) || name.toLowerCase());
-  return { value: mentionHandleFor(agent, agents) || usualValue, usualValue };
+  const usualValue = handleIsInstance(agent) ? (agent.instanceId || '').toLowerCase() : displaySlugOf(agent);
+  const value = mentionHandleFor(agent, agents)
+    || (handleIsInstance(agent) ? null : ownHandleBesideSharedSlug(agent, agents, usualValue))
+    || usualValue;
+  return { value, usualValue };
 };
 
 export const buildMentionLabels = (members: V2PodMember[] = [], agents: V2Agent[] = []): MentionLabels => {

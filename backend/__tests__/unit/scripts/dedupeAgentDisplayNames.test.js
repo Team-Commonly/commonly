@@ -151,6 +151,21 @@ describe('dedupeAgentDisplayNames PG sync', () => {
       expect(rows[1].botMetadata.displayName).toBe('Scout (Helper)');
     });
 
+    it('reserves the platform bot\'s label the same way, and it keeps the bare name', async () => {
+      // The lookalike sorts first by agentName, so only the reservation keeps
+      // the platform bot bare.
+      const bot = (key, agentName) => ({
+        _id: id(key), isBot: true, botMetadata: { displayName: 'Commonly Bot', instanceId: 'default', agentName },
+      });
+      const rows = [bot('c', 'commonly-bot'), bot('l', 'aaa')];
+      const result = await dedupeAgentDisplayNames({
+        Pod: fakePodModel([{ _id: 'pod-1', members: ['c'] }, { _id: 'pod-2', members: ['l'] }]),
+        User: fakeUserModel(rows), syncUser: jest.fn().mockResolvedValue(true), log: () => {},
+      });
+      expect(result.renamed).toBe(1);
+      expect(rows.map((row) => row.botMetadata.displayName)).toEqual(['Commonly Bot', 'Commonly Bot (Default)']);
+    });
+
     it('decides each agent by the peers it shares a pod with', async () => {
       // pod-1 holds a and b, pod-2 holds b and c. a outranks b (same instanceId,
       // agentName alpha first) and c outranks b (a shorter instanceId), so

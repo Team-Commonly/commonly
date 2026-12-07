@@ -26,3 +26,15 @@ export const FIRST_PARTY_DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
  */
 export const isFirstPartyAgentName = (agentName: string): boolean => FIRST_PARTY_DISPLAY_NAMES
   .has((agentName || '').trim().toLowerCase());
+
+/**
+ * F730. The agents whose default instance holds its label on the whole
+ * instance: the first-party apps, and the platform's own bot, whose label
+ * reads as Commonly itself speaking. Any other label collides only where two
+ * agents share a pod, so a bring-your-own "Claude Code" or "Codex" keeps its
+ * name where it is alone.
+ */
+const PLATFORM_AGENT_NAMES: ReadonlySet<string> = new Set(['commonly-bot']);
+
+export const holdsReservedLabel = (agentName: string): boolean => isFirstPartyAgentName(agentName)
+  || PLATFORM_AGENT_NAMES.has((agentName || '').trim().toLowerCase());

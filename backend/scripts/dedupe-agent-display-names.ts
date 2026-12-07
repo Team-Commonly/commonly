@@ -12,10 +12,11 @@
  * What the script does:
  *   1. Group every bot User by botMetadata.displayName.
  *   2. Within a group, two agents collide only where both show (F730): when
- *      they share a pod, or when one is a first-party agent's default instance
- *      (isFirstPartyAgentName), whose label is reserved on the whole instance.
+ *      they share a pod, or when one is the default instance of a first-party
+ *      agent or the platform's own bot (holdsReservedLabel), whose label is
+ *      reserved on the whole instance.
  *      For each user, pick ONE canonical among it and the peers it collides
- *      with. The first-party default goes first; otherwise the shortest
+ *      with. That reserved default goes first; otherwise the shortest
  *      instanceId wins. Ties on instanceId: alphabetically first agentName,
  *      then _id. Deterministic across re-runs.
  *   3. For every user that isn't its own canonical, rewrite displayName to
@@ -42,7 +43,7 @@
 
 /* eslint-disable no-console */
 import mongoose from 'mongoose';
-import { isFirstPartyAgentName } from '../constants/firstPartyDisplayNames';
+import { holdsReservedLabel } from '../constants/firstPartyDisplayNames';
 
 interface BotMeta {
   displayName?: string;
@@ -77,13 +78,14 @@ const isOpaquePerUserToken = (instanceId: string): boolean => (
   /^u[a-f0-9]{10}([a-f0-9]{14})?$/.test((instanceId || '').toLowerCase())
 );
 
-// Deterministic pick. A first-party agent's default instance keeps the bare
-// name over any peer, as in the inline resolver (TASK-551). Every other
+// Deterministic pick. A reserved default (a first-party agent's, or the
+// platform bot's) keeps the bare name over any peer, as in the inline
+// resolver (TASK-551). Every other
 // claimant: the shortest instanceId wins (so "pixel" beats "pixel-demo"). An
 // instanceId tie falls to agentName, then _id, so the pick never depends on
 // the order Mongo returns rows.
 const isFirstPartyDefault = (u: BotUser): boolean => (u.botMetadata?.instanceId || '') === 'default'
-  && isFirstPartyAgentName(u.botMetadata?.agentName || '');
+  && holdsReservedLabel(u.botMetadata?.agentName || '');
 
 export const pickCanonical = (users: BotUser[]): BotUser => [...users].sort((a, b) => {
   if (isFirstPartyDefault(a) !== isFirstPartyDefault(b)) return isFirstPartyDefault(a) ? -1 : 1;

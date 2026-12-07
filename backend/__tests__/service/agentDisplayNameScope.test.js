@@ -56,6 +56,18 @@ describe('an agent label collides only where both agents show (F730)', () => {
     expect(lookalike.botMetadata.displayName).toBe('Scout (Default)');
   });
 
+  test('the platform bot\'s label is reserved in every pod, as a first-party one is', async () => {
+    await AgentIdentityService.getOrCreateAgentUser('commonly-bot', { instanceId: 'default', podId: podA._id });
+    const lookalike = await install('aaa', podB, { displayName: 'Commonly Bot' });
+    expect(lookalike.botMetadata.displayName).toBe('Commonly Bot (Default)');
+  });
+
+  test('a runtime label such as "Codex" is not reserved: a lookalike alone in its pod keeps it', async () => {
+    await AgentIdentityService.getOrCreateAgentUser('codex', { instanceId: 'default', podId: podA._id });
+    const own = await install('my-codex', podB, { displayName: 'Codex' });
+    expect(own.botMetadata.displayName).toBe('Codex');
+  });
+
   test('an agent relabelled on a refresh is checked against the pods it already belongs to', async () => {
     await install('claude-code', podA);
     // An existing member of pod A with no stored label (the refresh branch writes one).

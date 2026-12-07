@@ -179,6 +179,49 @@ describe('@ picker for an opaque-token sibling with no display name (F622)', () 
   });
 });
 
+// F730: two agents can both be "Claude Code" in one pod when each was named
+// where it was alone. The backend gives their shared slug to whichever install
+// claimed it last, so each inserts a handle only it answers to.
+describe('@ picker beside an agent with the same label (F730)', () => {
+  const alice = { agentName: 'alpha-claude', instanceId: 'default', displayName: 'Claude Code' };
+  const bob = { agentName: 'f643-claude', instanceId: 'default', displayName: 'Claude Code' };
+
+  const valuesFor = (podAgents, query = 'claude') => {
+    const draft = `@${query}`;
+    const inputRef = { current: { selectionStart: draft.length, focus: jest.fn(), setSelectionRange: jest.fn() } };
+    const wrapper = ({ children }) => <AuthContext.Provider value={auth('laruiss')}>{children}</AuthContext.Provider>;
+    const { result } = renderHook(() => useV2ThreadMentions({
+      members: [], agents: podAgents, agentStateByHandle: new Map(), draft, setDraft: jest.fn(), inputRef,
+    }), { wrapper });
+    act(() => { result.current.updateMentionState(draft, draft.length); });
+    return result.current.filteredMentions.map((item) => item.value);
+  };
+
+  test('each inserts its own name, never the shared @claude-code', () => {
+    const values = valuesFor([alice, bob]);
+    expect(values).toEqual(expect.arrayContaining(['alpha-claude', 'f643-claude']));
+    expect(values).not.toContain('claude-code');
+  });
+
+  test('alone, the agent keeps @claude-code', () => {
+    expect(valuesFor([alice])).toEqual(['claude-code']);
+  });
+
+  test('an instanceId that spells the slug keeps it, and the labelled agent steps aside', () => {
+    const values = valuesFor([alice, { agentName: 'helper', instanceId: 'claude-code' }]);
+    expect(values).toEqual(expect.arrayContaining(['claude-code', 'alpha-claude']));
+  });
+
+  test('beside another install of its own agent it inserts its explicit key', () => {
+    // Its username is the bare `pixel`, which no longer routes beside pixel-demo.
+    const demo = { agentName: 'pixel', instanceId: 'demo', displayName: 'Demo' };
+    const pixelSelf = { agentName: 'pixel', instanceId: 'pixel', displayName: 'Claude Code' };
+    const values = valuesFor([alice, demo, pixelSelf], 'c');
+    expect(values).toContain('pixel-pixel');
+    expect(values).toContain('alpha-claude');
+  });
+});
+
 // F645: the picker reads as the name people know and shows the handle it
 // inserts; the text still gets the handle, so the mention pipeline is unchanged.
 describe('@ picker shows display names', () => {

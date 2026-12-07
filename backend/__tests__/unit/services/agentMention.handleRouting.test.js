@@ -191,3 +191,28 @@ describe('mentionHandleForUser', () => {
     })).toBe('');
   });
 });
+
+// F730: two agents named where each was alone can both be "Claude Code" in a
+// pod they later share. Their slug goes to whichever install claimed it last,
+// so the composer inserts each one's own handle, and each of those routes.
+describe('two installs labelled alike route by their own handles (F730)', () => {
+  test('each username reaches its own install; the shared slug reaches only one', () => {
+    const { map } = buildMentionMap([
+      { agentName: 'alpha-claude', instanceId: 'default', displayName: 'Claude Code' },
+      { agentName: 'f643-claude', instanceId: 'default', displayName: 'Claude Code' },
+    ], []);
+    expect(map.get('alpha-claude')).toEqual({ agentName: 'alpha-claude', instanceId: 'default' });
+    expect(map.get('f643-claude')).toEqual({ agentName: 'f643-claude', instanceId: 'default' });
+    expect(map.get('claude-code')).toEqual({ agentName: 'f643-claude', instanceId: 'default' });
+  });
+
+  test('beside another install of its own agent, the explicit key reaches it', () => {
+    const { map } = buildMentionMap([
+      { agentName: 'alpha-claude', instanceId: 'default', displayName: 'Claude Code' },
+      { agentName: 'pixel', instanceId: 'demo', displayName: 'Demo' },
+      { agentName: 'pixel', instanceId: 'pixel', displayName: 'Claude Code' },
+    ], []);
+    expect(map.get('pixel-pixel')).toEqual({ agentName: 'pixel', instanceId: 'pixel' });
+    expect(map.get('pixel-demo')).toEqual({ agentName: 'pixel', instanceId: 'demo' });
+  });
+});
