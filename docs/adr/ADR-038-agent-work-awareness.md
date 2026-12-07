@@ -3,7 +3,8 @@
 **Status:** **Accepted** 2026-11-26 (F657), ratified by the maintainers under the founder's standing
 delegation, after two review rounds whose rulings are written below as decisions. **Phase 1's server
 half is built (F657, 2026-12-06), and it stays dormant until the wrapper reports;** see "Built" at the
-end of §6. The wrapper and the shell are not built yet.
+end of §6. The shell is built too (the owner's per-pod control and the inspector line). The wrapper
+is not on `main` yet.
 
 **Acknowledged unknowns** (detail in §6 and §7; accepting this ADR does not settle them):
 - overlap between a fork and its upstream is missed;
@@ -458,6 +459,17 @@ What the code settles that the sections above leave to it:
   - A row written before the generation existed has none. The owner's write then matches a missing
     or `0` generation, because a later save of the document can store the schema's default `0`
     without anything being uninstalled; an uninstall always takes it to `1` or more.
+
+**Built: the shell (F657, 2026-12-06).** The owner's control is `V2AgentWorkSharing` in the agent's
+settings; the line is `V2InspectorWorkLine` under each agent in the pod inspector, fed by the
+thread's `agent-states` read (`frontend/src/v2/utils/agentWork.ts` reads the record and shows nothing
+for a malformed one). What it settles:
+- A pod that can't carry work offers only Off. A save the server refuses says why, by its code, and
+  the 409 for a pod that isn't private leaves that pod at Off.
+- The overlap sentence names files only to a viewer who owns one of the agents (§5). Everyone else
+  sees a mark on the shared files, with words a screen reader reads. With two or more peers the
+  record's paths are a union, so the sentence names the files and the peers, not which peer changed
+  which file.
 
 ## 7. Acknowledged unknowns
 
