@@ -40,6 +40,15 @@ describe('bare links (F733)', () => {
     ]);
   });
 
+  test('a link stops before `](`, which closes a markdown label', () => {
+    expect(links('github.com/o/r](https://docs.example.com) and https://a.dev/x](y)')).toEqual([
+      ['github.com/o/r', 'https://github.com/o/r'],
+      ['https://a.dev/x', 'https://a.dev/x'],
+    ]);
+    const text = 'see github.com/o/r](https://docs.example.com) now';
+    expect(splitBareLinks(text).map((segment) => segment.text).join('')).toBe(text);
+  });
+
   test('a possessive on the host stays text, since it would open a host that is not github.com', () => {
     expect(links("github.com's UI and github.com’s docs")).toEqual([]);
     expect(links("github.com, then github.com/o/r")).toEqual([

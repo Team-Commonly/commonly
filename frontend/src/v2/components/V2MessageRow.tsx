@@ -236,11 +236,12 @@ const LINK_DEST_ENCODE: Record<string, string> = { '(': '%28', ')': '%29', '[': 
 // text and destination: a bare host inside its text must not start a second
 // link there (F733).
 // A label may run over a line break, as in CommonMark, but not a blank line,
-// which ends the paragraph and so the link. It also stops at another `[`,
+// which ends the paragraph and so the link. A line break is LF, CRLF or CR,
+// as in CommonMark, since a pasted message can keep CRLF. It also stops at another `[`,
 // so each scan ends at the next bracket: a long message of unclosed `[`
 // lines costs one pass, not one pass per line. A label with brackets inside
 // stays unmasked, as it was before labels could span lines.
-const MARKDOWN_LINK_RE = /!?\[(?:[^[\]\n]|\n(?![ \t]*\n))*\]\([^)\n]*\)/g;
+const MARKDOWN_LINK_RE = /!?\[(?:[^[\]\r\n]|(?:\r\n|\r|\n)(?![ \t]*[\r\n]))*\]\([^)\r\n]*\)/g;
 // What counts as a bare link, and where it opens: utils/bareLinks.ts (F733),
 // which also links `github.com/...` and `www.` hosts written without a scheme.
 export const linkifyBareUrls = (text: string): string => {

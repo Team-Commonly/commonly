@@ -169,6 +169,25 @@ describe('a link written without a scheme', () => {
     ]);
   });
 
+  it('a CRLF or CR line break is a line break too: one keeps the label, a blank line ends it', () => {
+    for (const lineBreak of ['\r\n', '\r']) {
+      const kept = linksFor(`[see${lineBreak}github.com/o/r reference](https://docs.example.com)`);
+      expect(kept.map((link) => link.href)).toEqual(['https://docs.example.com']);
+      expect(kept[0].text).toMatch(/^see\s+github\.com\/o\/r reference$/);
+    }
+    // A blank line ends the label, so the markdown link never forms: the
+    // host after it links on its own, and stops before `](`.
+    expect(linksFor('[a\r\n\r\ngithub.com/o/r](https://docs.example.com)')).toEqual([
+      { text: 'github.com/o/r', href: 'https://github.com/o/r' },
+    ]);
+    expect(linksFor('[a\r\rgithub.com/o/r](https://docs.example.com)')).toEqual([
+      { text: 'github.com/o/r', href: 'https://github.com/o/r' },
+    ]);
+    expect(linksFor('[a\r\n \t\r\ngithub.com/o/r](https://docs.example.com)')).toEqual([
+      { text: 'github.com/o/r', href: 'https://github.com/o/r' },
+    ]);
+  });
+
   it('many lines of unclosed brackets cost one pass, not one per line', () => {
     const text = `${'[x\n'.repeat(20000)}github.com/o/r`;
     const started = Date.now();

@@ -55,7 +55,13 @@ const OPENER: Record<string, string> = { ')': '(', ']': '[' };
  * from the end, with the brackets counted once, so a long run of closers costs
  * no more than its length.
  */
-export const trimBareLink = (raw: string): BareLink => {
+export const trimBareLink = (match: string): BareLink => {
+  // `](` closes a markdown label, and no real URL holds it, so a bare link
+  // stops there: in "[a\n\ngithub.com/o/r](https://x.dev)", where a blank
+  // line broke the markdown link, the bare link is `github.com/o/r`.
+  const label = match.indexOf('](');
+  const raw = label === -1 ? match : match.slice(0, label);
+  const tail = label === -1 ? '' : match.slice(label);
   const count: Record<string, number> = { '(': 0, ')': 0, '[': 0, ']': 0 };
   for (let i = 0; i < raw.length; i += 1) {
     if (raw[i] in count) count[raw[i]] += 1;
@@ -74,7 +80,7 @@ export const trimBareLink = (raw: string): BareLink => {
     }
   }
   const url = raw.slice(0, end);
-  return { url, rest: raw.slice(end), href: /^https?:\/\//i.test(url) ? url : `https://${url}` };
+  return { url, rest: raw.slice(end) + tail, href: /^https?:\/\//i.test(url) ? url : `https://${url}` };
 };
 
 export interface LinkSegment {
