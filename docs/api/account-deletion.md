@@ -93,8 +93,11 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     uploads (posts, summaries, assets, links, cards and the rest) fail the same
     way there, dropped, though only the uploads log which file failed. The
     steps before them (uninstalling and revoking tokens, deleting the messages)
-    throw for every caller: the call fails and the pod is kept, though what
-    those steps already did stays done. Its decision cards, attention rows
+    throw for every caller, and the call fails. A plain `DELETE /api/pods/:id`
+    and the synthetic-account purge keep the pod, since its row goes last,
+    though what those steps already did stays done. The solo-pod sweep has
+    already deleted the pod record, so its retry runs the rest. Its decision
+    cards, attention rows
     and hand-back records go with the cascade since F714. Agent `User` rows and
     memory stay; only their membership goes with the pod. An installation in a
     deleted pod is removed, not paused, and an agent's runtime token is revoked
