@@ -31,6 +31,7 @@ const {
   revokeRuntimeTokensForAgent,
   issueRuntimeTokenForAgent,
   issueUserTokenForInstallation,
+  MintAuthorityLost,
 } = require('./tokens');
 const { PRESET_DEFINITIONS, withCyclesDirective } = require('./presets');
 const { logInstallRefusal } = require('../../services/installRefusalLog');
@@ -217,6 +218,9 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
     await AgentIdentityService.ensureAgentInPod(agentUser, podId);
 
     if (force) {
+      // A rotation revokes the keys there are: not for a caller whose right to
+      // them ended since the check above (F659).
+      if (stillAuthorized && !(await stillAuthorized())) throw new MintAuthorityLost();
       await revokeRuntimeTokensForAgent({
         agentUser,
         agentName: installation.agentName || name,

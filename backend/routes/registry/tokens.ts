@@ -242,15 +242,6 @@ export const revokeRuntimeTokensAfterLastUninstall = async (agentName: string, i
 // revocability. Callers that do not pass it keep minting legacy-only tokens
 // (additive migration; auth falls back for those).
 /**
- * An agent Commonly runs in-process (runtimeType `native`, or `hosted` on the
- * native engine; services/hostedEngine.ts) holds no runtime token. A token
- * would let something outside the backend act as it: post as it, read its
- * events, and take connector results through the grant routes without the
- * in-process narrowing that gates outsider-writable text (TASK-224, §12).
- * Every mint path refuses here rather than each route remembering to
- * (#2224).
- */
-/**
  * The caller's right to the key ended while it was being made: a handover moved
  * the agent between the caller's check and the write (F659).
  */
@@ -264,6 +255,15 @@ class MintAuthorityLost extends Error {
   }
 }
 
+/**
+ * An agent Commonly runs in-process (runtimeType `native`, or `hosted` on the
+ * native engine; services/hostedEngine.ts) holds no runtime token. A token
+ * would let something outside the backend act as it: post as it, read its
+ * events, and take connector results through the grant routes without the
+ * in-process narrowing that gates outsider-writable text (TASK-224, §12).
+ * Every mint path refuses here rather than each route remembering to
+ * (#2224).
+ */
 class InProcessAgentTokenRefused extends Error {
   code = 'in_process_agent_no_token';
 
@@ -496,10 +496,14 @@ const issueUserTokenForInstallation = async ({
   });
   await AgentIdentityService.ensureAgentInPod(agentUser, podId);
   const normalizedScopes = normalizeScopes(scopes);
+  // A first look before anything is written: a rotation or a scope rewrite
+  // would otherwise replace the token of an owner who took the agent over
+  // since the caller's check.
+  if (stillAuthorized && !(await stillAuthorized())) throw new MintAuthorityLost();
   // The same second looks the runtime issuer takes once its token is stored:
   // the identity went in-process, or the caller's right to a key ended (a
   // handover moved the agent between the caller's check and this write).
-  const takeBackIfInProcess = async () => {
+  const secondLook = async () => {
     if (await runsInProcess(agentUser, identity)) {
       await revokeAgentUserToken(agentUser._id);
       throw new InProcessAgentTokenRefused();
@@ -519,7 +523,7 @@ const issueUserTokenForInstallation = async ({
     const User = require('../../models/User');
     const minted = await User.mintApiTokenIfAbsent(agentUser._id, { apiTokenScopes: normalizedScopes });
     if (minted) {
-      await takeBackIfInProcess();
+      await secondLook();
       return { token: minted.token, scopes: normalizedScopes, createdAt: minted.createdAt, existing: false };
     }
     agentUser.apiTokenScopes = normalizedScopes;
@@ -539,7 +543,7 @@ const issueUserTokenForInstallation = async ({
   const token = agentUser.generateApiToken();
   agentUser.apiTokenScopes = normalizedScopes;
   await agentUser.save();
-  await takeBackIfInProcess();
+  await secondLook();
   return { token, scopes: normalizedScopes, createdAt: agentUser.apiTokenCreatedAt, existing: false };
 };
 

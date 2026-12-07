@@ -60,6 +60,7 @@ const {
   revokeRuntimeTokensForAgent,
   issueRuntimeTokenForAgent,
   issueUserTokenForInstallation,
+  MintAuthorityLost,
 } = require('./tokens');
 
 const agentTokensRouter = express.Router();
@@ -224,7 +225,13 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
     // not merely clearing the User row. Runtime auth accepts both the shared
     // User token and legacy installation copies, so revoke every hash before
     // issuing the replacement.
+    // F659: the caller's rule, read again before anything is revoked and once
+    // the new key is stored.
+    const stillAuthorized = async () => !(await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId));
     if (force) {
+      // A rotation revokes the keys there are: not for a caller whose right to
+      // them ended since the check above.
+      if (!(await stillAuthorized())) throw new MintAuthorityLost();
       await recordLegacyKeys(
         agentUser, installation.installedBy || userId,
         installation.agentName || name, normalizedInstanceId,
@@ -240,12 +247,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
       agentUser,
       label || `Provisioned ${normalizedInstanceId}`,
       installation,
-      {
-        ownerUserId: userId,
-        // F659: the same rule again once the key is stored, so a key whose
-        // check ran before a handover and whose write landed after it is taken back.
-        stillAuthorized: async () => !(await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId)),
-      },
+      { ownerUserId: userId, stillAuthorized },
     );
     // F515/F457: a stop report belongs to the run that made it. A new key means a
     // new run, and the page's poll allows a minute of clock skew before the

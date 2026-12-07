@@ -4278,6 +4278,7 @@
     "noCandidatesAgent": "Nobody else is in every pod it's in yet.",
     "noCandidatesPod": "Nobody else is in this pod yet.",
     "anotherInstaller": "Someone else added it to a pod too, so it can't change hands until they remove it.",
+    "ownerNotInEveryPod": "It's in a pod you've left, so you can't hand it over.",
     "notInPod": "It isn't in a pod yet.",
     "notTransferable": "This can't change hands.",
     "recipientNotInEveryPod": "They need to be in every pod it's in first.",

@@ -12,7 +12,10 @@
 -- one, so no second handover of that agent or pod starts until this one has
 -- finished; if a step fails, the record stays accepting and the sweep finishes
 -- it. updated_at is the accepting run's lease: a run takes an accepting record
--- only when updated_at is older than the lease.
+-- only when updated_at is older than the lease. accept_lease names the run that
+-- holds it, new on every claim: a run finishes, cancels or lets go of the
+-- record only while it still names that run, so a run that outlived its lease
+-- can't end or release the record for the run that took it over.
 --
 -- notice_shown_at is set once the recipient's Activity row is written. A
 -- pending record without it after a few minutes is an offer nobody can see,
@@ -39,6 +42,7 @@ CREATE TABLE IF NOT EXISTS ownership_transfers (
   ended_at TIMESTAMPTZ,
   notice_pod_id TEXT,
   notice_shown_at TIMESTAMPTZ,
+  accept_lease TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

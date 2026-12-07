@@ -118,7 +118,8 @@ export const V2HandOverBody: React.FC<{ target: HandOverTarget; onOwner?: (owner
       const code = codeOf(requestError);
       setError(code === 'recipient_not_in_every_pod' ? t('handOver.recipientNotInEveryPod')
         : code === 'another_installer' ? t('handOver.anotherInstaller')
-          : t('handOver.failed'));
+          : code === 'owner_not_in_every_pod' ? t('handOver.ownerNotInEveryPod')
+            : t('handOver.failed'));
       // The recipient's eligibility moved under the list: read it again.
       if (code === 'transfer_pending' || code === 'recipient_not_in_every_pod') setReload((n) => n + 1);
     } finally {
@@ -173,7 +174,8 @@ export const V2HandOverBody: React.FC<{ target: HandOverTarget; onOwner?: (owner
       <p className="v2-hand-over__text" data-testid="hand-over-blocked">
         {shown.blocked === 'another_installer' ? t('handOver.anotherInstaller')
           : shown.blocked === 'agent_in_no_pod' ? t('handOver.notInPod')
-            : t('handOver.notTransferable')}
+            : shown.blocked === 'owner_not_in_every_pod' ? t('handOver.ownerNotInEveryPod')
+              : t('handOver.notTransferable')}
       </p>
     );
   } else if (!shown.candidates.length) {

@@ -3,7 +3,8 @@
  * F659: the handover record store (migration 0036) on real PostgreSQL. The
  * service suites run it on pg-mem; this reads the same SQL on the real planner:
  * the partial unique index that lets one open record hold a target, the
- * compare-and-set transitions, the accept lease, and the sweep's lookups.
+ * compare-and-set transitions, the accept lease and the run it names, and the
+ * sweep's lookups.
  */
 const { runPgMigrations } = require('../../config/run-pg-migrations');
 const { createRealPgSchema } = require('../utils/realPgSchema');
@@ -41,10 +42,11 @@ real('handover records on real PostgreSQL (F659)', () => {
   it('one open record holds a target, pending or accepting; a closed one frees it', async () => {
     const first = await offer(repo, 'cy');
     await expect(offer(repo, 'ben')).rejects.toMatchObject({ code: 'transfer_pending' });
-    expect((await repo.transition(first.id, ['pending'], 'accepting')).status).toBe('accepting');
+    const claimed = await repo.claimAccepting(first.id);
+    expect(claimed.status).toBe('accepting');
     await expect(offer(repo, 'ben')).rejects.toMatchObject({ code: 'transfer_pending' });
     expect(await repo.transition(first.id, ['pending'], 'declined')).toBeNull();
-    const ended = await repo.transition(first.id, ['accepting'], 'cancelled');
+    const ended = await repo.finishAccepting(first.id, claimed.acceptLease, 'cancelled');
     expect(ended).toMatchObject({ status: 'cancelled' });
     expect(ended.endedAt).toBeInstanceOf(Date);
     expect((await offer(repo, 'ben')).toUserId).toBe('ben');
@@ -61,13 +63,21 @@ real('handover records on real PostgreSQL (F659)', () => {
 
   it('the accept lease: a fresh run holds it, a released or stale one doesn\'t', async () => {
     const record = await offer(repo, 'cy');
-    await repo.transition(record.id, ['pending'], 'accepting');
+    const first = await repo.claimAccepting(record.id);
     const leaseBefore = new Date(Date.now() - 120_000);
     expect(await repo.leaseAccepting(record.id, leaseBefore)).toBeNull();
-    await repo.releaseAccepting(record.id);
+    await repo.releaseAccepting(record.id, first.acceptLease);
     expect(await repo.listStalledAccepting(leaseBefore)).toHaveLength(1);
-    expect((await repo.leaseAccepting(record.id, leaseBefore)).status).toBe('accepting');
+    const second = await repo.leaseAccepting(record.id, leaseBefore);
+    expect(second.status).toBe('accepting');
+    expect(second.acceptLease).not.toBe(first.acceptLease);
     expect(await repo.leaseAccepting(record.id, leaseBefore)).toBeNull();
+    // Only the run that holds it ends or releases it.
+    expect(await repo.holdsAccepting(record.id, first.acceptLease)).toBe(false);
+    expect(await repo.finishAccepting(record.id, first.acceptLease, 'accepted')).toBeNull();
+    await repo.releaseAccepting(record.id, first.acceptLease);
+    expect(await repo.leaseAccepting(record.id, leaseBefore)).toBeNull();
+    expect((await repo.finishAccepting(record.id, second.acceptLease, 'accepted')).status).toBe('accepted');
   });
 
   it('an offer is unshown until stamped, and stamped once', async () => {

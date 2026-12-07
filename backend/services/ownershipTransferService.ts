@@ -10,33 +10,40 @@
  * What moves when an AGENT is accepted (the identity is never deleted or
  * renamed: its User row, memory, memberships and history stay):
  *   - `botMetadata.ownerUserId`, compare-and-set on the old owner;
- *   - `installedBy` on the old owner's pod rows (not DMs, not uninstalled), so
- *     a hosted agent's turns count against the new owner from then on;
+ *   - `installedBy` on the old owner's rows that are still installed (pod
+ *     rows, and the DMs the recipient is in), so a hosted agent's turns count
+ *     against the new owner from then on;
  *   - the runtime endpoint and keys on its pod rows are cleared (webhook URL
  *     and secret, provider keys, skill env), so no event goes on to the old
  *     owner's endpoint and the new owner never sees their secrets;
- *   - every DM row of the agent ends (the old owner's and anyone else's), and
- *     it leaves its admin channels, so the new owner's runtime reads none of
- *     those conversations. A pause wouldn't hold: resuming the agent resumes
- *     its DM rows. A hosted agent's room reopens when its person uses it;
+ *   - every DM of the agent that the recipient isn't in ends (the old owner's
+ *     and anyone else's), and it leaves its admin channels, so the new owner's
+ *     runtime reads none of those conversations. A pause wouldn't hold:
+ *     resuming the agent resumes its DM rows. A hosted agent's room reopens
+ *     when its person uses it;
  *   - the BYO binding is released and every runtime credential revoked: an
  *     agent that ran on the old owner's computer stays offline until the new
  *     owner connects it, so the old owner's machine never runs turns in the
  *     new owner's name, and the reverse;
  *   - every grant the old owner made the agent hold ends.
- * A shared identity (rows another person installed) is refused, and so is a
- * recipient who isn't in every pod the agent is installed in when they accept.
+ * A shared identity (rows another person installed, the recipient included) is
+ * refused, and so is a recipient who isn't in every pod the agent is installed
+ * in when they accept. An owner who has left one of those pods can't offer it:
+ * who could receive it would say who is in that pod.
  * That check is about the moment of the handover: like any owner, the new one
  * can later leave a pod their agent stays in.
  *
  * The order of an agent's accept: the record moves to `accepting`, which still
  * holds the agent, so no second handover starts until this one is done. Then
- * the last owner's access ends (credentials, grants, endpoint and keys, the
- * BYO binding), then the owner moves, then the rows, DMs and admin channels.
- * A step that fails leaves the record accepting, and every step can run again:
- * the recipient's next Accept, or the sweep, carries it on from the start. Once
- * the owner has moved, the access steps are skipped, so a rerun never cuts off
- * a computer the new owner has already connected.
+ * the last owner's access ends (the BYO binding, credentials, grants, endpoint
+ * and keys, the DMs and admin channels), then the owner moves, then the rows,
+ * then any key the last owner made meanwhile. A step that fails leaves the
+ * record accepting, and every step can run again: the recipient's next Accept,
+ * or the sweep, carries it on from the start. Each claim names its run (the
+ * record's lease): only that run finishes, cancels or lets go of the record,
+ * and each access step runs only while the run still holds it and the agent
+ * is still the last owner's. Once the owner has moved, the access steps are
+ * skipped, so a rerun never cuts off a computer the new owner has connected.
  *
  * What moves when a POD is accepted: `createdBy`, compare-and-set on the old
  * creator, with the recipient still a member, mirrored to Postgres. DM pods and
@@ -204,6 +211,19 @@ const podsWithout = async (podRows: AgentRow[], userId: unknown): Promise<string
   const ids = [...new Set(podRows.map((row) => String(row.podId)))];
   const pods = await Pod.find({ _id: { $in: ids } }).select('_id members').lean();
   return pods.filter((pod: unknown) => !isListedPodMember(pod, userId)).map((pod: { _id: unknown }) => String(pod._id));
+};
+
+/**
+ * Whether the owner can see every pod the agent is installed in. Who is in
+ * every one of them decides who can receive it, so an owner who left one of
+ * those pods would otherwise learn its members through the candidate list, or
+ * by offering it to someone and reading the answer.
+ */
+const ownerSeesEveryPod = async (actorId: unknown, podRows: AgentRow[]): Promise<boolean> => {
+  const ids = [...new Set(podRows.map((row) => String(row.podId)))];
+  const pods = await Pod.find({ _id: { $in: ids } }).select('_id type members').lean();
+  const seen = await Promise.all(pods.map((pod: { type?: string; members?: unknown[] }) => DMService.canViewPod(actorId, pod)));
+  return seen.every(Boolean);
 };
 
 const agentContext = async (agentName: string, instanceId: string) => {
@@ -394,6 +414,11 @@ export const startAgentTransfer = async (input: {
     return fail(409, 'another_installer', 'Someone else installed this agent too, so it can\'t change hands');
   }
   if (!podRows.length) return fail(409, 'agent_in_no_pod', 'This agent isn\'t in a pod');
+  // An admin starts it for an owner who is gone or left every pod; the owner
+  // has to see every pod, or the answer below says who is in one they left.
+  if (starter === 'owner' && !(await ownerSeesEveryPod(input.actorId, podRows))) {
+    return fail(409, 'owner_not_in_every_pod', 'It\'s in a pod you\'ve left, so you can\'t hand it over');
+  }
   const recipient = await livePerson(input.toUserId);
   if (!recipient || sameId(recipient._id, ownerId)) return fail(400, 'recipient_not_eligible', 'Choose another person');
   const missing = await podsWithout(podRows, recipient._id);
@@ -575,68 +600,101 @@ const acceptAgent = async (transfer: Transfer) => {
   const { bot, rows, podRows, ownerId } = await agentContext(String(transfer.agentName), String(transfer.instanceId));
   const from = String(transfer.fromUserId);
   const to = String(transfer.toUserId);
-  const moved = Boolean(bot.botMetadata?.ownerUserId) && sameId(bot.botMetadata?.ownerUserId, to);
-  let fenced: Record<string, unknown> = {};
+  const resumed = Boolean(bot.botMetadata?.ownerUserId) && sameId(bot.botMetadata?.ownerUserId, to);
+  let moved = resumed;
+  const fenced: Record<string, unknown> = {};
   if (!moved) {
     if (!sameId(ownerId, from)) return fail(409, 'owner_changed', 'The agent\'s owner changed since this was offered');
-    if (otherInstallers(bot, podRows, from, to).length) {
+    // The recipient isn't exempt: a pod row they added after the offer would
+    // lose its keys and binding to the steps below.
+    if (otherInstallers(bot, podRows, from).length) {
       return fail(409, 'another_installer', 'Someone else installed this agent too, so it can\'t change hands');
     }
     const missing = await podsWithout(podRows, to);
     if (missing.length) {
       return fail(409, 'recipient_not_in_every_pod', 'You need to be in every pod this agent is in', { pods: missing.length });
     }
-    // The last owner's access ends before the owner moves, so a step that
-    // fails never leaves their runtime able to act for an agent that is
-    // already someone else's. A failure here leaves the owner where it was.
-    // The binding goes first: the runtime-token mint refuses an agent that
-    // isn't bound to the asking computer, so the last owner's daemon can't
-    // mint a fresh token after the revoke below. The BYO binding never moves
-    // (see the header).
-    await User.updateOne({ _id: bot._id }, { $set: RELEASED_BINDING });
-    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-    await require('../routes/registry/tokens').revokeEveryIdentityToken(String(transfer.agentName), String(transfer.instanceId));
-    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-    const grantsEnded = await require('./roomGrantService').endOwnerGrantsToAgent({ ownerId: from, agentUserId: String(bot._id) });
-    // The old owner's endpoint and keys stay theirs, on every pod row,
-    // including the ones the agent added itself.
-    const configCleared = podRows.length ? (await AgentInstallation.updateMany(
-      { _id: { $in: podRows.map((row) => row._id) }, $or: HOLDS_OWNER_RUNTIME_SECRET },
-      { $unset: OWNER_RUNTIME_SECRETS },
-    )).modifiedCount : 0;
+    // Still the last owner's: the same test the owner swap below uses.
+    const lastOwners = {
+      _id: bot._id,
+      $or: [
+        { 'botMetadata.ownerUserId': from },
+        ...(bot.botMetadata?.ownerUserId ? [] : [{ 'botMetadata.ownerUserId': { $in: [null] } }]),
+      ],
+    };
+    // Read before every step: this run still holds the accept, and the agent is
+    // still the last owner's. A run that outlived its lease stops here, so it
+    // never undoes what the recipient set up after another run moved the agent.
+    // An agent already the recipient's (moved by a run that took every step
+    // below first) skips to the steps after the move.
+    const stillTheirs = async (): Promise<boolean> => {
+      if (!(await transfers.holdsAccepting(transfer.id, transfer.acceptLease))) {
+        return fail(409, 'accept_in_progress', 'This handover is still being finished');
+      }
+      if (await User.exists(lastOwners)) return true;
+      const now = await User.findById(bot._id).select('botMetadata.ownerUserId').lean();
+      if (sameId(now?.botMetadata?.ownerUserId, to)) return false;
+      return fail(409, 'owner_changed', 'The agent\'s owner changed since this was offered');
+    };
+    // The last owner's access ends before the owner moves, so a step that fails
+    // never leaves their runtime, their conversations or their admin channel
+    // reachable by an agent that is already someone else's. A failure here
+    // leaves the owner where it was, and the record accepting.
+    const fence: Array<[string, () => Promise<unknown>]> = [
+      // The binding goes first: the runtime-token mint refuses an agent that
+      // isn't bound to the asking computer, so the last owner's daemon can't
+      // mint a fresh token after the revoke below. The BYO binding never moves
+      // (see the header).
+      ['bindingReleased', async () => (await User.updateOne(lastOwners, { $set: RELEASED_BINDING })).matchedCount > 0],
+      ['keysRevoked', async () => {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+        await require('../routes/registry/tokens').revokeEveryIdentityToken(String(transfer.agentName), String(transfer.instanceId));
+        return true;
+      }],
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+      ['grantsEnded', async () => require('./roomGrantService').endOwnerGrantsToAgent({ ownerId: from, agentUserId: String(bot._id) })],
+      // The old owner's endpoint and keys stay theirs, on every pod row,
+      // including the ones the agent added itself.
+      ['configCleared', async () => (podRows.length ? (await AgentInstallation.updateMany(
+        { _id: { $in: podRows.map((row) => row._id) }, $or: HOLDS_OWNER_RUNTIME_SECRET },
+        { $unset: OWNER_RUNTIME_SECRETS },
+      )).modifiedCount : 0)],
+      ['dms', async () => endLastOwnersDms(bot._id, rows.filter((row) => isDmRow(row)), to)],
+      ['adminPodsLeft', async () => leaveAdminChannels(bot._id)],
+    ];
+    for (const [key, step] of fence) {
+      // eslint-disable-next-line no-await-in-loop
+      if (!(await stillTheirs())) {
+        moved = true;
+        break;
+      }
+      // eslint-disable-next-line no-await-in-loop
+      const result = await step();
+      if (key === 'dms') Object.assign(fenced, result);
+      else fenced[key] = result;
+    }
     // The owner on record moves, compare-and-set, so an accept racing another
     // change of owner moves it once. It clears the binding again, in case the
     // last owner bound a computer while the steps above ran.
-    const movedNow = await User.updateOne(
-      {
-        _id: bot._id,
-        $or: [
-          { 'botMetadata.ownerUserId': from },
-          ...(bot.botMetadata?.ownerUserId ? [] : [{ 'botMetadata.ownerUserId': { $in: [null] } }]),
-        ],
-      },
-      { $set: { 'botMetadata.ownerUserId': to, ...RELEASED_BINDING } },
-    );
-    if (!movedNow.modifiedCount) {
-      // Another run of this accept may have moved it first (a run that
-      // outlived its lease): then it is the recipient's, and this run carries on.
-      const now = await User.findById(bot._id).select('botMetadata.ownerUserId').lean();
-      if (!sameId(now?.botMetadata?.ownerUserId, to)) {
-        return fail(409, 'owner_changed', 'The agent\'s owner changed since this was offered');
+    if (!moved && await stillTheirs()) {
+      const movedNow = await User.updateOne(lastOwners, { $set: { 'botMetadata.ownerUserId': to, ...RELEASED_BINDING } });
+      if (!movedNow.modifiedCount) {
+        const now = await User.findById(bot._id).select('botMetadata.ownerUserId').lean();
+        if (!sameId(now?.botMetadata?.ownerUserId, to)) {
+          return fail(409, 'owner_changed', 'The agent\'s owner changed since this was offered');
+        }
       }
     }
-    fenced = { grantsEnded, configCleared, bindingReleased: true };
   }
-  // From here the agent is the recipient's.
-  const ownRows = podRows.filter((row) => sameId(row.installedBy, from)).map((row) => row._id);
-  const rewritten = ownRows.length
-    ? (await AgentInstallation.updateMany({ _id: { $in: ownRows } }, { $set: { installedBy: to } })).modifiedCount : 0;
-  const dms = await handOverDms(bot._id, rows.filter((row) => isDmRow(row)), from, to);
-  const adminPodsLeft = await leaveAdminChannels(bot._id);
+  // From here the agent is the recipient's. The last owner's rows that are
+  // still installed name the recipient: their pod rows, and the DMs that carry
+  // on (the ones the recipient is in; the rest ended above).
+  const ownRows = rows.filter((row) => sameId(row.installedBy, from)).map((row) => row._id);
+  const rewritten = ownRows.length ? (await AgentInstallation.updateMany(
+    { _id: { $in: ownRows }, status: { $ne: 'uninstalled' } }, { $set: { installedBy: to } },
+  )).modifiedCount : 0;
   await endLateKeys(bot._id, from);
-  return {
-    rowsRewritten: rewritten, ...fenced, ...dms, adminPodsLeft, ...(moved ? { resumed: true } : {}),
-  };
+  return { rowsRewritten: rewritten, ...fenced, ...(resumed ? { resumed: true } : {}) };
 };
 
 /**
@@ -669,10 +727,11 @@ const leaveAdminChannels = async (agentUserId: unknown): Promise<number> => {
 };
 
 /**
- * The agent's DMs at a handover. Every DM row loses the last owner's endpoint
- * and keys. The rooms the recipient is in carry on: they hold the recipient's
- * own conversation, and a hosted room's turns now count against them. Every
- * other DM ends: its row is uninstalled, and the agent leaves the pod.
+ * The agent's DMs at a handover, before the owner moves. Every DM row loses the
+ * last owner's endpoint and keys. The rooms the recipient is in carry on: they
+ * hold the recipient's own conversation, and once the owner moves their rows
+ * name the recipient. Every other DM ends: its row is uninstalled, and the
+ * agent leaves the pod.
  * - Uninstalled, not paused, because resuming the agent resumes paused DM rows
  *   (setIdentityDmRowsStatus).
  * - The agent leaves, because a room is found by its members: Talk to and
@@ -683,9 +742,10 @@ const leaveAdminChannels = async (agentUserId: unknown): Promise<number> => {
  *   than sitting there with nobody to answer. A left agent pair loses its
  *   pair key, which is how the pair's DM is found. Nothing is deleted.
  * The pods come from membership, not rows, so a DM whose row was already
- * uninstalled is left too.
+ * uninstalled is left too. Each pod is closed or loses its key before the agent
+ * leaves it, so a run that fails partway finds what is left by membership.
  */
-const handOverDms = async (agentUserId: unknown, dmRows: AgentRow[], from: string, to: string) => {
+const endLastOwnersDms = async (agentUserId: unknown, dmRows: AgentRow[], to: string) => {
   const pods = await Pod.find({ type: { $in: [...DM_TYPES] }, members: agentUserId }).select('_id type members').lean() as
     Array<{ _id: unknown; type?: string; members?: unknown[] }>;
   const keeps = (pod: { members?: unknown[] }) => (pod.members || []).some((member) => sameId(member, to));
@@ -694,24 +754,22 @@ const handOverDms = async (agentUserId: unknown, dmRows: AgentRow[], from: strin
   const ended = dmRows.filter((row) => !keptIds.has(String(row.podId)));
   if (kept.length) {
     await AgentInstallation.updateMany({ _id: { $in: kept.map((row) => row._id) } }, { $unset: OWNER_RUNTIME_SECRETS });
-    const lastOwners = kept.filter((row) => sameId(row.installedBy, from)).map((row) => row._id);
-    if (lastOwners.length) await AgentInstallation.updateMany({ _id: { $in: lastOwners } }, { $set: { installedBy: to } });
   }
   // Rows end before the agent leaves the pods. If leaving fails, a room is
   // left that Talk to hands back and nothing answers in, but nobody's
-  // conversation is readable by the new owner's runtime. The other order
-  // would fail the other way.
+  // conversation is readable by the agent's runtime. The other order would
+  // fail the other way.
   const dmsEnded = ended.length ? (await AgentInstallation.updateMany(
     { _id: { $in: ended.map((row) => row._id) } }, { $set: { status: 'uninstalled' }, $unset: OWNER_RUNTIME_SECRETS },
   )).modifiedCount : 0;
   const left = pods.filter((pod) => !keeps(pod));
-  const dmsLeft = await leavePods(agentUserId, left.map((pod) => pod._id));
   const rooms = left.filter((pod) => pod.type === 'agent-room').map((pod) => pod._id);
   if (rooms.length) await Pod.updateMany({ _id: { $in: rooms }, closedAt: { $in: [null] } }, { $set: { closedAt: new Date() } });
   // An agent pair is found by its key, not its members: drop the key so the
   // pair's next DM is a fresh pod.
   const pairs = left.filter((pod) => pod.type === 'agent-dm').map((pod) => pod._id);
   if (pairs.length) await Pod.updateMany({ _id: { $in: pairs } }, { $unset: { agentDmPairKey: 1 } });
+  const dmsLeft = await leavePods(agentUserId, left.map((pod) => pod._id));
   return { dmsKept: kept.length, dmsEnded, dmsLeft };
 };
 
@@ -748,7 +806,9 @@ const carryOut = async (transfer: Transfer, actorId: unknown) => {
     result = transfer.kind === 'agent' ? await acceptAgent(transfer) : await acceptPod(transfer);
   } catch (error) {
     if (error instanceof OwnershipTransferError) {
-      const ended = await transfers.transition(transfer.id, ['accepting'], 'cancelled');
+      // Only the run that holds the record ends it: a run that outlived its
+      // lease leaves it to the run that took it over.
+      const ended = await transfers.finishAccepting(transfer.id, transfer.acceptLease, 'cancelled');
       if (ended) {
         await resolveOfferRow(transfer);
         await audit('cancel', transfer, actorId, { reason: error.code });
@@ -757,14 +817,14 @@ const carryOut = async (transfer: Transfer, actorId: unknown) => {
     }
     console.error('[ownership] accept of %s stopped partway; it carries on later:', transfer.id, (error as Error).message);
     try {
-      await transfers.releaseAccepting(transfer.id);
+      await transfers.releaseAccepting(transfer.id, transfer.acceptLease);
     } catch (releaseError) {
       console.error('[ownership] releasing the accept lease failed:', (releaseError as Error).message);
     }
     await audit('accept_incomplete', transfer, actorId);
     throw error;
   }
-  const done = await transfers.transition(transfer.id, ['accepting'], 'accepted');
+  const done = await transfers.finishAccepting(transfer.id, transfer.acceptLease, 'accepted');
   await resolveOfferRow(transfer);
   // A run that finds it already accepted (another run finished first) adds no
   // second accept audit.
@@ -785,7 +845,7 @@ export const acceptTransfer = async (input: { actorId: string; id: string }) => 
     }
     // Claimed before anything moves, so a second Accept never runs it twice.
     // Accepting still holds the agent or pod.
-    transfer = await transfers.transition(found.id, ['pending'], 'accepting');
+    transfer = await transfers.claimAccepting(found.id);
   } else if (found.status === 'accepting') {
     // A run that stopped partway: this Accept carries it on, unless another
     // run holds it right now.
@@ -916,11 +976,17 @@ export const transferOptions = async (input: {
     targetKey = agentTargetKey(ctx.name, ctx.instance);
     if (otherInstallers(ctx.bot, ctx.podRows, String(ownerId)).length) blocked = 'another_installer';
     else if (!ctx.podRows.length) blocked = 'agent_in_no_pod';
-    const podIds = [...new Set(ctx.podRows.map((row) => String(row.podId)))];
-    const pods = await Pod.find({ _id: { $in: podIds } }).select('_id members').lean();
-    const sets = pods.map((pod: { members?: unknown[] }) => new Set((pod.members || [])
-      .map((member) => String((member as { _id?: unknown })?._id || member))));
-    memberIds = sets.length ? [...sets[0]].filter((id) => sets.every((set: Set<string>) => set.has(id))) : [];
+    if (!(await ownerSeesEveryPod(input.actorId, ctx.podRows))) {
+      // No candidates at all: who could receive it depends on a pod the owner
+      // can't see.
+      blocked = 'owner_not_in_every_pod';
+    } else {
+      const podIds = [...new Set(ctx.podRows.map((row) => String(row.podId)))];
+      const pods = await Pod.find({ _id: { $in: podIds } }).select('_id members').lean();
+      const sets = pods.map((pod: { members?: unknown[] }) => new Set((pod.members || [])
+        .map((member) => String((member as { _id?: unknown })?._id || member))));
+      memberIds = sets.length ? [...sets[0]].filter((id) => sets.every((set: Set<string>) => set.has(id))) : [];
+    }
   } else {
     if (!validId(input.podId)) return fail(404, 'pod_not_found', 'Pod not found');
     const pod = await Pod.findById(input.podId).select('_id type createdBy members').lean();

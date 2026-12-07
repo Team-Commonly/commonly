@@ -245,7 +245,8 @@ describe('handing an agent or a pod to another person (F659)', () => {
       const accepted = await post(ben, `/${offered.id}/accept`);
       expect(accepted.status).toBe(200);
       expect(accepted.body).toMatchObject({
-        transfer: { status: 'accepted' }, rowsRewritten: 2, configCleared: 1, dmsKept: 1, dmsEnded: 2, dmsLeft: 3, adminPodsLeft: 1,
+        // Pod A, pod B, and Ben's room, whose row named Ana.
+        transfer: { status: 'accepted' }, rowsRewritten: 3, configCleared: 1, dmsKept: 1, dmsEnded: 2, dmsLeft: 3, adminPodsLeft: 1,
         grantsEnded: 1, bindingReleased: true,
       });
 
@@ -321,7 +322,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       const audits = await AuditLog.find({ target: offered.id }).sort({ createdAt: 1 }).lean();
       expect(audits.map((a) => a.action)).toEqual(['ownership.transfer.start', 'ownership.transfer.accept']);
       expect(JSON.parse(audits[1].detail)).toMatchObject({
-        kind: 'agent', from: String(ana._id), to: String(ben._id), rowsRewritten: 2, dmsKept: 1, dmsEnded: 2, grantsEnded: 1,
+        kind: 'agent', from: String(ana._id), to: String(ben._id), rowsRewritten: 3, dmsKept: 1, dmsEnded: 2, grantsEnded: 1,
       });
       expect(audits[1].detail).not.toMatch(/cm_|token|secret|example\.com/i);
 
@@ -498,7 +499,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
     });
 
     test('a step that fails after the owner moved leaves it accepting; the next Accept finishes it, and a key the new owner made since stays', async () => {
-      const { ana, ben, seat } = await scene();
+      const { ana, ben, seat, dm } = await scene();
       const offered = await offerTo(ana, seat, ben);
       // Only the step that hands the pod rows to Ben fails; everything before
       // it runs for real.
@@ -515,6 +516,11 @@ describe('handing an agent or a pod to another person (F659)', () => {
       }
       expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ben._id));
       expect((await AgentCredential.findById(seat.runtime._id).lean()).status).not.toBe('active');
+      // Ana's room ended before the owner moved: the agent, Ben's now, can't
+      // read it although the handover isn't finished.
+      const room = await Pod.findById(dm._id).lean();
+      expect(room.members.map(String)).not.toContain(String(seat.bot._id));
+      expect(room.closedAt).toBeTruthy();
       expect(await transferStatus(offered.id)).toBe('accepting');
       expect((await AuditLog.find({ target: offered.id }).lean()).map((row) => row.action).sort())
         .toEqual(['ownership.transfer.accept_incomplete', 'ownership.transfer.start']);
@@ -728,25 +734,184 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(await activeKeysOf(seat, ana)).toBe(1);
     });
 
-    test('a run that finds another run already moved the owner carries on, with no second accept audit', async () => {
-      const { ana, ben, seat } = await scene();
-      const offered = await offerTo(ana, seat, ben);
+    // A run that stalls past its lease while it ends the last owner's access.
+    const stallInGrants = (during) => {
       const grants = require('../../services/roomGrantService');
       const realEndGrants = grants.endOwnerGrantsToAgent;
       jest.spyOn(grants, 'endOwnerGrantsToAgent').mockImplementationOnce(async (...args) => {
         const ended = await realEndGrants(...args);
-        // Another run of this accept, past its lease, finishes meanwhile (its
-        // own accept audit isn't part of this test).
-        await User.updateOne({ _id: seat.bot._id }, { $set: { 'botMetadata.ownerUserId': ben._id } });
-        await transferRepo.transition(offered.id, ['accepting'], 'accepted');
+        await during();
         return ended;
+      });
+    };
+    const leaseRunsOut = (id) => mockDbPg.pool.query('UPDATE ownership_transfers SET updated_at = $2 WHERE id = $1', [id, new Date(0)]);
+
+    test('a run that outlived its lease touches nothing once another run has finished the handover', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      let second;
+      let bens;
+      stallInGrants(async () => {
+        await leaseRunsOut(offered.id);
+        // Ben's next Accept takes the record over and finishes it, and Ben
+        // connects the agent from his computer.
+        second = await post(ben, `/${offered.id}/accept`);
+        await User.updateOne({ _id: seat.bot._id }, { $set: { 'botMetadata.machineId': 'ben-mac' } });
+        bens = await AgentCredential.create({
+          tokenHash: hash(`cm_agent_${'e'.repeat(40)}`), kind: 'runtime',
+          ownerUserId: ben._id, agentUserId: seat.bot._id, scopes: ['agent:runtime'],
+        });
+      });
+      const first = await post(ben, `/${offered.id}/accept`);
+      expect(second.status).toBe(200);
+      expect(first.status).toBe(409);
+      expect(first.body.error).toBe('accept_in_progress');
+      expect(await transferStatus(offered.id)).toBe('accepted');
+      const bot = await User.findById(seat.bot._id).lean();
+      expect(String(bot.botMetadata.ownerUserId)).toBe(String(ben._id));
+      expect(bot.botMetadata.machineId).toBe('ben-mac');
+      expect((await AgentCredential.findById(bens._id).lean()).status).toBe('active');
+      expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.accept' })).toBe(1);
+      expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.cancel' })).toBe(0);
+    });
+
+    test('a refusal from a run that outlived its lease doesn\'t cancel the record another run holds', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      stallInGrants(async () => {
+        await leaseRunsOut(offered.id);
+        // Another run takes the record over. This run's next step is refused,
+        // and that refusal mustn't cancel a record it no longer holds.
+        expect(await transferRepo.leaseAccepting(offered.id, new Date(Date.now() - 120_000))).not.toBeNull();
+      });
+      const first = await post(ben, `/${offered.id}/accept`);
+      expect(first.status).toBe(409);
+      expect(await transferStatus(offered.id)).toBe('accepting');
+      expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.cancel' })).toBe(0);
+    });
+
+    test('a run that finds the agent already the recipient\'s skips the steps that end the last owner\'s access', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      // A run that took every step first moved it, and Ben bound his computer,
+      // before this one (still holding the record) reached the next step.
+      stallInGrants(async () => {
+        await User.updateOne({ _id: seat.bot._id }, { $set: { 'botMetadata.ownerUserId': ben._id, 'botMetadata.machineId': 'ben-mac' } });
       });
       const res = await post(ben, `/${offered.id}/accept`);
       expect(res.status).toBe(200);
+      expect(res.body.grantsEnded).toBeDefined();
+      expect(res.body.configCleared).toBeUndefined();
       expect(await transferStatus(offered.id)).toBe('accepted');
-      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ben._id));
-      expect(await AuditLog.countDocuments({ target: offered.id, action: { $in: ['ownership.transfer.accept', 'ownership.transfer.cancel'] } })).toBe(0);
-      expect(await AttentionItem.countDocuments({ 'source.type': 'ownership_transfer', status: 'open' })).toBe(0);
+      expect((await User.findById(seat.bot._id).lean()).botMetadata.machineId).toBe('ben-mac');
+      expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.accept' })).toBe(1);
+    });
+
+    test('a run lets go of the record only while it holds it', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      const staleBefore = () => new Date(Date.now() - 120_000);
+      await expect(transferRepo.transition(offered.id, ['pending'], 'accepting')).rejects.toThrow(/lease/);
+      const first = await transferRepo.claimAccepting(offered.id);
+      await leaseRunsOut(offered.id);
+      const second = await transferRepo.leaseAccepting(offered.id, staleBefore());
+      expect(second.acceptLease).not.toBe(first.acceptLease);
+      // The first run fails late: its release and its cancel leave the second run's hold alone.
+      await transferRepo.releaseAccepting(offered.id, first.acceptLease);
+      expect(await transferRepo.finishAccepting(offered.id, first.acceptLease, 'cancelled')).toBeNull();
+      expect(await transferRepo.leaseAccepting(offered.id, staleBefore())).toBeNull();
+      expect(await transferRepo.holdsAccepting(offered.id, second.acceptLease)).toBe(true);
+      expect(await transferRepo.holdsAccepting(offered.id, first.acceptLease)).toBe(false);
+      // The holder fails: the next run takes it at once.
+      await transferRepo.releaseAccepting(offered.id, second.acceptLease);
+      const third = await transferRepo.leaseAccepting(offered.id, staleBefore());
+      expect(third).not.toBeNull();
+      expect(await transferRepo.finishAccepting(offered.id, third.acceptLease, 'accepted')).toMatchObject({ status: 'accepted' });
+    });
+
+    test('a recipient who added it to a pod after the offer can\'t accept, and nothing of theirs is revoked', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      const podC = await teamPod(ben, [ben, ana, seat.bot]);
+      await install(seat, podC, ben);
+      const bens = await AgentCredential.create({
+        tokenHash: hash(`cm_agent_${'f'.repeat(40)}`), kind: 'runtime',
+        ownerUserId: ben._id, agentUserId: seat.bot._id, scopes: ['agent:runtime'],
+      });
+      const res = await post(ben, `/${offered.id}/accept`);
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('another_installer');
+      expect(await transferStatus(offered.id)).toBe('cancelled');
+      const bot = await User.findById(seat.bot._id).lean();
+      expect(String(bot.botMetadata.ownerUserId)).toBe(String(ana._id));
+      expect(bot.botMetadata.machineId).toBe(seat.bot.botMetadata.machineId);
+      expect((await AgentCredential.findById(bens._id).lean()).status).toBe('active');
+      expect((await AgentCredential.findById(seat.runtime._id).lean()).status).toBe('active');
+    });
+
+    test('a failure while closing the last owner\'s room leaves it for the next run, which still finds it', async () => {
+      const { ana, ben, seat, dm } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      const realPodUpdateMany = Pod.updateMany.bind(Pod);
+      let failed = false;
+      const failing = jest.spyOn(Pod, 'updateMany').mockImplementation((filter, update, ...rest) => {
+        if (!failed && update?.$set?.closedAt) {
+          failed = true;
+          return Promise.reject(new Error('db down'));
+        }
+        return realPodUpdateMany(filter, update, ...rest);
+      });
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        expect((await post(ben, `/${offered.id}/accept`)).status).toBe(500);
+      } finally {
+        failing.mockRestore();
+        console.error.mockRestore();
+      }
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+      const room = await Pod.findById(dm._id).lean();
+      expect(room.closedAt).toBeTruthy();
+      expect(room.members.map(String)).not.toContain(String(seat.bot._id));
+    });
+
+    test('an owner who left one of its pods gets no candidates and can\'t offer it', async () => {
+      const { ana, ben, seat, podB } = await scene();
+      await Pod.updateOne({ _id: podB._id }, { $pull: { members: ana._id } });
+      const options = await request(app).get('/api/ownership-transfers/options')
+        .query({ kind: 'agent', agentName: 'claude' }).set(as(ana));
+      expect(options.status).toBe(200);
+      expect(options.body.blocked).toBe('owner_not_in_every_pod');
+      expect(options.body.candidates).toEqual([]);
+      const res = await post(ana, '', { kind: 'agent', agentName: seat.name, toUserId: String(ben._id) });
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('owner_not_in_every_pod');
+      expect(await transferRecords()).toHaveLength(0);
+    });
+
+    test.each([
+      ['key', (who, pod) => browserKey(who, pod), async (seat, ben) => activeKeysOf(seat, ben)],
+      ['user token', (who, pod) => browserUserToken(who, pod), async (seat) => userTokenOf(seat)],
+    ])('a forced %s request the last owner started before the handover leaves the new owner\'s alone', async (_kind, ask, held) => {
+      const { ana, ben, seat, podA } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      const realEnsure = AgentIdentityService.ensureAgentInPod.bind(AgentIdentityService);
+      let bensAsk;
+      let before;
+      jest.spyOn(AgentIdentityService, 'ensureAgentInPod').mockImplementationOnce(async (...args) => {
+        expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+        bensAsk = await ask(ben, podA);
+        before = await held(seat, ben);
+        return realEnsure(...args);
+      });
+      const kind = _kind === 'key' ? 'runtime-tokens' : 'user-token';
+      const res = await request(app).post(`/api/registry/pods/${podA._id}/agents/claude/${kind}`)
+        .set(as(ana)).send({ instanceId: 'default', force: true });
+      expect(bensAsk.status).toBe(200);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('mint_authority_lost');
+      expect(await held(seat, ben)).toEqual(before);
+      expect(before).toBeTruthy();
     });
 
     test('an offer whose row and undo both fail waits for the sweep, which writes the row', async () => {

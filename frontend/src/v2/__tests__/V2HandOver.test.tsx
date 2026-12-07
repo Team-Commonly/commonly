@@ -130,6 +130,30 @@ describe('handing an agent or a pod to someone (F659)', () => {
     expect(await screen.findByTestId('hand-over-nobody')).toHaveTextContent("Nobody else is in every pod it's in yet.");
   });
 
+  test('an owner who left one of its pods is told why, in English and Chinese, with nobody to pick', async () => {
+    client.get.mockResolvedValue({ data: { candidates: [], blocked: 'owner_not_in_every_pod', pending: null } });
+    const { unmount } = render(<V2HandOverBody target={agentTarget} />);
+    expect(await screen.findByTestId('hand-over-blocked')).toHaveTextContent("It's in a pod you've left, so you can't hand it over.");
+    expect(screen.queryByLabelText('Who gets it')).toBeNull();
+    unmount();
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    try {
+      render(<V2HandOverBody target={agentTarget} />);
+      expect(await screen.findByTestId('hand-over-blocked')).toHaveTextContent('它在一个你已经退出的 Pod 里，所以没法转交。');
+    } finally {
+      await act(async () => { await i18n.changeLanguage('en'); });
+    }
+  });
+
+  test('an offer refused because the owner left one of its pods says so', async () => {
+    client.get.mockResolvedValue({ data: { candidates: [BEN], pending: null } });
+    client.post.mockRejectedValueOnce(refusal(409, 'owner_not_in_every_pod'));
+    render(<V2HandOverBody target={agentTarget} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Offer it' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Offer it' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent("It's in a pod you've left, so you can't hand it over.");
+  });
+
   test('a refused offer says what to do', async () => {
     client.get.mockResolvedValue({ data: { candidates: [BEN], pending: null } });
     client.post.mockRejectedValueOnce(refusal(409, 'recipient_not_in_every_pod'));

@@ -69,9 +69,10 @@ minute).
 | Recipient must be | a live person in **every** non-DM pod the agent is installed in | a live member of the pod |
 
 The agent rules refuse with `another_installer` when someone other than the
-owner installed it in a pod (multi-installer agents are out of scope for v1),
-`agent_in_no_pod`, `recipient_not_in_every_pod` (with a `pods` count),
-`recipient_not_eligible`, `transfer_pending` and `not_owner`.
+owner installed it in a pod (multi-installer agents are out of scope for v1;
+at accept, a pod row the recipient added after the offer counts too),
+`agent_in_no_pod`, `owner_not_in_every_pod`, `recipient_not_in_every_pod` (with
+a `pods` count), `recipient_not_eligible`, `transfer_pending` and `not_owner`.
 
 Why every pod: the new owner's runtime reads every pod the agent is in, so the
 recipient must be in each of them when they take it. It is a check at the
@@ -80,12 +81,16 @@ the leaver's agents out of it, so any owner, the new one included, can later
 leave a pod their agent stays in. A recipient who leaves a pod while their
 accept is running ends up where leaving a moment after it would put them.
 
-The candidate list is the people in every one of those pods, including a pod
-the owner has since left. That tells the owner who is in it. It tells them
-nothing their agent's runtime couldn't already read, since the agent is still
-a member there. A pod's candidate list is its members, so only someone who can
-see the pod gets it (`DMService.canViewPod`): a creator who has left the pod is
-refused with `not_member`.
+The candidate list is the people in every one of those pods, so the owner
+must be able to see each of them (`DMService.canViewPod`). An owner who has
+left one gets no candidates (`blocked: 'owner_not_in_every_pod'`), and an offer
+from them is refused with the same code: the list, and the answer to an offer,
+would otherwise say who is in a pod they left. The agent's runtime may still
+read that pod, but a person's view shouldn't widen through it. Such an agent
+changes hands once the owner is back in that pod or the agent is out of it, or
+through an admin when the owner is in none of its pods. A pod's candidate list
+is its members, so only someone who can see the pod gets it: a creator who has
+left the pod is refused with `not_member`.
 
 ## What accepting does
 
@@ -93,60 +98,69 @@ refused with `not_member`.
 1. The offer is claimed (`pending` to `accepting`), so a second Accept is
    refused (`accept_in_progress` while a run holds it). An accepting record
    still holds the agent, so no second handover of it starts until this one is
-   done.
+   done. Each claim names the run that holds it (`accept_lease`); only that run
+   finishes, cancels or lets go of the record.
 2. The checks run again: the owner is still the one who offered it, nobody
-   else installed it, and the recipient is in every pod it's in. A refusal
-   here cancels the offer, and nothing has moved.
-3. The old owner's access ends, before the owner moves:
-   - the computer binding is cleared first (`machineId`, `requestedMachineId`,
-     `removedMachine`, `lastTurn`). The daemon's token mint refuses an agent
-     that isn't bound to the asking computer, so the old owner's daemon can't
-     mint a new token after the revoke. The browser's key routes check who
-     installed the agent instead, which still says the old owner until step
-     5; step 8 covers those. An agent that ran on the old owner's computer is
-     offline until the new owner connects it from theirs. A native or hosted
-     agent keeps running in-process;
-   - every runtime credential for the identity is revoked;
-   - the old owner's connector grants to it end (`RoomGrant` reason
-     `ownership_transferred`);
-   - the runtime endpoint and keys on every non-DM row are cleared:
+   else installed it (the recipient included: their own row would lose its
+   keys below), and the recipient is in every pod it's in. A refusal here
+   cancels the offer, and nothing has moved.
+3. The old owner's access ends, before the owner moves. Before each of these
+   steps the run checks that it still holds the record and that the agent is
+   still the old owner's. A run that outlived its lease stops
+   (`accept_in_progress`) instead of undoing what the recipient set up after
+   another run moved the agent; one that finds the agent already the
+   recipient's skips to step 5.
+   - The computer binding is cleared first (`machineId`, `requestedMachineId`,
+     `removedMachine`, `lastTurn`), on the old owner only. The daemon's token
+     mint refuses an agent that isn't bound to the asking computer, so the old
+     owner's daemon can't mint a new token after the revoke. The browser's key
+     routes check who installed the agent instead, which still says the old
+     owner until step 5; step 6 covers those. An agent that ran on the old
+     owner's computer is offline until the new owner connects it from theirs.
+     A native or hosted agent keeps running in-process.
+   - Every runtime credential for the identity is revoked.
+   - The old owner's connector grants to it end (`RoomGrant` reason
+     `ownership_transferred`).
+   - The runtime endpoint and keys on every non-DM row are cleared:
      `config.runtime.webhookUrl`, `webhookSecret`, `authProfiles` and
      `skillEnv`. Webhook delivery only checks for an active row with a
      `webhookUrl`, so without this the old owner's endpoint would keep
      receiving pod events, and the new owner, as installer, would be shown its
      URL.
-4. The owner moves with a compare-and-set on `botMetadata.ownerUserId`, which
-   clears the binding again in case the old owner bound a computer meanwhile.
-   If the owner changed since the offer, it is cancelled, unless another run
-   of this accept already moved it to the recipient; then this run carries on.
-5. The old owner's non-DM installation rows get `installedBy` set to the new
-   owner. A hosted agent's turns and caps then count against the new owner.
-6. The agent's DMs. Every DM row loses the old owner's endpoint and keys too.
-   - The rooms the recipient is in carry on. They hold the recipient's own
-     conversation, and a hosted room that named the old owner (as a hosted
-     room names the agent's owner) now names the recipient, so its turns
-     count against them.
-   - Every other DM ends: the old owner's room, anyone else's, and the
-     agent's `agent-dm` pairs. Those conversations were had with the old
-     owner's agent. The row is uninstalled, not paused, because resuming the
-     agent resumes its paused DM rows (`setIdentityDmRowsStatus`).
-   - The agent also leaves each of those pods. A room is found by its
-     members (`getOrCreateAgentRoom`) and a pair by its key
+   - The agent's DMs. Every DM row loses the old owner's endpoint and keys too.
+     The rooms the recipient is in carry on: they hold the recipient's own
+     conversation. Every other DM ends: the old owner's room, anyone else's,
+     and the agent's `agent-dm` pairs. Those conversations were had with the
+     old owner's agent. The row is uninstalled, not paused, because resuming
+     the agent resumes its paused DM rows (`setIdentityDmRowsStatus`). A left
+     room is closed, so it drops out of its person's lists, and a left pair
+     loses its key. Then the agent leaves each of those pods. A room is found
+     by its members (`getOrCreateAgentRoom`) and a pair by its key
      (`getOrCreateAgentDmRoom`), so a room still holding the agent would be
      handed back by Talk to or `commonly_open_dm` and never answer; a hosted
      one would reopen with its old history. Without the agent, the next Talk
      to opens a fresh room, and a mention can't join it back (the auto-join
-     refuses a personal pod the agent isn't in). A left pair loses its key, and
-     a left room is closed, so it drops out of its person's lists. Nothing is
-     deleted.
-   - The pods come from membership, not rows, so a DM whose row was already
-     uninstalled is left too.
-7. The agent leaves every `agent-admin` channel it's in. Runtime auth lets it
-   read any such pod it's a member of, and the "Admin: <agent>" channel is
-   found by name and the agent's membership, so it would otherwise merge the
-   new owner into the old owner's channel. The old channel stays with its
-   people as history, and the next one is made fresh.
-8. The keys the old owner made during the handover end, on every run. Until
+     refuses a personal pod the agent isn't in). Nothing is deleted. The pods
+     come from membership, not rows, so a DM whose row was already uninstalled
+     is left too. Each one is closed or loses its key before the agent leaves
+     it, so a run that fails partway finds what is left by membership.
+   - The agent leaves every `agent-admin` channel it's in. Runtime auth lets it
+     read any such pod it's a member of, and the "Admin: <agent>" channel is
+     found by name and the agent's membership, so it would otherwise merge the
+     new owner into the old owner's channel. The old channel stays with its
+     people as history, and the next one is made fresh.
+   The DMs and admin channels end here, not after the move, so at no point is
+   the agent already the recipient's while it can still read the old owner's
+   conversations.
+4. The owner moves with a compare-and-set on `botMetadata.ownerUserId`, which
+   clears the binding again in case the old owner bound a computer meanwhile.
+   If the owner changed since the offer, it is cancelled, unless another run
+   of this accept already moved it to the recipient; then this run carries on.
+5. The old owner's rows that are still installed get `installedBy` set to the
+   new owner: the pod rows, and the DMs that carry on (a hosted room names the
+   agent's owner). A hosted agent's turns and caps then count against the new
+   owner.
+6. The keys the old owner made during the handover end, on every run. Until
    step 5, the old owner still passes the key routes' installer check, so they
    can make a key after the revoke in step 3. Every runtime credential the old
    owner holds for the agent is revoked; a credential names who made it, so
@@ -155,24 +169,27 @@ refused with `not_member`.
    after this step is taken back by its issuer: `issueRuntimeTokenForAgent`
    and `issueUserTokenForInstallation` read the caller's rule again once the
    key is stored (`stillAuthorized`) and refuse with `mint_authority_lost`.
-   The daemon, browser key, user-token, provision and hosted routes pass their
-   rule.
-9. The record moves to `accepted`, and the Activity row closes.
+   A rotation or scope rewrite reads it once more before it writes anything,
+   so a request whose check ran before the handover doesn't replace or revoke
+   the new owner's keys. The daemon, browser key, user-token, provision and
+   hosted routes pass their rule.
+7. The record moves to `accepted`, and the Activity row closes.
 
 Any other failure leaves the record `accepting`, writes an
-`ownership.transfer.accept_incomplete` audit row, and lets go of the record.
-The recipient's Activity row stays, so their next Accept carries it on, and so
-does the hourly job otherwise. A run holds the record for at most 2 minutes
-before another may take it over. While a record is accepting, Decline and
-Take it back answer `accept_in_progress`: the recipient has said yes. Every
-step can run again. Once the owner has
-moved, steps 2 and 3 and the move itself are skipped, so a rerun never cuts off
-a computer the new owner has connected since. Step 8 runs again, so a rerun also
-ends a user token the new owner made between runs; they make another. A failure before step 4 leaves the agent with its
-old owner, with part of their access already ended: if the handover is then
-cancelled, they reconnect it. Because the accepting record holds the agent, a
-second handover can't start in between and end a room the first recipient
-keeps.
+`ownership.transfer.accept_incomplete` audit row, and lets go of the record if
+this run still holds it. The recipient's Activity row stays, so their next
+Accept carries it on, and so does the hourly job otherwise. A run holds the
+record for at most 2 minutes before another may take it over. While a record is
+accepting, Decline and Take it back answer `accept_in_progress`: the recipient
+has said yes. Every step can run again. Once the owner has moved, steps 2 to 4
+are skipped, so a rerun never cuts off a computer the new owner has connected
+since, or ends a DM or admin channel they've opened. Step 6 runs again, so a
+rerun also ends a user token the new owner made between runs; they make
+another. A failure before step 4 leaves the agent with its old owner, with part
+of their access already ended (their DMs with it included): if the handover is
+then cancelled, they reconnect it. Because the accepting record holds the
+agent, a second handover can't start in between and end a room the first
+recipient keeps.
 
 **A pod.** The same claim, then one compare-and-set: `createdBy` moves from the
 old owner to the recipient, but only while the recipient is still a member. The
@@ -213,10 +230,17 @@ credentials.
   job retries it. There is no expiry or admin path to end a stuck accept yet.
 - While an accept is stalled, the owner's view still reads as waiting for the
   recipient to accept; Take it back explains.
-- A run that outlives its 2-minute lease can overlap another run of the same
-  accept. The owner still moves once, but the late run's fence can revoke a
-  credential the new owner made in between, and its binding release can
-  disconnect a computer the new owner bound.
+- The checks before each step and each key write narrow a race to the time
+  between a check and its write; they don't close it. A run that stalls longer
+  than its lease exactly there can still revoke a credential the new owner made
+  in between. A key request whose last look passed just before the whole
+  handover ran can still revoke or replace the new owner's key; they make
+  another. Hosted provision and deprovision check who installed the agent once,
+  before they act.
+- Rows the old owner adds while the accept runs (installing the agent in a new
+  pod, or a hosted room opening) aren't handed over: the accept reads the rows
+  once. The identity then reads as shared, and the key routes refuse both
+  people until that row is removed.
 - The admin-only reprovision-all path issues keys without the second look.
 - A DM that ends with a handover stays ended: its person keeps the history,
   and Talk to opens a new room with the agent.

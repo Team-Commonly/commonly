@@ -4,7 +4,8 @@
  *
  * Every state change is one compare-and-set on status:
  * `UPDATE ownership_transfers SET ... WHERE id = $1 AND status IN (...) RETURNING *`.
- * No row back means another writer won. An open record (pending or accepting)
+ * No row back means another writer won. An accepting record also names the run
+ * that holds it (`accept_lease`), and only that run ends or releases it. An open record (pending or accepting)
  * holds its target: the partial unique index refuses a second one, and
  * `create` answers that as `transfer_pending`. Without a pool (no PG_HOST)
  * there is no store: writes refuse with `ownership_store_unavailable` and reads
@@ -48,6 +49,8 @@ export interface OwnershipTransferRecord {
   noticePodId: string | null;
   /** When the recipient's Activity row was written; null until then. */
   noticeShownAt: Date | null;
+  /** The run holding an accepting record; new on every claim. */
+  acceptLease: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -77,6 +80,7 @@ const toRecord = (row: any): OwnershipTransferRecord => ({
   endedAt: date(row.ended_at),
   noticePodId: text(row.notice_pod_id),
   noticeShownAt: date(row.notice_shown_at),
+  acceptLease: text(row.accept_lease),
   createdAt: new Date(row.created_at),
   updatedAt: new Date(row.updated_at),
 });
@@ -150,11 +154,15 @@ export const findOpen = async (targetKey: string): Promise<OwnershipTransferReco
 /**
  * Compare-and-set: moves the record from one of `from` to `to`, stamping
  * `updated_at` (and `ended_at` for a closing status). Null when the record
- * wasn't in `from`.
+ * wasn't in `from`. Not for accepting: a run claims, finishes and lets go of an
+ * accepting record by its lease (below).
  */
 export const transition = async (
   id: string, from: OwnershipTransferStatus[], to: OwnershipTransferStatus, now: Date = new Date(),
 ): Promise<OwnershipTransferRecord | null> => {
+  if (to === 'accepting' || from.includes('accepting')) {
+    throw new Error('An accepting record moves only by its lease');
+  }
   const closing = !OPEN_STATUSES.includes(to);
   const { rows } = await requirePool().query(
     `UPDATE ownership_transfers SET status = $2, updated_at = $3${closing ? ', ended_at = $3' : ''}
@@ -164,16 +172,57 @@ export const transition = async (
   return rows[0] ? toRecord(rows[0]) : null;
 };
 
+const newLease = (): string => randomBytes(12).toString('hex');
+
 /**
- * Takes an accepting record for a run: stamps `updated_at` when the last run's
- * stamp is older than `staleBefore`. Null when another run holds it, or the
- * record isn't accepting.
+ * The recipient said yes: pending to accepting, held by a new run. Null when
+ * the record wasn't pending. The record's `acceptLease` names the run.
+ */
+export const claimAccepting = async (id: string, now: Date = new Date()): Promise<OwnershipTransferRecord | null> => {
+  const { rows } = await requirePool().query(
+    `UPDATE ownership_transfers SET status = 'accepting', updated_at = $2, accept_lease = $3
+     WHERE id = $1 AND status = 'pending' RETURNING *`,
+    [id, now, newLease()],
+  );
+  return rows[0] ? toRecord(rows[0]) : null;
+};
+
+/**
+ * Takes an accepting record for a new run when the last run's stamp is older
+ * than `staleBefore`. Null when another run holds it, or the record isn't
+ * accepting.
  */
 export const leaseAccepting = async (id: string, staleBefore: Date, now: Date = new Date()): Promise<OwnershipTransferRecord | null> => {
   const { rows } = await requirePool().query(
-    `UPDATE ownership_transfers SET updated_at = $2
+    `UPDATE ownership_transfers SET updated_at = $2, accept_lease = $4
      WHERE id = $1 AND status = 'accepting' AND updated_at < $3 RETURNING *`,
-    [id, now, staleBefore],
+    [id, now, staleBefore, newLease()],
+  );
+  return rows[0] ? toRecord(rows[0]) : null;
+};
+
+/** Whether this run still holds the accepting record: no other run has taken it. */
+export const holdsAccepting = async (id: string, lease: string | null): Promise<boolean> => {
+  if (!lease) return false;
+  const { rows } = await requirePool().query(
+    "SELECT 1 FROM ownership_transfers WHERE id = $1 AND status = 'accepting' AND accept_lease = $2",
+    [id, lease],
+  );
+  return rows.length > 0;
+};
+
+/**
+ * The run that holds the accepting record ends it: accepted, or cancelled on a
+ * refusal. Null when the record isn't accepting or another run holds it.
+ */
+export const finishAccepting = async (
+  id: string, lease: string | null, to: 'accepted' | 'cancelled', now: Date = new Date(),
+): Promise<OwnershipTransferRecord | null> => {
+  if (!lease) return null;
+  const { rows } = await requirePool().query(
+    `UPDATE ownership_transfers SET status = $3, updated_at = $4, ended_at = $4
+     WHERE id = $1 AND status = 'accepting' AND accept_lease = $2 RETURNING *`,
+    [id, lease, to, now],
   );
   return rows[0] ? toRecord(rows[0]) : null;
 };
@@ -181,12 +230,14 @@ export const leaseAccepting = async (id: string, staleBefore: Date, now: Date = 
 /**
  * A run that failed lets go of its accepting record at once, so the recipient
  * can press Accept again, and the sweep's next pass takes it, without waiting
- * out the lease.
+ * out the lease. Only while it still holds it: a run that outlived its lease
+ * never lets go of the record for the run that took it over.
  */
-export const releaseAccepting = async (id: string): Promise<void> => {
+export const releaseAccepting = async (id: string, lease: string | null): Promise<void> => {
+  if (!lease) return;
   await requirePool().query(
-    "UPDATE ownership_transfers SET updated_at = $2 WHERE id = $1 AND status = 'accepting'",
-    [id, new Date(0)],
+    "UPDATE ownership_transfers SET updated_at = $3 WHERE id = $1 AND status = 'accepting' AND accept_lease = $2",
+    [id, lease, new Date(0)],
   );
 };
 
@@ -287,7 +338,10 @@ module.exports = {
   findById,
   findOpen,
   transition,
+  claimAccepting,
   leaseAccepting,
+  holdsAccepting,
+  finishAccepting,
   releaseAccepting,
   markNoticeShown,
   listDue,
