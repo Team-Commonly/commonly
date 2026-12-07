@@ -94,9 +94,30 @@ const markModernResults = (transport) => {
  * ran, and an ack sent before that would settle an event nobody received.
  */
 const reportWrites = (transport, hub) => {
+  // The SDK (1.x) ignores a cancel whose request id is falsy, 0 or '', valid
+  // JSON-RPC ids: the handler isn't aborted and its result is sent. A
+  // cancelled request gets no response, so it's dropped here, as the SDK
+  // drops any other, and reported unwritten: the poll it answers acks nothing.
+  const cancelled = new Set();
+  const receive = transport.onmessage;
+  transport.onmessage = (message, extra) => {
+    if (message?.method === 'notifications/cancelled' && message.id === undefined) {
+      const requestId = message.params?.requestId;
+      if (requestId === 0 || requestId === '') cancelled.add(requestId);
+    } else if (message?.method && message.id !== undefined) {
+      // A new request with that id isn't the one cancelled.
+      cancelled.delete(message.id);
+    }
+    return receive?.(message, extra);
+  };
   const send = transport.send.bind(transport);
   transport.send = async (message, options) => {
     const response = message && message.id !== undefined && !message.method;
+    if (response && cancelled.has(message.id)) {
+      cancelled.delete(message.id);
+      hub.responseWritten(message.id, false);
+      return undefined;
+    }
     try {
       const out = await send(message, options);
       if (response) hub.responseWritten(message.id, true);

@@ -435,7 +435,8 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   getting its own type. The kernel spends an attempt on every claim, so held
   events of a type nobody listens for are retired after a few rounds. The
   server also hands back held events when the host closes its stdin or
-  signals it to stop.
+  signals it to stop. A hand-back goes in batches of 50, the most one
+  release request takes, so a stop holding more returns them all.
 - **Payloads are untrusted and minimal.** A `commonly.mention` carries the pod,
   message and thread ids, the sender's id and name, the event type and a
   280-character excerpt. A `commonly.task_assigned` carries `podId`, `taskId`,
@@ -449,8 +450,12 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   answer is still being written: not a second offer of it, and not a webhook
   running out of retries. If the answer can't be written, or the poll is
   cancelled, nothing in it is acked; the next poll that returns those events
-  settles them. A held event older than a poll's `maxAgeMs` stays held for a
-  poll without that floor.
+  settles them, or a webhook that subscribes from an earlier cursor and
+  accepts one. A cancelled request gets no answer even when its id is `0`,
+  which the MCP SDK's own cancel handling skips. A held event goes to one
+  taker: a stream that opens while a poll takes it leaves it to the poll.
+  A held event older than a poll's `maxAgeMs` stays held for a poll without
+  that floor.
 - **Webhook.** The callback must be `https`, and the secret must be a Standard
   Webhooks `whsec_` value (base64 of 24 to 64 bytes) that the client made.
   Before anything else is sent, the server POSTs a signed `verification`

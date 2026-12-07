@@ -813,6 +813,109 @@ describe('events on', () => {
     await peer.close();
   });
 
+  it('a held claim goes to a poll or a drain, never both: a drain leaves one a poll took while it waited', async () => {
+    // A mention stream opens while a poll is sent a few microtask ticks later.
+    // Depending on the gap, the poll takes e1 before the drain looks, while the
+    // drain waits on its settle check, or after the drain has it. Every write
+    // of e1 to the stream fails, so a drain that writes it hands it back. Each
+    // gap must end one way: taken by the poll and acked once, or handed back
+    // once. The sweep covers both sides of the drain's wait.
+    const outcomes = [];
+    for (let ticks = 0; ticks <= 20; ticks += 1) {
+      const api = queuedApi();
+      const handle = on({ requestImpl: api.requestImpl });
+      // eslint-disable-next-line no-await-in-loop
+      const peer = await rawPeer(handle, {
+        intercept: (message, pass) => (isEvent(message, undefined, 'e1')
+          ? Promise.reject(new Error('EPIPE: broken pipe'))
+          : pass()),
+      });
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        const begin = (await peer.send('events/poll', { name: MENTION_EVENT, cursor: null }).answered).result;
+        api.queue.push(mention('e1'));
+        // eslint-disable-next-line no-await-in-loop
+        expect(await waitFor(() => handle.events.heldCount === 1)).toBe(true);
+        peer.send('events/stream', { name: MENTION_EVENT });
+        // eslint-disable-next-line no-await-in-loop
+        for (let i = 0; i < ticks; i += 1) await null;
+        const taken = peer.send('events/poll', { name: MENTION_EVENT, cursor: begin.cursor });
+        // eslint-disable-next-line no-await-in-loop
+        const got = (await taken.answered).result.events.map((e) => e.eventId);
+        const settled = () => api.calls.some((c) => c.path.endsWith('/ack') || c.path === `${EVENTS_PATH}/release`);
+        // eslint-disable-next-line no-await-in-loop
+        expect(await waitFor(settled)).toBe(true);
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(30);
+        const acked = api.calls.filter((c) => c.path.endsWith('/ack')).length;
+        const released = api.calls.filter((c) => c.path === `${EVENTS_PATH}/release`).length;
+        outcomes.push({
+          ticks, got, acked, released,
+        });
+      } finally {
+        // eslint-disable-next-line no-await-in-loop
+        await peer.close();
+      }
+    }
+    for (const outcome of outcomes) {
+      const expected = outcome.got.length
+        ? { got: ['e1'], acked: 1, released: 0 }
+        : { got: [], acked: 0, released: 1 };
+      expect(outcome).toEqual({ ticks: outcome.ticks, ...expected });
+    }
+    // Both endings occur, so the sweep spans the drain's wait.
+    expect(outcomes.some((o) => o.got.length)).toBe(true);
+    expect(outcomes.some((o) => !o.got.length)).toBe(true);
+  });
+
+  it('a held claim enters the replay buffer once when a stream opens and a poll is sent together', async () => {
+    // As above, with stream writes that land. Whichever takes e1, the poll or
+    // the drain, e1 takes one cursor position: a drain that wrote a claim the
+    // poll already took would add it again, and a replay would carry it twice.
+    const outcomes = [];
+    for (let ticks = 0; ticks <= 20; ticks += 1) {
+      const api = queuedApi();
+      const handle = on({ requestImpl: api.requestImpl });
+      // eslint-disable-next-line no-await-in-loop
+      const peer = await rawPeer(handle);
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        const begin = (await peer.send('events/poll', { name: MENTION_EVENT, cursor: null }).answered).result;
+        api.queue.push(mention('e1'));
+        // eslint-disable-next-line no-await-in-loop
+        expect(await waitFor(() => handle.events.heldCount === 1)).toBe(true);
+        peer.send('events/stream', { name: MENTION_EVENT });
+        // eslint-disable-next-line no-await-in-loop
+        for (let i = 0; i < ticks; i += 1) await null;
+        const taken = peer.send('events/poll', { name: MENTION_EVENT, cursor: begin.cursor });
+        // eslint-disable-next-line no-await-in-loop
+        const polled = (await taken.answered).result.events.filter((e) => e.eventId === 'e1').length;
+        // eslint-disable-next-line no-await-in-loop
+        expect(await waitFor(() => api.calls.some((c) => c.path.endsWith('/ack')))).toBe(true);
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(30);
+        const acked = api.calls.filter((c) => c.path.endsWith('/ack')).length;
+        const released = api.calls.filter((c) => c.path === `${EVENTS_PATH}/release`).length;
+        // eslint-disable-next-line no-await-in-loop
+        const replay = (await peer.send('events/poll', { name: MENTION_EVENT, cursor: begin.cursor }).answered).result;
+        outcomes.push({
+          ticks, replayed: replay.events.map((e) => e.eventId), acked, released, polled,
+        });
+      } finally {
+        // eslint-disable-next-line no-await-in-loop
+        await peer.close();
+      }
+    }
+    for (const { polled, ...outcome } of outcomes) {
+      expect(outcome).toEqual({
+        ticks: outcome.ticks, replayed: ['e1'], acked: 1, released: 0,
+      });
+    }
+    // Both endings occur, so the sweep spans the drain's wait.
+    expect(outcomes.some((o) => o.polled)).toBe(true);
+    expect(outcomes.some((o) => !o.polled)).toBe(true);
+  });
+
   it('acks a held event only after its write to the new stream completes', async () => {
     const api = queuedApi();
     const handle = on({ requestImpl: api.requestImpl });
@@ -1306,6 +1409,80 @@ describe('events by poll', () => {
     }
   });
 
+  it('stopping hands back more claims than one release takes, in batches the kernel takes', async () => {
+    const api = queuedApi();
+    // The kernel refuses a release of more than 50 claims, whole.
+    const refused = [];
+    const take = api.requestImpl;
+    api.requestImpl = async (config, req) => {
+      if (req.path === `${EVENTS_PATH}/release` && req.body.events.length > 50) {
+        refused.push(req);
+        throw Object.assign(new Error('HTTP 400: events requires 1–50 eventId/deliveryId pairs'), { status: 400 });
+      }
+      return take(config, req);
+    };
+    const answers = heldAnswers();
+    const server = on(api);
+    const peer = await rawPeer(server, { intercept: answers.intercept });
+    try {
+      const start = await poll(peer, null);
+      const ids = (from, count) => Array.from({ length: count }, (_, i) => `e${from + i}`);
+      api.queue.push(...ids(1, 30).map((id) => mention(id)));
+      expect(await waitFor(() => api.queue.length === 0)).toBe(true);
+      await sleep(20);
+      // 30 ride on a poll whose answer is still in the transport.
+      answers.holdNext();
+      peer.send('events/poll', { name: MENTION_EVENT, cursor: start.cursor, maxEvents: 30 });
+      expect(await waitFor(() => answers.writes.length === 1)).toBe(true);
+      // 21 more are held.
+      api.queue.push(...ids(31, 21).map((id) => mention(id)));
+      expect(await waitFor(() => api.queue.length === 0)).toBe(true);
+      await sleep(20);
+      await server.events.stop();
+      await server.events.done();
+      expect(refused).toHaveLength(0);
+      const batches = releasesOf(api).map((c) => c.body.events);
+      expect(batches.length).toBeGreaterThan(1);
+      for (const batch of batches) expect(batch.length).toBeLessThanOrEqual(50);
+      const handedBack = batches.flat().map((pair) => pair.eventId);
+      expect(new Set(handedBack).size).toBe(51);
+      expect(handedBack.sort()).toEqual(ids(1, 51).sort());
+      answers.writes[0].resolve(false);
+    } finally {
+      await peer.close();
+    }
+  });
+
+  it('a poll with request id 0 cancelled before its answer is sent acks nothing, and the next request with id 0 is answered', async () => {
+    const api = queuedApi();
+    const peer = await rawPeer(on(api));
+    try {
+      const start = await poll(peer, null);
+      api.queue.push(mention('e1'));
+      expect(await waitFor(() => api.queue.length === 0)).toBe(true);
+      await sleep(20);
+      // The SDK drops a cancel for id 0; the server must not answer it.
+      peer.send('events/poll', { name: MENTION_EVENT, cursor: start.cursor }, 0);
+      peer.cancel(0);
+      await sleep(30);
+      expect(peer.seen.some((m) => m.id === 0)).toBe(false);
+      expect(acks(api)).toHaveLength(0);
+      // A new request with id 0 isn't the cancelled one: it's answered, and
+      // what it returns is acked once written.
+      const again = peer.send('events/poll', { name: MENTION_EVENT, cursor: start.cursor }, 0);
+      expect((await again.answered).result.events.map((e) => e.eventId)).toEqual(['e1']);
+      expect(await waitFor(() => acks(api).length === 1)).toBe(true);
+      // A cancel that arrives after its answer was sent changes nothing for
+      // the next request with that id.
+      peer.cancel(0);
+      await sleep(10);
+      const third = peer.send('events/poll', { name: MENTION_EVENT, cursor: null }, 0);
+      expect((await third.answered).result).toMatchObject({ resultType: 'complete', events: [] });
+    } finally {
+      await peer.close();
+    }
+  });
+
   it('stops claiming once the client stops polling, and a refused token answers the next poll with Forbidden', async () => {
     let clock = 1_000_000;
     const api = queuedApi();
@@ -1384,6 +1561,46 @@ describe('events by webhook', () => {
   const subscribe = (peer, extra = {}) => peer.send('events/subscribe', {
     name: MENTION_EVENT, delivery: { mode: 'webhook', url: URL1, secret: SECRET }, cursor: null, ...extra,
   }).answered;
+
+  it('a replay settles a claim a poll took but never delivered, so a stop doesn\'t hand it back', async () => {
+    const api = queuedApi();
+    const hook = endpoint();
+    let failNext = false;
+    const server = on(api, hook);
+    const peer = await rawPeer(server, {
+      intercept: (message, pass) => {
+        if (failNext && message.id !== undefined && message.result?.events?.length) {
+          failNext = false;
+          return Promise.reject(new Error('EPIPE: broken pipe'));
+        }
+        return pass();
+      },
+    });
+    try {
+      const start = (await peer.send('events/poll', { name: MENTION_EVENT, cursor: null }).answered).result;
+      api.queue.push(mention('e1'));
+      expect(await waitFor(() => api.queue.length === 0)).toBe(true);
+      await sleep(20);
+      // A poll takes e1, and its answer never arrives: the claim is unsettled.
+      failNext = true;
+      peer.send('events/poll', { name: MENTION_EVENT, cursor: start.cursor });
+      expect(await waitFor(() => !failNext)).toBe(true);
+      await sleep(20);
+      expect(acks(api)).toHaveLength(0);
+      // A webhook subscribing from that cursor gets e1 replayed, and accepts it.
+      await subscribe(peer, { cursor: start.cursor });
+      expect(await waitFor(() => hook.events().length === 1)).toBe(true);
+      expect(hook.events()[0].body.eventId).toBe('e1');
+      expect(await waitFor(() => acks(api).length === 1)).toBe(true);
+      expect(acks(api)[0].body).toMatchObject({ deliveryId: 'd-e1', result: { outcome: 'acknowledged' } });
+      // Settled, so stopping hands nothing back for it.
+      await server.events.stop();
+      await server.events.done();
+      expect(releases(api).flatMap((c) => c.body.events).map((pair) => pair.eventId)).not.toContain('e1');
+    } finally {
+      await peer.close();
+    }
+  });
 
   it('verifies the callback, POSTs each mention signed, and acks it only after a 2xx', async () => {
     const api = queuedApi();

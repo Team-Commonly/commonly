@@ -118,6 +118,8 @@ const NAME_CHARS = 80;
 // Offered events held for a type no stream is open for. At this many the
 // oldest go back to the kernel (see the hold in createEventsHub).
 const HELD_MAX = 50;
+// The most claims one POST /events/release takes: more are refused whole.
+const RELEASE_BATCH = 50;
 const DEFAULT_HEARTBEAT_MS = 30_000;
 // A poll answers at most this many events, and says hasMore past it.
 const DEFAULT_POLL_EVENTS = 20;
@@ -526,13 +528,18 @@ export const createEventsHub = ({
     const pairs = events
       .filter((event) => typeof event?.payload?.deliveryId === 'string' && event.payload.deliveryId)
       .map((event) => ({ eventId: String(event._id), deliveryId: event.payload.deliveryId }));
-    if (!pairs.length) return;
-    try {
-      // Not through `call`: this runs after stop() aborted the poll's signal.
-      await requestImpl(config, { method: 'POST', path: `${EVENTS_PATH}/release`, body: { events: pairs } });
-      say(`handed back ${pairs.length} event(s) not written to a stream`);
-    } catch (err) {
-      say(`could not hand back ${pairs.length} event(s): ${err.message}; the kernel requeues them`);
+    // In batches the kernel takes: a stop can hand back held claims and a
+    // blocked poll's together, past one request's limit.
+    for (let i = 0; i < pairs.length; i += RELEASE_BATCH) {
+      const batch = pairs.slice(i, i + RELEASE_BATCH);
+      try {
+        // Not through `call`: this runs after stop() aborted the poll's signal.
+        // eslint-disable-next-line no-await-in-loop
+        await requestImpl(config, { method: 'POST', path: `${EVENTS_PATH}/release`, body: { events: batch } });
+        say(`handed back ${batch.length} event(s) not written to a stream`);
+      } catch (err) {
+        say(`could not hand back ${batch.length} event(s): ${err.message}; the kernel requeues them`);
+      }
     }
   };
 
@@ -792,6 +799,23 @@ export const createEventsHub = ({
     }
   };
 
+  /**
+   * Replay one buffered event to a webhook. One a poll took but never
+   * delivered (its answer failed) is still owed to the kernel: the webhook
+   * that accepts it settles it, and if none does it's handed back. The rest
+   * were settled already and owe nothing.
+   */
+  const replayTo = (sub, entry) => {
+    const id = entry.occurrence.eventId;
+    const owed = unsettled.get(id);
+    if (owed && !dispatches.has(id)) {
+      unsettled.delete(id);
+      dispatch(owed, entry, [sub], { owesAck: true });
+      return;
+    }
+    dispatch(null, entry, [sub], { owesAck: false });
+  };
+
   /** No webhook accepted it and no poll delivered it: ack no_action if every receiver declined, else hand it back. */
   const finishDispatch = async (id, job) => {
     if (dispatches.get(id) === job) dispatches.delete(id);
@@ -871,7 +895,11 @@ export const createEventsHub = ({
       if (!held.has(id)) continue;
       const occurrence = occurrenceFor(event);
       // eslint-disable-next-line no-await-in-loop
-      if (occurrence && await deliveredOnceSettled(id)) {
+      const settled = occurrence && await deliveredOnceSettled(id);
+      // A poll took this claim while that waited: the poll answers with it and
+      // settles it, so the drain neither writes it nor hands it back.
+      if (held.get(id) !== event) continue;
+      if (settled) {
         held.delete(id);
       } else if (occurrence && ([...streams].some((stream) => matches(stream, occurrence))
         || hooksFor(occurrence.name).length)) {
@@ -879,6 +907,9 @@ export const createEventsHub = ({
         const { targets, written, hooked } = await writeToStreams(occurrence, event);
         // stop() handed back everything held, this one included.
         if (!running) return;
+        // A failed write lets go of the id before this resumes, and a poll may
+        // have taken the claim then: the poll settles it, so it isn't handed back.
+        if (held.get(id) !== event) continue;
         if (hooked && !written) {
           held.delete(id);
         } else if (written) {
@@ -1439,7 +1470,7 @@ export const createEventsHub = ({
             truncated = !buffer.length || buffer[0].seq > existing.missedFrom;
             for (const entry of buffer) {
               if (entry.seq >= existing.missedFrom && entry.occurrence.name === existing.name) {
-                dispatch(null, entry, [existing], { owesAck: false });
+                replayTo(existing, entry);
               }
             }
             delete existing.missedFrom;
@@ -1477,8 +1508,7 @@ export const createEventsHub = ({
         const after = buffer.filter((entry) => entry.seq > from && entry.occurrence.name === type.name);
         const replay = after.filter((entry) => floor === null || Date.parse(entry.occurrence.timestamp) >= floor);
         skipped = replay.length < after.length;
-        // Already settled with the kernel: these owe no ack.
-        for (const entry of replay) dispatch(null, entry, [sub], { owesAck: false });
+        for (const entry of replay) replayTo(sub, entry);
       }
       hooks.set(id, sub);
       return {
