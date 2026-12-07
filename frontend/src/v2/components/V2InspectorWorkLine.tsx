@@ -45,7 +45,10 @@ const V2InspectorWorkLine: React.FC<Props> = ({ work, agentLabel, labelFor, owns
       : work.pathsTruncated ? t('inspector.workspace.work.filesAtLeast', { count: work.paths.length })
         : t('inspector.workspace.work.files', { count: work.paths.length }))
     : null;
-  const summary = [repoLabel(work.repo), work.branch, files].filter(Boolean).join(' · ');
+  // Three parts, so the narrow inspector trims the repo and the branch, never to
+  // nothing, and never the file count. The text still reads `owner/name · branch · N files`.
+  const parts = ([['repo', repoLabel(work.repo)], ['branch', work.branch], ['files', files]] as Array<[string, string | null]>)
+    .filter((part): part is [string, string] => Boolean(part[1]));
 
   const { overlap } = work;
   const peers = overlap ? overlap.with.map((peer) => labelFor(peer.agentName, peer.instanceId)) : [];
@@ -86,7 +89,14 @@ const V2InspectorWorkLine: React.FC<Props> = ({ work, agentLabel, labelFor, owns
         aria-describedby={summaryId}
         onClick={() => setOpen((value) => !value)}
       >
-        <span className="v2-workspace-inspector__work-summary" id={summaryId}>{summary}</span>
+        <span className="v2-workspace-inspector__work-summary" id={summaryId} title={parts.map(([, text]) => text).join(' · ')}>
+          {parts.map(([kind, text], index) => (
+            <React.Fragment key={kind}>
+              {index > 0 && <span className="v2-workspace-inspector__work-sep">{' · '}</span>}
+              <span className="v2-workspace-inspector__work-part" data-part={kind}>{text}</span>
+            </React.Fragment>
+          ))}
+        </span>
       </button>
       {open && (
         <div className="v2-workspace-inspector__work-panel" id={panelId}>

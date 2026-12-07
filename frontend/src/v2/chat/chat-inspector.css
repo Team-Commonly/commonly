@@ -366,10 +366,16 @@
 
 .v2-root button.v2-workspace-inspector__work-toggle[aria-expanded="true"]::after { transform: rotate(45deg); }
 
-.v2-workspace-inspector__work-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The inspector is narrow: the repo and the branch each give way, never to nothing, and the file
+   count never does. */
+.v2-workspace-inspector__work-summary { display: flex; min-width: 0; align-items: center; overflow: hidden; white-space: nowrap; }
+.v2-workspace-inspector__work-part { flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; }
+.v2-workspace-inspector__work-part[data-part="files"],
+.v2-workspace-inspector__work-sep { flex: none; white-space: pre; }
 
 .v2-workspace-inspector__work[data-overlap="true"] .v2-workspace-inspector__work-summary::before {
   display: inline-block;
+  flex: none;
   width: 6px;
   height: 6px;
   margin-right: 6px;

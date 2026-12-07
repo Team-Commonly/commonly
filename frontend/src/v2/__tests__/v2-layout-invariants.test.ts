@@ -7187,6 +7187,12 @@ describe('the inspector work line wraps long paths', () => {
     expect(ruleBody(css, '.v2-workspace-inspector__work-overlap')).toContain('overflow-wrap: anywhere;');
     expect(ruleBody(css, '.v2-root:lang(zh) .v2-workspace-inspector__work-overlap')).toContain('word-break: break-all;');
   });
+  it('trims the repo and branch in a narrow inspector, never the file count', () => {
+    expect(ruleBody(css, '.v2-workspace-inspector__work-summary')).toContain('display: flex;');
+    expect(ruleBody(css, '.v2-workspace-inspector__work-part')).toContain('text-overflow: ellipsis;');
+    expect(ruleBody(css, '.v2-workspace-inspector__work-part')).toContain('min-width: 3em;');
+    expect(css).toMatch(/\.v2-workspace-inspector__work-part\[data-part="files"\],\s*\.v2-workspace-inspector__work-sep \{ flex: none;/);
+  });
   it('places the shared-path mark beside the path', () => {
     expect(ruleBody(css, '.v2-workspace-inspector__work-paths li[data-shared="true"]::before')).toContain('position: absolute;');
   });
