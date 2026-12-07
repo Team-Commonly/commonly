@@ -472,6 +472,7 @@
         "checked": "已验证",
         "unverified": "未验证",
         "nothingUnverified": "智能体表示没有未验证的内容。",
+        "openMessage": "查看这条消息",
         "next": "接手：{{agent}}",
         "agentFor": "{{owner, gap(side: end)}}的{{agent, gap(side: start)}}",
         "redo": "重做了之前的一次尝试",

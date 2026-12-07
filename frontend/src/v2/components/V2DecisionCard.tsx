@@ -118,7 +118,63 @@ const PROVENANCE_KEY = {
 
 const isWebLink = (ref: string): boolean => /^https?:\/\//i.test(ref);
 
-const HandBackFields: React.FC<{ handBack: V2HandBackView }> = ({ handBack }) => {
+/** F729: a message a hand-back names, as the thread has it loaded. */
+export interface V2HandBackMessagePreview {
+  author: string;
+  text: React.ReactNode;
+}
+
+/** F729: how a card in a thread shows and opens a message it names. */
+export interface V2HandBackMessageLinks {
+  messagePreview?: (messageId: string) => V2HandBackMessagePreview | null;
+  onOpenMessage?: (messageId: string) => void;
+}
+
+// F729: the message a changed `message` ref names in this pod: a bare id (what
+// an agent's post returns) or a `#message-<id>` anchor. A message id is a
+// Postgres serial number, or a 24-hex ObjectId on the Mongo fallback. Anything
+// else ("summary", "standup-notes") is the agent's own words and stays plain
+// text, so a word is never swapped for a link that finds nothing. An ObjectId
+// comes back lowercase, the way the transcript writes it, so a ref an agent
+// wrote in capitals still finds its row.
+const MESSAGE_ID = /^(?:\d{1,20}|[a-f0-9]{24})$/i;
+export const changedMessageId = (ref: string): string | null => {
+  const trimmed = String(ref || '').trim();
+  const id = /^#?message-(.+)$/.exec(trimmed)?.[1] ?? trimmed;
+  return MESSAGE_ID.test(id) ? id.toLowerCase() : null;
+};
+
+// F729: a changed message is a pointer to the pod's own transcript, so it reads
+// like a quote: who wrote it and how it starts, and a click lands on it. A
+// message the thread hasn't loaded still links; landing pages back to it.
+const ChangedMessage: React.FC<{ id: string; note?: string; links: V2HandBackMessageLinks }> = ({ id, note, links }) => {
+  const { t } = useTranslation();
+  const preview = links.messagePreview?.(id) || null;
+  const open = () => links.onOpenMessage?.(id);
+  return (
+    <li className="v2-decision-card__handback-message-item">
+      <div
+        className="v2-msg__quote v2-decision-card__handback-message"
+        role="link"
+        tabIndex={0}
+        onClick={open}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); }
+        }}
+      >
+        {preview ? (
+          <>
+            <span className="v2-msg__quote-author">{preview.author}</span>
+            <span className="v2-msg__quote-text">{preview.text}</span>
+          </>
+        ) : <span className="v2-msg__quote-author">{t('activity.decision.handBack.openMessage')}</span>}
+      </div>
+      {note ? <span className="v2-decision-card__handback-note">{note}</span> : null}
+    </li>
+  );
+};
+
+const HandBackFields: React.FC<{ handBack: V2HandBackView; links?: V2HandBackMessageLinks }> = ({ handBack, links = {} }) => {
   const { t } = useTranslation();
   const { asked } = handBack;
   return (
@@ -138,14 +194,20 @@ const HandBackFields: React.FC<{ handBack: V2HandBackView }> = ({ handBack }) =>
         <>
           <p className="v2-decision-card__handback-label">{t('activity.decision.handBack.changed')}</p>
           <ul>
-            {(handBack.changed || []).map((item) => (
-              <li key={`${item.kind}:${item.ref}`}>
-                {item.kind}: {isWebLink(item.ref)
-                  ? <a href={item.ref} target="_blank" rel="noopener noreferrer">{item.ref}</a>
-                  : item.ref}
-                {item.note ? ` (${item.note})` : ''}
-              </li>
-            ))}
+            {(handBack.changed || []).map((item) => {
+              const messageId = item.kind === 'message' && links.onOpenMessage ? changedMessageId(item.ref) : null;
+              if (messageId) {
+                return <ChangedMessage key={`${item.kind}:${item.ref}`} id={messageId} note={item.note} links={links} />;
+              }
+              return (
+                <li key={`${item.kind}:${item.ref}`}>
+                  {item.kind}: {isWebLink(item.ref)
+                    ? <a href={item.ref} target="_blank" rel="noopener noreferrer">{item.ref}</a>
+                    : item.ref}
+                  {item.note ? ` (${item.note})` : ''}
+                </li>
+              );
+            })}
           </ul>
           <p className="v2-decision-card__handback-label">{t('activity.decision.handBack.checked')}</p>
           <ul>
@@ -306,6 +368,8 @@ export const withCardRuling = (
 interface V2DecisionCardProps {
   decision: V2DecisionCardData;
   onRuled?: (decisionId: string, ruling: V2DecisionRuling) => void;
+  // F729: how a hand-back's changed message shows and opens, in a thread.
+  messageLinks?: V2HandBackMessageLinks;
 }
 
 /**
@@ -313,7 +377,7 @@ interface V2DecisionCardProps {
  * server state: a successful choice settles from the response, and a 409
  * shows the standing ruling rather than inviting a second choice.
  */
-const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) => {
+const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled, messageLinks }) => {
   const { t, i18n } = useTranslation();
   const api = useV2Api();
   const [ruling, setRuling] = useState<V2DecisionRuling | null>(decision.ruling || null);
@@ -519,8 +583,13 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
       {decision.handBack?.isRedo && (
         <p className="v2-decision-card__handback-redo">{t('activity.decision.handBack.redo')}</p>
       )}
-      {decision.detail && <p className="v2-decision-card__question">{renderPlainWithMentions(decision.detail)}</p>}
-      {decision.handBack && <HandBackFields handBack={decision.handBack} />}
+      {/* F729: a hand-back's question is the server's plain-text copy of the
+          plan or the result, which its fields show, so it shows only when the
+          record isn't loaded. */}
+      {decision.detail && !decision.handBack && (
+        <p className="v2-decision-card__question">{renderPlainWithMentions(decision.detail)}</p>
+      )}
+      {decision.handBack && <HandBackFields handBack={decision.handBack} links={messageLinks} />}
       {/* F687: a ruled card shows its ruling (a closed one, that it closed), then
           the history; an open one the history, then the choice. The history keeps
           one slot either way, so a ruling arriving never remounts it and the
@@ -648,7 +717,7 @@ interface HandBackRecordWire {
   status: string;
   asked?: { text?: string; provenance?: string; requesterUserId?: string } | null;
   plan?: { text?: string } | null;
-  next?: { agentName?: string } | null;
+  next?: { agentName?: string; agentUserId?: string | null } | null;
   instanceId?: string | null;
   changed?: V2HandBackView['changed'];
   checked?: V2HandBackView['checked'];
@@ -830,7 +899,12 @@ export const toHandBackView = (
     changed: record.changed || null,
     checked: record.checked || null,
     unverified: record.unverified || null,
-    nextAgent: record.next?.agentName || undefined,
+    // F729: the label people read, as for the author; the name it was
+    // handed to only when the pod has no label for it.
+    // The agent's label, then its install name; a username from `people` only
+    // when the record carries neither.
+    nextAgent: (record.next?.agentUserId ? names[record.next.agentUserId] : '')
+      || record.next?.agentName || nameOf(record.next?.agentUserId) || undefined,
     // Never the runtime agentName when a label is known (agentIdentityService).
     // The label people read; never the runtime name (openclaw, claude-code).
     // Without the agent's user row, a named instance is the next best label.

@@ -10,7 +10,9 @@ import V2BYOHandoffCard from './V2BYOHandoffCard';
 import V2GigCard from './V2GigCard';
 import V2RunTraceLink from './V2RunTraceLink';
 import { normalizeAgentKey } from '../utils/agentConnectLink';
-import V2DecisionCard, { type V2DecisionCardData, type V2DecisionRuling } from './V2DecisionCard';
+import V2DecisionCard, {
+  type V2DecisionCardData, type V2DecisionRuling, type V2HandBackMessageLinks,
+} from './V2DecisionCard';
 import V2MessageActions, { type V2RenderedReaction } from './V2MessageActions';
 import { V2Message } from '../hooks/useV2PodDetail';
 import { formatRelativeTime } from '../utils/grouping';
@@ -135,6 +137,9 @@ interface V2MessageRowProps {
   // thread fold. Repeating that quote after collapsing must be a fresh
   // navigation gesture even though the hash string is unchanged.
   onQuoteNavigate?: (messageId: string | number) => void;
+  // F729: the thread's loaded message by id, so a hand-back card on this row
+  // can preview a message it names. Passed only to rows with such a card.
+  messageForId?: (messageId: string) => V2Message | null | undefined;
   // Consecutive-author grouping (craft audit finding 7): when the previous
   // message is the same author within the grouping window, the header row
   // (avatar / name / time) is suppressed and the row tightens. The avatar
@@ -492,6 +497,13 @@ export const CollapsibleProse: React.FC<{ collapsible: boolean; children: React.
 // aria-hidden; the name carries the meaning.
 const QUOTE_FILE_OPEN = '\u0001';
 const QUOTE_FILE_CLOSE = '\u0002';
+// Collapse each upload directive to its file name, fenced by two control
+// characters so renderQuoteText can put a file glyph (an SVG, never an emoji)
+// in front of it after the 240-char cut.
+const quoteTextOf = (raw: unknown): string => String(raw)
+  .replace(/[\u0001\u0002]/g, '')
+  .replace(/\[\[upload:[^\]|]+\|([^\]|]+)\|[^\]]+\]\]/g, `${QUOTE_FILE_OPEN}$1${QUOTE_FILE_CLOSE}`);
+
 function renderQuoteText(text: string): React.ReactNode {
   if (!text.includes(QUOTE_FILE_OPEN)) return text;
   // User text is stripped of both markers before they are inserted, so every marker here is ours.
@@ -550,7 +562,7 @@ const arrivedJustNow = (message: V2Message): boolean => (
   typeof message.liveArrivedAt === 'number' && Date.now() - message.liveArrivedAt < LIVE_ENTER_WINDOW_MS
 );
 
-const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow = false, sourceMessageId, decision, onDecisionRuled, isDecisionRuling = false, isLead, agentDisplayNames, ownerConnectLinks, agentTags, agentAuthorKeys, onAuthorClick, onOpenFile, onReply, onThread, onQuoteNavigate, grouped, insideThreadRoot, agentOwners }) => {
+const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow = false, sourceMessageId, decision, onDecisionRuled, isDecisionRuling = false, isLead, agentDisplayNames, ownerConnectLinks, agentTags, agentAuthorKeys, onAuthorClick, onOpenFile, onReply, onThread, onQuoteNavigate, messageForId, grouped, insideThreadRoot, agentOwners }) => {
   const { currentUser } = useAuth();
   // Decided at mount and never again, so a re-render or a refetch that drops
   // the flag cannot replay the enter.
@@ -744,6 +756,31 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
   }
 
   if (decision) {
+    // F729: a hand-back's changed message reads as the thread's own quote of
+    // it: its author by the same labels as an author line, and a click lands
+    // on it the way a reply's quote does, paging back when it isn't loaded.
+    const messageLinks: V2HandBackMessageLinks | undefined = messageForId ? {
+      messagePreview: (id) => {
+        const target = messageForId(id);
+        const text = target?.content ? quoteTextOf(target.content).trim() : '';
+        if (!target || !text) return null;
+        const handle = target.user?.username || '';
+        const label = mentionLabels.get(handle.toLowerCase());
+        return {
+          author: agentDisplayNames?.get(handle) || target.user?.displayName
+            || (label && label.toLowerCase() !== handle.toLowerCase() ? label : '') || handle
+            || t('podChat.quote.earlier'),
+          text: renderQuoteText(text.slice(0, 240)),
+        };
+      },
+      onOpenMessage: (id) => {
+        if (landOnMessage(id)) return;
+        if (typeof window !== 'undefined') {
+          window.location.hash = `#message-${id}`;
+          onQuoteNavigate?.(id);
+        }
+      },
+    } : undefined;
     return (
       <div id={`message-${message.id}`} data-source-message-id={sourceMessageId != null ? String(sourceMessageId) : undefined} tabIndex={-1} className={`v2-message-row v2-message-row--decision${enterClass}`}>
         <V2DecisionCard
@@ -752,6 +789,7 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
           // the runtime, so it is never used.
           decision={{ ...decision, actorName: author }}
           onRuled={onDecisionRuled}
+          messageLinks={messageLinks}
         />
       </div>
     );
@@ -1000,12 +1038,7 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
           // Quoted context for replies. POST responses carry a normalized
           // `replyTo` object; list rows may carry raw reply_* columns instead.
           const rawQuote = message.replyTo?.content ?? message.reply_content;
-          // Collapse each upload directive to its file name, fenced by two
-          // control characters so the render below can put a file glyph (an
-          // SVG, never an emoji) in front of it after the 240-char cut.
-          const quoteContent = rawQuote
-            ? String(rawQuote).replace(/[\u0001\u0002]/g, '').replace(/\[\[upload:[^\]|]+\|([^\]|]+)\|[^\]]+\]\]/g, `${QUOTE_FILE_OPEN}$1${QUOTE_FILE_CLOSE}`)
-            : rawQuote;
+          const quoteContent = rawQuote ? quoteTextOf(rawQuote) : rawQuote;
           const quoteAuthor = message.replyTo?.username ?? message.reply_username;
           if (!quoteContent) return null;
 

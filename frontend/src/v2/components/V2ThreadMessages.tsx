@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { HistorySearchState, V2Message, V2Start } from '../hooks/useV2PodDetail';
 import { UseV2ThreadState } from '../hooks/useV2ThreadState';
@@ -216,6 +216,11 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
   // no flash of a loader.
   const waiting = loading && messages.length === 0;
   const [showSpinner, setShowSpinner] = useState(false);
+  // F729: a hand-back card previews a message it names from the ones loaded
+  // here. Only rows with such a card get it, so the rest keep their memo.
+  const messageById = useMemo(() => new Map(messages.map((m) => [String(m.id), m])), [messages]);
+  const messageForId = useCallback((id: string) => messageById.get(String(id)) || null, [messageById]);
+  const lookupFor = (decision?: V2DecisionCardData) => (decision?.handBack ? messageForId : undefined);
   useEffect(() => {
     if (!waiting) {
       setShowSpinner(false);
@@ -536,6 +541,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
             })()
             : undefined;
           const newSince = newSinceMessageId !== null && String(message.id) === newSinceMessageId;
+          const rowDecision = kept || (settledRuling ? undefined : decisionByMessageId.get(String(message.id)));
           return (
             <React.Fragment key={message.id}>
               {newSince && (
@@ -548,7 +554,8 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
                 // A kept hand-back card answers for its hidden ruling reply too,
                 // so links to that reply still land here.
                 sourceMessageId={settledRuling ? message.id : kept?.ruling?.messageId}
-                decision={kept || (settledRuling ? undefined : decisionByMessageId.get(String(message.id)))}
+                decision={rowDecision}
+                messageForId={lookupFor(rowDecision)}
                 isDecisionRuling={Boolean(settledRuling)}
                 onDecisionRuled={onDecisionRuled}
                 agentDisplayNames={agentDisplayNames}
@@ -764,6 +771,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
                     message={reply}
                     sourceMessageId={ruling ? sourceId : kept?.ruling?.messageId}
                     decision={kept || (ruling ? undefined : decisionByMessageId.get(sourceId))}
+                    messageForId={lookupFor(kept || (ruling ? undefined : decisionByMessageId.get(sourceId)))}
                     isDecisionRuling={Boolean(ruling)}
                     onDecisionRuled={onDecisionRuled}
                     agentDisplayNames={agentDisplayNames}
