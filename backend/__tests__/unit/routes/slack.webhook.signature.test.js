@@ -15,6 +15,9 @@ const Integration = require('../../../models/Integration');
 const slackRoutes = require('../../../routes/webhooks/slack');
 
 const app = express();
+// The response in flight, so a test can ask whether Slack has its answer yet.
+let currentRes = null;
+app.use((_req, res, next) => { currentRes = res; next(); });
 app.use(express.json({ verify: (req, _res, buf) => { req.rawBody = buf.toString(); } }));
 app.use('/api/webhooks/slack', slackRoutes);
 
@@ -140,8 +143,10 @@ describe('installable Slack webhook signature and acknowledgement', () => {
     });
     let release;
     let started;
+    let answeredFirst = null;
     const relayStarted = new Promise((resolve) => { started = resolve; });
     relaySlackMessageToPod.mockImplementationOnce(() => {
+      answeredFirst = currentRes?.headersSent === true;
       started();
       return new Promise((resolve) => { release = resolve; });
     });
@@ -149,8 +154,9 @@ describe('installable Slack webhook signature and acknowledgement', () => {
     const response = await request(app).post('/api/webhooks/slack/events')
       .set(signatureHeaders(eventBody)).send(eventBody);
     expect(response.status).toBe(200);
-    // The relay began after the answer and is still held.
+    // The relay began after the answer went out, and is still held.
     await relayStarted;
+    expect(answeredFirst).toBe(true);
     expect(relaySlackMessageToPod).toHaveBeenCalledTimes(1);
     release({ relayed: true });
   });
@@ -216,7 +222,11 @@ describe('installable Slack webhook signature and acknowledgement', () => {
     const lease = deliveries.create.mock.calls[0][0].relayRetry.nextAttemptAt;
     expect(deliveries.updateOne).toHaveBeenCalledWith(
       { provider: 'slack', deliveryId: 'T1:Ev1', 'relayRetry.nextAttemptAt': lease },
-      { $set: { 'relayRetry.attempts': 1, 'relayRetry.nextAttemptAt': expect.any(Date) } },
+      {
+        $set: { 'relayRetry.attempts': 1, 'relayRetry.nextAttemptAt': expect.any(Date) },
+        // A mark the failed run left goes too: nothing was stored.
+        $unset: { 'relayRetry.unsure': 1, 'relayRetry.pendingNotice': 1 },
+      },
     );
     logged.mockRestore();
   });

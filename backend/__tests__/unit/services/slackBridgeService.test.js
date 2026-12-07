@@ -28,6 +28,11 @@ jest.mock('../../../services/slackApi', () => {
 // The relay's classification is this service's own, tested against a real
 // database in connectorDeliveryFailureService.test.js. Here the mock exists to
 // witness the WIRING: which channel and which result reach it.
+// The real resolver, so a test can stand in one card reply.
+jest.mock('../../../services/decisionCardReply', () => {
+  const actual = jest.requireActual('../../../services/decisionCardReply');
+  return { ...actual, resolveDecisionCardReply: jest.fn(actual.resolveDecisionCardReply) };
+});
 jest.mock('../../../services/connectorDeliveryFailureService', () => ({
   noteBoundChatDeliveryFailure: jest.fn().mockResolvedValue(false),
   // Pure: which Slack errors say the chat is gone for good. The real one, so a
@@ -37,6 +42,7 @@ jest.mock('../../../services/connectorDeliveryFailureService', () => ({
 }));
 
 const util = require('util');
+const { resolveDecisionCardReply } = require('../../../services/decisionCardReply');
 const Integration = require('../../../models/Integration');
 const Pod = require('../../../models/Pod');
 const User = require('../../../models/User');
@@ -470,6 +476,7 @@ describe('Slack installable bridge', () => {
     SlackApi.mockImplementationOnce(() => ({ postMessage: jest.fn(() => new Promise(() => {})) }));
 
     try {
+      let settled = false;
       const relay = relaySlackMessageToPod({
         integration: {
           ...integration,
@@ -477,11 +484,45 @@ describe('Slack installable bridge', () => {
           config: { ...integration.config, linkedUserId: 'user-1', slackUserId: 'U1', gates: {} },
         },
         event: { text: 'hello', user: 'U1' },
-      });
-      await jest.advanceTimersByTimeAsync(SLACK_REPLY_TIMEOUT_MS);
+      }).finally(() => { settled = true; });
+      // It waits for the notice up to the timeout, and no longer.
+      await jest.advanceTimersByTimeAsync(SLACK_REPLY_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
       const result = await relay;
       expect(result.relayed).toBe(true);
       expect(deliverMessageToAgents).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // F727: a decision card's confirmation goes out under the same deadline, so
+  // a stalled send can't hold the run, or on the sweep the whole pass. One
+  // that runs out is logged; the ruling stands.
+  test('a stalled decision-card confirmation holds the relay only until the reply timeout', async () => {
+    jest.useFakeTimers();
+    const postMessage = jest.fn(() => new Promise(() => {}));
+    SlackApi.mockImplementationOnce(() => ({ postMessage }));
+    resolveDecisionCardReply.mockResolvedValueOnce({
+      handled: true, confirmation: '✓ Ruled: Now', externalMessageId: '42.001',
+    });
+    try {
+      let settled = false;
+      const relay = relaySlackMessageToPod({
+        integration: {
+          ...integration,
+          scope: 'user',
+          config: { ...integration.config, linkedUserId: 'user-1', slackUserId: 'U1', gates: {} },
+        },
+        event: { text: '2', user: 'U1', thread_ts: '42.001' },
+      }).finally(() => { settled = true; });
+      await jest.advanceTimersByTimeAsync(SLACK_REPLY_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(await relay).toEqual({ relayed: false });
+      expect(postMessage).toHaveBeenCalledWith(String(integration.config.chatId), '✓ Ruled: Now', undefined, '42.001');
+      expect(PGMessage.create).not.toHaveBeenCalled();
     } finally {
       jest.useRealTimers();
     }

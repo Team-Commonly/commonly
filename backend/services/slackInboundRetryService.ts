@@ -6,7 +6,9 @@
 //   - the event goes in with the claim, before the ack, so a failure or a
 //     process that stops after the ack still gets a later run;
 //   - a run marks the row `unsure` just before the pod write, durably, so a
-//     message that may already be stored is never relayed twice;
+//     message that may already be stored is never relayed twice. The pod
+//     fence reads after the mark, so a closing pod can't take the write; a run
+//     whose fence read fails stored nothing, clears its mark and runs again;
 //   - a reply to the chat that failed (a refusal, or "no lead") is kept on its
 //     own, with the chat it was written for, and only that text is sent again,
 //     only to that chat. A reply that can't be kept fails the run: a refusal
@@ -91,6 +93,8 @@ export const slackRelayRetryFields = (teamId: string, event: unknown, now = Date
   },
 });
 
+// 'again': failed before anything was stored, even after the mark (the pod
+// fence's read comes after it), so the relay runs again.
 // 'unsure': failed once the message may be stored, before the write returned.
 // 'stored': failed after the write returned, so the message is stored.
 // 'stopped' (the sweep only): a run stopped after its mark, and nobody knows
@@ -106,7 +110,10 @@ class LeaseLost extends Error {
 /**
  * Keeps a reply that didn't send, for the reply pass. Only the run that holds
  * the row may: a run that lost its lease leaves the reply of the run that took
- * over as it is.
+ * over as it is. The kept reply replaces the "no lead" copy the mark kept, in
+ * the same write: once a reply is kept (a refusal of a pod that closed after
+ * the mark, or the "no lead" reply itself), that copy is owed to nobody, and a
+ * later sweep must not send it after the kept reply has gone.
  */
 const keepNotice = async (
   deliveryId: string,
@@ -119,6 +126,7 @@ const keepNotice = async (
       $set: {
         noticeRetry: { ...notice, attempts: 0, nextAttemptAt: new Date(Date.now() + SLACK_RETRY_BACKOFF_MS[0]) },
       },
+      $unset: { 'relayRetry.pendingNotice': 1 },
     },
   );
   if (kept?.matchedCount !== 1) throw new LeaseLost();
@@ -226,8 +234,12 @@ const settleRelay = async (
   const attempts = attemptsBefore + 1;
   if (outcome === 'again' && attempts < SLACK_RETRY_MAX_ATTEMPTS) {
     const wait = SLACK_RETRY_BACKOFF_MS[Math.min(attempts - 1, SLACK_RETRY_BACKOFF_MS.length - 1)];
+    // A run that failed before anything was stored may have left its mark (the
+    // pod fence's read fails after it): nothing was written, so the mark and
+    // its copy go, and the next run relays the message.
     await WebhookDelivery.updateOne(fence, {
       $set: { 'relayRetry.attempts': attempts, 'relayRetry.nextAttemptAt': new Date(now + wait) },
+      $unset: { 'relayRetry.unsure': 1, 'relayRetry.pendingNotice': 1 },
     });
     return 'again';
   }

@@ -381,13 +381,90 @@ describe('Slack messages relayed after the ack are run again when that fails (F7
       const { deliveryId } = await deliver(chatId, { text: 'plain hello' });
       expect(mockStored).toHaveLength(0);
       const before = await row(deliveryId);
-      expect(before.relayRetry).toMatchObject({ unsure: true, pendingNotice: { text: NO_LEAD } });
+      // Keeping the refusal dropped the mark's copy in the same write.
+      expect(before.relayRetry).toMatchObject({ unsure: true });
+      expect(before.relayRetry.pendingNotice).toBeUndefined();
       expect(before.noticeRetry).toMatchObject({ text: closed });
       await sweepSlackInboundRetries(later(11));
       expect(mockPosts.map((post) => post.text)).toEqual([closed, closed]);
       expect((await row(deliveryId)).relayRetry).toBeUndefined();
     } finally {
       spy.mockRestore();
+    }
+  });
+
+  // The same, in two sweeps: the reply pass sends the kept refusal before the
+  // relay's lease is over, and the relay is given up later. The second sweep
+  // finds no kept reply, and must still not send "reached the pod".
+  test('a refusal an earlier sweep sent leaves no no-lead copy for a later one', async () => {
+    const { chatId, pod } = await setup();
+    const original = WebhookDelivery.updateOne.bind(WebhookDelivery);
+    let settleFails = 1;
+    const spy = jest.spyOn(WebhookDelivery, 'updateOne').mockImplementation(async (filter, update, ...rest) => {
+      if (update?.$set?.['relayRetry.unsure']) {
+        await Pod.collection.updateOne({ _id: pod._id }, { $set: { soloCheck: { closing: new Date(), version: 0 } } });
+      }
+      if (update?.$unset?.relayRetry && settleFails > 0) {
+        settleFails -= 1;
+        throw new Error('write concern timeout');
+      }
+      return original(filter, update, ...rest);
+    });
+    const closed = 'This pod is being deleted, so your message wasn\'t posted.';
+    mockPostResults.push(new Error('ETIMEDOUT'));
+    try {
+      const { deliveryId } = await deliver(chatId, { text: 'plain hello' });
+      await sweepSlackInboundRetries(later(2));
+      expect(mockPosts.map((post) => post.text)).toEqual([closed, closed]);
+      const between = await row(deliveryId);
+      expect(between.noticeRetry).toBeUndefined();
+      expect(between.relayRetry).toMatchObject({ unsure: true });
+      await sweepSlackInboundRetries(later(11));
+      expect(mockPosts.map((post) => post.text)).toEqual([closed, closed]);
+      const after = await row(deliveryId);
+      expect(after.relayRetry).toBeUndefined();
+      expect(after.noticeRetry).toBeUndefined();
+      expect(mockStored).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  // The pod fence reads after the mark, so a closing pod can't take the write.
+  // A read that fails there stored nothing: the relay runs again, and the
+  // message is stored once, with its no-lead reply once.
+  test('a pod-fence read that fails after the mark runs the relay again', async () => {
+    const { chatId } = await setup();
+    const originalUpdate = WebhookDelivery.updateOne.bind(WebhookDelivery);
+    const originalExists = Pod.exists.bind(Pod);
+    let marked = false;
+    let fails = 1;
+    const mark = jest.spyOn(WebhookDelivery, 'updateOne').mockImplementation(async (filter, update, ...rest) => {
+      if (update?.$set?.['relayRetry.unsure']) marked = true;
+      return originalUpdate(filter, update, ...rest);
+    });
+    const exists = jest.spyOn(Pod, 'exists').mockImplementation((...args) => {
+      if (marked && fails > 0) {
+        fails -= 1;
+        return { read: () => Promise.reject(new Error('connection reset')) };
+      }
+      return originalExists(...args);
+    });
+    try {
+      const { deliveryId } = await deliver(chatId, { text: 'plain hello' });
+      expect(fails).toBe(0);
+      expect(mockStored).toHaveLength(0);
+      const before = await row(deliveryId);
+      expect(before.relayRetry).toMatchObject({ attempts: 1 });
+      expect(before.relayRetry.unsure).toBeUndefined();
+      expect(before.relayRetry.pendingNotice).toBeUndefined();
+      await sweepSlackInboundRetries(later(2));
+      expect(mockStored).toHaveLength(1);
+      expect(mockPosts.map((post) => post.text)).toEqual([NO_LEAD]);
+      expect((await row(deliveryId)).relayRetry).toBeUndefined();
+    } finally {
+      mark.mockRestore();
+      exists.mockRestore();
     }
   });
 
@@ -525,7 +602,10 @@ describe('Slack messages relayed after the ack are run again when that fails (F7
 
     // CodeRabbit on #4477: the run ends unsure, and the copy its pre-write
     // mark kept becomes the reply's retry, so only the reply is sent again.
-    test('a pod closed after the mark, whose reply could not be kept, never hears it was reached', async () => {
+    // Nothing was stored, so the run is tried again whole: the fence refuses it
+    // again and the refusal is sent then. The message is never written, and
+    // the chat never hears it reached the pod.
+    test('a pod closed after the mark, whose refusal could not be sent or kept, is refused next run', async () => {
       const { chatId, pod } = await setup();
       const original = WebhookDelivery.updateOne.bind(WebhookDelivery);
       let keepLeft = 1;
@@ -547,10 +627,15 @@ describe('Slack messages relayed after the ack are run again when that fails (F7
       try {
         const { deliveryId } = await deliver(chatId, { text: 'plain hello' });
         const after = await row(deliveryId);
-        expect(after.relayRetry).toBeUndefined();
+        expect(after.relayRetry).toMatchObject({ attempts: 1 });
+        expect(after.relayRetry.unsure).toBeUndefined();
+        expect(after.relayRetry.pendingNotice).toBeUndefined();
         expect(after.noticeRetry).toBeUndefined();
+        await sweepSlackInboundRetries(later(2));
+        expect(mockPosts.map((post) => post.text)).toEqual([closed, closed]);
+        expect((await row(deliveryId)).relayRetry).toBeUndefined();
         await sweepSlackInboundRetries(later(120));
-        expect(mockPosts.map((post) => post.text)).toEqual([closed]);
+        expect(mockPosts.map((post) => post.text)).toEqual([closed, closed]);
         expect(mockStored).toHaveLength(0);
       } finally {
         spy.mockRestore();

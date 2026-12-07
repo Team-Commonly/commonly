@@ -169,13 +169,19 @@ const worthSendingAgain = (sent: { ok?: boolean; error?: string } | undefined): 
  */
 export const SLACK_REPLY_TIMEOUT_MS = 15_000;
 
-const postWithin = (token: string, chatId: string, text: string): Promise<{ ok?: boolean; error?: string }> => {
+const postWithin = (
+  token: string,
+  chatId: string,
+  text: string,
+  threadTs?: string,
+): Promise<{ ok?: boolean; error?: string }> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error('the reply took too long to send')), SLACK_REPLY_TIMEOUT_MS);
   });
-  return Promise.race([new SlackApi(token).postMessage(chatId, text), expired])
-    .finally(() => clearTimeout(timer));
+  const api = new SlackApi(token);
+  const send = threadTs ? api.postMessage(chatId, text, undefined, threadTs) : api.postMessage(chatId, text);
+  return Promise.race([send, expired]).finally(() => clearTimeout(timer));
 };
 
 // A reply that couldn't be kept fails the run rather than finishing it, so a
@@ -461,9 +467,11 @@ export const slackInboundAdapter: InboundRelayAdapter<SlackIntegrationDoc, { use
 /**
  * F727: what a caller that retries a failed relay learns while it runs.
  * `mayHaveWritten` turns true just before anything durable is written: the
- * pod message, or a decision-card ruling (after `beforeWrite` resolves in
- * each case). From then on a failure must not run the relay again. A failure
- * before it, a card lookup included, may run it again.
+ * pod message (once the pod fence has passed, at once before the insert), or
+ * a decision-card ruling (once `beforeWrite` resolves). From then on a failure
+ * must not run the relay again. A failure before it, a card lookup or the
+ * pod fence's read included, may run it again, even after `beforeWrite` left
+ * its durable mark: the caller clears that mark when it tries again.
  */
 export interface SlackRelayProgress {
   mayHaveWritten: boolean;
@@ -531,8 +539,10 @@ export const relaySlackMessageToPod = async (opts: {
   if (cardReply.confirmation) {
     try {
       const token = await connectorSecrets.get(String(config.botTokenRef));
-      const sent = await new SlackApi(token).postMessage(
-        String(config.chatId), escapeSlackMrkdwn(cardReply.confirmation), undefined, cardReply.externalMessageId,
+      // Within the same deadline as a reply: a stalled send would hold the run,
+      // and on the sweep the whole pass. One that runs out is logged, not kept.
+      const sent = await postWithin(
+        token, String(config.chatId), escapeSlackMrkdwn(cardReply.confirmation), cardReply.externalMessageId,
       );
       if (!sent.ok) {
         console.warn('[slack-bridge] card confirmation was not sent');
@@ -642,10 +652,10 @@ export const relaySlackMessageToPod = async (opts: {
       replyToMessageId,
       lateReplyThreadRootId: cardReply.lateReply?.threadRootId,
       logPrefix: '[slack-bridge]',
-      beforeWrite: async () => {
-        if (progress?.beforeWrite) await progress.beforeWrite();
-        if (progress) progress.mayHaveWritten = true;
-      },
+      beforeWrite: progress?.beforeWrite,
+      // Not at the mark: a fence read that fails between the two stored
+      // nothing, and that relay may run again.
+      beforeInsert: () => { if (progress) progress.mayHaveWritten = true; },
     });
     if (progress) progress.stored = true;
   } catch (error) {

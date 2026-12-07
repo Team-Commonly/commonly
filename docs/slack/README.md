@@ -62,39 +62,57 @@ delivery claim (`WebhookDelivery`) carries the event and the retry:
   profile name) before the ack. A relay that fails before the message is stored
   (a database error, a stopped process) is run again by the minute sweep
   (`slackInboundRetryService`) after 1, 5, 15 and 60 minutes, then given up.
-- Just before the pod write, the run marks the row `unsure`. A run that fails,
-  or stops, after that mark is never run again, because the message may already
-  be stored. A decision-card reply marks it just before the ruling, so a reply
-  whose ruling may be recorded never runs again and never comes back as a late
-  reply. A card lookup that fails before that point runs again. Losing a
-  message there is the trade for never posting it twice. A pod being deleted is
-  checked after the mark, right before the write.
+- Just before the pod write, the run marks the row `unsure`. Whether a pod is
+  being deleted is read after the mark, so a closing pod can't take the write.
+  A run whose failure comes before the insert starts stored nothing: a failed
+  read of that check is one. That run clears its own mark and runs again. A
+  run that fails once the insert has started, or stops after the mark, is never
+  run again, because the message may already be stored. A decision-card reply
+  marks it just before the ruling, so a reply whose ruling may be recorded
+  never runs again and never comes back as a late reply. A card lookup that
+  fails before that point runs again. Losing a message there is the trade for
+  never posting it twice.
 - A reply to the chat that doesn't send (no active pod, the quoted pod is out of
   reach, the pod is being deleted, no lead) is kept on the row, with the chat it
   was written for, and sent again on the same backoff, only to that chat. A
   Slack error that says the chat is gone, or the shared app's auth failing,
-  isn't retried. A reply that can't be kept fails the run: before the message
-  is stored the run goes again whole, and after it, the run ends as unsure.
+  isn't retried. A reply that can't be kept fails the run. Before anything is
+  stored (a refusal, the closing-pod one included) the run goes again whole and
+  sends the refusal then; the message is not written, because the check that
+  refused it runs again. After the message is stored, the run ends there and
+  the mark's copy of the no-lead reply is sent instead (next point). After a
+  decision-card ruling may be recorded, the run ends there and the refusal is
+  only logged.
 - The no-lead reply is owed only once the message is stored, so the pre-write
-  mark keeps a copy of it (`relayRetry.pendingNotice`). The copy goes to the
-  reply pass, unless a reply is already kept on the row, in two cases: the run
-  failed after its pod write returned (it couldn't keep the reply), or the run
-  stopped and the sweep can't tell whether its write returned. A run that
-  failed before its write returned, or found the pod closing, drops the copy.
-  The message is never posted again. If a run stops between sending the reply
-  and recording its outcome, the chat can hear it twice. If it stops after the
-  mark but before its write, the chat can hear it for a message that wasn't
-  stored.
+  mark keeps a copy of it (`relayRetry.pendingNotice`). Keeping any reply on
+  the row drops the copy in the same write, so a refusal sent later by the
+  reply pass never leaves the copy for a later sweep. The copy goes to the
+  reply pass in two cases: the run failed after its pod write returned (it
+  couldn't keep the reply), or the run stopped and the sweep can't tell whether
+  its write returned. A run that failed once its insert started, before the
+  write returned, drops the copy. The message is never posted again. If a run
+  stops between sending the reply and recording its outcome, the chat can hear
+  it twice. If it stops after the mark but before its write, the chat can hear
+  it for a message that wasn't stored.
 - The sweep claims a relay row by moving its next-run time forward 10 minutes.
   The run's own writes to the row check that time: the pre-write mark, keeping
-  a reply, and recording the outcome. A run slower than its lease (a stalled
-  database pool) finds the row taken over, stops before the pod write, and
-  can't replace the reply the run that took over kept. A kept reply is claimed
-  the same way by the reply pass, on its own time.
+  a reply, and recording the outcome. A run that falls behind its lease before
+  its mark (a stalled database pool) finds the row taken over, stops before the
+  pod write, and can't replace the reply the run that took over kept. After
+  its mark, the lease no longer stops the write: the run goes on and writes
+  once, and the sweep that took the row over finds it marked and gives it up,
+  as for a stopped run. The chat can then hear the no-lead reply from both, or
+  hear it for a message the pod refused. A kept reply is claimed the same way
+  by the reply pass, on its own time.
 - If recording a run's outcome fails, the row runs again once its lease ends. A
   relay that posted stays safe, because its mark went in before the post, but a
   refusal reply, or a decision card's "already ruled" answer, can reach the chat
   twice.
+- One failure at a time is retried or answered truthfully. When two fail
+  together, the failure is logged and not retried. One case is a refusal that
+  neither sends nor can be kept, after a decision-card ruling. Another is a
+  closing-pod refusal that can't be sent or kept, whose outcome can't be
+  recorded either: the sweep then finds the row marked, as for a stopped run.
 - The message text stays on the row until the relay succeeds, gives up, or the
   claim's 24-hour expiry deletes the row. Logs give the channel and Slack ts,
   never the text.
