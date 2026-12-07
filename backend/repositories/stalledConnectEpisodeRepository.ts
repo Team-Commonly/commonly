@@ -260,7 +260,7 @@ export async function resolveStalledConnectEpisode(
  * One page of open episodes in `_id` order, after `after` (null: from the
  * start), for the resolution sweep. mongo makes the pre-step-2
  * `find(..).sort({ _id: 1 }).limit().lean()`. dual and pg-read read Mongo
- * (findPageMongo): each episode read decides a resolution post. pg refuses.
+ * (findPageMongo): each episode read decides whether it closes. pg refuses.
  */
 export async function findOpenEpisodesPage(after: unknown, limit: number): Promise<Doc[]> {
   const filter: Doc = { status: 'open', ...(after ? { _id: { $gt: after } } : {}) };

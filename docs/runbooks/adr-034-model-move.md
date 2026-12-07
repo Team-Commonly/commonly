@@ -389,23 +389,28 @@ The other calls these models make are already covered by `findById`, `findOneWhe
   Until then, don't set it to `pg`: no one could join the waitlist and no admin could list, close or invite.
 
 - **`StalledConnectEpisode` cannot run in `pg` yet.** `claimStalledConnectEpisode` refuses in `pg` before any
-  write, the nudge record, the close and the digest marks go through the helper's `setWhere`, which refuses,
+  write, the notice record (`noticedAt`), the close and the digest marks go through the helper's `setWhere`,
+  which refuses,
   and every read goes through `findPageMongo`, which refuses too. In `mongo`, `dual` and `pg-read` the claim's
   lock is Mongo's unique `(installationId, tokenIssuedAt)`. Before this model runs in `pg`:
   - the claim: `INSERT … ON CONFLICT (installation_id, token_issued_at) DO NOTHING RETURNING *` (claimed when a
     row comes back), tested on real Postgres with racing scans of one token. The helper's pg-only `create`
     conflicts on `id`, so a second claim would hit the unique key with 23505, not 11000, and the scan would
     throw instead of reading it as already explained;
-  - the nudge record, the close and the marks: `UPDATE … SET … WHERE id = $1 [AND status = 'open']`, bumping
+  - the notice record, the close and the marks: `UPDATE … SET … WHERE id = $1 [AND status = 'open']`, bumping
     `pg_version`;
-  - the reads: the explained-tokens read (`agent_name = ANY($1) AND nudge_message_id IS NOT NULL AND
-    nudge_message_id <> ''`), the open sweep (`status = 'open' AND id > $after ORDER BY id`, which needs the
+  - the reads: the explained-tokens read (`agent_name = ANY($1) AND (noticed_at IS NOT NULL OR
+    (nudge_message_id IS NOT NULL AND nudge_message_id <> ''))`: a notice explains a token, as a pre-F666
+    post does, and a read without it tells every still-stalled installer again on each pass), the claim's
+    retry (`installation_id = $1 AND token_issued_at = $2 AND status = 'open' AND noticed_at IS NULL AND
+    (nudge_message_id IS NULL OR nudge_message_id = '') LIMIT 1`), the re-read after the notice (`SELECT
+    status … WHERE id = $1`), the open sweep (`status = 'open' AND id > $after ORDER BY id`, which needs the
     ids compared in ObjectId order, as hex text in `COLLATE "C"` is), the two digest reads, the waiting-owner
     read (`ORDER BY nudged_at DESC LIMIT $n`) and the script's, each with a parity test against Mongo.
 
-  Until then, don't set it to `pg`: no nudge, close, digest line or waiting-owner email would go out. The
+  Until then, don't set it to `pg`: no notice, close, digest line or waiting-owner email would go out. The
   switch is stop-the-world for the same reason as `BillingEvent`'s: a `dual` replica and a `pg` replica could
-  each claim one token-episode and both post the nudge.
+  each claim one token-episode and both tell the installer.
 - **`AgentPodReadCursor` needs a single-statement upsert in pg mode.** The helper's pg-mode `upsert` is
   optimistic: it reads, merges, and writes at the version it read, retrying 5 times. More than 5 writers
   racing on one id can exhaust the retries and fail the write (the unit suite shows 20 do). Before this model

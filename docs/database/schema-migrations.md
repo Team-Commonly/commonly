@@ -568,8 +568,13 @@ mirroring Mongo's one notice per token-episode; `(status, nudged_at)` and
 `services/digestEmailService.ts`, `services/waitingOwnerEmailService.ts` and
 `scripts/backfill-message-author-kind.ts`, import
 `repositories/stalledConnectEpisodeRepository`; ESLint fences the model.
-`0034` must be applied after `0032`, never before it (`0033` is held by
-another open lane).
+`0034` must be applied after `0032`, never before it. `0033` is held by
+another open lane, and the runner matches history to the sorted file list
+by position: once any instance has run `0034`, a `0033` file merged after
+it sits before applied history and that instance refuses to boot. So
+whichever of the two merges second renumbers above the other; keeping both
+numbers passes the fresh-database `pgMigrations` test and still breaks an
+instance that already ran the higher one.
 
 - `claimStalledConnectEpisode(fields)` claims a token-episode before the
   installer's row is written (null on a duplicate key);

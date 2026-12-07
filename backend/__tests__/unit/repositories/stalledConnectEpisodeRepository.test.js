@@ -168,6 +168,8 @@ describe('stalled-connect episode repository (ADR-034 step 2)', () => {
         repo.findUnnoticedOpenEpisode(seeds[1].installationId, seeds[1].tokenIssuedAt),
         repo.findUnnoticedOpenEpisode(seeds[4].installationId, seeds[4].tokenIssuedAt),
         repo.findEpisodeStatus(stored[3]._id),
+        // Resolved, never noticed: the retry must not find it.
+        repo.findUnnoticedOpenEpisode(seeds[3].installationId, seeds[3].tokenIssuedAt),
       ]);
       const mongo = await reads();
       process.env[ENV] = mode;
@@ -187,6 +189,27 @@ describe('stalled-connect episode repository (ADR-034 step 2)', () => {
       expect(String(mongo[6]._id)).toBe(String(stored[1]._id));
       expect(mongo[7]).toBeNull();
       expect(mongo[8]).toEqual({ _id: stored[3]._id, status: 'resolved' });
+      expect(mongo[9]).toBeNull();
+    });
+
+    it('a Postgres read gives back every field the copy wrote, the notice included', async () => {
+      process.env[ENV] = 'dual';
+      const claimed = await repo.claimStalledConnectEpisode(insert({ nudgeMessageId: 'm1' }));
+      await repo.markStalledEpisodeDigested(claimed._id, { digestedAt: ago(0.4), digestedAgainAt: ago(0.3) });
+      await repo.recordEpisodeNoticed(claimed._id, NOTICED);
+      await repo.resolveStalledConnectEpisode(claimed._id, {
+        status: 'resolved', resolvedAt: NOW, resolutionMessageId: 'r1',
+      });
+      process.env[ENV] = mode;
+      mockPg.current.calls.length = 0;
+      // Nothing is flagged after the copies, so pg-read's findById is a Postgres read through fromRow.
+      const fromPg = await repo.stalledConnectEpisodeStore().findById(claimed._id);
+      if (mode === 'pg-read') expect(mockPg.current.calls).toContain('get');
+      const fromMongo = await raw(claimed._id);
+      expect(payload(fromPg)).toEqual(payload(fromMongo));
+      expect(fromPg.noticedAt).toEqual(NOTICED);
+      ['_id', 'installationId', 'installedBy', 'podId']
+        .forEach((key) => expect(String(fromPg[key])).toBe(String(fromMongo[key])));
     });
 
     it('a read pages past MONGO_READ_PAGE and returns every match', async () => {

@@ -1,6 +1,6 @@
 -- ADR-034 step 2: the Postgres copy of StalledConnectEpisode, the record that
 -- a seat was installed and its newest runtime token never used, behind the
--- stalled-connect nudge, its resolution post, and the installer's digest and
+-- installer's private Needs-you row, its close, and the installer's digest and
 -- waiting-owner email lines (repositories/stalledConnectEpisodeRepository.ts).
 -- Mongo stays the system of record until the model's mode reaches pg; in dual
 -- and pg-read every write is copied here by the dual-store helper
