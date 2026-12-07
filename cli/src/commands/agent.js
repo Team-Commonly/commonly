@@ -194,7 +194,7 @@ import {
   spawnFailureReason,
 } from '../lib/turn-failure-notice.js';
 import { missingHarnessHint, reportMissingHarness } from '../lib/missing-harness.js';
-import { createTurnReporter } from '../lib/turn-report.js';
+import { createTurnReporter, turnFailureFacts } from '../lib/turn-report.js';
 import {
   ADDRESSED_EVENT_TYPES,
   pickAdmissionEntry,
@@ -3675,8 +3675,11 @@ export const performRun = ({
     let observedSpawn = false;
     // The harness was started, for a seat that reports its own turns.
     let spawnStarted = false;
-    // What a failed spawn threw, read only for its fixed reason code (F370 #11).
+    // What a failed spawn threw, read only for its fixed reason code (F370 #11)
+    // and, for a seat's own turn report, its fixed facts (F748).
     let spawnFailure = null;
+    // How long after its start the spawn failed, for those facts.
+    let spawnFailedAfterMs = null;
     let commitAttribution = null;
     try {
       // The local CLI is a wrapper for a Commonly seat, so its Git commits
@@ -3764,6 +3767,7 @@ export const performRun = ({
         result = await turn.run(adapter, spawnPrompt, spawnCtx);
       } catch (spawnError) {
         spawnFailure = spawnError;
+        spawnFailedAfterMs = Date.now() - spawnStartedAt;
         await postModelUnavailableHint(spawnError, eventPodId, seatEnvironment?.model);
         throw spawnError;
       }
@@ -3776,6 +3780,7 @@ export const performRun = ({
         const postSpawn = preSpawnIds ? await snapshotMessages() : null;
         if (!(postSpawn && findOwnPost(postSpawn, preSpawnIds))) {
           spawnFailure = result.failure;
+          spawnFailedAfterMs = spawnDurationMs;
           throw result.failure;
         }
         log(`[${event.type}] the turn failed after a post of its own, so it is not retried: ${result.failure.message}`);
@@ -3791,11 +3796,13 @@ export const performRun = ({
           if (spawnStarted) reportWorkAfterTurn({ placement, event, eventPodId });
         } else if (turnReporter && spawnStarted && !(spawnCompleted && result?.upstream)) {
           // Fired, not awaited: a slow instance never holds the turn. The code
-          // is the only thing read from the failure. A refused route is
-          // reported below, once the turn's own post is known.
-          turnReporter.settled({
-            outcome: spawnCompleted ? 'completed' : 'failed',
-            reason: spawnCompleted ? null : spawnFailureReason(spawnFailure),
+          // and the error's fixed fields are all that is read from the failure,
+          // never its message. A refused route is reported below, once the
+          // turn's own post is known.
+          turnReporter.settled(spawnCompleted ? { outcome: 'completed' } : {
+            outcome: 'failed',
+            reason: spawnFailureReason(spawnFailure),
+            failure: turnFailureFacts(spawnFailure, { ms: spawnFailedAfterMs }),
           });
         }
         commitAttribution?.cleanup();
@@ -3872,7 +3879,12 @@ export const performRun = ({
         settleRefusedRoute = null;
         turnReporter.settled(reached
           ? { outcome: 'completed' }
-          : { outcome: 'failed', reason: spawnFailureReason(new Error(describeUpstreamRefusal(upstream))) });
+          : {
+            outcome: 'failed',
+            reason: spawnFailureReason(new Error(describeUpstreamRefusal(upstream))),
+            // The status only: the refusal's detail is text.
+            failure: turnFailureFacts({ upstreamStatus: upstream.status }, { ms: spawnDurationMs }),
+          });
       }
       : null;
     let delivered = agentPostedItself;

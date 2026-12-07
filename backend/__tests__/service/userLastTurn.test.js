@@ -40,6 +40,30 @@ describe('User.lastTurn', () => {
       .toMatchObject({ version: '0.159.3', outcome: 'completed', reason: null });
   });
 
+  // F748: a failed turn's fixed facts.
+  it('keeps a failure\'s facts, and drops any field they do not declare', async () => {
+    const seat = await bot();
+    const failure = {
+      platform: 'darwin', exitCode: 1, status: 403, providerCode: 'unsupported_country_region_territory', ms: 1180,
+    };
+    await User.updateOne({ _id: seat._id }, {
+      $set: { lastTurn: {
+        harness: 'codex', version: '0.174.0', outcome: 'failed', reason: null, at: new Date(),
+        failure: { ...failure, stderr: 'panicked at /Users/x/.codex' },
+      } },
+    });
+    const read = (await User.findById(seat._id).select('+lastTurn').lean()).lastTurn;
+    expect(read.failure).toEqual(failure);
+  });
+
+  it('a report without facts stores none', async () => {
+    const seat = await bot();
+    await User.updateOne({ _id: seat._id }, {
+      $set: { lastTurn: { harness: 'codex', version: '0.174.0', outcome: 'failed', reason: null, at: new Date() } },
+    });
+    expect((await User.findById(seat._id).select('+lastTurn').lean()).lastTurn).not.toHaveProperty('failure');
+  });
+
   it('drops a field the schema does not declare', async () => {
     const seat = await bot();
     await User.updateOne({ _id: seat._id }, {

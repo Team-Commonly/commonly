@@ -1534,15 +1534,56 @@ describe('performRun — a seat with no machine row reports its turns by code on
     .filter(([route]) => route === '/api/agents/runtime/turn-report')
     .map(([, body]) => body);
   const everythingSent = (server) => JSON.stringify([server.post.mock.calls, server.get.mock.calls]);
+  // F748: a failed turn's fixed facts, read from the error's fields only.
+  const PLATFORM = ['darwin', 'linux', 'win32'].includes(process.platform) ? process.platform : null;
+  // The fake spawn settles at once, so a failure's time is real but small.
+  const MS = {
+    asymmetricMatch: (value) => Number.isInteger(value) && value >= 0 && value < 30000,
+    toAsymmetricMatcher: () => 'a whole number of ms under 30 s',
+  };
+  const facts = (over = {}) => ({
+    platform: PLATFORM, exitCode: null, status: null, providerCode: null, ms: MS, ...over,
+  });
 
   test('a failed turn sends harness, version, outcome and no code, and none of its text reaches the server', async () => {
     const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
     const run = startRun({ spawn: jest.fn().mockRejectedValue(crash()), reportTurns: true });
     try {
       await drainMicrotasks();
-      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: null }]);
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: null, failure: facts() }]);
       expect(everythingSent(server)).not.toContain(MARKER);
       expect(everythingSent(server)).not.toMatch(/auth\.json|panicked|exited with code/);
+    } finally { run.handle.stop(); }
+  });
+
+  // F748: a Codex that dies on start, with the provider's refusal in its tail.
+  test('a failed turn sends its exit code, upstream status and provider code as values, and none of its text', async () => {
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const refused = adapterFailure('codex', `unexpected status 403 Forbidden: {"error":{"message":"not here (${MARKER})","code":"unsupported_country_region_territory"}}`, { exitCode: 1 });
+    const run = startRun({ spawn: jest.fn().mockRejectedValue(refused), reportTurns: true });
+    try {
+      await drainMicrotasks();
+      expect(reportsIn(server.post)).toEqual([{
+        harness: 'stub', version: '0.0.0', outcome: 'failed', reason: null,
+        failure: facts({ exitCode: 1, status: 403, providerCode: 'unsupported_country_region_territory' }),
+      }]);
+      expect(everythingSent(server)).not.toContain(MARKER);
+      expect(everythingSent(server)).not.toMatch(/Forbidden|not here|exited with code/);
+    } finally { run.handle.stop(); }
+  });
+
+  // F336: the adapter returned a failure after tool-only output, and no post
+  // of the agent's own shows, so it is thrown as a spawn failure would be.
+  test('a failure returned after the turn ran sends its facts too', async () => {
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const failure = adapterFailure('codex', `tool output then a crash (${MARKER})`, { exitCode: 2 });
+    const run = startRun({ spawn: jest.fn().mockResolvedValue({ text: '', failure }), reportTurns: true });
+    try {
+      await drainMicrotasks();
+      expect(reportsIn(server.post)).toEqual([{
+        harness: 'stub', version: '0.0.0', outcome: 'failed', reason: null, failure: facts({ exitCode: 2 }),
+      }]);
+      expect(everythingSent(server)).not.toContain(MARKER);
     } finally { run.handle.stop(); }
   });
 
@@ -1551,7 +1592,7 @@ describe('performRun — a seat with no machine row reports its turns by code on
     const run = startRun({ spawn: jest.fn().mockRejectedValue(expiredKey()), reportTurns: true });
     try {
       await drainMicrotasks();
-      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: 'login' }]);
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: 'login', failure: facts({ status: 401 }) }]);
       expect(everythingSent(server)).not.toContain(MARKER);
       expect(everythingSent(server)).not.toMatch(/Expired Key|Unauthorized/);
     } finally { run.handle.stop(); }
@@ -1577,7 +1618,7 @@ describe('performRun — a seat with no machine row reports its turns by code on
     try {
       await drainMicrotasks();
       // Exactly this body, so nothing of the refusal's detail rides along.
-      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: 'login' }]);
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: 'login', failure: facts({ status: 401 }) }]);
     } finally { run.handle.stop(); }
   });
 
@@ -1636,7 +1677,7 @@ describe('performRun — a seat with no machine row reports its turns by code on
     });
     try {
       await drainMicrotasks();
-      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: 'login' }]);
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: 'login', failure: facts({ status: 401 }) }]);
     } finally { run.handle.stop(); }
   });
 
@@ -1657,7 +1698,7 @@ describe('performRun — a seat with no machine row reports its turns by code on
     try {
       await drainMicrotasks();
       expect(server.post.mock.calls.some(([route]) => String(route).endsWith('/messages'))).toBe(true);
-      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: 'login' }]);
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: 'login', failure: facts({ status: 401 }) }]);
     } finally { run.handle.stop(); }
   });
 

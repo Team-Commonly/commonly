@@ -84,6 +84,77 @@ describe('POST /api/agents/runtime/turn-report', () => {
     expect(mockUpdateOne).not.toHaveBeenCalled();
   });
 
+  // F748: a failure no code names gains five fixed values, so a Codex that dies
+  // a second after it starts can be told from any other failure.
+  describe('failure facts', () => {
+    const facts = (over = {}) => ({
+      platform: 'darwin', exitCode: 1, status: 403, providerCode: 'unsupported_country_region_territory', ms: 1180, ...over,
+    });
+    const failed = (failure, over = {}) => ({
+      harness: 'codex', version: '0.174.0', outcome: 'failed', reason: null, failure, ...over,
+    });
+
+    test('records them on the failed turn', async () => {
+      const response = await post(failed(facts()));
+      expect(response.status).toBe(200);
+      expect(stored()).toEqual({
+        harness: 'codex', version: '0.174.0', outcome: 'failed', reason: null, failure: facts(), at: expect.any(Date),
+      });
+    });
+
+    test.each([
+      ['every value null', facts({ platform: null, exitCode: null, status: null, providerCode: null, ms: null }), null],
+      ['a Windows exit code', facts({ platform: 'win32', exitCode: 3221225477, status: null, providerCode: null }), null],
+      ['a named code beside them', facts({ status: 401, providerCode: null }), 'login'],
+    ])('takes %s', async (_label, failure, reason) => {
+      const response = await post(failed(failure, { reason }));
+      expect(response.status).toBe(200);
+      expect(stored().failure).toEqual(failure);
+    });
+
+    // Values only, and only on a failure.
+    test.each([
+      ['on a completed turn', failed(facts(), { outcome: 'completed' })],
+      ['with a field it does not know', failed({ ...facts(), stderr: 'panicked at /Users/x' })],
+      ['with a field missing', failed({ platform: 'darwin', exitCode: 1, status: null, providerCode: null })],
+      ['as text', failed('codex exited with code 1')],
+      ['as a list', failed([1, 403])],
+      ['with an unknown platform', failed(facts({ platform: 'freebsd' }))],
+      ['with a fractional exit code', failed(facts({ exitCode: 1.5 }))],
+      ['with a string status', failed(facts({ status: '403' }))],
+      ['with a status outside HTTP', failed(facts({ status: 1000 }))],
+      ['with a provider code and no status', failed(facts({ status: null }))],
+      ['with a provider code that is not lower-case words', failed(facts({ providerCode: 'Some.User-Name' }))],
+      ['with a provider code that is a path', failed(facts({ providerCode: '/users/x' }))],
+      // Shaped like a code, but no provider's: a tool's JSON can carry one.
+      ['with a provider code not on the list', failed(facts({ providerCode: 'someone_private_repo' }))],
+      ['with a negative time', failed(facts({ ms: -1 }))],
+      ['with a time over an hour', failed(facts({ ms: 3600001 }))],
+    ])('refuses them %s', async (_label, body) => {
+      const response = await post(body);
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ code: 'invalid_turn_report' });
+      expect(mockUpdateOne).not.toHaveBeenCalled();
+    });
+
+    // A code one side lacks is refused or dropped quietly, so the lists are pinned equal.
+    test('takes the same provider codes as the CLI sends', () => {
+      const fs = require('fs');
+      const path = require('path');
+      const { TURN_FAILURE_PROVIDER_CODES } = require('../../../config/turnFailureProviderCodes');
+      const source = fs.readFileSync(path.join(__dirname, '../../../../cli/src/lib/turn-report.js'), 'utf8');
+      const list = source.match(/export const REPORTED_PROVIDER_CODES = (\[[^\]]*\])/);
+      const cli = [...list[1].matchAll(/'([^']+)'/g)].map((found) => found[1]);
+      expect(cli.length).toBeGreaterThan(20);
+      expect([...cli].sort()).toEqual([...TURN_FAILURE_PROVIDER_CODES].sort());
+    });
+
+    test('a report without them is stored as before, with no failure field', async () => {
+      await post({ harness: 'codex', version: '0.174.0', outcome: 'failed', reason: null });
+      expect(stored()).not.toHaveProperty('failure');
+    });
+  });
+
   test('a token with no bot identity is told so', async () => {
     mockAgentUser = null;
     const response = await post({ harness: 'codex', version: null, outcome: 'completed', reason: null });
