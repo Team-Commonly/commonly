@@ -28,11 +28,14 @@ const {
   resolveRuntimeInstanceId,
 } = require('./helpers');
 const {
-  revokeRuntimeTokensForAgent,
+  readRuntimeTokens,
+  revokeRuntimeTokensRead,
+  revokeRuntimeTokenEverywhere,
   issueRuntimeTokenForAgent,
   issueUserTokenForInstallation,
   MintAuthorityLost,
 } = require('./tokens');
+const { hash: hashToken } = require('../../utils/secret');
 const { PRESET_DEFINITIONS, withCyclesDirective } = require('./presets');
 const { logInstallRefusal } = require('../../services/installRefusalLog');
 const { moltbotRuntimeRetired, RUNTIME_RETIRED_BODY } = require('../../services/retiredRuntime');
@@ -112,7 +115,7 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
       podId,
       instanceId,
     });
-    const installation = resolved.installation;
+    let installation = resolved.installation;
     const normalizedInstanceId = resolveRuntimeInstanceId({
       agentName: name,
       requestedInstanceId: resolved.instanceId,
@@ -210,7 +213,7 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
       return res.status(410).json(RUNTIME_RETIRED_BODY);
     }
 
-    const agentUser = await AgentIdentityService.getOrCreateAgentUser(name.toLowerCase(), {
+    let agentUser = await AgentIdentityService.getOrCreateAgentUser(name.toLowerCase(), {
       instanceId: normalizedInstanceId,
       displayName: installation.displayName,
       podId,
@@ -219,14 +222,17 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
 
     if (force) {
       // A rotation revokes the keys there are: not for a caller whose right to
-      // them ended since the check above (F659).
-      if (stillAuthorized && !(await stillAuthorized())) throw new MintAuthorityLost();
-      await revokeRuntimeTokensForAgent({
+      // them ended since the check above, and only the keys there were before
+      // that check, so a key the new owner made after a handover stays (F659).
+      const owner = {
         agentUser,
         agentName: installation.agentName || name,
         instanceId: normalizedInstanceId,
         installation,
-      });
+      };
+      const read = await readRuntimeTokens(owner);
+      if (stillAuthorized && !(await stillAuthorized())) throw new MintAuthorityLost();
+      ({ agentUser, installation } = await revokeRuntimeTokensRead(owner, read));
     }
     const runtimeIssued = await issueRuntimeTokenForAgent(
       agentUser,
@@ -237,15 +243,24 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
 
     let userIssued = null;
     if (includeUserToken) {
-      userIssued = await issueUserTokenForInstallation({
-        agentName: name,
-        instanceId: normalizedInstanceId,
-        displayName: installation.displayName,
-        podId,
-        scopes,
-        force,
-        stillAuthorized,
-      });
+      try {
+        userIssued = await issueUserTokenForInstallation({
+          agentName: name,
+          instanceId: normalizedInstanceId,
+          displayName: installation.displayName,
+          podId,
+          scopes,
+          force,
+          stillAuthorized,
+          issuedBy: userId,
+        });
+      } catch (userTokenError) {
+        // This request's runtime key was never handed out, and a retry can't
+        // read a stored one back, so it ends here. A key that was already
+        // there stays (F659).
+        if (runtimeIssued.token) await revokeRuntimeTokenEverywhere(hashToken(runtimeIssued.token));
+        throw userTokenError;
+      }
     }
 
     let eagerDmPod = null;

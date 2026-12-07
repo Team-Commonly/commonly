@@ -57,7 +57,8 @@ const {
   normalizeScopes,
   revokeEveryIdentityToken,
   revokeRuntimeTokenEverywhere,
-  revokeRuntimeTokensForAgent,
+  readRuntimeTokens,
+  revokeRuntimeTokensRead,
   issueRuntimeTokenForAgent,
   issueUserTokenForInstallation,
   MintAuthorityLost,
@@ -199,7 +200,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
       podId,
       instanceId,
     });
-    const installation = resolved.installation;
+    let installation = resolved.installation;
     const normalizedInstanceId = resolveRuntimeInstanceId({
       agentName: name,
       requestedInstanceId: resolved.instanceId,
@@ -214,7 +215,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
     if (refusal) return res.status(403).json(refusal);
 
     const resolvedType = AgentIdentityService.resolveAgentType(name);
-    const agentUser = await AgentIdentityService.getOrCreateAgentUser(resolvedType, {
+    let agentUser = await AgentIdentityService.getOrCreateAgentUser(resolvedType, {
       instanceId: normalizedInstanceId,
       displayName: installation.displayName,
       podId,
@@ -230,18 +231,21 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
     const stillAuthorized = async () => !(await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId));
     if (force) {
       // A rotation revokes the keys there are: not for a caller whose right to
-      // them ended since the check above.
+      // them ended since the check above, and only the keys there were before
+      // that check, so a key the new owner made after a handover stays.
+      const owner = {
+        agentUser,
+        agentName: installation.agentName || name,
+        instanceId: normalizedInstanceId,
+        installation,
+      };
+      const read = await readRuntimeTokens(owner);
       if (!(await stillAuthorized())) throw new MintAuthorityLost();
       await recordLegacyKeys(
         agentUser, installation.installedBy || userId,
         installation.agentName || name, normalizedInstanceId,
       );
-      await revokeRuntimeTokensForAgent({
-        agentUser,
-        agentName: installation.agentName || name,
-        instanceId: normalizedInstanceId,
-        installation,
-      });
+      ({ agentUser, installation } = await revokeRuntimeTokensRead(owner, read));
     }
     const issued = await issueRuntimeTokenForAgent(
       agentUser,
@@ -529,6 +533,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/user-token', tokenRouteLimit, 
       scopes,
       force: force === true,
       stillAuthorized: async () => !(await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId)),
+      issuedBy: userId,
     });
     return res.json({
       ...issued,

@@ -263,7 +263,10 @@ credentials.
   run: it reads the rows once. A later run reads them again and hands over
   any it finds. What a missed row does depends on its kind:
   - A late pod row makes the identity read as shared, and the key routes
-    refuse both people until it is removed.
+    refuse both people until it is removed. That holds when every row handed
+    over is paused too: another person's paused pod row counts against an
+    owner, because resuming a row runs no key check
+    (`runtimeIdentityOwnership`).
   - A late hosted room (an `agent-room` row) isn't counted while the agent
     has pod rows: the key routes' ownership read skips DM rows then. So the
     new owner still passes it, and that room keeps the old owner's name on it.

@@ -224,12 +224,26 @@ const podsWithout = async (podRows: AgentRow[], userId: unknown): Promise<string
  * those pods would otherwise learn its members through the candidate list, or
  * by offering it to someone and reading the answer.
  */
-const ownerSeesEveryPod = async (actorId: unknown, podRows: AgentRow[]): Promise<boolean> => {
+type PodSnapshot = { _id: unknown; type?: string; members?: unknown[] };
+
+/**
+ * The agent's pods, read once. The check that the owner sees every one and the
+ * members the answer is built from come from the same read, so a pod the owner
+ * leaves between two reads can't pass the first and feed the second.
+ */
+const agentPods = async (podRows: AgentRow[]): Promise<PodSnapshot[]> => {
   const ids = [...new Set(podRows.map((row) => String(row.podId)))];
-  const pods = await Pod.find({ _id: { $in: ids } }).select('_id type members').lean();
-  const seen = await Promise.all(pods.map((pod: { type?: string; members?: unknown[] }) => DMService.canViewPod(actorId, pod)));
+  return Pod.find({ _id: { $in: ids } }).select('_id type members').lean();
+};
+
+const ownerSeesEveryPod = async (actorId: unknown, pods: PodSnapshot[]): Promise<boolean> => {
+  const seen = await Promise.all(pods.map((pod) => DMService.canViewPod(actorId, pod)));
   return seen.every(Boolean);
 };
+
+const missingFrom = (pods: PodSnapshot[], userId: unknown): string[] => (
+  pods.filter((pod) => !isListedPodMember(pod, userId)).map((pod) => String(pod._id))
+);
 
 const agentContext = async (agentName: string, instanceId: string) => {
   const raw = String(agentName || '').trim();
@@ -421,12 +435,13 @@ export const startAgentTransfer = async (input: {
   if (!podRows.length) return fail(409, 'agent_in_no_pod', 'This agent isn\'t in a pod');
   // An admin starts it for an owner who is gone or left every pod; the owner
   // has to see every pod, or the answer below says who is in one they left.
-  if (starter === 'owner' && !(await ownerSeesEveryPod(input.actorId, podRows))) {
+  const pods = await agentPods(podRows);
+  if (starter === 'owner' && !(await ownerSeesEveryPod(input.actorId, pods))) {
     return fail(409, 'owner_not_in_every_pod', 'It\'s in a pod you\'ve left, so you can\'t hand it over');
   }
   const recipient = await livePerson(input.toUserId);
   if (!recipient || sameId(recipient._id, ownerId)) return fail(400, 'recipient_not_eligible', 'Choose another person');
-  const missing = await podsWithout(podRows, recipient._id);
+  const missing = missingFrom(pods, recipient._id);
   if (missing.length) {
     return fail(409, 'recipient_not_in_every_pod', 'They need to be in every pod this agent is in', { pods: missing.length });
   }
@@ -577,10 +592,11 @@ const loadPending = async (id: string): Promise<Transfer> => {
  * the recipient, the last owner still passes the key routes' installer check,
  * so they could make a key between the revoke above and now. A runtime key
  * names who made it: every one the last owner holds for this agent ends, and
- * the recipient's stay. The agent's user token names nobody, so it ends
- * whoever made it (a rerun can end one the recipient made between runs; they
- * make another). A key whose check ran before the rows moved and whose write
- * lands after this step is taken back by the issuer's own second look.
+ * the recipient's stay. The agent's user token names who it was made for
+ * (apiTokenIssuedBy, written with the token): it ends unless that is the
+ * recipient, and a token from before that field ends whoever made it. A key
+ * whose check ran before the rows moved and whose write lands after this step
+ * is taken back by the issuer's own second look.
  *
  * Only while this run still holds the record, and the user token only by the
  * digest read before that check. A run that reads after another run finished
@@ -589,7 +605,7 @@ const loadPending = async (id: string): Promise<Transfer> => {
  * Returns false when this run no longer holds the record.
  */
 const endLateKeys = async (transfer: Transfer, botId: unknown, from: string): Promise<boolean> => {
-  const stored = await User.findById(botId).select('+apiTokenHash').lean();
+  const stored = await User.findById(botId).select('+apiTokenHash apiTokenIssuedBy').lean();
   if (!(await transfers.holdsAccepting(transfer.id, transfer.acceptLease))) return false;
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const tokens = require('../routes/registry/tokens');
@@ -601,7 +617,13 @@ const endLateKeys = async (transfer: Transfer, botId: unknown, from: string): Pr
     // eslint-disable-next-line no-await-in-loop
     await tokens.revokeRuntimeTokenEverywhere(credential.tokenHash);
   }
-  if (stored?.apiTokenHash) await tokens.revokeAgentUserToken(botId, { tokenHash: stored.apiTokenHash });
+  // The digest says which token was read, not who made it: once the rows
+  // name the recipient they can make one while this record is still
+  // accepting, and this run may read theirs. The token stores who it was made
+  // for, in the write that made it, so the recipient's is left alone.
+  if (stored?.apiTokenHash && !sameId(stored.apiTokenIssuedBy, transfer.toUserId)) {
+    await tokens.revokeAgentUserToken(botId, { tokenHash: stored.apiTokenHash });
+  }
   return true;
 };
 
@@ -842,13 +864,13 @@ const carryOut = async (transfer: Transfer, actorId: unknown) => {
       // Only the run that holds the record ends it: a run that outlived its
       // lease leaves it to the run that took it over.
       const ended = await transfers.finishAccepting(transfer.id, transfer.acceptLease, 'cancelled');
-      if (ended) {
-        await resolveOfferRow(transfer);
-        await audit('cancel', transfer, actorId, { reason: error.code });
-      } else if (error.code === 'accept_in_progress') {
-        // This run lost its lease partway: another run may have finished it.
+      if (!ended) {
+        // This run lost its lease partway, whatever it refused on: another
+        // run may have finished it, so the answer is what the record says.
         return answerAfterLostLease(transfer);
       }
+      await resolveOfferRow(transfer);
+      await audit('cancel', transfer, actorId, { reason: error.code });
       throw error;
     }
     console.error('[ownership] accept of %s stopped partway; it carries on later:', transfer.id, (error as Error).message);
@@ -1018,15 +1040,14 @@ export const transferOptions = async (input: {
     targetKey = agentTargetKey(ctx.name, ctx.instance);
     if (otherInstallers(ctx.bot, ctx.podRows, String(ownerId)).length) blocked = 'another_installer';
     else if (!ctx.podRows.length) blocked = 'agent_in_no_pod';
-    if (!(await ownerSeesEveryPod(input.actorId, ctx.podRows))) {
+    const pods = await agentPods(ctx.podRows);
+    if (!(await ownerSeesEveryPod(input.actorId, pods))) {
       // No candidates at all: who could receive it depends on a pod the owner
       // can't see. Another installer stays the reason shown: it's the one the
       // owner can act on first.
       blocked = blocked || 'owner_not_in_every_pod';
     } else {
-      const podIds = [...new Set(ctx.podRows.map((row) => String(row.podId)))];
-      const pods = await Pod.find({ _id: { $in: podIds } }).select('_id members').lean();
-      const sets = pods.map((pod: { members?: unknown[] }) => new Set((pod.members || [])
+      const sets = pods.map((pod) => new Set((pod.members || [])
         .map((member) => String((member as { _id?: unknown })?._id || member))));
       memberIds = sets.length ? [...sets[0]].filter((id) => sets.every((set: Set<string>) => set.has(id))) : [];
     }

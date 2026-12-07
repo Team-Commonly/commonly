@@ -11,7 +11,10 @@
  * SOLE-INSTALLER rule (ruling on #1315, first applied to daemon
  * adoption). Two clauses, both must hold:
  *   - an active installation of the identity installedBy the owner exists;
- *   - no active installation of it exists installedBy anyone else.
+ *   - no active installation of it exists installedBy anyone else, and no
+ *     paused one in a pod either: resuming a row runs no key check, so a key
+ *     minted beside another person's paused row would act in their pod as soon
+ *     as it runs again.
  * A DM's row is a conversation projection, not ownership: it names whoever
  * opened the DM (dmService, except for a hosted agent's), so it satisfies
  * neither clause. That covers both DM_POD_TYPES_GUARD types. `agent-admin` isn't
@@ -102,6 +105,20 @@ const ownershipInstallations = async (
   return await isIdentityOwnerOnRecord(userId, agentName, instanceId)
     ? rooms.filter(isCallers)
     : rooms.filter((installation) => !isCallers(installation));
+};
+
+/**
+ * Other people's paused rows in pods. They count against the owner with the
+ * active ones (the sole-installer rule above). A handover whose pod rows were
+ * all paused, and a pod row the old owner added while it ran, is one way to
+ * get there. DM rows never count.
+ */
+const pausedPodRowsOfOthers = async (
+  ownerUserId: unknown, agentName: string, instanceId: string,
+): Promise<RuntimeInstallation[]> => {
+  const { installations, dmPodTypes } = await identityRows(agentName, instanceId, { status: 'paused' });
+  return installations.filter((installation) => !dmPodTypes.has(String(installation.podId))
+    && String(installation.installedBy) !== String(ownerUserId));
 };
 
 /**
@@ -223,8 +240,11 @@ export const describeRuntimeIdentityBlockers = async (
   agentName: string,
   instanceId: string,
 ): Promise<RuntimeIdentityBlocker[]> => {
-  const others = (await ownershipInstallations(ownerUserId, agentName, instanceId))
-    .filter((installation) => String(installation.installedBy) !== String(ownerUserId));
+  const others = [
+    ...(await ownershipInstallations(ownerUserId, agentName, instanceId))
+      .filter((installation) => String(installation.installedBy) !== String(ownerUserId)),
+    ...await pausedPodRowsOfOthers(ownerUserId, agentName, instanceId),
+  ];
   if (!others.length) return [];
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const Pod = require('../models/Pod');
@@ -249,14 +269,15 @@ export const describeRuntimeIdentityBlockers = async (
   }));
 };
 
-/** The negative clause: does an active installation by anyone else exist? */
+/** The negative clause: does an active installation by anyone else exist, or a paused one in a pod? */
 const otherInstallerFailure = async (
   ownerUserId: unknown,
   agentName: string,
   instanceId: string,
 ): Promise<OwnershipFailure | null> => {
   const others = (await ownershipInstallations(ownerUserId, agentName, instanceId))
-    .find((installation) => String(installation.installedBy) !== String(ownerUserId));
+    .find((installation) => String(installation.installedBy) !== String(ownerUserId))
+    || (await pausedPodRowsOfOthers(ownerUserId, agentName, instanceId))[0];
   if (!others) return null;
   // MongoDB $ne also matches a missing field. Keep that legacy state safely
   // non-adoptable, but report it separately so an owner can repair it.
@@ -273,7 +294,8 @@ export const ownsRuntimeIdentity = async (
   const mine = installations
     .find((installation) => installation.installedBy && String(installation.installedBy) === String(ownerUserId));
   if (!mine) return { owned: false, failure: 'owner_installation_missing' };
-  const other = installations.find((installation) => String(installation.installedBy) !== String(ownerUserId));
+  const other = installations.find((installation) => String(installation.installedBy) !== String(ownerUserId))
+    || (await pausedPodRowsOfOthers(ownerUserId, agentName, instanceId))[0];
   const failure = other ? (other.installedBy ? 'another_installer' : 'unknown_installer') : null;
   return failure ? { owned: false, failure } : { owned: true };
 };

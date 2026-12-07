@@ -187,6 +187,64 @@ const revokeRuntimeTokensForAgent = async (owner: RuntimeTokenOwner): Promise<st
   return hashes;
 };
 
+type RuntimeTokensRead = { hashes: string[]; ledgerIds: unknown[] };
+
+/**
+ * What a rotation may end: the keys there are when it reads, before its
+ * caller's rule is read for the last time (F659). Every legacy hash on the
+ * User row and the installations, and the identity's active ledger rows
+ * (spawn children live only there).
+ */
+const readRuntimeTokens = async (owner: RuntimeTokenOwner): Promise<RuntimeTokensRead> => {
+  const hashes = await getRuntimeTokenHashesForAgent(owner);
+  if (!owner.agentUser?._id) return { hashes, ledgerIds: [] };
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const AgentCredential = require('../../models/AgentCredential');
+  const rows = await AgentCredential.find({ agentUserId: owner.agentUser._id, kind: 'runtime', status: 'active' })
+    .select('_id').lean();
+  return { hashes, ledgerIds: (rows || []).map((row: { _id: unknown }) => row._id) };
+};
+
+/**
+ * Ends exactly the keys `read` saw, wherever they authenticate, and leaves
+ * every key made after it: the new owner's, when a handover finished between
+ * the caller's last check and this revoke (F659). revokeRuntimeTokensForAgent
+ * ends whatever is there at the moment it writes, so it can't be used once a
+ * key might belong to someone else.
+ *
+ * Returns the agent's User row and the installation loaded again, for the
+ * issue that follows: it sees what is stored, not the copies this revoke
+ * removed, and its save appends its key to an unchanged list instead of
+ * writing a stale list back over a key stored since. Callers use these, not
+ * the documents they held.
+ */
+const revokeRuntimeTokensRead = async (
+  owner: RuntimeTokenOwner,
+  read: RuntimeTokensRead,
+): Promise<{ agentUser: any; installation: any }> => {
+  for (const tokenHash of read.hashes) {
+    // eslint-disable-next-line no-await-in-loop
+    await revokeRuntimeTokenEverywhere(tokenHash);
+  }
+  if (read.ledgerIds.length) {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const AgentCredential = require('../../models/AgentCredential');
+    await AgentCredential.updateMany(
+      { _id: { $in: read.ledgerIds }, status: 'active' },
+      { $set: { status: 'revoked', revokedAt: new Date() } },
+    );
+  }
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const User = require('../../models/User');
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { AgentInstallation } = require('../../models/AgentRegistry');
+  const agentUser = owner.agentUser?._id
+    ? (await User.findById(owner.agentUser._id)) || owner.agentUser : owner.agentUser;
+  const installation = owner.installation?._id
+    ? (await AgentInstallation.findById(owner.installation._id)) || owner.installation : owner.installation;
+  return { agentUser, installation };
+};
+
 /**
  * Clear the agent's user token. An update, because the digest is select:false.
  * With `tokenHash`, only while that is still the stored token: a cleanup of
@@ -196,7 +254,10 @@ const revokeAgentUserToken = async (agentUserId: unknown, { tokenHash }: { token
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const User = require('../../models/User');
   await User.updateOne({ _id: agentUserId, ...(tokenHash ? { apiTokenHash: tokenHash } : {}) }, {
-    $unset: { apiToken: 1, apiTokenHash: 1, apiTokenLast4: 1, apiTokenCreatedAt: 1, apiTokenScopes: 1 },
+    $unset: {
+      apiToken: 1, apiTokenHash: 1, apiTokenLast4: 1, apiTokenCreatedAt: 1, apiTokenScopes: 1,
+      apiTokenIssuedBy: 1, apiTokenScopesRev: 1,
+    },
   });
 };
 
@@ -260,8 +321,9 @@ class MintAuthorityLost extends Error {
 }
 
 /**
- * A scope change found a different token stored than the one it read: another
- * request replaced or minted it in between. Nothing was written (F659).
+ * A scope change found a different token, or different scopes, stored than
+ * the ones it read: another request replaced or minted the token, or set its
+ * scopes, in between. Nothing was written (F659).
  */
 class TokenChangedDuringWrite extends Error {
   code = 'token_changed';
@@ -269,9 +331,26 @@ class TokenChangedDuringWrite extends Error {
   status = 409;
 
   constructor() {
-    super('The agent\'s token changed while its scopes were being set, so nothing was changed. Try again.');
+    super('The agent\'s token or its scopes changed while this was being saved, so nothing was changed. Try again.');
   }
 }
+
+/**
+ * The caller's rule read again after a write. A rule that can't be read (the
+ * lookup throws) undoes the write the same way a refusal does, then the error
+ * goes on: a write is never left standing on a check that didn't answer.
+ */
+const recheck = async (stillAuthorized: () => Promise<boolean>, undo: () => Promise<unknown>): Promise<boolean> => {
+  let allowed: boolean;
+  try {
+    allowed = await stillAuthorized();
+  } catch (error) {
+    await undo();
+    throw error;
+  }
+  if (!allowed) await undo();
+  return allowed;
+};
 
 /**
  * An agent Commonly runs in-process (runtimeType `native`, or `hosted` on the
@@ -452,8 +531,8 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
   // can move the agent between the caller's check and this write; its last
   // step revokes the old owner's keys, so a key stored before that step is
   // caught there and one stored after it is caught here.
-  if (issuer?.stillAuthorized && !(await issuer.stillAuthorized())) {
-    await revokeRuntimeTokenEverywhere(tokenRecord.tokenHash);
+  if (issuer?.stillAuthorized
+    && !(await recheck(issuer.stillAuthorized, () => revokeRuntimeTokenEverywhere(tokenRecord.tokenHash)))) {
     throw new MintAuthorityLost();
   }
 
@@ -495,6 +574,7 @@ const issueUserTokenForInstallation = async ({
   scopes,
   force = false,
   stillAuthorized,
+  issuedBy,
 }: {
   agentName: any;
   instanceId: any;
@@ -504,6 +584,8 @@ const issueUserTokenForInstallation = async ({
   force?: boolean;
   /** The caller's rule for who may hold a key, read again once it's stored. */
   stillAuthorized?: () => Promise<boolean>;
+  /** The account the token is made for, stored with it (a handover reads it). */
+  issuedBy?: unknown;
 }) => {
   const identity = { agentName: agentName.toLowerCase(), instanceId };
   if (await runsInProcess(null, identity)) throw new InProcessAgentTokenRefused();
@@ -528,8 +610,8 @@ const issueUserTokenForInstallation = async ({
       await revokeAgentUserToken(agentUser._id);
       throw new InProcessAgentTokenRefused();
     }
-    if (stillAuthorized && !(await stillAuthorized())) {
-      await revokeAgentUserToken(agentUser._id, { tokenHash: storedHash });
+    if (stillAuthorized
+      && !(await recheck(stillAuthorized, () => revokeAgentUserToken(agentUser._id, { tokenHash: storedHash })))) {
       throw new MintAuthorityLost();
     }
   };
@@ -541,35 +623,46 @@ const issueUserTokenForInstallation = async ({
   if (!force) {
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     const User = require('../../models/User');
-    const minted = await User.mintApiTokenIfAbsent(agentUser._id, { apiTokenScopes: normalizedScopes });
+    const minted = await User.mintApiTokenIfAbsent(agentUser._id, { apiTokenScopes: normalizedScopes, apiTokenIssuedBy: issuedBy });
     if (minted) {
       await secondLook(hash(minted.token));
       return { token: minted.token, scopes: normalizedScopes, createdAt: minted.createdAt, existing: false };
     }
     // A token is already stored: only its scopes change. The write names the
-    // digest it read (or, when the row had none, the row without one), so it
-    // can't land on a token made after this read, and a write that matches
+    // digest it read (or, when the row had none, the row without one) and the
+    // scopes' revision it read, so it can't land on a token made after this
+    // read or on scopes another request set since. A write that matches
     // nothing answers 409 rather than report scopes it didn't set. The
     // caller's rule is read just before the write and again after it. A
-    // caller refused after the write puts the scopes back as they were, unless
-    // a later write changed them, and the token stays: it may be the new
+    // caller refused after the write, or whose rule can't be read, puts the
+    // scopes back as they were, only while they are still the ones this
+    // request wrote (its own revision), and the token stays: it may be the new
     // owner's. The token may have been minted by a concurrent call after
     // agentUser was loaded, so this reads the stored row.
-    const stored = await User.findById(agentUser._id).select('+apiTokenHash apiTokenScopes apiTokenCreatedAt').lean();
+    const stored = await User.findById(agentUser._id)
+      .select('+apiTokenHash apiTokenScopes apiTokenScopesRev apiTokenCreatedAt').lean();
     const sameToken = {
       _id: agentUser._id,
       apiTokenHash: stored?.apiTokenHash ? stored.apiTokenHash : { $exists: false },
     };
     if (stillAuthorized && !(await stillAuthorized())) throw new MintAuthorityLost();
-    const written = await User.updateOne(sameToken, { $set: { apiTokenScopes: normalizedScopes } });
+    const revision = randomSecret(12);
+    const written = await User.updateOne(
+      { ...sameToken, apiTokenScopesRev: stored?.apiTokenScopesRev ? stored.apiTokenScopesRev : { $exists: false } },
+      { $set: { apiTokenScopes: normalizedScopes, apiTokenScopesRev: revision } },
+    );
     if (!written?.matchedCount) throw new TokenChangedDuringWrite();
-    if (stillAuthorized && !(await stillAuthorized())) {
-      await User.updateOne(
-        { ...sameToken, apiTokenScopes: normalizedScopes },
-        stored?.apiTokenScopes ? { $set: { apiTokenScopes: stored.apiTokenScopes } } : { $unset: { apiTokenScopes: 1 } },
-      );
-      throw new MintAuthorityLost();
-    }
+    // The put-back takes a fresh revision, so a request that read the scopes
+    // before this one wrote can't land on them once they are put back. It also
+    // names the scopes this request wrote, so a write that sets scopes without
+    // a revision is left alone too.
+    const putBack = () => User.updateOne(
+      { ...sameToken, apiTokenScopesRev: revision, apiTokenScopes: normalizedScopes },
+      stored?.apiTokenScopes
+        ? { $set: { apiTokenScopes: stored.apiTokenScopes, apiTokenScopesRev: randomSecret(12) } }
+        : { $set: { apiTokenScopesRev: randomSecret(12) }, $unset: { apiTokenScopes: 1 } },
+    );
+    if (stillAuthorized && !(await recheck(stillAuthorized, putBack))) throw new MintAuthorityLost();
     return {
       token: null,
       requiresRotation: true,
@@ -579,7 +672,7 @@ const issueUserTokenForInstallation = async ({
     };
   }
 
-  const token = agentUser.generateApiToken();
+  const token = agentUser.generateApiToken(issuedBy);
   agentUser.apiTokenScopes = normalizedScopes;
   await agentUser.save();
   await secondLook(hash(token));
@@ -597,6 +690,8 @@ module.exports = {
   revokeRuntimeCredentials,
   revokeRuntimeTokenEverywhere,
   revokeRuntimeTokensForAgent,
+  readRuntimeTokens,
+  revokeRuntimeTokensRead,
   revokeRuntimeTokensAfterLastUninstall,
   revokeEveryIdentityToken,
   revokeAgentUserToken,

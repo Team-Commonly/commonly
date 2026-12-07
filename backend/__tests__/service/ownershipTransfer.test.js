@@ -408,6 +408,68 @@ describe('handing an agent or a pod to another person (F659)', () => {
         .query({ kind: 'agent', agentName: 'claude' }).set(as(ben))).status).toBe(403);
     });
 
+    test('the candidates come from the read that showed the owner every pod, so people who join after it aren\'t listed', async () => {
+      const { ana, ben, cy, podA, podB } = await scene();
+      const dee = await person('dee');
+      const realCanView = DMService.canViewPod.bind(DMService);
+      let moved = false;
+      // While the owner's sight of each pod is checked, she leaves pod B and
+      // Dee joins both pods.
+      jest.spyOn(DMService, 'canViewPod').mockImplementation(async (...args) => {
+        if (!moved) {
+          moved = true;
+          await Pod.updateOne({ _id: podB._id }, { $pull: { members: ana._id } });
+          await Pod.updateMany({ _id: { $in: [podA._id, podB._id] } }, { $addToSet: { members: dee._id } });
+        }
+        return realCanView(...args);
+      });
+      const options = await request(app).get('/api/ownership-transfers/options')
+        .query({ kind: 'agent', agentName: 'claude' }).set(as(ana));
+      expect(moved).toBe(true);
+      expect(options.status).toBe(200);
+      expect(options.body.candidates.map((c) => c.id).sort()).toEqual([String(ben._id), String(cy._id)].sort());
+    });
+
+    test('starting one checks the recipient against the read that showed the owner every pod', async () => {
+      const { ana, podA, podB } = await scene();
+      const dee = await person('dee');
+      const realCanView = DMService.canViewPod.bind(DMService);
+      let moved = false;
+      jest.spyOn(DMService, 'canViewPod').mockImplementation(async (...args) => {
+        if (!moved) {
+          moved = true;
+          await Pod.updateMany({ _id: { $in: [podA._id, podB._id] } }, { $addToSet: { members: dee._id } });
+        }
+        return realCanView(...args);
+      });
+      const res = await post(ana, '', { kind: 'agent', agentName: 'claude', toUserId: String(dee._id) });
+      expect(moved).toBe(true);
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ error: 'recipient_not_in_every_pod', pods: 2 });
+      expect(await transferRecords()).toHaveLength(0);
+    });
+
+    test('another person\'s paused pod row counts against an owner\'s key, as an active one does', async () => {
+      const { ana, ben, seat, podA, podB } = await scene();
+      // A handover whose rows were all paused, and a pod row the old owner
+      // added while it ran.
+      await AgentInstallation.updateMany({ agentName: 'claude', podId: { $in: [podA._id, podB._id] } }, {
+        $set: { installedBy: ben._id, status: 'paused' },
+      });
+      const podC = await teamPod(ana, [ana, seat.bot]);
+      await install(seat, podC, ana);
+      expect(await ownsRuntimeIdentity(ana._id, 'claude', 'default')).toEqual({ owned: false, failure: 'another_installer' });
+      expect(await ownsRuntimeIdentity(ben._id, 'claude', 'default')).toEqual({ owned: false, failure: 'owner_installation_missing' });
+      const { describeRuntimeIdentityBlockers } = require('../../services/runtimeIdentityOwnership');
+      expect((await describeRuntimeIdentityBlockers(ana._id, 'claude', 'default')).map((b) => b.podName).sort())
+        .toEqual([podA.name, podB.name].sort());
+      // An uninstalled row of his doesn't count.
+      await AgentInstallation.updateMany({ agentName: 'claude', podId: { $in: [podA._id, podB._id] } }, {
+        $set: { status: 'uninstalled' },
+      });
+      expect(await ownsRuntimeIdentity(ana._id, 'claude', 'default')).toEqual({ owned: true });
+    });
+
     test('only the owner starts one; an admin only once the owner is gone', async () => {
       const { ana, ben, cy } = await scene();
       const admin = await person('admin', { role: 'admin' });
@@ -814,6 +876,63 @@ describe('handing an agent or a pod to another person (F659)', () => {
         }])).rejects.toMatchObject({ code: 'mint_authority_lost' });
         expect(await stored(seat)).toMatchObject({ apiTokenHash: before, apiTokenScopes: ['agent:context:read'] });
       });
+
+      test('never overwrites scopes another request set after it read them, and says so', async () => {
+        const { seat, podA } = await scene();
+        const before = await start(seat);
+        // Between this request's read and its write, another request sets
+        // its own scopes on the same token, all the way through.
+        await expect(issue(seat, podA, ['agent:messages:read'], [true, async () => {
+          await issue(seat, podA, ['agent:context:read'], [true, true, true]);
+          return true;
+        }, true])).rejects.toMatchObject({ code: 'token_changed', status: 409 });
+        expect(await stored(seat)).toMatchObject({ apiTokenHash: before, apiTokenScopes: ['agent:context:read'] });
+      });
+
+      test('a put-back after another request\'s edit leaves that edit, and the next edit still lands', async () => {
+        const { seat, podA } = await scene();
+        const before = await start(seat);
+        // This request writes, another request sets its scopes on top, then
+        // this one is refused: putting back would undo the other edit.
+        await expect(issue(seat, podA, ['agent:messages:read'], [true, true, async () => {
+          await issue(seat, podA, ['agent:messages:read'], [true, true, true]);
+          return false;
+        }])).rejects.toMatchObject({ code: 'mint_authority_lost' });
+        expect(await stored(seat)).toMatchObject({ apiTokenHash: before, apiTokenScopes: ['agent:messages:read'] });
+        await issue(seat, podA, ['agent:context:read'], [true, true, true]);
+        expect(await stored(seat)).toMatchObject({ apiTokenHash: before, apiTokenScopes: ['agent:context:read'] });
+      });
+
+      test('is put back when the caller\'s rule can\'t be read after the write, and the error goes on', async () => {
+        const { seat, podA } = await scene();
+        const before = await start(seat);
+        // The token had narrow scopes; `[]` means every scope.
+        await expect(issue(seat, podA, [], [true, true, async () => { throw new Error('lookup down'); }]))
+          .rejects.toThrow('lookup down');
+        expect(await stored(seat)).toMatchObject({ apiTokenHash: before, apiTokenScopes: ['agent:events:read'] });
+      });
+
+      test('a token minted here is taken back when the caller\'s rule can\'t be read once it is stored', async () => {
+        const { seat, podA } = await scene();
+        await expect(issue(seat, podA, ['agent:messages:read'], [true, async () => { throw new Error('lookup down'); }]))
+          .rejects.toThrow('lookup down');
+        expect((await stored(seat)).apiTokenHash).toBeUndefined();
+      });
+
+      test('a token stores who it was made for, and a later mint that doesn\'t say clears it', async () => {
+        const { ana, seat, podA } = await scene();
+        const tokens = require('../../routes/registry/tokens');
+        await tokens.issueUserTokenForInstallation({
+          agentName: 'claude', instanceId: 'default', displayName: 'Scout', podId: podA._id, scopes: [],
+          issuedBy: ana._id,
+        });
+        const issuer = async () => (await User.findById(seat.bot._id).select('apiTokenIssuedBy').lean()).apiTokenIssuedBy;
+        expect(String(await issuer())).toBe(String(ana._id));
+        await tokens.issueUserTokenForInstallation({
+          agentName: 'claude', instanceId: 'default', displayName: 'Scout', podId: podA._id, scopes: [], force: true,
+        });
+        expect(await issuer()).toBeUndefined();
+      });
     });
 
     describe('a default identity stored both ways (instanceId \'default\' and none)', () => {
@@ -906,6 +1025,61 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(res.body.code).toBe('mint_authority_lost');
       expect((await AgentCredential.findOne({ tokenHash: hash(bens.token) }).lean()).status).toBe('active');
       expect((await User.findById(seat.bot._id).lean()).agentRuntimeTokens.map((row) => row.tokenHash)).toContain(hash(bens.token));
+    });
+
+    test('a daemon rotation that stalls after its last check ends only the keys it read, and the recipient\'s first key stays', async () => {
+      const { ana, ben, seat } = await scene();
+      const tokens = require('../../routes/registry/tokens');
+      const anas = await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'Ana', null, { ownerUserId: ana._id });
+      const offered = await offerTo(ana, seat, ben);
+      // Her daemon's rotation passes its last check (still hers, still bound
+      // here), then stalls. The handover, and Ben's first key, land before
+      // its revoke.
+      const realExists = User.exists.bind(User);
+      let fired = false;
+      let accepted;
+      let bens;
+      jest.spyOn(User, 'exists').mockImplementation(async (filter, ...rest) => {
+        const found = await realExists(filter, ...rest);
+        if (fired || !filter?.['botMetadata.machineId']) return found;
+        fired = true;
+        accepted = await post(ben, `/${offered.id}/accept`);
+        bens = await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'Ben', null, { ownerUserId: ben._id });
+        return found;
+      });
+      const res = await request(app).post('/api/agent-binding/runtime-token')
+        .set('Authorization', `Bearer ${seat.daemon}`).send({ agentName: 'claude', instanceId: 'default', rotate: true });
+      expect(fired).toBe(true);
+      expect(accepted.status).toBe(200);
+      expect(bens.token).toMatch(/^cm_agent_/);
+      // Nothing was minted for her daemon, and Ben's key is live everywhere.
+      expect(res.status).toBe(409);
+      expect(res.body.token).toBeUndefined();
+      expect((await AgentCredential.findOne({ tokenHash: hash(bens.token) }).lean()).status).toBe('active');
+      const stored = (await User.findById(seat.bot._id).lean()).agentRuntimeTokens.map((row) => row.tokenHash);
+      expect(stored).toEqual([hash(bens.token)]);
+      expect((await AgentCredential.findOne({ tokenHash: hash(anas.token) }).lean()).status).toBe('revoked');
+    });
+
+    test('a rotation\'s new key is added to the stored list, so a key stored after its revoke stays', async () => {
+      const { ana, seat } = await scene();
+      const tokens = require('../../routes/registry/tokens');
+      const anas = await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'Ana', null, { ownerUserId: ana._id });
+      const owner = { agentUser: await User.findById(seat.bot._id), agentName: 'claude', instanceId: 'default' };
+      const read = await tokens.readRuntimeTokens(owner);
+      const { agentUser } = await tokens.revokeRuntimeTokensRead(owner, read);
+      // A key is stored after the revoke, before this rotation's issue saves
+      // the document it holds.
+      const otherHash = hash(`cm_agent_${'f'.repeat(40)}`);
+      await User.updateOne({ _id: seat.bot._id }, {
+        $push: { agentRuntimeTokens: { tokenHash: otherHash, label: 'other', createdAt: new Date() } },
+      });
+      const minted = await tokens.issueRuntimeTokenForAgent(agentUser, 'Rotated', null, { ownerUserId: ana._id });
+      expect(minted.token).toMatch(/^cm_agent_/);
+      const stored = (await User.findById(seat.bot._id).lean()).agentRuntimeTokens.map((row) => row.tokenHash);
+      expect(stored).toEqual(expect.arrayContaining([otherHash, hash(minted.token)]));
+      expect(stored).not.toContain(hash(anas.token));
+      expect((await AgentCredential.findOne({ tokenHash: hash(anas.token) }).lean()).status).toBe('revoked');
     });
 
     test('the issuer takes a key back when the caller\'s rule no longer holds once it is stored', async () => {
@@ -1058,6 +1232,56 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(actions).toEqual(['ownership.transfer.accept', 'ownership.transfer.start']);
     });
 
+    test('a user token the recipient makes while the run that moved the rows is still finishing stays', async () => {
+      const { ana, ben, seat, podA } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      const realUpdateMany = AgentInstallation.updateMany.bind(AgentInstallation);
+      let stalled = false;
+      let bens;
+      let bensToken;
+      // The rows now name Ben, and this run still holds the record: Ben makes
+      // a user token before the run reads the stored one to end it.
+      jest.spyOn(AgentInstallation, 'updateMany').mockImplementation((filter, update, ...rest) => {
+        if (stalled || !update?.$set?.installedBy) return realUpdateMany(filter, update, ...rest);
+        stalled = true;
+        return (async () => {
+          const done = await realUpdateMany(filter, update, ...rest);
+          bens = await browserUserToken(ben, podA);
+          bensToken = await userTokenOf(seat);
+          return done;
+        })();
+      });
+      const res = await post(ben, `/${offered.id}/accept`);
+      expect(stalled).toBe(true);
+      expect(bens.status).toBe(200);
+      expect(bensToken).toBeTruthy();
+      expect(res.status).toBe(200);
+      expect(await transferStatus(offered.id)).toBe('accepted');
+      expect(await userTokenOf(seat)).toBe(bensToken);
+    });
+
+    test('a refusal from a run that outlived its lease, after another run finished, answers with the finished handover', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      const grants = require('../../services/roomGrantService');
+      const { OwnershipTransferError } = require('../../services/ownershipTransferService');
+      const realEndGrants = grants.endOwnerGrantsToAgent;
+      let second;
+      jest.spyOn(grants, 'endOwnerGrantsToAgent').mockImplementationOnce(async (...args) => {
+        await realEndGrants(...args);
+        await leaseRunsOut(offered.id);
+        second = await post(ben, `/${offered.id}/accept`);
+        // This run's next step is then refused for a reason of its own.
+        throw new OwnershipTransferError(409, 'owner_changed', 'The agent\'s owner changed since this was offered');
+      });
+      const first = await post(ben, `/${offered.id}/accept`);
+      expect(second.status).toBe(200);
+      expect(first.status).toBe(200);
+      expect(first.body.transfer.status).toBe('accepted');
+      expect(await transferStatus(offered.id)).toBe('accepted');
+      expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.cancel' })).toBe(0);
+    });
+
     // A run that stalls inside the late-key sweep, after its lease check.
     const stallInLateKeys = (during) => {
       const realFind = AgentCredential.find.bind(AgentCredential);
@@ -1112,6 +1336,11 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(first.body.error).toBe('accept_in_progress');
       expect(await transferStatus(offered.id)).toBe('accepting');
       expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.accept' })).toBe(0);
+      // The offer stays in Ben's Activity, with its Accept, while the record
+      // is still being finished.
+      expect(await AttentionItem.countDocuments({
+        recipientUserId: ben._id, 'source.type': 'ownership_transfer', status: 'open',
+      })).toBe(1);
     });
 
     test('a run that outlived its lease and then fails writes no audit row, and leaves the record to the run holding it', async () => {

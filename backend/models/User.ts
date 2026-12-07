@@ -144,6 +144,11 @@ export interface IUser extends Document {
   apiTokenLast4?: string;
   apiTokenCreatedAt?: Date;
   apiTokenScopes: string[];
+  // F659: the account that made the stored user token, written in the same
+  // write as the token (unset when the minter didn't say), and the revision of
+  // its scopes, so a scope write lands only on the scopes it read.
+  apiTokenIssuedBy?: Types.ObjectId | null;
+  apiTokenScopesRev?: string;
   // F476: the computer whose removal unbound this agent, until a daemon adopts
   // it or its owner releases it. Kept out of botMetadata, which many reads send
   // to other people whole; select: false so only the owner's placement read sees it.
@@ -305,7 +310,7 @@ export interface IUser extends Document {
   };
   // Instance methods
   comparePassword(password: string): Promise<boolean>;
-  generateApiToken(): string;
+  generateApiToken(issuedBy?: unknown): string;
   revokeApiToken(): void;
   getOrCreateDigestUnsubscribeToken(): string;
 }
@@ -313,7 +318,7 @@ export interface IUser extends Document {
 interface IUserModel extends Model<IUser> {
   mintApiTokenIfAbsent(
     userId: unknown,
-    extra?: { apiTokenScopes?: string[] },
+    extra?: { apiTokenScopes?: string[]; apiTokenIssuedBy?: unknown },
   ): Promise<{ token: string; createdAt: Date } | null>;
 }
 
@@ -392,6 +397,8 @@ const userSchema = new Schema<IUser>({
   apiTokenLast4: { type: String, select: false },
   apiTokenCreatedAt: { type: Date },
   apiTokenScopes: [{ type: String }],
+  apiTokenIssuedBy: { type: Schema.Types.ObjectId, ref: 'User', default: undefined },
+  apiTokenScopesRev: { type: String },
   removedMachine: {
     type: new Schema({ name: { type: String, required: true }, at: { type: Date, required: true } }, { _id: false }),
     default: undefined,
@@ -676,8 +683,12 @@ const freshApiToken = () => {
   };
 };
 
-userSchema.methods.generateApiToken = function (): string {
+userSchema.methods.generateApiToken = function (issuedBy?: unknown): string {
   const { token, fields } = freshApiToken();
+  // Who made it goes with the token, and a re-mint that doesn't say clears
+  // it: an earlier minter's id never describes a later token (F659).
+  this.apiTokenIssuedBy = issuedBy || undefined;
+  this.markModified('apiTokenIssuedBy');
   this.apiTokenHash = fields.apiTokenHash;
   this.apiTokenLast4 = fields.apiTokenLast4;
   // The retired plaintext field is no longer selected, and assigning undefined
@@ -698,12 +709,16 @@ userSchema.methods.generateApiToken = function (): string {
 // that the row holds no token.
 userSchema.statics.mintApiTokenIfAbsent = async function (
   userId: unknown,
-  extra: { apiTokenScopes?: string[] } = {},
+  extra: { apiTokenScopes?: string[]; apiTokenIssuedBy?: unknown } = {},
 ): Promise<{ token: string; createdAt: Date } | null> {
   const { token, fields } = freshApiToken();
+  const { apiTokenIssuedBy, ...rest } = extra;
   const result = await this.updateOne(
     { _id: userId, apiTokenHash: { $not: { $type: 'string' } }, apiToken: { $not: { $type: 'string' } } },
-    { $set: { ...extra, ...fields }, $unset: { apiToken: 1 } },
+    {
+      $set: { ...rest, ...fields, ...(apiTokenIssuedBy ? { apiTokenIssuedBy } : {}) },
+      $unset: { apiToken: 1, ...(apiTokenIssuedBy ? {} : { apiTokenIssuedBy: 1 }) },
+    },
   );
   return result.modifiedCount === 1 ? { token, createdAt: fields.apiTokenCreatedAt } : null;
 };
@@ -717,6 +732,8 @@ userSchema.methods.revokeApiToken = function (): void {
     this.markModified(path);
   }
   this.apiTokenCreatedAt = undefined;
+  this.set('apiTokenIssuedBy', undefined);
+  this.markModified('apiTokenIssuedBy');
 };
 
 userSchema.methods.getOrCreateDigestUnsubscribeToken = function (): string {

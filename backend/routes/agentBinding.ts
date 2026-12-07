@@ -33,7 +33,8 @@ const AgentCredential = require('../models/AgentCredential');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const {
   getRuntimeTokenHashesForAgent,
-  revokeRuntimeTokensForAgent,
+  readRuntimeTokens,
+  revokeRuntimeTokensRead,
   runsInProcess,
 } = require('./registry/tokens');
 
@@ -467,7 +468,7 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
       });
     }
 
-    const agentUser = await User.findOne({
+    let agentUser = await User.findOne({
       isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId,
     });
     if (!agentUser) return res.status(404).json({ message: 'Agent identity not found' });
@@ -500,10 +501,14 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
     const stillAuthorized = async () => (await ownsAgent(machine.ownerUserId, agentName, instanceId)).owned === true
       && Boolean(await User.exists({ _id: agentUser._id, 'botMetadata.machineId': machine.machineId }));
     if (hasToken) {
+      // The keys this rotation may end are the ones there before its last
+      // check. A rotation that stalls after the check ends only those, so a
+      // key the new owner made after a handover stays (F659).
+      const read = await readRuntimeTokens({ agentUser, agentName, instanceId });
       if (!(await stillAuthorized())) {
         return res.status(409).json({ code: 'mint_authority_lost', message: 'Agent ownership changed during token rotation' });
       }
-      await revokeRuntimeTokensForAgent({ agentUser, agentName, instanceId });
+      ({ agentUser } = await revokeRuntimeTokensRead({ agentUser, agentName, instanceId }, read));
     }
 
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -524,6 +529,14 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
       machineId: machine.machineId,
       stillAuthorized,
     });
+    // A key made between this rotation's revoke and its issue (the new
+    // owner's, after a handover) is the agent's key now: nothing was minted.
+    if (!minted.token) {
+      return res.status(409).json({
+        message: 'Agent already has a runtime token — pass rotate:true to invalidate it and mint one for this machine',
+        code: 'token_exists',
+      });
+    }
     const issuerStillActive = await AgentCredential.exists({
       _id: daemonCredential._id, status: 'active',
     });

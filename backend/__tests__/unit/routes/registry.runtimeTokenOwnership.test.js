@@ -82,7 +82,13 @@ const mockIssue = jest.fn().mockResolvedValue({ token: 'cm_agent_new' });
 const mockIssueUser = jest.fn().mockResolvedValue({ token: 'cm_user_existing', scopes: [], existing: true });
 jest.mock('../../../routes/registry/tokens', () => ({
   normalizeScopes: jest.fn((s) => s || []),
-  revokeRuntimeTokensForAgent: (...args) => mockRevoke(...args),
+  readRuntimeTokens: jest.fn().mockResolvedValue({ hashes: [], ledgerIds: [] }),
+  // The force paths revoke what they read, and go on with the documents it
+  // loads again.
+  revokeRuntimeTokensRead: async (owner, ...rest) => {
+    await mockRevoke(owner, ...rest);
+    return { agentUser: owner.agentUser, installation: owner.installation };
+  },
   revokeRuntimeTokenEverywhere: (...args) => mockRevokeOne(...args),
   issueRuntimeTokenForAgent: (...args) => mockIssue(...args),
   issueUserTokenForInstallation: (...args) => mockIssueUser(...args),

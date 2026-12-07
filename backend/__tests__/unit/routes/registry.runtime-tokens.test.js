@@ -22,12 +22,15 @@ jest.mock('../../../models/AgentRegistry', () => ({
       collation: jest.fn(function collation() { return this; }),
       select: jest.fn(() => ({ lean: jest.fn().mockResolvedValue([]) })),
     })),
+    findById: jest.fn().mockResolvedValue(null),
     updateMany: jest.fn(() => ({
       collation: jest.fn(() => Promise.resolve({ modifiedCount: 0 })),
     })),
   },
 }));
 jest.mock('../../../models/AgentCredential', () => ({
+  // A rotation reads the active ledger rows before it revokes them (F659).
+  find: jest.fn(() => ({ select: () => ({ lean: () => Promise.resolve([]) }) })),
   updateMany: jest.fn().mockResolvedValue({ modifiedCount: 0 }),
   updateOne: jest.fn().mockResolvedValue({ upsertedCount: 1 }),
   create: jest.fn().mockResolvedValue({}),
@@ -35,6 +38,7 @@ jest.mock('../../../models/AgentCredential', () => ({
 jest.mock('../../../models/User', () => ({
   findOne: jest.fn(),
   updateOne: jest.fn().mockResolvedValue({ matchedCount: 1, modifiedCount: 1 }),
+  updateMany: jest.fn().mockResolvedValue({ modifiedCount: 0 }),
   // Non-forced issuance mints only into a token-less row, in one conditional
   // write; null means the row already holds a token. Tests that mint say so.
   mintApiTokenIfAbsent: jest.fn(() => Promise.resolve(null)),
@@ -356,30 +360,45 @@ describe('agent runtime tokens', () => {
       save: jest.fn().mockResolvedValue(true),
     };
     const agentUser = {
+      _id: 'agent-user-1',
       agentRuntimeTokens: [{ tokenHash: 'stale', label: 'old', createdAt: new Date() }],
       save: jest.fn().mockResolvedValue(true),
     };
+    // The rotation goes on with the User row as stored after its revoke.
+    const reloaded = { _id: 'agent-user-1', agentRuntimeTokens: [], save: jest.fn().mockResolvedValue(true) };
+    const readRow = User.findById.getMockImplementation();
+    User.findById.mockImplementation((id) => (id === 'agent-user-1' ? Promise.resolve(reloaded) : readRow(id)));
     AgentInstallation.findOne.mockResolvedValue(installation);
     AgentIdentityService.getOrCreateAgentUser.mockResolvedValue(agentUser);
     AgentIdentityService.ensureAgentInPod.mockResolvedValue(true);
 
-    const res = await request(server)
-      .post('/api/registry/pods/6a00000000000000000000a1/agents/commonly-bot/runtime-tokens')
-      .send({ label: 'Re-attach', force: true });
+    let res;
+    try {
+      res = await request(server)
+        .post('/api/registry/pods/6a00000000000000000000a1/agents/commonly-bot/runtime-tokens')
+        .send({ label: 'Re-attach', force: true });
+    } finally {
+      User.findById.mockImplementation(readRow);
+    }
 
     expect(res.status).toBe(200);
     expect(res.body.token).toMatch(/^cm_agent_/);
     expect(res.body.existing).toBe(false);
     // The stale token is gone; only the fresh one remains.
-    expect(agentUser.agentRuntimeTokens.length).toBe(1);
-    expect(agentUser.agentRuntimeTokens[0].label).toBe('Re-attach');
+    expect(reloaded.agentRuntimeTokens.length).toBe(1);
+    expect(reloaded.agentRuntimeTokens[0].label).toBe('Re-attach');
     expect(AgentCredential.updateMany).toHaveBeenCalledWith(
       { tokenHash: { $in: ['stale'] }, kind: 'runtime', status: 'active' },
       { $set: expect.objectContaining({ status: 'revoked', revokedAt: expect.any(Date) }) },
     );
+    // It ends the key it read, by its hash, on every store (F659).
+    expect(User.updateMany).toHaveBeenCalledWith(
+      { 'agentRuntimeTokens.tokenHash': 'stale' },
+      { $pull: { agentRuntimeTokens: { tokenHash: 'stale' } } },
+    );
     expect(AgentInstallation.updateMany).toHaveBeenCalledWith(
-      { agentName: 'commonly-bot', $or: [{ instanceId: 'default' }, { instanceId: null }] },
-      { $set: { runtimeTokens: [] } },
+      { 'runtimeTokens.tokenHash': 'stale' },
+      { $pull: { runtimeTokens: { tokenHash: 'stale' } } },
     );
   });
 
@@ -390,6 +409,7 @@ describe('agent runtime tokens', () => {
       }),
     });
     const installation = {
+      _id: 'installation-1',
       agentName: 'commonly-bot',
       podId: '6a00000000000000000000a1',
       instanceId: 'default',
@@ -398,17 +418,27 @@ describe('agent runtime tokens', () => {
       runtimeTokens: [{ tokenHash: 'legacy-installation', label: 'legacy', createdAt: new Date() }],
       save: jest.fn().mockResolvedValue(true),
     };
+    // The rotation goes on with the installation as stored after its revoke.
+    const reloaded = { ...installation, runtimeTokens: [], save: jest.fn().mockResolvedValue(true) };
+    AgentInstallation.findById.mockResolvedValueOnce(reloaded);
     const agentUser = {
       agentRuntimeTokens: [],
       save: jest.fn().mockResolvedValue(true),
     };
     AgentInstallation.findOne.mockResolvedValue(installation);
-    AgentInstallation.find.mockReturnValue({
+    // The stored copy stays until a revoke pulls it by its hash.
+    let storedCopies = installation.runtimeTokens;
+    const realUpdateMany = AgentInstallation.updateMany.getMockImplementation();
+    AgentInstallation.updateMany.mockImplementation((filter, update) => {
+      if (update?.$pull?.runtimeTokens) storedCopies = [];
+      return realUpdateMany(filter, update);
+    });
+    AgentInstallation.find.mockImplementation(() => ({
       collation: jest.fn(function collation() { return this; }),
       select: jest.fn(() => ({
-        lean: jest.fn().mockResolvedValue([{ runtimeTokens: installation.runtimeTokens }]),
+        lean: jest.fn(async () => (storedCopies.length ? [{ runtimeTokens: storedCopies }] : [])),
       })),
-    });
+    }));
     AgentIdentityService.getOrCreateAgentUser.mockResolvedValue(agentUser);
     AgentIdentityService.ensureAgentInPod.mockResolvedValue(true);
 
@@ -429,8 +459,9 @@ describe('agent runtime tokens', () => {
       { tokenHash: { $in: ['legacy-installation'] }, kind: 'runtime', status: 'active' },
       { $set: expect.objectContaining({ status: 'revoked', revokedAt: expect.any(Date) }) },
     );
-    expect(installation.runtimeTokens).toHaveLength(1);
-    expect(installation.runtimeTokens[0].tokenHash).not.toBe('legacy-installation');
+    expect(reloaded.runtimeTokens).toHaveLength(1);
+    expect(reloaded.runtimeTokens[0].tokenHash).not.toBe('legacy-installation');
+    AgentInstallation.updateMany.mockImplementation(realUpdateMany);
   });
 
   it('lists shared runtime tokens from agent user', async () => {
@@ -508,6 +539,8 @@ describe('agent runtime tokens', () => {
     expect(res.body.scopeMode).toBe('scoped');
     expect(User.mintApiTokenIfAbsent).toHaveBeenCalledWith('agent-1', {
       apiTokenScopes: ['agent:events:read', 'agent:messages:write'],
+      // Who the token was made for, so a handover's sweep can tell (F659).
+      apiTokenIssuedBy: 'user-1',
     });
     expect(agentUser.generateApiToken).not.toHaveBeenCalled();
   });
@@ -532,10 +565,11 @@ describe('agent runtime tokens', () => {
       const existing = await request(server).post('/api/registry/pods/6a00000000000000000000a1/agents/clawd-bot/user-token').send({});
       expect(existing.body).toMatchObject({ existing: true, token: null, requiresRotation: true });
       expect(agentUser.generateApiToken).not.toHaveBeenCalled();
-      // Only the scopes change, on the token whose digest was read (F659).
+      // Only the scopes change, on the token whose digest was read, at the
+      // scope revision it read, and the write stamps a new one (F659).
       expect(User.updateOne).toHaveBeenCalledWith(
-        { _id: 'agent-1', apiTokenHash: 'a'.repeat(64) },
-        { $set: { apiTokenScopes: existing.body.scopes } },
+        { _id: 'agent-1', apiTokenHash: 'a'.repeat(64), apiTokenScopesRev: { $exists: false } },
+        { $set: { apiTokenScopes: existing.body.scopes, apiTokenScopesRev: expect.any(String) } },
       );
       expect(agentUser.save).not.toHaveBeenCalled();
       const rotated = await request(server).post('/api/registry/pods/6a00000000000000000000a1/agents/clawd-bot/user-token').send({ force: true });

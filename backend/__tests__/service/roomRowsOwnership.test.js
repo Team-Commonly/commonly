@@ -767,10 +767,11 @@ describe('an agent-room row and who owns the agent', () => {
       expect((await readMemory(owner)).status).toBe(403);
     });
 
-    it('that paused install stays out of the token rule, which reads active rows', async () => {
+    it('that paused install refuses the token rule too: resuming it runs no key check', async () => {
+      // A key minted beside it would act in their pod as soon as it runs again.
       await seedRow(owner._id, home._id);
       await seedRow(third._id, (await pod('Theirs', [third._id]))._id, { status: 'paused' });
-      expect(await ownsRuntimeIdentity(owner._id, NAME, 'default')).toEqual({ owned: true });
+      expect(await ownsRuntimeIdentity(owner._id, NAME, 'default')).toEqual({ owned: false, failure: 'another_installer' });
     });
 
 
