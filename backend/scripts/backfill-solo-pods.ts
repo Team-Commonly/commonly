@@ -1,21 +1,23 @@
 /**
  * F719: the pods left behind by accounts deleted before F718 that hold nothing
  * from anyone else, deleted by the same rule and the same delete as F718
- * (soloPodService). Three runs, each its own step:
+ * (soloPodService). Two steps:
  *
  *   node dist/scripts/backfill-solo-pods.js --out plan.json
  *     Dry run. Prints counts only (no ids, no names) and freezes the solo set
  *     in plan.json (pod and person ids, 0600). Also prints, for the agents
  *     those people installed, whether F722's rule would take their memory.
- *   node dist/scripts/backfill-solo-pods.js --plan plan.json --export backup.json
- *     Writes every row the delete would remove for each planned pod to a new
- *     0600 file (never over an existing one).
- *   node dist/scripts/backfill-solo-pods.js --apply --plan plan.json --export backup.json
- *     Refuses without an export of this plan, readable by its owner alone.
- *     Each pod is deleted by F718's delete, which checks it twice, at least
+ *   node dist/scripts/backfill-solo-pods.js --apply --plan plan.json --backup <dir>
+ *     Refuses without a backup directory readable by its owner alone. Each pod
+ *     is deleted by F718's delete, which checks it twice, at least
  *     soloPodSettle (15 minutes) apart: the first --apply marks the pods still
  *     solo, and the same --apply run again after the wait deletes the ones
- *     that still are. Run it until nothing is waiting.
+ *     that still are. Run it until nothing is waiting. Right before a pod's
+ *     rows go, inside its close, every one of them is copied to a new 0600
+ *     file in the backup directory; a pod whose copy fails isn't deleted.
+ *
+ * Every step needs PostgreSQL (PG_HOST): without it the solo check can't see
+ * the pod's messages, and the backup would miss them.
  *
  * "The person" for an earlier deletion is the receipt's id: the account it
  * deleted. Its User row is gone, its memberships of shared pods were removed,
@@ -258,10 +260,20 @@ const modelOf = (name: string) => {
   return loaded.default || loaded;
 };
 
-/** Every row the delete would remove for one pod. */
-export const exportPod = async (planned: PlannedPod): Promise<Record<string, unknown>> => {
+/** The Postgres pool, or a refusal: every step reads both stores. */
+const requirePgPool = () => {
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { pool } = require('../config/db-pg');
+  if (!pool) {
+    throw new Error('PostgreSQL is required (set PG_HOST): without it the solo check misses the pods\' messages '
+      + 'and the backup misses their rows');
+  }
+  return pool;
+};
+
+/** Every row the delete would remove for one pod, as it is now. */
+export const exportPod = async (planned: PlannedPod): Promise<Record<string, unknown>> => {
+  const pool = requirePgPool();
   const mongo: Record<string, unknown[]> = {};
   for (const { model, filter, select } of MONGO_EXPORTS) {
     const query = modelOf(model).find(filter(planned.podId));
@@ -269,50 +281,65 @@ export const exportPod = async (planned: PlannedPod): Promise<Record<string, unk
     mongo[model] = await (select ? query.select(select) : query).lean();
   }
   const pg: Record<string, unknown[]> = {};
-  if (pool) {
-    for (const { table, sql } of PG_EXPORTS) {
-      // eslint-disable-next-line no-await-in-loop
-      pg[table] = (await pool.query(sql, [planned.podId])).rows;
-    }
+  for (const { table, sql } of PG_EXPORTS) {
+    // eslint-disable-next-line no-await-in-loop
+    pg[table] = (await pool.query(sql, [planned.podId])).rows;
   }
   return { ...planned, mongo, pg };
 };
 
 const OWNER_ONLY = 0o600;
 
-/** Writes the export of a plan to a new file, readable by its owner alone. */
-export const exportPlan = async (plan: BackfillPlan, path: string, now: Date = new Date()): Promise<number> => {
-  const pods = [];
-  for (const planned of plan.planned) {
-    // eslint-disable-next-line no-await-in-loop
-    pods.push(await exportPod(planned));
-  }
+/**
+ * Copies one pod's rows, as they are now, to a new file in the backup
+ * directory, readable by its owner alone and on disk before it returns. Called
+ * by the delete right before the rows go. Each copy is its own file, opened
+ * 'wx', so no copy is ever written over. A pod with nothing left to copy
+ * writes no file; the path written, or null.
+ */
+export const backupPod = async (
+  planned: PlannedPod, backupDir: string, planCreatedAt: string, now: Date = new Date(),
+): Promise<string | null> => {
+  const copy = await exportPod(planned) as { mongo: Record<string, unknown[]>; pg: Record<string, unknown[]> };
+  const rows = [...Object.values(copy.mongo), ...Object.values(copy.pg)].reduce((sum, list) => sum + list.length, 0);
+  if (rows === 0) return null;
+  const file = `${backupDir}/${planned.podId}-${now.getTime()}.json`;
   const body = JSON.stringify({
-    kind: 'solo-pod-backfill-export', planCreatedAt: plan.createdAt, createdAt: now.toISOString(), pods,
+    kind: 'solo-pod-backfill-backup', planCreatedAt, takenAt: now.toISOString(), ...copy,
   });
-  // 'wx' fails if the file exists, so an export never overwrites a backup.
-  fs.writeFileSync(path, body, { mode: OWNER_ONLY, flag: 'wx' });
-  return pods.length;
+  const fd = fs.openSync(file, 'wx', OWNER_ONLY);
+  try {
+    fs.writeSync(fd, body);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return file;
 };
 
 const readJson = (path: string) => JSON.parse(fs.readFileSync(path, 'utf8'));
 
-/** Why an apply may not start with this plan and export, or null when it may. */
-export const applyRefusal = (plan: BackfillPlan, exportPath: string | undefined): string | null => {
+/** Why an apply may not start with this plan and backup directory, or null when it may. */
+export const applyRefusal = (plan: BackfillPlan, backupDir: string | undefined): string | null => {
   if (plan?.kind !== 'solo-pod-backfill-plan') return 'the plan file is not a dry run plan';
-  if (!exportPath || !fs.existsSync(exportPath)) return 'no export: run --export with this plan first';
+  if (!backupDir || !fs.existsSync(backupDir)) return 'no backup directory: pass --backup <dir>, made for this run';
+  const stat = fs.statSync(backupDir);
+  if (!stat.isDirectory()) return 'the backup path is not a directory';
   // eslint-disable-next-line no-bitwise
-  if ((fs.statSync(exportPath).mode & 0o077) !== 0) return 'the export is readable by others than its owner';
-  const backup = readJson(exportPath);
-  if (backup?.kind !== 'solo-pod-backfill-export') return 'the export file is not an export';
-  if (backup.planCreatedAt !== plan.createdAt) return 'the export was made from a different plan';
-  const exported = new Set((backup.pods || []).map((pod: { podId?: unknown }) => String(pod.podId)));
-  if (plan.planned.some((planned) => !exported.has(planned.podId))) return 'the export is missing a planned pod';
+  if ((stat.mode & 0o077) !== 0) return 'the backup directory is open to others than its owner';
+  try {
+    // eslint-disable-next-line no-bitwise
+    fs.accessSync(backupDir, fs.constants.W_OK | fs.constants.X_OK);
+  } catch {
+    return 'the backup directory is not writable';
+  }
   return null;
 };
 
 export type ApplyReport = {
   planned: number; deleted: number; kept: number; waiting: number; alreadyGone: number; failed: number;
+  // Copy files written this run (a pod copied, then changed, is copied again on its next delete).
+  backups: number;
 };
 
 const OUTCOME_LINE = {
@@ -324,19 +351,24 @@ const OUTCOME_LINE = {
 
 /**
  * Runs F718's delete on each planned pod; logs one line per pod. A pod is
- * 'waiting' until a run after its wait (soloPodSettle) checks it again.
+ * 'waiting' until a run after its wait (soloPodSettle) checks it again. Its
+ * rows are copied to the backup directory right before they go.
  */
-export const applyPlan = async (plan: BackfillPlan): Promise<ApplyReport> => {
+export const applyPlan = async (plan: BackfillPlan, backupDir: string): Promise<ApplyReport> => {
   const Pod = requireModel('Pod');
   const report: ApplyReport = {
-    planned: plan.planned.length, deleted: 0, kept: 0, waiting: 0, alreadyGone: 0, failed: 0,
+    planned: plan.planned.length, deleted: 0, kept: 0, waiting: 0, alreadyGone: 0, failed: 0, backups: 0,
   };
   for (const { podId, personId } of plan.planned) {
     try {
       // eslint-disable-next-line no-await-in-loop
       const existed = Boolean(await Pod.exists({ _id: podId }));
       // eslint-disable-next-line no-await-in-loop
-      const result = await deleteSoloPod(podId, personId);
+      const result = await deleteSoloPod(podId, personId, {
+        beforeDelete: async () => {
+          if (await backupPod({ podId, personId }, backupDir, plan.createdAt)) report.backups += 1;
+        },
+      });
       // A pod already gone still has its leftovers swept; it's counted apart.
       const outcome = existed ? result : 'alreadyGone';
       report[outcome] += 1;
@@ -349,17 +381,20 @@ export const applyPlan = async (plan: BackfillPlan): Promise<ApplyReport> => {
   return report;
 };
 
-export type RunOptions = { apply: boolean; outPath?: string; planPath?: string; exportPath?: string };
+export type RunOptions = { apply: boolean; outPath?: string; planPath?: string; backupDir?: string };
 
 /** Everything main does once connected; throws on a refusal or a failed delete. */
-export const runBackfill = async (options: RunOptions): Promise<BackfillPlan | ApplyReport | number> => {
-  const { apply, outPath, planPath, exportPath } = options;
+export const runBackfill = async (options: RunOptions): Promise<BackfillPlan | ApplyReport> => {
+  const { apply, outPath, planPath, backupDir } = options;
+  // Before anything is read or written: a run without Postgres would plan,
+  // copy and delete from one store only.
+  requirePgPool();
   if (apply) {
     if (!planPath) throw new Error('--apply needs --plan <file from the dry run>');
     const plan = readJson(planPath) as BackfillPlan;
-    const refusal = applyRefusal(plan, exportPath);
+    const refusal = applyRefusal(plan, backupDir);
     if (refusal) throw new Error(`refusing to apply: ${refusal}`);
-    const report = await applyPlan(plan);
+    const report = await applyPlan(plan, backupDir as string);
     console.log(`[backfill-solo-pods] ${JSON.stringify(report)}`);
     if (report.failed) throw new Error(`${report.failed} pod(s) failed; re-run the same plan to retry them`);
     if (report.waiting) {
@@ -368,19 +403,14 @@ export const runBackfill = async (options: RunOptions): Promise<BackfillPlan | A
     }
     return report;
   }
-  if (planPath && exportPath) {
-    const count = await exportPlan(readJson(planPath) as BackfillPlan, exportPath);
-    console.log(`[backfill-solo-pods] exported ${count} pod(s) to ${exportPath}`);
-    return count;
-  }
   const plan = await planBackfill();
   console.log(summarize(plan));
   if (outPath) {
     fs.writeFileSync(outPath, JSON.stringify(plan, null, 2), { mode: OWNER_ONLY, flag: 'wx' });
     console.log(`[backfill-solo-pods] froze ${plan.planned.length} pod(s) in ${outPath}`);
   }
-  console.log('DRY RUN: nothing deleted. Next: --plan <file> --export <new file>, then --apply, run again until '
-    + 'nothing is waiting.');
+  console.log('DRY RUN: nothing deleted. Next: --apply --plan <file> --backup <new dir, owner-only>, run again '
+    + 'until nothing is waiting.');
   return plan;
 };
 
@@ -399,7 +429,7 @@ export async function main(): Promise<void> {
       apply: process.argv.includes('--apply'),
       outPath: argValue('--out'),
       planPath: argValue('--plan'),
-      exportPath: argValue('--export'),
+      backupDir: argValue('--backup'),
     });
   } finally {
     await mongoose.disconnect();

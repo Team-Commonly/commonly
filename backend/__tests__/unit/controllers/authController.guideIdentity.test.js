@@ -71,11 +71,16 @@ const conventionId = (userId) => `u${createHash('sha256').update(String(userId))
 describe('workspace onboarding guide identity fork (2026-08-13)', () => {
   beforeEach(() => jest.clearAllMocks());
 
+  // Ids with the stored shape (24 hex), distinct for the pod and the person.
+  const POD_ID = '64b7f0c2a1d3e4f5a6b7c8d9';
+  const USER_ID = '65a1b2c3d4e5f60718293a4b';
+
   test('records the new user as the guide\'s installer before installing it', async () => {
-    await authController.finishWorkspaceOnboarding({ _id: 'pod-123' }, 'User-1');
+    await authController.finishWorkspaceOnboarding({ _id: POD_ID }, USER_ID);
 
     const [filter] = mockInstallUpsert.mock.calls[0];
-    expect(mockRecordInstaller).toHaveBeenCalledWith(filter.agentName, conventionId('User-1'), 'User-1');
+    expect(filter.podId).toBe(POD_ID);
+    expect(mockRecordInstaller).toHaveBeenCalledWith(filter.agentName, conventionId(USER_ID), USER_ID);
     expect(mockRecordInstaller.mock.invocationCallOrder[0]).toBeLessThan(mockInstallUpsert.mock.invocationCallOrder[0]);
   });
 
@@ -83,7 +88,7 @@ describe('workspace onboarding guide identity fork (2026-08-13)', () => {
     mockRecordInstaller.mockRejectedValueOnce(new Error('postgres is down'));
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
 
-    await expect(authController.finishWorkspaceOnboarding({ _id: 'pod-123' }, 'User-1')).resolves.not.toThrow();
+    await expect(authController.finishWorkspaceOnboarding({ _id: POD_ID }, USER_ID)).resolves.not.toThrow();
 
     expect(mockInstallUpsert).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith('[register] guide agent install failed:', 'postgres is down');

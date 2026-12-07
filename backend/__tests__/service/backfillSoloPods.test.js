@@ -1,10 +1,11 @@
 /**
  * F719: the backfill for accounts deleted before F718. A dry run counts the
  * pods those people left with nothing from anyone else and freezes that set;
- * an export copies every row the delete would remove, readable by its owner
- * alone; an apply deletes the set, each pod checked again, and only with an
- * export of the same plan. The dry run also reports, for the agents those
- * people installed, what F722's memory rule would say (agentMemoryRetention).
+ * an apply deletes the set, each pod checked again, and copies every row of a
+ * pod right before it goes, inside its close, to an owner-only backup
+ * directory. Every step needs PostgreSQL. The dry run also reports, for the
+ * agents those people installed, what F722's memory rule would say
+ * (agentMemoryRetention).
  */
 process.env.PG_HOST = process.env.PG_HOST || 'pg-mem';
 
@@ -17,6 +18,7 @@ const {
 
 let mockPg;
 jest.mock('../../config/db-pg', () => ({ pool: { query: (...args) => mockPg.query(...args) } }));
+const dbPg = require('../../config/db-pg');
 
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
@@ -28,7 +30,7 @@ const AgentMemory = require('../../models/AgentMemory');
 const AccountDeletion = require('../../models/AccountDeletion');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const {
-  planBackfill, summarize, exportPlan, applyRefusal, runBackfill,
+  planBackfill, summarize, applyRefusal, runBackfill,
 } = require('../../scripts/backfill-solo-pods');
 const { memoryVerdict } = require('../../services/agentMemoryRetention');
 const { soloPodSettle } = require('../../services/soloPodService');
@@ -325,6 +327,70 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       expect(found.blockers).toEqual(['a pod that is gone', 'a shared pod']);
     });
 
+    test('a pod only a cycle entry names counts: gone makes it unclear, shared keeps it', async () => {
+      // The install row names only the solo workspace, so the cycle entry is
+      // the one reference to each other pod.
+      const ada = await person();
+      const bob = await person();
+      await bot('scout');
+      const workspace = await pod(ada, [ada]);
+      const shared = await pod(bob, [bob, ada]);
+      await recordInstaller('scout', 'default', ada._id);
+      await install('scout', workspace, ada);
+      const identity = { agentName: 'scout', instanceId: 'default' };
+      const check = async (podId) => {
+        if (podId === String(workspace._id)) return 'solo';
+        if (podId === String(shared._id)) return 'shared';
+        return 'gone';
+      };
+      const cycle = (podId) => ({ cycles: { entries: [{ ts: new Date(), podId, content: 'x' }] } });
+
+      const gone = await memory('scout', cycle('0123456789abcdef01234567'));
+      expect(await memoryVerdict(identity, String(ada._id), check))
+        .toEqual({ verdict: 'unclear', blockers: ['a pod that is gone'] });
+
+      await AgentMemory.deleteOne({ _id: gone._id });
+      await memory('scout', cycle(String(shared._id)));
+      expect(await memoryVerdict(identity, String(ada._id), check))
+        .toEqual({ verdict: 'stays', blockers: ['a shared pod'] });
+    });
+
+    test('every envelope under the identity\'s names is read: a shared pod only the alias\'s names keeps it',
+      async () => {
+      const ada = await person();
+      const bob = await person();
+      await bot('commonly-bot');
+      const workspace = await pod(ada, [ada]);
+      const shared = await pod(bob, [bob, ada]);
+      await recordInstaller('commonly-bot', 'default', ada._id);
+      await install('commonly-bot', workspace, ada);
+      // Two envelopes, one under each name. Only the alias's names the shared pod.
+      await memory('commonly-bot', { cycles: { entries: [{ ts: new Date(), podId: String(workspace._id), content: 'x' }] } });
+      await memory('commonly-summarizer', {
+        cycles: { entries: [{ ts: new Date(), podId: String(shared._id), content: 'y' }] },
+      });
+
+      const found = await memoryVerdict({ agentName: 'commonly-bot', instanceId: 'default' }, String(ada._id),
+        async (podId) => (podId === String(shared._id) ? 'shared' : 'solo'));
+
+      expect(found).toEqual({ verdict: 'stays', blockers: ['a shared pod'] });
+    });
+
+    test('an alias and its canonical name are one agent in the count', async () => {
+      const ada = await person();
+      await bot('commonly-bot');
+      const workspace = await pod(ada, [ada]);
+      await install('commonly-bot', workspace, ada);
+      await install('commonly-summarizer', workspace, ada, 'uninstalled');
+      await memory('commonly-bot');
+      await memory('commonly-summarizer');
+      await deletedEarlier(ada);
+
+      const plan = await planBackfill();
+
+      expect(plan.agents.goes + plan.agents.stays + plan.agents.unclear).toBe(1);
+    });
+
     test('a default bot with no instance on it still dates the identity', async () => {
       const ada = await person();
       await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() - DAY)]);
@@ -360,12 +426,80 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
     });
   });
 
-  describe('the export', () => {
-    const planWith = async () => {
+  describe('the apply', () => {
+    const SETTLE = soloPodSettle.ms;
+    // F718's delete checks a pod twice, a wait apart; every case here but the
+    // ones that say so runs with no wait, so one --apply checks and deletes.
+    beforeEach(() => { soloPodSettle.ms = 0; });
+    afterEach(() => { soloPodSettle.ms = SETTLE; });
+    const backupDirIn = () => {
+      const backupDir = path.join(dir, 'backups');
+      fs.mkdirSync(backupDir, { mode: 0o700 });
+      return backupDir;
+    };
+    const copiesIn = (backupDir) => fs.readdirSync(backupDir).map((name) => ({
+      name,
+      // eslint-disable-next-line no-bitwise
+      mode: fs.statSync(path.join(backupDir, name)).mode & 0o777,
+      text: fs.readFileSync(path.join(backupDir, name), 'utf8'),
+    }));
+    const frozen = async () => {
+      const plan = await planBackfill();
+      const planPath = path.join(dir, 'plan.json');
+      fs.writeFileSync(planPath, JSON.stringify(plan), { mode: 0o600 });
+      return { plan, planPath, backupDir: backupDirIn() };
+    };
+    const ready = async () => {
       const ada = await person();
       const scout = await agent();
       const workspace = await pod(ada, [ada, scout]);
-      await say(workspace, ada, 'my note');
+      await say(workspace, ada);
+      await deletedEarlier(ada);
+      return { ...(await frozen()), workspace, ada, scout };
+    };
+
+    test('refuses without a backup directory readable by its owner alone', async () => {
+      const { plan, backupDir } = await ready();
+      expect(applyRefusal(plan, undefined)).toMatch(/no backup directory/);
+      expect(applyRefusal(plan, path.join(dir, 'missing'))).toMatch(/no backup directory/);
+      const file = path.join(dir, 'a-file');
+      fs.writeFileSync(file, '', { mode: 0o600 });
+      expect(applyRefusal(plan, file)).toMatch(/not a directory/);
+      expect(applyRefusal({ kind: 'other' }, backupDir)).toMatch(/not a dry run plan/);
+      fs.chmodSync(backupDir, 0o755);
+      expect(applyRefusal(plan, backupDir)).toMatch(/open to others/);
+      fs.chmodSync(backupDir, 0o500);
+      expect(applyRefusal(plan, backupDir)).toMatch(/not writable/);
+      fs.chmodSync(backupDir, 0o700);
+      expect(applyRefusal(plan, backupDir)).toBeNull();
+    });
+
+    test('an apply that is refused deletes nothing', async () => {
+      const { planPath, workspace } = await ready();
+      await expect(runBackfill({ apply: true, planPath, backupDir: path.join(dir, 'none') }))
+        .rejects.toThrow(/refusing to apply/);
+      await expect(runBackfill({ apply: true })).rejects.toThrow(/--plan/);
+      expect(await exists(workspace)).toBe(true);
+    });
+
+    test('no step runs without PostgreSQL: no plan, no copy, no delete', async () => {
+      const { planPath, backupDir, workspace } = await ready();
+      const pool = dbPg.pool;
+      dbPg.pool = null;
+      try {
+        const out = path.join(dir, 'plan-without-pg.json');
+        await expect(runBackfill({ apply: false, outPath: out })).rejects.toThrow(/PostgreSQL is required/);
+        expect(fs.existsSync(out)).toBe(false);
+        await expect(runBackfill({ apply: true, planPath, backupDir })).rejects.toThrow(/PostgreSQL is required/);
+      } finally {
+        dbPg.pool = pool;
+      }
+      expect(await exists(workspace)).toBe(true);
+      expect(fs.readdirSync(backupDir)).toEqual([]);
+    });
+
+    test('deletes each planned pod from both stores, copying its rows first, without any credential', async () => {
+      const { planPath, backupDir, workspace, ada } = await ready();
       await Announcement.collection.insertOne({ podId: workspace._id, createdBy: ada._id, title: 'Mine' });
       await Integration.collection.insertOne({
         podId: workspace._id, type: 'discord', config: { botToken: 'live-secret-bot-token' },
@@ -377,92 +511,73 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
         config: { webhookSecret: 'live-webhook-secret' },
         runtimeTokens: [{ tokenHash: 'live-rt-hash' }],
       });
-      await deletedEarlier(ada);
-      return { plan: await planBackfill(), workspace };
-    };
-
-    test('copies every row the delete removes, without any credential, for its owner alone', async () => {
-      const { plan, workspace } = await planWith();
-      const out = path.join(dir, 'backup.json');
-
-      expect(await exportPlan(plan, out)).toBe(1);
-
-      // eslint-disable-next-line no-bitwise
-      expect(fs.statSync(out).mode & 0o777).toBe(0o600);
-      const text = fs.readFileSync(out, 'utf8');
-      const [copy] = JSON.parse(text).pods;
-      expect(copy.podId).toBe(String(workspace._id));
-      expect(copy.mongo.Pod).toHaveLength(1);
-      expect(copy.pg.messages.map((row) => row.content)).toEqual(['my note']);
-      expect(copy.mongo.Integration).toHaveLength(1);
-      expect(copy.mongo.Announcement).toHaveLength(1);
-      expect(copy.mongo.AgentInstallation).toHaveLength(1);
-      ['live-secret-bot-token', 'live-ingest-hash', 'live-webhook-secret', 'live-rt-hash']
-        .forEach((secret) => expect(text).not.toContain(secret));
-    });
-
-    test('never writes over an existing file', async () => {
-      const { plan } = await planWith();
-      const out = path.join(dir, 'backup.json');
-      fs.writeFileSync(out, 'earlier backup', { mode: 0o600 });
-
-      await expect(exportPlan(plan, out)).rejects.toThrow(/EEXIST/);
-      expect(fs.readFileSync(out, 'utf8')).toBe('earlier backup');
-    });
-  });
-
-  describe('the apply', () => {
-    const SETTLE = soloPodSettle.ms;
-    // F718's delete checks a pod twice, a wait apart; every case here but the
-    // last runs with no wait, so one --apply checks and deletes.
-    beforeEach(() => { soloPodSettle.ms = 0; });
-    afterEach(() => { soloPodSettle.ms = SETTLE; });
-    const ready = async () => {
-      const ada = await person();
-      const scout = await agent();
-      const workspace = await pod(ada, [ada, scout]);
-      await say(workspace, ada);
-      await deletedEarlier(ada);
-      const plan = await planBackfill();
-      const planPath = path.join(dir, 'plan.json');
-      fs.writeFileSync(planPath, JSON.stringify(plan), { mode: 0o600 });
-      const exportPath = path.join(dir, 'backup.json');
-      await exportPlan(plan, exportPath);
-      return { plan, planPath, exportPath, workspace, ada };
-    };
-
-    test('refuses without an export of this plan, readable by its owner alone, covering every pod', async () => {
-      const { plan, exportPath } = await ready();
-      expect(applyRefusal(plan, undefined)).toMatch(/no export/);
-      expect(applyRefusal(plan, path.join(dir, 'missing.json'))).toMatch(/no export/);
-      expect(applyRefusal({ ...plan, createdAt: new Date(0).toISOString() }, exportPath)).toMatch(/different plan/);
-      expect(applyRefusal({ ...plan, planned: [...plan.planned, { podId: 'x', personId: 'y' }] }, exportPath))
-        .toMatch(/missing a planned pod/);
-      expect(applyRefusal({ kind: 'other' }, exportPath)).toMatch(/not a dry run plan/);
-      fs.chmodSync(exportPath, 0o644);
-      expect(applyRefusal(plan, exportPath)).toMatch(/readable by others/);
-      fs.chmodSync(exportPath, 0o600);
-      expect(applyRefusal(plan, exportPath)).toBeNull();
-    });
-
-    test('an apply that is refused deletes nothing', async () => {
-      const { planPath, workspace } = await ready();
-      await expect(runBackfill({ apply: true, planPath, exportPath: path.join(dir, 'none.json') }))
-        .rejects.toThrow(/refusing to apply/);
-      await expect(runBackfill({ apply: true })).rejects.toThrow(/--plan/);
-      expect(await exists(workspace)).toBe(true);
-    });
-
-    test('deletes each planned pod from both stores and reports deleted = planned', async () => {
-      const { planPath, exportPath, workspace } = await ready();
       jest.spyOn(console, 'log').mockImplementation(() => {});
 
-      const report = await runBackfill({ apply: true, planPath, exportPath });
+      const report = await runBackfill({ apply: true, planPath, backupDir });
 
-      expect(report).toEqual({ planned: 1, deleted: 1, kept: 0, waiting: 0, alreadyGone: 0, failed: 0 });
+      expect(report).toEqual({
+        planned: 1, deleted: 1, kept: 0, waiting: 0, alreadyGone: 0, failed: 0, backups: 1,
+      });
       expect(await exists(workspace)).toBe(false);
       expect(await pgCount('SELECT 1 FROM messages WHERE pod_id = $1', workspace)).toBe(0);
       expect(await pgCount('SELECT 1 FROM pods WHERE id = $1', workspace)).toBe(0);
+      const [copy, ...more] = copiesIn(backupDir);
+      expect(more).toEqual([]);
+      expect(copy.mode).toBe(0o600);
+      const body = JSON.parse(copy.text);
+      expect(body).toMatchObject({ kind: 'solo-pod-backfill-backup', podId: String(workspace._id) });
+      expect(body.mongo.Pod).toHaveLength(1);
+      expect(body.pg.messages.map((row) => row.content)).toEqual(['hello']);
+      expect(body.pg.pods).toHaveLength(1);
+      expect(body.mongo.Integration).toHaveLength(1);
+      expect(body.mongo.Announcement).toHaveLength(1);
+      expect(body.mongo.AgentInstallation).toHaveLength(1);
+      ['live-secret-bot-token', 'live-ingest-hash', 'live-webhook-secret', 'live-rt-hash']
+        .forEach((secret) => expect(copy.text).not.toContain(secret));
+    });
+
+    test('a row an agent writes after the pod closed is in the copy, because the copy is taken at the delete', async () => {
+      // The plan, and the first --apply's close, come before this write. An
+      // agent's post isn't fenced by the close, and doesn't make the pod shared.
+      soloPodSettle.ms = SETTLE;
+      const { planPath, backupDir, workspace, scout } = await ready();
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+      expect(await runBackfill({ apply: true, planPath, backupDir }))
+        .toMatchObject({ waiting: 1, deleted: 0, backups: 0 });
+      expect(fs.readdirSync(backupDir)).toEqual([]);
+      await say(workspace, scout, 'written during the wait');
+      await Pod.updateOne({ _id: workspace._id },
+        { $set: { 'soloCheck.at': new Date(Date.now() - SETTLE - 1000) } }, { timestamps: false });
+
+      expect(await runBackfill({ apply: true, planPath, backupDir }))
+        .toMatchObject({ deleted: 1, backups: 1 });
+
+      expect(await exists(workspace)).toBe(false);
+      const [copy] = copiesIn(backupDir);
+      expect(JSON.parse(copy.text).pg.messages.map((row) => row.content).sort())
+        .toEqual(['hello', 'written during the wait']);
+    });
+
+    test('a pod whose copy can\'t be written isn\'t deleted, and the next run copies and deletes it', async () => {
+      const { planPath, backupDir, workspace } = await ready();
+      const realOpen = fs.openSync;
+      jest.spyOn(fs, 'openSync').mockImplementation((file, ...rest) => {
+        if (String(file).startsWith(backupDir)) throw new Error('disk full');
+        return realOpen(file, ...rest);
+      });
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      await expect(runBackfill({ apply: true, planPath, backupDir })).rejects.toThrow(/1 pod\(s\) failed/);
+
+      expect(log.mock.calls.flat().join('\n')).toContain(`${workspace._id} failed: disk full`);
+      expect(await exists(workspace)).toBe(true);
+      expect(await pgCount('SELECT 1 FROM messages WHERE pod_id = $1', workspace)).toBe(1);
+      jest.restoreAllMocks();
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+      expect(await runBackfill({ apply: true, planPath, backupDir }))
+        .toMatchObject({ deleted: 1, failed: 0, backups: 1 });
+      expect(await exists(workspace)).toBe(false);
+      expect(copiesIn(backupDir)).toHaveLength(1);
     });
 
     test('a pod someone else wrote in since the dry run is kept; one already gone is counted as gone', async () => {
@@ -470,20 +585,27 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       const bob = await person();
       const first = await pod(ada, [ada]);
       const second = await pod(ada, [ada]);
+      await say(second, ada, 'left behind');
       await deletedEarlier(ada);
-      const plan = await planBackfill();
-      const planPath = path.join(dir, 'plan.json');
-      fs.writeFileSync(planPath, JSON.stringify(plan), { mode: 0o600 });
-      const exportPath = path.join(dir, 'backup.json');
-      await exportPlan(plan, exportPath);
+      const { planPath, backupDir } = await frozen();
       await say(first, bob);
       await Pod.deleteOne({ _id: second._id });
       jest.spyOn(console, 'log').mockImplementation(() => {});
 
-      const report = await runBackfill({ apply: true, planPath, exportPath });
+      const report = await runBackfill({ apply: true, planPath, backupDir });
 
-      expect(report).toEqual({ planned: 2, deleted: 0, kept: 1, waiting: 0, alreadyGone: 1, failed: 0 });
+      expect(report).toEqual({
+        planned: 2, deleted: 0, kept: 1, waiting: 0, alreadyGone: 1, failed: 0, backups: 1,
+      });
       expect(await exists(first)).toBe(true);
+      // The gone pod's leftovers are copied before they're swept; the kept pod isn't copied.
+      const [copy, ...more] = copiesIn(backupDir);
+      expect(more).toEqual([]);
+      const body = JSON.parse(copy.text);
+      expect(body.podId).toBe(String(second._id));
+      expect(body.mongo.Pod).toEqual([]);
+      expect(body.pg.messages.map((row) => row.content)).toEqual(['left behind']);
+      expect(await pgCount('SELECT 1 FROM messages WHERE pod_id = $1', second)).toBe(0);
     });
 
     test('a pod whose delete fails is reported, the rest still go, and the run fails for a retry', async () => {
@@ -491,11 +613,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       const first = await pod(ada, [ada]);
       const second = await pod(ada, [ada]);
       await deletedEarlier(ada);
-      const plan = await planBackfill();
-      const planPath = path.join(dir, 'plan.json');
-      fs.writeFileSync(planPath, JSON.stringify(plan), { mode: 0o600 });
-      const exportPath = path.join(dir, 'backup.json');
-      await exportPlan(plan, exportPath);
+      const { planPath, backupDir } = await frozen();
       const realDeleteOne = Pod.deleteOne.bind(Pod);
       let failedOnce = false;
       jest.spyOn(Pod, 'deleteOne').mockImplementation((filter, ...rest) => {
@@ -507,30 +625,33 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       });
       const log = jest.spyOn(console, 'log').mockImplementation(() => {});
 
-      await expect(runBackfill({ apply: true, planPath, exportPath })).rejects.toThrow(/1 pod\(s\) failed/);
+      await expect(runBackfill({ apply: true, planPath, backupDir })).rejects.toThrow(/1 pod\(s\) failed/);
 
       expect(log.mock.calls.flat().join('\n')).toContain(`${first._id} failed`);
       expect(await exists(second)).toBe(false);
       jest.restoreAllMocks();
       jest.spyOn(console, 'log').mockImplementation(() => {});
-      expect(await runBackfill({ apply: true, planPath, exportPath }))
-        .toEqual({ planned: 2, deleted: 1, kept: 0, waiting: 0, alreadyGone: 1, failed: 0 });
+      // The retry copies the first pod again (a new file), and the second has nothing left to copy.
+      expect(await runBackfill({ apply: true, planPath, backupDir }))
+        .toEqual({ planned: 2, deleted: 1, kept: 0, waiting: 0, alreadyGone: 1, failed: 0, backups: 1 });
+      expect(copiesIn(backupDir).map((copy) => JSON.parse(copy.text).podId).sort())
+        .toEqual([String(first._id), String(first._id), String(second._id)].sort());
     });
 
     test('with the real wait, the first --apply marks the pods and a run after the wait deletes them', async () => {
       soloPodSettle.ms = SETTLE;
-      const { planPath, exportPath, workspace } = await ready();
+      const { planPath, backupDir, workspace } = await ready();
       const log = jest.spyOn(console, 'log').mockImplementation(() => {});
 
-      expect(await runBackfill({ apply: true, planPath, exportPath }))
-        .toEqual({ planned: 1, deleted: 0, kept: 0, waiting: 1, alreadyGone: 0, failed: 0 });
+      expect(await runBackfill({ apply: true, planPath, backupDir }))
+        .toEqual({ planned: 1, deleted: 0, kept: 0, waiting: 1, alreadyGone: 0, failed: 0, backups: 0 });
       expect(await exists(workspace)).toBe(true);
       expect(log.mock.calls.flat().join('\n')).toMatch(/1 pod\(s\) waiting: run the same --apply again after \d{4}-/);
       await Pod.updateOne({ _id: workspace._id },
         { $set: { 'soloCheck.at': new Date(Date.now() - SETTLE - 1000) } }, { timestamps: false });
 
-      expect(await runBackfill({ apply: true, planPath, exportPath }))
-        .toEqual({ planned: 1, deleted: 1, kept: 0, waiting: 0, alreadyGone: 0, failed: 0 });
+      expect(await runBackfill({ apply: true, planPath, backupDir }))
+        .toEqual({ planned: 1, deleted: 1, kept: 0, waiting: 0, alreadyGone: 0, failed: 0, backups: 1 });
       expect(await exists(workspace)).toBe(false);
     });
   });

@@ -228,9 +228,11 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   shared memberships were already removed. A dry run counts solo, shared and
   unclear (each with its `because`), counts the solo pods holding an
   agent-made asset that changed after it was made (see the old-edit bound
-  below), and freezes the solo set. An export copies
-  every row the delete would remove, without credentials. An apply needs an
-  export of the same plan. Steps and gates are in the
+  below), and freezes the solo set. An apply deletes the set, and copies each
+  pod's rows, without credentials, to an owner-only backup directory right
+  before they go (`deleteSoloPod`'s `beforeDelete`, inside the close, after
+  the final scan), so the copy holds what the delete removes. Every step
+  needs Postgres. Steps and gates are in the
   [runbook](../runbooks/solo-pod-backfill.md).
 - **The installer ledger (F722).** Agent memory (ADR-003) is one record per
   identity, so it can't go with a person unless we can tell that the agent only
@@ -243,7 +245,11 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   Every install path writes it before its install write: `install()` and
   `upsert()`, the Claude Code session attach, signup's guide, persona hire,
   both approval installs and both seeds. A ledger write that fails fails the
-  install. `agentInstallerLedger.test.js` fails on a new production write that
+  install. A DM pod is made before its agents' rows, so there the open answers
+  `503 dm_provisioning_incomplete` instead of returning a DM the agent can't
+  post in, and the next open of that agent-room or agent-dm writes any row
+  that's missing (`DMService.ensureRoomRow`, `writeAgentDmRows`); an open with
+  every row in place only reads. `agentInstallerLedger.test.js` fails on a new production write that
   creates or brings back an install row without a ledger call before it. Names
   and instances are stored lowercased. An install made by a replica still on
   the old image during the deploy that adds the ledger has no ledger row; its
@@ -252,8 +258,9 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   when all three hold. The ledger covers the identity's whole life (its memory,
   install rows and bot users all postdate `agent_installers_since`). The ledger
   and every install row name only the leaving person. And every pod its memory
-  is tied to passes the solo test: the pods its memory entries name, and every
-  pod an install row names. Someone else involved means `stays`, and anything
+  is tied to passes the solo test: the pods its memory entries name (in every
+  envelope under any of the identity's names, since an alias and its canonical
+  name can each hold one), and every pod an install row names. Someone else involved means `stays`, and anything
   it can't check means `unclear`. Both keep the memory. Today the rule only
   feeds the backfill's dry-run count. Account deletion still keeps every
   agent's identity and memory.

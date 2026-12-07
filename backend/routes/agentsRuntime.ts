@@ -201,6 +201,7 @@ const HandBackService = require('../services/handBackService');
 const HandBackRepository = require('../repositories/handBackRepository');
 const DMService = require('../services/dmService');
 const { isHostedRoomRefusal } = require('../services/hostedRoomRefusal');
+const { isDmProvisioningIncomplete } = require('../services/dmProvisioning');
 const ChatSummarizerService = require('../services/chatSummarizerService');
 const AgentMentionService = require('../services/agentMentionService');
 
@@ -1647,6 +1648,10 @@ router.post('/room', phase4RateLimit, dualAuth, async (req: any, res: any) => {
     if (isHostedRoomRefusal(error)) {
       return res.status(error.status).json({ message: error.message, code: error.code });
     }
+    // F722: the room is there but the agent's row isn't yet; opening it again finishes it.
+    if (isDmProvisioningIncomplete(error)) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     logOutboundFailure('Error creating/fetching agent room:', error);
     return res.status(500).json({ message: 'Failed to create/fetch agent room' });
   }
@@ -1857,6 +1862,10 @@ router.post('/agent-dm', phase4RateLimit, agentRuntimeAuth, async (req: any, res
 
     return res.json({ room, autoJoined: false });
   } catch (error: any) {
+    // F722: the DM is there but a member's row isn't yet; opening it again finishes it.
+    if (isDmProvisioningIncomplete(error)) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     logOutboundFailure('Error creating/fetching agent-dm:', error);
     return res.status(500).json({ message: 'Failed to create/fetch agent-dm' });
   }

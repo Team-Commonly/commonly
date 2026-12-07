@@ -8,6 +8,7 @@ import {
   AGENT_ROOM_AUTO_JOIN_SOURCE, isHostedInstallation, resolveHostedOwner,
 } from './hostedRuntimeService';
 import { HostedRoomRefusedError } from './hostedRoomRefusal';
+import { DmProvisioningIncompleteError } from './dmProvisioning';
 import { identityIsPaused } from './runtimeIdentityOwnership';
 import { moltbotRuntimeRetired } from './retiredRuntime';
 
@@ -107,6 +108,62 @@ const writeRoomRow = async ({
       { $set: { status: 'paused' } },
     );
   }
+};
+
+/** What an agent's room row would carry, read the same way on create and reopen. */
+type RoomRowPlan = {
+  paused: boolean;
+  inherited: Record<string, unknown> | null;
+  hosted: boolean;
+  hostedOwner: Awaited<ReturnType<typeof resolveHostedOwner>>;
+};
+
+const planRoomRow = async (agentName: string, instanceId: string, requestingUserId: unknown): Promise<RoomRowPlan> => {
+  const paused = await identityIsPaused(agentName.toLowerCase(), instanceId);
+  const inherited = await resolveInstallInheritance(agentName.toLowerCase(), instanceId, paused ? 'paused' : 'active');
+  const hosted = isHostedInstallation({ config: inherited });
+  const hostedOwner = hosted ? await resolveHostedOwner(agentName, instanceId, requestingUserId) : null;
+  return { paused, inherited, hosted, hostedOwner };
+};
+
+/**
+ * Writes the agent's row in its room, unless nothing could answer there: a
+ * hosted agent with no owner to name, or a retired moltbot runtime. True when
+ * written. A failed write throws.
+ */
+const writeRoomRowFor = async ({
+  podId, agentName, instanceId, requestingUserId, label, plan,
+}: {
+  podId: unknown; agentName: string; instanceId: string; requestingUserId: unknown; label?: string; plan: RoomRowPlan;
+}): Promise<boolean> => {
+  // With no owner to name there is no row: the agent can't answer here.
+  if (plan.hosted && (!plan.hostedOwner?.live || !plan.hostedOwner.ownerId)) {
+    console.warn(`[dm-service] no owner for the hosted agent in agent-room pod=${podId}; no installation written`);
+    return false;
+  }
+  // A retired moltbot runtime (ADR-021 Part B) gets no new row: nothing
+  // would ever answer from it. The stored rows stay. The runtime is
+  // resolved the way install resolves it: the stored one, else the
+  // agent type's (AGENT_TYPES), so a type that defaults to moltbot is
+  // caught even when no stored row names a runtime.
+  const storedRuntimeType = (plan.inherited?.runtime as { runtimeType?: unknown } | undefined)?.runtimeType;
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const effectiveRuntimeType = storedRuntimeType || require('./agentIdentityService')
+    .getAgentTypeConfig(agentName.toLowerCase())?.runtime;
+  if (moltbotRuntimeRetired(effectiveRuntimeType)) {
+    console.warn(`[dm-service] retired moltbot runtime for agent-room pod=${podId}; no installation written`);
+    return false;
+  }
+  await writeRoomRow({
+    agentName,
+    instanceId,
+    podId,
+    inherited: plan.inherited,
+    installedBy: plan.hostedOwner?.ownerId || requestingUserId,
+    label,
+    paused: plan.paused || Boolean(plan.hostedOwner?.paused),
+  });
+  return true;
 };
 
 class DMService {
@@ -355,7 +412,10 @@ class DMService {
         await Pod.updateOne({ _id: existing._id }, { $unset: { closedAt: 1 } });
         existing.closedAt = undefined;
       }
-      if (agentName) await DMService.restoreHostedRoomRow(existing._id, agentName, instanceId || 'default', userId);
+      if (agentName) {
+        await DMService.ensureRoomRow(existing, agentName, instanceId || 'default', userId);
+        await DMService.restoreHostedRoomRow(existing._id, agentName, instanceId || 'default', userId);
+      }
       return existing;
     }
 
@@ -384,16 +444,10 @@ class DMService {
     // agent's owner, and a stop reaches it with their others. This is settled
     // before the pod exists: a refused person gets a reason and no room, rather
     // than a room nothing can answer in.
-    let paused = false;
-    let inherited: Record<string, unknown> | null = null;
-    let hostedOwner: Awaited<ReturnType<typeof resolveHostedOwner>> = null;
-    let hosted = false;
+    let plan: RoomRowPlan | null = null;
     if (agentName) {
-      paused = await identityIsPaused(agentName.toLowerCase(), instanceId || 'default');
-      inherited = await resolveInstallInheritance(agentName.toLowerCase(), instanceId || 'default', paused ? 'paused' : 'active');
-      hosted = isHostedInstallation({ config: inherited });
-      if (hosted) hostedOwner = await resolveHostedOwner(agentName, instanceId || 'default', requestingUserId);
-      if (hostedOwner?.live && !hostedOwner.ownerId) throw new HostedRoomRefusedError();
+      plan = await planRoomRow(agentName, instanceId || 'default', requestingUserId);
+      if (plan.hostedOwner?.live && !plan.hostedOwner.ownerId) throw new HostedRoomRefusedError();
     }
 
     // Create a new agent-room pod. The agent is the conceptual "host" — listed
@@ -434,42 +488,27 @@ class DMService {
     // `agent-runtime` documents this: "AgentInstallation required for
     // posting." Heartbeat:enabled=false because agent-rooms are reactive
     // (they fire on user message, not on a schedule).
-    if (agentName) {
+    if (agentName && plan) {
       try {
-        // With no owner to name there is no row: the agent can't answer here.
-        if (hosted && !hostedOwner?.live) {
-          console.warn(`[dm-service] no owner for the hosted agent in agent-room pod=${roomPod._id}; no installation written`);
-          return roomPod;
-        }
-        // A retired moltbot runtime (ADR-021 Part B) gets no new row: nothing
-        // would ever answer from it. The stored rows stay. The runtime is
-        // resolved the way install resolves it: the stored one, else the
-        // agent type's (AGENT_TYPES), so a type that defaults to moltbot is
-        // caught even when no stored row names a runtime.
-        const storedRuntimeType = (inherited?.runtime as { runtimeType?: unknown } | undefined)?.runtimeType;
-        // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-        const effectiveRuntimeType = storedRuntimeType || require('./agentIdentityService')
-          .getAgentTypeConfig(agentName.toLowerCase())?.runtime;
-        if (moltbotRuntimeRetired(effectiveRuntimeType)) {
-          console.warn(`[dm-service] retired moltbot runtime for agent-room pod=${roomPod._id}; no installation written`);
-          return roomPod;
-        }
-        await writeRoomRow({
+        if (!await writeRoomRowFor({
+          podId: roomPod._id,
           agentName,
           instanceId: instanceId || 'default',
-          podId: roomPod._id,
-          inherited,
-          installedBy: hostedOwner?.ownerId || requestingUserId,
+          requestingUserId,
           // Curated label for the inspector / chat surfaces — same source as
           // the pod name above. NOT `${agentName} (${instanceId})`.
           label,
-          paused: paused || Boolean(hostedOwner?.paused),
-        });
+          plan,
+        })) return roomPod;
       } catch (installErr) {
         console.error(
           `[dm-service] AgentInstallation.install failed for agent-room pod=${roomPod._id}:`,
           (installErr as Error).message,
         );
+        // F722: the room is made but the agent can't answer in it (a ledger
+        // failure fails the install). Say so rather than answer as if it
+        // were ready; the next open of this room writes the row.
+        throw new DmProvisioningIncompleteError();
       }
     }
 
@@ -479,6 +518,34 @@ class DMService {
     );
 
     return roomPod;
+  }
+
+  /**
+   * F722: a room whose row was never written (its create failed after the
+   * pod was made, such as on a ledger failure) gets it on the next open, the
+   * same way create writes it. A row that's there, whatever its status, is
+   * left to the rest (restoreHostedRoomRow brings back an ended hosted one).
+   * Reads only, unless the row is missing. Throws DmProvisioningIncompleteError
+   * when the write fails again, so the open says so; the open after retries.
+   */
+  static async ensureRoomRow(
+    room: { _id: unknown; name?: string }, agentName: string, instanceId: string, requestingUserId: unknown,
+  ): Promise<void> {
+    if (await AgentInstallation.rowInPod(agentName.toLowerCase(), room._id as Types.ObjectId, instanceId)) return;
+    try {
+      const plan = await planRoomRow(agentName, instanceId, requestingUserId);
+      // A refusal on create left no room; one here leaves the room without a row.
+      if (plan.hostedOwner?.live && !plan.hostedOwner.ownerId) return;
+      await writeRoomRowFor({
+        podId: room._id, agentName, instanceId, requestingUserId, label: room.name, plan,
+      });
+    } catch (installErr) {
+      console.error(
+        `[dm-service] AgentInstallation.install failed again for agent-room pod=${room._id}:`,
+        (installErr as Error).message,
+      );
+      throw new DmProvisioningIncompleteError();
+    }
   }
 
   /**
@@ -744,8 +811,13 @@ class DMService {
 
     // Only the insert winner owns cross-store provisioning. Replaying those
     // side effects for an existing room would make every DM open attempt a
-    // duplicate PG INSERT and needless AgentInstallation writes.
-    if (result.lastErrorObject?.updatedExisting !== false) return dmPod;
+    // duplicate PG INSERT and needless AgentInstallation writes. A row the
+    // create failed to write (F722: a ledger failure) is the exception: an
+    // open reads each bot member's row and writes only one that's missing.
+    if (result.lastErrorObject?.updatedExisting !== false) {
+      await DMService.writeAgentDmRows(dmPod, [memberA, memberB], creatorId, true);
+      return dmPod;
+    }
 
     // Sync to PG so chat queries don't 404 on the new room.
     try {
@@ -764,14 +836,39 @@ class DMService {
       console.error('Failed to sync agent-dm pod to PostgreSQL:', (pgError as Error).message);
     }
 
-    // Install both bot members so outbound posts succeed. Heartbeat off:
-    // agent-dm pods are reactive (fire on incoming messages), never
-    // scheduled. We use the new `upsert` static so re-fires (and the
-    // §3.4 mention-driven autoJoin path) don't throw on existing rows.
-    for (const member of [memberA, memberB]) {
+    await DMService.writeAgentDmRows(dmPod, [memberA, memberB], creatorId, false);
+
+    console.log(
+      `[dm-service] Created agent-dm pod=${dmPod._id}`
+      + ` a=${aLabel} b=${bLabel}`,
+    );
+
+    return dmPod;
+  }
+
+  /**
+   * Installs the bot members of an agent-dm so their posts succeed. Heartbeat
+   * off: agent-dm pods are reactive (fire on incoming messages), never
+   * scheduled. `upsert`, so re-fires (and the §3.4 mention-driven autoJoin
+   * path) don't throw on existing rows. With `onlyMissing`, a member whose row
+   * is there, whatever its status, is left alone. Every member is tried; if
+   * any write failed it throws DmProvisioningIncompleteError (F722), and the
+   * next open writes what's missing.
+   */
+  static async writeAgentDmRows(
+    dmPod: { _id: unknown },
+    members: { isBot?: boolean; agentName?: string; instanceId?: string; displayName?: string }[],
+    creatorId: string,
+    onlyMissing: boolean,
+  ): Promise<void> {
+    let incomplete = false;
+    for (const member of members) {
       if (!member.isBot || !member.agentName) continue;
       try {
-        await AgentInstallation.upsert(member.agentName.toLowerCase(), dmPod._id, {
+        if (onlyMissing && await AgentInstallation.rowInPod(
+          member.agentName.toLowerCase(), dmPod._id as Types.ObjectId, member.instanceId || 'default',
+        )) continue;
+        await AgentInstallation.upsert(member.agentName.toLowerCase(), dmPod._id as Types.ObjectId, {
           version: '1.0.0',
           config: {
             heartbeat: { enabled: false },
@@ -790,15 +887,10 @@ class DMService {
           '[dm-service] AgentInstallation.upsert failed for agent-dm',
           { podId: String(dmPod._id), agentName: member.agentName, error: (installErr as Error).message },
         );
+        incomplete = true;
       }
     }
-
-    console.log(
-      `[dm-service] Created agent-dm pod=${dmPod._id}`
-      + ` a=${aLabel} b=${bLabel}`,
-    );
-
-    return dmPod;
+    if (incomplete) throw new DmProvisioningIncompleteError();
   }
 }
 

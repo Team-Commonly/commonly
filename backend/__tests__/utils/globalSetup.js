@@ -1,6 +1,7 @@
 const { MongoBinary } = require('mongodb-memory-server');
 const { MONGO_BINARY_VERSION, MONGOMS_DOWNLOAD_DIR } = require('./mongoBinaryConfig');
 const { installStreamEnvRedaction } = require('./redactEnv');
+const { applyIntegrationDbDefaults } = require('./integrationDbEnv');
 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -10,8 +11,13 @@ const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 // (services/pgBootService.ts), so tier 1 applies them once here, before the
 // first suite of the shard: an install writes the installer ledger (F722,
 // migration 0033) even when it is the shard's first suite.
-const migrateTier1Postgres = async () => {
-  if (!process.env.PG_HOST) return;
+// It applies the defaults each suite's setup.js applies, first: setup.js runs
+// only after this returns, so a run that sets just INTEGRATION_TEST (or just
+// PG_HOST) would otherwise skip the migrations, or connect with pg's own
+// defaults, which a password-protected database refuses. The workers inherit
+// the values set here.
+const migrateTier1Postgres = async (env = process.env) => {
+  applyIntegrationDbDefaults(env);
   // eslint-disable-next-line global-require
   require('ts-node').register({ transpileOnly: true });
   // eslint-disable-next-line global-require
@@ -19,11 +25,11 @@ const migrateTier1Postgres = async () => {
   // eslint-disable-next-line global-require
   const { Pool } = require('pg');
   const pool = new Pool({
-    host: process.env.PG_HOST,
-    port: Number(process.env.PG_PORT || 5432),
-    database: process.env.PG_DATABASE,
-    user: process.env.PG_USER,
-    password: process.env.PG_PASSWORD,
+    host: env.PG_HOST,
+    port: Number(env.PG_PORT),
+    database: env.PG_DATABASE,
+    user: env.PG_USER,
+    password: env.PG_PASSWORD,
     ssl: false,
   });
   try {
@@ -41,7 +47,7 @@ const migrateTier1Postgres = async () => {
 // per-file MongoMemoryServer.create() calls in parallel workers all reuse the
 // cached binary and never race the download lock — the root cause of the flaky
 // "Cannot unlock file ... .lock" failures in CI.
-module.exports = async () => {
+const globalSetup = async () => {
   // Redact secret env values from this (main) process's stdout/stderr before
   // anything else runs. Jest's failure diff and forwarded console output are
   // printed here, below setup.js's per-worker console mock, so this is the hook
@@ -106,3 +112,7 @@ module.exports = async () => {
 
   throw lastError;
 };
+
+module.exports = globalSetup;
+// For its test: the tier-1 migration pass on its own.
+module.exports.migrateTier1Postgres = migrateTier1Postgres;

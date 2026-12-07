@@ -79,12 +79,15 @@ export const memoryVerdict = async (
   const blockers: Blocker[] = [];
   const block = (kind: Blocker) => { if (!blockers.includes(kind)) blockers.push(kind); };
 
-  const [ledger, memory, rows, bots] = await Promise.all([
+  // Every envelope under any of the identity's names: an alias and its
+  // canonical name can each hold one (runtime writes keep the name they were
+  // given), and each can name pods the other doesn't.
+  const [ledger, memories, rows, bots] = await Promise.all([
     installersOf(names, instanceId),
-    AgentMemory.findOne({ agentName: { $in: names }, ...instanceFilter(instanceId) })
+    AgentMemory.find({ agentName: { $in: names }, ...instanceFilter(instanceId) })
       .collation(IDENTITY_COLLATION)
       .select('createdAt sections.system_exchanges.entries.surfacePodId sections.cycles.entries.podId')
-      .lean() as Promise<MemoryRow | null>,
+      .lean() as Promise<MemoryRow[]>,
     AgentInstallation.find({ agentName: { $in: names }, ...instanceFilter(instanceId) })
       .collation(IDENTITY_COLLATION).select('podId installedBy createdAt').lean() as Promise<
         { podId?: unknown; installedBy?: unknown; createdAt?: unknown }[]>,
@@ -98,7 +101,10 @@ export const memoryVerdict = async (
   if (!ledger || !ledger.since) {
     block('ledger unavailable');
   } else {
-    const born = [memory?.createdAt, ...rows.map((row) => row.createdAt), ...bots.map((bot) => bot.createdAt)]
+    const born = [
+      ...memories.map((memory) => memory.createdAt), ...rows.map((row) => row.createdAt),
+      ...bots.map((bot) => bot.createdAt),
+    ]
       .map(timeOf).filter((at) => !Number.isNaN(at));
     // An identity with no date at all can't be shown to postdate the ledger.
     const before = !born.length || Math.min(...born) < ledger.since.getTime();
@@ -111,11 +117,13 @@ export const memoryVerdict = async (
 
   // Every pod the memory is tied to.
   const pods = new Set<string>();
-  (memory?.sections?.system_exchanges?.entries || []).forEach((entry) => {
-    if (entry?.surfacePodId) pods.add(String(entry.surfacePodId));
-  });
-  (memory?.sections?.cycles?.entries || []).forEach((entry) => {
-    if (entry?.podId) pods.add(String(entry.podId));
+  memories.forEach((memory) => {
+    (memory?.sections?.system_exchanges?.entries || []).forEach((entry) => {
+      if (entry?.surfacePodId) pods.add(String(entry.surfacePodId));
+    });
+    (memory?.sections?.cycles?.entries || []).forEach((entry) => {
+      if (entry?.podId) pods.add(String(entry.podId));
+    });
   });
   rows.forEach((row) => { if (row.podId) pods.add(String(row.podId)); });
   for (const podId of pods) {
@@ -140,10 +148,16 @@ export const identitiesWithMemoryInstalledBy = async (personId: string): Promise
   const rows = await AgentInstallation.find({ installedBy: personId }).select('agentName instanceId').lean() as
     { agentName?: string; instanceId?: string | null }[];
   const fromLedger = await identitiesInstalledBy(personId);
+  // One entry per identity: a legacy alias (commonly-summarizer) and its
+  // canonical name (commonly-bot) are the same agent, so they key alike.
+  // Different instances stay apart.
   const found = new Map<string, AgentIdentity>();
   [...rows, ...fromLedger].forEach((row) => {
     if (!row.agentName) return;
-    const identity = { agentName: String(row.agentName).toLowerCase(), instanceId: row.instanceId || 'default' };
+    const identity = {
+      agentName: AgentIdentityService.resolveAgentType(String(row.agentName)) as string,
+      instanceId: row.instanceId || 'default',
+    };
     found.set(`${identity.agentName}:${identity.instanceId.toLowerCase()}`, identity);
   });
   const withMemory: AgentIdentity[] = [];

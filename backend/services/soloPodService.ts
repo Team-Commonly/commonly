@@ -287,6 +287,18 @@ export class SoloPodChangedError extends Error {
 /** What deleteSoloPod did: deleted it, kept it (shared or unclear), or it's waiting to be checked again. */
 export type SoloPodOutcome = 'deleted' | 'kept' | 'waiting';
 
+export type DeleteSoloPodOptions = {
+  /**
+   * Runs when the pod's rows are about to go: inside the close, after the
+   * final scan, right before the delete; and, for a pod already gone, before
+   * its leftovers go. A caller copies the rows here (the F719 backfill's
+   * backup), so the copy holds what the delete removes, not what the pod held
+   * when a plan was made. A throw stops the delete and leaves the pod closed,
+   * so the next pass deletes it without waiting again.
+   */
+  beforeDelete?: () => Promise<void>;
+};
+
 /**
  * Deletes one pod from a person's list, if it's still theirs alone. 'deleted'
  * and 'kept' mean there's nothing left to do; 'waiting' means call again on a
@@ -315,8 +327,11 @@ export type SoloPodOutcome = 'deleted' | 'kept' | 'waiting';
  * - The rest is keyed to the pod's id and runs after, every part required. A
  *   part that fails throws, and the retry finds the record gone and runs the
  *   rest again. So does a pod someone else deleted; every step is idempotent.
+ * - options.beforeDelete runs right before the rows go (see its type).
  */
-export const deleteSoloPod = async (podId: string, personId: string): Promise<SoloPodOutcome> => {
+export const deleteSoloPod = async (
+  podId: string, personId: string, options: DeleteSoloPodOptions = {},
+): Promise<SoloPodOutcome> => {
   const pod = await Pod.findById(podId).select(POD_FIELDS).lean() as PodRow | null;
   if (pod) {
     // Taken before the scan: the wait has to be over before the final scan starts.
@@ -368,6 +383,8 @@ export const deleteSoloPod = async (podId: string, personId: string): Promise<So
         { timestamps: false });
       return 'kept';
     }
+    // Inside the close, after the final scan: what's here now is what goes.
+    if (options.beforeDelete) await options.beforeDelete();
     const result = await Pod.deleteOne({
       _id: podId,
       members: Array.isArray(pod.members) ? pod.members : { $exists: false },
@@ -384,6 +401,10 @@ export const deleteSoloPod = async (podId: string, personId: string): Promise<So
         { $unset: { 'soloCheck.closing': 1, 'soloCheck.closingToken': 1 } }, { timestamps: false });
       throw new SoloPodChangedError();
     }
+  } else if (options.beforeDelete) {
+    // Gone already (another delete, or this one's record went and a later
+    // part failed): what it left behind goes next.
+    await options.beforeDelete();
   }
   await deletePodLeftovers(podId);
   await deletePodCascade(podId, { requireAll: true });
