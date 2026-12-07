@@ -1,11 +1,12 @@
 /**
- * F738: a seat the daemon started stops when that daemon is gone. The watch
- * is armed only for the daemon's own child, and fires once. With real
+ * F738: a seat the daemon started stops when that daemon is gone. The seat
+ * claims the variable (and removes it, so nothing below inherits it), and the
+ * watch checks at once, then on each interval, and fires once. With real
  * processes, around a real `agent run`: daemon-parent.process.test.mjs.
  */
 import { jest } from '@jest/globals';
 import {
-  DAEMON_PID_ENV, DAEMON_WATCH_INTERVAL_MS, seatChildEnv, watchDaemonParent,
+  DAEMON_PID_ENV, DAEMON_WATCH_INTERVAL_MS, claimDaemonParent, seatChildEnv, watchDaemonParent,
 } from '../src/lib/daemon-parent.js';
 
 const harness = ({ ppid = 4242, platform = 'darwin', alive = () => true } = {}) => {
@@ -30,21 +31,37 @@ test('the daemon starts each seat as managed, naming itself', () => {
   });
 });
 
-describe('watchDaemonParent (F738)', () => {
-  test('is not armed without the variable, or when it names a process other than this one\'s parent', () => {
-    for (const env of [{}, { [DAEMON_PID_ENV]: '' }, { [DAEMON_PID_ENV]: 'abc' }, { [DAEMON_PID_ENV]: '1' },
-      { [DAEMON_PID_ENV]: '0' }, { [DAEMON_PID_ENV]: '777' }]) {
-      const { state, deps } = harness();
-      expect(watchDaemonParent({ env, onGone: jest.fn(), deps })).toBeNull();
-      expect(state.tick).toBeNull();
+describe('claimDaemonParent (F738)', () => {
+  test('returns the daemon pid and takes the variable out, so no child inherits it', () => {
+    const env = { HOME: '/h', [DAEMON_PID_ENV]: '4242' };
+    expect(claimDaemonParent(env)).toBe(4242);
+    expect(env).toEqual({ HOME: '/h' });
+    expect(claimDaemonParent(env)).toBeNull();
+  });
+
+  test('a run nothing started, or a malformed value, has no daemon (and the value is still removed)', () => {
+    expect(claimDaemonParent({})).toBeNull();
+    for (const raw of ['', 'abc', '0', '-3', '12.5']) {
+      const env = { [DAEMON_PID_ENV]: raw };
+      expect(claimDaemonParent(env)).toBeNull();
+      expect(env).toEqual({});
     }
+  });
+});
+
+describe('watchDaemonParent (F738)', () => {
+  test('nothing to watch without a daemon', () => {
+    const { state, deps } = harness();
+    expect(watchDaemonParent({ daemonPid: null, onGone: jest.fn(), deps })).toBeNull();
+    expect(state.tick).toBeNull();
   });
 
   test('on POSIX it fires once when this process is re-parented, and never holds the process open', () => {
     const onGone = jest.fn();
     const { state, deps } = harness();
-    const stop = watchDaemonParent({ env: { [DAEMON_PID_ENV]: '4242' }, onGone, deps });
+    const stop = watchDaemonParent({ daemonPid: 4242, onGone, deps });
     expect(typeof stop).toBe('function');
+    expect(onGone).not.toHaveBeenCalled();
     expect(state.intervalMs).toBe(DAEMON_WATCH_INTERVAL_MS);
     expect(state.unref).toBe(1);
     state.tick();
@@ -57,11 +74,20 @@ describe('watchDaemonParent (F738)', () => {
     expect(state.cleared).toBe(1);
   });
 
+  test('a daemon that died while the run was starting is found at once, with no interval left behind', () => {
+    const onGone = jest.fn();
+    const { state, deps } = harness({ ppid: 1 });
+    watchDaemonParent({ daemonPid: 4242, onGone, deps });
+    expect(onGone).toHaveBeenCalledTimes(1);
+    expect(onGone).toHaveBeenCalledWith(4242);
+    expect(state.tick).toBeNull();
+  });
+
   test('on Windows, which does not re-parent, it asks whether the daemon is still alive', () => {
     let daemonAlive = true;
     const onGone = jest.fn();
     const { state, deps } = harness({ platform: 'win32', alive: (pid) => pid === 4242 && daemonAlive });
-    watchDaemonParent({ env: { [DAEMON_PID_ENV]: '4242' }, onGone, deps });
+    watchDaemonParent({ daemonPid: 4242, onGone, deps });
     state.tick();
     expect(onGone).not.toHaveBeenCalled();
     daemonAlive = false;
@@ -72,7 +98,7 @@ describe('watchDaemonParent (F738)', () => {
   test('stopping the watch means it never fires', () => {
     const onGone = jest.fn();
     const { state, deps } = harness();
-    const stop = watchDaemonParent({ env: { [DAEMON_PID_ENV]: '4242' }, onGone, deps });
+    const stop = watchDaemonParent({ daemonPid: 4242, onGone, deps });
     stop();
     state.ppid = 1;
     state.tick();

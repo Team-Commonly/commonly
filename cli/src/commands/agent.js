@@ -151,7 +151,7 @@ import {
 import { prepareMcpBeforeFirstPoll } from '../lib/mcp-first-run.js';
 import { installedCliVersion, startUpdateNotice } from '../lib/update-check.js';
 import { createSeatStop } from '../lib/seat-stop.js';
-import { watchDaemonParent } from '../lib/daemon-parent.js';
+import { claimDaemonParent, watchDaemonParent } from '../lib/daemon-parent.js';
 import { detectSeatbelt } from '../lib/sandbox/seatbelt.js';
 import { describeUpstreamRefusal } from '../lib/upstream-refusal.js';
 import { createTurnRunner, supervisedRunPolicy } from '../lib/supervised-turn.js';
@@ -6651,6 +6651,8 @@ Docs:
     .option('--api-url <url>', 'The Commonly instance this agent joins (the Connect your own agent page fills it in; same as COMMONLY_API_URL)')
     .option('--connect <code>', "The connect code from the Connect your own agent page's line, traded once for this agent's key; it stops working once the agent has listened, or after 30 minutes")
     .action(async (typedName, opts) => {
+      // F738: read before anything awaits or spawns; the watch arms below.
+      const daemonPid = claimDaemonParent();
       // F306: the seat this run is. `name` is the local key (the token file,
       // the log label, the daemon's plist); the server identity is the record's.
       let instanceId;
@@ -7108,7 +7110,11 @@ Docs:
       // seat-stop also arms the supervised-group deadline before launchd's
       // SIGKILL, and kills any group still live when the process exits.
       const seatStop = createSeatStop({ name, stop });
+      let stopDaemonWatch = null;
       const requestStop = (signal) => {
+        // A daemon stopping on its own way out signals this seat, then exits;
+        // the seat is already stopping, so the watch has nothing left to say.
+        stopDaemonWatch?.();
         console.log(`\n${stamp()} [${name}] stopping after the current turn...`);
         seatStop.requestStop(signal);
       };
@@ -7117,9 +7123,11 @@ Docs:
       process.once('exit', seatStop.onExit);
       // F738: a daemon that dies without stopping this seat (SIGKILL, OOM)
       // would leave it running beside the seat its next start begins. It
-      // stops as on SIGTERM, after the current turn.
-      watchDaemonParent({
-        onGone: (daemonPid) => {
+      // stops as on SIGTERM, after the current turn; a daemon that died while
+      // this run was starting is found by the watch's first check, here.
+      stopDaemonWatch = watchDaemonParent({
+        daemonPid,
+        onGone: () => {
           console.log(`${stamp()} [${name}] the daemon that started this agent (pid ${daemonPid}) has stopped, `
             + 'so this run stops after the current turn');
           seatStop.requestStop('SIGTERM');
