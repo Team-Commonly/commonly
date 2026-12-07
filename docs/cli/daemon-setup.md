@@ -223,8 +223,9 @@ one falls back to the form's harness, then to the one the daemon would pick.
 
 Limits:
 
-- A foreground run started *after* the seat isn't stopped, so the two still
-  split messages. The mark only covers a takeover.
+- A foreground run started *after* the seat's mark isn't stopped, so the two
+  still split messages. The mark only covers a takeover. One started between
+  the seat's start and its mark is stopped, since the mark is newer.
 - It takes this CLI or later on both sides: the seat the daemon starts writes
   the mark, and the foreground run watches for it. An older daemon's seat
   writes a plain-time mark, or none, and this CLI ignores a plain-time mark, so
@@ -239,10 +240,13 @@ Limits:
   since no seat starts, no mark is written and the terminal run keeps going.
 - The seat writes the mark only after the server has answered one of its
   inbox polls. A seat that exits at a start check, or whose first poll hangs
-  or keeps failing, writes none, and the terminal run keeps serving. A seat
+  or keeps failing, writes none, and the terminal run keeps serving. Neither
+  does a seat told to stop before its first answer lands: an answer that comes
+  after the stop doesn't count. A seat
   that dies after a poll was answered has already stopped the terminal run,
   whose line says the agent keeps running. The daemon restarts the seat with a
-  backoff and records its exit code.
+  backoff and records its exit code. On an idle inbox the first answer is the
+  end of a held poll, so the hand-off can take up to that hold longer.
 
 ## Code
 

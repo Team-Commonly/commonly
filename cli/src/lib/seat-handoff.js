@@ -5,9 +5,10 @@
 // agent's messages between them.
 //
 // The daemon's seat stamps a mark once it is listening: its run has passed
-// every start check and its poll loop is up. A seat that spawns and then exits
-// at a check writes nothing, so a working foreground run is never stopped for a
-// seat that isn't serving (CodeRabbit on #4472). A foreground run that sees a
+// every start check and the server has answered its first inbox poll, before
+// any stop. A seat that spawns and then exits at a check, or whose first poll
+// hangs or fails, writes nothing, so a working foreground run is never stopped
+// for a seat that isn't serving (CodeRabbit on #4472). A foreground run that sees a
 // mark newer than its own start, for the same server and agent, stops after its
 // current turn. A run started after the seat is left alone, as before. The
 // mark holds its time as text, so it doesn't depend on a filesystem's mtime,

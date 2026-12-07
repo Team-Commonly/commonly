@@ -5380,8 +5380,13 @@ export const performRun = ({
   let stopped = null;
   let resolveStopped = () => {};
   let servingNoted = false;
+  // Not once stop() has run: a poll the server answers after the stop (one a
+  // stop can't abort, or a held poll's answer that beat the abort) must not
+  // mark a seat that is shutting down, or the foreground run would stop for a
+  // seat that is already going (CodeRabbit on #4472). The page is still
+  // handled as before, so what it claimed is handed back.
   const noteServing = () => {
-    if (servingNoted || !onServing) return;
+    if (servingNoted || !onServing || !running) return;
     servingNoted = true;
     try { onServing(); } catch { /* the mark never fails the poll */ }
   };

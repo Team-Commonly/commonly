@@ -230,6 +230,31 @@ describe('the hand-off to the daemon', () => {
     });
   });
 
+  test('a seat stopped before its first poll returns writes no mark, even when the server then answers', async () => {
+    process.env.COMMONLY_MANAGED_RUNNER = '1';
+    fs.rmSync(seatMarkPath('byo-test', homeTmpDir), { force: true });
+    stopRequests.length = 0;
+    let answer;
+    let asked = false;
+    createClientMock.mockImplementation(() => ({
+      get: jest.fn((path) => {
+        if (!String(path).includes('/events')) return Promise.resolve({});
+        asked = true;
+        return new Promise((resolve) => { answer = resolve; });
+      }),
+      post: jest.fn(async () => ({})),
+    }));
+    await run();
+    await jest.advanceTimersByTimeAsync(100);
+    expect(asked).toBe(true);
+    // The daemon stops the seat while its first poll is out; the answer lands after.
+    process.emit('SIGTERM');
+    expect(stopRequests.length).toBeGreaterThan(0);
+    answer({ events: [] });
+    await jest.advanceTimersByTimeAsync(10000);
+    expect(fs.existsSync(seatMarkPath('byo-test', homeTmpDir))).toBe(false);
+  });
+
   test('a seat the daemon started marks itself listening once the server answers its poll, and never stops for a mark', async () => {
     process.env.COMMONLY_MANAGED_RUNNER = '1';
     fs.rmSync(seatMarkPath('byo-test', homeTmpDir), { force: true });
