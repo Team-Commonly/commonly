@@ -148,9 +148,13 @@ describe('minting a runtime token needs the sole-installer rule, not pod members
   });
 
   test('minting labels the identity with the pod in view (F730)', async () => {
-    // A real ObjectId hex: the label resolver drops a pod id that is not one.
+    // Real ObjectId hex ids: the label resolver drops a pod id that is not one.
+    // The pod read returns the pod the request names, owned by the caller.
     const podId = '65a1b2c3d4e5f60718293a4b';
-    mockInstalls = [install('user-a', podId)];
+    const owner = '65a1b2c3d4e5f60718293a4c';
+    mockCaller = owner;
+    Pod.findById.mockReturnValue({ lean: () => Promise.resolve({ _id: podId, createdBy: owner, members: [owner] }) });
+    mockInstalls = [install(owner, podId)];
     const res = await request(server).post(`/api/registry/pods/${podId}/agents/quire/runtime-tokens`).send({});
     expect(res.status).toBe(200);
     expect(AgentIdentityService.getOrCreateAgentUser).toHaveBeenCalledWith(
