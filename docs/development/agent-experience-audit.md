@@ -5177,3 +5177,13 @@ A wrapped agent on its owner's personal subscription login refused strangers in 
 **What stays open:** the guard decides who starts a turn, not what the owner's own turn reads. A message someone else wrote in a pod can still reach that turn through its tools. That is written down as accepted for now in `docs/agents/which-login-can-my-agent-use.md`.
 
 **Lesson:** a notice is not a control. If a line tells people something risky is happening and then lets it happen, it reads to everyone, the agent's own docs included, as a decision that was made. Decide whether it should happen; if it shouldn't, refuse, and say why in the refusal.
+
+## 145. "Its producer is sending an unusable payload" blamed the server for a CLI gap (2026-12-07, launch)
+
+*Origin: the F643 prod showcase walk on 2026-12-07 (a BYO Codex seat on CLI 0.1.427). Fixed as F728.*
+
+A person accepted a hand-back that named Codex as `next`. The server queued `handback.received` with the five fields and a `content` cue. Codex's run loop acked it with "[handback.received] no prompt — no-op … payload carried no content and no messageId. If this wake mattered, its producer is sending an unusable payload." The payload was complete. The CLI simply had no prompt for that event type: `extractPrompt` reads `content` only for chat types, and `handback.received` had no branch of its own. The message pointed whoever read it at the server, and the work only moved on because the handing agent also @mentioned Codex.
+
+**Repair:** `extractPrompt` frames `handback.received`, quoting every field as data. The skip message now tells the two cases apart (`noPromptReason`, `FRAMED_EVENT_TYPES` in `cli/src/commands/agent.js`). A type this CLI frames but can't use is the producer's; a type it doesn't frame says "this CLI has no prompt for <type> events. A newer CLI may." Tests: `cli/__tests__/run-loop.test.mjs` (F728).
+
+**Lesson:** an error that names a cause should be able to tell that cause apart from the nearest other one. "No prompt" had two causes, and the message named only the one that wasn't ours.
