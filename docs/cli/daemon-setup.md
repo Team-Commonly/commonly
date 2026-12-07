@@ -164,7 +164,24 @@ same name. The install already exists, so the page's install call answers
 "already installed", the page binds the agent to the computer, and the daemon
 starts a seat for it. The install keeps the runtime it was made with (the
 listener's harness), so the move form shows no harness choice. Editing the
-name or choosing another pod turns the form back into one for a new agent.
+name, choosing another pod or leaving the computer form turns it back into
+one for a new agent.
+
+The move keeps the harness the agent listens with, which takes two checks.
+The daemon runs the adapter saved on the seat it reads (`runtime.adapter` on
+the owner's oldest install that declares a runtime, as `/assigned` projects
+it) if that CLI is installed on the computer, and otherwise picks one itself.
+A poller's `reportedCli` is display only and never counts.
+
+- The page refuses the move, writing nothing, unless the chosen computer
+  reports that harness installed. A computer that hasn't reported its
+  harnesses yet is refused the same way, and the line says to try again.
+- The binding request carries `expectAdapter`. `POST /api/agent-binding/request`
+  answers 409 `adapter_not_declared` when the seat saves no adapter, and 409
+  `adapter_mismatch` (with `declared`) when it saves another one. In both
+  cases it writes no directive, and the page shows a line for each. A request
+  without `expectAdapter`, or a withdrawal, is not checked.
+
 The page tells the person to close the window the agent listened in once it
 runs on the computer. On a computer whose daemon and CLI write and watch the
 mark (below), the run in that window stops on its own after its current turn,
@@ -221,3 +238,4 @@ Limits:
 - `frontend/src/v2/components/V2AgentBYO.tsx` (`SETUP_WATCH_*`) and `frontend/src/v2/__tests__/V2AgentBYOSetupWatch.test.tsx` — the watch after the copy.
 - `cli/src/lib/seat-handoff.js` — the seat-start mark, the foreground watch and `armForegroundHandoff` (F706); `cli/src/lib/daemon-supervisor.js` `startChild` writes the mark. Tests: `cli/__tests__/seat-handoff.test.mjs` (the mark, the supervisor, the watch) and `cli/__tests__/run-start-line-f706.test.mjs` (the real `agent run` action: the start line and the stop).
 - `frontend/src/v2/__tests__/V2AgentBYOKeepRunning.test.tsx` (the move) and `V2AgentBYOMachine.test.tsx` (the seat's adapter on the running line).
+- `backend/routes/agentBinding.ts` — the move's `expectAdapter` check on the placement request; tests in `backend/__tests__/unit/routes/agentBinding.phase2.test.js` ("a move that keeps its adapter").

@@ -354,6 +354,74 @@ describe('placement request', () => {
   });
 });
 
+// F706: the BYO page's move onto a computer names the adapter the agent
+// listens with. The daemon runs the adapter declared on the seat row it reads
+// (projectSeatEnvironments: the owner's oldest install declaring a runtime),
+// never a poller's report, so the placement is refused unless that row
+// declares the same one.
+describe('a move that keeps its adapter (F706)', () => {
+  const requestMove = (expectAdapter, machineId = 'machine-a') => request(app)
+    .post('/api/agent-binding/request')
+    .send({ agentName: 'wren-test', instanceId: 'default', machineId, expectAdapter });
+  const setRuntime = (runtime) => AgentInstallation.updateOne(
+    { agentName: 'wren-test', podId: pod._id }, { $set: { 'config.runtime': runtime } },
+  );
+  const directive = async () => (await User.findById(bot._id).lean()).botMetadata.requestedMachineId ?? null;
+
+  it('places an agent whose declared adapter is the one it listens with', async () => {
+    await setRuntime({ runtimeType: 'webhook', adapter: 'codex' });
+    const res = await requestMove('codex');
+    expect(res.status).toBe(200);
+    expect(await directive()).toBe('machine-a');
+  });
+
+  it('reads claude-code as claude', async () => {
+    await setRuntime({ runtimeType: 'wrapper', adapter: 'claude-code' });
+    expect((await requestMove('claude')).status).toBe(200);
+  });
+
+  it('refuses a different declared adapter and writes no directive', async () => {
+    await setRuntime({ runtimeType: 'webhook', adapter: 'codex' });
+    const res = await requestMove('claude');
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: 'adapter_mismatch', declared: 'codex' });
+    expect(await directive()).toBeNull();
+  });
+
+  it('refuses an adapter the poller only reported: the daemon never runs a report', async () => {
+    await setRuntime({ runtimeType: 'webhook', reportedCli: 'codex' });
+    const res = await requestMove('codex');
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('adapter_not_declared');
+    expect(await directive()).toBeNull();
+  });
+
+  it('refuses a seat with no adapter declared', async () => {
+    const res = await requestMove('claude');
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('adapter_not_declared');
+    expect(await directive()).toBeNull();
+  });
+
+  it('checks the install the daemon reads, the oldest one declaring a runtime', async () => {
+    await setRuntime({ runtimeType: 'webhook', adapter: 'claude' });
+    const second = await Pod.create({ name: `p2${Date.now()}`, createdBy: owner._id, members: [owner._id, bot._id] });
+    await AgentInstallation.create({
+      agentName: 'wren-test', instanceId: 'default', podId: second._id, version: '1.0.0', status: 'active',
+      installedBy: owner._id, config: { runtime: { runtimeType: 'webhook', adapter: 'codex' } },
+    });
+    const res = await requestMove('codex');
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: 'adapter_mismatch', declared: 'claude' });
+  });
+
+  it('a request without an expected adapter is placed as before, and a withdrawal is never checked', async () => {
+    expect((await requestPlacement('machine-a')).status).toBe(200);
+    expect((await requestMove('codex', null)).status).toBe(200);
+    expect(await directive()).toBeNull();
+  });
+});
+
 describe('owner-requested reconnect', () => {
   it('projects one owner-approved rekey directive to the bound daemon', async () => {
     await User.updateOne({ _id: bot._id }, { $set: { 'botMetadata.machineId': 'machine-a' } });

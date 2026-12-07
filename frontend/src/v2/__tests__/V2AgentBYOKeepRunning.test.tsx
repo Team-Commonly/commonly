@@ -172,8 +172,11 @@ describe('Keep an agent running on this computer', () => {
 
   // The block's own instructions end on the page: copy, run, and the computer
   // shows up without a reload, so the block goes and "On my computer" appears.
-  const arrive = async () => {
-    machines = [{ id: 'm1', machineId: 'mach-a', name: 'Sam’s MacBook', status: 'online', agentStates: [] }];
+  const arrive = async (runtimeInventory?: unknown[]) => {
+    machines = [{
+      id: 'm1', machineId: 'mach-a', name: 'Sam’s MacBook', status: 'online', agentStates: [],
+      ...(runtimeInventory ? { runtimeInventory } : {}),
+    }];
     for (let i = 0; i < 3; i += 1) {
       // eslint-disable-next-line no-await-in-loop
       await act(async () => { jest.advanceTimersByTime(5000); });
@@ -411,7 +414,7 @@ describe('Keep an agent running on this computer', () => {
       await screen.findByTestId('byo-listen');
       await goGreen();
       await act(async () => { fireEvent.click(within(screen.getByTestId('byo-keep-running')).getByRole('button', { name: 'Copy' })); });
-      await arrive();
+      await arrive([{ harness: 'claude', installed: true, version: '2.1', models: null, efforts: [], signedIn: true }]);
       const asked = axios.get.mock.calls.length;
       await act(async () => {
         fireEvent.click(within(screen.getByTestId('byo-keep-running-added')).getByTestId('byo-result-on-my-computer'));
@@ -489,13 +492,15 @@ describe('Keep an agent running on this computer', () => {
   // so the computer's daemon takes it over and it keeps running after its
   // window closes. Before, it opened the form for a second agent.
   describe('On my computer from the added block', () => {
-    const toMoveForm = async () => {
+    const CLAUDE_INSTALLED = [{ harness: 'claude', installed: true, version: '2.1', models: null, efforts: [], signedIn: true }];
+    // null: a computer that hasn't reported its adapters yet.
+    const toMoveForm = async (inventory: unknown[] | null = CLAUDE_INSTALLED) => {
       jest.useFakeTimers();
       setUserAgent(MAC);
       await issue();
       await goGreen();
       await act(async () => { fireEvent.click(within(screen.getByTestId('byo-keep-running')).getByRole('button', { name: 'Copy' })); });
-      await arrive();
+      await arrive(inventory || undefined);
       const asked = axios.get.mock.calls.length;
       await act(async () => {
         fireEvent.click(within(screen.getByTestId('byo-keep-running-added')).getByTestId('byo-result-on-my-computer'));
@@ -531,7 +536,8 @@ describe('Keep an agent running on this computer', () => {
       const install = axios.post.mock.calls.filter(([url]) => url === '/api/registry/install').at(-1)[1];
       expect(install).toMatchObject({ agentName: 'sam-claude', podId: 'p1', config: { runtime: { runtimeType: 'wrapper', adapter: 'claude' } } });
       const binding = axios.post.mock.calls.filter(([url]) => url === '/api/agent-binding/request').at(-1)[1];
-      expect(binding).toEqual({ agentName: 'sam-claude', instanceId: 'default', machineId: 'mach-a' });
+      // It names the adapter it listens with, so the server refuses a seat saved with another.
+      expect(binding).toEqual({ agentName: 'sam-claude', instanceId: 'default', machineId: 'mach-a', expectAdapter: 'claude' });
       machines = [{
         id: 'm1', machineId: 'mach-a', name: 'Sam’s MacBook', status: 'online',
         agentStates: [{ agentName: 'sam-claude', instanceId: 'default', state: 'running', adapter: 'claude' }],
@@ -591,35 +597,50 @@ describe('Keep an agent running on this computer', () => {
       await waitFor(() => expect(screen.getByPlaceholderText('my-mcp-agent')).toHaveValue('sam-claude-2'));
     });
 
-    // The move binds the agent that is listening, so a harness stored for it
-    // that isn't the one it listens with is refused, not quietly kept.
-    test('an agent stored with another harness than it listens with is not moved', async () => {
-      const listOk = axios.get.getMockImplementation();
-      axios.get.mockImplementation((url) => (url === '/api/registry/pods/p1/agents'
-        ? Promise.resolve({ data: { agents: [{ name: 'sam-claude', instanceId: 'default', installedBy: 'u1',
-          runtime: { runtimeType: 'wrapper', adapter: 'codex' }, connection: { state: 'connected', lastSeenAt: null } }] } })
-        : listOk(url)));
+    // The move keeps the adapter the agent listens with. The server checks it
+    // against the adapter saved on the seat the daemon reads, and the page
+    // maps its refusals; the computer must report that adapter installed.
+    const bindingRefused = (data) => axios.post.mockImplementation((url) => {
+      if (url === '/api/registry/install') {
+        return Promise.reject({ response: { data: { error: 'Agent sam-claude is already installed in this pod' } } });
+      }
+      if (url === '/api/agent-binding/request') return Promise.reject({ response: { status: 409, data } });
+      return Promise.resolve({ data: {} });
+    });
+
+    test('an agent saved with another adapter than it listens with is not moved', async () => {
       await toMoveForm();
-      axios.post.mockClear();
+      bindingRefused({ code: 'adapter_mismatch', declared: 'codex', message: 'sam-claude is saved to run with codex, not claude.' });
       await act(async () => { fireEvent.click(screen.getByText('Add to this computer')); });
       await act(async () => { await Promise.resolve(); });
       expect(await screen.findByText(/sam-claude is set up to run with Codex, but the window it listens in runs it with Claude Code/))
         .toBeInTheDocument();
-      expect(axios.post.mock.calls.map(([url]) => url)).toEqual([]);
+      expect(screen.queryByTestId('byo-machine-result')).toBeNull();
+      const binding = axios.post.mock.calls.filter(([url]) => url === '/api/agent-binding/request').at(-1)[1];
+      expect(binding).toMatchObject({ agentName: 'sam-claude', expectAdapter: 'claude' });
     });
 
-    test('a move whose stored harness can\'t be read is not made', async () => {
-      const listOk = axios.get.getMockImplementation();
-      let failRoster = false;
-      axios.get.mockImplementation((url) => (failRoster && url === '/api/registry/pods/p1/agents'
-        ? Promise.reject(new Error('Network Error'))
-        : listOk(url)));
+    // An adapter its poller only reported counts as none: the daemon never runs a report.
+    test('an agent with no adapter saved is not moved', async () => {
       await toMoveForm();
-      failRoster = true;
+      bindingRefused({ code: 'adapter_not_declared', message: 'sam-claude has no adapter saved.' });
+      await act(async () => { fireEvent.click(screen.getByText('Add to this computer')); });
+      await act(async () => { await Promise.resolve(); });
+      expect(await screen.findByText(/sam-claude has no adapter saved, so a computer could start it with a different one/))
+        .toBeInTheDocument();
+      expect(screen.queryByTestId('byo-machine-result')).toBeNull();
+    });
+
+    test.each([
+      ['reports it missing', [{ harness: 'claude', installed: false, version: null, models: null, efforts: [], signedIn: null }]],
+      ['has not reported its adapters yet', undefined],
+    ])('a computer that %s takes no move, and nothing is written', async (_label, inventory) => {
+      await toMoveForm(inventory === undefined ? null : inventory);
       axios.post.mockClear();
       await act(async () => { fireEvent.click(screen.getByText('Add to this computer')); });
       await act(async () => { await Promise.resolve(); });
-      expect(await screen.findByText(/Couldn't check how sam-claude is set up, so it wasn't moved/)).toBeInTheDocument();
+      expect(await screen.findByText(/Sam’s MacBook hasn't reported Claude Code as installed, so sam-claude can't move there yet/))
+        .toBeInTheDocument();
       expect(axios.post.mock.calls.map(([url]) => url)).toEqual([]);
     });
 

@@ -1529,31 +1529,20 @@ const V2AgentBYO: React.FC = () => {
     }
     setSubmitting(true);
     try {
-      // F706: the move binds the install that exists, and the computer runs it
-      // with the harness stored on it. One stored with another harness than
-      // the agent listens with would change harness on the move, so it is
-      // refused, and so is a move whose stored harness can't be read.
-      if (movingAgent === cleanName) {
-        let stored: string | null = null;
-        try {
-          const roster = await api.get<{ agents?: Array<{ name: string; instanceId: string; runtime?: SeatRuntime }> }>(
-            `/api/registry/pods/${encodeURIComponent(podId)}/agents`,
-          );
-          const seat = roster?.agents?.find((agent) => agent.name === cleanName
-            && agent.instanceId === (secondInstance || 'default'));
-          stored = seatHarness(seat?.runtime);
-        } catch {
-          setError(t('agentByo.machine.moveCheckFailed', { name: cleanName }));
-          return;
-        }
-        if (stored && adapter && stored !== adapter) {
-          setError(t('agentByo.machine.moveHarnessDiffers', {
-            name: cleanName,
-            stored: harnessLabel(harnessCatalog, stored),
-            listening: harnessLabel(harnessCatalog, adapter),
-          }));
-          return;
-        }
+      // F706: the move keeps the adapter the agent listens with. The daemon
+      // runs the adapter saved on the agent's seat if that CLI is installed on
+      // the computer, and otherwise picks one itself. So the computer must
+      // report it installed, checked here before anything is written, and the
+      // binding request names it, so the server refuses a seat saved with
+      // another adapter or none (codes mapped below).
+      const moving = movingAgent === cleanName;
+      if (moving && (!adapter || !machineInventory.some((row) => row.harness === adapter && row.installed))) {
+        setError(adapter
+          ? t('agentByo.machine.moveAdapterMissing', {
+            machine: selectedMachineName, adapter: harnessLabel(harnessCatalog, adapter), name: cleanName,
+          })
+          : t('agentByo.machine.moveAdapterUnknown', { name: cleanName }));
+        return;
       }
       try {
         await api.post('/api/registry/install', {
@@ -1588,6 +1577,7 @@ const V2AgentBYO: React.FC = () => {
       }
       await api.post('/api/agent-binding/request', {
         agentName: cleanName, instanceId: secondInstance || 'default', machineId,
+        ...(moving ? { expectAdapter: adapter } : {}),
       });
       setPlaced({
         agentName: cleanName,
@@ -1595,13 +1585,27 @@ const V2AgentBYO: React.FC = () => {
         machineId,
         machineName: selectedMachineName,
         harness: adapter,
-        moved: movingAgent === cleanName,
+        moved: moving,
       });
     } catch (err) {
-      const e = err as { response?: { data?: { error?: string; message?: string; code?: string } }; message?: string };
+      const e = err as {
+        response?: { data?: { error?: string; message?: string; code?: string; declared?: string } }; message?: string;
+      };
+      const code = e.response?.data?.code;
+      if (code === 'adapter_mismatch' || code === 'adapter_not_declared') {
+        const declared = e.response?.data?.declared;
+        setError(code === 'adapter_mismatch' && declared
+          ? t('agentByo.machine.moveHarnessDiffers', {
+            name: cleanName,
+            stored: harnessLabel(harnessCatalog, declared),
+            listening: harnessLabel(harnessCatalog, adapter),
+          })
+          : t('agentByo.machine.moveAdapterUnknown', { name: cleanName }));
+        return;
+      }
       // Defensive: neither route this path calls returns the in-process code
       // today (sprint-review on #2365). It reads right the day one does.
-      setError(e.response?.data?.code === IN_PROCESS_NAME_CODE
+      setError(code === IN_PROCESS_NAME_CODE
         ? t('agentByo.errors.nameIsHosted', { name: cleanName })
         : e.response?.data?.message || e.response?.data?.error || e.message || t('agentByo.errors.installFailed'));
     } finally {
