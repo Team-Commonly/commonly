@@ -16,6 +16,8 @@ const { normalizeBufferMessage } = require('../integrations/normalizeBufferMessa
 const AgentEventService = require('./agentEventService');
 // eslint-disable-next-line global-require
 const { storeFeedTokens } = require('./feedCredentials');
+// eslint-disable-next-line global-require
+const { keepWriteIfPodOpen, PodClosedError } = require('./podWriteFence');
 
 const FEED_TYPES = ['x', 'instagram'];
 const DEFAULT_CATEGORY = 'Social';
@@ -191,6 +193,13 @@ async function persistExternalPosts({
 
   if (!creations.length) return { created: 0 };
   await Post.insertMany(creations);
+  // F718: posts mirrored into a pod as it is deleted are removed again; they
+  // carry the integration owner's id, which the solo check counts as theirs.
+  // The refusal fails this sync, so the feed's seen state doesn't move and a
+  // pod whose close is abandoned gets them on the next one.
+  if (integration.podId) {
+    await keepWriteIfPodOpen(integration.podId, () => Post.deleteMany({ _id: { $in: creations.map((p) => p._id) } }));
+  }
   return { created: creations.length };
 }
 
@@ -476,6 +485,14 @@ async function syncExternalFeeds(): Promise<FeedSyncResult[]> {
           content: syncResult.content || 'Synced external feed',
         };
       } catch (error) {
+        // The pod is being deleted: this batch was withdrawn and nothing moved.
+        // The feed stays connected, so a close that's abandoned catches up on
+        // the next sync.
+        if (error instanceof PodClosedError) {
+          return {
+            integrationId: integration._id, success: false, messageCount: 0, content: 'Pod is being deleted',
+          };
+        }
         const err = error as {
           response?: { data?: { error_description?: string; error?: string; detail?: string; title?: string } };
           message?: string;
@@ -519,4 +536,4 @@ async function syncExternalFeeds(): Promise<FeedSyncResult[]> {
   return results;
 }
 
-export { syncExternalFeeds, FEED_TYPES };
+export { syncExternalFeeds, FEED_TYPES, persistExternalPosts };

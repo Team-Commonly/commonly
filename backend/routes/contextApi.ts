@@ -5,6 +5,8 @@ const auth = require('../middleware/auth');
 // eslint-disable-next-line global-require
 const ContextAssemblerService = require('../services/contextAssemblerService');
 // eslint-disable-next-line global-require
+const { PodClosedError } = require('../services/podWriteFence');
+// eslint-disable-next-line global-require
 const PodAsset = require('../models/PodAsset');
 // eslint-disable-next-line global-require
 const Pod = require('../models/Pod');
@@ -250,6 +252,10 @@ router.post('/memory/:podId', auth, async (req: AuthReq, res: Res) => {
     const result = await ContextAssemblerService.writeMemory(podId, { target, content, tags: tags || [], source: { ...(source as Record<string, unknown>), userId: (userId as { toString: () => string })?.toString() }, scope: scope || (agentContext ? 'agent' : 'pod'), agentContext });
     res.json(result);
   } catch (error) {
+    if (error instanceof PodClosedError) {
+      const closed = error as { status: number; message: string; code: string };
+      return res.status(closed.status).json({ error: closed.message, code: closed.code });
+    }
     logOutboundFailure('Error writing memory:', error);
     res.status(500).json({ error: 'Failed to write memory' });
   }

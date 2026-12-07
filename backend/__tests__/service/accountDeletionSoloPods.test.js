@@ -58,6 +58,7 @@ const routes = require('../../routes/users');
 const adminRoutes = require('../../routes/admin/users');
 const messageRoutes = require('../../routes/messages');
 const pgMessageRoutes = require('../../routes/pg-messages');
+const postRoutes = require('../../routes/posts');
 const { proveInboundSender, writeInboundAsLinkedUser } = require('../../services/chatRelay/chatRelayCore');
 const PGMessage = require('../../models/pg/Message');
 const { POD_CLOSING_TTL_MS } = require('../../services/podWriteFence');
@@ -101,6 +102,7 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
     app.use('/api/admin/users', adminRoutes);
     app.use('/api/messages', messageRoutes);
     app.use('/api/pg/messages', pgMessageRoutes);
+    app.use('/api/posts', postRoutes);
     app = app.listen(0);
   });
   afterEach(async () => {
@@ -874,6 +876,79 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       expect(response.status).toBe(409);
       expect(response.body.code).toBe('pod_closing');
       expect(await contents(visited)).toEqual([]);
+      expect(await Pod.findById(visited._id)).toBeNull();
+    });
+
+    /** Holds the next call of `method` on `target` until release(), then runs it. */
+    const holdNext = (target, method) => {
+      const real = target[method];
+      let release;
+      let started;
+      const gate = new Promise((resolve) => { release = resolve; });
+      const begun = new Promise((resolve) => { started = resolve; });
+      let armed = true;
+      jest.spyOn(target, method).mockImplementation(async function held(...args) {
+        if (armed) {
+          armed = false;
+          started();
+          await gate;
+        }
+        return real.apply(this, args);
+      });
+      return { begun, release };
+    };
+
+    test('a post held past the final scan is refused, and the pod still goes', async () => {
+      const human = await person();
+      const other = await person();
+      const visited = await pod(human, [human, other]);
+      const save = holdNext(Post.prototype, 'save');
+      const posting = request(app).post('/api/posts')
+        .set('Authorization', `Bearer ${issueSessionToken(other)}`)
+        .send({ content: 'posted as I left', podId: String(visited._id) })
+        .then((res) => res);
+      await save.begun;
+      await leave(visited, other);
+      let response;
+      beforePodWrite('deleteOne', () => true, async () => {
+        save.release();
+        response = await posting;
+      });
+
+      expect(await check(visited, human)).toBe('deleted');
+
+      expect(response.status).toBe(409);
+      expect(response.body.code).toBe('pod_closing');
+      expect(await Post.countDocuments({ podId: visited._id })).toBe(0);
+      expect(await Pod.findById(visited._id)).toBeNull();
+    });
+
+    test('with no Postgres, a message held past the final scan is refused, and the pod still goes', async () => {
+      const human = await person();
+      const other = await person();
+      const visited = await pod(human, [human, other]);
+      const insert = holdNext(Message, 'create');
+      const pgHost = process.env.PG_HOST;
+      delete process.env.PG_HOST;
+      let sending;
+      try {
+        sending = send(visited, other, 'sent as I left');
+        await insert.begun;
+      } finally {
+        process.env.PG_HOST = pgHost;
+      }
+      await leave(visited, other);
+      let response;
+      beforePodWrite('deleteOne', () => true, async () => {
+        insert.release();
+        response = await sending;
+      });
+
+      expect(await check(visited, human)).toBe('deleted');
+
+      expect(response.status).toBe(409);
+      expect(response.body.code).toBe('pod_closing');
+      expect(await Message.countDocuments({ podId: visited._id })).toBe(0);
       expect(await Pod.findById(visited._id)).toBeNull();
     });
 

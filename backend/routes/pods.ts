@@ -6,6 +6,7 @@ import path from 'path';
 import fs from 'fs';
 import { createHash, randomBytes } from 'crypto';
 import { getObjectStore } from '../services/objectStore';
+import { keepWriteIfPodOpen, PodClosedError } from '../services/podWriteFence';
 import rateLimit from 'express-rate-limit';
 import { SharedRateLimitStore } from '../middleware/sharedRateLimitStore';
 // eslint-disable-next-line global-require
@@ -224,10 +225,15 @@ router.post('/announcement', auth, async (req: AuthReq, res: Res) => {
     if (pod.createdBy?.toString() !== req.user?.id) return res.status(403).json({ message: 'Only pod owner can create announcements' });
     const announcement = new Announcement({ podId, title, content, createdBy: req.user?.id });
     await announcement.save();
+    // F718: one that lands as the pod is deleted is withdrawn and refused.
+    await keepWriteIfPodOpen(podId, () => Announcement.deleteOne({ _id: announcement._id }));
     pod.announcements?.push(announcement._id);
     await pod.save();
     return res.status(201).json(announcement);
   } catch (error) {
+    if (error instanceof PodClosedError) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     console.error('Error creating announcement:', error);
     return res.status(500).json({ message: 'Server error' });
   }
@@ -360,10 +366,18 @@ router.post('/external-link', externalLinkCreateRateLimit, auth, qrCodeUpload, r
       if (storedKey) await getObjectStore().delete(storedKey).catch(() => {});
       throw err;
     }
+    // F718: one that lands as the pod is deleted is withdrawn, QR code too.
+    await keepWriteIfPodOpen(podId, async () => {
+      await ExternalLink.deleteOne({ _id: externalLink._id });
+      if (storedKey) await getObjectStore().delete(storedKey).catch(() => {});
+    });
     pod.externalLinks?.push(externalLink._id);
     await pod.save();
     return res.status(201).json(externalLink);
   } catch (error) {
+    if (error instanceof PodClosedError) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     console.error('Error creating external link:', error);
     return res.status(500).json({ message: 'Server error' });
   }

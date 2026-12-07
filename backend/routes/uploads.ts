@@ -48,6 +48,7 @@ const { refuseDollarKeys } = require('../middleware/refuseDollarKeys');
 // eslint-disable-next-line global-require
 const agentRuntimeAuth = require('../middleware/agentRuntimeAuth');
 import { getObjectStore } from '../services/objectStore';
+import { keepWriteIfPodOpen, PodClosedError } from '../services/podWriteFence';
 import { loadSessionAccount, sessionRefusal } from '../services/sessionAccountService';
 import { requirePodMember } from '../services/podMembershipService';
 
@@ -310,6 +311,15 @@ const handleUpload = async (
       res.status(403).json({ msg: 'Account deletion is in progress. Upload discarded.' });
       return;
     }
+    // F718: a file uploaded into a pod as the pod is deleted is withdrawn, bytes
+    // and record, never kept and then deleted with it.
+    if (newFile.podId) {
+      // The record first: if the bytes then fail to go, nothing points at them.
+      await keepWriteIfPodOpen(newFile.podId, async () => {
+        await File.deleteOne({ _id: newFile._id });
+        await store.delete(fileName).catch(() => {});
+      });
+    }
 
     // Stored upload references must survive hostname changes. Callers can
     // persist this response directly without baking the current API origin
@@ -326,6 +336,10 @@ const handleUpload = async (
       podId,
     });
   } catch (err) {
+    if (err instanceof PodClosedError) {
+      res.status(err.status).json({ msg: err.message, code: err.code });
+      return;
+    }
     const e = err as { message?: string };
     console.error('Upload error:', e.message);
     res.status(500).json({ msg: 'Server Error' });

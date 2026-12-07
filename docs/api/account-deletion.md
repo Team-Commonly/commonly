@@ -270,13 +270,26 @@ that owner is deleted. No ownership transfer or administrator recovery is introd
 
 ## Remaining bounds
 
-The write fence covers chat messages, on every path that writes one, and
-reactions. The other content the solo check reads (posts and comments, files,
-pod assets, tasks and task notes, announcements, links and hand-backs) isn't
-fenced yet. For those, a write that its author started while still a member,
-and that lands more than 15 minutes later, after the final scan, can still be
-deleted with the pod. Fencing one is a single `keepWriteIfPodOpen` call after
-its write, plus a test.
+The write fence covers every path that writes a person's content into a pod:
+chat messages (Postgres and the Mongo fallback, the older route and chat
+bridges), reactions, decision replies, posts and comments, posts mirrored from
+an external feed (they carry the integration owner's id), uploads (bytes and
+record), skill imports and pod memory writes (a new asset goes, one it changed
+gets its earlier fields back), announcements, links, and tasks (a new row goes;
+a note, claim, change or completion pulls its own entry). A withdraw that puts
+an asset back, or removes a new one, does so only while the row still holds
+that write, so a write that landed after it (once an abandoned close cleared)
+is never undone. A task write's other
+fields (a claim, a status) stay, since they are no one's words and the pod is
+going; if the delete is abandoned, the row keeps them without the entry.
+Hand-backs aren't fenced: an agent writes them, the person they name asked in
+a message or task already in the pod, which the scan finds, and their rulings
+are copied from decision rulings whose replies are fenced. The final scan
+reads every Mongo collection from the primary.
+
+The solo check reads a pod asset's creator, so a person's later edit of an
+asset an agent created (pod memory, say) doesn't count as theirs. That is a
+gap in the check itself, not in the fence, and is left for a follow-up.
 
 Receipts deliberately retain the opaque id after cleanup because not every late
 producer is fenced. With N retained receipts, a healthy 100-per-minute sweep can

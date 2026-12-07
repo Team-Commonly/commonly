@@ -153,31 +153,39 @@ const makersIn = async (pod: PodRow): Promise<Makers[]> => {
       });
     }
   }
+  // Every read from the primary, whatever the connection's default: the
+  // delete's last scan must see each write acknowledged before it, and a
+  // lagging copy might not have it yet.
   if (content && mongoose.isValidObjectId(podId)) {
-    found.push({ kind: 'messages', ids: await Message.distinct('userId', { podId, messageType: { $ne: 'system' } }) });
-    found.push({ kind: 'posts', ids: await Post.distinct('userId', { podId }) });
-    found.push({ kind: 'comments', ids: await Post.distinct('comments.userId', { podId }) });
-    found.push({ kind: 'files', ids: await File.distinct('uploadedBy', { podId }) });
+    found.push({
+      kind: 'messages',
+      ids: await Message.distinct('userId', { podId, messageType: { $ne: 'system' } }).read('primary'),
+    });
+    found.push({ kind: 'posts', ids: await Post.distinct('userId', { podId }).read('primary') });
+    found.push({ kind: 'comments', ids: await Post.distinct('comments.userId', { podId }).read('primary') });
+    found.push({ kind: 'files', ids: await File.distinct('uploadedBy', { podId }).read('primary') });
     found.push({
       kind: 'pod assets',
-      ids: await PodAsset.distinct('createdBy', { podId }),
-      unnamed: Boolean(await PodAsset.exists({ podId, createdBy: null, createdByType: 'user' })),
+      ids: await PodAsset.distinct('createdBy', { podId }).read('primary'),
+      unnamed: Boolean(await PodAsset.exists({ podId, createdBy: null, createdByType: 'user' }).read('primary')),
     });
     // A task from a person before tasks stamped their creator names nobody;
     // starter and agent tasks carry their own source.
     found.push({
       kind: 'tasks',
-      ids: await Task.distinct('createdByUserId', { podId }),
-      unnamed: Boolean(await Task.exists({ podId, createdByUserId: null, source: { $in: ['human', null] } })),
+      ids: await Task.distinct('createdByUserId', { podId }).read('primary'),
+      unnamed: Boolean(await Task.exists({
+        podId, createdByUserId: null, source: { $in: ['human', null] },
+      }).read('primary')),
     });
     found.push({
       kind: 'task notes',
-      ids: await Task.distinct('updates.authorId', { podId }),
-      unnamed: Boolean(await Task.exists({ podId, updates: { $elemMatch: { authorId: null } } })),
+      ids: await Task.distinct('updates.authorId', { podId }).read('primary'),
+      unnamed: Boolean(await Task.exists({ podId, updates: { $elemMatch: { authorId: null } } }).read('primary')),
     });
-    found.push({ kind: 'announcements', ids: await Announcement.distinct('createdBy', { podId }) });
-    found.push({ kind: 'links', ids: await ExternalLink.distinct('createdBy', { podId }) });
-    found.push({ kind: 'rulings', ids: await DecisionRequest.distinct('ruling.byUserId', { podId }) });
+    found.push({ kind: 'announcements', ids: await Announcement.distinct('createdBy', { podId }).read('primary') });
+    found.push({ kind: 'links', ids: await ExternalLink.distinct('createdBy', { podId }).read('primary') });
+    found.push({ kind: 'rulings', ids: await DecisionRequest.distinct('ruling.byUserId', { podId }).read('primary') });
   }
   return found;
 };
@@ -197,7 +205,7 @@ export const soloVerdict = async (pod: PodRow, personId: string): Promise<SoloVe
   const ids = [...kindOf.keys()];
   if (ids.length) {
     const named = ids.filter((id) => OBJECT_ID.test(id));
-    const agents = new Set((await User.find({ _id: { $in: named }, isBot: true }).select('_id').lean())
+    const agents = new Set((await User.find({ _id: { $in: named }, isBot: true }).select('_id').read('primary').lean())
       .map((user) => String(user._id)));
     const person = ids.find((id) => !agents.has(id));
     if (person) return { verdict: 'shared', because: kindOf.get(person) };

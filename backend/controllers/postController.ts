@@ -8,6 +8,7 @@ const Activity = require('../models/Activity');
 const AgentMentionService = require('../services/agentMentionService');
 const DMService = require('../services/dmService');
 const { callerHasPodWriteAccess } = require('../services/podWriteAccessService');
+const { keepWriteIfPodOpen, PodClosedError } = require('../services/podWriteFence');
 
 // The podId filter for listing surfaces (the feed with no podId, search with no
 // podId, followed threads): global posts plus `DMService.listPodIdsForListing`,
@@ -70,8 +71,12 @@ exports.createPost = async (req: any, res: any) => {
       source: resolvedSource,
     });
     await post.save();
+    // A pod post written as the pod is deleted is withdrawn, never kept and
+    // then deleted with it (docs/api/account-deletion.md).
+    if (resolvedPodId) await keepWriteIfPodOpen(resolvedPodId, () => Post.deleteOne({ _id: post._id }));
     res.status(201).json(post);
   } catch (err: any) {
+    if (err instanceof PodClosedError) return res.status(err.status).json({ error: err.message, code: err.code });
     res.status(400).json({ error: err.message });
   }
 };
@@ -311,6 +316,11 @@ exports.addComment = async (req: any, res: any) => {
 
     // Save the updated post
     await post.save();
+    if (post.podId) {
+      await keepWriteIfPodOpen(post.podId, () => Post.updateOne(
+        { _id: post._id }, { $pull: { comments: { _id: commentId } } },
+      ));
+    }
 
     // Populate the user information for the new comment and return it
     const updatedPost = await Post.findById(post._id)
@@ -403,6 +413,7 @@ exports.addComment = async (req: any, res: any) => {
 
     res.status(201).json(newComment);
   } catch (err: any) {
+    if (err instanceof PodClosedError) return res.status(err.status).json({ error: err.message, code: err.code });
     res.status(400).json({ error: err.message });
   }
 };
