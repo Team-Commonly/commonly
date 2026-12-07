@@ -127,6 +127,22 @@ describe('the agent-states read and work records', () => {
     expect(onAgentStates.mock.calls.at(-1)[1][0]).toMatchObject({ agentName: 'wren', state: 'listening' });
   });
 
+  // A row that isn't an object (here a string) beside a real one: the check
+  // for work must not throw on it, or the real row's work stays on screen.
+  test('a failed read drops the work beside a row that isn\'t an object', async () => {
+    jest.useFakeTimers();
+    answers.push(['bad', row('main')], new Error('offline'));
+    const onAgentStates = jest.fn();
+    renderThread(onAgentStates);
+    await waitFor(() => expect(onAgentStates).toHaveBeenCalledWith('p1', ['bad', expect.objectContaining({ work: work('main') })]));
+
+    await act(async () => { jest.advanceTimersByTime(60_000); });
+    await waitFor(() => expect(statesReads()).toBe(2));
+    await waitFor(() => expect(onAgentStates).toHaveBeenLastCalledWith('p1', [
+      'bad', expect.not.objectContaining({ work: expect.anything() }),
+    ]));
+  });
+
   test('the owner\'s change to this pod reads the states again at once; another pod\'s doesn\'t', async () => {
     answers.push([row('main')], []);
     const onAgentStates = jest.fn();

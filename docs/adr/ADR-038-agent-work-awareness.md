@@ -462,9 +462,9 @@ What the code settles that the sections above leave to it:
 
 **Built: the wrapper (F657, 2026-12-07).** A Claude Code or Codex seat run by the daemon reads its
 repo, branch and changed files after each turn and reports them for the pods its owner opted in; the
-server refuses any other report. Code in `cli/src/lib/work-state.js`; the turn loop in
-`cli/src/commands/agent.js` makes the report, and `cli/src/commands/daemon.js` keeps the owner's
-choices on disk. Shipped in `@commonlyai/cli` 0.1.426.
+server refuses any other report. It landed separately from the shell, in #4459: the code is in
+`cli/src/lib/work-state.js`, the turn loop in `cli/src/commands/agent.js` makes the report, and
+`cli/src/commands/daemon.js` keeps the owner's choices on disk. Shipped in `@commonlyai/cli` 0.1.426.
 
 **Built: the shell (F657, 2026-12-06).** The owner's control is `V2AgentWorkSharing` in the agent's
 settings; the line is `V2InspectorWorkLine` under each agent in the pod inspector, fed by the

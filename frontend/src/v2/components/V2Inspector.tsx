@@ -34,6 +34,11 @@ interface V2InspectorProps {
   onOpenInvite?: () => void;
   /** ADR-038 (F657): the thread's latest agent-states rows for this pod; a row may carry `work`. */
   agentStates?: unknown[];
+  /**
+   * When this browser first showed each work report. The layout keeps it, so
+   * it outlives the inspector being hidden and opened again.
+   */
+  workFirstSeen?: React.MutableRefObject<Map<string, number>>;
 }
 
 interface ArtifactRow { id: string; fileName: string; name: string; kind: 'image' | 'page' | 'doc'; createdAt: string | null }
@@ -186,7 +191,7 @@ const agentState = (
   return { kind: 'idle' };
 };
 
-const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodChanged, attentionItems = [], attentionCount = null, onClose, onOpenInvite, agentStates }) => {
+const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodChanged, attentionItems = [], attentionCount = null, onClose, onOpenInvite, agentStates, workFirstSeen }) => {
   const { pod, agents } = detail;
   const api = useV2Api();
   const navigate = useNavigate();
@@ -210,8 +215,10 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
   // read comes to replace it, the minute clock drops it 20 minutes after this
   // browser first saw it: never sooner than the server would, and the
   // browser's own clock can be off by any amount, so the record's time isn't
-  // compared with it.
-  const firstSeen = useRef(new Map<string, number>());
+  // compared with it. The layout keeps the times, so hiding the inspector and
+  // opening it again never starts a report's 20 minutes over.
+  const ownFirstSeen = useRef(new Map<string, number>());
+  const firstSeen = workFirstSeen || ownFirstSeen;
   const [workClock, setWorkClock] = useState(() => Date.now());
   const hasWork = (agentStates || []).some((row) => Boolean(row && typeof row === 'object' && (row as { work?: unknown }).work));
   useEffect(() => {
@@ -238,6 +245,16 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
     });
     // Only the records still on screen are remembered.
     firstSeen.current = seen;
+    // ADR-038 §5: an overlap needs both records shown. A peer whose record
+    // dropped here leaves it, with the paths only it shared.
+    const pathsOf = (peer: { agentName: string; instanceId: string }) => map.get(agentKey(peer.agentName, peer.instanceId))?.paths || [];
+    map.forEach((record, key) => {
+      if (!record.overlap) return;
+      const { paths, with: peers } = record.overlap;
+      const live = peers.filter((peer) => paths.some((path) => pathsOf(peer).includes(path)));
+      const still = paths.filter((path) => live.some((peer) => pathsOf(peer).includes(path)));
+      map.set(key, { ...record, overlap: live.length && still.length ? { paths: still, with: live } : null });
+    });
     return map;
   }, [agentStates, workClock]);
   const toggleGroup = (group: InspectorGroup) => {

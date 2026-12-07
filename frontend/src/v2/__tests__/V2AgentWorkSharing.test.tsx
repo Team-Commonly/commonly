@@ -556,6 +556,108 @@ describe('where the agent is working, shared per pod', () => {
     await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
   });
 
+  // A refusal as gone takes the row off. A read for an added pod that was
+  // sent before it still lists the pod at its old choice, and must not bring
+  // it back: a later choice there would read as narrowing and skip the ask.
+  it('a read for an added pod never brings back a pod a save found gone', async () => {
+    const FILES = { ...POD, mode: 'files', version: '1.4' };
+    client.get.mockResolvedValue({ data: { pods: [FILES, PUBLIC_POD] } });
+    let finishRead: (value: unknown) => void = () => {};
+    const { rerender } = renderSharing();
+    const row = await rowFor('Launch');
+    expect(choice(row, 'Branch and files')).toBeChecked();
+
+    client.get.mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }));
+    rerender(<MemoryRouter><V2AgentWorkSharing agentName="codex" instanceId="laptop" refreshKey={1} /></MemoryRouter>);
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+    client.put.mockRejectedValueOnce(refusal(404, 'agent_not_in_pod'));
+    fireEvent.click(choice(row, 'Branch only'));
+    await waitFor(() => expect(screen.queryByText('Launch')).not.toBeInTheDocument());
+
+    await act(async () => {
+      finishRead({ data: { pods: [FILES, { ...PUBLIC_POD, podName: 'Lobby renamed' }, { ...POD, podId: 'pod-3', podName: 'Design' }] } });
+    });
+    expect(await rowFor('Design')).toBeInTheDocument();
+    expect(await rowFor('Lobby renamed')).toBeInTheDocument();
+    expect(screen.queryByText('Launch')).not.toBeInTheDocument();
+  });
+
+  it('a read for an added pod that lands before the first list is the list, and the older one never replaces it', async () => {
+    let finishFirst: (value: unknown) => void = () => {};
+    client.get.mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }));
+    const { rerender } = renderSharing();
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(1));
+    client.get.mockResolvedValueOnce({ data: { pods: [POD, PUBLIC_POD, { ...POD, podId: 'pod-3', podName: 'Design' }] } });
+    rerender(<MemoryRouter><V2AgentWorkSharing agentName="codex" instanceId="laptop" refreshKey={1} /></MemoryRouter>);
+    expect(await rowFor('Design')).toBeInTheDocument();
+
+    await act(async () => { finishFirst({ data: { pods: [POD, PUBLIC_POD] } }); });
+    expect(await rowFor('Design')).toBeInTheDocument();
+    expect(client.get).toHaveBeenCalledTimes(2);
+  });
+
+  it('a read for an added pod that fails keeps the list, says so and offers a retry', async () => {
+    const { rerender } = renderSharing();
+    await rowFor('Launch');
+    client.get.mockRejectedValueOnce(refusal(500));
+    rerender(<MemoryRouter><V2AgentWorkSharing agentName="codex" instanceId="laptop" refreshKey={1} /></MemoryRouter>);
+    expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.loadFailed'));
+    expect(await rowFor('Launch')).toBeInTheDocument();
+
+    client.get.mockResolvedValue({ data: { pods: [POD, PUBLIC_POD, { ...POD, podId: 'pod-3', podName: 'Design' }] } });
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('agentSettings.workSharing.retry') }));
+    expect(await rowFor('Design')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  // The first list was still on the way when the read for the added pod
+  // failed: the first list predates the pod, so it says it may be missing.
+  it('a failed read for an added pod still says so when the first list lands after it', async () => {
+    let finishFirst: (value: unknown) => void = () => {};
+    client.get.mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }));
+    const { rerender } = renderSharing();
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(1));
+    client.get.mockRejectedValueOnce(new Error('Network Error'));
+    rerender(<MemoryRouter><V2AgentWorkSharing agentName="codex" instanceId="laptop" refreshKey={1} /></MemoryRouter>);
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+
+    await act(async () => { finishFirst({ data: { pods: [POD, PUBLIC_POD] } }); });
+    expect(await rowFor('Launch')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.loadFailed'));
+  });
+
+  // The first list failed, the page added a pod, and the owner pressed retry
+  // while that read was on the way. Retry's list is newer, so the older one
+  // landing after it changes nothing.
+  it('a read for an added pod that lands after a newer retry changes nothing', async () => {
+    client.get.mockRejectedValueOnce(refusal(500));
+    const { rerender } = renderSharing();
+    await screen.findByRole('alert');
+    let finishAdd: (value: unknown) => void = () => {};
+    client.get.mockImplementationOnce(() => new Promise((resolve) => { finishAdd = resolve; }));
+    rerender(<MemoryRouter><V2AgentWorkSharing agentName="codex" instanceId="laptop" refreshKey={1} /></MemoryRouter>);
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+
+    client.get.mockResolvedValueOnce({ data: { pods: [{ ...POD, mode: 'branch' }, PUBLIC_POD, { ...POD, podId: 'pod-3', podName: 'Design' }] } });
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('agentSettings.workSharing.retry') }));
+    const row = await rowFor('Launch');
+    expect(await rowFor('Design')).toBeInTheDocument();
+
+    await act(async () => { finishAdd({ data: { pods: [POD, PUBLIC_POD] } }); });
+    expect(await rowFor('Design')).toBeInTheDocument();
+    expect(choice(row, 'Branch only')).toBeChecked();
+  });
+
+  it('a read for an added pod refused as not the owner changes nothing', async () => {
+    const { rerender } = renderSharing();
+    await rowFor('Launch');
+    client.get.mockRejectedValueOnce(refusal(403));
+    rerender(<MemoryRouter><V2AgentWorkSharing agentName="codex" instanceId="laptop" refreshKey={1} /></MemoryRouter>);
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+    expect(await rowFor('Launch')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('an agent in no pod shows nothing', async () => {
     client.get.mockResolvedValue({ data: { pods: [] } });
     const { container } = renderSharing();

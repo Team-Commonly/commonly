@@ -62,6 +62,13 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
   // A read that was sent first was served without that save's answer.
   const saveCount = useRef(0);
   const savedAt = useRef(new Map<string, number>());
+  // Every read of the list takes the next number. The list shows the newest
+  // read that came back, so an older one landing late never replaces it.
+  // `failedRead` is the newest read for an added pod that failed: a list from
+  // before it may lack that pod, so it says so.
+  const readCount = useRef(0);
+  const shownRead = useRef(0);
+  const failedRead = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const identityRef = useRef(identity);
   identityRef.current = identity;
@@ -77,44 +84,67 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
     savedAt.current = new Map();
     // Wrapped, so a client that answers nothing, or throws at once, reads as a
     // failed read rather than breaking the page.
+    readCount.current += 1;
+    const read = readCount.current;
+    const current = () => active && read > shownRead.current;
     Promise.resolve()
       .then(() => axios.get(`${base}?instanceId=${encodeURIComponent(instanceId)}`))
       .then((response) => {
-        if (active) setPods({ identity, rows: rowsFrom(response?.data) });
+        if (!current()) return;
+        shownRead.current = read;
+        setPods({ identity, rows: rowsFrom(response?.data), ...(read < failedRead.current ? { failed: true } : {}) });
       })
       // Not the owner: nothing shows, rather than a control that can't save.
       // Any other failure shows a line and a retry, since sharing may be on.
-      .catch((readError) => { if (active) setPods({ identity, rows: [], failed: statusOf(readError) !== 403 }); });
+      .catch((readError) => {
+        if (!current()) return;
+        shownRead.current = read;
+        setPods({ identity, rows: [], failed: statusOf(readError) !== 403 });
+      });
     return () => { active = false; };
   }, [base, identity, instanceId, reloadKey]);
 
   // A pod added on this page: the list is read again. A row saved since the
   // read was sent, or still saving, keeps what it shows, so the read can't undo
-  // that save's answer. A row that couldn't confirm a lost save stays that way
-  // while the read shows the same version: the save may still land. A failed
-  // read leaves the list as it is.
+  // that save's answer, and one such a save took off the list stays off. A row
+  // that couldn't confirm a lost save stays that way while the read shows the
+  // same version: the save may still land. If the first list hasn't come back
+  // yet, this newer read is the list. A failed read keeps the rows and says
+  // the list may be missing a pod, with a retry.
   const refreshSeen = useRef(refreshKey);
   useEffect(() => {
     if (refreshKey === refreshSeen.current) return undefined;
     refreshSeen.current = refreshKey;
     let active = true;
     const sentAt = saveCount.current;
+    readCount.current += 1;
+    const read = readCount.current;
     Promise.resolve()
       .then(() => axios.get(`${base}?instanceId=${encodeURIComponent(instanceId)}`))
       .then((response) => {
-        if (!active) return;
+        if (!active || read < shownRead.current) return;
+        shownRead.current = read;
         const fresh = rowsFrom(response?.data);
         const keep = (podId: string) => busyRef.current.has(podId) || (savedAt.current.get(podId) || 0) > sentAt;
-        setPods((current) => (current && current.identity === identity ? {
-          identity,
-          rows: fresh.map((row) => {
-            const shown = current.rows.find((was) => was.podId === row.podId);
-            if (keep(row.podId)) return shown || row;
-            return shown?.uncertain && shown.version === row.version ? { ...row, uncertain: true } : row;
-          }),
-        } : current));
+        setPods((current) => {
+          if (!current) return { identity, rows: fresh };
+          if (current.identity !== identity) return current;
+          return {
+            identity,
+            rows: fresh.flatMap((row) => {
+              const shown = current.rows.find((was) => was.podId === row.podId);
+              if (keep(row.podId)) return shown ? [shown] : [];
+              return [shown?.uncertain && shown.version === row.version ? { ...row, uncertain: true } : row];
+            }),
+          };
+        });
       })
-      .catch(() => {});
+      .catch((readError) => {
+        // Not the owner: as on the first read, nothing changes.
+        if (!active || statusOf(readError) === 403) return;
+        failedRead.current = read;
+        setPods((current) => (current && current.identity === identity ? { ...current, failed: true } : current));
+      });
     return () => { active = false; };
   }, [refreshKey, base, identity, instanceId]);
 

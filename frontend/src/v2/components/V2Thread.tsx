@@ -938,7 +938,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         // showing all of them. The next good read brings back what's shared.
         if (cancelled || read !== latestRead) return;
         const kept = agentStatesRef.current;
-        if (kept.podId !== podId || !kept.rows.some((row) => row && 'work' in row)) return;
+        if (kept.podId !== podId || !kept.rows.some((row) => Boolean(row) && typeof row === 'object' && 'work' in row)) return;
         const rows = withoutWork(kept.rows);
         setAgentStates(rows);
         onAgentStatesRef.current?.(podId, rows);

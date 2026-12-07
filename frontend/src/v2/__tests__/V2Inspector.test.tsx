@@ -651,4 +651,93 @@ describe('V2Inspector: where agents are working', () => {
       jest.useRealTimers();
     }
   });
+
+  // The layout unmounts the inspector when it's hidden and keeps the rows.
+  // It keeps when each report first showed too, so reopening never starts a
+  // dropped report's 20 minutes again.
+  it('a record dropped before the inspector was hidden stays dropped when it opens again', () => {
+    jest.useFakeTimers();
+    try {
+      const start = Date.parse('2026-12-06T10:00:00.000Z');
+      jest.setSystemTime(start);
+      const workFirstSeen = { current: new Map<string, number>() };
+      const states = (receivedAt: string) => [{ agentName: 'wren', instanceId: 'default', work: work({ receivedAt }) }];
+      const old = states(new Date(start).toISOString());
+      const { unmount } = renderInspector({ agentStates: old, workFirstSeen });
+      expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
+      act(() => { jest.advanceTimersByTime(21 * 60_000); });
+      expect(screen.queryByRole('button', { name: 'Where Wren is working' })).not.toBeInTheDocument();
+      unmount();
+
+      const { rerender } = renderInspector({ agentStates: old, workFirstSeen });
+      expect(screen.queryByRole('button', { name: 'Where Wren is working' })).not.toBeInTheDocument();
+      // A new report still starts its own 20 minutes.
+      rerender(inspectorElement({ agentStates: states(new Date(start + 21 * 60_000).toISOString()), workFirstSeen }));
+      expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // ADR-038 §5: an overlap needs both records shown. Kai's report first showed
+  // at minute 0 and Wren's newer one at minute 19, so at minute 21 Kai's goes
+  // and takes the overlap with it; Wren's line stays.
+  it('a peer whose record dropped takes the overlap with it', () => {
+    jest.useFakeTimers();
+    try {
+      const start = Date.parse('2026-12-06T10:00:00.000Z');
+      jest.setSystemTime(start);
+      const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
+      const kai = { agentName: 'kai', instanceId: 'default', work: work({ receivedAt: at(0) }) };
+      const { rerender } = renderInspector({ agentStates: [
+        { agentName: 'wren', instanceId: 'default', work: work({ receivedAt: at(0) }) }, kai,
+      ] });
+      act(() => { jest.advanceTimersByTime(19 * 60_000); });
+      const overlap = { paths: ['src/auth.ts'], with: [{ agentName: 'kai', instanceId: 'default', ownerName: 'Ben' }] };
+      rerender(inspectorElement({ agentStates: [
+        { agentName: 'wren', instanceId: 'default', work: work({ receivedAt: at(19), viewerOwns: true, overlap }) }, kai,
+      ] }));
+      fireEvent.click(screen.getByRole('button', { name: 'Where Wren is working' }));
+      expect(screen.getByText('Wren and Kai both changed src/auth.ts.')).toBeInTheDocument();
+
+      act(() => { jest.advanceTimersByTime(2 * 60_000); });
+      expect(screen.queryByRole('button', { name: 'Where Kai is working' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
+      expect(screen.queryByText(/both changed/)).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // With two peers, the one still shown keeps its part of the overlap: Kai
+  // (src/auth.ts) drops at minute 21, and Pip (src/login.ts) stays.
+  it('of two peers, the one still shown keeps only the paths it shared', () => {
+    jest.useFakeTimers();
+    try {
+      const start = Date.parse('2026-12-06T10:00:00.000Z');
+      jest.setSystemTime(start);
+      const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
+      const withPip = { ...detail, agents: [...detail.agents, { agentName: 'pip', instanceId: 'default', displayName: 'Pip' }] };
+      const kai = { agentName: 'kai', instanceId: 'default', work: work({ receivedAt: at(0), paths: ['src/auth.ts'] }) };
+      const { rerender } = renderInspector({ detail: withPip as any, agentStates: [kai] });
+      act(() => { jest.advanceTimersByTime(19 * 60_000); });
+      const overlap = {
+        paths: ['src/auth.ts', 'src/login.ts'],
+        with: [{ agentName: 'kai', instanceId: 'default' }, { agentName: 'pip', instanceId: 'default' }],
+      };
+      rerender(inspectorElement({ detail: withPip as any, agentStates: [
+        { agentName: 'wren', instanceId: 'default', work: work({ receivedAt: at(19), viewerOwns: true, paths: ['src/auth.ts', 'src/login.ts'], overlap }) },
+        kai,
+        { agentName: 'pip', instanceId: 'default', work: work({ receivedAt: at(19), paths: ['src/login.ts'] }) },
+      ] }));
+      fireEvent.click(screen.getByRole('button', { name: 'Where Wren is working' }));
+      expect(screen.getByText(/^Wren, Kai and Pip changed some of the same files/)).toBeInTheDocument();
+
+      act(() => { jest.advanceTimersByTime(2 * 60_000); });
+      expect(screen.queryByRole('button', { name: 'Where Kai is working' })).not.toBeInTheDocument();
+      expect(screen.getByText('Wren and Pip both changed src/login.ts.')).toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
