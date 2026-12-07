@@ -477,8 +477,15 @@ describe('handing an agent or a pod to another person (F659)', () => {
         $set: { installedBy: ben._id, status: 'paused' },
       });
       expect(await ownsRuntimeIdentity(ana._id, 'claude', 'default')).toEqual({ owned: false, failure: 'another_installer' });
+      // The request's own marker isn't enough: a deletion whose billing step
+      // fails takes it back, and Ben carries on.
       await User.updateOne({ _id: ben._id }, { $set: { accountDeletionRequestedAt: new Date() } });
+      expect(await ownsRuntimeIdentity(ana._id, 'claude', 'default')).toEqual({ owned: false, failure: 'another_installer' });
+      // The receipt is: the deletion can't be called off once it is written.
+      const AccountDeletion = require('../../models/AccountDeletion');
+      await AccountDeletion.create({ _id: ben._id });
       expect(await ownsRuntimeIdentity(ana._id, 'claude', 'default')).toEqual({ owned: true });
+      await AccountDeletion.deleteOne({ _id: ben._id });
       await User.deleteOne({ _id: ben._id });
       expect(await ownsRuntimeIdentity(ana._id, 'claude', 'default')).toEqual({ owned: true });
       await AgentInstallation.updateOne({ agentName: 'claude', podId: podA._id }, { $unset: { installedBy: 1 } });

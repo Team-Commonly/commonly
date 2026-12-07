@@ -113,10 +113,12 @@ const ownershipInstallations = async (
  * active ones (the sole-installer rule above). A handover whose pod rows were
  * all paused, and a pod row the old owner added while it ran, is one way to
  * get there. DM rows never count, and neither does a row whose installer is
- * gone (their account deleted, or its deletion asked for): deleting an
- * account pauses that person's rows, and they can't resume them, so the
- * owner who stays isn't held by them. A row with no installer on record
- * still counts.
+ * gone: their account removed, or its deletion under way (a receipt, which
+ * is written once the deletion can't be called off, before it pauses that
+ * person's rows). They can't resume those rows, so the owner who stays isn't
+ * held by them. Not the deletion request's own marker: a deletion whose
+ * billing step fails takes it back, and the person carries on. A row with no
+ * installer on record still counts.
  */
 const pausedPodRowsOfOthers = async (
   ownerUserId: unknown, agentName: string, instanceId: string,
@@ -129,9 +131,15 @@ const pausedPodRowsOfOthers = async (
   if (!installerIds.length) return others;
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const User = require('../models/User');
-  const present = await User.find({ _id: { $in: installerIds }, accountDeletionRequestedAt: null })
-    .select('_id').lean();
-  const staying = new Set(present.map((user: { _id: unknown }) => String(user._id)));
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const AccountDeletion = require('../models/AccountDeletion');
+  const [present, leaving] = await Promise.all([
+    User.find({ _id: { $in: installerIds } }).select('_id').lean(),
+    AccountDeletion.find({ _id: { $in: installerIds } }).select('_id').lean(),
+  ]);
+  const gone = new Set(leaving.map((receipt: { _id: unknown }) => String(receipt._id)));
+  const staying = new Set(present.map((user: { _id: unknown }) => String(user._id))
+    .filter((id: string) => !gone.has(id)));
   return others.filter((installation) => !mongoose.isValidObjectId(installation.installedBy)
     || staying.has(String(installation.installedBy)));
 };

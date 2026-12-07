@@ -34,7 +34,11 @@ The `ownershipTransferExpiry` job (minute 29 each hour) does three things:
 The recipient sees the offer as a Needs-you row on Activity
 (`AttentionItem.source.type = 'ownership_transfer'`, kind `approval`) and
 answers it with Accept or Decline. The owner sees the offer waiting on the
-agent's settings page or in the pod inspector, and can take it back. An
+agent's settings page or in the pod inspector, and can take it back. An offer
+the owner didn't start (an admin's, for an owner who left every pod or is gone,
+or the system's, for a leaving creator's pod) comes back to that owner with
+`to: null`: who could receive it depends on pods they're no longer in, so the
+name would say who is in them. The panel then says it's waiting for someone. An
 instance admin can also end any pending offer, including one an owner started,
 for example one aimed at the wrong person. Every start, accept, decline, cancel
 and expiry writes an `ownership.transfer.*` audit row holding ids and counts
@@ -269,9 +273,13 @@ credentials.
     refuse both people until it is removed. That holds when every row handed
     over is paused too: another person's paused pod row counts against an
     owner, because resuming a row runs no key check
-    (`runtimeIdentityOwnership`). A paused row whose installer is gone (their
-    account deleted, or its deletion asked for) doesn't count: deleting an
-    account pauses that person's rows, and they can't resume them.
+    (`runtimeIdentityOwnership`). A paused row whose installer is gone doesn't
+    count: their User row is removed (the synthetic-account purge
+    removes it in the same pass that pauses their rows), or their deletion
+    has a receipt (`AccountDeletion`), which a person's own deletion writes
+    once it can't be called off, before it pauses their rows. They can't resume those rows. The
+    deletion request's own marker isn't enough, because a deletion whose
+    billing step fails takes it back.
   - A late hosted room (an `agent-room` row) isn't counted while the agent
     has pod rows: the key routes' ownership read skips DM rows then. So the
     new owner still passes it, and that room keeps the old owner's name on it.
