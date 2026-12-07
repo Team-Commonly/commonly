@@ -59,7 +59,7 @@ import { deliverSeatCredential, withholdRuntimeCredential } from '../mcp-credent
 import { prepareMcpSpawn } from '../mcp-home.js';
 import { resolveOnPath } from '../resolve-on-path.js';
 import {
-  adapterFailure, redactKnownCredentials, spawnCredentials,
+  adapterFailure, MIN_CREDENTIAL_LENGTH, redactKnownCredentials, spawnCredentials,
 } from '../upstream-refusal.js';
 import { observeSpawn } from '../runtime-observation.js';
 
@@ -84,6 +84,9 @@ const ACP_KEYS = new Set(['command', 'passEnv']);
 // in the operator's home.
 const SAFE_ENV = /^(?:PATH|LANG|LC_[A-Z_]+|TERM|USER|LOGNAME|NO_COLOR|CI|SSL_CERT_FILE|SSL_CERT_DIR)$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// A passEnv name that says it holds a secret, as a whole `_` segment, so
+// TOKENIZER_PATH or KEYBOARD_LAYOUT are ordinary settings.
+const SECRET_ENV_NAME = /(?:^|_)(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)/i;
 const MCP_ENV_ALLOWED = new Set(['COMMONLY_TOKEN_FILE', 'COMMONLY_API_URL', 'COMMONLY_INSTANCE_URL']);
 const PLACEHOLDER_RE = /\$\{(COMMONLY_[A-Z_]+)\}/g;
 const LOG_CHARS = 64;
@@ -441,6 +444,16 @@ export default {
       throw new Error('acp adapter: the seat workspace must be an absolute path');
     }
     const sourceEnv = ctx.env || process.env;
+    // passEnv values come straight from this environment, so no grant check
+    // has seen them. A secret shorter than the scrub's floor could reach a
+    // reply whole, so the turn is refused before the agent starts rather
+    // than pass it. Ordinary settings pass whatever their length.
+    const shortSecret = spec.passEnv.find((name) => SECRET_ENV_NAME.test(name)
+      && typeof sourceEnv[name] === 'string' && sourceEnv[name].length > 0
+      && sourceEnv[name].length < MIN_CREDENTIAL_LENGTH);
+    if (shortSecret) {
+      throw new Error(`acp adapter: environment.acp.passEnv ${shortSecret} looks like a secret but holds under ${MIN_CREDENTIAL_LENGTH} characters, too short to scrub from replies; the agent was not started`);
+    }
     const program = resolveProgram(spec.command[0], sourceEnv.PATH);
     if (!program) throw new Error(`acp adapter: ${clamp(spec.command[0])} is not on PATH`);
     const requestedTimeout = Number(ctx.timeoutMs);

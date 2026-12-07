@@ -191,6 +191,24 @@ describe('acp adapter: registry and environment', () => {
     }
     expect(spawnImpl).not.toHaveBeenCalled();
   });
+
+  // passEnv values skip the grant check, so a secret too short to scrub is
+  // refused, naming the variable and never its value.
+  test('a passed-through secret too short to scrub is refused before anything spawns', async () => {
+    const spawnImpl = jest.fn();
+    for (const name of ['FAKE_API_TOKEN', 'DB_PASSWORD', 'OPENAI_API_KEY', 'apikey', 'MY_SECRET_VALUE']) {
+      const failure = await acp.spawn('hi', {
+        cwd: root,
+        runtimeToken: TOKEN,
+        env: { PATH: process.env.PATH, HOME: root, [name]: 'hunter2' },
+        environment: { acp: { command: [process.execPath, FAKE], passEnv: [name] } },
+        _spawnImpl: spawnImpl,
+      }).then(() => null, (err) => err);
+      expect(failure?.message).toBe(`acp adapter: environment.acp.passEnv ${name} looks like a secret but holds under 8 characters, too short to scrub from replies; the agent was not started`);
+      expect(failure.message).not.toContain('hunter2');
+    }
+    expect(spawnImpl).not.toHaveBeenCalled();
+  });
 });
 
 describe('acp adapter: a turn', () => {
@@ -556,6 +574,24 @@ describe('acp adapter: a turn', () => {
     expect(turn.failure?.message).toMatch(/exited with code 6/);
     expect(turn.failure.message).toContain('€');
     expect(turn.failure.message).not.toContain('�');
+    expectNoLeftovers(turn);
+  });
+
+  test('short ordinary settings, an empty secret and a full-length one pass through', async () => {
+    const turn = await runTurn({ steps: [{ chunk: 'ok' }, { stop: 'end_turn' }] }, {
+      env: {
+        PATH: process.env.PATH, HOME: root, LOG_LEVEL: 'debug', TOKENIZER_PATH: '/t', KEYBOARD_LAYOUT: 'us', EMPTY_TOKEN: '', FAKE_PROVIDER_KEY: 'pk-full-length-key',
+      },
+      environment: {
+        acp: {
+          command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')],
+          passEnv: ['LOG_LEVEL', 'TOKENIZER_PATH', 'KEYBOARD_LAYOUT', 'EMPTY_TOKEN', 'FAKE_PROVIDER_KEY'],
+        },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure).toBeUndefined();
+    expect(turn.result.text).toBe('ok');
     expectNoLeftovers(turn);
   });
 
