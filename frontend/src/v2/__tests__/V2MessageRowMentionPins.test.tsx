@@ -9,8 +9,8 @@ import { TextEncoder } from 'util';
 import { render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import V2MessageRow from '../components/V2MessageRow';
-import { MentionLabelsContext } from '../components/V2MentionChip';
-import { buildMentionLabels, mentionPinsFor } from '../utils/mentionLabels';
+import { MentionIdentityLabelsContext, MentionLabelsContext } from '../components/V2MentionChip';
+import { buildMentionIdentityLabels, buildMentionLabels, mentionPinsFor } from '../utils/mentionLabels';
 import i18n, { i18nReady } from '../../i18n';
 
 Object.assign(global, { TextEncoder });
@@ -26,7 +26,7 @@ beforeAll(async () => { await i18nReady; await i18n.changeLanguage('en'); });
 
 // The pod after the second agent joined: the server now routes @claude-code to
 // the second, as the walk saw before F740's routing fix.
-const POD_AFTER = buildMentionLabels([], [
+const AGENTS_AFTER = [
   {
     agentName: 'f730-cc-a', instanceId: 'default', displayName: 'First Claude',
     mention: 'f730-cc-a', mentionKeys: ['f730-cc-a', 'f730-cc-a-default'],
@@ -35,18 +35,24 @@ const POD_AFTER = buildMentionLabels([], [
     agentName: 'f730-cc-b', instanceId: 'default', displayName: 'Second Claude',
     mention: 'f730-cc-b', mentionKeys: ['claude-code', 'f730-cc-b', 'f730-cc-b-default'],
   },
-]);
+];
+const POD_AFTER = buildMentionLabels([], AGENTS_AFTER);
+const IDS_AFTER = buildMentionIdentityLabels([], AGENTS_AFTER);
+// The two maps V2Thread provides, for a pod with these agents.
+const podOf = (agents) => ({ labels: buildMentionLabels([], agents), identities: buildMentionIdentityLabels([], agents) });
 
 const PINNED_TO_A = [{ handle: 'claude-code', agentName: 'f730-cc-a', instanceId: 'default', label: 'Claude Code' }];
 
-const chipsOf = (message, labels = POD_AFTER) => {
+const chipsOf = (message, { labels = POD_AFTER, identities = IDS_AFTER } = {}) => {
   const { container, unmount } = render(
     <MemoryRouter>
       <MentionLabelsContext.Provider value={labels}>
-        <V2MessageRow message={{
-          id: 'm-1', pod_id: 'pod-1', user_id: 'viewer-1', message_type: 'text',
-          created_at: '2026-12-07T12:05:00.000Z', user: { username: 'viewer' }, ...message,
-        }} />
+        <MentionIdentityLabelsContext.Provider value={identities}>
+          <V2MessageRow message={{
+            id: 'm-1', pod_id: 'pod-1', user_id: 'viewer-1', message_type: 'text',
+            created_at: '2026-12-07T12:05:00.000Z', user: { username: 'viewer' }, ...message,
+          }} />
+        </MentionIdentityLabelsContext.Provider>
       </MentionLabelsContext.Provider>
     </MemoryRouter>,
   );
@@ -56,14 +62,16 @@ const chipsOf = (message, labels = POD_AFTER) => {
   return chips;
 };
 
-const authorOf = (message, labels = POD_AFTER) => {
+const authorOf = (message, { labels = POD_AFTER, identities = IDS_AFTER } = {}) => {
   const { container, unmount } = render(
     <MemoryRouter>
       <MentionLabelsContext.Provider value={labels}>
-        <V2MessageRow message={{
-          id: 'm-2', pod_id: 'pod-1', user_id: 'bot-1', message_type: 'text',
-          created_at: '2026-12-07T12:06:00.000Z', ...message,
-        }} />
+        <MentionIdentityLabelsContext.Provider value={identities}>
+          <V2MessageRow message={{
+            id: 'm-2', pod_id: 'pod-1', user_id: 'bot-1', message_type: 'text',
+            created_at: '2026-12-07T12:06:00.000Z', ...message,
+          }} />
+        </MentionIdentityLabelsContext.Provider>
       </MentionLabelsContext.Provider>
     </MemoryRouter>,
   );
@@ -96,7 +104,7 @@ describe('a chip names the agent its handle reached (F740)', () => {
   });
 
   it('an agent that left the pod keeps the name it had when the message was sent', () => {
-    const podWithoutA = buildMentionLabels([], [{
+    const podWithoutA = podOf([{
       agentName: 'f730-cc-b', instanceId: 'default', displayName: 'Second Claude',
       mention: 'f730-cc-b', mentionKeys: ['claude-code', 'f730-cc-b'],
     }]);
@@ -105,12 +113,31 @@ describe('a chip names the agent its handle reached (F740)', () => {
     ]);
   });
 
+  // reviewer/default was asked, then left. helper/reviewer's instanceId now
+  // answers to @reviewer, so the pod's handle map names helper for it, but
+  // the message never reached helper.
+  it('an agent that left keeps its stored name even when another now answers to its username', () => {
+    const pinned = [{ handle: 'reviewer', agentName: 'reviewer', instanceId: 'default', label: 'Code Reviewer' }];
+    const podAfterReviewerLeft = podOf([{
+      agentName: 'helper', instanceId: 'reviewer', displayName: 'Helper',
+      mention: 'helper-reviewer', mentionKeys: ['helper-reviewer', 'reviewer'],
+    }]);
+    expect(podAfterReviewerLeft.labels.get('reviewer')).toBe('Helper');
+    expect(chipsOf({ content: '@reviewer take a look', mention_targets: pinned }, podAfterReviewerLeft)).toEqual([
+      { text: '@Code Reviewer', title: '@reviewer' },
+    ]);
+    // CONTROL: unpinned, the same handle reads as whoever answers to it now.
+    expect(chipsOf({ content: '@reviewer take a look' }, podAfterReviewerLeft)).toEqual([
+      { text: '@Helper', title: '@reviewer' },
+    ]);
+  });
+
   it('only the recorded handles are pinned; a person and an unrecorded handle read as before', () => {
     const labels = new Map([...POD_AFTER, ['alex', 'Alex Kim']]);
     expect(chipsOf({
       content: '@claude-code and @alex, see @f730-cc-b',
       mention_targets: PINNED_TO_A,
-    }, labels)).toEqual([
+    }, { labels })).toEqual([
       { text: '@First Claude', title: '@claude-code' },
       { text: '@Alex Kim', title: '@alex' },
       { text: '@Second Claude', title: '@f730-cc-b' },
@@ -120,22 +147,38 @@ describe('a chip names the agent its handle reached (F740)', () => {
 
 describe('mentionPinsFor', () => {
   it('returns one shared empty map when there is nothing to pin', () => {
-    const none = mentionPinsFor(POD_AFTER, undefined);
+    const none = mentionPinsFor(IDS_AFTER, undefined);
     expect(none.size).toBe(0);
-    expect(mentionPinsFor(POD_AFTER, null)).toBe(none);
-    expect(mentionPinsFor(POD_AFTER, [])).toBe(none);
+    expect(mentionPinsFor(IDS_AFTER, null)).toBe(none);
+    expect(mentionPinsFor(IDS_AFTER, [])).toBe(none);
   });
 
-  it('holds only the recorded handles, and never changes the pod map', () => {
-    const before = new Map(POD_AFTER);
-    const pins = mentionPinsFor(POD_AFTER, [...PINNED_TO_A, { handle: '', agentName: 'f730-cc-a' },
+  it('holds only the recorded handles, and never changes the identity map', () => {
+    const before = new Map(IDS_AFTER);
+    const pins = mentionPinsFor(IDS_AFTER, [...PINNED_TO_A, { handle: '', agentName: 'f730-cc-a' },
       { handle: 'f730-cc-b' }, null, 'claude-code']);
     expect([...pins]).toEqual([['claude-code', 'First Claude']]);
-    expect(new Map(POD_AFTER)).toEqual(before);
+    expect(new Map(IDS_AFTER)).toEqual(before);
   });
 
   it('matches a handle in any case', () => {
-    const pins = mentionPinsFor(POD_AFTER, [{ ...PINNED_TO_A[0], handle: 'Claude-Code' }]);
+    const pins = mentionPinsFor(IDS_AFTER, [{ ...PINNED_TO_A[0], handle: 'Claude-Code' }]);
     expect(pins.get('claude-code')).toBe('First Claude');
+  });
+});
+
+describe('buildMentionIdentityLabels', () => {
+  it('keys each agent by its own username only, never by a handle it answers to', () => {
+    expect([...IDS_AFTER]).toEqual([['f730-cc-a', 'First Claude'], ['f730-cc-b', 'Second Claude']]);
+    expect(POD_AFTER.get('claude-code')).toBe('Second Claude');
+    expect(IDS_AFTER.has('claude-code')).toBe(false);
+  });
+
+  it('keys a non-default instance by agentName-instanceId, and a bot member with no install by its username', () => {
+    const ids = buildMentionIdentityLabels(
+      [{ username: 'scout', isBot: true, displayLabel: 'Scout' }, { username: 'alex', displayName: 'Alex Kim' }],
+      [{ agentName: 'helper', instanceId: 'reviewer', displayName: 'Helper', mentionKeys: ['reviewer'] }],
+    );
+    expect([...ids]).toEqual([['helper-reviewer', 'Helper'], ['scout', 'Scout']]);
   });
 });

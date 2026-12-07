@@ -15,6 +15,15 @@ export const MentionLabelsContext = createContext<MentionLabels>(EMPTY);
 export const useMentionLabels = (): MentionLabels => useContext(MentionLabelsContext);
 
 /**
+ * F740. Each agent in the pod being shown by its own username, never by a
+ * handle it answers to (buildMentionIdentityLabels): what a message's pins
+ * name an agent it reached.
+ */
+export const MentionIdentityLabelsContext = createContext<MentionLabels>(EMPTY);
+
+export const useMentionIdentityLabels = (): MentionLabels => useContext(MentionIdentityLabelsContext);
+
+/**
  * F740. One message's recorded handles → the name of the agent each reached
  * when the message was sent. Only chips read it, so an author line or any other
  * lookup in the row keeps the pod's labels.

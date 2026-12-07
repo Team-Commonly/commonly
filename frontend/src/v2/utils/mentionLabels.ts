@@ -162,6 +162,29 @@ export const agentMentionValues = (agent: V2Agent, agents: V2Agent[]): { value: 
   return { value, usualValue };
 };
 
+// Each installed agent by its own username, with the name its author line
+// shows. The handle map and the identity map (F740) both start here, so they
+// name an agent alike.
+const agentIdentities = (
+  memberByUsername: Map<string, V2PodMember>,
+  agents: V2Agent[],
+): Array<{ agent: V2Agent; username: string; label: string }> => agents.flatMap((agent) => {
+  const name = rawAgentName(agent);
+  if (!name) return [];
+  const username = buildAgentUsername(name, agent.instanceId);
+  const label = agentDisplayLabel(agent, memberByUsername.get(username));
+  return label ? [{ agent, username, label }] : [];
+});
+
+const membersByUsername = (members: V2PodMember[]): Map<string, V2PodMember> => {
+  const byUsername = new Map<string, V2PodMember>();
+  members.forEach((member) => {
+    const username = (member?.username || '').toLowerCase();
+    if (username) byUsername.set(username, member);
+  });
+  return byUsername;
+};
+
 export const buildMentionLabels = (members: V2PodMember[] = [], agents: V2Agent[] = []): MentionLabels => {
   const labels: MentionLabels = new Map();
   const memberByUsername = new Map<string, V2PodMember>();
@@ -182,14 +205,9 @@ export const buildMentionLabels = (members: V2PodMember[] = [], agents: V2Agent[
   // install it wakes); a fallback `usualValue` fills only a key no install owns
   // as its own handle, so a default's display slug can't take a sibling's
   // instanceId handle.
-  const entries = agents.flatMap((agent) => {
-    const name = rawAgentName(agent);
-    if (!name) return [];
-    const username = buildAgentUsername(name, agent.instanceId);
-    const label = agentDisplayLabel(agent, memberByUsername.get(username));
-    if (!label) return [];
+  const entries = agentIdentities(memberByUsername, agents).map(({ agent, username, label }) => {
     const routed = Array.isArray(agent.mentionKeys) ? agent.mentionKeys.map((key) => String(key || '')) : [];
-    return [{ label, username, routed, ...agentMentionValues(agent, agents) }];
+    return { label, username, routed, ...agentMentionValues(agent, agents) };
   });
   const claim = (handle: string, label: string) => {
     const key = handle.toLowerCase();
@@ -209,6 +227,31 @@ export const buildMentionLabels = (members: V2PodMember[] = [], agents: V2Agent[
   return labels;
 };
 
+/**
+ * F740. Each agent in the pod by its own username, never by a handle it
+ * answers to: the names a pinned chip reads. The handle map gives a key to
+ * whichever agent answers to it now, so once reviewer/default leaves,
+ * helper/reviewer's instanceId takes @reviewer there, and a chip pinned to
+ * reviewer would name helper. Here reviewer has no entry, and the chip keeps
+ * the name stored with the message. A bot member with no install row in this
+ * pod is keyed by its own username, with the server's label.
+ */
+export const buildMentionIdentityLabels = (
+  members: V2PodMember[] = [],
+  agents: V2Agent[] = [],
+): MentionLabels => {
+  const identities: MentionLabels = new Map();
+  agentIdentities(membersByUsername(members), agents).forEach(({ username, label }) => {
+    if (!identities.has(username)) identities.set(username, label);
+  });
+  members.forEach((member) => {
+    const username = (member?.username || '').toLowerCase();
+    const label = member?.displayLabel?.trim();
+    if (member?.isBot && username && label && !identities.has(username)) identities.set(username, label);
+  });
+  return identities;
+};
+
 /** F740: the agent one of a message's @handles reached when it was sent (messages.mention_targets). */
 export interface MessageMentionTarget {
   handle: string;
@@ -224,14 +267,15 @@ const NO_PINS: MentionLabels = new Map();
  * to the agent it reached when it was sent. A handle's owner can change later
  * (a same-named agent joins, an agent leaves), and a chip that resolved it in
  * the pod as it is now named an agent the message never reached. A pinned
- * handle reads as that agent's name in the pod now (`labels`, by its
- * username), or the name it had when the message was sent once it is no longer
- * here. Handles the message did not record, and every message from before, are
- * absent, so their chips read the pod's labels as before. The same empty map
- * comes back whenever there is nothing to pin.
+ * handle reads as that agent's name in the pod now (`identities`, from
+ * buildMentionIdentityLabels: by its own username, never by a handle another
+ * agent now answers to), or the name it had when the message was sent once it
+ * is no longer here. Handles the message did not record, and every message
+ * from before, are absent, so their chips read the pod's labels as before. The
+ * same empty map comes back whenever there is nothing to pin.
  */
 export const mentionPinsFor = (
-  labels: MentionLabels,
+  identities: MentionLabels,
   targets: ReadonlyArray<MessageMentionTarget | null | undefined> | null | undefined,
 ): MentionLabels => {
   const pinned = (Array.isArray(targets) ? targets : []).filter((target): target is MessageMentionTarget => (
@@ -243,7 +287,7 @@ export const mentionPinsFor = (
   const pins: MentionLabels = new Map();
   pinned.forEach((target) => {
     const username = buildAgentUsername(target.agentName.toLowerCase(), target.instanceId);
-    const label = labels.get(username) || target.label?.trim() || username;
+    const label = identities.get(username) || target.label?.trim() || username;
     pins.set(target.handle.trim().toLowerCase(), label);
   });
   return pins;
@@ -265,4 +309,12 @@ export const useMentionLabelMap = (members: V2PodMember[] = [], agents: V2Agent[
   // The signature covers every field buildMentionLabels reads.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   return useMemo(() => buildMentionLabels(members, agents), [signature]);
+};
+
+/** F740: the identity map for a pod (buildMentionIdentityLabels), rebuilt only when a name in it changes. */
+export const useMentionIdentityLabelMap = (members: V2PodMember[] = [], agents: V2Agent[] = []): MentionLabels => {
+  const signature = labelSignature(members, agents);
+  // The signature covers every field buildMentionIdentityLabels reads.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => buildMentionIdentityLabels(members, agents), [signature]);
 };
