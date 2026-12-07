@@ -320,6 +320,10 @@ and wakes nobody. The viewer sees one sentence when `ownsRuntimeIdentity` says t
 for example: "Your agent and Ben's agent both changed `src/auth.ts`." Other members see a quiet mark on
 the shared paths. Nothing blocks.
 
+The read returns `overlap: { paths, with }`. `paths` is every shared path, and each entry in `with`
+names a peer and the `paths` it shares with this agent (F712). So with two or more peers, the sentence
+and the mark can say which peer changed which path. These are always paths both records already show.
+
 **No attention row.** The five `AttentionItem` kinds (`mention`, `approval`, `decision`, `handoff`,
 `blocked`) all ask the recipient to act, and Needs-you rows can become email (`NeedsYouEmail`). An
 overlap is a heads-up, so no kind fits, and none is added in phase 1.
