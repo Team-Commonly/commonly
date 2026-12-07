@@ -788,10 +788,18 @@ export const createEventsHub = ({
               // A replay owes nothing of its own, but a poll may have taken
               // this claim: if its answer is still being written, that answer
               // now settles it as delivered whether or not it lands. If its
-              // answer already failed, this delivery settles it here.
+              // answer already failed, this delivery settles it here. Another
+              // webhook's dispatch may owe it instead (the replay that took the
+              // claim): this delivery settles it, so that one's 410 or failure
+              // records nothing.
               const pending = pollPending.get(id);
+              const owing = dispatches.get(id);
               if (pending) {
                 pending.delivered = true;
+              } else if (owing?.owesAck) {
+                owing.owesAck = false;
+                dispatches.delete(id);
+                await ack(owing.event, { outcome: 'acknowledged', reason: 'delivered as an MCP event (webhook)' });
               } else if (unsettled.has(id)) {
                 const owed = unsettled.get(id);
                 unsettled.delete(id);

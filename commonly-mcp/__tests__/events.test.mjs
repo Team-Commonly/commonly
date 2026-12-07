@@ -1660,6 +1660,55 @@ describe('events by webhook', () => {
     }
   });
 
+  it.each([
+    ['answers 410', () => 410],
+    ['runs out of retries', () => 500],
+    ['is still waiting when the server stops', null],
+  ])('a second webhook\'s replay settles a claim the first one owes, so the first %s and nothing is recorded or handed back', async (_, owingAnswer) => {
+    const api = queuedApi();
+    const owing = deferred();
+    // The first webhook's answer waits; the second accepts at once.
+    const hook = endpoint((post) => (post.url === URL1 ? owing.promise : 200));
+    let failNext = false;
+    const server = on(api, hook);
+    const peer = await rawPeer(server, {
+      intercept: (message, pass) => {
+        if (failNext && message.id !== undefined && message.result?.events?.length) {
+          failNext = false;
+          return Promise.reject(new Error('EPIPE: broken pipe'));
+        }
+        return pass();
+      },
+    });
+    try {
+      const start = (await peer.send('events/poll', { name: MENTION_EVENT, cursor: null }).answered).result;
+      api.queue.push(mention('e1'));
+      expect(await waitFor(() => api.queue.length === 0)).toBe(true);
+      await sleep(20);
+      // A poll takes e1, and its answer never arrives: the claim is unsettled.
+      failNext = true;
+      peer.send('events/poll', { name: MENTION_EVENT, cursor: start.cursor });
+      expect(await waitFor(() => !failNext)).toBe(true);
+      await sleep(20);
+      // The first webhook's replay takes the claim; the second's owes nothing.
+      await subscribe(peer, { cursor: start.cursor });
+      expect(await waitFor(() => hook.events().length === 1)).toBe(true);
+      await subscribe(peer, { cursor: start.cursor, delivery: { mode: 'webhook', url: URL2, secret: SECRET2 } });
+      expect(await waitFor(() => hook.events().filter((post) => post.url === URL2).length === 1)).toBe(true);
+      // The second accepted it: that settles the claim.
+      expect(await waitFor(() => acks(api).length === 1)).toBe(true);
+      expect(acks(api)[0].body).toMatchObject({ deliveryId: 'd-e1', result: { outcome: 'acknowledged' } });
+      if (owingAnswer) owing.resolve(owingAnswer());
+      await sleep(80);
+      expect(acks(api)).toHaveLength(1);
+      await server.events.stop();
+      await server.events.done();
+      expect(releases(api).flatMap((c) => c.body.events).map((pair) => pair.eventId)).not.toContain('e1');
+    } finally {
+      await peer.close();
+    }
+  });
+
   it('verifies the callback, POSTs each mention signed, and acks it only after a 2xx', async () => {
     const api = queuedApi();
     const hook = endpoint();

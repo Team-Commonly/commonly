@@ -461,11 +461,12 @@ them. OpenCode v2.4.0 automations do, on an event trigger
     receiver dedupes on `eventId`. A few races hand back an event a webhook
     or a stream already took, or leave it for the kernel to offer again, and
     it then arrives twice: a stop while a webhook's accept and a poll's answer
-    for it are both in flight; two webhooks replaying the same claim, when the
-    one that owes its ack fails after the other accepted; a stream replaying
-    an event whose poll answer failed; and a hand-back cut off when the
-    process exits, which the kernel offers again after its requeue delay (10
-    to 20 minutes by default). None of them drops an event.
+    for it are both in flight; a stream replaying an event whose poll answer
+    failed; and a hand-back cut off when the process exits, which the kernel
+    offers again after its requeue delay (10 to 20 minutes by default). None
+    of them drops an event. When two webhooks replay the same claim, the
+    first to accept settles it, and the other's 410 or failure records
+    nothing.
 - **Webhook.** The callback must be `https`, and the secret must be a Standard
   Webhooks `whsec_` value (base64 of 24 to 64 bytes) that the client made.
   Before anything else is sent, the server POSTs a signed `verification`
