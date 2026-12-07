@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const util = require('util');
 const request = require('supertest');
 const express = require('express');
 
@@ -188,7 +189,9 @@ describe('installable Slack webhook signature and acknowledgement', () => {
     await request(app).post('/api/webhooks/slack/events').set(signatureHeaders(body)).send(body);
     await new Promise((resolve) => setImmediate(resolve));
 
-    const line = logged.mock.calls.map((call) => call.join(' ')).find((text) => text.includes('[slack-events]'));
+    // Rendered as console renders it, so a value in the format string would show.
+    expect(logged.mock.calls.every(([format]) => !String(format).includes('171234'))).toBe(true);
+    const line = logged.mock.calls.map((call) => util.format(...call)).find((text) => text.includes('[slack-events]'));
     expect(line).toContain('not relayed after the ack channel=D1 ts=171234.9999');
     expect(line).toContain('connection reset');
     expect(line).not.toContain('hello');

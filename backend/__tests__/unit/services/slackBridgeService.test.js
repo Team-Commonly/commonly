@@ -32,6 +32,7 @@ jest.mock('../../../services/connectorDeliveryFailureService', () => ({
   noteBoundChatDeliveryFailure: jest.fn().mockResolvedValue(false),
 }));
 
+const util = require('util');
 const Integration = require('../../../models/Integration');
 const Pod = require('../../../models/Pod');
 const User = require('../../../models/User');
@@ -311,7 +312,9 @@ describe('Slack installable bridge', () => {
     });
 
     expect(result).toEqual({ relayed: false });
-    const lines = warn.mock.calls.map((call) => call.join(' ')).filter((line) => line.includes('pod-closed reply not sent'));
+    // Rendered as console renders it; the format string itself never carries Slack's values.
+    expect(warn.mock.calls.every(([format]) => !String(format).includes('171234'))).toBe(true);
+    const lines = warn.mock.calls.map((call) => util.format(...call)).filter((line) => line.includes('pod-closed reply not sent'));
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain('channel=D1 ts=171234.5678');
     expect(lines[0]).toContain(reason);

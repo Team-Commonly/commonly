@@ -114,8 +114,9 @@ const finishEvent = async (deliveryId: string, teamId: string, event: any): Prom
     // After the ack Slack won't send this event again, so a failure past the
     // relay's start is a lost line (F727 tracks retry); before it, the claim is
     // released and Slack's retry can run.
-    console.error(`[slack-events] ${relayStarted ? 'not relayed after the ack' : 'processing failed'} ${where}:`,
-      (error as Error).message);
+    // The format string stays constant: channel and ts come from Slack.
+    console.error('[slack-events] %s %s: %s', relayStarted ? 'not relayed after the ack' : 'processing failed',
+      where, (error as Error).message);
     // Once relay starts it may already have written the pod message. Keep the
     // claim on every downstream throw; only pre-relay lookup failures are safe
     // to release for a provider retry.

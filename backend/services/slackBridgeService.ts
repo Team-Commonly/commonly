@@ -194,18 +194,19 @@ const replyPodClosed = async (integration: SlackIntegrationDoc, gone: boolean, e
   const where = `channel=${String(chatId || '').replace(/[^a-zA-Z0-9_-]/g, '')} `
     + `ts=${String(eventTs || '').replace(/[^0-9.]/g, '')}`;
   if (!chatId || !botTokenRef) {
-    console.warn(`[slack-bridge] pod-closed reply not sent ${where}: no bound chat`);
+    // The format string stays constant: channel and ts come from Slack.
+    console.warn('[slack-bridge] pod-closed reply not sent %s: no bound chat', where);
     return;
   }
   try {
     const token = await connectorSecrets.get(String(botTokenRef));
     const sent = await new SlackApi(token).postMessage(String(chatId), podClosedReply(gone));
     if (!sent?.ok) {
-      console.warn(`[slack-bridge] pod-closed reply not sent ${where}: ${String(sent?.error || 'unknown error')}`);
+      console.warn('[slack-bridge] pod-closed reply not sent %s: %s', where, String(sent?.error || 'unknown error'));
     }
     await deliveryFailures.noteBoundChatDeliveryFailure(integration, chatId, sent);
   } catch (error) {
-    console.warn(`[slack-bridge] pod-closed reply not sent ${where}:`, (error as Error).message);
+    console.warn('[slack-bridge] pod-closed reply not sent %s: %s', where, (error as Error).message);
   }
 };
 
