@@ -59,7 +59,7 @@ describe('where the agent is working, shared per pod', () => {
 
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog).toHaveTextContent('The 4 members of Launch will see the repo and branch this agent is working on.');
-    expect(dialog).toHaveTextContent("It's the agent's whole workspace, whichever pod the work was for.");
+    expect(dialog).toHaveTextContent("That covers all of the agent's work, not only its work for this pod.");
     expect(client.put).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Turn on' }));
 
@@ -109,7 +109,7 @@ describe('where the agent is working, shared per pod', () => {
     expect(choice(row, 'Branch only')).toBeDisabled();
     expect(choice(row, 'Branch and files')).toBeDisabled();
     expect(choice(row, 'Off')).not.toBeDisabled();
-    expect(within(row).getByText('Only a private, invite-only pod can see an agent's work.')).toBeInTheDocument();
+    expect(within(row).getByText("Only a private, invite-only pod can see an agent's work.")).toBeInTheDocument();
   });
 
   it('a pod that went public after the owner said yes can still be turned off', async () => {
@@ -129,12 +129,12 @@ describe('where the agent is working, shared per pod', () => {
     fireEvent.click(choice(row, 'Branch only'));
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Turn on' }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent("Launch isn't private and invite-only anymore, so it can't see this.");
+    expect(await screen.findByRole('alert')).toHaveTextContent("Launch isn't private and invite-only anymore, so it can't see an agent's work.");
     expect(choice(row, 'Off')).toBeChecked();
     // Only Off is left, so a retry can't run into the same refusal.
     expect(choice(row, 'Branch only')).toBeDisabled();
     expect(choice(row, 'Branch and files')).toBeDisabled();
-    expect(within(row).getByText('Only a private, invite-only pod can see an agent's work.')).toBeInTheDocument();
+    expect(within(row).getByText("Only a private, invite-only pod can see an agent's work.")).toBeInTheDocument();
   });
 
   const turnOnBranch = async (row: HTMLElement) => {

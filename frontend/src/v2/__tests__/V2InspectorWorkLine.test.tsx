@@ -126,7 +126,7 @@ describe('where an agent is working, in the pod inspector', () => {
     // Each shared path is shared with at least one of them, so the mark says "or".
     expect(item('a.ts')).toHaveAttribute('title', 'Kai or Juno changed this too');
     expect(item('a.ts')).toHaveTextContent('a.ts (Kai or Juno changed this too)');
-    expect(screen.getByText('Only the files listed are compared, so there may be more.')).toBeInTheDocument();
+    expect(screen.getByText('Only the listed files were compared, so there may be more overlap.')).toBeInTheDocument();
   });
 
   it('a record it cannot read shows nothing', () => {
