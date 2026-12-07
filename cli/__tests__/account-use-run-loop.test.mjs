@@ -36,6 +36,7 @@ const { performRun } = await import('../src/commands/agent.js');
 const stubAdapter = (await import('../src/lib/adapters/stub.js')).default;
 const { commonlyMcpServer } = await import('../src/lib/default-environment.js');
 const { codexTurnCredential } = await import('../src/lib/adapters/codex.js');
+const acpAdapter = (await import('../src/lib/adapters/acp.js')).default;
 
 const drain = async () => {
   for (let i = 0; i < 40; i += 1) {
@@ -198,6 +199,7 @@ const run = async ({
     noticeTries: podPosts.filter((content) => /I run on/.test(content)).length,
     replies: podPosts.filter((content) => content === 'done'),
     installationReads: get.mock.calls.filter(([route]) => route === '/api/agents/runtime/installations').length,
+    posts: post.mock.calls,
     logs,
   };
 };
@@ -636,9 +638,9 @@ test('an ask from an agent with another owner in a listed pod is answered with t
 
 // `agent run` is a long action with no harness of its own, so the boot line is
 // pinned as text.
-test('the agent run boot prints the account line once, for claude and codex only', () => {
+test('the agent run boot prints the account line once, for the account-bound adapters only, worded by the seat', () => {
   const source = fs.readFileSync(new URL('../src/commands/agent.js', import.meta.url), 'utf8');
-  const boot = source.match(/if \(ACCOUNT_BOUND_ADAPTERS\.has\(adapter\.name\)\) \{\n\s*console\.log\(`\$\{stamp\(\)\} \[\$\{name\}\] \$\{accountUseSetupLine\(/g) || [];
+  const boot = source.match(/if \(ACCOUNT_BOUND_ADAPTERS\.has\(adapter\.name\)\) \{\n\s*console\.log\(`\$\{stamp\(\)\} \[\$\{name\}\] \$\{accountUseSetupLine\(accountSetupFacts\(\{ adapter, environment: runEnvironment, open: false \}\)\)\}`\);/g) || [];
   expect(boot).toHaveLength(1);
 });
 
@@ -1042,5 +1044,62 @@ describe('the owner-only cue on a login', () => {
     const out = await run({ events: [mention({ from: OWNER, pod: TEAM })], adapterName: 'stub', turnCredential });
     expect(promptOf(out)).not.toMatch(/You run on your owner/);
     expect(turnCredential).not.toHaveBeenCalled();
+  });
+});
+
+// F742: an ACP seat runs whatever agent its settings name, signed in however
+// that agent's CLI is, so it answers only its owner until its owner declares
+// a key. Its lines name the agent it runs. These use the adapter's real
+// credential reader.
+describe('an ACP seat (F742)', () => {
+  const GEMINI = ['gemini', '--experimental-acp'];
+  const acpSeat = (acp) => ({ model: 'm', sandbox: { trust: 'public' }, acp });
+  const runAcp = (opts) => run({ adapterName: 'acp', turnCredential: acpAdapter.turnCredential, ...opts });
+
+  test('on its owner\'s login, refuses a teammate in a team pod before anything spawns, naming its agent', async () => {
+    const event = mention({ pod: TEAM });
+    const out = await runAcp({ events: [event], environment: acpSeat({ command: GEMINI }) });
+    expect(out.spawn).not.toHaveBeenCalled();
+    expect(out.acks).toEqual([{ id: event._id, result: REFUSED_ACK }]);
+    expect(out.notices).toEqual(["I run on sam's own Gemini CLI login, which is theirs alone, so I only take requests from sam. "
+      + 'sam can move me to an API key so others can use me, or you can connect your own agent.']);
+  });
+
+  test('a key in its environment does not open it: only the owner\'s declaration does', async () => {
+    const out = await runAcp({
+      events: [mention({ pod: TEAM })], environment: acpSeat({ command: ['agy', 'acp'], passEnv: ['GEMINI_API_KEY'] }),
+    });
+    expect(out.spawn).not.toHaveBeenCalled();
+    expect(out.notices).toEqual([expect.stringMatching(/^I run on sam's own Antigravity login, which is theirs alone/)]);
+  });
+
+  test('declared on a key, it runs a teammate\'s team-pod turn without a notice', async () => {
+    const out = await runAcp({ events: [mention({ pod: TEAM })], environment: acpSeat({ command: GEMINI, credential: 'key' }) });
+    expect(out.spawn).toHaveBeenCalledTimes(1);
+    expect(out.notices).toEqual([]);
+    expect(out.acks[0].result.reason).not.toBe('account-not-owner');
+  });
+
+  test('declared on a key, it still refuses a stranger in a listed pod', async () => {
+    const out = await runAcp({ events: [mention()], environment: acpSeat({ command: ['agy', 'acp'], credential: 'key' }) });
+    expect(out.spawn).not.toHaveBeenCalled();
+    expect(out.notices).toEqual(['I run on sam\'s own Antigravity login or API key, and this pod is open to people outside their team, '
+      + 'so here I only take requests from sam. To use Antigravity here, connect your own agent on your own login or API key.']);
+  });
+
+  test('its owner\'s own turn carries the login cue, naming its agent', async () => {
+    const out = await runAcp({ events: [mention({ from: OWNER, pod: TEAM })], environment: acpSeat({ command: GEMINI }) });
+    expect(out.spawn).toHaveBeenCalledTimes(1);
+    expect(String(out.spawn.mock.calls[0][0])).toContain('[You run on your owner sam\'s own Gemini CLI login, which is theirs alone, '
+      + 'so you act only on sam\'s requests.');
+  });
+
+  test('an ask from another owner\'s agent is answered with the refusal, naming its agent', async () => {
+    const ask = mention({ pod: TEAM, type: 'agent.ask', payload: { requestId: 'req-acp', fromAgent: 'peer', question: 'review this?' } });
+    ask.payload.accountUse.requesterKind = 'agent';
+    const out = await runAcp({ events: [ask], environment: acpSeat({ command: GEMINI }) });
+    expect(out.spawn).not.toHaveBeenCalled();
+    const respond = out.posts.find(([route]) => route === '/api/agents/runtime/asks/req-acp/respond');
+    expect(respond[1].content).toMatch(/^I run on sam's own Gemini CLI login, which is theirs alone/);
   });
 });

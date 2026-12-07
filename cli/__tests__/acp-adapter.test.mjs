@@ -172,6 +172,8 @@ describe('acp adapter: registry and environment', () => {
     [{ acp: { command: ['gemini'], secretEnv: ['COMMONLY_AGENT_TOKEN'] } }, /secretEnv cannot carry COMMONLY_/],
     [{ acp: { command: ['gemini'], secretEnv: 'DB_AUTH' } }, /secretEnv must be a list/],
     [{ acp: { command: ['gemini'], extra: 1 } }, /unknown acp key/],
+    [{ acp: { command: ['gemini'], credential: 'apikey' } }, /environment\.acp\.credential must be "key" or "login"/],
+    [{ acp: { command: ['gemini'], credential: true } }, /environment\.acp\.credential must be "key" or "login"/],
   ])('validateEnvironment refuses %p', async (environment, message) => {
     await expect(acp.validateEnvironment(environment, root)).rejects.toThrow(message);
   });
@@ -179,6 +181,33 @@ describe('acp adapter: registry and environment', () => {
   test('validateEnvironment accepts a bare name and an absolute path', async () => {
     await expect(acp.validateEnvironment({ acp: { command: ['gemini', '--experimental-acp'] } }, root)).resolves.toBeTruthy();
     await expect(acp.validateEnvironment({ acp: { command: [process.execPath, FAKE] } }, root)).resolves.toBeTruthy();
+  });
+
+  // F742: an ACP agent signs in however its own CLI does, and the adapter
+  // can't see which, so a seat is on a login until its owner declares a key.
+  test('turnCredential is a login unless the seat declares a key', async () => {
+    const env = (acpSpec) => ({ acp: { command: ['gemini', '--experimental-acp'], ...acpSpec } });
+    expect(await acp.turnCredential({ environment: env({}) })).toBe('login');
+    expect(await acp.turnCredential({ environment: env({ credential: 'login' }) })).toBe('login');
+    expect(await acp.turnCredential({ environment: env({ credential: 'key' }) })).toBe('key');
+    // The key in the process environment is no evidence: the agent's own
+    // settings may still sign it in with the login.
+    expect(await acp.turnCredential({
+      environment: env({ passEnv: ['GEMINI_API_KEY'] }), env: { GEMINI_API_KEY: 'k'.repeat(40) },
+    })).toBe('login');
+    // A spec the adapter would refuse, or none, is a login.
+    expect(await acp.turnCredential({ environment: { acp: { command: [], credential: 'key' } } })).toBe('login');
+    expect(await acp.turnCredential({ environment: { acp: { command: ['gemini'], credential: 'KEY' } } })).toBe('login');
+    expect(await acp.turnCredential({ environment: null })).toBe('login');
+    expect(await acp.turnCredential({})).toBe('login');
+    expect(await acp.turnCredential()).toBe('login');
+  });
+
+  test('validateEnvironment accepts a declared credential and returns it', async () => {
+    const spec = await acp.validateEnvironment({ acp: { command: ['gemini'], credential: 'key' } }, root);
+    expect(spec.credential).toBe('key');
+    const plain = await acp.validateEnvironment({ acp: { command: ['gemini'] } }, root);
+    expect(plain.credential).toBe('login');
   });
 
   test('a public seat is refused before anything spawns', async () => {

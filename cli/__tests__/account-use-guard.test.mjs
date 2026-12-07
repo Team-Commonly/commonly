@@ -9,6 +9,7 @@
  */
 import {
   ACCOUNT_BOUND_ADAPTERS,
+  accountToolName,
   accountUseNoticeText,
   accountUseVerdict,
   factsFromFallback,
@@ -68,19 +69,21 @@ describe('pod facts', () => {
     expect(isDirectPod(null)).toBe(false);
   });
 
-  test('only claude and codex run on an account', () => {
-    expect([...ACCOUNT_BOUND_ADAPTERS].sort()).toEqual(['claude', 'codex']);
+  // F742: an ACP agent signs in however its own CLI does, often on its
+  // owner's personal login, so it is bound like claude and codex.
+  test('claude, codex and acp run on an account', () => {
+    expect([...ACCOUNT_BOUND_ADAPTERS].sort()).toEqual(['acp', 'claude', 'codex']);
   });
 });
 
 describe('the verdict with the server stamp', () => {
-  test.each(['claude', 'codex'])('%s: the owner runs anywhere, open pods and DMs included', (adapter) => {
+  test.each(['claude', 'codex', 'acp'])('%s: the owner runs anywhere, open pods and DMs included', (adapter) => {
     for (const pod of [TEAM, LISTED, PUBLIC, ROOM, DM]) {
       expect(verdictOf(stamped({ pod }), adapter)).toBe('run');
     }
   });
 
-  test.each(['claude', 'codex'])('%s: someone else is refused in open pods and DMs and gets the team verdict elsewhere', (adapter) => {
+  test.each(['claude', 'codex', 'acp'])('%s: someone else is refused in open pods and DMs and gets the team verdict elsewhere', (adapter) => {
     expect(verdictOf(stamped({ requesters: [STRANGER], pod: PUBLIC }), adapter)).toBe('refuse');
     expect(verdictOf(stamped({ requesters: [STRANGER], pod: LISTED }), adapter)).toBe('refuse');
     expect(verdictOf(stamped({ requesters: [STRANGER], pod: ROOM }), adapter)).toBe('refuse');
@@ -378,5 +381,58 @@ describe('the owner-only cue (F685)', () => {
     expect(ownerOnlyCue({ adapterName: 'stub', facts: facts(LISTED) })).toBeNull();
     expect(ownerOnlyCue({ adapterName: 'claude', facts: null })).toBeNull();
     expect(ownerOnlyCue({ adapterName: 'claude', facts: facts(null) })).toBeNull();
+  });
+});
+
+// F742: an ACP seat names the agent it runs, read from the seat's argv, in
+// every line a person or the turn reads.
+describe('an ACP seat (F742)', () => {
+  const env = (command) => ({ acp: { command } });
+  test.each([
+    [['gemini', '--experimental-acp'], 'Gemini CLI'],
+    [['/opt/homebrew/bin/gemini', '--experimental-acp'], 'Gemini CLI'],
+    [['npx', '@google/gemini-cli', '--experimental-acp'], 'Gemini CLI'],
+    [['agy', 'acp'], 'Antigravity'],
+    [['C:\\Tools\\agy.exe', 'acp'], 'Antigravity'],
+    [['opencode', 'acp'], 'opencode'],
+    [['node', '/srv/agent/index.js'], 'ACP agent'],
+    [['npx', 'some-agent'], 'ACP agent'],
+    [['we<ird>', 'acp'], 'ACP agent'],
+  ])('%p is named %p', (command, name) => {
+    expect(accountToolName('acp', env(command))).toBe(name);
+  });
+
+  test('with no readable command it is "ACP agent"; the other adapters keep their names', () => {
+    expect(accountToolName('acp')).toBe('ACP agent');
+    expect(accountToolName('acp', { acp: { command: 'gemini' } })).toBe('ACP agent');
+    expect(accountToolName('claude', env(['gemini']))).toBe('Claude Code');
+    expect(accountToolName('codex')).toBe('Codex');
+    expect(accountToolName('stub')).toBeNull();
+  });
+
+  test('a refusal and the cue name the agent the seat runs', () => {
+    const facts = { ownerName: 'sam', pod: TEAM, credential: 'login' };
+    expect(accountUseNoticeText({ verdict: 'refuse', adapterName: 'acp', facts, tool: 'Gemini CLI' }))
+      .toBe(refuseLoginText({ tool: 'Gemini CLI', owner: 'sam' }));
+    expect(accountUseNoticeText({ verdict: 'refuse', adapterName: 'acp', facts }))
+      .toBe(refuseLoginText({ tool: 'ACP agent', owner: 'sam' }));
+    expect(ownerOnlyCue({ adapterName: 'acp', facts, credential: 'login', tool: 'Antigravity' }))
+      .toContain('your owner sam\'s own Antigravity login, which is theirs alone');
+    // A tool given for an adapter that isn't bound names nothing.
+    expect(ownerOnlyCue({ adapterName: 'stub', facts, credential: 'login', tool: 'Antigravity' })).toBeNull();
+  });
+
+  test('its setup line says it answers only its owner until its settings declare an API key', () => {
+    expect(setupLine({ tool: 'Gemini CLI', open: false, acpLogin: true })).toBe(
+      'Commonly can\'t tell which login an ACP agent signs in with, so this Gemini CLI agent counts as your own login '
+      + 'and answers only you. If it runs on an API key, set "credential": "key" in its acp settings, and anyone in this '
+      + 'pod can start a turn on it; in public or listed pods it still answers only you.',
+    );
+    // An open pod reads the open line, as for any seat.
+    expect(setupLine({ tool: 'Gemini CLI', open: true, acpLogin: true }))
+      .toBe(setupLine({ tool: 'Codex', open: true }));
+    // A seat that declared a key reads the ordinary team line.
+    expect(setupLine({ tool: 'Gemini CLI', open: false, acpLogin: false }))
+      .toBe(setupLine({ tool: 'Gemini CLI', open: false }));
   });
 });
