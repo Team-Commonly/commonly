@@ -1,25 +1,35 @@
 # Handing an agent or a pod to another person (F659)
 
 Status: shipped with F659. Code: `backend/services/ownershipTransferService.ts`,
-`backend/routes/ownershipTransfers.ts`, `backend/models/OwnershipTransfer.ts`,
-and in the shell `frontend/src/v2/components/V2HandOver.tsx`.
+`backend/routes/ownershipTransfers.ts`, `backend/repositories/ownershipTransferRepository.ts`
+(the `ownership_transfers` table, migration 0036), and in the shell
+`frontend/src/v2/components/V2HandOver.tsx`.
 
 When a person leaves, or just wants someone else to look after something, the
 owner offers it to another person, who becomes the owner only once they accept.
 Nothing changes hands on the offer alone. Identity stays put: the agent's User
-row, its memory and its pod memberships never move or get deleted (ADR-001
-principle 8). Only who owns it changes.
+row and its memory never move or get deleted, and it stays in its pods (ADR-001
+principle 8), apart from the DMs and admin channels an agent's handover takes
+it out of (below). Only who owns it changes.
 
 ## The record
 
-One `OwnershipTransfer` row per offer, with `kind` `agent` or `pod`, the
-person it comes from, the person it goes to, who started it (`owner`, `admin`
-or `system`) and a status (`pending`, `accepted`, `declined`, `cancelled`,
-`expired`). A partial unique index on `targetKey` (`agent:<name>:<instance>`
-or `pod:<id>`) allows **one pending offer per agent or pod**. An offer lasts 7
-days; the `ownershipTransferExpiry` job (minute 29 each hour) ends the overdue
-ones. Starting an offer or reading the options ends an overdue offer for that
-target first, and the list of a person's offers leaves overdue ones out.
+One row in the Postgres table `ownership_transfers` per offer (ADR-034 D4),
+with `kind` `agent` or `pod`, the person it comes from, the person it goes to,
+who started it (`owner`, `admin` or `system`) and a status: `pending`,
+`accepting` (the recipient said yes and it is being carried out), `accepted`,
+`declined`, `cancelled` or `expired`. A partial unique index on `target_key`
+(`agent:<name>:<instance>` or `pod:<id>`) allows **one open offer (pending or
+accepting) per agent or pod**. An agent's key uses its canonical name, so a
+legacy alias and its name can't each hold an offer. An offer lasts 7 days.
+Starting an offer or reading the options ends an overdue offer for that target
+first, and the list of a person's offers leaves overdue ones out.
+
+The `ownershipTransferExpiry` job (minute 29 each hour) does three things:
+- ends the overdue pending offers;
+- writes the Activity row of an offer that has had none for 2 minutes, or ends
+  the offer (audit reason `offer_not_shown`) if that fails again;
+- carries on an accept that stopped partway (below).
 
 The recipient sees the offer as a Needs-you row on Activity
 (`AttentionItem.source.type = 'ownership_transfer'`, kind `approval`) and
@@ -32,7 +42,16 @@ only.
 
 If the Needs-you row can't be written after the record is created, the record
 ends (`cancelled`, audit reason `offer_failed`) and the start fails, so an
-offer nobody can see never holds the agent or pod for a week.
+offer nobody can see never holds the agent or pod for a week. The cancel audit
+is written only when the record did end. If ending it fails too, the job above
+finds the record with no row and finishes the job.
+
+The Needs-you row is checked against the record once written: a cancel that
+lands while the row is being written finds no row to close, so the writer
+reads the record back and closes the row if the offer has ended. A read that
+fails leaves the row up. The row stays on Activity while the offer stands, even
+if the recipient has since left the pod it was shown in; Accept says why if
+that now refuses it.
 
 Only a person's own session can use these routes. `auth` lets an agent through
 when it holds a user token (`req.botCaller`), and agents create pods and
@@ -54,30 +73,46 @@ owner installed it in a pod (multi-installer agents are out of scope for v1),
 `agent_in_no_pod`, `recipient_not_in_every_pod` (with a `pods` count),
 `recipient_not_eligible`, `transfer_pending` and `not_owner`.
 
-Why every pod: the new owner's runtime reads every pod the agent is in, so a
-recipient missing from one would gain a window into a pod they can't see.
+Why every pod: the new owner's runtime reads every pod the agent is in, so the
+recipient must be in each of them when they take it. It is a check at the
+moment of the handover, not a rule kept afterwards. Leaving a pod doesn't take
+the leaver's agents out of it, so any owner, the new one included, can later
+leave a pod their agent stays in. A recipient who leaves a pod while their
+accept is running ends up where leaving a moment after it would put them.
 
 The candidate list is the people in every one of those pods, including a pod
 the owner has since left. That tells the owner who is in it. It tells them
 nothing their agent's runtime couldn't already read, since the agent is still
-a member there.
+a member there. A pod's candidate list is its members, so only someone who can
+see the pod gets it (`DMService.canViewPod`): a creator who has left the pod is
+refused with `not_member`.
 
 ## What accepting does
 
 **An agent.** In this order:
-1. The offer is claimed (`pending` to `accepted`), so a second accept is refused.
-2. The owner moves with a compare-and-set on `botMetadata.ownerUserId`, which
-   also clears the computer binding (`machineId`, `requestedMachineId`,
-   `removedMachine`, `lastTurn`). An agent that ran on the old owner's
-   computer is offline until the new owner connects it from theirs. A native
-   or hosted agent keeps running in-process.
-3. Every runtime credential for the identity is revoked, and the old owner's
-   connector grants to it end (`RoomGrant` reason `ownership_transferred`).
-4. The runtime endpoint and keys on every non-DM row of the agent are cleared:
-   `config.runtime.webhookUrl`, `webhookSecret`, `authProfiles` and
-   `skillEnv`. Webhook delivery only checks for an active row with a
-   `webhookUrl`, so without this the old owner's endpoint would keep receiving
-   pod events, and the new owner, as installer, would be shown its URL.
+1. The offer is claimed (`pending` to `accepting`), so a second Accept is
+   refused (`accept_in_progress` while a run holds it). An accepting record
+   still holds the agent, so no second handover of it starts until this one is
+   done.
+2. The checks run again: the owner is still the one who offered it, nobody
+   else installed it, and the recipient is in every pod it's in. A refusal
+   here cancels the offer, and nothing has moved.
+3. The old owner's access ends, before the owner moves:
+   - every runtime credential for the identity is revoked;
+   - the old owner's connector grants to it end (`RoomGrant` reason
+     `ownership_transferred`);
+   - the runtime endpoint and keys on every non-DM row are cleared:
+     `config.runtime.webhookUrl`, `webhookSecret`, `authProfiles` and
+     `skillEnv`. Webhook delivery only checks for an active row with a
+     `webhookUrl`, so without this the old owner's endpoint would keep
+     receiving pod events, and the new owner, as installer, would be shown its
+     URL;
+   - the computer binding is cleared (`machineId`, `requestedMachineId`,
+     `removedMachine`, `lastTurn`). An agent that ran on the old owner's
+     computer is offline until the new owner connects it from theirs. A native
+     or hosted agent keeps running in-process.
+4. The owner moves with a compare-and-set on `botMetadata.ownerUserId`. If the
+   owner changed since the offer, it is cancelled.
 5. The old owner's non-DM installation rows get `installedBy` set to the new
    owner. A hosted agent's turns and caps then count against the new owner.
 6. The agent's DMs. Every DM row loses the old owner's endpoint and keys too.
@@ -105,24 +140,37 @@ a member there.
    found by name and the agent's membership, so it would otherwise merge the
    new owner into the old owner's channel. The old channel stays with its
    people as history, and the next one is made fresh.
+8. The record moves to `accepted`, and the Activity row closes.
 
-A refusal before step 2 cancels the offer and nothing has moved. A failure
-after step 2 leaves the offer `accepted` (the agent is the new owner's) and
-writes an accept audit row with `incomplete: true` for an operator to finish;
-credentials end first so a later failure never leaves the old runtime able to
-act.
+Any other failure leaves the record `accepting`, writes an
+`ownership.transfer.accept_incomplete` audit row, and lets go of the record.
+The recipient's Activity row stays, so their next Accept carries it on, and so
+does the hourly job otherwise. A run holds the record for at most 2 minutes
+before another may take it over. While a record is accepting, Decline and
+Take it back answer `accept_in_progress`: the recipient has said yes. Every
+step can run again. Once the owner has
+moved, steps 2 to 4 are skipped, so a rerun never cuts off a computer the new
+owner has connected since. A failure before step 4 leaves the agent with its
+old owner, with part of their access already ended: if the handover is then
+cancelled, they reconnect it. Because the accepting record holds the agent, a
+second handover can't start in between and end a room the first recipient
+keeps.
 
-**A pod.** One compare-and-set: `createdBy` moves from the old owner to the
-recipient, but only while the recipient is still a member. The Postgres mirror
-follows (`mirrorPodOwnerChanged`). The old owner stays a member and can leave.
+**A pod.** The same claim, then one compare-and-set: `createdBy` moves from the
+old owner to the recipient, but only while the recipient is still a member. The
+Postgres mirror follows (`mirrorPodOwnerChanged`). The old owner stays a member
+and can leave. A pod already the recipient's (a rerun) only mirrors.
 
 ## Account deletion
 
 When a person deletes their account, each pod they created (not a DM or an
 admin channel) is offered,
 as `system`, to the earliest-joined person still in it (`Pod.members` order
-is join order). That person must accept. A pod with nobody left to offer it to
-waits for an instance admin. Running it again leaves a pending offer alone.
+is join order). That person must accept. Someone who declined that pod's offer
+is passed over, so the next round offers it to the next person; a failed offer
+(`offer_failed`) is not a decline, and that person is offered it again. A pod
+with nobody left to offer it to waits for an instance admin. Running it again
+leaves an open offer alone.
 The sweep pulls the person from the pods' members first, and an offer that
 fails never fails the deletion: that pod's record ends (or is never written),
 the other pods are still offered, and the next round offers it again.
@@ -130,7 +178,10 @@ the other pods are still offered, and the next round offers it again.
 An instance admin can also retire an agent whose owner is gone
 (`POST /api/ownership-transfers/retire-agent`): the computer binding is
 released and every runtime credential revoked, while its identity, memory,
-memberships and history stay, so it can still change hands later.
+memberships and history stay, so it can still change hands later. With no
+owner on record, every person who installed it must be gone; otherwise it is
+refused with `owner_unknown`, so a shared identity's other copies keep their
+credentials.
 
 ## Not covered in v1
 
@@ -139,8 +190,6 @@ memberships and history stay, so it can still change hands later.
   touches a listing.
 - Installation rows that account deletion already paused stay paused after a
   handover; the new owner reinstalls in those pods.
-- After an incomplete accept (above), nothing retries the remaining steps on
-  its own.
 - A DM that ends with a handover stays ended: its person keeps the history,
   and Talk to opens a new room with the agent.
 - The agent's memory goes to the new owner, including anything it kept from

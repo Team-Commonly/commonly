@@ -575,7 +575,8 @@
     "ownership": {
       "accept": "Accept",
       "decline": "Decline",
-      "notInEveryPod": "Join every pod it's in first, then accept.",
+      "notInEveryPod": "This handover ended because you're not in every pod the agent is in. Ask the owner to send it again once you are.",
+      "inProgress": "This handover is still being finished. Try again in a minute.",
       "ended": "This offer has ended.",
       "failed": "That didn't go through. Try again."
     }
@@ -4272,6 +4273,7 @@
     "confirmPod": "Hand {{pod}} to {{person}}? Once they accept, they can remove members, change its settings and delete it.",
     "waiting": "Waiting for {{person}} to accept. The offer expires on {{date}}.",
     "takeBack": "Take it back",
+    "acceptInProgress": "They've accepted it, so it can't be taken back. It's still being finished.",
     "takingBack": "Taking it back…",
     "noCandidatesAgent": "Nobody else is in every pod it's in yet.",
     "noCandidatesPod": "Nobody else is in this pod yet.",

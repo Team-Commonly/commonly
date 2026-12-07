@@ -188,6 +188,11 @@ describe('v2 layout invariants (CSS rule presence)', () => {
   });
 
 
+  test('the hand-over row wraps and its select can shrink, so a narrow inspector never overflows (F659)', () => {
+    expect(ruleBody(readV2Css(), '.v2-hand-over__row')).toContain('flex-wrap: wrap');
+    expect(ruleBody(readV2Css(), '.v2-hand-over__select')).toContain('min-width: 0');
+  });
+
   test('a fold never grows past its panel, so an ellipsized row truncates (F372)', () => {
     expect(ruleBody(readV2Css(), '.v2-fold > .v2-fold__inner')).toContain('min-width: 0');
   });

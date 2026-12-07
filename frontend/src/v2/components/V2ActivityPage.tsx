@@ -1216,6 +1216,7 @@ const V2ActivityPage: React.FC = () => {
       setActionErrorItemId(item.id);
       if (item.sourceType === 'ownership_transfer') {
         setActionError(t(refused === 'recipient_not_in_every_pod' ? 'activity.ownership.notInEveryPod'
+          : refused === 'accept_in_progress' ? 'activity.ownership.inProgress'
           : refused === 'transfer_closed' || refused === 'owner_changed' || refused === 'another_installer'
             || refused === 'recipient_not_eligible' ? 'activity.ownership.ended'
             : 'activity.ownership.failed'));

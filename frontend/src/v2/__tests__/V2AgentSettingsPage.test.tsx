@@ -1520,6 +1520,36 @@ describe('one Identity & access list (d215 frame)', () => {
       expect(document.querySelector('.v2-agent-work-sharing__pod[data-pod="pod-2"]')).toHaveTextContent('Design');
     });
 
+    // F659: the writable pod doesn't change when a pod is added, so the page keeps
+    // the hand-over row mounted; it must reread who is in every pod now.
+    test('a pod added on this page drops a person the hand-over list no longer qualifies', async () => {
+      const base = fleet({ state: 'connected' });
+      let added = false;
+      const ben = { id: 'u-ben', name: 'Ben' };
+      const cy = { id: 'u-cy', name: 'Cy' };
+      axios.get.mockImplementation((url, ...rest) => {
+        if (url === '/api/pods') return Promise.resolve({ data: [{ _id: 'pod-2', name: 'Design', type: 'chat' }] });
+        if (url === '/api/ownership-transfers/options') {
+          return Promise.resolve({ data: { candidates: added ? [ben] : [ben, cy], pending: null } });
+        }
+        return base(url, ...rest);
+      });
+      axios.post.mockImplementation(() => {
+        added = true;
+        return Promise.resolve({ data: { success: true } });
+      });
+      renderPage();
+      const who = await screen.findByLabelText('Who gets it');
+      expect(within(who).getAllByRole('option').map((option) => option.textContent)).toEqual(['Ben', 'Cy']);
+      fireEvent.click(await screen.findByRole('button', { name: 'Add to pod' }));
+      await screen.findByRole('combobox', { name: 'Pod to add this agent to' });
+      fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+      await screen.findByText('Added to Design.');
+      await waitFor(() => expect(
+        within(screen.getByLabelText('Who gets it')).getAllByRole('option').map((option) => option.textContent),
+      ).toEqual(['Ben']));
+    });
+
     test('a pod the agent is removed from on this page leaves the work-sharing list', async () => {
       const base = fleet({ state: 'connected' });
       let removed = false;

@@ -41,12 +41,17 @@ const targetKey = (target: HandOverTarget): string => (
 
 /**
  * The body: who it can go to, the offer, or the offer waiting. `onOwner` is
- * true once the server has answered the owner's read and false on any refusal
- * or failure, so a frame that can't otherwise tell who owns it shows only when
- * the server said so. Without `onOwner` (the inspector, which knows the pod's
+ * true once the server has answered the owner's read and false on a refusal
+ * (403/404). A transient failure leaves it as it was, so a frame that can't
+ * otherwise tell who owns it shows only when the server said so, and a frame
+ * that already showed keeps its retry (and a pending offer's take-back)
+ * reachable. `refreshKey` rereads the options when the page's pods
+ * may have changed. Without `onOwner` (the inspector, which knows the pod's
  * owner) a failed read offers a retry.
  */
-export const V2HandOverBody: React.FC<{ target: HandOverTarget; onOwner?: (owner: boolean) => void }> = ({ target, onOwner }) => {
+export const V2HandOverBody: React.FC<{ target: HandOverTarget; onOwner?: (owner: boolean) => void; refreshKey?: number }> = ({
+  target, onOwner, refreshKey = 0,
+}) => {
   const { t, i18n } = useTranslation();
   const key = targetKey(target);
   const [options, setOptions] = useState<{ key: string; value: Options } | null>(null);
@@ -78,13 +83,15 @@ export const V2HandOverBody: React.FC<{ target: HandOverTarget; onOwner?: (owner
       .catch((requestError) => {
         if (!live) return;
         setOptions(null);
-        onOwnerRef.current?.(false);
-        if (statusOf(requestError) === 403 || statusOf(requestError) === 404) return;
+        if (statusOf(requestError) === 403 || statusOf(requestError) === 404) {
+          onOwnerRef.current?.(false);
+          return;
+        }
         setLoadFailed(true);
       });
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, reload]);
+  }, [key, reload, refreshKey]);
 
   const shown = options?.key === key ? options.value : null;
 
@@ -112,7 +119,8 @@ export const V2HandOverBody: React.FC<{ target: HandOverTarget; onOwner?: (owner
       setError(code === 'recipient_not_in_every_pod' ? t('handOver.recipientNotInEveryPod')
         : code === 'another_installer' ? t('handOver.anotherInstaller')
           : t('handOver.failed'));
-      if (code === 'transfer_pending') setReload((n) => n + 1);
+      // The recipient's eligibility moved under the list: read it again.
+      if (code === 'transfer_pending' || code === 'recipient_not_in_every_pod') setReload((n) => n + 1);
     } finally {
       setBusy(null);
     }
@@ -126,7 +134,9 @@ export const V2HandOverBody: React.FC<{ target: HandOverTarget; onOwner?: (owner
       await axios.post(`/api/ownership-transfers/${encodeURIComponent(shown.pending.id)}/cancel`);
     } catch (requestError) {
       // One that already ended needs no taking back: the reread shows what's true.
-      if (codeOf(requestError) !== 'transfer_closed') setError(t('handOver.failed'));
+      const code = codeOf(requestError);
+      if (code === 'accept_in_progress') setError(t('handOver.acceptInProgress'));
+      else if (code !== 'transfer_closed') setError(t('handOver.failed'));
     } finally {
       setBusy(null);
       setReload((n) => n + 1);
@@ -206,8 +216,10 @@ export const V2HandOverBody: React.FC<{ target: HandOverTarget; onOwner?: (owner
 };
 
 /** The agent settings page's row: a fold like How it runs, shown to the owner only. */
-export const V2AgentHandOverRow: React.FC<{ agentName: string; instanceId: string; label: string; icon: React.ReactNode; chev: React.ReactNode }> = ({
-  agentName, instanceId, label, icon, chev,
+export const V2AgentHandOverRow: React.FC<{
+  agentName: string; instanceId: string; label: string; icon: React.ReactNode; chev: React.ReactNode; refreshKey?: number;
+}> = ({
+  agentName, instanceId, label, icon, chev, refreshKey,
 }) => {
   const { t } = useTranslation();
   const [owner, setOwner] = useState<boolean | null>(null);
@@ -219,7 +231,7 @@ export const V2AgentHandOverRow: React.FC<{ agentName: string; instanceId: strin
         {chev}
       </summary>
       <div className="dbody">
-        <V2HandOverBody target={{ kind: 'agent', agentName, instanceId, label }} onOwner={setOwner} />
+        <V2HandOverBody target={{ kind: 'agent', agentName, instanceId, label }} onOwner={setOwner} refreshKey={refreshKey} />
       </div>
     </details>
   );

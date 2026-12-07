@@ -573,7 +573,8 @@
     "ownership": {
       "accept": "接受",
       "decline": "拒绝",
-      "notInEveryPod": "先加入它所在的每个 Pod，再接受。",
+      "notInEveryPod": "你不在它所在的每个 Pod 里，这次转交已经结束了。等你都加入后，请它的所有者重新发起。",
+      "inProgress": "这次转交还在处理中，请稍后再试。",
       "ended": "这次转交已经结束了。",
       "failed": "没有成功，请重试。"
     }
@@ -4236,6 +4237,7 @@
     "confirmPod": "把{{pod, gap}}转交给{{person, gap(side: start)}}？对方接受后，就能移除成员、修改设置，也能删除这个 Pod。",
     "waiting": "正在等{{person, gap}}接受，这次转交{{date, gap}}到期。",
     "takeBack": "撤回",
+    "acceptInProgress": "对方已经接受了，没法撤回。转交还在处理中。",
     "takingBack": "正在撤回…",
     "noCandidatesAgent": "还没有别人在它所在的每个 Pod 里。",
     "noCandidatesPod": "这个 Pod 里还没有别人。",

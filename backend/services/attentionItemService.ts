@@ -1286,6 +1286,18 @@ export const recordOwnershipOffer = async (offer: {
     },
     { upsert: true },
   );
+  // The offer can end while this row is being written (a cancel finds no row
+  // to resolve yet). Read it back: a row for an ended offer is resolved. A
+  // read that fails leaves the row showing, since the offer may still stand.
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    const transfer = await require('../repositories/ownershipTransferRepository').findById(String(offer.transferId));
+    if (transfer && !['pending', 'accepting'].includes(transfer.status)) {
+      await resolveActioned('ownership_transfer', offer.transferId);
+    }
+  } catch (error) {
+    console.warn('[attention] reading the offer back failed; the row stays:', (error as Error).message);
+  }
 };
 
 export const resolveActioned = async (
@@ -1487,7 +1499,12 @@ export const getOpenQueue = async (recipientUserId: unknown, options: OpenQueueO
   const renderKind = (row: any): Kind => (
     row.kind === 'decision' && row.source?.type === 'task' ? 'handoff' : row.kind
   );
-  const valid = visible.filter((row: any) => allowed.has(String(row.podId))).sort((a: any, b: any) => (
+  // A handover offer is addressed to its recipient, not to its pod: it stays
+  // while the offer stands, even if they've since left the pod it was shown in
+  // (Accept says so if that now refuses it).
+  const valid = visible.filter((row: any) => (
+    allowed.has(String(row.podId)) || row.source?.type === 'ownership_transfer'
+  )).sort((a: any, b: any) => (
     (priority[a.kind] ?? 9) - (priority[b.kind] ?? 9)
     || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   ));

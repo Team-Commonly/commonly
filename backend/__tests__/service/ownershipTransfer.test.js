@@ -2,7 +2,8 @@
  * F659: handing an agent or a pod to another person.
  *
  * Real Mongo and the real routes: ownership-transfers, pods (leave and remove a
- * member), agent-binding (/assigned, for the old owner's daemon). Only `auth`
+ * member), agent-binding (/assigned, for the old owner's daemon). The handover
+ * records are in an in-memory Postgres with migration 0036 applied. Only `auth`
  * is replaced, by a header naming the caller, and the Postgres pod model, so
  * the mirror write of a pod's new creator can be seen.
  */
@@ -19,6 +20,8 @@ jest.mock('../../middleware/auth', () => {
   mw.touchLastActive = () => {};
   return mw;
 });
+const mockDbPg = { pool: null };
+jest.mock('../../config/db-pg', () => mockDbPg);
 jest.mock('../../models/pg/Pod', () => ({
   updateCreator: jest.fn(async () => ({})),
   removeMember: jest.fn(async () => ({})),
@@ -39,7 +42,7 @@ const AgentMemory = require('../../models/AgentMemory');
 const AttentionItem = require('../../models/AttentionItem');
 const AuditLog = require('../../models/AuditLog');
 const RoomGrant = require('../../models/RoomGrant');
-const OwnershipTransfer = require('../../models/OwnershipTransfer');
+const transferRepo = require('../../repositories/ownershipTransferRepository');
 const PGPod = require('../../models/pg/Pod');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentIdentityService = require('../../services/agentIdentityService');
@@ -51,6 +54,19 @@ const attentionItemService = require('../../services/attentionItemService');
 const ownershipTransferService = require('../../services/ownershipTransferService');
 const { hash } = require('../../utils/secret');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
+const { startOwnershipTransferStore } = require('../utils/ownershipTransferStore');
+
+/** Every handover record, or those with this status, as the repository reads them. */
+const transferRecords = async (status) => {
+  const { rows } = status
+    ? await mockDbPg.pool.query('SELECT id FROM ownership_transfers WHERE status = $1', [status])
+    : await mockDbPg.pool.query('SELECT id FROM ownership_transfers');
+  return Promise.all(rows.map((row) => transferRepo.findById(row.id)));
+};
+const transferStatus = async (id) => (await transferRepo.findById(String(id))).status;
+const setTransfer = (id, column, value) => mockDbPg.pool.query(
+  `UPDATE ownership_transfers SET ${column} = $2 WHERE id = $1`, [String(id), value],
+);
 
 describe('handing an agent or a pod to another person (F659)', () => {
   let app;
@@ -58,7 +74,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
 
   beforeAll(async () => {
     await setupMongoDb();
-    await OwnershipTransfer.syncIndexes();
+    mockDbPg.pool = await startOwnershipTransferStore();
     await RoomGrant.syncIndexes();
     app = express();
     app.use(express.json());
@@ -69,6 +85,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
   afterAll(async () => { await closeMongoDb(); });
   afterEach(async () => {
     await clearMongoDb();
+    await mockDbPg.pool.query('DELETE FROM ownership_transfers');
     jest.clearAllMocks();
   });
 
@@ -329,7 +346,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       }
       const cancel = await request(app).post(`/api/ownership-transfers/${offered.id}/cancel`).set(asBot(ana)).send({});
       expect(cancel.body.error).toBe('agent_caller_refused');
-      expect(await OwnershipTransfer.findById(offered.id).lean()).toMatchObject({ status: 'pending' });
+      expect(await transferStatus(offered.id)).toBe('pending');
       expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
     });
 
@@ -339,10 +356,10 @@ describe('handing an agent or a pod to another person (F659)', () => {
       const res = await post(ana, '', { kind: 'agent', agentName: seat.name, toUserId: String(ben._id) });
       expect(res.status).toBe(500);
       failing.mockRestore();
-      const ended = await OwnershipTransfer.find({}).lean();
+      const ended = await transferRecords();
       expect(ended).toHaveLength(1);
       expect(ended[0]).toMatchObject({ status: 'cancelled' });
-      const audits = await AuditLog.find({ target: String(ended[0]._id) }).lean();
+      const audits = await AuditLog.find({ target: String(ended[0].id) }).lean();
       expect(audits.map((a) => a.action)).toEqual(['ownership.transfer.cancel']);
       expect(JSON.parse(audits[0].detail)).toMatchObject({ reason: 'offer_failed' });
       // The next offer goes out.
@@ -355,7 +372,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       const res = await post(ana, '', { kind: 'agent', agentName: 'claude', toUserId: String(ben._id) });
       expect(res.status).toBe(409);
       expect(res.body.error).toBe('another_installer');
-      expect(await OwnershipTransfer.countDocuments()).toBe(0);
+      expect(await transferRecords()).toHaveLength(0);
       const options = await request(app).get('/api/ownership-transfers/options')
         .query({ kind: 'agent', agentName: 'claude' }).set(as(ana));
       expect(options.body.blocked).toBe('another_installer');
@@ -413,10 +430,10 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect((await post(ben, `/${first.id}/cancel`)).body.error).toBe('not_owner');
       expect((await post(ana, `/${first.id}/decline`)).body.error).toBe('not_recipient');
       expect((await post(ben, `/${first.id}/decline`)).status).toBe(200);
-      expect((await OwnershipTransfer.findById(first.id).lean()).status).toBe('declined');
+      expect((await transferStatus(first.id))).toBe('declined');
       const next = await offerTo(ana, seat, cy);
       expect((await post(ana, `/${next.id}/cancel`)).status).toBe(200);
-      expect((await OwnershipTransfer.findById(next.id).lean()).status).toBe('cancelled');
+      expect((await transferStatus(next.id))).toBe('cancelled');
       expect(await AttentionItem.countDocuments({ 'source.type': 'ownership_transfer', status: 'open' })).toBe(0);
       expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
     });
@@ -424,15 +441,15 @@ describe('handing an agent or a pod to another person (F659)', () => {
     test('one past its date can\'t be accepted, and the sweep ends it', async () => {
       const { ana, ben, cy, seat } = await scene();
       const late = await offerTo(ana, seat, ben);
-      await OwnershipTransfer.updateOne({ _id: late.id }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
+      await setTransfer(late.id, 'expires_at', new Date(Date.now() - 1000));
       const res = await post(ben, `/${late.id}/accept`);
       expect(res.status).toBe(409);
       expect(res.body.error).toBe('transfer_closed');
-      expect((await OwnershipTransfer.findById(late.id).lean()).status).toBe('expired');
+      expect((await transferStatus(late.id))).toBe('expired');
       const swept = await offerTo(ana, seat, cy);
-      await OwnershipTransfer.updateOne({ _id: swept.id }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
+      await setTransfer(swept.id, 'expires_at', new Date(Date.now() - 1000));
       expect(await ownershipTransferService.expireTransfers()).toBe(1);
-      expect((await OwnershipTransfer.findById(swept.id).lean()).status).toBe('expired');
+      expect((await transferStatus(swept.id))).toBe('expired');
       expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
     });
 
@@ -446,7 +463,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       const rows = await rowsOf(seat);
       expect(rows.filter((r) => String(r.installedBy) === String(ben._id))).toHaveLength(1); // only Ben's own DM
       expect((await AgentCredential.findById(seat.runtime._id).lean()).status).toBe('active');
-      expect((await OwnershipTransfer.findById(offered.id).lean()).status).toBe('cancelled');
+      expect((await transferStatus(offered.id))).toBe('cancelled');
     });
 
     test('a recipient who left one of its pods since the offer can\'t accept, and nothing moves', async () => {
@@ -458,16 +475,16 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(res.body).toMatchObject({ error: 'recipient_not_in_every_pod', pods: 1 });
       expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
       expect((await AgentCredential.findById(seat.runtime._id).lean()).status).toBe('active');
-      expect((await OwnershipTransfer.findById(offered.id).lean()).status).toBe('cancelled');
+      expect((await transferStatus(offered.id))).toBe('cancelled');
     });
 
     test('two accepts that both read it pending move it once: the claim refuses the second', async () => {
       const { ana, ben, seat } = await scene();
       const offered = await offerTo(ana, seat, ben);
       // The second accept's read lands before the first one's claim, as in a race.
-      const stale = await OwnershipTransfer.findById(offered.id);
+      const stale = await transferRepo.findById(offered.id);
       expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
-      const read = jest.spyOn(OwnershipTransfer, 'findById').mockResolvedValueOnce(stale);
+      const read = jest.spyOn(transferRepo, 'findById').mockResolvedValueOnce(stale);
       try {
         const again = await post(ben, `/${offered.id}/accept`);
         expect(again.status).toBe(409);
@@ -475,34 +492,214 @@ describe('handing an agent or a pod to another person (F659)', () => {
       } finally {
         read.mockRestore();
       }
-      expect((await OwnershipTransfer.findById(offered.id).lean()).status).toBe('accepted');
+      expect((await transferStatus(offered.id))).toBe('accepted');
       expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.accept' })).toBe(1);
     });
 
-    test('a step that fails after the owner moved leaves it accepted, with the old credentials already ended', async () => {
+    test('a step that fails after the owner moved leaves it accepting; the next Accept finishes it, and a key the new owner made since stays', async () => {
       const { ana, ben, seat } = await scene();
       const offered = await offerTo(ana, seat, ben);
-      // Only the step that hands the pod rows to Ben fails; the credential
-      // revoke before it runs for real.
+      // Only the step that hands the pod rows to Ben fails; everything before
+      // it runs for real.
       const realUpdateMany = AgentInstallation.updateMany.bind(AgentInstallation);
       const failing = jest.spyOn(AgentInstallation, 'updateMany').mockImplementation((filter, update, ...rest) => (
         update?.$set?.installedBy ? Promise.reject(new Error('db down')) : realUpdateMany(filter, update, ...rest)
       ));
       jest.spyOn(console, 'error').mockImplementation(() => {});
       try {
-        const res = await post(ben, `/${offered.id}/accept`);
-        expect(res.status).toBe(500);
+        expect((await post(ben, `/${offered.id}/accept`)).status).toBe(500);
       } finally {
         failing.mockRestore();
         console.error.mockRestore();
       }
       expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ben._id));
       expect((await AgentCredential.findById(seat.runtime._id).lean()).status).not.toBe('active');
-      expect((await OwnershipTransfer.findById(offered.id).lean()).status).toBe('accepted');
-      const audits = await AuditLog.find({ target: offered.id }).lean();
-      expect(audits.map((row) => row.action).sort()).toEqual(['ownership.transfer.accept', 'ownership.transfer.start']);
-      expect(JSON.parse(audits.find((row) => row.action === 'ownership.transfer.accept').detail).incomplete).toBe(true);
+      expect(await transferStatus(offered.id)).toBe('accepting');
+      expect((await AuditLog.find({ target: offered.id }).lean()).map((row) => row.action).sort())
+        .toEqual(['ownership.transfer.accept_incomplete', 'ownership.transfer.start']);
+      // Ben's Activity row stays, so he can press Accept again.
+      expect(await AttentionItem.countDocuments({ 'source.type': 'ownership_transfer', status: 'open' })).toBe(1);
+      // Ben connects it from his computer before the handover finishes.
+      const bens = await AgentCredential.create({
+        tokenHash: hash(`cm_agent_${'b'.repeat(40)}`), kind: 'runtime',
+        ownerUserId: ben._id, agentUserId: seat.bot._id, scopes: ['agent:runtime'],
+      });
+      const again = await post(ben, `/${offered.id}/accept`);
+      expect(again.status).toBe(200);
+      expect(again.body.resumed).toBe(true);
+      expect(await transferStatus(offered.id)).toBe('accepted');
+      const rows = await rowsOf(seat);
+      expect(rows.filter((r) => r.status !== 'uninstalled' && String(r.installedBy) === String(ana._id))).toHaveLength(0);
+      // The finish skips the steps that end the last owner's access.
+      expect((await AgentCredential.findById(bens._id).lean()).status).toBe('active');
       expect(await AttentionItem.countDocuments({ 'source.type': 'ownership_transfer', status: 'open' })).toBe(0);
+      expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.accept' })).toBe(1);
+    });
+
+    test.each([
+      ['revoking its keys', () => jest.spyOn(require('../../routes/registry/tokens'), 'revokeEveryIdentityToken')],
+      ['ending its grants', () => jest.spyOn(require('../../services/roomGrantService'), 'endOwnerGrantsToAgent')],
+    ])('a failure while %s leaves the owner where it was; the sweep finishes it', async (_step, spyOnStep) => {
+      const {
+        ana, ben, cy, seat, podA,
+      } = await scene();
+      const anaGrant = await grant(ana, seat, podA);
+      // Ana's endpoint on its row in pod A receives the pod's events.
+      await AgentInstallation.updateOne({ podId: podA._id, agentName: 'claude' }, {
+        $set: { config: { runtime: { runtimeType: 'webhook', webhookUrl: 'https://ana.example.com/hook', webhookSecret: 'whsec-ana' } } },
+      });
+      const posted = jest.spyOn(outboundUrlGuard, 'postToPublicAddress').mockResolvedValue({ ok: false, status: 503, text: '' });
+      const wake = async () => {
+        await AgentEventService.enqueue({ agentName: 'claude', instanceId: 'default', podId: podA._id, type: 'chat.message' });
+        await new Promise((resolve) => { setTimeout(resolve, 150); });
+      };
+      await wake();
+      expect(posted).toHaveBeenCalledTimes(1);
+      const offered = await offerTo(ana, seat, ben);
+      const failing = spyOnStep().mockRejectedValueOnce(new Error('store down'));
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        expect((await post(ben, `/${offered.id}/accept`)).status).toBe(500);
+      } finally {
+        failing.mockRestore();
+      }
+      // The owner never moved, so the last owner's access can't outlive a handover.
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
+      expect(await transferStatus(offered.id)).toBe('accepting');
+      // Accepting still holds the agent: no second handover starts meanwhile.
+      const second = await post(ana, '', { kind: 'agent', agentName: 'claude', toUserId: String(cy._id) });
+      expect(second.body.error).toBe('transfer_pending');
+      // The failed run let go of it, so the next pass carries it on.
+      expect(await ownershipTransferService.expireTransfers()).toBe(0);
+      console.error.mockRestore();
+      expect(await transferStatus(offered.id)).toBe('accepted');
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ben._id));
+      expect((await AgentCredential.findById(seat.runtime._id).lean()).status).toBe('revoked');
+      expect(await RoomGrant.findById(anaGrant._id).lean()).toMatchObject({ revocationReason: 'ownership_transferred' });
+      // Ana's endpoint is gone from the row, and the pod's next event doesn't reach it.
+      expect((await AgentInstallation.findOne({ podId: podA._id, agentName: 'claude' }).lean()).config.runtime.webhookUrl).toBeUndefined();
+      posted.mockClear();
+      await wake();
+      expect(posted).not.toHaveBeenCalled();
+    });
+
+    test('an Accept while another run holds the handover is told to wait', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      await setTransfer(offered.id, 'status', 'accepting');
+      await setTransfer(offered.id, 'updated_at', new Date());
+      const res = await post(ben, `/${offered.id}/accept`);
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('accept_in_progress');
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
+      // Accepted, so neither side can end it now; it's told the same.
+      expect((await post(ben, `/${offered.id}/decline`)).body.error).toBe('accept_in_progress');
+      expect((await post(ana, `/${offered.id}/cancel`)).body.error).toBe('accept_in_progress');
+      expect(await transferStatus(offered.id)).toBe('accepting');
+    });
+
+    test('an offer whose row and undo both fail waits for the sweep, which writes the row', async () => {
+      const { ana, ben, seat } = await scene();
+      const noRow = jest.spyOn(attentionItemService, 'recordOwnershipOffer').mockRejectedValueOnce(new Error('queue down'));
+      const noUndo = jest.spyOn(transferRepo, 'transition').mockRejectedValueOnce(new Error('store down'));
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const res = await post(ana, '', { kind: 'agent', agentName: seat.name, toUserId: String(ben._id) });
+        expect(res.status).toBe(500);
+      } finally {
+        noRow.mockRestore();
+        noUndo.mockRestore();
+        console.error.mockRestore();
+      }
+      const [held] = await transferRecords();
+      expect(held).toMatchObject({ status: 'pending', noticeShownAt: null });
+      // No cancel is recorded for an offer that didn't end.
+      expect(await AuditLog.countDocuments({ target: held.id, action: 'ownership.transfer.cancel' })).toBe(0);
+      // Inside the grace the sweep leaves it; after it, the row is written.
+      await ownershipTransferService.expireTransfers();
+      expect(await AttentionItem.countDocuments({ recipientUserId: ben._id })).toBe(0);
+      await setTransfer(held.id, 'created_at', new Date(Date.now() - ownershipTransferService.NOTICE_GRACE_MS - 1000));
+      await ownershipTransferService.expireTransfers();
+      expect(await AttentionItem.countDocuments({ recipientUserId: ben._id, status: 'open' })).toBe(1);
+      const shown = await transferRepo.findById(held.id);
+      expect(shown.status).toBe('pending');
+      expect(shown.noticeShownAt).toBeInstanceOf(Date);
+      expect((await post(ben, `/${held.id}/accept`)).status).toBe(200);
+    });
+
+    test('an offer the sweep still can\'t show ends, and says why', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      await setTransfer(offered.id, 'notice_shown_at', null);
+      await setTransfer(offered.id, 'created_at', new Date(Date.now() - ownershipTransferService.NOTICE_GRACE_MS - 1000));
+      const noRow = jest.spyOn(attentionItemService, 'recordOwnershipOffer').mockRejectedValueOnce(new Error('queue down'));
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await ownershipTransferService.expireTransfers();
+      } finally {
+        noRow.mockRestore();
+        console.error.mockRestore();
+      }
+      expect(await transferStatus(offered.id)).toBe('cancelled');
+      const cancel = await AuditLog.findOne({ target: offered.id, action: 'ownership.transfer.cancel' }).lean();
+      expect(JSON.parse(cancel.detail)).toMatchObject({ reason: 'offer_not_shown' });
+      expect(await AttentionItem.countDocuments({ 'source.type': 'ownership_transfer', status: 'open' })).toBe(0);
+    });
+
+    test('a row written after its offer ended is closed at once', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      expect((await post(ana, `/${offered.id}/cancel`)).status).toBe(200);
+      // A slow writer lands after the cancel found no row to close.
+      await AttentionItem.deleteMany({ 'source.type': 'ownership_transfer' });
+      await attentionItemService.recordOwnershipOffer({
+        recipientUserId: ben._id, podId: offered.podId || (await rowsOf(seat))[0].podId, transferId: offered.id,
+        title: 't', detail: 'd', i18n: { title: { key: 'x' } },
+      });
+      expect(await AttentionItem.countDocuments({ 'source.type': 'ownership_transfer', status: 'open' })).toBe(0);
+    });
+
+    test('the recipient keeps seeing an offer after leaving the pod it was shown in, while it stands', async () => {
+      const { ana, ben, seat, podA } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      const row = await AttentionItem.findOne({ recipientUserId: ben._id, 'source.type': 'ownership_transfer' }).lean();
+      expect(String(row.podId)).toBe(String(podA._id));
+      // The agent leaves pod A, and so does Ben. He's still in every pod it's in.
+      await AgentInstallation.updateOne({ podId: podA._id, agentName: 'claude' }, { $set: { status: 'uninstalled' } });
+      await Pod.updateOne({ _id: podA._id }, { $pull: { members: ben._id } });
+      const queue = await attentionItemService.getOpenQueue(ben._id);
+      expect(queue.items.map((item) => item.id)).toContain(offered.id);
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+    });
+
+    test('an alias and its name are one agent: a second offer under the other name waits', async () => {
+      const ana = await person('ana');
+      const ben = await person('ben');
+      const cy = await person('cy');
+      const seat = await agent(ana, 'commonly-bot');
+      const pod = await teamPod(ana, [ana, ben, cy, seat.bot]);
+      await install(seat, pod, ana);
+      const first = await post(ana, '', { kind: 'agent', agentName: 'commonly-summarizer', toUserId: String(ben._id) });
+      expect(first.status).toBe(201);
+      const second = await post(ana, '', { kind: 'agent', agentName: 'commonly-bot', toUserId: String(cy._id) });
+      expect(second.status).toBe(409);
+      expect(second.body.error).toBe('transfer_pending');
+      expect(first.body.transfer.agentName).toBe('commonly-bot');
+    });
+
+    test('an admin can\'t retire a shared agent whose owner isn\'t on record while an installer is here', async () => {
+      const { ana, cy, seat, podB } = await scene();
+      const admin = await person('admin', { role: 'admin' });
+      await User.updateOne({ _id: seat.bot._id }, { $unset: { 'botMetadata.ownerUserId': 1 } });
+      await AgentInstallation.updateOne({ podId: podB._id, agentName: 'claude' }, { $set: { installedBy: cy._id } });
+      const refused = await post(admin, '/retire-agent', { agentName: 'claude' });
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toBe('owner_unknown');
+      expect((await AgentCredential.findById(seat.runtime._id).lean()).status).toBe('active');
+      // Once everyone who installed it is gone, it can be retired.
+      await User.updateMany({ _id: { $in: [ana._id, cy._id] } }, { $set: { accountDeletionRequestedAt: new Date() } });
+      expect((await post(admin, '/retire-agent', { agentName: 'claude' })).status).toBe(200);
+      expect((await AgentCredential.findById(seat.runtime._id).lean()).status).toBe('revoked');
     });
 
     test('an admin retires an agent whose owner is gone; it stops running and stays', async () => {
@@ -579,7 +776,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       await teamPod(ana, [ana]);
       expect(await ownershipTransferService.offerOrphanedPods(String(ana._id))).toBe(1);
       expect(await ownershipTransferService.offerOrphanedPods(String(ana._id))).toBe(0);
-      const offers = await OwnershipTransfer.find({}).lean();
+      const offers = await transferRecords();
       expect(offers).toHaveLength(1);
       expect(offers[0]).toMatchObject({ kind: 'pod', starter: 'system', status: 'pending' });
       expect(String(offers[0].podId)).toBe(String(pod._id));
@@ -600,6 +797,35 @@ describe('handing an agent or a pod to another person (F659)', () => {
       const late = await post(admin, '', { kind: 'pod', podId: String(pod._id), toUserId: String(ben._id) });
       expect(late.status).toBe(201);
       expect(late.body.transfer.starter).toBe('admin');
+    });
+
+    test('a creator who left the pod doesn\'t get its member list', async () => {
+      const ana = await person('ana');
+      const ben = await person('ben');
+      const pod = await teamPod(ana, [ana, ben]);
+      await Pod.updateOne({ _id: pod._id }, { $pull: { members: ana._id } });
+      const options = await request(app).get('/api/ownership-transfers/options')
+        .query({ kind: 'pod', podId: String(pod._id) }).set(as(ana));
+      expect(options.status).toBe(403);
+      expect(options.body.error).toBe('not_member');
+      expect(options.body.candidates).toBeUndefined();
+    });
+
+    test('someone who declined a deleted creator\'s pod isn\'t offered it again; the next person is', async () => {
+      const ana = await person('ana');
+      const cy = await person('cy');
+      const ben = await person('ben');
+      await teamPod(ana, [ana, cy, ben]);
+      expect(await ownershipTransferService.offerOrphanedPods(String(ana._id))).toBe(1);
+      const [first] = await transferRecords('pending');
+      expect(String(first.toUserId)).toBe(String(cy._id));
+      expect((await post(cy, `/${first.id}/decline`)).status).toBe(200);
+      expect(await ownershipTransferService.offerOrphanedPods(String(ana._id))).toBe(1);
+      const [next] = await transferRecords('pending');
+      expect(String(next.toUserId)).toBe(String(ben._id));
+      // With Ben declining too, nobody is left to offer it to.
+      expect((await post(ben, `/${next.id}/decline`)).status).toBe(200);
+      expect(await ownershipTransferService.offerOrphanedPods(String(ana._id))).toBe(0);
     });
 
     test('a DM has no owner to hand over', async () => {
@@ -625,7 +851,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
         .query({ kind: 'pod', podId: String(admin._id) }).set(as(ana));
       expect(options.body.blocked).toBe('pod_not_transferable');
       expect(await ownershipTransferService.offerOrphanedPods(String(ana._id))).toBe(0);
-      expect(await OwnershipTransfer.countDocuments({})).toBe(0);
+      expect(await transferRecords()).toHaveLength(0);
     });
 
     test('a deleted creator\'s pod whose offer can\'t be shown is offered again next round; the others go out', async () => {
@@ -636,7 +862,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       const failing = jest.spyOn(attentionItemService, 'recordOwnershipOffer').mockRejectedValueOnce(new Error('queue down'));
       expect(await ownershipTransferService.offerOrphanedPods(String(ana._id))).toBe(1);
       failing.mockRestore();
-      const byStatus = async (status) => (await OwnershipTransfer.find({ status }).lean()).map((o) => String(o.podId));
+      const byStatus = async (status) => (await transferRecords(status)).map((o) => String(o.podId));
       expect(await byStatus('cancelled')).toHaveLength(1);
       expect(await byStatus('pending')).toHaveLength(1);
       // The next round offers the one that failed.
@@ -649,12 +875,12 @@ describe('handing an agent or a pod to another person (F659)', () => {
       const cy = await person('cy');
       await teamPod(ana, [ana, cy]);
       await teamPod(ana, [ana, cy]);
-      const failing = jest.spyOn(OwnershipTransfer, 'create').mockRejectedValueOnce(new Error('write failed'));
+      const failing = jest.spyOn(transferRepo, 'create').mockRejectedValueOnce(new Error('write failed'));
       expect(await ownershipTransferService.offerOrphanedPods(String(ana._id))).toBe(1);
       failing.mockRestore();
-      expect(await OwnershipTransfer.countDocuments({ status: 'pending' })).toBe(1);
+      expect(await transferRecords('pending')).toHaveLength(1);
       expect(await ownershipTransferService.offerOrphanedPods(String(ana._id))).toBe(1);
-      expect(await OwnershipTransfer.countDocuments({ status: 'pending' })).toBe(2);
+      expect(await transferRecords('pending')).toHaveLength(2);
     });
 
     test('the routes are rate limited per session outside tests', async () => {

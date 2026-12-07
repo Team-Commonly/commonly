@@ -1,0 +1,299 @@
+/**
+ * F659: the handover record store (0036_ownership_transfers.sql). Domain
+ * operations only, returning plain records; callers never see SQL.
+ *
+ * Every state change is one compare-and-set on status:
+ * `UPDATE ownership_transfers SET ... WHERE id = $1 AND status IN (...) RETURNING *`.
+ * No row back means another writer won. An open record (pending or accepting)
+ * holds its target: the partial unique index refuses a second one, and
+ * `create` answers that as `transfer_pending`. Without a pool (no PG_HOST)
+ * there is no store: writes refuse with `ownership_store_unavailable` and reads
+ * find nothing.
+ */
+/* eslint-disable @typescript-eslint/no-require-imports, global-require */
+import { randomBytes } from 'crypto';
+
+interface PgPool {
+  query: (text: string, values?: unknown[]) => Promise<{ rows: any[]; rowCount: number }>;
+}
+
+const loadPool = (): PgPool | null => (require('../config/db-pg') as { pool: PgPool | null }).pool;
+
+export type OwnershipTransferKind = 'agent' | 'pod';
+export type OwnershipTransferStatus = 'pending' | 'accepting' | 'accepted' | 'declined' | 'cancelled' | 'expired';
+/** Who started it: the owner, an instance admin, or the server (a deleted creator's pod). */
+export type OwnershipTransferStarter = 'owner' | 'admin' | 'system';
+
+export const OWNERSHIP_TRANSFER_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Open records hold their target. */
+export const OPEN_STATUSES: OwnershipTransferStatus[] = ['pending', 'accepting'];
+
+export interface OwnershipTransferRecord {
+  id: string;
+  kind: OwnershipTransferKind;
+  /** `agent:<name>:<instance>` or `pod:<id>`: one open record per key. */
+  targetKey: string;
+  agentName: string | null;
+  instanceId: string | null;
+  agentUserId: string | null;
+  podId: string | null;
+  fromUserId: string;
+  toUserId: string;
+  startedBy: string | null;
+  starter: OwnershipTransferStarter;
+  status: OwnershipTransferStatus;
+  expiresAt: Date;
+  endedAt: Date | null;
+  /** The pod the recipient's Activity row sits in. */
+  noticePodId: string | null;
+  /** When the recipient's Activity row was written; null until then. */
+  noticeShownAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export const agentTargetKey = (agentName: string, instanceId: string): string => (
+  `agent:${agentName.toLowerCase()}:${(instanceId || 'default').toLowerCase()}`
+);
+export const podTargetKey = (podId: unknown): string => `pod:${String(podId)}`;
+
+const date = (value: unknown): Date | null => (value ? new Date(value as string) : null);
+const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
+
+const toRecord = (row: any): OwnershipTransferRecord => ({
+  id: row.id,
+  kind: row.kind,
+  targetKey: row.target_key,
+  agentName: text(row.agent_name),
+  instanceId: text(row.instance_id),
+  agentUserId: text(row.agent_user_id),
+  podId: text(row.pod_id),
+  fromUserId: row.from_user_id,
+  toUserId: row.to_user_id,
+  startedBy: text(row.started_by),
+  starter: row.starter,
+  status: row.status,
+  expiresAt: new Date(row.expires_at),
+  endedAt: date(row.ended_at),
+  noticePodId: text(row.notice_pod_id),
+  noticeShownAt: date(row.notice_shown_at),
+  createdAt: new Date(row.created_at),
+  updatedAt: new Date(row.updated_at),
+});
+
+export const isAvailable = (): boolean => Boolean(loadPool());
+
+const requirePool = (): PgPool => {
+  const pool = loadPool();
+  if (!pool) {
+    throw Object.assign(new Error('Handovers need PostgreSQL'), { code: 'ownership_store_unavailable', status: 503 });
+  }
+  return pool;
+};
+
+/** `status IN ($n, ...)` for a fixed list, numbered from `first`. */
+const inList = (statuses: OwnershipTransferStatus[], first: number): string => (
+  `status IN (${statuses.map((_, i) => `$${first + i}`).join(', ')})`
+);
+
+const isUniqueViolation = (error: unknown): boolean => {
+  const { code, message } = (error || {}) as { code?: string; message?: string };
+  return code === '23505' || /duplicate key|unique constraint/i.test(String(message || ''));
+};
+
+/** A new pending record. Answers `transfer_pending` when its target already has an open one. */
+export const create = async (fields: {
+  kind: OwnershipTransferKind; targetKey: string; agentName?: string | null; instanceId?: string | null;
+  agentUserId?: unknown; podId?: unknown; fromUserId: unknown; toUserId: unknown; startedBy?: unknown;
+  starter: OwnershipTransferStarter; noticePodId?: unknown; now?: Date;
+}): Promise<OwnershipTransferRecord> => {
+  const now = fields.now || new Date();
+  const id = randomBytes(12).toString('hex');
+  try {
+    const { rows } = await requirePool().query(
+      `INSERT INTO ownership_transfers (id, kind, target_key, agent_name, instance_id, agent_user_id, pod_id,
+         from_user_id, to_user_id, started_by, starter, status, expires_at, notice_pod_id, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pending', $12, $13, $14, $14)
+       RETURNING *`,
+      [id, fields.kind, fields.targetKey, fields.agentName ?? null, fields.instanceId ?? null,
+        text(fields.agentUserId), text(fields.podId), String(fields.fromUserId), String(fields.toUserId),
+        text(fields.startedBy), fields.starter, new Date(now.getTime() + OWNERSHIP_TRANSFER_TTL_MS),
+        text(fields.noticePodId), now],
+    );
+    return toRecord(rows[0]);
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      throw Object.assign(new Error('A handover is already waiting on someone'), { code: 'transfer_pending', status: 409 });
+    }
+    throw error;
+  }
+};
+
+export const findById = async (id: string): Promise<OwnershipTransferRecord | null> => {
+  const pool = loadPool();
+  if (!pool || typeof id !== 'string' || !id) return null;
+  const { rows } = await pool.query('SELECT * FROM ownership_transfers WHERE id = $1', [id]);
+  return rows[0] ? toRecord(rows[0]) : null;
+};
+
+/** The target's open record (pending or accepting), if any. */
+export const findOpen = async (targetKey: string): Promise<OwnershipTransferRecord | null> => {
+  const pool = loadPool();
+  if (!pool) return null;
+  const { rows } = await pool.query(
+    `SELECT * FROM ownership_transfers WHERE target_key = $1 AND ${inList(OPEN_STATUSES, 2)} LIMIT 1`,
+    [targetKey, ...OPEN_STATUSES],
+  );
+  return rows[0] ? toRecord(rows[0]) : null;
+};
+
+/**
+ * Compare-and-set: moves the record from one of `from` to `to`, stamping
+ * `updated_at` (and `ended_at` for a closing status). Null when the record
+ * wasn't in `from`.
+ */
+export const transition = async (
+  id: string, from: OwnershipTransferStatus[], to: OwnershipTransferStatus, now: Date = new Date(),
+): Promise<OwnershipTransferRecord | null> => {
+  const closing = !OPEN_STATUSES.includes(to);
+  const { rows } = await requirePool().query(
+    `UPDATE ownership_transfers SET status = $2, updated_at = $3${closing ? ', ended_at = $3' : ''}
+     WHERE id = $1 AND ${inList(from, 4)} RETURNING *`,
+    [id, to, now, ...from],
+  );
+  return rows[0] ? toRecord(rows[0]) : null;
+};
+
+/**
+ * Takes an accepting record for a run: stamps `updated_at` when the last run's
+ * stamp is older than `staleBefore`. Null when another run holds it, or the
+ * record isn't accepting.
+ */
+export const leaseAccepting = async (id: string, staleBefore: Date, now: Date = new Date()): Promise<OwnershipTransferRecord | null> => {
+  const { rows } = await requirePool().query(
+    `UPDATE ownership_transfers SET updated_at = $2
+     WHERE id = $1 AND status = 'accepting' AND updated_at < $3 RETURNING *`,
+    [id, now, staleBefore],
+  );
+  return rows[0] ? toRecord(rows[0]) : null;
+};
+
+/**
+ * A run that failed lets go of its accepting record at once, so the recipient
+ * can press Accept again, and the sweep's next pass takes it, without waiting
+ * out the lease.
+ */
+export const releaseAccepting = async (id: string): Promise<void> => {
+  await requirePool().query(
+    "UPDATE ownership_transfers SET updated_at = $2 WHERE id = $1 AND status = 'accepting'",
+    [id, new Date(0)],
+  );
+};
+
+/** The recipient's Activity row is written. Only a pending record. */
+export const markNoticeShown = async (id: string, now: Date = new Date()): Promise<boolean> => {
+  const { rowCount } = await requirePool().query(
+    "UPDATE ownership_transfers SET notice_shown_at = $2 WHERE id = $1 AND status = 'pending' AND notice_shown_at IS NULL",
+    [id, now],
+  );
+  return rowCount > 0;
+};
+
+/** Pending records past their date, oldest first. */
+export const listDue = async (now: Date, limit = 500): Promise<OwnershipTransferRecord[]> => {
+  const pool = loadPool();
+  if (!pool) return [];
+  const { rows } = await pool.query(
+    "SELECT * FROM ownership_transfers WHERE status = 'pending' AND expires_at <= $1 ORDER BY expires_at LIMIT $2",
+    [now, limit],
+  );
+  return rows.map(toRecord);
+};
+
+/** A target's pending records past their date. */
+export const listDueFor = async (targetKey: string, now: Date): Promise<OwnershipTransferRecord[]> => {
+  const pool = loadPool();
+  if (!pool) return [];
+  const { rows } = await pool.query(
+    "SELECT * FROM ownership_transfers WHERE target_key = $1 AND status = 'pending' AND expires_at <= $2",
+    [targetKey, now],
+  );
+  return rows.map(toRecord);
+};
+
+/** Pending records whose Activity row was never written, started before `before`. */
+export const listUnshown = async (before: Date, limit = 100): Promise<OwnershipTransferRecord[]> => {
+  const pool = loadPool();
+  if (!pool) return [];
+  const { rows } = await pool.query(
+    `SELECT * FROM ownership_transfers WHERE status = 'pending' AND notice_shown_at IS NULL AND created_at < $1
+     ORDER BY created_at LIMIT $2`,
+    [before, limit],
+  );
+  return rows.map(toRecord);
+};
+
+/** Accepting records no run has touched since `before`: a run that stopped partway. */
+export const listStalledAccepting = async (before: Date, limit = 100): Promise<OwnershipTransferRecord[]> => {
+  const pool = loadPool();
+  if (!pool) return [];
+  const { rows } = await pool.query(
+    "SELECT * FROM ownership_transfers WHERE status = 'accepting' AND updated_at < $1 ORDER BY updated_at LIMIT $2",
+    [before, limit],
+  );
+  return rows.map(toRecord);
+};
+
+/** The person's open handovers: offered to them, and offered by them (or started by them). */
+export const listOpenFor = async (userId: string, now: Date): Promise<{
+  incoming: OwnershipTransferRecord[]; outgoing: OwnershipTransferRecord[];
+}> => {
+  const pool = loadPool();
+  if (!pool) return { incoming: [], outgoing: [] };
+  const [incoming, outgoing] = await Promise.all([
+    pool.query(
+      `SELECT * FROM ownership_transfers WHERE to_user_id = $1 AND status = 'pending' AND expires_at > $2
+       ORDER BY created_at DESC LIMIT 50`,
+      [userId, now],
+    ),
+    pool.query(
+      `SELECT * FROM ownership_transfers WHERE (from_user_id = $1 OR started_by = $1) AND status = 'pending'
+       AND expires_at > $2 ORDER BY created_at DESC LIMIT 50`,
+      [userId, now],
+    ),
+  ]);
+  return { incoming: incoming.rows.map(toRecord), outgoing: outgoing.rows.map(toRecord) };
+};
+
+/** The people who declined a system offer of this target. */
+export const declinedSystemRecipients = async (targetKey: string): Promise<Set<string>> => {
+  const pool = loadPool();
+  if (!pool) return new Set();
+  const { rows } = await pool.query(
+    "SELECT to_user_id FROM ownership_transfers WHERE target_key = $1 AND starter = 'system' AND status = 'declined'",
+    [targetKey],
+  );
+  return new Set(rows.map((row: { to_user_id: string }) => String(row.to_user_id)));
+};
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+module.exports = {
+  OWNERSHIP_TRANSFER_TTL_MS,
+  OPEN_STATUSES,
+  agentTargetKey,
+  podTargetKey,
+  isAvailable,
+  create,
+  findById,
+  findOpen,
+  transition,
+  leaseAccepting,
+  releaseAccepting,
+  markNoticeShown,
+  listDue,
+  listDueFor,
+  listUnshown,
+  listStalledAccepting,
+  listOpenFor,
+  declinedSystemRecipients,
+};

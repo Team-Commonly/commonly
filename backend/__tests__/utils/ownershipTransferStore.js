@@ -1,0 +1,27 @@
+/**
+ * F659: an in-memory Postgres with the handover table (migration 0036), for
+ * suites that run the transfer service without a real database. A suite mocks
+ * config/db-pg with `{ pool }` and sets the pool from here; the repository
+ * reads it on each call. `*.realPg.test.js` suites cover the same SQL on the
+ * real planner.
+ *
+ * pg-mem answers a lookup from the first index on its column, even a partial
+ * one whose predicate the query doesn't imply: with only the partial unique
+ * index on target_key, a lookup of declined records found none. The
+ * migration's plain target_key index comes first, so lookups read that one.
+ */
+const fs = require('fs');
+const path = require('path');
+const { newDb } = require('pg-mem');
+
+const MIGRATION = path.join(__dirname, '../../config/migrations/0036_ownership_transfers.sql');
+
+const startOwnershipTransferStore = async () => {
+  const db = newDb();
+  const { Pool } = db.adapters.createPg();
+  const pool = new Pool();
+  await pool.query(fs.readFileSync(MIGRATION, 'utf8'));
+  return pool;
+};
+
+module.exports = { startOwnershipTransferStore };

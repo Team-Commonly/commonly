@@ -3,11 +3,14 @@
 // pods' members first, so the offer never goes back to them, and an offer
 // that throws never fails the deletion: the steps after it still run.
 //
-// Pod, User, OwnershipTransfer, AttentionItem, AgentInstallation and
-// AccountDeletion run on memory Mongo; Postgres is absent.
+// Pod, User, AttentionItem, AgentInstallation and AccountDeletion run on
+// memory Mongo; the handover records on an in-memory Postgres holding only
+// their table (migration 0036).
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
+const { startOwnershipTransferStore } = require('../utils/ownershipTransferStore');
 
-jest.mock('../../config/db-pg', () => ({ pool: null }));
+const mockDbPg = { pool: null };
+jest.mock('../../config/db-pg', () => mockDbPg);
 jest.mock('../../repositories/recordChainRepository', () => ({ deleteOpeningsFor: jest.fn().mockResolvedValue(0) }));
 jest.mock('../../services/objectStore', () => ({ getObjectStore: () => ({ deletePrefix: jest.fn().mockResolvedValue(0) }) }));
 jest.mock('../../services/brokerRecordService', () => ({
@@ -19,7 +22,7 @@ const mongoose = require('mongoose');
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const AccountDeletion = require('../../models/AccountDeletion');
-const OwnershipTransfer = require('../../models/OwnershipTransfer');
+const transferRepo = require('../../repositories/ownershipTransferRepository');
 const AttentionItem = require('../../models/AttentionItem');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const ownershipTransferService = require('../../services/ownershipTransferService');
@@ -34,13 +37,19 @@ describe('account deletion hands on the pods the person created (F659)', () => {
 
   beforeAll(async () => {
     await setupMongoDb();
-    await OwnershipTransfer.syncIndexes();
+    mockDbPg.pool = await startOwnershipTransferStore();
   });
   afterAll(closeMongoDb);
   afterEach(async () => {
     jest.restoreAllMocks();
     await clearMongoDb();
+    await mockDbPg.pool.query('DELETE FROM ownership_transfers');
   });
+
+  const transferRecords = async () => {
+    const { rows } = await mockDbPg.pool.query('SELECT id FROM ownership_transfers');
+    return Promise.all(rows.map((row) => transferRepo.findById(row.id)));
+  };
 
   it('pulls the person from the pod, then offers it to the earliest-joined person still in it', async () => {
     const gone = new mongoose.Types.ObjectId();
@@ -52,7 +61,7 @@ describe('account deletion hands on the pods the person created (F659)', () => {
     await sweepAccountDeletions();
 
     expect((await Pod.findById(pod._id).lean()).members.map(String)).toEqual([String(cy._id), String(dan._id)]);
-    const offers = await OwnershipTransfer.find({}).lean();
+    const offers = await transferRecords();
     expect(offers).toHaveLength(1);
     expect(offers[0]).toMatchObject({ kind: 'pod', starter: 'system', status: 'pending' });
     expect(String(offers[0].fromUserId)).toBe(String(gone));
@@ -76,6 +85,6 @@ describe('account deletion hands on the pods the person created (F659)', () => {
     expect((await Pod.findById(pod._id).lean()).members.map(String)).toEqual([String(cy._id)]);
     // The installs they made are paused, a step that runs after the offer.
     expect((await AgentInstallation.findById(install._id).lean()).status).toBe('paused');
-    expect(await OwnershipTransfer.countDocuments({})).toBe(0);
+    expect(await transferRecords()).toHaveLength(0);
   });
 });

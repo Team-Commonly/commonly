@@ -611,7 +611,7 @@ const V2AgentSettingsPage: React.FC = () => {
               </details>
               {/* F659: the owner hands it to someone in every pod it's in; anyone else sees nothing. */}
               <V2AgentHandOverRow key={`handover:${agentName}:${instanceId}`} agentName={agentName} instanceId={instanceId}
-                label={displayName} icon={<V2AgentSettingsIcon name="user" />} chev={<V2AgentSettingsIcon name="chev" className="chev" />} />
+                refreshKey={podsVersion} label={displayName} icon={<V2AgentSettingsIcon name="user" />} chev={<V2AgentSettingsIcon name="chev" className="chev" />} />
             </div>
           </section>
         </div>

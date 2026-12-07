@@ -20,7 +20,11 @@ const client = (jest.requireMock('../../utils/axiosConfig') as {
 
 const BEN = { id: 'u-ben', name: 'Ben Ito', username: 'ben' };
 const CY = { id: 'u-cy', name: 'Cy', username: 'cy' };
-const PENDING = { id: 'x-1', to: { id: BEN.id, name: BEN.name }, expiresAt: '2026-12-14T12:00:00.000Z' };
+// Local noon, so the calendar day is the same in every time zone the tests run in.
+const EXPIRES = new Date(2026, 11, 14, 12, 0, 0);
+const PENDING = { id: 'x-1', to: { id: BEN.id, name: BEN.name }, expiresAt: EXPIRES.toISOString() };
+// The same call the component makes, so the host's locale data can't split them.
+const dayIn = (locale: string) => EXPIRES.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
 const agentTarget = { kind: 'agent' as const, agentName: 'claude', instanceId: 'default', label: 'Scout' };
 const podTarget = { kind: 'pod' as const, podId: 'pod-1', label: 'Launch' };
 const refusal = (status: number, error?: string) => Object.assign(new Error('refused'), {
@@ -57,7 +61,7 @@ describe('handing an agent or a pod to someone (F659)', () => {
     await waitFor(() => expect(client.post).toHaveBeenCalledWith('/api/ownership-transfers', {
       kind: 'agent', agentName: 'claude', instanceId: 'default', toUserId: CY.id,
     }));
-    expect(await screen.findByTestId('hand-over-waiting')).toHaveTextContent('Waiting for Ben Ito to accept. The offer expires on Dec 14.');
+    expect(await screen.findByTestId('hand-over-waiting')).toHaveTextContent(`Waiting for Ben Ito to accept. The offer expires on ${dayIn('en-US')}.`);
     fireEvent.click(screen.getByRole('button', { name: 'Take it back' }));
     await waitFor(() => expect(client.post).toHaveBeenCalledWith('/api/ownership-transfers/x-1/cancel'));
     expect(await screen.findByLabelText('Who gets it')).toBeInTheDocument();
@@ -135,6 +139,57 @@ describe('handing an agent or a pod to someone (F659)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent("They need to be in every pod it's in first.");
   });
 
+  test('a failed reread after an offer keeps a retry the owner can press, outside the hidden row', async () => {
+    client.get
+      .mockResolvedValueOnce({ data: { candidates: [BEN], pending: null } })
+      .mockRejectedValueOnce(refusal(500))
+      .mockResolvedValueOnce({ data: { candidates: [BEN], pending: PENDING } });
+    client.post.mockResolvedValue({ data: {} });
+    render(<V2AgentHandOverRow agentName="claude" instanceId="default" label="Scout" icon={null} chev={null} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Offer it' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Offer it' }));
+    await waitFor(() => expect(client.post).toHaveBeenCalled());
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load this.");
+    expect(screen.getByTestId('agent-hand-over')).not.toHaveAttribute('hidden');
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByTestId('hand-over-waiting')).toBeInTheDocument();
+    expect(client.get).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('button', { name: 'Take it back' })).toBeInTheDocument();
+  });
+
+  test('an offer refused because the person left a pod rereads who qualifies', async () => {
+    client.get
+      .mockResolvedValueOnce({ data: { candidates: [BEN, CY], pending: null } })
+      .mockResolvedValueOnce({ data: { candidates: [BEN], pending: null } });
+    client.post.mockRejectedValueOnce(refusal(409, 'recipient_not_in_every_pod'));
+    render(<V2HandOverBody target={agentTarget} />);
+    const who = await screen.findByLabelText('Who gets it');
+    fireEvent.change(who, { target: { value: CY.id } });
+    fireEvent.click(screen.getByRole('button', { name: 'Offer it' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Offer it' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent("They need to be in every pod it's in first.");
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(
+      within(screen.getByLabelText('Who gets it')).getAllByRole('option').map((option) => option.textContent),
+    ).toEqual(['Ben Ito']));
+  });
+
+  test('taking back an offer the recipient has accepted says why it can\'t be', async () => {
+    client.get.mockResolvedValue({ data: { candidates: [BEN], pending: PENDING } });
+    client.post.mockRejectedValueOnce(refusal(409, 'accept_in_progress'));
+    render(<V2HandOverBody target={agentTarget} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Take it back' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent("They've accepted it, so it can't be taken back. It's still being finished.");
+  });
+
+  test('a changed refreshKey rereads the options', async () => {
+    client.get.mockResolvedValue({ data: { candidates: [BEN], pending: null } });
+    const { rerender } = render(<V2HandOverBody target={agentTarget} refreshKey={0} />);
+    await screen.findByLabelText('Who gets it');
+    rerender(<V2HandOverBody target={agentTarget} refreshKey={1} />);
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+  });
+
   test('a failed read offers a retry', async () => {
     client.get.mockRejectedValueOnce(refusal(500)).mockResolvedValueOnce({ data: { candidates: [BEN], pending: null } });
     render(<V2HandOverBody target={podTarget} />);
@@ -148,7 +203,7 @@ describe('handing an agent or a pod to someone (F659)', () => {
     try {
       client.get.mockResolvedValue({ data: { candidates: [BEN], pending: PENDING } });
       render(<V2HandOverBody target={podTarget} />);
-      expect(await screen.findByTestId('hand-over-waiting')).toHaveTextContent('正在等 Ben Ito 接受，这次转交 12月14日到期。');
+      expect(await screen.findByTestId('hand-over-waiting')).toHaveTextContent(`正在等 Ben Ito 接受，这次转交 ${dayIn('zh-CN')}到期。`);
       expect(screen.getByRole('button', { name: '撤回' })).toBeInTheDocument();
     } finally {
       await act(async () => { await i18n.changeLanguage('en'); });
