@@ -37,6 +37,7 @@ const stubAdapter = (await import('../src/lib/adapters/stub.js')).default;
 const { commonlyMcpServer } = await import('../src/lib/default-environment.js');
 const { codexTurnCredential } = await import('../src/lib/adapters/codex.js');
 const acpAdapter = (await import('../src/lib/adapters/acp.js')).default;
+const { seatRunsUnconfined } = await import('../src/lib/unconfined-seat-guard.js');
 
 const drain = async () => {
   for (let i = 0; i < 40; i += 1) {
@@ -1053,11 +1054,31 @@ describe('the owner-only cue on a login', () => {
 // credential reader.
 describe('an ACP seat (F742)', () => {
   const GEMINI = ['gemini', '--experimental-acp'];
-  const acpSeat = (acp) => ({ model: 'm', sandbox: { trust: 'public' }, acp });
-  const runAcp = (opts) => run({ adapterName: 'acp', turnCredential: acpAdapter.turnCredential, ...opts });
+  // The only shape a real ACP seat has: the adapter refuses a public or
+  // workspace trust and any sandbox mode, so the seat runs unconfined, and
+  // answers only while each of its pods is confirmed private (invite-only,
+  // neither public nor listed). The /installations answer says so.
+  const PRIVATE_TEAM = { type: 'chat', publicRead: false, communityListed: false, joinPolicy: 'invite-only' };
+  const acpSeat = (acp) => ({ acp });
+  const installedIn = (pod) => ({
+    ownerUserId: OWNER,
+    installations: [{
+      podId: POD, podType: pod.type, publicRead: pod.publicRead, communityListed: pod.communityListed, joinPolicy: pod.joinPolicy,
+    }],
+  });
+  const runAcp = (opts) => run({
+    adapterName: 'acp', turnCredential: acpAdapter.turnCredential, installations: installedIn(PRIVATE_TEAM), ...opts,
+  });
+
+  test('its fixture is a seat the adapter accepts, and one it runs only in private pods', async () => {
+    await expect(acpAdapter.validateEnvironment(acpSeat({ command: GEMINI }), '/srv/seat')).resolves.toBeTruthy();
+    await expect(acpAdapter.validateEnvironment({ ...acpSeat({ command: GEMINI }), sandbox: { trust: 'public' } }, '/srv/seat'))
+      .rejects.toThrow(/public seats are not supported/);
+    expect(seatRunsUnconfined({ environment: acpSeat({ command: GEMINI }), adapterName: 'acp' })).toBe(true);
+  });
 
   test('on its owner\'s login, refuses a teammate in a team pod before anything spawns, naming its agent', async () => {
-    const event = mention({ pod: TEAM });
+    const event = mention({ pod: PRIVATE_TEAM });
     const out = await runAcp({ events: [event], environment: acpSeat({ command: GEMINI }) });
     expect(out.spawn).not.toHaveBeenCalled();
     expect(out.acks).toEqual([{ id: event._id, result: REFUSED_ACK }]);
@@ -1067,35 +1088,48 @@ describe('an ACP seat (F742)', () => {
 
   test('a key in its environment does not open it: only the owner\'s declaration does', async () => {
     const out = await runAcp({
-      events: [mention({ pod: TEAM })], environment: acpSeat({ command: ['agy', 'acp'], passEnv: ['GEMINI_API_KEY'] }),
+      events: [mention({ pod: PRIVATE_TEAM })], environment: acpSeat({ command: ['agy', 'acp'], passEnv: ['GEMINI_API_KEY'] }),
     });
     expect(out.spawn).not.toHaveBeenCalled();
     expect(out.notices).toEqual([expect.stringMatching(/^I run on sam's own Antigravity login, which is theirs alone/)]);
   });
 
   test('declared on a key, it runs a teammate\'s team-pod turn without a notice', async () => {
-    const out = await runAcp({ events: [mention({ pod: TEAM })], environment: acpSeat({ command: GEMINI, credential: 'key' }) });
+    const out = await runAcp({ events: [mention({ pod: PRIVATE_TEAM })], environment: acpSeat({ command: GEMINI, credential: 'key' }) });
     expect(out.spawn).toHaveBeenCalledTimes(1);
     expect(out.notices).toEqual([]);
     expect(out.acks[0].result.reason).not.toBe('account-not-owner');
   });
 
   test('declared on a key, it still refuses a stranger in a listed pod', async () => {
-    const out = await runAcp({ events: [mention()], environment: acpSeat({ command: ['agy', 'acp'], credential: 'key' }) });
+    const out = await runAcp({
+      events: [mention()], installations: installedIn(LISTED), environment: acpSeat({ command: ['agy', 'acp'], credential: 'key' }),
+    });
     expect(out.spawn).not.toHaveBeenCalled();
+    expect(out.acks).toEqual([{ id: expect.any(String), result: REFUSED_ACK }]);
     expect(out.notices).toEqual(['I run on sam\'s own Antigravity login or API key, and this pod is open to people outside their team, '
       + 'so here I only take requests from sam. To use Antigravity here, connect your own agent on your own login or API key.']);
   });
 
   test('its owner\'s own turn carries the login cue, naming its agent', async () => {
-    const out = await runAcp({ events: [mention({ from: OWNER, pod: TEAM })], environment: acpSeat({ command: GEMINI }) });
+    const out = await runAcp({ events: [mention({ from: OWNER, pod: PRIVATE_TEAM })], environment: acpSeat({ command: GEMINI }) });
     expect(out.spawn).toHaveBeenCalledTimes(1);
     expect(String(out.spawn.mock.calls[0][0])).toContain('[You run on your owner sam\'s own Gemini CLI login, which is theirs alone, '
       + 'so you act only on sam\'s requests.');
   });
 
+  // CONTROL: these turns pass the unconfined-seat check, not around it. In a
+  // team pod anyone can join, even the owner's own turn never spawns.
+  test('CONTROL: in a pod that is not invite-only, even its owner\'s turn does not run', async () => {
+    const TEAM_OPEN = { ...PRIVATE_TEAM, joinPolicy: 'open' };
+    const out = await runAcp({
+      events: [mention({ from: OWNER, pod: TEAM_OPEN })], installations: installedIn(TEAM_OPEN), environment: acpSeat({ command: GEMINI }),
+    });
+    expect(out.spawn).not.toHaveBeenCalled();
+  });
+
   test('a turn run alone (the answer to its own ask) carries the login cue, naming its agent', async () => {
-    const answer = mention({ type: 'agent.ask.response', pod: TEAM, payload: { requestId: 'req-acp-7', response: 'done' } });
+    const answer = mention({ type: 'agent.ask.response', pod: PRIVATE_TEAM, payload: { requestId: 'req-acp-7', response: 'done' } });
     Object.assign(answer.payload.accountUse, { requesterKind: 'agent', requesterUserIds: ['peer-bot'] });
     const out = await runAcp({ events: [answer], environment: acpSeat({ command: ['agy', 'acp'] }) });
     expect(out.spawn).toHaveBeenCalledTimes(1);
@@ -1113,7 +1147,7 @@ describe('an ACP seat (F742)', () => {
   });
 
   test('an ask from another owner\'s agent is answered with the refusal, naming its agent', async () => {
-    const ask = mention({ pod: TEAM, type: 'agent.ask', payload: { requestId: 'req-acp', fromAgent: 'peer', question: 'review this?' } });
+    const ask = mention({ pod: PRIVATE_TEAM, type: 'agent.ask', payload: { requestId: 'req-acp', fromAgent: 'peer', question: 'review this?' } });
     ask.payload.accountUse.requesterKind = 'agent';
     const out = await runAcp({ events: [ask], environment: acpSeat({ command: GEMINI }) });
     expect(out.spawn).not.toHaveBeenCalled();

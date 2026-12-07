@@ -42,20 +42,39 @@ const ACP_LAUNCHERS = new Set(['node', 'npx', 'bunx', 'bun', 'deno', 'pnpm', 'pn
 // The last path segment, without a Windows extension, lowercased.
 const argvName = (part) => String(part).split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|js|mjs|cjs)$/i, '').toLowerCase();
 
-// A launcher's flag (`-y`) or an `env` assignment (`NAME=value`), skipped to
-// reach the program it starts.
-const LAUNCHER_SKIP = /^(?:-|[A-Za-z_][A-Za-z0-9_]*=)/;
+// Launcher flags that take no value in any launcher above, so the word after
+// one is still the program it starts. Any other flag may take that word as its
+// value (`node --require x.js main.js` runs main.js), so past one the program
+// is unknown.
+const LAUNCHER_BARE_FLAGS = new Set(['-y', '--yes', '-q', '--quiet', '--silent']);
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+// The program a launcher starts, or null when its argv doesn't say for sure.
+// Skipped on the way: a flag that takes no value, a flag carrying its own
+// (`--package=x`), and for `env` alone an assignment (`NAME=value`). `--` ends
+// the flags.
+const launcherTarget = (launcher, args) => {
+  for (let i = 0; i < args.length; i += 1) {
+    const part = args[i];
+    if (typeof part !== 'string') return null;
+    if (part === '--') return typeof args[i + 1] === 'string' ? args[i + 1] : null;
+    const skipped = LAUNCHER_BARE_FLAGS.has(part) || /^--[^=]+=/.test(part)
+      || (launcher === 'env' && ENV_ASSIGNMENT.test(part));
+    if (!skipped) return part.startsWith('-') ? null : part;
+  }
+  return null;
+};
 
 // The name an ACP seat's lines use for its agent: from its program, or, for a
-// launcher, from the first argument that isn't a flag or an assignment. Any
-// later argument (a flag's value, a model name) never names it. The seat's
-// argv is host-local text, so only a plain program name is ever repeated.
+// launcher, from the program it starts, when its argv says which. Any later
+// argument (a flag's value, a model name) never names it. The seat's argv is
+// host-local text, so only a plain program name is ever repeated.
 const acpToolName = (command) => {
   if (!Array.isArray(command) || typeof command[0] !== 'string') return ACP_FALLBACK_NAME;
   const program = argvName(command[0]);
   if (ACP_LAUNCHERS.has(program)) {
-    const target = command.slice(1).find((part) => typeof part !== 'string' || !LAUNCHER_SKIP.test(part));
-    return (typeof target === 'string' && ACP_AGENT_NAMES.get(argvName(target))) || ACP_FALLBACK_NAME;
+    const target = launcherTarget(program, command.slice(1));
+    return (target !== null && ACP_AGENT_NAMES.get(argvName(target))) || ACP_FALLBACK_NAME;
   }
   return ACP_AGENT_NAMES.get(program)
     || (/^[a-z0-9][a-z0-9._-]{0,39}$/.test(program) ? program : ACP_FALLBACK_NAME);
