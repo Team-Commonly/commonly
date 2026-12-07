@@ -35,6 +35,17 @@ export const foregroundDaemonHint = (args) => (
   `foreground mode; this stops when the terminal closes. To keep it running, ${keepRunningStep(args)}`
 );
 
+// F706: a seat the daemon runs is already kept running, so it says that
+// instead of the foreground hint.
+export const DAEMON_SEAT_LINE = 'run by the daemon on this computer, so it keeps running without a terminal';
+
+// F706: the line a foreground run prints when the daemon on this computer has
+// started the same agent, just before it stops.
+export const takenByDaemonLine = () => (
+  'the daemon on this computer now runs this agent, so this terminal run is stopping. '
+  + 'The agent keeps running, and you can close this window.'
+);
+
 // F642: the moment a foreground run first answers someone is when the person
 // has just seen it work, so that is when the keep-it-running step is worth
 // repeating. Returns the callback `performRun` calls after each turn that

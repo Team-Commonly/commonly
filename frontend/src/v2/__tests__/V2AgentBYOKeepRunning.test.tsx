@@ -124,8 +124,9 @@ describe('Keep an agent running on this computer', () => {
     await goGreen();
     const block = screen.getByTestId('byo-keep-running');
     expect(within(block).getByRole('heading')).toHaveTextContent('Keep an agent running on this computer');
-    // On my computer adds a new agent; the block doesn't promise this one keeps running.
-    expect(block).toHaveTextContent("That's a new agent, so sam-claude still stops when this window closes.");
+    // F706: On my computer moves this same agent onto the computer.
+    expect(block).toHaveTextContent('Then choose On my computer to move sam-claude onto it, and it keeps running after this window closes.');
+    expect(block).not.toHaveTextContent('new agent');
     const line = `npx -y @commonlyai/cli@latest daemon setup --instance ${API}`;
     expect(block.querySelector('pre')).toHaveTextContent(line);
     expect(block.querySelector('pre').textContent).not.toContain('--unsandboxed');
@@ -378,7 +379,7 @@ describe('Keep an agent running on this computer', () => {
   // The block's copy promises a NEW agent. On a reconnect link the page holds
   // the link's agent's name, so its On my computer asks for an unused name
   // instead of placing the agent the link names.
-  test('on a reconnect link, the added block\'s On my computer starts a new agent under an unused name', async () => {
+  test('on a reconnect link, the added block\'s On my computer keeps the link\'s agent', async () => {
     jest.useFakeTimers();
     setUserAgent(MAC);
     const listOk = axios.get.getMockImplementation();
@@ -411,16 +412,80 @@ describe('Keep an agent running on this computer', () => {
       await act(async () => {
         fireEvent.click(within(screen.getByTestId('byo-keep-running-added')).getByTestId('byo-result-on-my-computer'));
       });
-      await waitFor(() => expect(screen.getByPlaceholderText('my-mcp-agent')).not.toHaveValue('sam-claude'));
+      // F706: the same agent moves; no free-name lookup hands back "-2".
+      await waitFor(() => expect(screen.getByTestId('byo-machine-moving')).toBeInTheDocument());
+      expect(screen.getByPlaceholderText('my-mcp-agent')).toHaveValue('sam-claude');
       const lookups = axios.get.mock.calls.slice(asked).map(([url]) => url)
         .filter((url) => url.startsWith('/api/registry/agents/next-free-name?'));
-      expect(lookups.length).toBeGreaterThan(0);
-      expect(lookups.every((url) => !url.includes('base=sam-claude'))).toBe(true);
-      expect(screen.getByPlaceholderText('my-mcp-agent').value).toMatch(/-2$/);
+      expect(lookups).toEqual([]);
     } finally {
       window.history.pushState({}, '', '/');
       axios.post.mockReset();
     }
+  });
+
+  // F706: the added block's On my computer moves the agent that is listening,
+  // so the computer's daemon takes it over and it keeps running after its
+  // window closes. Before, it opened the form for a second agent.
+  describe('On my computer from the added block', () => {
+    const toMoveForm = async () => {
+      jest.useFakeTimers();
+      setUserAgent(MAC);
+      await issue();
+      await goGreen();
+      await act(async () => { fireEvent.click(within(screen.getByTestId('byo-keep-running')).getByRole('button', { name: 'Copy' })); });
+      await arrive();
+      const asked = axios.get.mock.calls.length;
+      await act(async () => {
+        fireEvent.click(within(screen.getByTestId('byo-keep-running-added')).getByTestId('byo-result-on-my-computer'));
+      });
+      await act(async () => { await Promise.resolve(); });
+      return asked;
+    };
+
+    test('keeps the name, asks for no free name, and shows the move instead of a harness choice', async () => {
+      const asked = await toMoveForm();
+      expect(screen.getByTestId('byo-machine-moving')).toHaveTextContent(
+        'This moves sam-claude onto the computer you choose, with the adapter it uses now. The window it runs in stops by itself once the computer has it.',
+      );
+      expect(screen.getByPlaceholderText('my-mcp-agent')).toHaveValue('sam-claude');
+      expect(screen.queryByTestId('byo-adapter-select')).toBeNull();
+      const lookups = axios.get.mock.calls.slice(asked).map(([url]) => url)
+        .filter((url) => url.startsWith('/api/registry/agents/next-free-name?'));
+      expect(lookups).toEqual([]);
+    });
+
+    test('the placement binds the same agent, and the running line says its window can close', async () => {
+      await toMoveForm();
+      axios.post.mockImplementation((url) => (url === '/api/registry/install'
+        // The listener's install is already there; the page tolerates it and binds.
+        ? Promise.reject({ response: { data: { error: 'Agent sam-claude is already installed in this pod' } } })
+        : Promise.resolve({ data: {} })));
+      await act(async () => { fireEvent.click(screen.getByText('Add to this computer')); });
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.getByTestId('byo-machine-result')).toBeInTheDocument();
+      const install = axios.post.mock.calls.filter(([url]) => url === '/api/registry/install').at(-1)[1];
+      expect(install).toMatchObject({ agentName: 'sam-claude', podId: 'p1', config: { runtime: { runtimeType: 'wrapper', adapter: 'claude' } } });
+      const binding = axios.post.mock.calls.filter(([url]) => url === '/api/agent-binding/request').at(-1)[1];
+      expect(binding).toEqual({ agentName: 'sam-claude', instanceId: 'default', machineId: 'mach-a' });
+      machines = [{
+        id: 'm1', machineId: 'mach-a', name: 'Sam’s MacBook', status: 'online',
+        agentStates: [{ agentName: 'sam-claude', instanceId: 'default', state: 'running', adapter: 'claude' }],
+        runtimeInventory: [{ harness: 'claude', installed: true, version: '2.1', models: null, efforts: [], signedIn: true }],
+      }];
+      await act(async () => { jest.advanceTimersByTime(4000); });
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.getByTestId('byo-machine-running')).toHaveTextContent(
+        'Running on Sam’s MacBook. Say hi in the pod. The window it listened in stops by itself, and you can close it.',
+      );
+    });
+
+    test('editing the name makes it a new agent again: the move note goes and the harness choice is back', async () => {
+      await toMoveForm();
+      fireEvent.change(screen.getByPlaceholderText('my-mcp-agent'), { target: { value: 'sam-second' } });
+      expect(screen.queryByTestId('byo-machine-moving')).toBeNull();
+      expect(screen.getByTestId('byo-adapter-select')).toBeInTheDocument();
+    });
   });
 
   test('zh-CN reads in Chinese', async () => {
@@ -431,7 +496,8 @@ describe('Keep an agent running on this computer', () => {
     await goGreen();
     const block = screen.getByTestId('byo-keep-running');
     expect(within(block).getByRole('heading')).toHaveTextContent('让智能体在这台电脑上一直运行');
-    expect(block).toHaveTextContent('那是一个新的智能体');
+    expect(block).toHaveTextContent('把 sam-claude 移到这台电脑上，关闭这个窗口后它也会继续运行');
+    expect(block).not.toHaveTextContent('新的智能体');
     expect(block).toHaveTextContent('守护进程');
     expect(within(block).getByRole('button', { name: '复制' })).toBeInTheDocument();
   });

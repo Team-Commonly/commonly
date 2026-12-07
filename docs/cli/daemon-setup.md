@@ -156,6 +156,47 @@ Ship order: an older CLI refuses an unknown `--code`, and the CLI reaches npm
 only when its change merges. So the page puts the code in the line only after
 a CLI that takes it is on npm.
 
+## Moving a listening agent onto the computer (F706)
+
+The keep-running block on the result page ends with **On my computer**. It
+moves the agent that is listening in the terminal onto the computer, under the
+same name. The install already exists, so the page's install call answers
+"already installed", the page binds the agent to the computer, and the daemon
+starts a seat for it. The install keeps the runtime it was made with (the
+listener's harness), so the move form shows no harness choice. Editing the
+name turns the form back into one for a new agent.
+
+What happens to the terminal run depends on whether the daemon shares its
+`$HOME`:
+
+- **Same `$HOME`** (one person on one Mac, the usual case). The seat reuses
+  the terminal run's token record, `~/.commonly/tokens/<key>.json`, so there
+  is no new key and no 401. Before F706 both processes polled with that one
+  key and split the agent's messages between them. Now the daemon writes
+  `~/.commonly/daemon/seats/<key>.started` (an ISO time) just before every seat
+  start, in `startChild`. A foreground `agent run` that began earlier checks it
+  every 5 seconds. When it finds a newer start, it prints one line and stops
+  after its current turn, the same way ctrl+c does.
+- **Another `$HOME`.** The daemon has no record, so its mint rotates the key.
+  The terminal run's polls get 401s, and it stops after three refusals.
+
+A seat the daemon started prints `run by the daemon on this computer, so it
+keeps running without a terminal` where a foreground run prints its
+keep-it-running hint.
+
+The page's running line checks sign-in against the harness the seat names.
+The heartbeat's `agentStates[].adapter` is stored only in the shape of a
+harness id (`machineService.normalizeAgentStates`). A daemon too old to report
+one falls back to the form's harness, then to the one the daemon would pick.
+
+Limits:
+
+- A foreground run started *after* the seat isn't stopped, so the two still
+  split messages. The mark only covers a takeover.
+- Only a daemon from this CLI or later writes the mark. A computer set up
+  earlier needs its setup line run again (see above) before a move stops the
+  terminal run on the same `$HOME`.
+
 ## Code
 
 - `cli/src/lib/setup-report.js` — `createSetupReporter`, the `--code` reports; `backend/services/daemonSetupCode.ts` and `backend/repositories/daemonSetupCodeRepository.ts` — the code and its reports, in the Postgres tables `daemon_setup_codes` and `daemon_setup_reports` (migration `0031`; a new code sweeps both past the week, and without Postgres a mint answers 503 `setup_code_store_unavailable` so the page keeps the plain line); tests in `cli/__tests__/setup-report.test.mjs`, `backend/__tests__/service/daemonSetupCode.test.js` (pg-mem) and `backend/__tests__/service/daemonSetupCode.realPg.test.js` (real Postgres: the queries and the mint lock).
@@ -167,3 +208,5 @@ a CLI that takes it is on npm.
 - `frontend/src/v2/utils/daemonSetupCommand.ts` — the one line the page renders, and `withSetupCode`, which appends the code only in the server's shape.
 - `frontend/src/v2/__tests__/V2AgentBYOSetupReports.test.tsx` — the code in the line and the report lines; `cli/scripts/daemon-setup-line-smoke.mjs` runs the page's line, code included, against the published CLI and requires every stage.
 - `frontend/src/v2/components/V2AgentBYO.tsx` (`SETUP_WATCH_*`) and `frontend/src/v2/__tests__/V2AgentBYOSetupWatch.test.tsx` — the watch after the copy.
+- `cli/src/lib/seat-handoff.js` — the seat-start mark, the foreground watch and `armForegroundHandoff` (F706); `cli/src/lib/daemon-supervisor.js` `startChild` writes the mark. Tests: `cli/__tests__/seat-handoff.test.mjs` (the mark, the supervisor, the watch) and `cli/__tests__/run-start-line-f706.test.mjs` (the real `agent run` action: the start line and the stop).
+- `frontend/src/v2/__tests__/V2AgentBYOKeepRunning.test.tsx` (the move) and `V2AgentBYOMachine.test.tsx` (the seat's adapter on the running line).

@@ -1,6 +1,6 @@
 import { Option } from 'commander';
 import { createOwnKeyResolver, createMachineReportClient } from '../lib/own-key-launch.js';
-import { createFirstAnswerNotice, foregroundDaemonHint } from '../lib/daemon-hint.js';
+import { DAEMON_SEAT_LINE, createFirstAnswerNotice, foregroundDaemonHint } from '../lib/daemon-hint.js';
 import { loadDaemonRecord } from '../lib/daemon-store.js';
 import { daemonSeatLogPath, logSize, readAppended, readLogTail } from '../lib/daemon-logs.js';
 import { WALKED_HARNESSES } from '../lib/runtime-inventory.js';
@@ -151,6 +151,7 @@ import {
 import { prepareMcpBeforeFirstPoll } from '../lib/mcp-first-run.js';
 import { installedCliVersion, startUpdateNotice } from '../lib/update-check.js';
 import { createSeatStop } from '../lib/seat-stop.js';
+import { armForegroundHandoff } from '../lib/seat-handoff.js';
 import { detectSeatbelt } from '../lib/sandbox/seatbelt.js';
 import { describeUpstreamRefusal } from '../lib/upstream-refusal.js';
 import { createTurnRunner, supervisedRunPolicy } from '../lib/supervised-turn.js';
@@ -6590,6 +6591,8 @@ Docs:
     .option('--api-url <url>', 'The Commonly instance this agent joins (the Connect your own agent page fills it in; same as COMMONLY_API_URL)')
     .option('--connect <code>', "The connect code from the Connect your own agent page's line, traded once for this agent's key; it stops working once the agent has listened, or after 30 minutes")
     .action(async (typedName, opts) => {
+      // F706: a daemon seat started for this agent after this moment takes it over.
+      const runStartedAt = Date.now();
       // F306: the seat this run is. `name` is the local key (the token file,
       // the log label, the daemon's plist); the server identity is the record's.
       let instanceId;
@@ -6960,7 +6963,9 @@ Docs:
         console.log(`${stamp()} [${name}] commit attribution is off: this agent's commits get no Co-authored-by `
           + `or Agent-Model trailers. To turn it back on: ${CLI} agent run ${name} --commit-attribution`);
       }
-      console.log(`${stamp()} [${name}] ${foregroundDaemonHint({ daemonRegistered: hasDaemonRecord(), instanceUrl: record.instanceUrl })}`);
+      console.log(`${stamp()} [${name}] ${process.env.COMMONLY_MANAGED_RUNNER === '1'
+        ? DAEMON_SEAT_LINE
+        : foregroundDaemonHint({ daemonRegistered: hasDaemonRecord(), instanceUrl: record.instanceUrl })}`);
       // TASK-660: one line when this CLI is stale. Fired, not awaited, so a
       // slow registry never delays the first poll.
       startUpdateNotice({
@@ -7054,6 +7059,17 @@ Docs:
       process.on('SIGINT', requestStop);
       process.on('SIGTERM', requestStop);
       process.once('exit', seatStop.onExit);
+      // F706: "On my computer" places this same agent on this computer's
+      // daemon. On the same HOME its seat shares this run's token, so nothing
+      // else stops this run, and the two would split the agent's messages.
+      // A seat started after this run began takes over; this run finishes its
+      // turn and stops, as on ctrl+c. A run the daemon started never watches.
+      armForegroundHandoff({
+        recordKey: name,
+        startedAt: runStartedAt,
+        log: (line) => console.log(`\n${stamp()} [${name}] ${line}`),
+        stop: () => seatStop.requestStop('daemon-handoff'),
+      });
     });
 
   // ── detach (ADR-005) ──────────────────────────────────────────────────────

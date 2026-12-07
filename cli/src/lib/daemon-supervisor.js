@@ -106,6 +106,10 @@ export const createDaemonSupervisor = ({
   spawnChild, // (agentName) => child emitting 'exit'; must expose .kill()
   loadToken, // (agentName) => token record | null
   saveToken, // (agentName, record) => void
+  // F706: (recordKey) => void, just before each seat start. It tells a
+  // foreground run of the same agent on this HOME, started earlier, to stop
+  // (seat-handoff.js), since the two share one token record.
+  markStarted = () => {},
   runtimeInventory = async () => undefined,
   // Machine-level facts for the check-in, read locally each beat (the
   // Windows unsandboxed opt-in). Never derived from anything the server sent.
@@ -226,7 +230,14 @@ export const createDaemonSupervisor = ({
       return;
     }
     recentStarts.push(at);
-    seat.child = spawnChild(seat.recordKey || seat.agentName);
+    const key = seat.recordKey || seat.agentName;
+    // A mark that can't be written never keeps the seat from starting.
+    try {
+      markStarted(key);
+    } catch (error) {
+      log(`[${key}] could not mark the seat's start: ${error.message}`);
+    }
+    seat.child = spawnChild(key);
     seat.state = 'running';
     seat.pid = Number.isInteger(seat.child?.pid) ? seat.child.pid : null;
     seat.lastTurnAt = new Date().toISOString();

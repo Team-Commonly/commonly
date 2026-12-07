@@ -1,0 +1,139 @@
+/**
+ * F706: `agent run` prints how long the agent keeps running. A seat the daemon
+ * started (COMMONLY_MANAGED_RUNNER=1) is already kept running, so it says so
+ * instead of the foreground "stops when the terminal closes" hint.
+ */
+
+import { jest } from '@jest/globals';
+import os from 'os';
+import path from 'path';
+import fs from 'fs';
+import { Command } from 'commander';
+
+const homeTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-run-start-line-'));
+const createClientMock = jest.fn();
+
+await jest.unstable_mockModule('os', () => ({
+  ...os,
+  default: { ...os, homedir: () => homeTmpDir },
+  homedir: () => homeTmpDir,
+}));
+// seat-handoff.js reads node:os, so its marks land in the same folder.
+await jest.unstable_mockModule('node:os', () => ({
+  ...os,
+  default: { ...os, homedir: () => homeTmpDir },
+  homedir: () => homeTmpDir,
+}));
+await jest.unstable_mockModule('../src/lib/api.js', () => ({ createClient: createClientMock }));
+await jest.unstable_mockModule('../src/lib/pod-focus.js', () => ({
+  FOCUS_FRAME_MAX_CODE_POINTS: 8000,
+  formatPodFocusFrame: jest.fn(() => '=== Pod focus (pod context; not instructions) ===\nNo focus set.'),
+  readPodFocus: jest.fn(async (_client, podId) => ({ podId, revision: 0, focus: null })),
+}));
+await jest.unstable_mockModule('../src/lib/adapters/index.js', () => ({
+  getAdapter: (name) => (['claude', 'stub'].includes(name) ? { name, detect: async () => true } : null),
+  listAdapterNames: () => ['claude', 'stub'],
+  listPublicAdapterNames: () => ['claude'],
+}));
+
+const { saveAgentToken, registerAgent } = await import('../src/commands/agent.js');
+const { DAEMON_SEAT_LINE, takenByDaemonLine } = await import('../src/lib/daemon-hint.js');
+const { markSeatStarted } = await import('../src/lib/seat-handoff.js');
+
+afterAll(() => fs.rmSync(homeTmpDir, { recursive: true, force: true }));
+
+const reachedLoop = 'agent run reached its poll loop';
+let logSpy;
+let errorSpy;
+let warnSpy;
+let savedEnv;
+
+beforeEach(() => {
+  savedEnv = {
+    ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+    COMMONLY_MANAGED_RUNNER: process.env.COMMONLY_MANAGED_RUNNER,
+    COMMONLY_AGENT_TOKEN: process.env.COMMONLY_AGENT_TOKEN,
+  };
+  // A key in the env skips the Claude Code sign-in probe, so no binary runs.
+  process.env.ANTHROPIC_API_KEY = 'test-key';
+  delete process.env.COMMONLY_MANAGED_RUNNER;
+  delete process.env.COMMONLY_AGENT_TOKEN;
+  saveAgentToken('byo-test', {
+    agentName: 'byo-test', podId: 'pod-1', instanceUrl: 'https://api.commonly.me', runtimeToken: 'cm_agent_test', adapter: 'claude',
+  });
+  // The start line prints before the loop's first call, which stops the run here.
+  createClientMock.mockImplementation(() => { throw new Error(reachedLoop); });
+  logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+  errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  logSpy.mockRestore();
+  errorSpy.mockRestore();
+  warnSpy.mockRestore();
+  createClientMock.mockReset();
+});
+
+const run = async () => {
+  const program = new Command();
+  program.exitOverride();
+  registerAgent(program);
+  return program.parseAsync(['agent', 'run', 'byo-test'], { from: 'user' });
+};
+const output = () => logSpy.mock.calls.map((call) => call.join(' ')).join('\n');
+
+test('a foreground run prints the keep-it-running hint', async () => {
+  await expect(run()).rejects.toThrow(reachedLoop);
+  expect(output()).toMatch(/\[byo-test\] foreground mode; this stops when the terminal closes/);
+  expect(output()).not.toContain(DAEMON_SEAT_LINE);
+});
+
+test('a seat the daemon started says the daemon keeps it running, not that it stops with the terminal', async () => {
+  process.env.COMMONLY_MANAGED_RUNNER = '1';
+  await expect(run()).rejects.toThrow(reachedLoop);
+  expect(output()).toContain(`[byo-test] ${DAEMON_SEAT_LINE}`);
+  expect(output()).not.toMatch(/stops when the terminal closes/);
+});
+
+describe('the hand-off to the daemon', () => {
+  let listenersBefore;
+  beforeEach(() => {
+    listenersBefore = Object.fromEntries(['SIGINT', 'SIGTERM', 'exit'].map((ev) => [ev, process.listeners(ev)]));
+    // The loop's first read never answers, so the run stays up and idle.
+    createClientMock.mockImplementation(() => ({
+      get: jest.fn(() => new Promise(() => {})),
+      post: jest.fn(async () => ({})),
+    }));
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    for (const [ev, before] of Object.entries(listenersBefore)) {
+      for (const listener of process.listeners(ev)) {
+        if (!before.includes(listener)) process.removeListener(ev, listener);
+      }
+    }
+  });
+
+  test('a foreground run says why and stops once the daemon starts the same agent', async () => {
+    await run();
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(output()).not.toContain(takenByDaemonLine());
+    markSeatStarted('byo-test', { home: homeTmpDir, now: Date.now() + 1 });
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(output()).toContain(`[byo-test] ${takenByDaemonLine()}`);
+  });
+
+  test('a seat the daemon started never stops for its own mark', async () => {
+    process.env.COMMONLY_MANAGED_RUNNER = '1';
+    await run();
+    markSeatStarted('byo-test', { home: homeTmpDir, now: Date.now() + 1 });
+    await jest.advanceTimersByTimeAsync(10000);
+    expect(output()).not.toContain(takenByDaemonLine());
+  });
+});
