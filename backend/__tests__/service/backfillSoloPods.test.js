@@ -23,6 +23,7 @@ const Pod = require('../../models/Pod');
 const Task = require('../../models/Task');
 const Integration = require('../../models/Integration');
 const Announcement = require('../../models/Announcement');
+const PodAsset = require('../../models/PodAsset');
 const AgentMemory = require('../../models/AgentMemory');
 const AccountDeletion = require('../../models/AccountDeletion');
 const { AgentInstallation } = require('../../models/AgentRegistry');
@@ -124,8 +125,34 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       expect(plan.deletions).toBe(1);
       expect(plan.pods).toEqual({
         solo: 1, shared: 1, unclear: 1, sharedBecause: { members: 1 }, unclearBecause: { tasks: 1 },
+        soloWithChangedAgentAssets: 0,
       });
       expect(plan.planned).toEqual([{ podId: String(workspace._id), personId: String(ada._id) }]);
+    });
+
+    // Edits from before PodAsset.writers name nobody, so the count of solo pods
+    // holding a changed agent-made asset goes to the maintainers before any delete.
+    test('counts the solo pods holding an agent-made asset changed after it was made', async () => {
+      const ada = await person();
+      const scout = await agent();
+      const edited = await pod(ada, [ada, scout]);
+      const untouched = await pod(ada, [ada, scout]);
+      const theirs = await pod(ada, [ada]);
+      const made = new Date(Date.now() - DAY);
+      const asset = (where, createdBy, createdByType, updatedAt) => PodAsset.collection.insertOne({
+        podId: where._id, type: 'memory', title: 'MEMORY.md', content: 'notes', createdBy, createdByType,
+        createdAt: made, updatedAt,
+      });
+      await asset(edited, scout._id, 'agent', new Date());
+      await asset(untouched, scout._id, 'agent', made);
+      await asset(theirs, ada._id, 'user', new Date());
+      await deletedEarlier(ada);
+
+      const plan = await planBackfill();
+
+      expect(plan.pods.solo).toBe(3);
+      expect(plan.pods.soloWithChangedAgentAssets).toBe(1);
+      expect(summarize(plan)).toContain('holding an agent-made asset changed after it was made: 1');
     });
 
     test('a person who wrote and left still makes the pod shared', async () => {

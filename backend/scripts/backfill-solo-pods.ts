@@ -78,7 +78,13 @@ export type BackfillPlan = {
   createdAt: string;
   deletions: number;
   stillRunning: number;
-  pods: { solo: number; shared: number; unclear: number; sharedBecause: Counts; unclearBecause: Counts };
+  pods: {
+    solo: number; shared: number; unclear: number; sharedBecause: Counts; unclearBecause: Counts;
+    // Solo pods holding an agent-made asset changed after it was created. An
+    // edit from before PodAsset.writers existed names nobody, so one of these
+    // may hold a former member's edit (the bound in docs/api/account-deletion.md).
+    soloWithChangedAgentAssets: number;
+  };
   agents: {
     goes: number; stays: number; unclear: number;
     staysBecause: Counts; unclearBecause: Counts;
@@ -156,10 +162,11 @@ export const planBackfill = async (now: Date = new Date()): Promise<BackfillPlan
     createdAt: now.toISOString(),
     deletions: done.length,
     stillRunning,
-    pods: { solo: 0, shared: 0, unclear: 0, sharedBecause: {}, unclearBecause: {} },
+    pods: { solo: 0, shared: 0, unclear: 0, sharedBecause: {}, unclearBecause: {}, soloWithChangedAgentAssets: 0 },
     agents: { goes: 0, stays: 0, unclear: 0, staysBecause: {}, unclearBecause: {}, onlyBeforeTheLedger: 0 },
     planned: [],
   };
+  const PodAsset = requireModel('PodAsset');
   verdicts.forEach((found, podId) => {
     if (found.verdict === 'solo') {
       plan.pods.solo += 1;
@@ -172,6 +179,18 @@ export const planBackfill = async (now: Date = new Date()): Promise<BackfillPlan
       bump(plan.pods.unclearBecause, found.because);
     }
   });
+  for (const { podId, personId } of plan.planned) {
+    // In a solo pod every maker is an agent or the person, so an asset made by
+    // anyone but the person, or marked agent-made, is an agent's. Changed means
+    // saved more than a second after it was made.
+    // eslint-disable-next-line no-await-in-loop
+    const changed = await PodAsset.exists({
+      podId: new mongoose.Types.ObjectId(podId),
+      $or: [{ createdByType: 'agent' }, { createdBy: { $nin: [null, new mongoose.Types.ObjectId(personId)] } }],
+      $expr: { $gt: ['$updatedAt', { $add: ['$createdAt', 1000] }] },
+    });
+    if (changed) plan.pods.soloWithChangedAgentAssets += 1;
+  }
   agentVerdicts.forEach((found) => {
     plan.agents[found.verdict] += 1;
     if (found.verdict === 'stays') found.blockers.forEach((kind) => bump(plan.agents.staysBecause, kind));
@@ -185,6 +204,8 @@ export const planBackfill = async (now: Date = new Date()): Promise<BackfillPlan
 export const summarize = (plan: BackfillPlan): string => [
   `earlier deletions: ${plan.deletions} (${plan.stillRunning} still running, left to them)`,
   `pods solo (to delete): ${plan.pods.solo}`,
+  `  of those, holding an agent-made asset changed after it was made: ${plan.pods.soloWithChangedAgentAssets}`
+    + ' (an edit before PodAsset.writers existed names nobody; see the bound in docs/api/account-deletion.md)',
   `pods shared (kept): ${plan.pods.shared} ${JSON.stringify(plan.pods.sharedBecause)}`,
   `pods unclear (kept): ${plan.pods.unclear} ${JSON.stringify(plan.pods.unclearBecause)}`,
   `agents with memory, memory goes (F722 rule, not applied here): ${plan.agents.goes}`,

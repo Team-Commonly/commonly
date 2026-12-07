@@ -8,7 +8,10 @@ and the same delete to them.
 
 **Gated.** Nothing is deleted until two things have happened. First, the
 dry-run counts go to the lead. Second, the export exists. Run the steps in
-order and stop after step 1 until the lead gives the go.
+order and stop after step 1 until the lead gives the go. Step 3 also waits
+until F726 is deployed, so a deleted pod's uploads (bytes and `File` rows)
+go with it instead of staying stored. The dry run and the export can run
+before that.
 
 SRE runs it through the ops runner against the intended instance, from the
 deployed backend directory. `MONGO_URI` and `PG_*` come from the runner's
@@ -29,6 +32,11 @@ This prints counts only, never an id or a name:
 - the pods those people created or are in, as solo (to delete), shared and
   unclear. Shared and unclear are each broken down by the kind of record that
   decided it (`because`);
+- of the solo pods, how many hold an agent-made asset (pod memory, a skill)
+  that changed after it was made. Edits since F724 name their writer and
+  already count, but an edit from before that names nobody, so one of these
+  pods may hold a former member's edit. That's the stated bound in
+  account-deletion; the lead weighs this number before the go;
 - the agents those people installed, and what F722's memory rule would say
   for each: goes, stays or unclear, broken down by cause. Nothing deletes agent
   memory today. The ledger starts with this deploy, so every agent is expected

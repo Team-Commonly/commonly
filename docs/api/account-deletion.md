@@ -226,7 +226,9 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   and the same delete over the pods of accounts deleted before F718. For each
   such receipt, the person is the receipt's id, its User row is gone, and its
   shared memberships were already removed. A dry run counts solo, shared and
-  unclear (each with its `because`) and freezes the solo set. An export copies
+  unclear (each with its `because`), counts the solo pods holding an
+  agent-made asset that changed after it was made (see the old-edit bound
+  below), and freezes the solo set. An export copies
   every row the delete would remove, without credentials. An apply needs an
   export of the same plan. Steps and gates are in the
   [runbook](../runbooks/solo-pod-backfill.md).
@@ -408,8 +410,8 @@ edges remain where a former member could rejoin:
   again) until the next pass closes it again, and a redemption in between goes
   through.
 
-The backfill for earlier deletions (F719) must still count the solo pods
-holding an agent-made asset that changed after it was created, before it
+The backfill for earlier deletions (F719) counts the solo pods holding an
+agent-made asset that changed after it was created in its dry run, before it
 deletes anything.
 
 Receipts deliberately retain the opaque id after cleanup because not every late
