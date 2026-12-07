@@ -359,12 +359,42 @@ describe('mention chips read display names', () => {
     expect(labels.get('reviewer')).toBe('Review');
     expect(labels.get('reviewer-review')).toBe('Second Reviewer');
   });
+
+  // F730: the pod shows the identity's label, routing slugs the install's. When
+  // the server lists `claude-code` as reaching the second install, a chip for it
+  // reads as that install, not as the first one whose shown label slugs to it.
+  it('a shared slug reads as the install the server routes it to', () => {
+    const labels = buildMentionLabels([], [
+      {
+        agentName: 'alpha-claude', instanceId: 'default', displayName: 'Claude Code',
+        mention: 'alpha-claude', mentionKeys: ['alpha-claude', 'alpha-claude-default'],
+      },
+      {
+        agentName: 'zz-claude', instanceId: 'default', displayName: 'Claude Code (Default)',
+        mention: 'zz-claude', mentionKeys: ['claude-code', 'zz-claude', 'zz-claude-default'],
+      },
+    ]);
+    expect(labels.get('claude-code')).toBe('Claude Code (Default)');
+    expect(labels.get('alpha-claude')).toBe('Claude Code');
+  });
 });
 
 describe('the label map keeps its identity across equal re-renders (F645)', () => {
   const make = () => ({
     members: [{ _id: 'h-1', username: 'growth-t002-10160904a', displayName: 'Alex', isBot: false }],
     agents: [{ agentName: 'claude-code', instanceId: 'gw3-claude', displayName: 'Claude Code' }],
+  });
+
+  it('a change to the routed keys alone rebuilds the map (F730)', () => {
+    const { result, rerender } = renderHook(({ members, agents }) => useMentionLabelMap(members, agents), {
+      initialProps: make(),
+    });
+    const first = result.current;
+    const moved = make();
+    moved.agents = moved.agents.map((agent) => ({ ...agent, mentionKeys: ['gw3-claude', 'claude-code'] }));
+    rerender(moved);
+    expect(result.current).not.toBe(first);
+    expect(result.current.get('claude-code')).toBe('Claude Code');
   });
 
   it('fresh but equal arrays return the same Map', () => {
