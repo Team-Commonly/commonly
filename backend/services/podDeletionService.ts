@@ -32,10 +32,11 @@ if (process.env.PG_HOST) {
 
 /**
  * F726: the files uploaded into a pod go with it, whoever uploaded them (an
- * agent's upload included). The bytes go first and then the File row, so a
- * file whose bytes couldn't be deleted keeps the row that names them. A retry
- * finds it there. Each failure is logged, and the whole part fails after
- * trying every file.
+ * agent's upload included), on every pod delete. The bytes go first and then
+ * the File row, so a file whose bytes couldn't be deleted keeps the row that
+ * names them. Each failure is logged, and the part fails after trying every
+ * file. Under `requireAll` the solo-pod sweep retries and finds the row; a
+ * plain pod delete drops the part, as it does any other, and the row stays.
  */
 const deletePodUploads = async (podId: string): Promise<void> => {
   if (!/^[0-9a-f]{24}$/i.test(String(podId))) return;
