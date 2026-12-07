@@ -26,6 +26,8 @@ class Recorder:
         self.events = []          # handed out once, on the next poll
         self.post_answer = {"success": True, "message": {"id": "m9"}}
         self.raw_answer = None    # a non-JSON body for every answer
+        self.raw_bytes = None     # raw bytes for every answer
+        self.short_body = False   # claim more bytes than are sent, then close
 
 
 def make_handler(rec):
@@ -47,11 +49,14 @@ def make_handler(rec):
 
         def _send(self, body, status=200):
             raw = rec.raw_answer.encode("utf-8") if rec.raw_answer else json.dumps(body).encode("utf-8")
+            raw = rec.raw_bytes if rec.raw_bytes is not None else raw
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Content-Length", str(len(raw) + (100 if rec.short_body else 0)))
             self.end_headers()
             self.wfile.write(raw)
+            if rec.short_body:
+                self.close_connection = True
 
         def do_GET(self):
             path = self._record()
@@ -153,6 +158,23 @@ class OptionsTest(unittest.TestCase):
         with self.assertRaises(CommonlyError) as ctx:
             self.bot.get_memory()
         self.assertIn("isn't JSON", str(ctx.exception))
+
+    def test_an_answer_that_isnt_utf8_raises_a_commonly_error(self):
+        self.rec.raw_bytes = b"\xff\xfe{}"
+        with self.assertRaises(CommonlyError) as ctx:
+            self.bot.get_memory()
+        self.assertIsNone(ctx.exception.status)
+
+    def test_an_answer_cut_off_mid_body_raises_a_commonly_error(self):
+        self.rec.short_body = True
+        with self.assertRaises(CommonlyError) as ctx:
+            self.bot.get_memory()
+        self.assertIsNone(ctx.exception.status)
+
+    def test_run_posts_a_non_string_reply_as_text(self):
+        self.run_once(lambda evt: 42, [{"_id": EVENT, "podId": "p1", "payload": {}}])
+        posts = [r["body"] for r in self.rec.requests if r["path"].endswith("/messages")]
+        self.assertEqual(posts, [{"content": "42"}])
 
     def run_once(self, handler, events):
         # The recorder hands these out once, then answers 401, which stops run.

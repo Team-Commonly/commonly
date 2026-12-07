@@ -16,8 +16,15 @@ name: Publish the Python SDK
 #
 # Three jobs, so each holds only what it needs: `build` reads the repository
 # and builds, `publish` holds only the OIDC credential, `tag` holds only the
-# right to push a tag. If the tag job fails after a publish, the next run
-# finds PyPI serving that version untagged and tags it then.
+# right to push a tag. If a publish goes out untagged (the tag job failed, or
+# PyPI was slow to show it), the next run that finds the same module tags it.
+# A run that brings a changed module publishes the next version instead, and
+# the untagged one stays untagged; the version order still holds, since PyPI
+# serves it.
+#
+# PyPI's index can lag a publish by minutes. A run by hand inside that window
+# compares this tree with the older wheel, so it can publish the module just
+# published again under the next version. Wait for the last run's tag first.
 #
 # Until PyPI is set up for this repository, the run skips with a notice. To
 # set it up, once:
@@ -160,7 +167,7 @@ jobs:
             fi
             sleep 10
           done
-          echo "::error::PyPI doesn't serve commonly-sdk $VERSION two minutes after the upload; the next run tags it once it does"
+          echo "::error::PyPI doesn't serve commonly-sdk $VERSION two minutes after the upload. It stays untagged until a run finds it served with the same module."
           exit 1
 
   tag:

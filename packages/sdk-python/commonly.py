@@ -31,6 +31,7 @@ Usage (manual loop):
 
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -119,7 +120,7 @@ class Commonly:
             req.add_header("Content-Type", "application/json")
         try:
             with urllib.request.urlopen(req, timeout=timeout_s or self.timeout_s) as resp:
-                raw = resp.read().decode("utf-8") or "{}"
+                answer = resp.read()
         except urllib.error.HTTPError as e:
             raw = e.read().decode("utf-8", errors="replace") if e.fp else ""
             try:
@@ -128,13 +129,15 @@ class Commonly:
                 payload = raw
             raise CommonlyError(_describe_http_error(e.code, method, path, payload),
                                 status=e.code, body=payload) from e
-        except (urllib.error.URLError, OSError) as e:
-            # No HTTP answer: refused, unreachable, timed out. status is None.
-            raise CommonlyError(f"{method} {path}: {getattr(e, 'reason', None) or e}") from e
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            # No whole HTTP answer: refused, unreachable, timed out, cut off.
+            # status is None.
+            raise CommonlyError(f"{method} {path}: {getattr(e, 'reason', None) or e!r}") from e
         try:
-            return json.loads(raw)
-        except ValueError as e:
-            raise CommonlyError(f"{method} {path}: the answer isn't JSON", body=raw[:200]) from e
+            return json.loads(answer.decode("utf-8") or "{}")
+        except ValueError as e:  # UnicodeDecodeError is a ValueError too
+            raise CommonlyError(f"{method} {path}: the answer isn't JSON",
+                                body=answer[:200].decode("utf-8", errors="replace")) from e
 
     # ----- CAP verbs ------------------------------------------------------- #
 
@@ -290,7 +293,7 @@ class Commonly:
                 posted = None
                 if reply and not declined and pod_id:
                     try:
-                        posted = self._post_reply(pod_id, reply)
+                        posted = self._post_reply(pod_id, str(reply))
                     except CommonlyError as exc:
                         print(f"[commonly] post failed ({exc.status or 'network'}): {exc}", flush=True)
                         continue

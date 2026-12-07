@@ -113,18 +113,23 @@ const isObject = (value) => value && typeof value === 'object' && !Array.isArray
 
 // The property names a schema and its allOf members declare. Unknown fields
 // are allowed when one of them says `additionalProperties: true`, or when
-// none declares any properties (nothing to compare against).
+// none declares any properties and none says `additionalProperties: false`
+// (nothing to compare against).
 const declaredProperties = (schema) => {
   const names = new Set(Object.keys(schema.properties || {}));
   let saysOpen = schema.additionalProperties === true;
+  let saysClosed = schema.additionalProperties === false;
   let hasProperties = !!schema.properties;
   (schema.allOf || []).map(resolveRef).forEach((member) => {
     const inner = declaredProperties(member);
     inner.names.forEach((n) => names.add(n));
     saysOpen = saysOpen || inner.saysOpen;
+    saysClosed = saysClosed || inner.saysClosed;
     hasProperties = hasProperties || inner.hasProperties;
   });
-  return { names, saysOpen, hasProperties, open: saysOpen || !hasProperties };
+  return {
+    names, saysOpen, saysClosed, hasProperties, open: saysOpen || (!hasProperties && !saysClosed),
+  };
 };
 
 // Problems with `value` against `schema`, each naming where. `extra: true`
@@ -312,6 +317,9 @@ describe('CAP SDKs against the spec (packages/sdk-python, packages/sdk-js)', () 
     expect(req(`${MOUNT}/events/not-an-id/ack`)).toEqual([
       'POST /events/{}/ack {eventId}: "not-an-id" doesn\'t match ^[a-fA-F0-9]{24}$',
     ]);
+    // A schema closed without listing properties takes no fields at all.
+    expect(schemaProblems({ type: 'object', additionalProperties: false }, { a: 1 }, 'closed'))
+      .toEqual(['closed: a is not in the spec']);
     expect(requestProblems({ method: 'POST', pathname: `${MOUNT}/memory`, query: {}, auth: `Bearer ${TOKEN}` }))
       .toEqual([`POST ${MOUNT}/memory is not a spec operation`]);
   });
