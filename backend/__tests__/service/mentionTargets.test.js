@@ -1,0 +1,198 @@
+/* eslint-disable import/no-unresolved, import/extensions -- TypeScript modules expose CJS exports. */
+/**
+ * F740, the F730 prod walk's sequence on the real mention path: one BYO
+ * "Claude Code" alone in a pod, then a second one installed beside it. The
+ * label resolver shows the second as "Claude Code (Default)", but both installs
+ * are labelled "Claude Code". On prod a hand-typed @claude-code then woke the
+ * second (the later install took the shared slug), @claude-code-default woke
+ * neither, and the first message's chip re-pointed to the second agent.
+ *
+ * Real Mongo for identities, installs and events; the message store is the
+ * tier's (pg-mem at Tier 0, migrated real Postgres at Tier 1).
+ */
+const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
+
+const REAL_PG = process.env.INTEGRATION_TEST === 'true';
+
+const mockDbPg = {};
+jest.mock('../../config/db-pg', () => mockDbPg);
+jest.mock('../../config/socket', () => ({ getIO: () => null }));
+
+const createPgMemPool = async () => {
+  // eslint-disable-next-line global-require
+  const { newDb } = require('pg-mem');
+  const pool = new (newDb().adapters.createPg().Pool)();
+  await pool.query(`CREATE TABLE users (
+    _id VARCHAR(255) PRIMARY KEY, username VARCHAR(255), profile_picture TEXT, is_bot BOOLEAN
+  )`);
+  await pool.query(`CREATE TABLE pods (
+    id VARCHAR(255) PRIMARY KEY, name VARCHAR(100), type VARCHAR(50), created_by VARCHAR(255),
+    updated_at TIMESTAMP WITH TIME ZONE
+  )`);
+  await pool.query(`CREATE TABLE messages (
+    id SERIAL PRIMARY KEY,
+    legacy_mongo_id VARCHAR(255),
+    pod_id VARCHAR(255) NOT NULL,
+    user_id VARCHAR(255) NOT NULL,
+    content TEXT,
+    message_type VARCHAR(50) DEFAULT 'text',
+    author_kind VARCHAR(20),
+    payload JSONB,
+    summary TEXT,
+    kind VARCHAR(20),
+    receipt JSONB,
+    mention_targets JSONB,
+    reply_to_message_id INTEGER,
+    thread_root_id INTEGER,
+    top_level_answer BOOLEAN,
+    owner_user_id VARCHAR(24), on_behalf_of_user_id VARCHAR(24),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+  )`);
+  return { pool, close: async () => undefined };
+};
+
+const createTierPg = async () => {
+  if (!REAL_PG) return createPgMemPool();
+  /* eslint-disable global-require */
+  const { createRealPgSchema } = require('../utils/realPgSchema');
+  const { runPgMigrations } = require('../../config/run-pg-migrations');
+  /* eslint-enable global-require */
+  const database = await createRealPgSchema();
+  await runPgMigrations(database.pool);
+  return database;
+};
+
+jest.setTimeout(60000);
+
+describe('a hand-typed slug reaches the agent shown with that name, and a chip keeps its agent (F740)', () => {
+  const pgHost = process.env.PG_HOST;
+  let database;
+  let pool;
+  let PGMessage;
+  let AgentMentionService;
+  let AgentEvent;
+  let AgentIdentityService;
+  let AgentInstallation;
+  let Pod;
+  let User;
+  let human;
+  let pod;
+
+  beforeAll(async () => {
+    if (!REAL_PG) process.env.PG_HOST = 'pg-mem';
+    await setupMongoDb();
+    database = await createTierPg();
+    pool = database.pool;
+    mockDbPg.pool = pool;
+    /* eslint-disable global-require -- loaded after the pool holder is filled */
+    PGMessage = require('../../models/pg/Message');
+    AgentMentionService = require('../../services/agentMentionService');
+    AgentEvent = require('../../models/AgentEvent');
+    AgentIdentityService = require('../../services/agentIdentityService');
+    ({ AgentInstallation } = require('../../models/AgentRegistry'));
+    Pod = require('../../models/Pod');
+    User = require('../../models/User');
+    /* eslint-enable global-require */
+  });
+  afterAll(async () => {
+    if (pgHost === undefined) delete process.env.PG_HOST; else process.env.PG_HOST = pgHost;
+    jest.restoreAllMocks();
+    if (database) await database.close();
+    await closeMongoDb();
+  });
+  beforeEach(async () => {
+    jest.spyOn(AgentIdentityService, 'syncUserToPostgreSQL').mockResolvedValue(undefined);
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    await clearMongoDb();
+    if (REAL_PG) {
+      await pool.query('TRUNCATE TABLE messages, pod_members, pods, users RESTART IDENTITY CASCADE');
+    } else {
+      await pool.query('DELETE FROM messages');
+      await pool.query('DELETE FROM users');
+      await pool.query('DELETE FROM pods');
+    }
+    human = await User.create({ username: 'asker', email: 'asker@example.test', password: 'x'.repeat(12) });
+    await pool.query('INSERT INTO users (_id, username, is_bot) VALUES ($1, $2, false)', [String(human._id), 'asker']);
+    pod = await Pod.create({ name: 'walk', type: 'team', createdBy: human._id, members: [human._id] });
+    await pool.query(
+      'INSERT INTO pods (id, name, type, created_by) VALUES ($1, $2, $3, $4)',
+      [String(pod._id), 'walk', 'team', String(human._id)],
+    );
+  });
+
+  // As install.ts does: the identity (told the pod), the join, then the install
+  // row, whose label is the one the owner typed.
+  const install = async (agentName) => {
+    const user = await AgentIdentityService.getOrCreateAgentUser(agentName, {
+      instanceId: 'default', displayName: 'Claude Code', podId: pod._id,
+    });
+    await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: user._id } });
+    await AgentInstallation.create({
+      agentName, instanceId: 'default', podId: pod._id, displayName: 'Claude Code',
+      version: '1.0.0', status: 'active', installedBy: human._id,
+    });
+    return user;
+  };
+
+  const say = async (content) => {
+    const row = await PGMessage.create(String(pod._id), String(human._id), content, 'text');
+    await AgentMentionService.enqueueMentions({
+      podId: pod._id,
+      message: { ...row, _id: row.id, content: row.content },
+      userId: human._id,
+      username: human.username,
+    });
+    return row;
+  };
+  // The messages an agent's mention events carry, read on the rows: the
+  // service's list hands events out, and a mention that arrives while one is
+  // pending joins it (payload.coalesced) rather than queueing its own.
+  const reached = async (agentName) => {
+    const events = await AgentEvent.find({
+      agentName, instanceId: 'default', podId: pod._id, type: 'chat.mention',
+    }).lean();
+    return events.flatMap((event) => [
+      event.payload?.messageId,
+      ...(event.payload?.coalesced || []).map((entry) => entry.messageId),
+    ]).map(String).sort();
+  };
+  const targetsOf = async (row) => (await PGMessage.findById(String(row.id))).mention_targets;
+
+  test('the walk: the first agent keeps @claude-code, the suffixed name reaches the second, and the first chip stays', async () => {
+    const a = await install('f740-cc-a');
+    expect(a.botMetadata.displayName).toBe('Claude Code');
+    const first = await say('@claude-code are you there?');
+    expect(await reached('f740-cc-a')).toEqual([String(first.id)]);
+    expect(await targetsOf(first)).toEqual([{
+      handle: 'claude-code', agentName: 'f740-cc-a', instanceId: 'default', label: 'Claude Code',
+    }]);
+
+    const b = await install('f740-cc-b');
+    expect(b.botMetadata.displayName).toBe('Claude Code (Default)');
+
+    // On prod this woke the second agent.
+    const second = await say('@claude-code again');
+    expect(await reached('f740-cc-a')).toEqual([String(first.id), String(second.id)].sort());
+    expect(await reached('f740-cc-b')).toEqual([]);
+    expect((await targetsOf(second))[0].agentName).toBe('f740-cc-a');
+
+    // On prod this woke neither.
+    const third = await say('@claude-code-default hello');
+    expect(await reached('f740-cc-b')).toEqual([String(third.id)]);
+    expect(await reached('f740-cc-a')).toEqual([String(first.id), String(second.id)].sort());
+    expect(await targetsOf(third)).toEqual([{
+      handle: 'claude-code-default', agentName: 'f740-cc-b', instanceId: 'default', label: 'Claude Code (Default)',
+    }]);
+
+    // The first message still names the agent it reached.
+    expect((await targetsOf(first))[0].agentName).toBe('f740-cc-a');
+  });
+
+  test('a message that names only a person records no targets', async () => {
+    await install('f740-cc-a');
+    const row = await say('@asker can you check this?');
+    expect(await targetsOf(row)).toBeNull();
+  });
+});

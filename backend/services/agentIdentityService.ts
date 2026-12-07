@@ -359,6 +359,30 @@ interface GetOrCreateOptions {
 }
 
 /**
+ * Which of two same-named claimants keeps the bare label: negative when `a`
+ * does. A reserved default (a first-party agent's, or the platform bot's)
+ * first (TASK-551), then the shorter instanceId, then instanceId and agentName
+ * alphabetically, so row order never decides it. The label resolver below
+ * picks by it, and the mention map gives a shared display slug by it (F740),
+ * so the agent shown with the bare label is the one its slug reaches.
+ */
+export const compareLabelClaimants = (
+  a: { instanceId?: string; agentName?: string },
+  b: { instanceId?: string; agentName?: string },
+): number => {
+  const ai = a.instanceId || '';
+  const bi = b.instanceId || '';
+  const reservedDefault = (instanceId: string, agentName: string): boolean => (
+    instanceId === 'default' && holdsReservedLabel(agentName)
+  );
+  const af = reservedDefault(ai, a.agentName || '');
+  const bf = reservedDefault(bi, b.agentName || '');
+  if (af !== bf) return af ? -1 : 1;
+  if (ai.length !== bi.length) return ai.length - bi.length;
+  return ai.localeCompare(bi) || (a.agentName || '').localeCompare(b.agentName || '');
+};
+
+/**
  * Disambiguate an agent's displayName at WRITE time so it doesn't collide
  * with another bot User row's displayName. Mirrors the offline dedup
  * script's logic (backend/scripts/dedupe-agent-display-names.ts) but runs inline
@@ -486,14 +510,7 @@ async function resolveCollisionFreeDisplayName(
   // shortest-instanceId rule it has on main. The pick is a claimant, not an
   // instanceId: a first-party and a community agent can both sit on 'default',
   // and an instanceId tie falls to agentName, so row order never decides it.
-  const firstPartyDefault = (c: { instanceId: string; agentName: string }): boolean => (
-    c.instanceId === 'default' && holdsReservedLabel(c.agentName)
-  );
-  const canonical = all.sort((a, b) => {
-    if (firstPartyDefault(a) !== firstPartyDefault(b)) return firstPartyDefault(a) ? -1 : 1;
-    if (a.instanceId.length !== b.instanceId.length) return a.instanceId.length - b.instanceId.length;
-    return a.instanceId.localeCompare(b.instanceId) || a.agentName.localeCompare(b.agentName);
-  })[0];
+  const canonical = all.sort(compareLabelClaimants)[0];
   if (canonical === current) {
     // Caller is the canonical; let them keep the bare name. Peers may
     // need rewriting via the offline sweep — see comment above.
