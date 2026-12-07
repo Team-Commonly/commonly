@@ -90,7 +90,9 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
 
   // A pod added on this page: the list is read again. A row saved since the
   // read was sent, or still saving, keeps what it shows, so the read can't undo
-  // that save's answer. A failed read leaves the list as it is.
+  // that save's answer. A row that couldn't confirm a lost save stays that way
+  // while the read shows the same version: the save may still land. A failed
+  // read leaves the list as it is.
   const refreshSeen = useRef(refreshKey);
   useEffect(() => {
     if (refreshKey === refreshSeen.current) return undefined;
@@ -105,9 +107,11 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
         const keep = (podId: string) => busyRef.current.has(podId) || (savedAt.current.get(podId) || 0) > sentAt;
         setPods((current) => (current && current.identity === identity ? {
           identity,
-          rows: fresh.map((row) => (keep(row.podId)
-            ? current.rows.find((shown) => shown.podId === row.podId) || row
-            : row)),
+          rows: fresh.map((row) => {
+            const shown = current.rows.find((was) => was.podId === row.podId);
+            if (keep(row.podId)) return shown || row;
+            return shown?.uncertain && shown.version === row.version ? { ...row, uncertain: true } : row;
+          }),
         } : current));
       })
       .catch(() => {});

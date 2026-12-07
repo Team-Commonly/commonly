@@ -532,6 +532,30 @@ describe('where the agent is working, shared per pod', () => {
     expect(choice(row, 'Branch only')).toBeChecked();
   });
 
+  // A save lost on the network may land later. A read for an added pod at the
+  // same version can't tell, so the row still shows no choice as stored; one
+  // whose version moved settles it.
+  it('a read for an added pod keeps a lost save unconfirmed until the version moves', async () => {
+    client.get.mockResolvedValue({ data: { pods: [{ ...POD, version: '1.4' }, PUBLIC_POD] } });
+    client.put.mockRejectedValueOnce(new Error('Network Error'));
+    const { rerender } = renderSharing();
+    const row = await rowFor('Launch');
+    await turnOnBranch(row);
+    await waitFor(() => expect(choice(row, 'Off')).not.toBeChecked());
+
+    const DESIGN = { ...POD, podId: 'pod-3', podName: 'Design', version: '0.0' };
+    client.get.mockResolvedValue({ data: { pods: [{ ...POD, version: '1.4' }, PUBLIC_POD, DESIGN] } });
+    rerender(<MemoryRouter><V2AgentWorkSharing agentName="codex" instanceId="laptop" refreshKey={1} /></MemoryRouter>);
+    expect(await rowFor('Design')).toBeInTheDocument();
+    expect(choice(row, 'Off')).not.toBeChecked();
+    expect(choice(row, 'Branch only')).not.toBeChecked();
+
+    // The lost save landed: the next read shows it at a new version.
+    client.get.mockResolvedValue({ data: { pods: [{ ...POD, mode: 'branch', version: '1.5' }, PUBLIC_POD, DESIGN] } });
+    rerender(<MemoryRouter><V2AgentWorkSharing agentName="codex" instanceId="laptop" refreshKey={2} /></MemoryRouter>);
+    await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
+  });
+
   it('an agent in no pod shows nothing', async () => {
     client.get.mockResolvedValue({ data: { pods: [] } });
     const { container } = renderSharing();
