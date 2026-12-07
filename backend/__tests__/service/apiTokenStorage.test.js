@@ -252,6 +252,33 @@ describe('API token storage rollout', () => {
     expect((await get('cm_race-plaintext')).status).toBe(200);
   });
 
+  it('a forced rotation replaces only the token it read, and a token stored since stays', async () => {
+    // A handover can complete while an old owner's rotation is under way, and
+    // the new owner's token must not be overwritten by it.
+    const identity = require('../../services/agentIdentityService');
+    const { issueUserTokenForInstallation } = require('../../routes/registry/tokens');
+    const bot = await identity.getOrCreateAgentUser('rotate-race', { instanceId: 'test' });
+    const issue = (extra) => issueUserTokenForInstallation({ agentName: 'rotate-race', instanceId: 'test', scopes: ['agent:context:read'], ...extra });
+    await issue({});
+    const theirs = `cm_${'b'.repeat(64)}`;
+    let asked = 0;
+    // The caller's rule is asked before anything, then again once the
+    // rotation has read the stored token. Between that read and the write,
+    // another token is stored.
+    const stillAuthorized = async () => {
+      asked += 1;
+      if (asked === 2) await users().updateOne({ _id: bot._id }, { $set: { apiTokenHash: hash(theirs) } });
+      return true;
+    };
+    await expect(issue({ force: true, stillAuthorized })).rejects.toMatchObject({ code: 'token_changed' });
+    expect((await users().findOne({ _id: bot._id })).apiTokenHash).toBe(hash(theirs));
+    // An uncontended rotation still replaces it and hands the new token back.
+    const rotated = await issue({ force: true });
+    expect(rotated.existing).toBe(false);
+    expect((await users().findOne({ _id: bot._id })).apiTokenHash).toBe(hash(rotated.token));
+    expect((await get(rotated.token)).status).toBe(200);
+  });
+
   it('two concurrent issuances for a token-less agent mint one token, and the one returned works', async () => {
     // F61: both calls used to check, find no token, mint and save; the later
     // save replaced the earlier digest, so one caller held a dead bearer.

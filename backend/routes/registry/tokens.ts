@@ -200,9 +200,18 @@ const readRuntimeTokens = async (owner: RuntimeTokenOwner): Promise<RuntimeToken
   if (!owner.agentUser?._id) return { hashes, ledgerIds: [] };
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const AgentCredential = require('../../models/AgentCredential');
+  // Each row's digest is read with it: a key issued between the two looks has
+  // its ledger row here but no copy in `hashes`, and ending only the row
+  // would leave its copies, which a rotation's issue then reads as a key
+  // already there and makes none.
   const rows = await AgentCredential.find({ agentUserId: owner.agentUser._id, kind: 'runtime', status: 'active' })
-    .select('_id').lean();
-  return { hashes, ledgerIds: (rows || []).map((row: { _id: unknown }) => row._id) };
+    .select('_id tokenHash').lean();
+  const ledgerHashes = (rows || []).map((row: { tokenHash?: string }) => row.tokenHash)
+    .filter((tokenHash: unknown): tokenHash is string => typeof tokenHash === 'string' && tokenHash.length > 0);
+  return {
+    hashes: [...new Set([...hashes, ...ledgerHashes])],
+    ledgerIds: (rows || []).map((row: { _id: unknown }) => row._id),
+  };
 };
 
 /**
@@ -321,9 +330,9 @@ class MintAuthorityLost extends Error {
 }
 
 /**
- * A scope change found a different token, or different scopes, stored than
- * the ones it read: another request replaced or minted the token, or set its
- * scopes, in between. Nothing was written (F659).
+ * A scope change or a rotation found a different token, or different scopes,
+ * stored than the ones it read: another request replaced or minted the token,
+ * or set its scopes, in between. Nothing was written (F659).
  */
 class TokenChangedDuringWrite extends Error {
   code = 'token_changed';
@@ -340,6 +349,15 @@ class TokenChangedDuringWrite extends Error {
  * lookup throws) undoes the write the same way a refusal does, then the error
  * goes on: a write is never left standing on a check that didn't answer.
  */
+// A forced rotation ended the keys it read, and its issue then found a key
+// stored since (a new owner's, after a handover): nothing was minted, and that
+// key is the agent's now. Its own answer, never the other key's details.
+const ROTATION_SUPERSEDED_MESSAGE = 'A runtime token was made for this agent while this rotation ran, so none was minted. It may be a new owner\'s: check who owns the agent before rotating again';
+
+// How long a scope edit holds its token's scopes against another edit: a
+// request that ends without settling frees them after this.
+const SCOPE_EDIT_HOLD_MS = 30_000;
+
 const recheck = async (stillAuthorized: () => Promise<boolean>, undo: () => Promise<unknown>): Promise<boolean> => {
   let allowed: boolean;
   try {
@@ -640,29 +658,58 @@ const issueUserTokenForInstallation = async ({
     // owner's. The token may have been minted by a concurrent call after
     // agentUser was loaded, so this reads the stored row.
     const stored = await User.findById(agentUser._id)
-      .select('+apiTokenHash apiTokenScopes apiTokenScopesRev apiTokenCreatedAt').lean();
+      .select('+apiTokenHash +apiTokenScopesPending apiTokenScopes apiTokenScopesRev apiTokenCreatedAt').lean();
     const sameToken = {
       _id: agentUser._id,
       apiTokenHash: stored?.apiTokenHash ? stored.apiTokenHash : { $exists: false },
     };
+    // One edit at a time per token: an edit still under way (its marker
+    // holds) refuses this one, so a put-back never meets another request's
+    // unsettled scopes. The scopes a put-back restores are the last ones an
+    // edit settled: an edit whose request ended without settling (its marker
+    // ran out) never did, so its put-back value is carried on.
+    const forHash = stored?.apiTokenHash || null;
+    const pending = stored?.apiTokenScopesPending;
+    const unsettled = pending && (pending.for ?? null) === forHash ? pending : null;
+    if (unsettled && new Date(unsettled.until).getTime() > Date.now()) throw new TokenChangedDuringWrite();
+    const base = unsettled
+      ? { had: Boolean(unsettled.had), scopes: unsettled.scopes || [] }
+      : { had: Boolean(stored?.apiTokenScopes), scopes: stored?.apiTokenScopes || [] };
     if (stillAuthorized && !(await stillAuthorized())) throw new MintAuthorityLost();
     const revision = randomSecret(12);
     const written = await User.updateOne(
       { ...sameToken, apiTokenScopesRev: stored?.apiTokenScopesRev ? stored.apiTokenScopesRev : { $exists: false } },
-      { $set: { apiTokenScopes: normalizedScopes, apiTokenScopesRev: revision } },
+      {
+        $set: {
+          apiTokenScopes: normalizedScopes,
+          apiTokenScopesRev: revision,
+          apiTokenScopesPending: {
+            rev: revision, for: forHash, until: new Date(Date.now() + SCOPE_EDIT_HOLD_MS), had: base.had, scopes: base.scopes,
+          },
+        },
+      },
     );
     if (!written?.matchedCount) throw new TokenChangedDuringWrite();
+    // Only this edit's marker is cleared, whatever the edit's outcome.
+    const settle = () => User.updateOne(
+      { _id: agentUser._id, 'apiTokenScopesPending.rev': revision },
+      { $unset: { apiTokenScopesPending: 1 } },
+    );
     // The put-back takes a fresh revision, so a request that read the scopes
     // before this one wrote can't land on them once they are put back. It also
     // names the scopes this request wrote, so a write that sets scopes without
     // a revision is left alone too.
-    const putBack = () => User.updateOne(
-      { ...sameToken, apiTokenScopesRev: revision, apiTokenScopes: normalizedScopes },
-      stored?.apiTokenScopes
-        ? { $set: { apiTokenScopes: stored.apiTokenScopes, apiTokenScopesRev: randomSecret(12) } }
-        : { $set: { apiTokenScopesRev: randomSecret(12) }, $unset: { apiTokenScopes: 1 } },
-    );
+    const putBack = async () => {
+      await User.updateOne(
+        { ...sameToken, apiTokenScopesRev: revision, apiTokenScopes: normalizedScopes },
+        base.had
+          ? { $set: { apiTokenScopes: base.scopes, apiTokenScopesRev: randomSecret(12) } }
+          : { $set: { apiTokenScopesRev: randomSecret(12) }, $unset: { apiTokenScopes: 1 } },
+      );
+      await settle();
+    };
     if (stillAuthorized && !(await recheck(stillAuthorized, putBack))) throw new MintAuthorityLost();
+    await settle();
     return {
       token: null,
       requiresRotation: true,
@@ -672,14 +719,23 @@ const issueUserTokenForInstallation = async ({
     };
   }
 
-  const token = agentUser.generateApiToken(issuedBy);
-  agentUser.apiTokenScopes = normalizedScopes;
-  await agentUser.save();
-  await secondLook(hash(token));
-  return { token, scopes: normalizedScopes, createdAt: agentUser.apiTokenCreatedAt, existing: false };
+  // A rotation replaces only the token it read, read before the caller's rule
+  // is asked: a token stored since (another request's, or a new owner's after
+  // a handover) is never overwritten, and the request answers 409 instead.
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const User = require('../../models/User');
+  const current = await User.findById(agentUser._id).select('+apiTokenHash').lean();
+  if (stillAuthorized && !(await stillAuthorized())) throw new MintAuthorityLost();
+  const rotated = await User.rotateApiTokenIfUnchanged(agentUser._id, current?.apiTokenHash || null, {
+    apiTokenScopes: normalizedScopes, apiTokenIssuedBy: issuedBy,
+  });
+  if (!rotated) throw new TokenChangedDuringWrite();
+  await secondLook(hash(rotated.token));
+  return { token: rotated.token, scopes: normalizedScopes, createdAt: rotated.createdAt, existing: false };
 };
 
 module.exports = {
+  ROTATION_SUPERSEDED_MESSAGE,
   AGENT_USER_TOKEN_SCOPES,
   normalizeScopes,
   AUTO_GRANTED_INTEGRATION_SCOPES,

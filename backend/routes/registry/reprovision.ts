@@ -123,6 +123,9 @@ const reprovisionInstallation = async ({
 
   let userToken = userTokenCache.get(identityKey) || null;
   if (!userToken) {
+    // Made for the row's installer, as a handover reads it: once the rows
+    // name the recipient, a key made for them survives the accept's sweep of
+    // the last owner's keys. With no issuer, the sweep ends it.
     const userIssued = await issueUserTokenForInstallation({
       agentName: name,
       instanceId: normalizedInstanceId,
@@ -130,6 +133,7 @@ const reprovisionInstallation = async ({
       podId,
       scopes: installation.scopes || [],
       force,
+      issuedBy: installation.installedBy,
     });
     userToken = userIssued?.token || null;
     if (userToken) {

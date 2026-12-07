@@ -176,12 +176,14 @@ const newLease = (): string => randomBytes(12).toString('hex');
 
 /**
  * The recipient said yes: pending to accepting, held by a new run. Null when
- * the record wasn't pending. The record's `acceptLease` names the run.
+ * the record wasn't pending, or its offer has ended by the time of this write
+ * (the deadline is read in the same write, so a check just before it can't
+ * let a late Accept through). The record's `acceptLease` names the run.
  */
 export const claimAccepting = async (id: string, now: Date = new Date()): Promise<OwnershipTransferRecord | null> => {
   const { rows } = await requirePool().query(
     `UPDATE ownership_transfers SET status = 'accepting', updated_at = $2, accept_lease = $3
-     WHERE id = $1 AND status = 'pending' RETURNING *`,
+     WHERE id = $1 AND status = 'pending' AND expires_at > $2 RETURNING *`,
     [id, now, newLease()],
   );
   return rows[0] ? toRecord(rows[0]) : null;

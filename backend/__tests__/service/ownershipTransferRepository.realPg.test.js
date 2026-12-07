@@ -53,6 +53,14 @@ real('handover records on real PostgreSQL (F659)', () => {
     expect((await repo.findOpen(TARGET)).toUserId).toBe('ben');
   });
 
+  it('a claim at or after the offer\'s date takes nothing, and the record stays pending', async () => {
+    const record = await offer(repo, 'cy');
+    expect(await repo.claimAccepting(record.id, record.expiresAt)).toBeNull();
+    expect(await repo.claimAccepting(record.id, new Date(record.expiresAt.getTime() + 1000))).toBeNull();
+    expect((await repo.findById(record.id)).status).toBe('pending');
+    expect((await repo.claimAccepting(record.id, new Date(record.expiresAt.getTime() - 1000))).status).toBe('accepting');
+  });
+
   it('finds who declined a system offer of the target', async () => {
     const first = await offer(repo, 'cy');
     await repo.transition(first.id, ['pending'], 'declined');

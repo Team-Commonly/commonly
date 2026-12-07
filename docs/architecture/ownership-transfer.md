@@ -25,11 +25,18 @@ legacy alias and its name can't each hold an offer. An offer lasts 7 days.
 Starting an offer or reading the options ends an overdue offer for that target
 first, and the list of a person's offers leaves overdue ones out.
 
-The `ownershipTransferExpiry` job (minute 29 each hour) does three things:
+The `ownershipTransferExpiry` job (minute 29 each hour) does four things:
 - ends the overdue pending offers;
 - writes the Activity row of an offer that has had none for 2 minutes, or ends
   the offer (audit reason `offer_not_shown`) if that fails again;
-- carries on an accept that stopped partway (below).
+- carries on an accept that stopped partway (below);
+- closes the Activity row of an offer that has ended, when closing it failed
+  at the time. A row whose record can't be read stays up, since the offer may
+  still stand.
+
+The offer's date is checked again inside the accept's claim: an Accept that
+read the offer as open just before it ran out ends it as `expired` and
+answers `transfer_closed`, rather than starting the handover.
 
 The recipient sees the offer as a Needs-you row on Activity
 (`AttentionItem.source.type = 'ownership_transfer'`, kind `approval`) and
@@ -38,7 +45,11 @@ agent's settings page or in the pod inspector, and can take it back. An offer
 the owner didn't start (an admin's, for an owner who left every pod or is gone,
 or the system's, for a leaving creator's pod) comes back to that owner with
 `to: null`: who could receive it depends on pods they're no longer in, so the
-name would say who is in them. The panel then says it's waiting for someone. An
+name would say who is in them. An agent's panel then says it's waiting for
+someone. A pod's panel can't: a creator who left the pod can't open it, and
+its options answer `not_member`. That offer is only in the creator's own list
+of handovers (`GET /api/ownership-transfers`, as `outgoing`), where Take it
+back still works through the API. An
 instance admin can also end any pending offer, including one an owner started,
 for example one aimed at the wrong person. Every start, accept, decline, cancel
 and expiry writes an `ownership.transfer.*` audit row holding ids and counts
@@ -53,7 +64,9 @@ finds the record with no row and finishes the job.
 The Needs-you row is checked against the record once written: a cancel that
 lands while the row is being written finds no row to close, so the writer
 reads the record back and closes the row if the offer has ended. A read that
-fails leaves the row up. The row stays on Activity while the offer stands, even
+fails leaves the row up. Accept or Decline on an offer that has ended closes
+its row as it answers `transfer_closed`, so a row left up when closing it
+failed doesn't stay actionable. The row stays on Activity while the offer stands, even
 if the recipient has since left the pod it was shown in; Accept says why if
 that now refuses it.
 
@@ -75,8 +88,11 @@ minute).
 "Deletion requested" there is the request's own marker, not the receipt the
 key rule reads below. That is on purpose: a deletion whose billing step fails
 takes the marker back, and an admin's offer started in that window is still
-an offer the recipient has to accept, which the owner sees and can take back.
-It moves nothing by itself.
+an offer the recipient has to accept. It moves nothing by itself. But while
+the marker is set, `auth` refuses the owner's own requests with
+`ACCOUNT_DELETING`, these routes included, so the owner can't see or take
+the offer back until the marker is released. The recipient can accept before
+then.
 
 The agent rules refuse with `another_installer` when someone other than the
 owner installed it in a pod (multi-installer agents are out of scope for v1;
@@ -195,7 +211,17 @@ left the pod is refused with `not_member`.
    rewrite reads the rule once more before it writes anything (the daemon's
    rotation just before it revokes), and a scope rewrite names the token it
    read and puts the scopes back if the caller is refused once it has
-   written. That narrows the race; it doesn't close it (see Limits). The
+   written. A forced user-token rotation reads the stored digest before that
+   look and replaces only that token, so a token stored since (the new
+   owner's) stays and the request answers `409 token_changed`. Scope rewrites
+   run one at a time per token: each leaves a marker
+   (`User.apiTokenScopesPending`, hidden) naming its revision, its token and
+   the scopes it replaced, for up to 30 seconds. Another rewrite while it
+   stands answers `409 token_changed` and writes nothing, and a put-back
+   restores the scopes from before its own rewrite, never ones another
+   request wrote. A rewrite whose request stopped before it settled frees the
+   token once its marker runs out, and the next rewrite's put-back restores
+   what that stopped one replaced. That narrows the race; it doesn't close it (see Limits). The
    daemon, browser key, user-token, provision and hosted routes pass their
    rule. A global admin's provision passes none, so it skips the second look,
    as reprovision-all does.
@@ -265,9 +291,12 @@ credentials.
   than its lease inside step 3 can still revoke a credential the new owner made
   in between. A rotation whose last look passed just before the whole
   handover ran ends only the keys it read before that look, which were the old
-  owner's. When the new owner's key is stored by the time it issues, it mints
-  nothing and answers `rotation_superseded`; otherwise its issue is taken back
-  (`mint_authority_lost`). The late-key sweep (step 6) and an issuer's refusal end only the
+  owner's. Its issue decides from the agent row its revoke loaded again. When
+  the new owner's key was stored by then, it mints nothing and answers
+  `rotation_superseded`, from the daemon, browser key and provision routes
+  alike, with nothing about that key. A key stored after that reload isn't
+  seen: the issue mints, its second look fails, and only its own key is taken
+  back (`mint_authority_lost`). The late-key sweep (step 6) and an issuer's refusal end only the
   token they read or stored, so neither ends a key the new owner made after
   it. Hosted provision and deprovision check who installed the agent once,
   before they act.
@@ -287,10 +316,22 @@ credentials.
     paused. The deletion
     request's own marker isn't enough, because a deletion whose billing step
     fails takes it back. Such a row can't be resumed, by them or by an admin:
-    the agent-config route refuses `409 installer_gone` before it saves, and
-    asks again after saving, so a resume already under way when the deletion
-    became final is taken back. Otherwise the owner's key, minted while the
-    row didn't count, would reach that pod.
+    the agent-config route refuses `409 installer_gone` before it saves when
+    the pod asked about is that row's, and asks again after saving, so a
+    resume already under way when the deletion became final is taken back.
+    Otherwise the owner's key, minted while the row didn't count, would reach
+    that pod. An admin's resume in another pod goes through: the gone
+    installer's row takes the rest of the write (settings, its profile's
+    fields) and keeps its status. The take-back after saving sets the status
+    back and nothing else, only while the row is still active under the same
+    installer, so a settings write that landed in between stands; the rest of
+    that request's write stands too, and it answers 409. When the question
+    can't be answered after saving, every row the request resumed goes back
+    before the error does, and a retry asks again.
+    Between that save and the check after it, the row is active, and a key
+    the owner minted while it didn't count reaches that pod for that time.
+    Closing it would take the installer's state inside the save (it lives in
+    other collections), or a gone-installer lookup on every runtime request.
   - A late hosted room (an `agent-room` row) isn't counted while the agent
     has pod rows: the key routes' ownership read skips DM rows then. So the
     new owner still passes it, and that room keeps the old owner's name on it.

@@ -30,6 +30,7 @@ const {
 const {
   readRuntimeTokens,
   revokeRuntimeTokensRead,
+  ROTATION_SUPERSEDED_MESSAGE,
   revokeRuntimeTokenEverywhere,
   issueRuntimeTokenForAgent,
   issueUserTokenForInstallation,
@@ -240,6 +241,9 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
       installation,
       { ownerUserId: req.user?.id || req.user?._id, stillAuthorized },
     );
+    if (force && !runtimeIssued?.token) {
+      return res.status(409).json({ code: 'rotation_superseded', error: ROTATION_SUPERSEDED_MESSAGE });
+    }
 
     let userIssued = null;
     if (includeUserToken) {

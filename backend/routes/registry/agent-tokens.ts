@@ -59,6 +59,7 @@ const {
   revokeRuntimeTokenEverywhere,
   readRuntimeTokens,
   revokeRuntimeTokensRead,
+  ROTATION_SUPERSEDED_MESSAGE,
   issueRuntimeTokenForAgent,
   issueUserTokenForInstallation,
   MintAuthorityLost,
@@ -253,6 +254,9 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
       installation,
       { ownerUserId: userId, stillAuthorized },
     );
+    if (force && !issued?.token) {
+      return res.status(409).json({ code: 'rotation_superseded', error: ROTATION_SUPERSEDED_MESSAGE });
+    }
     // F515/F457: a stop report belongs to the run that made it. A new key means a
     // new run, and the page's poll allows a minute of clock skew before the
     // issue, so a report from the last key in that minute would read as this

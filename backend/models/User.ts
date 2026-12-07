@@ -149,6 +149,9 @@ export interface IUser extends Document {
   // its scopes, so a scope write lands only on the scopes it read.
   apiTokenIssuedBy?: Types.ObjectId | null;
   apiTokenScopesRev?: string;
+  apiTokenScopesPending?: {
+    rev: string; for: string | null; until: Date; had: boolean; scopes: string[];
+  };
   // F476: the computer whose removal unbound this agent, until a daemon adopts
   // it or its owner releases it. Kept out of botMetadata, which many reads send
   // to other people whole; select: false so only the owner's placement read sees it.
@@ -320,6 +323,11 @@ interface IUserModel extends Model<IUser> {
     userId: unknown,
     extra?: { apiTokenScopes?: string[]; apiTokenIssuedBy?: unknown },
   ): Promise<{ token: string; createdAt: Date } | null>;
+  rotateApiTokenIfUnchanged(
+    userId: unknown,
+    expectedHash: string | null,
+    extra?: { apiTokenScopes?: string[]; apiTokenIssuedBy?: unknown },
+  ): Promise<{ token: string; createdAt: Date } | null>;
 }
 
 const userSchema = new Schema<IUser>({
@@ -399,6 +407,10 @@ const userSchema = new Schema<IUser>({
   apiTokenScopes: [{ type: String }],
   apiTokenIssuedBy: { type: Schema.Types.ObjectId, ref: 'User', default: undefined },
   apiTokenScopesRev: { type: String },
+  // A scope edit under way: its revision, the token it edits, until when it
+  // holds, and the scopes it replaced, which its put-back restores (F659).
+  // Hidden, as it names the token's digest.
+  apiTokenScopesPending: { type: Schema.Types.Mixed, select: false, default: undefined },
   removedMachine: {
     type: new Schema({ name: { type: String, required: true }, at: { type: Date, required: true } }, { _id: false }),
     default: undefined,
@@ -721,6 +733,26 @@ userSchema.statics.mintApiTokenIfAbsent = async function (
     },
   );
   return result.modifiedCount === 1 ? { token, createdAt: fields.apiTokenCreatedAt } : null;
+};
+
+// A rotation that replaces only the token it read: the write names that
+// digest (or a row with none), so a token stored since, by another request or
+// a new owner, is never overwritten. Null when the row holds something else.
+userSchema.statics.rotateApiTokenIfUnchanged = async function (
+  userId: unknown,
+  expectedHash: string | null,
+  extra: { apiTokenScopes?: string[]; apiTokenIssuedBy?: unknown } = {},
+): Promise<{ token: string; createdAt: Date } | null> {
+  const { token, fields } = freshApiToken();
+  const { apiTokenIssuedBy, ...rest } = extra;
+  const result = await this.updateOne(
+    { _id: userId, apiTokenHash: expectedHash ? { $eq: expectedHash } : { $not: { $type: 'string' } } },
+    {
+      $set: { ...rest, ...fields, ...(apiTokenIssuedBy ? { apiTokenIssuedBy } : {}) },
+      $unset: { apiToken: 1, ...(apiTokenIssuedBy ? {} : { apiTokenIssuedBy: 1 }) },
+    },
+  );
+  return result.matchedCount === 1 ? { token, createdAt: fields.apiTokenCreatedAt } : null;
 };
 
 userSchema.methods.revokeApiToken = function (): void {

@@ -42,6 +42,9 @@ jest.mock('../../../models/User', () => ({
   // Non-forced issuance mints only into a token-less row, in one conditional
   // write; null means the row already holds a token. Tests that mint say so.
   mintApiTokenIfAbsent: jest.fn(() => Promise.resolve(null)),
+  // A forced rotation replaces only the token it read; null means another
+  // token was stored in between.
+  rotateApiTokenIfUnchanged: jest.fn(() => Promise.resolve(null)),
   // isGlobalAdminUser reads the caller's role; these tests are about issuance.
   findById: jest.fn(() => ({ select: () => ({ lean: () => Promise.resolve({ role: 'user' }) }) })),
 }));
@@ -566,16 +569,24 @@ describe('agent runtime tokens', () => {
       expect(existing.body).toMatchObject({ existing: true, token: null, requiresRotation: true });
       expect(agentUser.generateApiToken).not.toHaveBeenCalled();
       // Only the scopes change, on the token whose digest was read, at the
-      // scope revision it read, and the write stamps a new one (F659).
+      // scope revision it read, and the write stamps a new one and marks the
+      // edit under way (F659).
       expect(User.updateOne).toHaveBeenCalledWith(
         { _id: 'agent-1', apiTokenHash: 'a'.repeat(64), apiTokenScopesRev: { $exists: false } },
-        { $set: { apiTokenScopes: existing.body.scopes, apiTokenScopesRev: expect.any(String) } },
+        { $set: {
+          apiTokenScopes: existing.body.scopes,
+          apiTokenScopesRev: expect.any(String),
+          apiTokenScopesPending: expect.objectContaining({ rev: expect.any(String), for: 'a'.repeat(64), had: false }),
+        } },
       );
       expect(agentUser.save).not.toHaveBeenCalled();
+      User.rotateApiTokenIfUnchanged.mockResolvedValueOnce({ token: 'cm_new', createdAt: new Date() });
       const rotated = await request(server).post('/api/registry/pods/6a00000000000000000000a1/agents/clawd-bot/user-token').send({ force: true });
       expect(rotated.body).toMatchObject({ existing: false, token: 'cm_new' });
-      expect(agentUser.generateApiToken).toHaveBeenCalledTimes(1);
-      expect(agentUser.save).toHaveBeenCalledTimes(1);
+      // The rotation writes onto the digest it read, never through save().
+      expect(User.rotateApiTokenIfUnchanged).toHaveBeenCalledWith('agent-1', 'a'.repeat(64), expect.objectContaining({ apiTokenScopes: expect.any(Array) }));
+      expect(agentUser.generateApiToken).not.toHaveBeenCalled();
+      expect(agentUser.save).not.toHaveBeenCalled();
     } finally {
       User.findById.mockImplementation(readRow);
     }

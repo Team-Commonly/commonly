@@ -509,7 +509,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       key: { agentName: entry.agentName, podId: entry.podId, instanceId: entry.instanceId },
       previous: entry.toObject(),
     }));
-    const rowsResuming = status !== 'active' ? [] : installationsToUpdate
+    const rowsAsked = status !== 'active' ? [] : installationsToUpdate
       .filter((entry: any) => entry.status !== 'active')
       .map((entry: any) => ({
         key: { agentName: entry.agentName, podId: entry.podId, instanceId: entry.instanceId },
@@ -518,18 +518,33 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     // A row whose installer is gone stays paused. The key rule skips such a
     // row (runtimeIdentityOwnership), so the owner may hold the agent's key
     // by now, and a resume would put that pod in the key's reach.
-    const resumedOfGone = async () => {
-      if (!rowsResuming.length) return [];
-      const gone = await goneInstallers(rowsResuming.map(({ previous }: any) => previous.installedBy));
-      return rowsResuming.filter(({ previous }: any) => gone.has(String(previous.installedBy)));
+    const goneOf = async (rows: any[]) => {
+      if (!rows.length) return [];
+      const gone = await goneInstallers(rows.map(({ previous }: any) => previous.installedBy));
+      return rows.filter(({ previous }: any) => gone.has(String(previous.installedBy)));
     };
+    // Puts a resumed row back to the status it had, and touches nothing else:
+    // another write may have changed its settings since this one saved, and
+    // that write stands. Only while the row is still active under the same
+    // installer, so a reinstall since isn't paused.
+    const pauseAgain = (rows: any[]) => Promise.all(rows.map(({ previous }: any) => AgentInstallation.updateOne(
+      { _id: { $eq: previous._id }, status: 'active', installedBy: { $eq: previous.installedBy } },
+      { $set: { status: previous.status } },
+    )));
     const installerGone = {
       code: 'installer_gone',
       error: 'The person who added this agent to this pod has deleted their account or is deleting it, so it can\'t be resumed here.',
     };
-    if ((await resumedOfGone()).length) {
+    // Refused when it is this pod's own row. Another pod's row that an admin's
+    // write reaches keeps its status and takes the rest of the write, so
+    // resuming the agent here isn't blocked by a pod whose installer left.
+    const goneBefore = await goneOf(rowsAsked);
+    if (goneBefore.some(({ previous }: any) => String(previous.podId) === String(podId))) {
       return res.status(409).json(installerGone);
     }
+    const keptPaused = new Set(goneBefore.map(({ previous }: any) => String(previous._id)));
+    const keptPausedPodIds = new Set(goneBefore.map(({ previous }: any) => String(previous.podId)));
+    const rowsResuming = rowsAsked.filter(({ previous }: any) => !keptPaused.has(String(previous._id)));
 
     // The User row is the name source for chat and the pod roster. An explicit
     // rename must update that portable identity, not only per-pod projections.
@@ -549,7 +564,9 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     const effectiveDisplayName = renamedIdentity?.displayName;
     try {
       for (const targetInstallation of installationsToUpdate) {
+        const statusBefore = targetInstallation.status;
         applyInstallationSettings(targetInstallation);
+        if (keptPaused.has(String(targetInstallation._id))) targetInstallation.status = statusBefore;
         if (effectiveDisplayName) targetInstallation.displayName = effectiveDisplayName;
         // eslint-disable-next-line no-await-in-loop
         await targetInstallation.save();
@@ -559,10 +576,19 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         return refuseTokenHeld();
       }
       // Asked again once saved: a resume already under way when the
-      // installer's deletion became final is taken back.
-      const late = await resumedOfGone();
+      // installer's deletion became final is taken back. When the question
+      // can't be answered, every row this request resumed goes back to how it
+      // stood before the error goes on, so a failed lookup never leaves a gone
+      // installer's row active (a retry sees it paused and asks again).
+      let late;
+      try {
+        late = await goneOf(rowsResuming);
+      } catch (lookupError) {
+        await pauseAgain(rowsResuming);
+        throw lookupError;
+      }
       if (late.length) {
-        await Promise.all(late.map(({ key, previous }: any) => takeBackInstallation(key, previous)));
+        await pauseAgain(late);
         return res.status(409).json(installerGone);
       }
       if (effectiveDisplayName) {
@@ -623,14 +649,26 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         if (persona !== undefined) updates.persona = persona;
         if (normalizedToolPolicy !== null) updates.toolPolicy = normalizedToolPolicy;
         if (normalizedContextPolicy !== null) updates.contextPolicy = normalizedContextPolicy;
+        // A pod whose row kept its status gets the rest of the write.
+        const { status: statusUpdate, ...otherUpdates } = updates;
+        const statusPodIds = statusUpdate === undefined ? writablePodIds
+          : writablePodIds.filter((id) => !keptPausedPodIds.has(String(id)));
         await AgentProfile.updateMany(
           {
             agentId: buildAgentProfileId(name, normalizedInstanceId),
-            podId: { $in: writablePodIds },
+            podId: { $in: statusPodIds },
           },
           { $set: updates },
           { runValidators: true },
         );
+        const keptPodIds = writablePodIds.filter((id) => !statusPodIds.includes(id));
+        if (keptPodIds.length && Object.keys(otherUpdates).length) {
+          await AgentProfile.updateMany(
+            { agentId: buildAgentProfileId(name, normalizedInstanceId), podId: { $in: keptPodIds } },
+            { $set: otherUpdates },
+            { runValidators: true },
+          );
+        }
 
       }
     } catch (projectionError) {

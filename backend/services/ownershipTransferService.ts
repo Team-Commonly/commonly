@@ -594,7 +594,11 @@ const loadPending = async (id: string): Promise<Transfer> => {
   if (!transfer) return fail(404, 'transfer_not_found', 'Handover not found');
   // Accepted and still being carried out: it can't be declined or taken back.
   if (transfer.status === 'accepting') return fail(409, 'accept_in_progress', 'This handover was accepted and is still being finished');
-  if (transfer.status !== 'pending') return fail(409, 'transfer_closed', 'This handover has already ended');
+  if (transfer.status !== 'pending') {
+    // Its card may still be showing if taking it out failed when it ended.
+    await resolveOfferRow(transfer);
+    return fail(409, 'transfer_closed', 'This handover has already ended');
+  }
   if (transfer.expiresAt.getTime() <= Date.now()) {
     await endTransfer(transfer, 'expired', null);
     return fail(409, 'transfer_closed', 'This handover has already ended');
@@ -931,11 +935,16 @@ export const acceptTransfer = async (input: { actorId: string; id: string }) => 
     transfer = await transfers.leaseAccepting(found.id, new Date(Date.now() - ACCEPT_LEASE_MS));
     if (!transfer) return fail(409, 'accept_in_progress', 'This handover is still being finished');
   } else {
+    // Its card may still be showing if taking it out failed when it ended.
+    await resolveOfferRow(found);
     return fail(409, 'transfer_closed', 'This handover has already ended');
   }
   if (!transfer) {
     const now = await transfers.findById(found.id);
     if (now?.status === 'accepting') return fail(409, 'accept_in_progress', 'This handover is still being finished');
+    // Its date passed between the check above and the claim: it ends here, as
+    // a sweep would end it.
+    if (now?.status === 'pending' && now.expiresAt.getTime() <= Date.now()) await endTransfer(now, 'expired', null);
     return fail(409, 'transfer_closed', 'This handover has already ended');
   }
   return carryOut(transfer, input.actorId);
@@ -962,6 +971,30 @@ export const cancelTransfer = async (input: { actorId: string; id: string }) => 
  * the offer ends if that fails too (so a deleted creator's pod is offered again
  * next round, and an owner can offer again).
  */
+/**
+ * A card whose offer has ended, left open because taking it out failed when
+ * the offer ended, is taken out here. A card whose record can't be read stays:
+ * the offer may still stand.
+ */
+const closeCardsOfEndedOffers = async (): Promise<void> => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const AttentionItem = require('../models/AttentionItem');
+  const open: Array<{ source?: { id?: string } }> = await AttentionItem.find(
+    { 'source.type': 'ownership_transfer', status: 'open' },
+  ).select('source.id').limit(500).lean();
+  const ids = [...new Set(open.map((card) => String(card.source?.id || '')).filter(Boolean))];
+  for (const id of ids) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const transfer: Transfer | null = validId(id) ? await transfers.findById(id) : null;
+      // eslint-disable-next-line no-await-in-loop
+      if (transfer && !['pending', 'accepting'].includes(transfer.status)) await resolveOfferRow(transfer);
+    } catch (error) {
+      console.error('[ownership] reading offer=%s failed; its card stays:', id, (error as Error).message);
+    }
+  }
+};
+
 const finishUnshownOffers = async (now: Date): Promise<void> => {
   const unshown: Transfer[] = await transfers.listUnshown(new Date(now.getTime() - NOTICE_GRACE_MS));
   for (const transfer of unshown) {
@@ -1016,7 +1049,7 @@ export const expireTransfers = async (now = new Date()): Promise<number> => {
     // eslint-disable-next-line no-await-in-loop
     if (await endTransfer(transfer, 'expired', null)) expired += 1;
   }
-  for (const pass of [finishUnshownOffers, finishStalledAccepts]) {
+  for (const pass of [finishUnshownOffers, finishStalledAccepts, closeCardsOfEndedOffers]) {
     try {
       // eslint-disable-next-line no-await-in-loop
       await pass(now);

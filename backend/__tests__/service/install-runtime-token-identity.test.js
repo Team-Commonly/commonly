@@ -1335,6 +1335,9 @@ describe('installing an in-process runtime on an identity that holds a token', (
       expect(raced.body.code).toBe('token_changed');
       expect(await activeKeys()).toBe(0);
       expect((await User.findById(bot._id).lean()).agentRuntimeTokens || []).toHaveLength(0);
+      // The refusal ended only its own runtime key: the user token stored in
+      // between is still the agent's.
+      expect((await User.findById(bot._id).select('+apiTokenHash').lean()).apiTokenHash).toBe('f'.repeat(64));
 
       const retried = await provision();
       expect(retried.status).toBe(200);
