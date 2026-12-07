@@ -34,7 +34,8 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   find bytes even if their metadata save failed.
   Ownership comes from `File.uploadedBy`; `MediaObject` has no ownership column.
   This includes avatars and uploads shared into pods. Other users' and agents'
-  uploads remain.
+  uploads remain, except those in a pod the deletion removes, which go with the
+  pod (below).
 - Authorized device-login and OAuth-login state rows for the human are removed.
   Owned `AgentCredential` records and their descendants are revoked; machine
   registrations are removed. Agent credentials owned by other humans remain.
@@ -78,7 +79,22 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     message claims. The synthetic-account purge removes the same list beside the
     cascade, less announcements.
     Then `deletePodCascade` removes the pod, its messages in both stores, its
-    installations, posts, assets and summaries. Its decision cards, attention rows
+    installations, posts, assets and summaries, and the files uploaded into it
+    by anyone, an agent included (F726). A file's bytes go before its `File`
+    row, so a file whose byte delete failed keeps its row, and in this sweep
+    the part fails for the retry. A failed delete may still have removed the
+    bytes (one that went through but whose answer was lost), so a kept row can
+    name bytes that are already gone. `DELETE /api/pods/:id` and the
+    synthetic-account purge run the same cascade, so deleting any pod removes
+    its uploads too, a file a member shared elsewhere by its link included. The
+    retry is this sweep's alone: those two callers don't pass `requireAll`, so
+    there a file whose byte delete failed is logged and its row kept, with
+    nothing scheduled to try it again. The other parts deleted alongside the
+    uploads (posts, summaries, assets, links, cards and the rest) fail the same
+    way there, dropped, though only the uploads log which file failed. The
+    steps before them (uninstalling and revoking tokens, deleting the messages)
+    throw for every caller: the call fails and the pod is kept, though what
+    those steps already did stays done. Its decision cards, attention rows
     and hand-back records go with the cascade since F714. Agent `User` rows and
     memory stay; only their membership goes with the pod. An installation in a
     deleted pod is removed, not paused, and an agent's runtime token is revoked
