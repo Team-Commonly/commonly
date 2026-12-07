@@ -4,7 +4,7 @@
 // reap looks, which is the shape of `npm exec vite &` from a shell tool.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,7 +15,9 @@ import {
   describeTurnReap, findTurnProcesses, KEEP_PROCESS_ENV, markTurn, reapTurnProcesses, TURN_MARK_ENV,
   TURN_START_SLACK_MS, turnReapEnabled,
 } from '../src/turn-processes.js';
-import { readProcess, readProcesses, startedMs } from '../src/process-group.js';
+import {
+  LEADS_PROCESS_GROUP, readProcess, readProcesses, spawnInOwnGroup, startedMs,
+} from '../src/process-group.js';
 
 const POSIX = process.platform !== 'win32';
 const PROCESS_GROUP = fileURLToPath(new URL('../src/process-group.js', import.meta.url));
@@ -221,6 +223,111 @@ test('a confined turn says once that a keep setting was not honoured, and offers
   assert.equal(describeTurnReap({ termed: [], keepIgnored: [], honorKeep: false }), null);
 });
 
+// Groups, read only where the turn's child led a session of its own. This
+// process (500) sits in group 400; the child led group 600 and has exited.
+test('the group the child led, and any group holding a turn process, are found however they read', () => {
+  const since = Date.parse('2026-11-01T12:00:00Z');
+  const fresh = at(since + 5_000);
+  const old = at(since - 3_600_000);
+  const table = () => [
+    { pid: 400, ppid: 1, pgid: 400, started: old }, // the seat's launcher
+    { pid: 500, ppid: 400, pgid: 400, started: old }, // this process
+    { pid: 601, ppid: 1, pgid: 600, started: fresh }, // in the child's group, environment withheld
+    { pid: 611, ppid: 1, pgid: 610, started: fresh }, // marked, the shell that led 610 gone
+    { pid: 612, ppid: 1, pgid: 610, started: fresh }, // beside it, environment withheld
+    { pid: 613, ppid: 612, pgid: 620, started: fresh }, // 612's child, leading a group of its own
+    { pid: 621, ppid: 1, pgid: 620, started: fresh }, // in that group, environment cleared
+    { pid: 631, ppid: 1, pgid: 400, started: fresh }, // marked, in this process's group
+    { pid: 632, ppid: 1, pgid: 400, started: fresh }, // beside it, unmarked
+    { pid: 641, ppid: 1, pgid: 641, started: fresh }, // another seat's, environment withheld
+  ];
+  const pair = `${TURN_MARK_ENV}=m-g`;
+  const envs = () => new Map([
+    [601, new Set(['sleep'])],
+    [611, new Set([pair])],
+    [612, new Set(['sh'])],
+    [613, new Set(['sleep'])],
+    [621, new Set(['PATH=/bin'])],
+    [631, new Set([pair])],
+    [632, new Set(['PATH=/bin'])],
+    [641, new Set(['sleep'])],
+  ]);
+  const pids = (opts) => findTurnProcesses('m-g', since, { table, envs, self: 500 }, opts)
+    .map((row) => row.pid).sort();
+
+  // This process's own group is never taken, though something marked is in it.
+  assert.deepEqual(pids({ group: 600 }), [601, 611, 612, 613, 621, 631]);
+  // Without the group, only what carries the marker and what it started.
+  assert.deepEqual(pids({}), [611, 631]);
+});
+
+test('a group holding a kept process, or one under it, is left to the marker unless the turn is confined', () => {
+  const since = Date.parse('2026-11-01T12:00:00Z');
+  const fresh = at(since + 5_000);
+  const table = () => [
+    { pid: 500, ppid: 1, pgid: 500, started: at(since - 3_600_000) }, // this process
+    { pid: 601, ppid: 1, pgid: 600, started: fresh }, // in the child's group, environment withheld
+    { pid: 651, ppid: 1, pgid: 650, started: fresh }, // kept
+    { pid: 652, ppid: 651, pgid: 650, started: fresh }, // its sh, environment withheld
+    { pid: 653, ppid: 1, pgid: 650, started: fresh }, // marked, beside them
+    { pid: 654, ppid: 1, pgid: 650, started: fresh }, // environment withheld, its parent gone
+    { pid: 671, ppid: 1, pgid: 670, started: fresh }, // kept
+    { pid: 672, ppid: 671, pgid: 680, started: fresh }, // its child, leading a group, environment withheld
+    { pid: 681, ppid: 1, pgid: 680, started: fresh }, // in that group, environment withheld
+    { pid: 682, ppid: 1, pgid: 680, started: fresh }, // marked, in that group, its parent gone
+  ];
+  const pair = `${TURN_MARK_ENV}=m-k`;
+  const keep = `${KEEP_PROCESS_ENV}=1`;
+  const envs = () => new Map([
+    [601, new Set(['sleep'])],
+    [651, new Set([pair, keep])],
+    [652, new Set(['sh'])],
+    [653, new Set([pair])],
+    [654, new Set(['sleep'])],
+    [671, new Set([pair, keep])],
+    [672, new Set(['sh'])],
+    [681, new Set(['sleep'])],
+    [682, new Set([pair])],
+  ]);
+  const find = (opts) => findTurnProcesses('m-k', since, { table, envs, self: 500 }, { group: 600, ...opts });
+
+  // 682 is found by its marker, but its group holds 672, which is under a kept process.
+  assert.deepEqual(find({}).map((row) => row.pid).sort(), [601, 653, 682]);
+  const confined = find({ honorKeep: false });
+  assert.deepEqual(confined.map((row) => row.pid).sort(), [601, 651, 652, 653, 654, 671, 672, 681, 682]);
+  assert.deepEqual(confined.filter((row) => row.keepIgnored).map((row) => row.pid).sort(), [651, 671]);
+});
+
+test('a turn reads the group of a child started to lead one, after it has exited, and no other', async () => {
+  const since = Date.parse('2026-11-01T12:00:00Z');
+  const rows = [
+    { pid: 500, ppid: 1, pgid: 500, started: at(since - 3_600_000) },
+    { pid: 601, ppid: 1, pgid: 600, started: at(since + 5_000) }, // environment withheld
+  ];
+  const reapOf = async (child) => {
+    const signalled = [];
+    const io = {
+      table: () => rows,
+      envs: () => new Map([[601, new Set(['sleep'])]]),
+      self: 500,
+      read: (pids) => rows.filter((row) => pids.includes(row.pid)),
+      kill: (pid, name) => { signalled.push([pid, name]); },
+    };
+    const result = markTurn({}, { enabled: true, now: () => since, graceMs: 1 }).reap(child, { io });
+    await result.done;
+    return { termed: result.termed, signalled };
+  };
+  const exited = (fields) => Object.assign(Object.create(ChildProcess.prototype), { pid: 600, exitCode: 0, signalCode: null }, fields);
+  // The child has exited, and its spawner marked it as leading its group.
+  const led = await reapOf(exited({ [LEADS_PROCESS_GROUP]: true }));
+  assert.deepEqual(led.termed, [601]);
+  assert.deepEqual(led.signalled, [[601, 'SIGTERM'], [601, 'SIGKILL']]);
+  // The same pid, spawned without leading a group, reads none.
+  assert.deepEqual((await reapOf(exited({}))).termed, []);
+  // Nor does a test double carrying the mark: its pid is made up.
+  assert.deepEqual((await reapOf({ pid: 600, exitCode: 0, signalCode: null, [LEADS_PROCESS_GROUP]: true })).termed, []);
+});
+
 test('the check is on unless COMMONLY_TURN_REAP=0, and a child with no pid is never reaped', () => {
   assert.equal(turnReapEnabled({}), POSIX);
   assert.equal(turnReapEnabled({ COMMONLY_TURN_REAP: '0' }), false);
@@ -292,6 +399,58 @@ test('a turn that detaches children leaves none running, except the one it kept'
     assert.ok(await waitFor(() => !isRunning(stubborn)), 'the stubborn one is gone');
     assert.ok(isRunning(kept), 'the kept one runs on');
     assert.ok(isRunning(bystander.pid), 'an unmarked process is untouched');
+  } finally {
+    for (const pid of [...pids, bystander.pid]) reap(pid);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The turn's child leads a session of its own, as under the run supervisor.
+// It starts, in its own group, a /bin/sleep (an Apple platform binary on
+// macOS, so its environment is withheld) and a node with its environment
+// cleared, plus a helper in a session of its own that starts a /bin/sleep and
+// a marked node in its group and exits. Then the child exits, writing
+// "<sleep>,<cleared>,<helper's sleep>,<helper's node>".
+const GROUP_HELPER = `
+const { spawn } = require('child_process');
+const sleep = spawn('/bin/sleep', ['30'], { stdio: 'ignore' });
+const marked = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], { stdio: 'ignore' });
+require('fs').writeFileSync(process.argv[1], [sleep.pid, marked.pid].join(','));
+process.exit(0);
+`;
+const GROUP_TURN = `
+const { spawn } = require('child_process');
+const fs = require('fs');
+const sleep = spawn('/bin/sleep', ['30'], { stdio: 'ignore' });
+const cleared = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], { stdio: 'ignore', env: {} });
+const inner = process.argv[1] + '.inner';
+const helper = spawn(process.execPath, ['-e', ${JSON.stringify(GROUP_HELPER)}, inner], { stdio: 'ignore', detached: true });
+helper.on('exit', () => {
+  fs.writeFileSync(process.argv[1], [sleep.pid, cleared.pid, fs.readFileSync(inner, 'utf8')].join(','));
+  process.exit(0);
+});
+`;
+
+test('a turn whose child led its own session leaves nothing in a turn group running, however it reads', { skip: !POSIX }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'turn-groups-'));
+  const pidFile = join(dir, 'pids');
+  const turn = markTurn({ ...process.env }, { enabled: true, graceMs: 500 });
+  // Started in the turn's window, outside its groups and without the mark.
+  const bystander = spawn('/bin/sleep', ['30'], { stdio: 'ignore' });
+  let pids = [];
+  try {
+    const child = spawnInOwnGroup(spawn, process.execPath, ['-e', GROUP_TURN, pidFile], {
+      env: turn.env, stdio: 'ignore',
+    }, { ownGroup: true });
+    await once(child, 'close');
+    pids = await readPids(pidFile, 4);
+    assert.ok(await waitFor(() => pids.every((pid) => readProcess(pid))));
+
+    const result = turn.reap(child);
+
+    assert.deepEqual([...result.termed].sort(), [...pids].sort());
+    assert.ok(await waitFor(() => pids.every((pid) => !isRunning(pid))), 'every leftover is gone');
+    assert.ok(isRunning(bystander.pid), 'a process outside the turn is untouched');
   } finally {
     for (const pid of [...pids, bystander.pid]) reap(pid);
     rmSync(dir, { recursive: true, force: true });

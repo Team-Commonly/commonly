@@ -25,19 +25,36 @@
  * pid is re-read just before it is signalled, and is signalled only while its
  * start time is still the one recorded, so a reused pid is left alone.
  *
- * What it does not catch: on macOS `ps -E` cannot read the environment of an
- * Apple platform binary (sh, bash, sleep), so one of those is stopped only as
- * a descendant of a marked process. A process that clears its environment
- * loses the marker. Both are left running. The same unreadable environment
- * hides a keep setting: a kept Apple binary is not seen as kept, so a process
- * it starts is kept only if that process keeps the setting itself.
+ * Process groups, where the turn's child led a session of its own (under the
+ * run supervisor, which starts it detached). A session holds only its leader's
+ * descendants, and a group never spans sessions, so every process in the
+ * child's group, or in a group with any process found here, was started by
+ * the turn. Those are found too, however their environment reads: that covers
+ * an Apple platform binary on macOS, whose environment `ps -E` cannot read,
+ * and a process that cleared its environment, losing the marker. A group id
+ * outlives its leader and is not reused while the group has a member; pids
+ * are handed out in sequence, so the child's own id coming back between its
+ * exit and this check would take the host wrapping its whole pid space. A
+ * group holding a process that is kept, or one under a kept process, is left
+ * to the marker: what is in it may be the kept process's. The groups of this
+ * process and its ancestors are never taken.
+ *
+ * What it does not catch: an Apple platform binary (sh, bash, sleep) on macOS,
+ * or a process that cleared its environment, in a group with nothing else
+ * found in it. That is the shape a tool shell started in a group of its own
+ * leaves when it backgrounds one and exits, which codex and claude's Bash tool
+ * both do; it is also every such process under a child that did not lead its
+ * own session. Those are left running. The same unreadable environment hides
+ * a keep setting: a kept Apple binary is not seen as kept, so one in a turn's
+ * group is stopped, and a process it starts is kept only if that process
+ * keeps the setting itself.
  */
 
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import * as childProcess from 'node:child_process';
 import {
-  PROCESS_GROUPS_SUPPORTED, readProcesses, readProcessTable, startedMs,
+  LEADS_PROCESS_GROUP, PROCESS_GROUPS_SUPPORTED, readProcesses, readProcessGroupTable, startedMs,
 } from './process-group.js';
 
 export const TURN_MARK_ENV = 'COMMONLY_TURN_ID';
@@ -58,7 +75,7 @@ const PS_ENV = { ...process.env, LC_ALL: 'C' };
 // could not be read has no entry, or a set without NAME=value pairs.
 const readEnvironmentsDarwin = (pids) => {
   const out = new Map();
-  const res = spawnSync('ps', ['-E', '-ww', '-o', 'pid=,command=', '-p', pids.join(',')], {
+  const res = childProcess.spawnSync('ps', ['-E', '-ww', '-o', 'pid=,command=', '-p', pids.join(',')], {
     encoding: 'utf8', env: PS_ENV, timeout: 5000, maxBuffer: 64 * 1024 * 1024,
   });
   if (res.error) return out;
@@ -94,18 +111,20 @@ const selfAndAncestors = (table, pid) => {
 };
 
 /**
- * The processes still carrying `mark`, as { pid, ppid, started }: started at
- * or after `since` (ms), neither this process nor an ancestor of it, and
- * neither kept nor under a kept one. Each one brings its descendants, except a
- * kept one and everything
- * under it, whose environments may be unreadable. The start-time window only
- * limits what is read; the marker is what decides. With `honorKeep: false`
- * (a confined turn) nothing is kept, and a row whose environment carried the
- * keep setting is returned with `keepIgnored: true`. `io` is a test seam
- * ({ table, envs, self }).
+ * The processes still carrying `mark`, as { pid, ppid, pgid, started }:
+ * started at or after `since` (ms), neither this process nor an ancestor of
+ * it, and neither kept nor under a kept one. Each one brings its descendants,
+ * except a kept one and everything under it, whose environments may be
+ * unreadable. With `group` (the id of the group the turn's child led, see the
+ * header), each one also brings the rest of its group, and the child's own
+ * group is taken whole, short of a group holding a kept process. The
+ * start-time window only limits what is read; the marker and the groups
+ * decide. With `honorKeep: false` (a confined turn) nothing is kept, and a row
+ * whose environment carried the keep setting is returned with
+ * `keepIgnored: true`. `io` is a test seam ({ table, envs, self }).
  */
-export const findTurnProcesses = (mark, since, io = {}, { honorKeep = true } = {}) => {
-  const { table = readProcessTable, envs = readEnvironments, self = process.pid } = io;
+export const findTurnProcesses = (mark, since, io = {}, { honorKeep = true, group = null } = {}) => {
+  const { table = readProcessGroupTable, envs = readEnvironments, self = process.pid } = io;
   if (!mark) return [];
   const rows = table();
   if (!rows) return [];
@@ -136,12 +155,36 @@ export const findTurnProcesses = (mark, since, io = {}, { honorKeep = true } = {
     if (!byParent.has(row.ppid)) byParent.set(row.ppid, []);
     byParent.get(row.ppid).push(row);
   }
-  for (const stack = [...found.keys()]; stack.length;) {
-    for (const child of byParent.get(stack.pop()) || []) {
-      if (found.has(child.pid) || skip.has(child.pid) || kept(child.pid)) continue;
-      found.set(child.pid, child);
-      stack.push(child.pid);
+  // Groups are read only when the child led a session of its own.
+  const byGroup = new Map();
+  let turnGroup = () => false;
+  if (Number.isInteger(group) && group > 0) {
+    const outside = new Set([...skip].map((pid) => byPid.get(pid)?.pgid));
+    const holdsKept = new Set(recent.filter((row) => kept(row.pid) || underKept(row)).map((row) => row.pgid));
+    for (const row of recent) {
+      if (!byGroup.has(row.pgid)) byGroup.set(row.pgid, []);
+      byGroup.get(row.pgid).push(row);
     }
+    turnGroup = (pgid) => Number.isInteger(pgid) && pgid > 0 && !outside.has(pgid) && !holdsKept.has(pgid);
+  }
+  const stack = [...found.values()];
+  const take = (row) => { found.set(row.pid, row); stack.push(row); };
+  const groupsTaken = new Set();
+  const takeGroup = (pgid) => {
+    if (groupsTaken.has(pgid) || !turnGroup(pgid)) return;
+    groupsTaken.add(pgid);
+    for (const member of byGroup.get(pgid) || []) {
+      if (!found.has(member.pid) && !kept(member.pid)) take(member);
+    }
+  };
+  takeGroup(group);
+  while (stack.length) {
+    const row = stack.pop();
+    for (const child of byParent.get(row.pid) || []) {
+      if (found.has(child.pid) || skip.has(child.pid) || kept(child.pid)) continue;
+      take(child);
+    }
+    takeGroup(row.pgid);
   }
   const out = [...found.values()];
   return honorKeep ? out : out.map((row) => (askedToKeep(row.pid) ? { ...row, keepIgnored: true } : row));
@@ -153,18 +196,21 @@ export const findTurnProcesses = (mark, since, io = {}, { honorKeep = true } = {
  * A pid is signalled only while its start time is the one recorded, read for
  * all of them in one ps call per signal. The grace timer holds the process
  * open until SIGKILL has gone out, so a seat stopped mid-turn still escalates.
- * `io` adds `read` (pids -> rows) to the find seam.
+ * `io` adds `read` (pids -> rows) and `kill` (pid, signal) to the find seam.
  */
-export const reapTurnProcesses = (mark, since, { graceMs = TURN_REAP_GRACE_MS, io = {}, honorKeep = true } = {}) => {
+export const reapTurnProcesses = (mark, since, {
+  graceMs = TURN_REAP_GRACE_MS, io = {}, honorKeep = true, group = null,
+} = {}) => {
   const read = io.read || readProcesses;
+  const kill = io.kill || ((pid, name) => process.kill(pid, name));
   const signal = (rows, name) => {
     const now = new Map((read(rows.map((row) => row.pid)) || []).map((row) => [row.pid, row]));
     return rows.filter((row) => {
       if (now.get(row.pid)?.started !== row.started) return false;
-      try { process.kill(row.pid, name); return true; } catch { return false; }
+      try { kill(row.pid, name); return true; } catch { return false; }
     });
   };
-  const termed = signal(findTurnProcesses(mark, since, io, { honorKeep }), 'SIGTERM');
+  const termed = signal(findTurnProcesses(mark, since, io, { honorKeep, group }), 'SIGTERM');
   const done = termed.length === 0
     ? Promise.resolve({ killed: [] })
     : new Promise((resolve) => {
@@ -183,7 +229,13 @@ export const reapTurnProcesses = (mark, since, { graceMs = TURN_REAP_GRACE_MS, i
  * `reap(child)` runs once the child has closed, and returns what
  * `reapTurnProcesses` does, or null when the check is off, the child never had
  * a pid, or the turn was already reaped. `confined` marks a confined seat's
- * turn, whose reap does not honour the keep setting.
+ * turn, whose reap does not honour the keep setting. A child started to lead
+ * its own group (spawnInOwnGroup) has that group read as well. The spawner's
+ * mark is used, not liveness: the child has exited by now, and only ids are
+ * read from the group, never signalled as one. Only a real child process
+ * counts, so a test double's made-up pid is never read as a group on the host.
+ * The class is looked up on the module namespace, not imported by name: a
+ * test that mocks the module without it would otherwise fail to load.
  */
 export const markTurn = (env, {
   enabled = turnReapEnabled(), now = Date.now, graceMs, confined = false,
@@ -202,7 +254,10 @@ export const markTurn = (env, {
       if (reaped || !Number.isInteger(child?.pid) || child.pid <= 0) return null;
       reaped = true;
       try {
-        return reapTurnProcesses(mark, since, { graceMs, io, honorKeep: !confined });
+        const { ChildProcess } = childProcess;
+        const group = PROCESS_GROUPS_SUPPORTED && typeof ChildProcess === 'function' && child instanceof ChildProcess
+          && child[LEADS_PROCESS_GROUP] === true ? child.pid : null;
+        return reapTurnProcesses(mark, since, { graceMs, io, honorKeep: !confined, group });
       } catch { return null; }
     },
   };

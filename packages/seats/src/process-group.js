@@ -95,10 +95,19 @@ const parseTable = (text) => {
   return rows;
 };
 
-const ps = (args) => {
+const parseGroupTable = (text) => {
+  const rows = [];
+  for (const line of String(text || '').split('\n')) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S.*?)\s*$/.exec(line);
+    if (match) rows.push({ pid: Number(match[1]), ppid: Number(match[2]), pgid: Number(match[3]), started: match[4] });
+  }
+  return rows;
+};
+
+const ps = (args, parse = parseTable) => {
   try {
     const out = spawnSync('ps', args, { encoding: 'utf8', env: PS_ENV, timeout: 5000 });
-    return out.error ? null : parseTable(out.stdout);
+    return out.error ? null : parse(out.stdout);
   } catch { return null; }
 };
 
@@ -107,6 +116,13 @@ export const startedMs = (started) => Date.parse(`${started} GMT`);
 
 /** Every process: { pid, ppid, started }. null when ps is unavailable. */
 export const readProcessTable = () => ps(['-A', '-o', 'pid=,ppid=,lstart=']);
+
+/**
+ * Every process with its group: { pid, ppid, pgid, started }. A group id is
+ * readable for every process, an Apple platform binary on macOS included,
+ * whose environment is not. null when ps is unavailable.
+ */
+export const readProcessGroupTable = () => ps(['-A', '-o', 'pid=,ppid=,pgid=,lstart='], parseGroupTable);
 
 /** One process as it is now, or null when it is gone. */
 export const readProcess = (pid) => (ps(['-o', 'pid=,ppid=,lstart=', '-p', String(pid)]) || [])
