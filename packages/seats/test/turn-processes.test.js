@@ -312,7 +312,48 @@ test('a group holding a kept process, or one under it, is left to the marker unl
   assert.deepEqual(confined.filter((row) => row.keepIgnored).map((row) => row.pid).sort(), [651, 671]);
 });
 
-test('a turn reads the group of a child started to lead one, after it has exited, and no other', async () => {
+test('a group is taken only while nothing in it reads as outside the turn', () => {
+  const since = Date.parse('2026-11-01T12:00:00Z');
+  const fresh = at(since + 5_000);
+  const old = at(since - 3_600_000);
+  // Each daemon hands the turn's environment to one worker it starts beside another.
+  const table = () => [
+    { pid: 500, ppid: 1, pgid: 500, started: old }, // this process
+    { pid: 800, ppid: 1, pgid: 800, started: old }, // kept, from an earlier turn
+    { pid: 801, ppid: 800, pgid: 800, started: fresh },
+    { pid: 802, ppid: 800, pgid: 800, started: fresh },
+    { pid: 811, ppid: 1, pgid: 810, started: old }, // from before the turn, not leading its group
+    { pid: 812, ppid: 811, pgid: 810, started: fresh },
+    { pid: 813, ppid: 811, pgid: 810, started: fresh },
+    { pid: 820, ppid: 1, pgid: 820, started: fresh }, // from outside any turn, leading its group
+    { pid: 821, ppid: 820, pgid: 820, started: fresh },
+    { pid: 822, ppid: 820, pgid: 820, started: fresh },
+    { pid: 831, ppid: 1, pgid: 830, started: fresh }, // another turn's, not leading its group
+    { pid: 832, ppid: 831, pgid: 830, started: fresh },
+    { pid: 833, ppid: 831, pgid: 830, started: fresh },
+    { pid: 841, ppid: 1, pgid: 841, started: fresh }, // marked, leading its group
+    { pid: 842, ppid: 1, pgid: 841, started: fresh }, // in that group, environment withheld
+  ];
+  const pair = `${TURN_MARK_ENV}=m-o`;
+  const all = new Map([
+    [800, new Set([`${TURN_MARK_ENV}=m-earlier`, `${KEEP_PROCESS_ENV}=1`])],
+    [801, new Set([pair])], [802, new Set(['sh'])],
+    [811, new Set(['PATH=/bin'])], [812, new Set([pair])], [813, new Set(['sh'])],
+    [820, new Set(['PATH=/bin'])], [821, new Set([pair])], [822, new Set(['sh'])],
+    [831, new Set([`${TURN_MARK_ENV}=m-other`])], [832, new Set([pair])], [833, new Set(['sh'])],
+    [841, new Set([pair])], [842, new Set(['sleep'])],
+  ]);
+  const envs = (pids) => new Map([...all].filter(([pid]) => pids.includes(pid)));
+
+  const found = findTurnProcesses('m-o', since, { table, envs, self: 500 }, { group: 600 });
+
+  // 801 is under a kept process, however long ago that started. 812, 821 and
+  // 832 carry the marker, but their groups hold a process from before the
+  // turn, a running leader not found here, and another turn's process.
+  assert.deepEqual(found.map((row) => row.pid).sort(), [812, 821, 832, 841, 842]);
+});
+
+test('a turn reads the group of a child started to lead one, after it has exited, and no other', { skip: !POSIX }, async () => {
   const since = Date.parse('2026-11-01T12:00:00Z');
   const rows = [
     { pid: 500, ppid: 1, pgid: 500, started: at(since - 3_600_000) },

@@ -21,24 +21,30 @@
  * COMMONLY_TURN_REAP=0 turns the whole check off.
  *
  * Only processes started since the turn began are read, and each one's
- * environment is only compared against the marker and the keep setting. Each
- * pid is re-read just before it is signalled, and is signalled only while its
- * start time is still the one recorded, so a reused pid is left alone.
+ * environment is only compared against the marker and the keep setting.
+ * Their older live ancestors are read too, for the keep setting alone: a kept
+ * process keeps what it starts however long ago it started. Each pid is
+ * re-read just before it is signalled, and is signalled only while its start
+ * time is still the one recorded, so a reused pid is left alone.
  *
  * Process groups, where the turn's child led a session of its own (under the
  * run supervisor, which starts it detached). A session holds only its leader's
  * descendants, and a group never spans sessions, so every process in the
- * child's group, or in a group with any process found here, was started by
- * the turn. Those are found too, however their environment reads: that covers
- * an Apple platform binary on macOS, whose environment `ps -E` cannot read,
- * and a process that cleared its environment, losing the marker. A group id
- * outlives its leader and is not reused while the group has a member. The
- * child's own group is read only while its pid is absent from the table: a
- * live process holding that pid is a stranger the pid was handed to after the
- * child's group emptied, or the child itself, whose marker covers it. A group
- * holding a running process that is kept, or one under a kept process, is
- * left to the marker: what is in it may be the kept process's. The groups of
- * this process and its ancestors are never taken.
+ * child's group was started by the turn, and so was every process in a group
+ * with one the turn started. Those are found too, however their environment
+ * reads: that covers an Apple platform binary on macOS, whose environment
+ * `ps -E` cannot read, and a process that cleared its environment, losing the
+ * marker. The marker alone does not show that the turn started a process: a
+ * daemon that hands a client's environment to a worker passes it on from
+ * outside the turn. So a group is taken only while nothing in it reads as
+ * another's: every member started inside the window and is neither this
+ * process nor an ancestor of it, none carries another turn's marker, none is
+ * a running kept process or under one, and the process whose pid is the
+ * group's id has exited or is one found here. That last check covers the
+ * child's own group too. A group id outlives its leader and is not reused
+ * while the group has a member, so a live process holding the child's pid is
+ * a stranger it was handed to after the group emptied, or the child itself,
+ * whose marker covers it.
  *
  * What it does not catch: an Apple platform binary (sh, bash, sleep) on macOS,
  * or a process that cleared its environment, in a group with nothing else
@@ -48,7 +54,10 @@
  * own session. Those are left running. The same unreadable environment hides
  * a keep setting: a kept Apple binary is not seen as kept, so one in a turn's
  * group is stopped, and a process it starts is kept only if that process
- * keeps the setting itself.
+ * keeps the setting itself. And one group is taken that is not the turn's: a
+ * daemon from outside any turn, started inside the window, that hands the
+ * turn's environment to a worker in a group whose leader has exited. Its
+ * other processes in that group are stopped with the worker.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -118,8 +127,8 @@ const selfAndAncestors = (table, pid) => {
  * except a kept one and everything under it, whose environments may be
  * unreadable. With `group` (the id of the group the turn's child led, see the
  * header), each one also brings the rest of its group, and the child's own
- * group is taken whole, short of a group holding a kept process, and unless
- * its pid is back in the table. The start-time window only limits what is read; the marker and the groups
+ * group is taken whole, each only while nothing in it reads as another's. The
+ * start-time window only limits what is read; the marker and the groups
  * decide. With `honorKeep: false` (a confined turn) nothing is kept, and a row
  * whose environment carried the keep setting is returned with
  * `keepIgnored: true`. `io` is a test seam ({ table, envs, self }).
@@ -132,12 +141,22 @@ export const findTurnProcesses = (mark, since, io = {}, { honorKeep = true, grou
   const skip = selfAndAncestors(rows, self);
   const floor = Number(since) - TURN_START_SLACK_MS;
   const recent = rows.filter((row) => !skip.has(row.pid) && startedMs(row.started) >= floor);
-  const environments = envs(recent.map((row) => row.pid));
+  const recentPids = new Set(recent.map((row) => row.pid));
+  const byPid = new Map(rows.map((row) => [row.pid, row]));
+  // Their older ancestors are read for a keep setting. Pid 1 is left out: an
+  // orphan is reparented to it, so being under it says nothing.
+  const older = new Set();
+  if (honorKeep) {
+    for (const row of recent) {
+      for (let up = byPid.get(row.ppid); up && up.pid > 1 && !skip.has(up.pid) && !recentPids.has(up.pid)
+        && !older.has(up.pid); up = byPid.get(up.ppid)) older.add(up.pid);
+    }
+  }
+  const environments = envs([...recentPids, ...older]);
   const marked = `${TURN_MARK_ENV}=${mark}`;
   const keep = `${KEEP_PROCESS_ENV}=1`;
   const askedToKeep = (pid) => environments.get(pid)?.has(keep) === true;
   const kept = (pid) => honorKeep && askedToKeep(pid);
-  const byPid = new Map(rows.map((row) => [row.pid, row]));
   // A kept process keeps what it starts even when that drops the setting.
   const underKept = (row) => {
     for (let up = byPid.get(row.ppid), seen = new Set(); up && !seen.has(up.pid); up = byPid.get(up.ppid)) {
@@ -156,17 +175,21 @@ export const findTurnProcesses = (mark, since, io = {}, { honorKeep = true, grou
     if (!byParent.has(row.ppid)) byParent.set(row.ppid, []);
     byParent.get(row.ppid).push(row);
   }
-  // Groups are read only when the child led a session of its own.
+  // Groups are read only when the child led a session of its own, and a
+  // group is taken only while nothing in it reads as another's (see the header).
   const byGroup = new Map();
   let turnGroup = () => false;
   if (Number.isInteger(group) && group > 0) {
-    const outside = new Set([...skip].map((pid) => byPid.get(pid)?.pgid));
+    const otherTurn = (pid) => [...(environments.get(pid) || [])]
+      .some((token) => token.startsWith(`${TURN_MARK_ENV}=`) && token !== marked);
+    const shared = new Set(rows.filter((row) => !recentPids.has(row.pid) || otherTurn(row.pid)).map((row) => row.pgid));
     const holdsKept = new Set(recent.filter((row) => kept(row.pid) || underKept(row)).map((row) => row.pgid));
     for (const row of recent) {
       if (!byGroup.has(row.pgid)) byGroup.set(row.pgid, []);
       byGroup.get(row.pgid).push(row);
     }
-    turnGroup = (pgid) => Number.isInteger(pgid) && pgid > 0 && !outside.has(pgid) && !holdsKept.has(pgid);
+    turnGroup = (pgid) => Number.isInteger(pgid) && pgid > 0 && !shared.has(pgid) && !holdsKept.has(pgid)
+      && (!byPid.has(pgid) || found.has(pgid));
   }
   const stack = [...found.values()];
   const take = (row) => { found.set(row.pid, row); stack.push(row); };
@@ -178,7 +201,7 @@ export const findTurnProcesses = (mark, since, io = {}, { honorKeep = true, grou
       if (!found.has(member.pid) && !kept(member.pid)) take(member);
     }
   };
-  if (!byPid.has(group)) takeGroup(group);
+  takeGroup(group);
   while (stack.length) {
     const row = stack.pop();
     for (const child of byParent.get(row.pid) || []) {
