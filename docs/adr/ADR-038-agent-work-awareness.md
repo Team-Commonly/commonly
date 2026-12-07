@@ -321,8 +321,12 @@ for example: "Your agent and Ben's agent both changed `src/auth.ts`." Other memb
 the shared paths. Nothing blocks.
 
 The read returns `overlap: { paths, with }`. `paths` is every shared path, and each entry in `with`
-names a peer and the `paths` it shares with this agent (F712). So with two or more peers, the sentence
-and the mark can say which peer changed which path. These are always paths both records already show.
+names a peer and the `paths` it shares with this agent (F712). These are always paths both records
+already show. So with two or more peers, the owner reads one sentence per peer ("Your agent and Kai
+both changed `a.ts`. Your agent and Juno both changed `b.ts`."), and each mark names the peers that
+changed that path ("Kai and Juno changed this too"). The inspector keeps a peer only while its record is
+shown, and a peer's paths only while its shown record holds them. A record without per-peer paths keeps
+the union's wording: "changed some of the same files", and a mark reading "Kai or Juno".
 
 **No attention row.** The five `AttentionItem` kinds (`mention`, `approval`, `decision`, `handoff`,
 `blocked`) all ask the recipient to act, and Needs-you rows can become email (`NeedsYouEmail`). An

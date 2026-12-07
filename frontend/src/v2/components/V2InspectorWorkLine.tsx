@@ -58,23 +58,45 @@ const V2InspectorWorkLine: React.FC<Props> = ({ work, agentLabel, labelFor, owns
   const shared = new Set(overlap?.paths || []);
   const showSentence = Boolean(overlap) && (work.viewerOwns
     || overlap!.with.some((peer) => ownsAgent(peer.agentName, peer.instanceId)));
-  let sentence: string | null = null;
+  // F712: each peer says which shared paths it changed, so with two or more
+  // the sentence and the mark name exact pairs. A record from a server without
+  // that keeps the union's wording: "some of the same files", "Kai or Juno".
+  const perPeer = Boolean(overlap) && overlap!.with.every((peer) => Boolean(peer.paths));
+  const pathList = (paths: string[]) => {
+    const named = paths.slice(0, SHOWN_SHARED_PATHS);
+    const more = paths.length - named.length;
+    return more > 0
+      ? joinList([...named, t('inspector.workspace.work.morePaths', { count: more })], t, true)
+      : joinList(named, t);
+  };
+  let sentences: Array<{ key: string; text: string }> = [];
   if (overlap && showSentence) {
-    const named = overlap.paths.slice(0, SHOWN_SHARED_PATHS);
-    const more = overlap.paths.length - named.length;
-    // The server's overlap paths are a union across peers and don't say which
-    // peer shares which path. With one peer, "both changed" is exact; with more,
-    // the sentence says only what the union proves: some of the same files.
-    sentence = t(peers.length > 1 ? 'inspector.workspace.work.overlapMany' : 'inspector.workspace.work.overlap', {
-      agents: joinList([agentLabel, ...peers], t),
-      paths: more > 0
-        ? joinList([...named, t('inspector.workspace.work.morePaths', { count: more })], t, true)
-        : joinList(named, t),
-    });
+    // One peer, or one sentence per peer: "Wren and Kai both changed a.ts."
+    if (perPeer && peers.length > 1) {
+      sentences = overlap.with.map((peer, index) => ({
+        key: `${peer.agentName}:${peer.instanceId}`,
+        text: t('inspector.workspace.work.overlap', {
+          agents: joinList([agentLabel, peers[index]], t), paths: pathList(peer.paths!),
+        }),
+      }));
+    } else {
+      sentences = [{
+        key: 'all',
+        text: t(peers.length > 1 ? 'inspector.workspace.work.overlapMany' : 'inspector.workspace.work.overlap', {
+          agents: joinList([agentLabel, ...peers], t), paths: pathList(overlap.paths),
+        }),
+      }];
+    }
   }
-  // Each shared path is shared with at least one peer, not necessarily all of
-  // them, so more than one peer reads "Kai or Juno".
-  const alsoChanged = t('inspector.workspace.work.alsoChanged', { agents: joinList(peers, t, false, true) });
+  // The mark names the peers that changed that path. Without per-peer paths,
+  // a path is shared with at least one peer, not necessarily all, so more than
+  // one reads "Kai or Juno".
+  const unionChanged = t('inspector.workspace.work.alsoChanged', { agents: joinList(peers, t, false, true) });
+  const alsoChanged = (path: string) => {
+    if (!perPeer) return unionChanged;
+    const named = overlap!.with.flatMap((peer, index) => (peer.paths!.includes(path) ? [peers[index]] : []));
+    return named.length ? t('inspector.workspace.work.alsoChanged', { agents: joinList(named, t) }) : unionChanged;
+  };
   const age = work.receivedAt ? localizeRelativeTime(work.receivedAt, t, { pastEvent: true, now }) : null;
   let provenance: string | null = null;
   if (work.ownerName && age) provenance = t('inspector.workspace.work.sharedByAge', { owner: work.ownerName, age });
@@ -105,7 +127,7 @@ const V2InspectorWorkLine: React.FC<Props> = ({ work, agentLabel, labelFor, owns
       </button>
       {open && (
         <div className="v2-workspace-inspector__work-panel" id={panelId}>
-          {sentence && <p className="v2-workspace-inspector__work-overlap">{sentence}</p>}
+          {sentences.map(({ key, text }) => <p key={key} className="v2-workspace-inspector__work-overlap">{text}</p>)}
           {work.paths ? (
             work.paths.length > 0 && (
               <ul className="v2-workspace-inspector__work-paths">
@@ -113,7 +135,7 @@ const V2InspectorWorkLine: React.FC<Props> = ({ work, agentLabel, labelFor, owns
                   <li
                     key={path}
                     data-shared={shared.has(path) ? 'true' : undefined}
-                    title={shared.has(path) && showSentence ? alsoChanged : undefined}
+                    title={shared.has(path) && showSentence ? alsoChanged(path) : undefined}
                   >
                     {path}
                     {/* The mark is a square nobody can read aloud, so the words go with it.
@@ -121,7 +143,7 @@ const V2InspectorWorkLine: React.FC<Props> = ({ work, agentLabel, labelFor, owns
                     {shared.has(path) && (
                       <span className="v2-workspace-inspector__work-hidden">
                         {t('inspector.workspace.work.markAloud', {
-                          text: showSentence ? alsoChanged : t('inspector.workspace.work.alsoChangedQuiet'),
+                          text: showSentence ? alsoChanged(path) : t('inspector.workspace.work.alsoChangedQuiet'),
                         })}
                       </span>
                     )}
@@ -130,7 +152,7 @@ const V2InspectorWorkLine: React.FC<Props> = ({ work, agentLabel, labelFor, owns
               </ul>
             )
           ) : <p className="v2-workspace-inspector__work-note">{t('inspector.workspace.work.branchOnly')}</p>}
-          {sentence && work.pathsTruncated && (
+          {sentences.length > 0 && work.pathsTruncated && (
             <p className="v2-workspace-inspector__work-note">{t('inspector.workspace.work.comparedListed')}</p>
           )}
           {work.untrackedCount > 0 && (
