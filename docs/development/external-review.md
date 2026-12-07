@@ -134,7 +134,7 @@ neutral.
 
 ## Which heads get reviewed
 
-Since 2026-12-07 (Cofounder ruling). The free OSS plan allows a few reviews on
+Since 2026-12-07. The free OSS plan allows a few reviews on
 a rolling basis. Once they run out, CodeRabbit posts "Review limit reached" on
 the PR and does not come back to it by itself. Measured that day: five such
 notices sat two to four hours and none became a review without an ask.
@@ -148,8 +148,8 @@ notices sat two to four hours and none became a review without an ask.
 - **Timeout path, first rounds only.** A PR CodeRabbit has never reviewed may
   be pressed without that review when all of these hold:
   - the gate PASS is at the head, or carries to it, and CI is green;
-  - CodeRabbit was asked at least 4 hours ago, and since the ask it has
-    either refused on its limit or posted no review. Its automatic review
+  - CodeRabbit's most recent ask was at least 4 hours ago, and since that
+    ask it has either refused on its limit or posted no review. Its automatic review
     when the PR opens counts as the ask, and so does an `@coderabbitai review`
     comment;
   - the PR touches no migration; no auth, grant, credential, token or key
@@ -160,6 +160,6 @@ notices sat two to four hours and none became a review without an ask.
 
   The presser attests in a PR comment whose first line starts
   `CodeRabbit timed out at <first 8 characters of the head SHA>`, giving the
-  ask time, the refusal time and the path check. The press gate accepts that
+  ask time, the refusal time (if there was one) and the path check. The press gate accepts that
   marker only under the conditions above, and it never lifts a thread where
   CodeRabbit said it is not marking a finding as addressed.
