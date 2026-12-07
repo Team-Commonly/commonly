@@ -410,6 +410,9 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
     if ((error as { code?: string })?.code === 'mint_authority_lost') {
       return res.status(409).json({ code: 'mint_authority_lost', error: (error as Error).message });
     }
+    if ((error as { code?: string })?.code === 'token_changed') {
+      return res.status(409).json({ code: 'token_changed', error: (error as Error).message });
+    }
     console.error('Error provisioning agent runtime:', error);
     if ((error as any).status) {
       return res.status((error as any).status).json({ error: (error as Error).message });

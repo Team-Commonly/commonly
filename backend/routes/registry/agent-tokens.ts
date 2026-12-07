@@ -541,6 +541,9 @@ agentTokensRouter.post('/pods/:podId/agents/:name/user-token', tokenRouteLimit, 
     if ((error as { code?: string })?.code === 'mint_authority_lost') {
       return res.status(409).json({ code: 'mint_authority_lost', error: (error as Error).message });
     }
+    if ((error as { code?: string })?.code === 'token_changed') {
+      return res.status(409).json({ code: 'token_changed', error: (error as Error).message });
+    }
     console.error('Error issuing agent user token:', error);
     return res.status(500).json({ error: 'Failed to issue user token' });
   }

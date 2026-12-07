@@ -787,20 +787,32 @@ describe('handing an agent or a pod to another person (F659)', () => {
         expect(await stored(seat)).toMatchObject({ apiTokenHash: before, apiTokenScopes: ['agent:events:read'] });
       });
 
-      test('never lands on a token made after it read the stored one', async () => {
+      test('never lands on a token made after it read the stored one, and says so', async () => {
         const { seat, podA } = await scene();
         await start(seat);
         let newer;
         // Between the read and the write, the token is replaced with one
         // that has scopes of its own.
-        await issue(seat, podA, ['agent:messages:write'], [true, async () => {
+        await expect(issue(seat, podA, ['agent:messages:write'], [true, async () => {
           const agentUser = await User.findById(seat.bot._id);
           newer = hash(agentUser.generateApiToken());
           agentUser.apiTokenScopes = ['agent:context:read'];
           await agentUser.save();
           return true;
-        }, true]);
+        }, true])).rejects.toMatchObject({ code: 'token_changed', status: 409 });
         expect(await stored(seat)).toMatchObject({ apiTokenHash: newer, apiTokenScopes: ['agent:context:read'] });
+      });
+
+      test('a put-back leaves scopes another write set after it alone', async () => {
+        const { seat, podA } = await scene();
+        const before = await start(seat);
+        // The caller's write lands, then another write sets different scopes
+        // on the same token before the caller's second look refuses it.
+        await expect(issue(seat, podA, ['agent:messages:read'], [true, true, async () => {
+          await User.updateOne({ _id: seat.bot._id }, { $set: { apiTokenScopes: ['agent:context:read'] } });
+          return false;
+        }])).rejects.toMatchObject({ code: 'mint_authority_lost' });
+        expect(await stored(seat)).toMatchObject({ apiTokenHash: before, apiTokenScopes: ['agent:context:read'] });
       });
     });
 

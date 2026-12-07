@@ -34,7 +34,7 @@ jest.mock('../../../models/AgentCredential', () => ({
 }));
 jest.mock('../../../models/User', () => ({
   findOne: jest.fn(),
-  updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
+  updateOne: jest.fn().mockResolvedValue({ matchedCount: 1, modifiedCount: 1 }),
   // Non-forced issuance mints only into a token-less row, in one conditional
   // write; null means the row already holds a token. Tests that mint say so.
   mintApiTokenIfAbsent: jest.fn(() => Promise.resolve(null)),
@@ -542,6 +542,32 @@ describe('agent runtime tokens', () => {
       expect(rotated.body).toMatchObject({ existing: false, token: 'cm_new' });
       expect(agentUser.generateApiToken).toHaveBeenCalledTimes(1);
       expect(agentUser.save).toHaveBeenCalledTimes(1);
+    } finally {
+      User.findById.mockImplementation(readRow);
+    }
+  });
+
+  it('answers 409 token_changed when the token was replaced between the read and the scope write', async () => {
+    Pod.findById.mockReturnValue({ lean: jest.fn().mockResolvedValue({
+      _id: '6a00000000000000000000a1', createdBy: 'user-1', members: ['user-1'],
+    }) });
+    AgentInstallation.findOne.mockResolvedValue({ agentName: 'clawd-bot', podId: '6a00000000000000000000a1', status: 'active' });
+    const agentUser = {
+      _id: 'agent-1', apiTokenHash: 'a'.repeat(64),
+      generateApiToken: jest.fn().mockReturnValue('cm_new'), save: jest.fn().mockResolvedValue(true),
+    };
+    AgentIdentityService.getOrCreateAgentUser.mockResolvedValue(agentUser);
+    AgentIdentityService.ensureAgentInPod.mockResolvedValue(true);
+    const readRow = User.findById.getMockImplementation();
+    User.findById.mockImplementation(() => ({ select: () => ({ lean: () => Promise.resolve({ role: 'user', apiTokenHash: 'a'.repeat(64) }) }) }));
+    // The digest it read is gone by the time it writes: nothing matches.
+    User.updateOne.mockResolvedValueOnce({ matchedCount: 0, modifiedCount: 0 });
+    try {
+      const res = await request(server).post('/api/registry/pods/6a00000000000000000000a1/agents/clawd-bot/user-token').send({});
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ code: 'token_changed' });
+      expect(res.body).not.toHaveProperty('scopes');
+      expect(agentUser.save).not.toHaveBeenCalled();
     } finally {
       User.findById.mockImplementation(readRow);
     }

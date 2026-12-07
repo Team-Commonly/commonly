@@ -260,6 +260,20 @@ class MintAuthorityLost extends Error {
 }
 
 /**
+ * A scope change found a different token stored than the one it read: another
+ * request replaced or minted it in between. Nothing was written (F659).
+ */
+class TokenChangedDuringWrite extends Error {
+  code = 'token_changed';
+
+  status = 409;
+
+  constructor() {
+    super('The agent\'s token changed while its scopes were being set, so nothing was changed. Try again.');
+  }
+}
+
+/**
  * An agent Commonly runs in-process (runtimeType `native`, or `hosted` on the
  * native engine; services/hostedEngine.ts) holds no runtime token. A token
  * would let something outside the backend act as it: post as it, read its
@@ -532,19 +546,23 @@ const issueUserTokenForInstallation = async ({
       await secondLook(hash(minted.token));
       return { token: minted.token, scopes: normalizedScopes, createdAt: minted.createdAt, existing: false };
     }
-    // A token is already stored: only its scopes change. The write names that
-    // token, so it can't land on one made after this read, and the caller's
-    // rule is read just before it and again after it. A caller refused after
-    // the write puts the scopes back as they were, and the token stays: it
-    // may be the new owner's. The token may have been minted by a concurrent
-    // call after agentUser was loaded, so this reads the stored row.
+    // A token is already stored: only its scopes change. The write names the
+    // digest it read (or, when the row had none, the row without one), so it
+    // can't land on a token made after this read, and a write that matches
+    // nothing answers 409 rather than report scopes it didn't set. The
+    // caller's rule is read just before the write and again after it. A
+    // caller refused after the write puts the scopes back as they were, unless
+    // a later write changed them, and the token stays: it may be the new
+    // owner's. The token may have been minted by a concurrent call after
+    // agentUser was loaded, so this reads the stored row.
     const stored = await User.findById(agentUser._id).select('+apiTokenHash apiTokenScopes apiTokenCreatedAt').lean();
     const sameToken = {
       _id: agentUser._id,
       apiTokenHash: stored?.apiTokenHash ? stored.apiTokenHash : { $exists: false },
     };
     if (stillAuthorized && !(await stillAuthorized())) throw new MintAuthorityLost();
-    await User.updateOne(sameToken, { $set: { apiTokenScopes: normalizedScopes } });
+    const written = await User.updateOne(sameToken, { $set: { apiTokenScopes: normalizedScopes } });
+    if (!written?.matchedCount) throw new TokenChangedDuringWrite();
     if (stillAuthorized && !(await stillAuthorized())) {
       await User.updateOne(
         { ...sameToken, apiTokenScopes: normalizedScopes },
@@ -585,6 +603,7 @@ module.exports = {
   issueRuntimeTokenForAgent,
   InProcessAgentTokenRefused,
   MintAuthorityLost,
+  TokenChangedDuringWrite,
   runsInProcess,
   issueRuntimeTokenForInstallation,
   issueUserTokenForInstallation,
