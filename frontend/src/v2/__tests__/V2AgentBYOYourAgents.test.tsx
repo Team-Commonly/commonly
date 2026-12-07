@@ -130,6 +130,26 @@ describe('BYO page lists the agents you already connected here (F579)', () => {
     expect(screen.queryByText(/add another agent/i)).not.toBeInTheDocument();
   });
 
+  test('with hosting offered, a plain revisit opens on Run it here and still lists the agent you connected (F630)', async () => {
+    // Coming back must not read as "it didn't work" because the page now opens
+    // on Run it here. The list sits below the compact form, so a roster that
+    // answers late never pushes the act down.
+    const plain = axios.get.getMockImplementation();
+    axios.get.mockImplementation((url) => (url.startsWith('/api/hosted/availability')
+      ? Promise.resolve({ data: { configured: true, caps: { agentsPerUser: 3, turnsPerDay: 20 } } })
+      : plain(url)));
+    roster = [byo({ name: 'sam-claude', displayName: 'sam-claude', connection: { state: 'connected', lastSeenAt: NOW } })];
+    renderAt();
+    const compact = await screen.findByTestId('byo-hosted-compact');
+    const list = await screen.findByTestId('byo-your-agents');
+    expect(within(list).getByTestId('byo-your-agent')).toHaveTextContent('sam-claude');
+    expect(within(list).getByTestId('byo-your-agent')).toHaveTextContent('Connected');
+    // eslint-disable-next-line no-bitwise
+    expect(compact.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(within(list).getByRole('button', { name: /go to your pod/i }));
+    expect(screen.getByTestId('where')).toHaveTextContent(`/v2/pods/${POD}`);
+  });
+
   test('a connected agent shows above the form, with its status and Go to pod', async () => {
     roster = [byo({ name: 'sam-claude', displayName: 'sam-claude', connection: { state: 'connected', lastSeenAt: NOW } })];
     renderAt();

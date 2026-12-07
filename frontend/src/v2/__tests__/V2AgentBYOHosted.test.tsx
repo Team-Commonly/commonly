@@ -93,9 +93,13 @@ describe('V2AgentBYO — Run it here', () => {
     expect(screen.queryByTestId('byo-mode-hosted')).not.toBeInTheDocument();
     expect(screen.queryByTestId('byo-hosted-compact')).not.toBeInTheDocument();
     // Nor does either page's title: the head stays blank, so it fills once
-    // instead of reading "Bring your own agent" and then changing.
-    expect(screen.getByRole('heading', { level: 1 }).textContent?.trim()).toBe('');
-    expect(screen.queryByText('Bring your own agent')).not.toBeInTheDocument();
+    // instead of reading "Bring your own agent" and then changing. A screen
+    // reader still gets the page's name, and hears what the page is doing.
+    const head = screen.getByRole('heading', { level: 1 });
+    expect(head.querySelector('[aria-hidden="true"]')?.textContent?.trim()).toBe('');
+    expect(head).toHaveAccessibleName('Bring your own agent');
+    expect(screen.getByRole('main')).toHaveAccessibleName('Bring your own agent');
+    expect(screen.getByRole('status')).toHaveTextContent('Checking where your agent can run');
 
     const compact = await screen.findByTestId('byo-hosted-compact');
     expect(screen.queryByTestId('byo-pending')).not.toBeInTheDocument();
@@ -173,7 +177,7 @@ describe('V2AgentBYO — Run it here', () => {
     // because a registered computer would make it a choice.
     await act(async () => { answerAvailability({ data: { configured: false, caps: { agentsPerUser: 0, turnsPerDay: 0 } } }); });
     expect(screen.getByTestId('byo-pending')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { level: 1 }).textContent?.trim()).toBe('');
+    expect(screen.getByRole('heading', { level: 1 }).querySelector('[aria-hidden="true"]')?.textContent?.trim()).toBe('');
     expect(screen.queryByRole('button', { name: /get my connect command/i })).not.toBeInTheDocument();
 
     // No computers either: bringing your own runtime is the only path, on the page as before.

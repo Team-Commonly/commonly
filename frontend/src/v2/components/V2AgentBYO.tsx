@@ -211,7 +211,8 @@ const RUN_STOP_COPY: Partial<Record<RunStopReason, string>> = {
 const HOSTED_STATUS_POLL_MS = 4000;
 const HOSTED_STATUS_MAX_TICKS = 15;
 
-// How long a plain visit waits on availability before opening on the cards.
+// How long a plain visit waits on the pod list and availability (read one after
+// the other) before opening on the cards.
 const HOSTED_DEFAULT_WAIT_MS = 5000;
 
 type HostedAvailability = {
@@ -829,8 +830,9 @@ const V2AgentBYO: React.FC = () => {
     && (mode === 'hosted' || !choicesKnown || Boolean(hostedHeld));
   // Before paint, so the pending block gives way to the form or the cards
   // without either showing first. Whether hosting is offered is known once
-  // availability answers; the reads after it (computers, the harness list,
-  // your agents) don't change it, so the form doesn't wait for them. The
+  // availability answers, and the page reads it right after the pod list, so
+  // the default waits on those two. The reads after it (computers, the harness
+  // list, your agents) don't change it, so the form doesn't wait for them. The
   // cards do, as they did before.
   useLayoutEffect(() => {
     if (hostedDefault !== 'pending') return;
@@ -2666,8 +2668,11 @@ const V2AgentBYO: React.FC = () => {
   );
   // On the form the person is connecting something else, so the reason Run it
   // here is missing waits behind the (i), and the line is the way to their agent.
-  // Shown with the full form only, once the pod list names the pod.
-  const showYourAgents = yourAgentRows.length > 0 && !showCompactHosted && !showCompactByo && !personaCard
+  // Shown with the full form, and below the compact Run it here form a plain
+  // visit opens on (F630), so coming back never reads as "it didn't work";
+  // there it sits under the act, so a late roster never pushes it down. Once
+  // the pod list names the pod.
+  const showYourAgents = yourAgentRows.length > 0 && !showCompactByo && !personaCard
     && !awaitingDefault && !issued && !hosted && !placed && !reconnectRequest && pods.some((p) => p._id === podId);
   const hostedHeldLine = hostedHeld && (
     <p className="v2-byo__held" data-testid="byo-hosted-held">
@@ -2698,6 +2703,8 @@ const V2AgentBYO: React.FC = () => {
         }
         return t('agentByo.title');
       })()}
+      // The blank head still names the page for a screen reader.
+      label={awaitingDefault && !issued && !hosted && !placed ? t('agentByo.title') : undefined}
       // d215 s-byo draws the page's lead as the head's "i" hint, at 1440 and 390.
       hint={(() => {
         if (issued || (awaitingDefault && !hosted && !placed)) return undefined;
@@ -2737,7 +2744,7 @@ const V2AgentBYO: React.FC = () => {
       )}
       {awaitingDefault && !issued && !hosted && !placed && (
         <div className="v2-byo__form v2-byo__pending" aria-busy="true" data-testid="byo-pending">
-          <p className="v2-byo__hint">{t('agentByo.pending')}</p>
+          <p className="v2-byo__hint" role="status">{t('agentByo.pending')}</p>
           <i className="v2-byo__pending-bar" aria-hidden="true" />
         </div>
       )}

@@ -167,7 +167,7 @@ describe('when hosting is not offered, a plain visit is the page it was', () => 
   });
 });
 
-describe('the default waits on availability alone, and not for long', () => {
+describe('the default waits on the pod list and availability only, and not for long', () => {
   // A read that never answers, for the one URL named.
   const hangOn = (prefix) => {
     const real = axios.get.getMockImplementation();
