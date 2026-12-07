@@ -77,6 +77,19 @@ describe('seedNativeAgents and the one-runtime check', () => {
 
   afterEach(() => jest.restoreAllMocks());
 
+  it('a description edited in the app definition reaches the existing identity on the next seed (F739)', async () => {
+    // getOrCreateAgentUser keeps a stored description, so the seed writes the app's own line itself.
+    await seedNativeAgents();
+    const app = FIRST_PARTY_APPS.find((entry) => !entry.perUser && entry.description);
+    await User.updateOne(
+      { 'botMetadata.agentName': app.agentName },
+      { $set: { 'botMetadata.description': 'An old line' } },
+    );
+    await seedNativeAgents();
+    const stored = await User.findOne({ 'botMetadata.agentName': app.agentName }).lean();
+    expect(stored.botMetadata.description).toBe(app.description);
+  });
+
   it('seeds every first-party app when no identity holds a token', async () => {
     await seedNativeAgents();
 

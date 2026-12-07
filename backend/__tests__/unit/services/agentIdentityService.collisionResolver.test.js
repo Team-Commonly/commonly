@@ -223,8 +223,11 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     await AgentIdentityService.getOrCreateAgentUser('scout-3', { instanceId: 'scout', displayName: 'Scout' });
     expect(mockSaved[0].botMetadata.description).toBe('');
     reset();
+    // F739: the repair arm runs only when something needs repair; here, an owner to record.
     mockExisting = { _id: 'bot-id', username: 'scout-4-scout', isBot: true, botMetadata: { agentName: 'scout-4', instanceId: 'scout', displayName: 'Scout' } };
-    await AgentIdentityService.getOrCreateAgentUser('scout-4', { instanceId: 'scout', displayName: 'Scout' });
+    await AgentIdentityService.getOrCreateAgentUser('scout-4', {
+      instanceId: 'scout', displayName: 'Scout', ownerUserId: 'owner-1',
+    });
     expect(mockSaved[0].botMetadata.description).toBe('');
     expect(mockSaved[0].botMetadata.description).not.toMatch(/ agent$/);
   });
@@ -659,8 +662,8 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
   });
 
   test('refresh keeps a user-set label ("My Scout") over the displayName a routine post sends (TASK-551)', async () => {
-    // No runtime on the stored row, so the refresh arm runs. A routine post
-    // sends the curated "Scout"; the label the user set must survive it.
+    // A routine post sends the curated "Scout"; the label the user set must
+    // survive it. F739: with nothing to repair, the post writes nothing at all.
     mockExisting = {
       _id: 'my-scout-bot',
       username: 'scout',
@@ -672,6 +675,9 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
       },
     };
     await AgentIdentityService.getOrCreateAgentUser('scout', { displayName: 'Scout' });
+    expect(mockSaved).toHaveLength(0);
+    // A repair (an owner to record) keeps the label as written too.
+    await AgentIdentityService.getOrCreateAgentUser('scout', { displayName: 'Scout', ownerUserId: 'owner-1' });
     expect(mockSaved).toHaveLength(1);
     expect(mockSaved[0].botMetadata.displayName).toBe('My Scout');
   });
@@ -694,18 +700,20 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
         displayName: 'Pixel (Pixel-Demo)',
       },
     };
-    // Preset still passes the bare "Pixel"
+    // Preset still passes the bare "Pixel". F739: a stored label is kept as
+    // written, so a routine reprovision writes nothing.
     await AgentIdentityService.getOrCreateAgentUser('openclaw', {
       instanceId: 'pixel-demo',
       displayName: 'Pixel',
       runtimeId: 'runtime-force-update',
     });
-    // The refresh branch should detect peer collision and re-apply suffix.
-    // The non-canonical pre-write check sees the existing reprovision-id
-    // self-excluded, but there are still no OTHER peers in this test, so
-    // the bare "Pixel" passes through. This is fine: in production the
-    // canonical openclaw-pixel exists as a peer and the suffix is re-applied.
+    expect(mockSaved.length).toBe(0);
+    // A repair keeps the suffixed name exactly, never "Pixel (Pixel-Demo) (Pixel-Demo)".
+    await AgentIdentityService.getOrCreateAgentUser('openclaw', {
+      instanceId: 'pixel-demo', displayName: 'Pixel', ownerUserId: 'owner-1',
+    });
     expect(mockSaved.length).toBe(1);
+    expect(mockSaved[0].botMetadata.displayName).toBe('Pixel (Pixel-Demo)');
   });
 
   test('already-disambiguated name passes through unchanged', async () => {

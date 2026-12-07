@@ -180,7 +180,6 @@ export interface IUser extends Document {
     requestedMachineId?: string | null;
     // Owner-approved request for the bound daemon to rotate the agent key.
     reconnectRequestedAt?: Date | null;
-    runtime?: string;
     icon?: string;
   };
   avatarMetadata: {
