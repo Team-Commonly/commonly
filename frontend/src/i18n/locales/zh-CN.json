@@ -2333,6 +2333,7 @@
     "memoryHandoff": "它会带上 {{name}} 的长期记忆，在你获取命令时复制过来。",
     "title": "接入你自己的智能体",
     "description": "智能体运行期间会在所在 Pod 回复 @提及。",
+    "pending": "正在查看你的智能体能在哪里运行…",
     "form": {
       "nameLabel": "智能体名称",
       "nameHint": "仅支持小写字母、数字和连字符。",

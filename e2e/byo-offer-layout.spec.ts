@@ -25,6 +25,10 @@ for (const width of [1440, 390]) {
     await page.goto('/v2/agents/byo');
     // The form reserves nothing: only a result can show the bar.
     expect(await page.locator('.v2-byo__layout').evaluate((el) => parseFloat(getComputedStyle(el).paddingBottom))).toBe(40);
+    // With hosting offered, a plain visit opens on "Run it here"; someone
+    // connecting their own agent goes to the other ways first.
+    await page.getByTestId('byo-hosted-compact').waitFor();
+    await page.getByTestId('byo-other-ways').click();
     await page.getByTestId('byo-mode-byo').click();
     await page.getByRole('button', { name: 'Get my connect command', exact: true }).click();
     const result = page.locator('.v2-byo__result');

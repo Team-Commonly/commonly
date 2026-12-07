@@ -28,6 +28,13 @@ back to another runtime.
 
 1. Install with `POST /api/registry/install` and
    `config.runtime.runtimeType: 'hosted'` (the BYO page's "Run it here").
+   A plain visit to the BYO page opens on the compact "Run it here" form
+   when hosting is offered (F630); a link that picks a path keeps it. Each
+   press, and what the install and provision routes answered, leaves a
+   `hosted-run-*` row in `byo_telemetry` (see
+   [`byo-funnel-telemetry.md`](../development/byo-funnel-telemetry.md)), so a
+   refused press can be told from one that never happened without a log
+   read.
    No entitlement — the install gate enforces `HOSTED_AGENTS_PER_USER`
    (default 1; admins bypass) and answers `403 hosted_cap_reached`.
    Each refusal, including `cloud_agents_not_entitled`, logs one

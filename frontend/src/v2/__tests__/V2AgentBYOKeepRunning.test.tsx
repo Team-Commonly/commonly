@@ -11,6 +11,7 @@ import V2AgentBYO from '../components/V2AgentBYO';
 import { AuthContext } from '../../context/AuthContext';
 import i18n, { i18nReady } from '../../i18n';
 import getApiBaseUrl from '../../utils/apiBaseUrl';
+import { pastHostedDefault, toOtherWays } from '../__testkit__/byoHostedDefault';
 
 jest.mock('../utils/byoTelemetry', () => ({ recordByoStep: jest.fn(), recordByoStepOnce: jest.fn() }));
 jest.mock('axios', () => {
@@ -62,6 +63,7 @@ const issue = async (buttonName = /^Get my connect command/, { queue = true } = 
       <MemoryRouter><V2AgentBYO /></MemoryRouter>
     </AuthContext.Provider>,
   );
+  await pastHostedDefault();
   fireEvent.click(await screen.findByTestId('byo-mode-byo'));
   const install = await screen.findByRole('button', { name: buttonName });
   await waitFor(() => expect(install).toBeEnabled());
@@ -277,6 +279,7 @@ describe('Keep an agent running on this computer', () => {
         <MemoryRouter><V2AgentBYO /></MemoryRouter>
       </AuthContext.Provider>,
     );
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-byo'));
     await waitFor(() => expect(machineReads).toBe(1));
     fireEvent.change(screen.getByRole('combobox', { name: /pod it joins/i }), { target: { value: 'p2' } });
@@ -320,6 +323,7 @@ describe('Keep an agent running on this computer', () => {
         <MemoryRouter><V2AgentBYO /></MemoryRouter>
       </AuthContext.Provider>,
     );
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-byo'));
     await waitFor(() => expect(machineReads).toBe(1));
     machines = [];
@@ -360,6 +364,7 @@ describe('Keep an agent running on this computer', () => {
         <MemoryRouter><V2AgentBYO /></MemoryRouter>
       </AuthContext.Provider>,
     );
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-byo'));
     await waitFor(() => expect(machineReads).toBe(1));
     await act(async () => {

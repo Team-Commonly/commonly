@@ -9,6 +9,7 @@ import V2AgentBYO from '../components/V2AgentBYO';
 import { AuthContext } from '../../context/AuthContext';
 import { daemonSetupCommandFor } from '../utils/daemonSetupCommand';
 import { DISCORD_INVITE_URL } from '../utils/feedbackLinks';
+import { toOtherWays } from '../__testkit__/byoHostedDefault';
 
 const mockTrackUsage = jest.fn();
 jest.mock('../utils/usageEvents', () => ({
@@ -132,6 +133,7 @@ describe('BYO connect paths: run is the quick try, the daemon keeps it running (
     setUserAgent(MAC);
     mockPage({ machines: [], hosted: true });
     renderPage();
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-byo'));
     const add = await screen.findByTestId('byo-add-computer');
     expect(screen.getByTestId('byo-more-ways')).not.toContainElement(add);
