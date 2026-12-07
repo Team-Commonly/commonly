@@ -293,7 +293,13 @@ adminRouter.delete('/admin/installations/:installationId', auth, adminAuth, asyn
       // retry lands here. The pod step reads the current row first, so a
       // reinstall that is active by now keeps both. The retire steps don't
       // run again: on an old row they could end DM rows opened since.
-      await takeAgentOutOfPod(installation.agentName, installation.instanceId || 'default', installation.podId);
+      // A DM row retired with the agent (retiredWithAgentAt) is not a failed
+      // cleanup: the agent stays in that DM on purpose, a reinstall brings the
+      // row back, and the 1:1 guard wouldn't let the agent in again. It is
+      // left as it is.
+      if (!installation.retiredWithAgentAt) {
+        await takeAgentOutOfPod(installation.agentName, installation.instanceId || 'default', installation.podId);
+      }
       return res.json({ success: true, alreadyUninstalled: true });
     }
 

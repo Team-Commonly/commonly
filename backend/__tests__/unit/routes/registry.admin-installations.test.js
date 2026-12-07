@@ -239,6 +239,21 @@ describe('admin agent installations', () => {
     expect(AgentIdentityService.removeAgentFromPod).not.toHaveBeenCalled();
   });
 
+  it('a DM row retired with the agent is left in place: nothing is taken out of that DM', async () => {
+    AgentInstallation.findById.mockResolvedValue({
+      _id: 'install-dm', agentName: 'openclaw', instanceId: 'default', podId: 'dm-1', status: 'uninstalled',
+      retiredWithAgentAt: new Date('2026-12-01T00:00:00Z'),
+    });
+
+    const res = await request(app).delete('/api/registry/admin/installations/install-dm');
+
+    expect(res.body).toEqual({ success: true, alreadyUninstalled: true });
+    expect(mockRevokeAfterLastUninstall).toHaveBeenCalledWith('openclaw', 'default');
+    expect(AgentInstallation.rowInPod).not.toHaveBeenCalled();
+    expect(AgentProfile.deleteOne).not.toHaveBeenCalled();
+    expect(AgentIdentityService.removeAgentFromPod).not.toHaveBeenCalled();
+  });
+
   it('a write that misses because the row was uninstalled meanwhile answers already uninstalled', async () => {
     AgentInstallation.findById
       .mockReturnValueOnce(Promise.resolve({

@@ -230,6 +230,33 @@ describe('an uninstall that a reinstall overtakes (F725)', () => {
     expect(await isMember()).toBe(true);
   });
 
+  // A DM row retired with the agent keeps the agent in the DM on purpose: a
+  // reinstall brings the row back, and the 1:1 guard refuses a new member. An
+  // admin DELETE of that row must not take the agent out (gate on #4469).
+  test('an admin DELETE of a DM row retired with the agent leaves the agent in that DM', async () => {
+    const agent = await agentUser();
+    const dm = await Pod.create({ name: 'Scout DM', type: 'agent-room', createdBy: admin._id, members: [admin._id, agent._id] });
+    const dmRow = await AgentInstallation.create({
+      agentName: AGENT, podId: dm._id, instanceId: 'default', version: '1.0.0', installedBy: admin._id,
+      status: 'uninstalled', retiredWithAgentAt: new Date(),
+    });
+    await AgentProfile.create({
+      agentId: `${AGENT}:default`, agentName: AGENT, instanceId: 'default', podId: dm._id,
+      name: 'Scout', purpose: 'test', createdBy: admin._id,
+    });
+
+    const res = await request(app)
+      .delete(`/api/registry/admin/installations/${dmRow._id}`)
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true, alreadyUninstalled: true });
+    const after = await Pod.findById(dm._id).lean();
+    expect(after.members.map(String)).toContain(String(agent._id));
+    expect(await AgentProfile.findOne({ podId: dm._id, agentName: AGENT }).lean()).toBeTruthy();
+    expect((await AgentInstallation.findById(dmRow._id).lean()).retiredWithAgentAt).toBeTruthy();
+  });
+
   test('a reinstall just before the membership removal is put back in the pod', async () => {
     const ran = reinstallAround(AgentIdentityService, 'removeAgentFromPod', 'before');
 

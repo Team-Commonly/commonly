@@ -270,8 +270,12 @@ A cleanup that fails partway (a read that rejects) answers 500 with the row
 already uninstalled. Retrying it is safe on both routes. The admin route's
 already-uninstalled branch runs the pod step again, fenced the same way. It
 doesn't rerun the DM and hosted-room retire steps, which on an old row could
-end DM rows opened since. The pod route's no-installation branch takes out
-what is left.
+end DM rows opened since. It also skips a DM row retired with the agent
+(`retiredWithAgentAt`): the agent stays in that DM on purpose, a reinstall
+brings the row back, and the 1:1 guard wouldn't let the agent in again. On the
+pod route the no-installation branch takes out what is left, but only the
+pod's creator or a global admin reaches it. An installer who is neither gets
+a 404.
 
 Bounds: a 1:1 DM pod refuses a new member, so in a DM the agent can't be put
 back, and a reinstall racing the cleanup there can still lose the membership.
