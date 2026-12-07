@@ -5,7 +5,9 @@ const express = require('express');
 
 jest.mock('../../../models/Integration', () => ({ find: jest.fn(), findById: jest.fn() }));
 jest.mock('../../../integrations', () => ({ get: jest.fn() }));
-jest.mock('../../../models/WebhookDelivery', () => ({ create: jest.fn(), deleteOne: jest.fn(), updateOne: jest.fn() }));
+jest.mock('../../../models/WebhookDelivery', () => ({
+  create: jest.fn(), deleteOne: jest.fn(), updateOne: jest.fn(), findOne: jest.fn(),
+}));
 jest.mock('../../../services/slackBridgeService', () => ({ relaySlackMessageToPod: jest.fn() }));
 
 const deliveries = require('../../../models/WebhookDelivery');
@@ -37,6 +39,8 @@ describe('installable Slack webhook signature and acknowledgement', () => {
     deliveries.create.mockResolvedValue({});
     deliveries.deleteOne.mockResolvedValue({});
     deliveries.updateOne.mockResolvedValue({ matchedCount: 1, modifiedCount: 1 });
+    // An unsure outcome reads the row for a reply its mark kept: none here.
+    deliveries.findOne.mockReturnValue({ select: () => ({ lean: async () => ({ relayRetry: { unsure: true } }) }) });
   });
   afterAll(() => delete process.env.SLACK_SIGNING_SECRET);
 

@@ -27,7 +27,10 @@ import mongoose, { Document, Schema } from 'mongoose';
 //   - `relayRetry`: the event, written with the claim, so a failure or a crash
 //     after the ack can run the relay again. Cleared once the relay finishes.
 //     `unsure` is set just before the pod write; from then on a failure is
-//     never retried, because the message may already be stored.
+//     never retried, because the message may already be stored. A "no lead"
+//     reply the run will owe once the message is stored goes in the same
+//     write (`pendingNotice`), so it outlives a run that stops or can't keep
+//     it, and becomes a `noticeRetry` then.
 //   - `noticeRetry`: a reply to the chat (a refusal, or "no lead") whose send
 //     failed. Only that text is sent again, and only to the chat it was
 //     written for (`chatId`): a connector bound to another chat since drops it.
@@ -39,6 +42,7 @@ interface IRelayRetry {
   attempts: number;
   nextAttemptAt: Date;
   unsure?: boolean;
+  pendingNotice?: { integrationId: string; chatId: string; text: string };
 }
 
 interface INoticeRetry {
@@ -71,6 +75,14 @@ const WebhookDeliverySchema = new Schema<IWebhookDelivery>(
         attempts: { type: Number, default: 0 },
         nextAttemptAt: { type: Date, required: true },
         unsure: { type: Boolean },
+        pendingNotice: {
+          type: new Schema({
+            integrationId: { type: String, required: true },
+            chatId: { type: String, required: true },
+            text: { type: String, required: true },
+          }, { _id: false }),
+          default: undefined,
+        },
       }, { _id: false }),
       default: undefined,
     },

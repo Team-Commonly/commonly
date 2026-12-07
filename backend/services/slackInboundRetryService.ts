@@ -10,7 +10,11 @@
 //   - a reply to the chat that failed (a refusal, or "no lead") is kept on its
 //     own, with the chat it was written for, and only that text is sent again,
 //     only to that chat. A reply that can't be kept fails the run: a refusal
-//     sent before anything was stored is then run again whole.
+//     sent before anything was stored is then run again whole. A "no lead"
+//     reply comes after the message is stored, so the pre-write mark keeps a
+//     copy of it, and a run that ends unsure (it stopped, or couldn't keep the
+//     reply) hands that copy to the reply pass. If a run stops between sending
+//     it and recording its outcome, the chat can get it twice, never none.
 //   - a decision-card reply marks the row `unsure` just before the ruling, so a
 //     run that stops after a ruling never comes back as a late reply.
 // The sweep runs every minute on every replica. A relay row is claimed by
@@ -162,9 +166,15 @@ export const runSlackRelay = async (
       // ruling and again before the pod write.
       beforeWrite: async () => {
         if (marked) return;
+        const owed = progress?.pendingNotice;
         const mark = await WebhookDelivery.updateOne(
           { provider: PROVIDER, deliveryId, 'relayRetry.nextAttemptAt': lease },
-          { $set: { 'relayRetry.unsure': true } },
+          {
+            $set: {
+              'relayRetry.unsure': true,
+              ...(owed ? { 'relayRetry.pendingNotice': { integrationId, chatId, text: owed } } : {}),
+            },
+          },
         );
         if (mark?.modifiedCount !== 1) throw new LeaseLost();
         marked = true;
@@ -213,8 +223,26 @@ const settleRelay = async (
   if (outcome === 'again') {
     console.error('[slack-events] gave up after %d tries %s', attempts, whereOf(event));
   }
+  // Unsure: the message may be stored, and a "no lead" reply its mark kept was
+  // neither sent nor kept for the reply pass, so it becomes that reply's
+  // retry, with the same hold.
+  let owed: { integrationId?: string; chatId?: string; text?: string } | null = null;
+  if (outcome === 'unsure') {
+    const row = await WebhookDelivery.findOne(fence).select('relayRetry.pendingNotice noticeRetry').lean();
+    if (row && !row.noticeRetry && row.relayRetry?.pendingNotice?.text) owed = row.relayRetry.pendingNotice;
+  }
   // Done, unsure, or out of tries: the event, and its text, go.
-  await WebhookDelivery.updateOne(fence, { $unset: { relayRetry: 1 } });
+  await WebhookDelivery.updateOne(fence, {
+    $unset: { relayRetry: 1 },
+    ...(owed ? {
+      $set: {
+        noticeRetry: {
+          integrationId: String(owed.integrationId), chatId: String(owed.chatId), text: String(owed.text),
+          attempts: 0, nextAttemptAt: new Date(now),
+        },
+      },
+    } : {}),
+  });
   return outcome === 'again' ? 'gave-up' : 'done';
 };
 

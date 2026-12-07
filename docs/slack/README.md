@@ -75,6 +75,12 @@ delivery claim (`WebhookDelivery`) carries the event and the retry:
   Slack error that says the chat is gone, or the shared app's auth failing,
   isn't retried. A reply that can't be kept fails the run: before the message
   is stored the run goes again whole, and after it, the run ends as unsure.
+- The no-lead reply is owed only once the message is stored, so the pre-write
+  mark keeps a copy of it (`relayRetry.pendingNotice`). A run that ends unsure,
+  because it stopped or couldn't keep the reply, hands that copy to the reply
+  pass, unless a reply is already kept on the row. The message is never posted
+  again. If a run stops between sending the reply and recording its outcome,
+  the chat can hear it twice, but never not at all.
 - The sweep claims a relay row by moving its next-run time forward 10 minutes.
   The run's own writes to the row check that time: the pre-write mark, keeping
   a reply, and recording the outcome. A run slower than its lease (a stalled

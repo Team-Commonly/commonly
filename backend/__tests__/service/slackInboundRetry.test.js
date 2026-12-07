@@ -193,6 +193,25 @@ describe('Slack messages relayed after the ack are run again when that fails (F7
     expect(markedAtWrite).toEqual([true]);
   });
 
+  // The mark carries the reply the message will owe once stored, and only then.
+  test('the mark keeps a copy of the no-lead reply, only for a message that will owe one', async () => {
+    const { chatId } = await setup();
+    const seen = [];
+    // Once per message, so no later test inherits it.
+    const peek = async (podId, userId, content) => {
+      const [one] = await WebhookDelivery.find({ provider: 'slack', 'relayRetry.unsure': true }).lean();
+      seen.push(one?.relayRetry?.pendingNotice || null);
+      await WebhookDelivery.updateMany({ provider: 'slack' }, { $unset: { 'relayRetry.unsure': 1 } });
+      const stored = { id: mockStored.length + 1, pod_id: podId, user_id: userId, content };
+      mockStored.push(stored);
+      return stored;
+    };
+    PGMessage.create.mockImplementationOnce(peek).mockImplementationOnce(peek);
+    await deliver(chatId, { text: 'plain hello' });
+    await deliver(chatId, { text: 'a plan for @nobody' });
+    expect(seen).toEqual([expect.objectContaining({ text: NO_LEAD, chatId }), null]);
+  });
+
   describe('a reply to a decision card', () => {
     const CARD_TS = '1699999999.000200';
     const withCard = () => setup({
@@ -322,6 +341,39 @@ describe('Slack messages relayed after the ack are run again when that fails (F7
       expect((await row(deliveryId)).relayRetry).toBeUndefined();
     } finally {
       mark.mockRestore();
+    }
+  });
+
+  // The mark kept a no-lead copy for a plain message, then the pod closed, the
+  // closed-pod reply was kept, and the outcome wasn't recorded. The sweep keeps
+  // the reply that is true, and never sends "reached the pod".
+  test('a kept reply is not replaced by the mark\'s no-lead copy', async () => {
+    const { chatId, pod } = await setup();
+    const original = WebhookDelivery.updateOne.bind(WebhookDelivery);
+    let settleFails = 1;
+    const spy = jest.spyOn(WebhookDelivery, 'updateOne').mockImplementation(async (filter, update, ...rest) => {
+      if (update?.$set?.['relayRetry.unsure']) {
+        await Pod.collection.updateOne({ _id: pod._id }, { $set: { soloCheck: { closing: new Date(), version: 0 } } });
+      }
+      if (update?.$unset?.relayRetry && settleFails > 0) {
+        settleFails -= 1;
+        throw new Error('write concern timeout');
+      }
+      return original(filter, update, ...rest);
+    });
+    const closed = 'This pod is being deleted, so your message wasn\'t posted.';
+    mockPostResults.push(new Error('ETIMEDOUT'));
+    try {
+      const { deliveryId } = await deliver(chatId, { text: 'plain hello' });
+      expect(mockStored).toHaveLength(0);
+      const before = await row(deliveryId);
+      expect(before.relayRetry).toMatchObject({ unsure: true, pendingNotice: { text: NO_LEAD } });
+      expect(before.noticeRetry).toMatchObject({ text: closed });
+      await sweepSlackInboundRetries(later(11));
+      expect(mockPosts.map((post) => post.text)).toEqual([closed, closed]);
+      expect((await row(deliveryId)).relayRetry).toBeUndefined();
+    } finally {
+      spy.mockRestore();
     }
   });
 
@@ -457,7 +509,9 @@ describe('Slack messages relayed after the ack are run again when that fails (F7
       }
     });
 
-    test('a no-lead reply that could not be kept ends the run as unsure: the message is posted once', async () => {
+    // CodeRabbit on #4477: the run ends unsure, and the copy its pre-write
+    // mark kept becomes the reply's retry, so only the reply is sent again.
+    test('a no-lead reply that could not be kept is still sent again: the message is posted once', async () => {
       const { chatId } = await setup();
       mockPostResults.push({ ok: false, error: 'internal_error' });
       const keep = keepFails();
@@ -465,12 +519,67 @@ describe('Slack messages relayed after the ack are run again when that fails (F7
         const { deliveryId } = await deliver(chatId, { text: 'plain hello' });
         expect(mockStored).toHaveLength(1);
         expect((await row(deliveryId)).relayRetry).toBeUndefined();
+        expect((await row(deliveryId)).noticeRetry).toMatchObject({ text: NO_LEAD, chatId, attempts: 0 });
+        expect((await sweepSlackInboundRetries(later(2))).noticesSent).toBe(1);
+        sentTwice(NO_LEAD);
+        expect((await row(deliveryId)).noticeRetry).toBeUndefined();
         await sweepSlackInboundRetries(later(120));
         expect(mockStored).toHaveLength(1);
         expect(PGMessage.create).toHaveBeenCalledTimes(1);
       } finally {
         keep.mockRestore();
       }
+    });
+
+    test('the reply could not be kept, nor the outcome recorded: the sweep still sends only the reply', async () => {
+      const { chatId } = await setup();
+      mockPostResults.push({ ok: false, error: 'internal_error' });
+      const keep = keepFails(2);
+      try {
+        const { deliveryId } = await deliver(chatId, { text: 'plain hello' });
+        expect(mockStored).toHaveLength(1);
+        expect((await row(deliveryId)).relayRetry).toMatchObject({
+          unsure: true, pendingNotice: { text: NO_LEAD, chatId },
+        });
+        expect((await row(deliveryId)).noticeRetry).toBeUndefined();
+        const counts = await sweepSlackInboundRetries(later(11));
+        expect(counts).toMatchObject({ unsure: 1, noticesSent: 1 });
+        sentTwice(NO_LEAD);
+        const after = await row(deliveryId);
+        expect(after.relayRetry).toBeUndefined();
+        expect(after.noticeRetry).toBeUndefined();
+        expect(mockStored).toHaveLength(1);
+        expect(PGMessage.create).toHaveBeenCalledTimes(1);
+      } finally {
+        keep.mockRestore();
+      }
+    });
+
+    test('a run that stopped after storing a no-lead message still sends its reply, and only that', async () => {
+      const { chatId, integration } = await setup();
+      const event = { channel: chatId, channel_type: 'im', user: 'U1', text: 'plain hello', ts: '1700000003.000100' };
+      const fields = slackRelayRetryFields('T1', event);
+      fields.relayRetry.unsure = true;
+      fields.relayRetry.pendingNotice = { integrationId: String(integration._id), chatId, text: NO_LEAD };
+      fields.relayRetry.nextAttemptAt = new Date(Date.now() - SLACK_RETRY_LEASE_MS);
+      await claimDelivery('slack', 'T1:EvStoppedNoLead', WEBHOOK_DELIVERY_TTL_MS, fields);
+      expect(await sweepSlackInboundRetries()).toMatchObject({ unsure: 1, noticesSent: 1 });
+      expect(mockPosts.map((post) => post.text)).toEqual([NO_LEAD]);
+      expect(mockStored).toHaveLength(0);
+      const after = await row('T1:EvStoppedNoLead');
+      expect(after.relayRetry).toBeUndefined();
+      expect(after.noticeRetry).toBeUndefined();
+    });
+
+    test('a no-lead reply that was sent is not kept, so the chat hears it once', async () => {
+      const { chatId } = await setup();
+      const { deliveryId } = await deliver(chatId, { text: 'plain hello' });
+      expect(mockPosts.filter((post) => post.text === NO_LEAD)).toHaveLength(1);
+      const after = await row(deliveryId);
+      expect(after.relayRetry).toBeUndefined();
+      expect(after.noticeRetry).toBeUndefined();
+      await sweepSlackInboundRetries(later(120));
+      expect(mockPosts.filter((post) => post.text === NO_LEAD)).toHaveLength(1);
     });
 
     // A run that stalled in its send past its lease can't keep its reply over

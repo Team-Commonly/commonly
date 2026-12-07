@@ -469,6 +469,9 @@ export interface SlackRelayProgress {
   mayHaveWritten: boolean;
   beforeWrite?: () => Promise<void>;
   onUnsentNotice?: UnsentNotice;
+  // F727: the reply this message is owed once it is stored ("no lead"), set
+  // before the write so `beforeWrite` can keep it durably with its mark.
+  pendingNotice?: string | null;
 }
 
 export const relaySlackMessageToPod = async (opts: {
@@ -619,6 +622,8 @@ export const relaySlackMessageToPod = async (opts: {
   }
   const routedText = addressedLead ? `@${addressedLead} ${routed.content}` : routed.content;
   const routedAgent = routed.routedAgent || addressedLead;
+  const noLead = plainMessage && !addressedLead;
+  if (progress) progress.pendingNotice = noLead ? NO_LEAD_REPLY : null;
   const content = senderName
     ? `💬 ${senderName} (via Slack): ${routedText}`
     : `💬 (via Slack): ${routedText}`;
@@ -650,8 +655,9 @@ export const relaySlackMessageToPod = async (opts: {
   // retry while the run still holds the row. Slack has had its ack since
   // before the relay began, so the wait holds up nothing it sees. A notice that
   // can't be kept fails the run as unsure: the message is stored, so it is
-  // never relayed again.
-  if (plainMessage && !addressedLead) await replyNoLead(integration, onUnsent);
+  // never relayed again, and the copy the pre-write mark kept becomes the
+  // notice's retry (slackInboundRetryService).
+  if (noLead) await replyNoLead(integration, onUnsent);
   return { relayed: true, routedAgent };
 };
 
