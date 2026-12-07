@@ -147,6 +147,18 @@ describe('minting a runtime token needs the sole-installer rule, not pod members
     expect(mockIssue).toHaveBeenCalledTimes(1);
   });
 
+  test('minting labels the identity with the pod in view (F730)', async () => {
+    // A real ObjectId hex: the label resolver drops a pod id that is not one.
+    const podId = '65a1b2c3d4e5f60718293a4b';
+    mockInstalls = [install('user-a', podId)];
+    const res = await request(server).post(`/api/registry/pods/${podId}/agents/quire/runtime-tokens`).send({});
+    expect(res.status).toBe(200);
+    expect(AgentIdentityService.getOrCreateAgentUser).toHaveBeenCalledWith(
+      'quire',
+      expect.objectContaining({ instanceId: 'default', podId }),
+    );
+  });
+
   test('an admin can mint for a shared identity (operators renew fleet seats)', async () => {
     mockIsAdmin.mockResolvedValue(true);
     mockInstalls = [install('user-b', 'pod-a'), install('user-c', 'pod-c')];

@@ -101,6 +101,11 @@ describe('reprovision of an in-process row and the seats its revoke reaches', ()
     const installation = await seedAs('commonly-bot', 'default', { runtimeType: 'internal' });
     await reprovisionInstallation({ installation, force: true });
     expect(revokeRuntimeTokensForAgent).toHaveBeenCalled();
+    // F730: the identity is labelled with the install's pod in view.
+    expect(AgentIdentityService.getOrCreateAgentUser).toHaveBeenCalledWith(
+      'commonly-bot',
+      expect.objectContaining({ instanceId: 'default', podId: String(installation.podId) }),
+    );
   });
 
   it('spares a wrapper seat that sits under the legacy alias name', async () => {
