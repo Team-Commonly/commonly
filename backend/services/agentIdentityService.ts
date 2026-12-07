@@ -353,6 +353,9 @@ interface GetOrCreateOptions {
   botType?: string;
   profilePicture?: string | null;
   ownerUserId?: string;
+  // F730: the pod this call installs the agent into, before it joins. A new
+  // label is checked against same-named agents in that pod, not the instance.
+  podId?: unknown;
 }
 
 /**
@@ -364,6 +367,10 @@ interface GetOrCreateOptions {
  *
  * Canonical rule (matches the one-shot script — keep these aligned):
  *   - Group claimants by displayName.
+ *   - Only claimants that show beside each other collide (F730): agents that
+ *     share a pod, counting the pod this call installs into. A first-party
+ *     agent's default instance is the exception: its label is reserved on the
+ *     whole instance, so another agent can't wear it anywhere.
  *   - First-party agents only (isFirstPartyAgentName, keyed on agentName): the
  *     default instance keeps the bare name when it claims one, so a named
  *     instance gets suffixed.
@@ -409,6 +416,7 @@ async function resolveCollisionFreeDisplayName(
   instanceId: string,
   agentName: string,
   selfUserId?: unknown,
+  installPodIds: unknown[] = [],
 ): Promise<string> {
   const trimmed = (desiredName || '').trim();
   if (!trimmed) return trimmed;
@@ -431,9 +439,33 @@ async function resolveCollisionFreeDisplayName(
   if (selfUserId) {
     peerQuery._id = { $ne: selfUserId };
   }
-  const peers = await User.find(peerQuery)
+  const found = await User.find(peerQuery)
     .select('botMetadata')
-    .lean<Array<{ botMetadata?: { instanceId?: string; agentName?: string } }>>();
+    .lean<Array<{ _id?: unknown; botMetadata?: { instanceId?: string; agentName?: string } }>>();
+  if (found.length === 0) return trimmed;
+
+  // F730: a label collides only where both agents show. A same-named agent
+  // counts when it shares a pod with this one (its pods, plus the pod this call
+  // installs into), or when it is a first-party agent's default instance, whose
+  // label is reserved everywhere. Before, any same-named bot anywhere on the
+  // instance suffixed a new BYO "Claude Code" into "Claude Code (Default)" in
+  // pods where no other Claude Code was.
+  const reserved = (peer: { botMetadata?: { instanceId?: string; agentName?: string } }): boolean => (
+    peer.botMetadata?.instanceId === 'default' && isFirstPartyAgentName(peer.botMetadata?.agentName || '')
+  );
+  const unreserved = found.filter((peer) => !reserved(peer));
+  const installPods = installPodIds.map(String).filter((id) => /^[a-f0-9]{24}$/i.test(id));
+  const besideIds = new Set<string>();
+  if (unreserved.length && (installPods.length || selfUserId)) {
+    const ownPods = selfUserId
+      ? { $or: [{ _id: { $in: installPods } }, { members: selfUserId }] }
+      : { _id: { $in: installPods } };
+    const shared = await Pod.find({ ...ownPods, members: { $in: unreserved.map((peer) => peer._id) } })
+      .select('members')
+      .lean<Array<{ members?: unknown[] }>>();
+    shared.forEach((pod) => (pod.members || []).forEach((member) => besideIds.add(String(member))));
+  }
+  const peers = found.filter((peer) => reserved(peer) || besideIds.has(String(peer._id)));
   if (peers.length === 0) return trimmed;
 
   // Include `current` in the canonical-pick comparison so the rule is stable
@@ -557,7 +589,9 @@ class AgentIdentityService {
       const rawDisplayName = options.displayName || typeConfig?.officialDisplayName
         || FIRST_PARTY_DISPLAY_NAMES.get(resolvedType) || resolvedType;
       const botMetadata = {
-        displayName: await resolveCollisionFreeDisplayName(rawDisplayName, instanceId, resolvedType),
+        displayName: await resolveCollisionFreeDisplayName(
+          rawDisplayName, instanceId, resolvedType, undefined, options.podId ? [options.podId] : [],
+        ),
         // No invented sentence (#1649): a seat without a description shows no line on
         // Your Team, never "<name> agent". The hire flow supplies the persona's sentence.
         description: options.description || typeConfig?.officialDescription || '',
@@ -625,7 +659,7 @@ class AgentIdentityService {
         || FIRST_PARTY_DISPLAY_NAMES.get(resolvedType) || agentUser.username;
       agentUser.botMetadata = {
         displayName: await resolveCollisionFreeDisplayName(
-          upgradeRawDisplayName, instanceId, resolvedType, agentUser._id,
+          upgradeRawDisplayName, instanceId, resolvedType, agentUser._id, options.podId ? [options.podId] : [],
         ),
         description: options.description || typeConfig?.officialDescription || '',
         icon: typeConfig?.icon || '🤖',
@@ -666,7 +700,7 @@ class AgentIdentityService {
         agentUser.botMetadata = {
           ...existingMeta,
           displayName: await resolveCollisionFreeDisplayName(
-            refreshRawDisplayName, instanceId, resolvedType, agentUser._id,
+            refreshRawDisplayName, instanceId, resolvedType, agentUser._id, options.podId ? [options.podId] : [],
           ),
           description: options.description || existingMeta.description || typeConfig?.officialDescription || '',
           icon: existingMeta.icon || typeConfig?.icon || '🤖',
