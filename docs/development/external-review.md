@@ -125,6 +125,37 @@ two ways:
 Drafts are reviewed too. So for a new PR whose description must stay minimal,
 put `@coderabbitai ignore` in the body you open it with: the label can only be
 added after the PR exists, and opening it already triggers a review. On an open
-PR, add one of them **before** the next push, since a push triggers a new review.
+PR, add one of them **before** its next review. Since 2026-12-07 a push no
+longer starts one by itself (see below), but a review ask still does.
 The title keyword `security` is not a way in for such a PR: its title stays
 neutral.
+
+## Which heads get reviewed
+
+Since 2026-12-07 (Cofounder ruling). The free OSS plan allows a few reviews on
+a rolling basis. Once they run out, CodeRabbit posts "Review limit reached" on
+the PR and does not come back to it by itself. Measured that day: five such
+notices sat two to four hours and none became a review without an ask.
+
+- **CodeRabbit reviews a PR once, when it opens.** `.coderabbit.yaml` sets
+  `auto_incremental_review: false`, so a later push is reviewed only when the
+  merge lane asks with `@coderabbitai review`. The lane asks for one review at
+  a time, highest-priority PR first, and never asks again while an ask is
+  pending, because each ask spends a review. Batch fixes into one push per
+  round, as before.
+- **Timeout path, first rounds only.** A PR CodeRabbit has never reviewed may
+  be pressed without that review when all of these hold:
+  - the gate PASS is at the head, or carries to it, and CI is green;
+  - CodeRabbit was asked, or refused on its limit, at least 4 hours ago, and
+    no review has landed since;
+  - the PR touches no migration; no auth, grant, credential, token or key
+    handling (including `agentRuntimeAuth` and the cli account-use guard); no
+    `agentIdentityService`; no account- or pod-deletion path; nothing under
+    `.github/`; no Dockerfile; and no secrets path. Those PRs keep waiting for
+    a real review, highest priority first.
+
+  The presser attests in a PR comment whose first line starts
+  `CodeRabbit timed out at <first 8 characters of the head SHA>`, giving the
+  ask time, the refusal time and the path check. The press gate accepts that
+  marker only under the conditions above, and it never lifts a thread where
+  CodeRabbit said it is not marking a finding as addressed.

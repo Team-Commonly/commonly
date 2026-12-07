@@ -20,6 +20,11 @@ reviews:
       - "!no-bot-review"
     ignore_title_keywords:
       - "security"
+    # Review a PR when it opens, but not again on every push (Cofounder,
+    # 2026-12-07). The free OSS plan allows a few reviews on a rolling basis,
+    # and each fix-up push spent one. A later head is reviewed only when the
+    # merge lane asks with `@coderabbitai review`, in priority order.
+    auto_incremental_review: false
   pre_merge_checks:
     # Docstring coverage is not a convention this codebase follows.
     docstrings:
