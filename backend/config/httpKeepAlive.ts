@@ -18,7 +18,8 @@ import type { Server } from 'http';
  * `headersTimeout` <= `requestTimeout` (300 s by default).
  *
  * Shutdown is unaffected: at the signal, hostedShutdownService closes idle
- * connections and ends each busy one with its current response (F737).
+ * connections; a busy one keeps answering through the drain and ends with its
+ * response once the drain is done (F737).
  */
 export const TUNNEL_IDLE_MS = 90_000;
 export const KEEP_ALIVE_TIMEOUT_MS = 95_000;
