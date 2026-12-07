@@ -78,6 +78,7 @@ const {
 const { webhookUrlRegistrationRefusal } = require('../../services/outboundUrlGuard');
 const { personAgentWakeDefault } = require('../../services/wakeDefaultService');
 const { logAgentInstallRefusal } = require('../../middleware/logAgentInstallRefusal');
+const { recordHostedRun } = require('../../middleware/recordHostedRun');
 const { isObjectIdHex, INVALID_POD_ID } = require('../../middleware/objectIdParam');
 const { logInstallRefusal } = require('../../services/installRefusalLog');
 const { moltbotRuntimeRetired, RUNTIME_RETIRED_BODY } = require('../../services/retiredRuntime');
@@ -1439,7 +1440,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
   }
 };
 
-installRouter.post('/install', logAgentInstallRefusal('/api/registry/install'), installRateLimit, auth, (req: any, res: any) => installAgent(req, res));
+installRouter.post('/install', logAgentInstallRefusal('/api/registry/install'), installRateLimit, auth, recordHostedRun('install'), (req: any, res: any) => installAgent(req, res));
 
 const alreadyInPod = (status = 'active') => ({
   code: 'agent_already_in_pod',

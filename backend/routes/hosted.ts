@@ -36,6 +36,7 @@ const {
 const { markByoOpened, markWelcomeHostedStart, markWelcomeHostedClick } = require('../services/onboardingMarks');
 const { resolveWelcomeHostedStart } = require('../services/welcomeHostedStart');
 const { logInstallRefusal } = require('../services/installRefusalLog');
+const { recordHostedRun } = require('../middleware/recordHostedRun');
 const {
   revokeRuntimeTokensForAgent,
   issueRuntimeTokenForAgent,
@@ -287,7 +288,7 @@ router.post('/welcome-start', hostedRateLimit, auth, async (req: any, res: any) 
 /**
  * POST /api/hosted/provision { agentName, instanceId? }
  */
-router.post('/provision', hostedRateLimit, auth, async (req: any, res: any) => {
+router.post('/provision', hostedRateLimit, auth, recordHostedRun('provision'), async (req: any, res: any) => {
   try {
     if (!requireAnyEngine(res)) return undefined;
     const resolved = await resolveOwnedHostedInstallation(req, req.body || {});

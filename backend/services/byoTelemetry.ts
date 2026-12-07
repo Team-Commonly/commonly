@@ -5,7 +5,13 @@ import mongoose from 'mongoose';
 // POST /api/stats/byo-step; events only the backend can see (an agent's first
 // authenticated call, its first listen) are written here directly, so they
 // never depend on the user keeping the page open. Fixed step names only: never a command, key or name.
-type ServerByoStep = 'seat-registered' | 'first-listen' | 'daemon-registered' | 'run-stopped';
+type ServerByoStep = 'seat-registered' | 'first-listen' | 'daemon-registered' | 'run-stopped'
+  | 'hosted-run-pressed' | 'hosted-run-installed' | 'hosted-run-started' | 'hosted-run-failed';
+
+// F630: which "Run it here" button sent a hosted install. The page's compact
+// form, its full form, or the offer after a command was issued. Any other value
+// is dropped, never stored.
+export const HOSTED_RUN_FROM: ReadonlySet<string> = new Set(['compact', 'form', 'instead']);
 
 // Why a run stopped before its first authenticated call, sent without a key
 // (POST /api/stats/run-stopped). `no-token`: the run had no key (F551).
