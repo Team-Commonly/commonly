@@ -8,7 +8,25 @@
 // point) because the helper is module-internal; this also doubles as a
 // regression test for the entire write path.
 
-jest.mock('../../../models/Pod', () => ({}));
+// F730: a label collides only with a same-named agent the new one shows
+// beside, so the resolver reads which pods share a member. `mockPods` holds
+// { _id, members }, and the mock answers the resolver's one query shape:
+// the agent's own pods (by id, or by membership) that hold any listed peer.
+let mockPods = [];
+jest.mock('../../../models/Pod', () => ({
+  find: (query) => ({
+    select: () => ({
+      lean: async () => mockPods.filter((pod) => {
+        const members = (pod.members || []).map(String);
+        const own = (clause) => (clause._id
+          ? clause._id.$in.map(String).includes(String(pod._id))
+          : members.includes(String(clause.members)));
+        const isOwn = query.$or ? query.$or.some(own) : own({ _id: query._id });
+        return isOwn && query.members.$in.map(String).some((id) => members.includes(id));
+      }),
+    }),
+  }),
+}));
 
 // Mongo User mock — minimal save() + find() shape sufficient for the
 // three branches in getOrCreateAgentUser. Each test seeds state into
@@ -88,7 +106,15 @@ const { default: AgentIdentityService } = require('../../../services/agentIdenti
 const { FIRST_PARTY_DISPLAY_NAMES } = require('../../../constants/firstPartyDisplayNames');
 const { FIRST_PARTY_APPS } = require('../../../config/native-agents/apps');
 
+// The install pod, holding every peer set so far.
+const SHARED_POD = 'a'.repeat(24);
+const inPod = () => {
+  mockPods = [{ _id: SHARED_POD, members: mockPeers.map((peer) => peer._id) }];
+  return { podId: SHARED_POD };
+};
+
 const reset = () => {
+  mockPods = [];
   mockPeers = [];
   mockExisting = null;
   mockSaved.length = 0;
@@ -454,6 +480,7 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     await AgentIdentityService.getOrCreateAgentUser('openclaw', {
       instanceId: 'pixel-demo',
       displayName: 'Pixel',
+      ...inPod(),
     });
     expect(mockSaved.length).toBe(1);
     expect(mockSaved[0].botMetadata.displayName).toBe('Pixel (Pixel-Demo)');
@@ -505,6 +532,7 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     await AgentIdentityService.getOrCreateAgentUser('openclaw', {
       instanceId: 'pixel',
       displayName: 'Pixel',
+      ...inPod(),
     });
     expect(mockSaved.length).toBe(1);
     expect(mockSaved[0].botMetadata.displayName).toBe('Pixel');
@@ -519,7 +547,7 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
         botMetadata: { displayName: 'Scout', instanceId: 'scout' },
       },
     ];
-    await AgentIdentityService.getOrCreateAgentUser('scout', { displayName: 'Scout' });
+    await AgentIdentityService.getOrCreateAgentUser('scout', { displayName: 'Scout', ...inPod() });
     expect(mockSaved.length).toBe(1);
     expect(mockSaved[0].botMetadata.displayName).toBe('Scout');
   });
@@ -549,6 +577,7 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     await AgentIdentityService.getOrCreateAgentUser('helper', {
       instanceId: 'bot',
       displayName: 'Helper',
+      ...inPod(),
     });
     expect(mockSaved.length).toBe(1);
     expect(mockSaved[0].botMetadata.displayName).toBe('Helper');
@@ -561,6 +590,7 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     await AgentIdentityService.getOrCreateAgentUser('helper', {
       instanceId: 'default',
       displayName: 'Helper',
+      ...inPod(),
     });
     expect(mockSaved.length).toBe(1);
     expect(mockSaved[0].botMetadata.displayName).toBe('Helper (Default)');
@@ -587,6 +617,7 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     await AgentIdentityService.getOrCreateAgentUser('helper', {
       instanceId: 'lab',
       displayName: 'Helper',
+      ...inPod(),
     });
     expect(mockSaved.length).toBe(1);
     expect(mockSaved[0].botMetadata.displayName).toBe('Helper (Lab)');
@@ -701,6 +732,7 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     await AgentIdentityService.getOrCreateAgentUser('codex', {
       instanceId: 'cody-bot',
       displayName: 'Cody',
+      ...inPod(),
     });
     expect(mockSaved[0].botMetadata.displayName).toBe('Cody (Cody-Bot)');
   });
@@ -718,7 +750,9 @@ describe('parenthetical display-name suffix scan', () => {
   ])('$label keeps suffix recognition semantics', async ({ name, suffix }) => {
     reset();
     mockPeers = [{ _id: 'peer', botMetadata: { displayName: name.trim(), instanceId: 'a' } }];
-    await AgentIdentityService.getOrCreateAgentUser('openclaw', { instanceId: 'probe-instance', displayName: name });
+    await AgentIdentityService.getOrCreateAgentUser('openclaw', {
+      instanceId: 'probe-instance', displayName: name, ...inPod(),
+    });
     expect(mockSaved[0].botMetadata.displayName).toBe(suffix ? name.trim() : `${name.trim()} (Probe-Instance)`);
   });
 });

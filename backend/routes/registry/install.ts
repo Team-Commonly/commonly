@@ -936,6 +936,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       }
       agentUser = await AgentIdentityService.getOrCreateAgentUser(agent.agentName, {
         instanceId: normalizedInstanceId,
+        podId: pod._id,
         ...(agent.ephemeral ? { ownerUserId: String(userId) } : {}),
         ...(explicitDisplayName ? { displayName: explicitDisplayName } : {}),
         ...(explicitDescription ? { description: explicitDescription } : {}),

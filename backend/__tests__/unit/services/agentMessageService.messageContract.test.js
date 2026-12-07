@@ -138,6 +138,16 @@ describe('message contract on an agent post', () => {
     agentName: 'sprint-review', instanceId: 'default', podId: POD, content: 'Fixed the redirect.', ...extra,
   });
 
+  // F730: an identity this post creates is labelled with the pod it posts
+  // into in view, so a same-labelled agent already there tells them apart.
+  it('names the pod it posts into when it looks up or creates the identity', async () => {
+    await post();
+    expect(AgentIdentityService.getOrCreateAgentUser).toHaveBeenCalledWith(
+      'sprint-review',
+      expect.objectContaining({ instanceId: 'default', podId: POD }),
+    );
+  });
+
   it('hands the normalized summary and kind to the store and the broadcast', async () => {
     PGMessage.create.mockResolvedValue({
       id: '57602',

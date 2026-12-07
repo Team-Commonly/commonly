@@ -351,6 +351,18 @@ const routedMentionHandle = (
  * pod's agents or the curated aliases already answer to it: routing gives
  * those to the agent (see enqueueMentions' humanMentionHandles).
  */
+/**
+ * Every key in a pod's mention map that reaches this install (F730). The map's
+ * display slug comes from the install's own label, which can differ from the
+ * label the pod shows (a suffixed identity on an unsuffixed install), so the
+ * composer keeps the handle it would show only when it is one of these.
+ */
+const routedMentionKeys = (map: Map<string, MentionTarget>, target: MentionTarget): string[] => (
+  [...map.entries()]
+    .filter(([key, routed]) => MENTIONABLE_HANDLE.test(key) && sameTarget(routed, target))
+    .map(([key]) => key)
+);
+
 const mentionHandleForUser = (
   map: Map<string, MentionTarget>,
   user: { username?: unknown; isBot?: unknown; botMetadata?: { agentName?: unknown; instanceId?: unknown } } | null,
@@ -3214,6 +3226,7 @@ export {
   // legacy aliases and profile display names) as the delivery path.
   buildMentionMap,
   routedMentionHandle,
+  routedMentionKeys,
   mentionHandleForUser,
   loadPodMentionMap,
   // Exported for the escaping test: the property that matters — a metacharacter

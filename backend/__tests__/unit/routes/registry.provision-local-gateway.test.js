@@ -85,6 +85,10 @@ describe('moltbot provision with the runtime retired', () => {
     AgentIdentityService.getAgentTypeConfig.mockReturnValueOnce({ runtime });
     const res = await provision();
     expect(res.body.code).not.toBe('runtime_retired');
-    expect(AgentIdentityService.getOrCreateAgentUser).toHaveBeenCalled();
+    // F730: the identity is labelled with the pod it is provisioned into in view.
+    expect(AgentIdentityService.getOrCreateAgentUser).toHaveBeenCalledWith(
+      'openclaw',
+      expect.objectContaining({ podId: 'pod-1' }),
+    );
   });
 });
