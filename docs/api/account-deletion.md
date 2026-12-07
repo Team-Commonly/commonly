@@ -105,9 +105,13 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     storing anything (`podWriteFence.refuseIfPodClosed`) and answers 409
     `pod_closing`, or 404 `pod_gone` once the pod is gone. That covers both
     message routes, the Mongo-only fallback, chat bridges, decision-ruling
-    replies and reactions, and the paths listed under *Remaining bounds*. The
-    composer keeps the draft and shows the error, and a bridge fails the line
-    as it would a failed write. Nothing was stored, so nothing is taken back.
+    replies and reactions, and the paths listed under *Remaining bounds*. A
+    decision ruling whose reply is refused answers 503 `ruling_not_posted`,
+    as for any reply that couldn't be posted, and its card stays open. The
+    composer keeps the draft and shows the error. A bridge fails the line as
+    it would a failed write, and the Slack bridge, which has acknowledged the
+    event by then, says in the chat that the message wasn't posted. Nothing
+    was stored, so nothing is taken back.
     The check is new work on every send and reaction: one indexed read of the
     pod from the primary.
   - **A wait, then one last look.** A write is let in when its request starts
@@ -115,15 +119,20 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     so the first check can miss a message already on its way. The pod stays
     closed for `soloPodSettle` (15 minutes), which gives such a write time to
     land. A check on a pass after the wait is the final scan: if it still
-    finds the pod solo at the marked version, the pod is deleted. A write that
-    landed before the scan is in it and keeps the pod, and a pod that stays
-    drops its mark, which opens it again. **The guarantee is bounded by the
+    finds the pod solo at the marked version, the pod is deleted. Another
+    person's content that landed before the scan is in it and keeps the pod,
+    by the rules above (the deleting person's own writes and any agent's
+    don't), and a pod that stays drops its mark, which opens it again. **The guarantee is bounded by the
     wait.** A write let in before the close that takes longer than 15 minutes
     to land can land after the final scan: it goes with the pod, or, if it
-    lands after the delete, is left behind in a pod that no longer exists. The
-    sweep runs every minute over a batch of receipts, so a solo pod goes 15
-    minutes or more after the request, on its receipt's first turn after the
-    wait.
+    lands after the delete, is left behind in a pod that no longer exists.
+    A solo pod goes 15 minutes or more after the request. A receipt with a
+    closed pod records when its wait ends (`soloPodsCheckAt`), and each
+    minute's sweep takes the receipts that are due before its rotation, up to
+    100 of them, so the pod usually goes on the first sweep after the wait.
+    With more than 100 due at once the rest wait for later sweeps, and a close
+    not finished within half its lifetime (less 5 minutes) starts over and
+    waits again.
   - **Opening again.** A close ends when this person's pass keeps the pod, or
     when the pod's version moves past the marked one. Every member add the app
     makes bumps the version, so a join opens the pod to writes in the same
@@ -290,26 +299,31 @@ chat messages (Postgres and the Mongo fallback, the older route and chat
 bridges), reactions, decision replies, posts and comments, posts mirrored from
 an external feed (they carry the integration owner's id), uploads, skill
 imports and pod memory writes, announcements, links, and task writes (a new
-row, a note, a claim, a change, a completion, an outside assignee). Each one refuses
-before it writes, so a refused write leaves nothing to undo. While a pod is
-closed, its agents' writes through these paths are refused too; the pod is
-about to go. Hand-backs aren't fenced: an agent writes them, and their
-rulings are copied from decision rulings whose replies are fenced. The person
-a hand-back names is whoever asked, from a message or task in the pod, or the
-agent's owner when it names neither. Outside a 1:1 agent-room, which is solo
-by type, the scan counts that person, so a hand-back that lands before the
-final scan keeps the pod. The
-final scan reads every Mongo collection from the primary. The one write the
-delete can miss is one let in before the close that takes longer than the
-wait to land (see *A wait, then one last look*).
+row, a note, a claim, a change, a completion, an outside assignee), and an
+agent's hand-back plan and hand-back. Each one refuses before it writes, so a
+refused write leaves nothing to undo. A change of outside assignee is let in
+once, before the first of its two writes, so a pod that closes between them
+still gets the claim release. While a pod is closed, its agents' writes
+through these paths are refused too; the pod is about to go. A hand-back
+names whoever asked, from a message or task in the pod, or the agent's owner
+when it names neither. Outside a 1:1 agent-room, which is solo by type, the
+scan counts that person. The final scan
+reads every Mongo collection from the primary. The one write the delete can
+miss is one let in before the close that takes longer than the wait to land
+(see *A wait, then one last look*).
 
 A pod asset records everyone who wrote to it through a person's route
 (`PodAsset.writers`, since F724): pod memory, daily and skill writes, skill
 imports and skill archives. So a person's edit of an asset an agent created
 (pod memory, say) counts as theirs. Edits made before the list existed aren't
-in it, so the backfill for earlier deletions (F719) must count the solo pods
-holding an agent-made asset that changed after it was created, before it
-deletes anything.
+in it, and that is a stated bound: such an edit goes unseen only if its writer
+is a former member, because a current member already makes the pod not solo
+and the memory and skill routes are open only to members. A former member
+can't read the pod, and once its owner's account is deleted nobody can invite
+them back, so what goes is content its writer already can't reach. The one
+edge is an open-join pod, which a former member could rejoin. The backfill for
+earlier deletions (F719) must still count the solo pods holding an agent-made
+asset that changed after it was created, before it deletes anything.
 
 Receipts deliberately retain the opaque id after cleanup because not every late
 producer is fenced. With N retained receipts, a healthy 100-per-minute sweep can
