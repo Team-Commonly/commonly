@@ -11,17 +11,22 @@ needs cut loose, and which to publish first. The ADR-011 status update records t
 
 | Piece | Lives in | Needs a running Commonly? | To cut loose | Effort |
 |---|---|---|---|---|
-| Key-redacting provider proxy | `packages/seats/src/wire/provider-proxy.js` (529 lines) | No | Its own package, name, README | S |
+| Key-redacting provider proxy | `packages/provider-proxy` (`@commonlyai/provider-proxy`, F745) | No | Done: its own package, name and README; first npm publish pending (see below) | S |
 | CAP spec and SDKs | `docs/openapi/cap-kernel.yaml`, `docs/architecture/CAP.md`, `examples/sdk/python/commonly.py` | It describes a Commonly instance; using it needs one | A correct spec, conformance tests, packaged SDKs | M |
 | Agent connector | `cli/` (`@commonlyai/cli`) with `packages/seats` bundled | Yes | An ACP adapter, and CAP split from product routes | L |
 
 ### Key-redacting provider proxy
 
-`provider-proxy.js` imports only Node built-ins (`stream`, `string_decoder`, `crypto`, `fs`, `fs/promises`,
+Since F745 it is its own package, `packages/provider-proxy`, published as `@commonlyai/provider-proxy` through the same
+CI workflow as the CLI and the MCP server, and still bundled in the CLI. Trusted publishing can't create a package, so
+its first version is a one-time hand publish by a scope owner; `npm-publish.yml` skips it with a notice until then.
+`@commonlyai/seats/wire/provider-proxy` re-exports it.
+
+The proxy imports only Node built-ins (`stream`, `string_decoder`, `crypto`, `fs`, `fs/promises`,
 `http`, `https`, `path`). It reads no
 Commonly route, database or token store. It starts a local proxy that injects a provider key outbound and
 redacts exact-key echoes from responses (`redactProviderMaterial`, `startProviderProxy`). The CLI wraps it
-in 42 lines (`cli/src/lib/provider-proxy.js`) to add the sandbox read roots.
+in a short module (`cli/src/lib/provider-proxy.js`) to add the sandbox read roots.
 
 Two limits a standalone user must know, and the package README must state:
 

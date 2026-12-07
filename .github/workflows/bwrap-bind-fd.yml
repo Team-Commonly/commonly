@@ -12,6 +12,7 @@ on:
       - 'cli/src/lib/sandbox/**'
       - 'cli/src/lib/adapters/claude.js'
       - 'packages/seats/**'   # copied in: cli depends on file:../packages/seats
+      - 'packages/provider-proxy/**'   # copied in too: cli depends on it, and seats imports it by sibling path
       - 'cli/__tests__/bwrap.bind-fd.smoke.test.mjs'
       - 'cli/__tests__/bind-fd.test.mjs'
       - '.github/workflows/bwrap-bind-fd.yml'
@@ -36,7 +37,7 @@ jobs:
               bwrap --version
               mkdir -p /work/packages
               cp -R /source/cli /work/
-              cp -R /source/packages/seats /work/packages/
+              cp -R /source/packages/seats /source/packages/provider-proxy /work/packages/
               rm -rf /work/cli/node_modules
               npm ci --prefix /work/cli --silent
               chown -R node:node /work

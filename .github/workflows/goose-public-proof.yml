@@ -15,6 +15,7 @@ on:
       - 'cli/src/lib/declared-mcp-guard.js'
       - 'cli/src/lib/sandbox/**'
       - 'cli/src/lib/provider-proxy.js'
+      - 'packages/provider-proxy/**'
       - 'cli/src/lib/upstream-refusal.js'
       - 'cli/src/lib/mcp*.js'
       - 'cli/src/lib/mcp-warm-child.mjs'
@@ -101,8 +102,8 @@ jobs:
               apt-get install -y -qq bubblewrap curl >/dev/null
               mkdir -p /work/tools /work/packages
               cp -R /source/cli /source/commonly-mcp /work/
-              # cli links file:../packages/seats, so npm ci needs the link target.
-              cp -R /source/packages/seats /work/packages/
+              # cli links file:../packages/seats and file:../packages/provider-proxy, so npm ci needs both link targets.
+              cp -R /source/packages/seats /source/packages/provider-proxy /work/packages/
               rm -rf /work/cli/node_modules /work/commonly-mcp/node_modules
               npm ci --prefix /work/cli --ignore-scripts --silent
               npm ci --prefix /work/commonly-mcp --ignore-scripts --silent

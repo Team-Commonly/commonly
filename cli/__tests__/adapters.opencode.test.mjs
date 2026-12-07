@@ -771,6 +771,8 @@ describe('opencode external provider config', () => {
         provider: { baseURL: `http://127.0.0.1:${upstreamPort}/v1` },
         keyFile,
         tokenFile: proxyTokenFile,
+        // As the adapter starts it: the package's own default label is neutral.
+        adapterLabel: 'OpenCode',
       });
       const proxyToken = readFileSync(proxyTokenFile, 'utf8');
       const stderrWrite = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
