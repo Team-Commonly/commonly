@@ -598,6 +598,52 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(await transferStatus(offered.id)).toBe('accepting');
     });
 
+    test('the last owner\'s computer can\'t mint a key while the handover runs, and one minted in flight ends with it', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      const grants = require('../../services/roomGrantService');
+      const realEndGrants = grants.endOwnerGrantsToAgent;
+      let mint;
+      let inFlight;
+      // Between the key revoke and the owner moving, the agent is still Ana's.
+      jest.spyOn(grants, 'endOwnerGrantsToAgent').mockImplementationOnce(async (...args) => {
+        mint = await request(app).post('/api/agent-binding/runtime-token')
+          .set('Authorization', `Bearer ${seat.daemon}`).send({ agentName: 'claude', instanceId: 'default' });
+        // A mint that checked the binding before it was released lands now.
+        inFlight = await AgentCredential.create({
+          tokenHash: hash(`cm_agent_${'f'.repeat(40)}`), kind: 'runtime',
+          ownerUserId: ana._id, agentUserId: seat.bot._id, scopes: ['agent:runtime'],
+        });
+        return realEndGrants(...args);
+      });
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+      // The binding was released before the revoke, so her daemon is refused.
+      expect(mint.status).toBe(409);
+      expect((await AgentCredential.findById(inFlight._id).lean()).status).toBe('revoked');
+      expect(await AgentCredential.countDocuments({ agentUserId: seat.bot._id, kind: 'runtime', status: 'active' })).toBe(0);
+    });
+
+    test('a run that finds another run already moved the owner carries on, with no second accept audit', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      const grants = require('../../services/roomGrantService');
+      const realEndGrants = grants.endOwnerGrantsToAgent;
+      jest.spyOn(grants, 'endOwnerGrantsToAgent').mockImplementationOnce(async (...args) => {
+        const ended = await realEndGrants(...args);
+        // Another run of this accept, past its lease, finishes meanwhile (its
+        // own accept audit isn't part of this test).
+        await User.updateOne({ _id: seat.bot._id }, { $set: { 'botMetadata.ownerUserId': ben._id } });
+        await transferRepo.transition(offered.id, ['accepting'], 'accepted');
+        return ended;
+      });
+      const res = await post(ben, `/${offered.id}/accept`);
+      expect(res.status).toBe(200);
+      expect(await transferStatus(offered.id)).toBe('accepted');
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ben._id));
+      expect(await AuditLog.countDocuments({ target: offered.id, action: { $in: ['ownership.transfer.accept', 'ownership.transfer.cancel'] } })).toBe(0);
+      expect(await AttentionItem.countDocuments({ 'source.type': 'ownership_transfer', status: 'open' })).toBe(0);
+    });
+
     test('an offer whose row and undo both fail waits for the sweep, which writes the row', async () => {
       const { ana, ben, seat } = await scene();
       const noRow = jest.spyOn(attentionItemService, 'recordOwnershipOffer').mockRejectedValueOnce(new Error('queue down'));

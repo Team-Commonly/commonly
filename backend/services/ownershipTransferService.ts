@@ -79,6 +79,11 @@ type Transfer = OwnershipTransferRecord;
 const { agentTargetKey, podTargetKey } = transfers;
 
 /** How long an accepting run holds its record before another may carry it on. */
+/** The computer binding a handover clears (see the header). */
+const RELEASED_BINDING = {
+  'botMetadata.machineId': null, 'botMetadata.requestedMachineId': null, removedMachine: null, lastTurn: null,
+} as const;
+
 export const ACCEPT_LEASE_MS = 2 * 60 * 1000;
 /** How long an offer may go without its Activity row before the sweep steps in. */
 export const NOTICE_GRACE_MS = 2 * 60 * 1000;
@@ -560,6 +565,11 @@ const acceptAgent = async (transfer: Transfer) => {
     // The last owner's access ends before the owner moves, so a step that
     // fails never leaves their runtime able to act for an agent that is
     // already someone else's. A failure here leaves the owner where it was.
+    // The binding goes first: the runtime-token mint refuses an agent that
+    // isn't bound to the asking computer, so the last owner's daemon can't
+    // mint a fresh token after the revoke below. The BYO binding never moves
+    // (see the header).
+    await User.updateOne({ _id: bot._id }, { $set: RELEASED_BINDING });
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
     await require('../routes/registry/tokens').revokeEveryIdentityToken(String(transfer.agentName), String(transfer.instanceId));
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
@@ -570,14 +580,9 @@ const acceptAgent = async (transfer: Transfer) => {
       { _id: { $in: podRows.map((row) => row._id) }, $or: HOLDS_OWNER_RUNTIME_SECRET },
       { $unset: OWNER_RUNTIME_SECRETS },
     )).modifiedCount : 0;
-    // The BYO binding never moves (see the header).
-    await User.updateOne({ _id: bot._id }, {
-      $set: {
-        'botMetadata.machineId': null, 'botMetadata.requestedMachineId': null, removedMachine: null, lastTurn: null,
-      },
-    });
     // The owner on record moves, compare-and-set, so an accept racing another
-    // change of owner moves it once.
+    // change of owner moves it once. It clears the binding again, in case the
+    // last owner bound a computer while the steps above ran.
     const movedNow = await User.updateOne(
       {
         _id: bot._id,
@@ -586,10 +591,29 @@ const acceptAgent = async (transfer: Transfer) => {
           ...(bot.botMetadata?.ownerUserId ? [] : [{ 'botMetadata.ownerUserId': { $in: [null] } }]),
         ],
       },
-      { $set: { 'botMetadata.ownerUserId': to } },
+      { $set: { 'botMetadata.ownerUserId': to, ...RELEASED_BINDING } },
     );
-    if (!movedNow.modifiedCount) return fail(409, 'owner_changed', 'The agent\'s owner changed since this was offered');
+    if (!movedNow.modifiedCount) {
+      // Another run of this accept may have moved it first (a run that
+      // outlived its lease): then it is the recipient's, and this run carries on.
+      const now = await User.findById(bot._id).select('botMetadata.ownerUserId').lean();
+      if (!sameId(now?.botMetadata?.ownerUserId, to)) {
+        return fail(409, 'owner_changed', 'The agent\'s owner changed since this was offered');
+      }
+    }
     fenced = { grantsEnded, configCleared, bindingReleased: true };
+  }
+  // A token the last owner's computer was minting while the steps above ran
+  // (it read the agent as still theirs) would outlive the handover. Every
+  // runtime credential the last owner holds for this agent ends here, on a
+  // rerun too; one the new owner made is theirs and stays.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const lateCredentials = await require('../models/AgentCredential').find({
+    agentUserId: bot._id, kind: 'runtime', status: 'active', ownerUserId: from,
+  }).select('tokenHash').lean();
+  for (const credential of lateCredentials as Array<{ tokenHash: string }>) {
+    // eslint-disable-next-line no-await-in-loop, @typescript-eslint/no-require-imports, global-require
+    await require('../routes/registry/tokens').revokeRuntimeTokenEverywhere(credential.tokenHash);
   }
   // From here the agent is the recipient's.
   const ownRows = podRows.filter((row) => sameId(row.installedBy, from)).map((row) => row._id);
@@ -729,7 +753,9 @@ const carryOut = async (transfer: Transfer, actorId: unknown) => {
   }
   const done = await transfers.transition(transfer.id, ['accepting'], 'accepted');
   await resolveOfferRow(transfer);
-  await audit('accept', transfer, actorId, result);
+  // A run that finds it already accepted (another run finished first) adds no
+  // second accept audit.
+  if (done) await audit('accept', transfer, actorId, result);
   return { transfer: (await viewsOf([done || transfer]))[0], ...result };
 };
 

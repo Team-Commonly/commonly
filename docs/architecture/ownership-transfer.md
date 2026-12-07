@@ -98,6 +98,12 @@ refused with `not_member`.
    else installed it, and the recipient is in every pod it's in. A refusal
    here cancels the offer, and nothing has moved.
 3. The old owner's access ends, before the owner moves:
+   - the computer binding is cleared first (`machineId`, `requestedMachineId`,
+     `removedMachine`, `lastTurn`). The runtime-token mint refuses an agent
+     that isn't bound to the asking computer, so the old owner's daemon can't
+     mint a new token after the revoke. An agent that ran on the old owner's
+     computer is offline until the new owner connects it from theirs. A
+     native or hosted agent keeps running in-process;
    - every runtime credential for the identity is revoked;
    - the old owner's connector grants to it end (`RoomGrant` reason
      `ownership_transferred`);
@@ -106,13 +112,15 @@ refused with `not_member`.
      `skillEnv`. Webhook delivery only checks for an active row with a
      `webhookUrl`, so without this the old owner's endpoint would keep
      receiving pod events, and the new owner, as installer, would be shown its
-     URL;
-   - the computer binding is cleared (`machineId`, `requestedMachineId`,
-     `removedMachine`, `lastTurn`). An agent that ran on the old owner's
-     computer is offline until the new owner connects it from theirs. A native
-     or hosted agent keeps running in-process.
-4. The owner moves with a compare-and-set on `botMetadata.ownerUserId`. If the
-   owner changed since the offer, it is cancelled.
+     URL.
+4. The owner moves with a compare-and-set on `botMetadata.ownerUserId`, which
+   clears the binding again in case the old owner bound a computer meanwhile.
+   If the owner changed since the offer, it is cancelled, unless another run
+   of this accept already moved it to the recipient; then this run carries on.
+   After the move, on every run, any runtime credential the old owner still
+   holds for the agent is revoked: a mint that checked the binding before it
+   was cleared can land after the revoke above. A credential the new owner
+   made is theirs and stays.
 5. The old owner's non-DM installation rows get `installedBy` set to the new
    owner. A hosted agent's turns and caps then count against the new owner.
 6. The agent's DMs. Every DM row loses the old owner's endpoint and keys too.
@@ -149,8 +157,9 @@ does the hourly job otherwise. A run holds the record for at most 2 minutes
 before another may take it over. While a record is accepting, Decline and
 Take it back answer `accept_in_progress`: the recipient has said yes. Every
 step can run again. Once the owner has
-moved, steps 2 to 4 are skipped, so a rerun never cuts off a computer the new
-owner has connected since. A failure before step 4 leaves the agent with its
+moved, steps 2 and 3 and the move itself are skipped, so a rerun never cuts off
+a computer the new owner has connected since; it still revokes the old owner's
+late credentials. A failure before step 4 leaves the agent with its
 old owner, with part of their access already ended: if the handover is then
 cancelled, they reconnect it. Because the accepting record holds the agent, a
 second handover can't start in between and end a room the first recipient
@@ -190,6 +199,14 @@ credentials.
   touches a listing.
 - Installation rows that account deletion already paused stay paused after a
   handover; the new owner reinstalls in those pods.
+- An accept that fails on every run keeps its record accepting: it holds the
+  agent, Decline and Take it back answer `accept_in_progress`, and the hourly
+  job retries it. There is no expiry or admin path to end a stuck accept yet.
+- While an accept is stalled, the owner's view still reads as waiting for the
+  recipient to accept; Take it back explains.
+- A run that outlives its 2-minute lease can overlap another run of the same
+  accept. The owner still moves once, but the late run's fence can revoke a
+  credential the new owner made in between.
 - A DM that ends with a handover stays ended: its person keeps the history,
   and Talk to opens a new room with the agent.
 - The agent's memory goes to the new owner, including anything it kept from
