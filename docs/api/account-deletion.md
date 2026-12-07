@@ -137,7 +137,10 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     deadline, moved 5 minutes on if it had expired, so it queues behind the
     ones that came due since. When one pod failed and another is still
     waiting, the pass writes the waiting pod's deadline before it throws, so
-    the receipt comes back at that deadline rather than 5 minutes on. With more than 50 due at once the rest wait for
+    the receipt comes back at that deadline rather than 5 minutes on. If that
+    deadline has already passed when the sweep handles the failure (the wait
+    ended while the pass worked on the other pods), it moves 5 minutes on like
+    any expired one. With more than 50 due at once the rest wait for
     later sweeps, and a close not finished within half its lifetime (less 5
     minutes) starts over and waits again.
   - **Opening again.** A close ends when this person's pass keeps the pod, or
@@ -328,10 +331,12 @@ imports and skill archives. So a person's edit of an asset an agent created
 in it, and that is a stated bound: such an edit goes unseen only if its writer
 is a former member, because a current member already makes the pod not solo
 and the memory and skill routes are open only to members. A former member
-can't read the pod. While the pod is closing it makes no new invites, and a
-redemption that reaches the closed-pod check after the close is refused, old
-links included (409 `pod_closing`), so what goes is content its writer already
-can't reach. A redemption that passed the check just before the close can
+can't read the pod. While the pod is closing it makes no new invites. The
+invite route checks once, before it creates the link, so a request that passed
+that check just before the close can still create a link just after it.
+Redeeming any link reaches the fence: a redemption that reaches the closed-pod
+check after the close is refused, new and old links alike (409 `pod_closing`),
+so what goes is content its writer already can't reach. A redemption that passed the check just before the close can
 still finish its claim and join. A join opens a closing pod again, and four
 edges remain where a former member could rejoin:
 
