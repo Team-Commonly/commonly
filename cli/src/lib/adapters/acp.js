@@ -78,14 +78,16 @@ const CLIENT_CAPABILITIES = Object.freeze({
   terminal: false,
   auth: { terminal: false },
 });
-const ACP_KEYS = new Set(['command', 'passEnv']);
+const ACP_KEYS = new Set(['command', 'passEnv', 'secretEnv']);
 // The same allowlist the goose, dsh and pi adapters start from. HOME is added
 // for a private seat: an ACP agent signs in through its own login, which lives
 // in the operator's home.
 const SAFE_ENV = /^(?:PATH|LANG|LC_[A-Z_]+|TERM|USER|LOGNAME|NO_COLOR|CI|SSL_CERT_FILE|SSL_CERT_DIR)$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // A passEnv name that says it holds a secret, as a whole `_` segment, so
-// TOKENIZER_PATH or KEYBOARD_LAYOUT are ordinary settings.
+// TOKENIZER_PATH or KEYBOARD_LAYOUT are ordinary settings. A secret under
+// any other name (DB_AUTH, say) is listed in secretEnv instead: passed the
+// same way, and always treated as a secret.
 const SECRET_ENV_NAME = /(?:^|_)(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)/i;
 const MCP_ENV_ALLOWED = new Set(['COMMONLY_TOKEN_FILE', 'COMMONLY_API_URL', 'COMMONLY_INSTANCE_URL']);
 const PLACEHOLDER_RE = /\$\{(COMMONLY_[A-Z_]+)\}/g;
@@ -109,7 +111,7 @@ export const validateAcpSpec = (spec) => {
   for (const key of Object.keys(spec)) {
     if (!ACP_KEYS.has(key)) throw new Error(`acp adapter: unknown acp key ${JSON.stringify(clamp(key))} (allowed: ${[...ACP_KEYS].join(', ')})`);
   }
-  const { command, passEnv } = spec;
+  const { command, passEnv, secretEnv } = spec;
   if (!Array.isArray(command) || command.length === 0 || command.length > MAX_ARGV) {
     throw new Error('acp adapter: environment.acp.command must be a non-empty array of strings (the agent\'s argv)');
   }
@@ -122,15 +124,19 @@ export const validateAcpSpec = (spec) => {
   if (!isAbsolute(program) && /[\\/]/.test(program)) {
     throw new Error('acp adapter: environment.acp.command[0] must be an absolute path or a bare name on PATH');
   }
-  if (passEnv !== undefined) {
-    if (!Array.isArray(passEnv) || !passEnv.every((name) => typeof name === 'string' && ENV_NAME.test(name))) {
-      throw new Error('acp adapter: environment.acp.passEnv must be a list of environment variable names');
-    }
-    if (passEnv.some((name) => name.startsWith('COMMONLY_'))) {
-      throw new Error('acp adapter: environment.acp.passEnv cannot carry COMMONLY_ variables; the seat credential arrives by file');
-    }
+  return { command: [...command], passEnv: envNames(passEnv, 'passEnv'), secretEnv: envNames(secretEnv, 'secretEnv') };
+};
+
+// A passEnv or secretEnv list, checked: names only, and never a COMMONLY_ one.
+const envNames = (list, key) => {
+  if (list === undefined) return [];
+  if (!Array.isArray(list) || !list.every((name) => typeof name === 'string' && ENV_NAME.test(name))) {
+    throw new Error(`acp adapter: environment.acp.${key} must be a list of environment variable names`);
   }
-  return { command: [...command], passEnv: passEnv ? [...passEnv] : [] };
+  if (list.some((name) => name.startsWith('COMMONLY_'))) {
+    throw new Error(`acp adapter: environment.acp.${key} cannot carry COMMONLY_ variables; the seat credential arrives by file`);
+  }
+  return [...list];
 };
 
 const resolveProgram = (program, pathValue) => (isAbsolute(program) ? program : resolveOnPath(program, pathValue));
@@ -444,15 +450,17 @@ export default {
       throw new Error('acp adapter: the seat workspace must be an absolute path');
     }
     const sourceEnv = ctx.env || process.env;
-    // passEnv values come straight from this environment, so no grant check
-    // has seen them. A secret shorter than the scrub's floor could reach a
-    // reply whole, so the turn is refused before the agent starts rather
-    // than pass it. Ordinary settings pass whatever their length.
-    const shortSecret = spec.passEnv.find((name) => SECRET_ENV_NAME.test(name)
+    // passEnv and secretEnv values come straight from this environment, so
+    // no grant check has seen them. A secret shorter than the scrub's floor
+    // could reach a reply whole, so the turn is refused before the agent
+    // starts rather than pass it. A secret is any secretEnv entry, or a
+    // passEnv name that says it is one; other settings pass at any length.
+    const passed = [...spec.passEnv, ...spec.secretEnv];
+    const shortSecret = passed.find((name) => (spec.secretEnv.includes(name) || SECRET_ENV_NAME.test(name))
       && typeof sourceEnv[name] === 'string' && sourceEnv[name].length > 0
       && sourceEnv[name].length < MIN_CREDENTIAL_LENGTH);
     if (shortSecret) {
-      throw new Error(`acp adapter: environment.acp.passEnv ${shortSecret} looks like a secret but holds under ${MIN_CREDENTIAL_LENGTH} characters, too short to scrub from replies; the agent was not started`);
+      throw new Error(`acp adapter: the passed-through secret ${shortSecret} holds under ${MIN_CREDENTIAL_LENGTH} characters, too short to scrub from replies; the agent was not started`);
     }
     const program = resolveProgram(spec.command[0], sourceEnv.PATH);
     if (!program) throw new Error(`acp adapter: ${clamp(spec.command[0])} is not on PATH`);
@@ -462,7 +470,7 @@ export default {
     // eslint-disable-next-line no-console
     const warn = (text) => console.warn(text);
     const log = typeof ctx._log === 'function' ? ctx._log : () => {};
-    const credentials = spawnCredentials(ctx, spec.passEnv);
+    const credentials = spawnCredentials(ctx, passed);
     const model = ctx.environment?.model;
     const modelKey = `${ctx.instanceUrl || ''}\0${ctx.agentName || ''}`;
     if (typeof model === 'string' && model.trim() && !warnedModel.has(modelKey)) {
@@ -487,7 +495,7 @@ export default {
       });
       const env = Object.fromEntries(Object.entries(sourceEnv).filter(([name]) => SAFE_ENV.test(name)));
       if (sourceEnv.HOME) env.HOME = sourceEnv.HOME;
-      for (const name of spec.passEnv) if (sourceEnv[name] !== undefined) env[name] = sourceEnv[name];
+      for (const name of passed) if (sourceEnv[name] !== undefined) env[name] = sourceEnv[name];
       withholdRuntimeCredential(env, { credentialFile: credential?.path || null });
       // Whatever the agent starts carries this turn's marker however it
       // detaches, so what is still running once the agent is gone is

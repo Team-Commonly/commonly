@@ -66,6 +66,8 @@ const runPrompt = async (id, params) => {
   }
   for (const step of scenario.steps || []) {
     if (step.chunk !== undefined) update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: step.chunk } });
+    // Replies with the named variable as the agent received it ('' if unset).
+    else if (step.envEcho !== undefined) update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: process.env[step.envEcho] || '' } });
     else if (step.thought !== undefined) update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: step.thought } });
     else if (step.update) update(sessionId, step.update);
     else if (step.permission) {

@@ -169,6 +169,8 @@ describe('acp adapter: registry and environment', () => {
     [{ acp: { command: ['./bin/gemini'] } }, /absolute path or a bare name/],
     [{ acp: {} }, /non-empty array/],
     [{ acp: { command: ['gemini'], passEnv: ['COMMONLY_AGENT_TOKEN'] } }, /passEnv/],
+    [{ acp: { command: ['gemini'], secretEnv: ['COMMONLY_AGENT_TOKEN'] } }, /secretEnv cannot carry COMMONLY_/],
+    [{ acp: { command: ['gemini'], secretEnv: 'DB_AUTH' } }, /secretEnv must be a list/],
     [{ acp: { command: ['gemini'], extra: 1 } }, /unknown acp key/],
   ])('validateEnvironment refuses %p', async (environment, message) => {
     await expect(acp.validateEnvironment(environment, root)).rejects.toThrow(message);
@@ -196,15 +198,21 @@ describe('acp adapter: registry and environment', () => {
   // refused, naming the variable and never its value.
   test('a passed-through secret too short to scrub is refused before anything spawns', async () => {
     const spawnImpl = jest.fn();
-    for (const name of ['FAKE_API_TOKEN', 'DB_PASSWORD', 'OPENAI_API_KEY', 'apikey', 'MY_SECRET_VALUE']) {
+    // DB_AUTH says nothing about a secret, so it counts as one only when
+    // listed in secretEnv.
+    const cases = [
+      ...['FAKE_API_TOKEN', 'DB_PASSWORD', 'OPENAI_API_KEY', 'apikey', 'MY_SECRET_VALUE'].map((name) => [name, { passEnv: [name] }]),
+      ['DB_AUTH', { secretEnv: ['DB_AUTH'] }],
+    ];
+    for (const [name, lists] of cases) {
       const failure = await acp.spawn('hi', {
         cwd: root,
         runtimeToken: TOKEN,
         env: { PATH: process.env.PATH, HOME: root, [name]: 'hunter2' },
-        environment: { acp: { command: [process.execPath, FAKE], passEnv: [name] } },
+        environment: { acp: { command: [process.execPath, FAKE], ...lists } },
         _spawnImpl: spawnImpl,
       }).then(() => null, (err) => err);
-      expect(failure?.message).toBe(`acp adapter: environment.acp.passEnv ${name} looks like a secret but holds under 8 characters, too short to scrub from replies; the agent was not started`);
+      expect(failure?.message).toBe(`acp adapter: the passed-through secret ${name} holds under 8 characters, too short to scrub from replies; the agent was not started`);
       expect(failure.message).not.toContain('hunter2');
     }
     expect(spawnImpl).not.toHaveBeenCalled();
@@ -592,6 +600,20 @@ describe('acp adapter: a turn', () => {
     });
     expect(turn.failure).toBeUndefined();
     expect(turn.result.text).toBe('ok');
+    expectNoLeftovers(turn);
+  });
+
+  test('a secretEnv value reaches the agent and is scrubbed from its reply', async () => {
+    const secret = 'db-auth-value-long-enough';
+    const turn = await runTurn({ steps: [{ envEcho: 'DB_AUTH' }, { chunk: ` auth ${secret}` }, { stop: 'end_turn' }] }, {
+      env: { PATH: process.env.PATH, HOME: root, DB_AUTH: secret },
+      environment: {
+        acp: { command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')], secretEnv: ['DB_AUTH'] },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure).toBeUndefined();
+    expect(turn.result.text).toBe('[redacted] auth [redacted]');
     expectNoLeftovers(turn);
   });
 
