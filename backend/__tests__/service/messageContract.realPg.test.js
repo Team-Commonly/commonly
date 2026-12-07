@@ -66,7 +66,7 @@ real('message contract columns on real PostgreSQL', () => {
       '0023_discord_summary_histories.sql', '0024_needs_you_emails.sql', '0025_agent_task_row_wake_states.sql',
       '0026_agent_provider_keys.sql', '0027_hosted_mcp_dcr_registrations.sql',
       '0028_waitlist_requests.sql', '0029_hand_backs.sql', '0030_message_actor.sql',
-      '0031_daemon_setup_codes.sql', '0032_hand_back_overdue.sql']);
+      '0031_daemon_setup_codes.sql', '0032_hand_back_overdue.sql', '0033_agent_installers.sql']);
     expect((await pool.query('SELECT content, summary, kind, receipt FROM messages')).rows)
       .toEqual([{
         content: 'kept', summary: null, kind: null, receipt: null,

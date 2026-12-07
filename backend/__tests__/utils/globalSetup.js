@@ -4,6 +4,38 @@ const { installStreamEnvRedaction } = require('./redactEnv');
 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
+// Tier 1 starts from an empty Postgres, and a suite that never calls
+// setupPgDb still writes through the app's pool (config/db-pg reads PG_*). The
+// server never serves before its boot runner has applied every migration
+// (services/pgBootService.ts), so tier 1 applies them once here, before the
+// first suite of the shard: an install writes the installer ledger (F722,
+// migration 0033) even when it is the shard's first suite.
+const migrateTier1Postgres = async () => {
+  if (!process.env.PG_HOST) return;
+  // eslint-disable-next-line global-require
+  require('ts-node').register({ transpileOnly: true });
+  // eslint-disable-next-line global-require
+  const { runPgMigrations } = require('../../config/run-pg-migrations');
+  // eslint-disable-next-line global-require
+  const { Pool } = require('pg');
+  const pool = new Pool({
+    host: process.env.PG_HOST,
+    port: Number(process.env.PG_PORT || 5432),
+    database: process.env.PG_DATABASE,
+    user: process.env.PG_USER,
+    password: process.env.PG_PASSWORD,
+    ssl: false,
+  });
+  try {
+    await pool.query('CREATE EXTENSION IF NOT EXISTS pgcrypto');
+    const applied = await runPgMigrations(pool);
+    // eslint-disable-next-line no-console
+    console.log(`[globalSetup] tier-1 Postgres migrated (${applied.length} applied)`);
+  } finally {
+    await pool.end();
+  }
+};
+
 // Runs ONCE before any Jest worker spins up (configured via jest.config.js
 // `globalSetup`). Pre-downloads/caches the mongod binary a single time so the
 // per-file MongoMemoryServer.create() calls in parallel workers all reuse the
@@ -38,7 +70,10 @@ module.exports = async () => {
   }
 
   // Integration runs use a real Mongo (MONGO_URI); no in-memory binary needed.
-  if (process.env.INTEGRATION_TEST === 'true') return;
+  if (process.env.INTEGRATION_TEST === 'true') {
+    await migrateTier1Postgres();
+    return;
+  }
 
   // Pin the version + cache dir for this process AND for the child workers,
   // which inherit process.env. This keeps globalSetup and the per-file create()
