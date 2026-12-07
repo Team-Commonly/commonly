@@ -152,6 +152,7 @@ import { prepareMcpBeforeFirstPoll } from '../lib/mcp-first-run.js';
 import { installedCliVersion, startUpdateNotice } from '../lib/update-check.js';
 import { createSeatStop } from '../lib/seat-stop.js';
 import { armForegroundHandoff } from '../lib/seat-handoff.js';
+import { watchDaemonParent } from '../lib/daemon-parent.js';
 import { detectSeatbelt } from '../lib/sandbox/seatbelt.js';
 import { describeUpstreamRefusal } from '../lib/upstream-refusal.js';
 import { createTurnRunner, supervisedRunPolicy } from '../lib/supervised-turn.js';
@@ -7214,6 +7215,16 @@ Docs:
         serving,
         log: (line) => console.log(`\n${stamp()} [${name}] ${line}`),
         stop: () => seatStop.requestStop('daemon-handoff'),
+      });
+      // F738: a daemon that dies without stopping this seat (SIGKILL, OOM)
+      // would leave it running beside the seat its next start begins. It
+      // stops as on SIGTERM, after the current turn.
+      watchDaemonParent({
+        onGone: (daemonPid) => {
+          console.log(`${stamp()} [${name}] the daemon that started this agent (pid ${daemonPid}) has stopped, `
+            + 'so this run stops after the current turn');
+          seatStop.requestStop('SIGTERM');
+        },
       });
     });
 

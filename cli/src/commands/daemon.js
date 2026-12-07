@@ -46,6 +46,7 @@ import {
 } from '../lib/daemon-service.js';
 
 import { daemonLogsDir, daemonSeatLogPath, readLogTail } from '../lib/daemon-logs.js';
+import { seatChildEnv } from '../lib/daemon-parent.js';
 import { watchWindowsLauncher } from '../lib/daemon-service-windows.js';
 import {
   DAEMON_LOCK_EXIT, acquireDaemonLock, daemonLockPath, daemonLockWaitMs,
@@ -872,7 +873,8 @@ Examples:
               stdio: ['ignore', out, out],
               // Windows: never flash a console window per seat (no-op elsewhere).
               windowsHide: true,
-              env: { ...process.env, COMMONLY_MANAGED_RUNNER: '1' },
+              // F738: names this process, so the seat stops when it is gone.
+              env: seatChildEnv(),
             });
           },
           loadToken: loadAgentToken,
