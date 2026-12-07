@@ -772,6 +772,61 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
     });
 
+    test('a claim whose query reaches the database after the offer\'s date takes nothing, whatever time the app read', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      // The app reads its time, the deadline passes, and only then does the
+      // claim's query run, still carrying the earlier time.
+      const realClaim = transferRepo.claimAccepting;
+      const claim = jest.spyOn(transferRepo, 'claimAccepting').mockImplementationOnce(async (id) => {
+        const appTime = new Date();
+        await setTransfer(offered.id, 'expires_at', new Date(appTime.getTime() + 1));
+        await new Promise((resolve) => { setTimeout(resolve, 20); });
+        return realClaim(id, appTime);
+      });
+      let res;
+      try {
+        res = await post(ben, `/${offered.id}/accept`);
+      } finally {
+        claim.mockRestore();
+      }
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('transfer_closed');
+      expect(await transferStatus(offered.id)).toBe('expired');
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
+    });
+
+    test('the sweep reads every open card, so an ended offer\'s card past the first 500 is taken out', async () => {
+      const { ana, ben, cy, seat } = await scene();
+      const openCards = (user) => AttentionItem.countDocuments({
+        recipientUserId: user._id, 'source.type': 'ownership_transfer', status: 'open',
+      });
+      // 500 open cards whose records can't be found (so they stay) come
+      // first, by id and as stored; the ended offer's card comes after them.
+      const live = await offerTo(ana, seat, cy);
+      const template = await AttentionItem.findOne({ 'source.type': 'ownership_transfer', 'source.id': String(live.id) }).lean();
+      const { randomUUID } = require('crypto');
+      // Ids from an hour back, one second apart, so each sorts before the
+      // ended offer's card whatever order ids made in one second take.
+      const hourAgo = Math.floor(Date.now() / 1000) - 3600;
+      await AttentionItem.collection.insertMany(Array.from({ length: 500 }, (_unused, i) => {
+        const { _id, ...rest } = template;
+        return {
+          ...rest,
+          _id: mongoose.Types.ObjectId.createFromTime(hourAgo + i),
+          source: { ...rest.source, id: randomUUID() },
+        };
+      }));
+      await setTransfer(live.id, 'status', 'cancelled');
+      await AttentionItem.updateOne({ _id: template._id }, { $set: { status: 'resolved' } });
+      const ended = await offerTo(ana, seat, ben);
+      await setTransfer(ended.id, 'status', 'expired');
+      expect(await openCards(ben)).toBe(1);
+      await ownershipTransferService.expireTransfers();
+      expect(await openCards(ben)).toBe(0);
+      expect(await openCards(cy)).toBe(500);
+    });
+
     test('a card left open after its offer ended is taken out by the sweep, or by an answer to it, and stays while the record can\'t be read', async () => {
       const { ana, ben, cy, seat } = await scene();
       const openCards = (user) => AttentionItem.countDocuments({

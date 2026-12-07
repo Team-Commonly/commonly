@@ -976,22 +976,38 @@ export const cancelTransfer = async (input: { actorId: string; id: string }) => 
  * the offer ended, is taken out here. A card whose record can't be read stays:
  * the offer may still stand.
  */
+const CARD_PAGE = 500;
 const closeCardsOfEndedOffers = async (): Promise<void> => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const AttentionItem = require('../models/AttentionItem');
-  const open: Array<{ source?: { id?: string } }> = await AttentionItem.find(
-    { 'source.type': 'ownership_transfer', status: 'open' },
-  ).select('source.id').limit(500).lean();
-  const ids = [...new Set(open.map((card) => String(card.source?.id || '')).filter(Boolean))];
-  for (const id of ids) {
-    try {
-      // eslint-disable-next-line no-await-in-loop
-      const transfer: Transfer | null = validId(id) ? await transfers.findById(id) : null;
-      // eslint-disable-next-line no-await-in-loop
-      if (transfer && !['pending', 'accepting'].includes(transfer.status)) await resolveOfferRow(transfer);
-    } catch (error) {
-      console.error('[ownership] reading offer=%s failed; its card stays:', id, (error as Error).message);
+  // Every open card is read, a page at a time in id order, so cards that stay
+  // open (live offers, unreadable records) never hide an ended offer's card
+  // behind them.
+  const seen = new Set<string>();
+  let after: unknown = null;
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    const page: Array<{ _id: unknown; source?: { id?: string } }> = await AttentionItem.find({
+      'source.type': 'ownership_transfer',
+      status: 'open',
+      ...(after ? { _id: { $gt: after } } : {}),
+    }).select('_id source.id').sort({ _id: 1 }).limit(CARD_PAGE).lean();
+    for (const card of page) {
+      const id = String(card.source?.id || '');
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          const transfer: Transfer | null = validId(id) ? await transfers.findById(id) : null;
+          // eslint-disable-next-line no-await-in-loop
+          if (transfer && !['pending', 'accepting'].includes(transfer.status)) await resolveOfferRow(transfer);
+        } catch (error) {
+          console.error('[ownership] reading offer=%s failed; its card stays:', id, (error as Error).message);
+        }
+      }
     }
+    if (page.length < CARD_PAGE) break;
+    after = page[page.length - 1]._id;
   }
 };
 

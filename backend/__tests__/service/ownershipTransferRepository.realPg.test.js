@@ -53,12 +53,35 @@ real('handover records on real PostgreSQL (F659)', () => {
     expect((await repo.findOpen(TARGET)).toUserId).toBe('ben');
   });
 
-  it('a claim at or after the offer\'s date takes nothing, and the record stays pending', async () => {
+  it('a claim reads the database clock: an offer past its date stays pending, whatever time the app passed', async () => {
     const record = await offer(repo, 'cy');
-    expect(await repo.claimAccepting(record.id, record.expiresAt)).toBeNull();
-    expect(await repo.claimAccepting(record.id, new Date(record.expiresAt.getTime() + 1000))).toBeNull();
+    await database.pool.query("UPDATE ownership_transfers SET expires_at = clock_timestamp() - interval '1 second' WHERE id = $1", [record.id]);
+    // An app time from before the deadline, as a query delayed after the app
+    // read its clock would carry.
+    expect(await repo.claimAccepting(record.id, new Date(Date.now() - 60_000))).toBeNull();
     expect((await repo.findById(record.id)).status).toBe('pending');
-    expect((await repo.claimAccepting(record.id, new Date(record.expiresAt.getTime() - 1000))).status).toBe('accepting');
+    // A deadline still ahead on the database's clock is claimed.
+    await database.pool.query("UPDATE ownership_transfers SET expires_at = clock_timestamp() + interval '1 hour' WHERE id = $1", [record.id]);
+    expect((await repo.claimAccepting(record.id)).status).toBe('accepting');
+  });
+
+  it('a claim that waits behind a lock that changes nothing reads the deadline after the wait', async () => {
+    const record = await offer(repo, 'cy');
+    await database.pool.query("UPDATE ownership_transfers SET expires_at = clock_timestamp() + interval '1 second' WHERE id = $1", [record.id]);
+    // Another transaction locks the row and changes nothing, so Postgres
+    // re-checks nothing when it lets go.
+    const holder = await database.pool.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT id FROM ownership_transfers WHERE id = $1 FOR UPDATE', [record.id]);
+      const claim = repo.claimAccepting(record.id);
+      await new Promise((resolve) => { setTimeout(resolve, 2000); });
+      await holder.query('COMMIT');
+      expect(await claim).toBeNull();
+    } finally {
+      holder.release();
+    }
+    expect((await repo.findById(record.id)).status).toBe('pending');
   });
 
   it('finds who declined a system offer of the target', async () => {

@@ -31,12 +31,19 @@ The `ownershipTransferExpiry` job (minute 29 each hour) does four things:
   the offer (audit reason `offer_not_shown`) if that fails again;
 - carries on an accept that stopped partway (below);
 - closes the Activity row of an offer that has ended, when closing it failed
-  at the time. A row whose record can't be read stays up, since the offer may
-  still stand.
+  at the time. It reads every open row, a page of 500 at a time in id order,
+  so rows that stay open never hide an ended offer's row behind them. A row
+  whose record can't be read stays up, since the offer may still stand.
 
-The offer's date is checked again inside the accept's claim: an Accept that
-read the offer as open just before it ran out ends it as `expired` and
-answers `transfer_closed`, rather than starting the handover.
+The offer's date is checked again inside the accept's claim. The claim
+locks the row first (`SELECT ... FOR UPDATE`), and only then reads the
+deadline, against the database's own clock (`clock_timestamp()`), not the
+time the app read. So a claim that waited, whether before its query reached
+the database or behind another transaction's lock on the row, can't take an
+offer that ended while it waited. That includes a lock that changed nothing,
+after which Postgres re-checks nothing in a single `UPDATE`. An
+Accept that read the offer as open just before it ran out ends it as
+`expired` and answers `transfer_closed`, rather than starting the handover.
 
 The recipient sees the offer as a Needs-you row on Activity
 (`AttentionItem.source.type = 'ownership_transfer'`, kind `approval`) and
@@ -219,9 +226,21 @@ left the pod is refused with `not_member`.
    the scopes it replaced, for up to 30 seconds. Another rewrite while it
    stands answers `409 token_changed` and writes nothing, and a put-back
    restores the scopes from before its own rewrite, never ones another
-   request wrote. A rewrite whose request stopped before it settled frees the
-   token once its marker runs out, and the next rewrite's put-back restores
-   what that stopped one replaced. That narrows the race; it doesn't close it (see Limits). The
+   request wrote. A rewrite isn't in force until it settles: while its
+   marker stands for the stored token, `auth` gives the token the scopes from
+   before the rewrite (`effectiveApiTokenScopes`). So a widening rewrite
+   refused after its write, or whose request stopped, never lets the token do
+   more, even for a moment. A rewrite whose request stopped before it settled
+   frees the token for the next rewrite once its marker runs out (30
+   seconds). The token keeps its earlier scopes past that, until the next
+   rewrite settles or the token rotates, and the next rewrite's put-back
+   restores what that stopped one replaced. A stopped rewrite that resumes
+   after that takeover finds its marker gone, and answers `409
+   token_changed` instead of reporting scopes that aren't the token's. A
+   rotation drops the marker with the old token, so a rewrite under way
+   across a rotation answers the same. The token's metadata (the user-token GET) reports the same
+   scopes `auth` enforces, so an edit that never settled doesn't show as in
+   force. That narrows the race; it doesn't close it (see "Not covered in v1"). The
    daemon, browser key, user-token, provision and hosted routes pass their
    rule. A global admin's provision passes none, so it skips the second look,
    as reprovision-all does.

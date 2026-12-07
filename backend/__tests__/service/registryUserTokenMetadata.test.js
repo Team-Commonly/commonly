@@ -55,6 +55,32 @@ describe('registry user-token metadata on a real database', () => {
     expect(res.body).toMatchObject({ hasToken: true, scopes: ['agent:context:read'], scopeMode: 'scoped' });
     expect(JSON.stringify(res.body)).not.toContain(stored.apiTokenHash);
   });
+
+  it('reports the scopes auth enforces while a scope edit is unsettled, not the ones it wrote', async () => {
+    const bot = await identity.getOrCreateAgentUser('openclaw', { instanceId: 'curator' });
+    bot.generateApiToken();
+    await bot.save();
+    const { apiTokenHash } = await User.collection.findOne({ _id: bot._id });
+    // A narrowing edit that never settled: the token is still unrestricted.
+    await User.collection.updateOne({ _id: bot._id }, {
+      $set: {
+        apiTokenScopes: ['agent:context:read'],
+        apiTokenScopesPending: { rev: 'stopped', for: apiTokenHash, until: new Date(Date.now() - 1000), had: false, scopes: [] },
+      },
+    });
+    expect((await metadata()).body).toMatchObject({ hasToken: true, scopes: [], scopeMode: 'all' });
+    // A widening one that never settled: still the scopes from before it.
+    await User.collection.updateOne({ _id: bot._id }, {
+      $set: {
+        apiTokenScopes: [],
+        apiTokenScopesPending: { rev: 'stopped', for: apiTokenHash, until: new Date(Date.now() - 1000), had: true, scopes: ['agent:context:read'] },
+      },
+    });
+    expect((await metadata()).body).toMatchObject({ hasToken: true, scopes: ['agent:context:read'], scopeMode: 'scoped' });
+    // Once settled, the written scopes are the token's.
+    await User.collection.updateOne({ _id: bot._id }, { $unset: { apiTokenScopesPending: 1 } });
+    expect((await metadata()).body).toMatchObject({ hasToken: true, scopes: [], scopeMode: 'all' });
+  });
 });
 
 // The runtime ownership read caches per identity for a minute. Clear it per

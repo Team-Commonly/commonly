@@ -8,6 +8,7 @@ import rateLimit from 'express-rate-limit';
 import { SharedRateLimitStore } from '../../middleware/sharedRateLimitStore';
 import { cloudflareIpRateLimitKeyGenerator } from '../../middleware/ipRateLimit';
 import { createHash } from 'crypto';
+import { effectiveApiTokenScopes } from '../../services/apiTokenService';
 
 interface TokenRateReq { get?: (name: string) => string | undefined; ip?: string }
 interface TokenRateRes { status: (code: number) => { json: (body: unknown) => void } }
@@ -456,12 +457,15 @@ agentTokensRouter.get('/pods/:podId/agents/:name/user-token', tokenRouteLimit, a
 
     const resolvedType = AgentIdentityService.resolveAgentType(name);
     const agentUsername = AgentIdentityService.buildAgentUsername(resolvedType, instanceId);
-    // Needs +apiTokenHash (select:false on the field) to report hasToken correctly.
-    const agentUser = await User.findOne({ username: agentUsername, isBot: true }).select('+apiTokenHash').lean();
+    // Needs +apiTokenHash (select:false on the field) to report hasToken
+    // correctly, and the hidden scope-edit marker to report what auth enforces:
+    // an edit that never settled isn't in force.
+    const agentUser = await User.findOne({ username: agentUsername, isBot: true })
+      .select('+apiTokenHash +apiTokenScopesPending').lean();
     if (!agentUser || !agentUser.apiTokenHash) {
       return res.json({ hasToken: false, scopes: [], scopeMode: 'none' });
     }
-    const normalizedScopesArr = normalizeScopes(agentUser.apiTokenScopes || []);
+    const normalizedScopesArr = normalizeScopes(effectiveApiTokenScopes(agentUser));
     const scopeMode = normalizedScopesArr.length > 0 ? 'scoped' : 'all';
 
     return res.json({

@@ -749,7 +749,8 @@ userSchema.statics.rotateApiTokenIfUnchanged = async function (
     { _id: userId, apiTokenHash: expectedHash ? { $eq: expectedHash } : { $not: { $type: 'string' } } },
     {
       $set: { ...rest, ...fields, ...(apiTokenIssuedBy ? { apiTokenIssuedBy } : {}) },
-      $unset: { apiToken: 1, ...(apiTokenIssuedBy ? {} : { apiTokenIssuedBy: 1 }) },
+      // A scope edit's marker names the old token, so it goes with it.
+      $unset: { apiToken: 1, apiTokenScopesPending: 1, ...(apiTokenIssuedBy ? {} : { apiTokenIssuedBy: 1 }) },
     },
   );
   return result.matchedCount === 1 ? { token, createdAt: fields.apiTokenCreatedAt } : null;

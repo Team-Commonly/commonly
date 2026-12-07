@@ -12,12 +12,20 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { newDb } = require('pg-mem');
+const { newDb, DataType } = require('pg-mem');
 
 const MIGRATION = path.join(__dirname, '../../config/migrations/0036_ownership_transfers.sql');
 
 const startOwnershipTransferStore = async () => {
   const db = newDb();
+  // The accept's claim reads the database's clock at the row (Postgres's
+  // clock_timestamp()), which pg-mem doesn't have.
+  db.public.registerFunction({
+    name: 'clock_timestamp',
+    returns: DataType.timestamptz,
+    implementation: () => new Date(),
+    impure: true,
+  });
   const { Pool } = db.adapters.createPg();
   const pool = new Pool();
   await pool.query(fs.readFileSync(MIGRATION, 'utf8'));

@@ -709,7 +709,12 @@ const issueUserTokenForInstallation = async ({
       await settle();
     };
     if (stillAuthorized && !(await recheck(stillAuthorized, putBack))) throw new MintAuthorityLost();
-    await settle();
+    // Settling is what puts the edit in force. If its marker is gone, another
+    // edit took the token over after this one's hold ran out (and may have put
+    // back what this one replaced), or the token rotated: this edit's scopes
+    // aren't the token's, so it answers 409 rather than report them.
+    const settled = await settle();
+    if (!settled?.matchedCount) throw new TokenChangedDuringWrite();
     return {
       token: null,
       requiresRotation: true,

@@ -14,8 +14,11 @@
 /* eslint-disable @typescript-eslint/no-require-imports, global-require */
 import { randomBytes } from 'crypto';
 
+type PgQuery = (text: string, values?: unknown[]) => Promise<{ rows: any[]; rowCount: number }>;
+
 interface PgPool {
-  query: (text: string, values?: unknown[]) => Promise<{ rows: any[]; rowCount: number }>;
+  query: PgQuery;
+  connect: () => Promise<{ query: PgQuery; release: () => void }>;
 }
 
 const loadPool = (): PgPool | null => (require('../config/db-pg') as { pool: PgPool | null }).pool;
@@ -176,17 +179,32 @@ const newLease = (): string => randomBytes(12).toString('hex');
 
 /**
  * The recipient said yes: pending to accepting, held by a new run. Null when
- * the record wasn't pending, or its offer has ended by the time of this write
- * (the deadline is read in the same write, so a check just before it can't
- * let a late Accept through). The record's `acceptLease` names the run.
+ * the record wasn't pending, or its offer has ended by the time of this write.
+ * The row is locked first, and only then is the deadline read, against the
+ * database's own clock (`clock_timestamp()`), never the time the app read. A
+ * claim that waited, whether before its query reached the database or behind
+ * another transaction's lock on the row (one that changed nothing, so Postgres
+ * re-checks nothing), can't claim an offer that ended while it waited. `now`
+ * only stamps `updated_at`. The record's `acceptLease` names the run.
  */
 export const claimAccepting = async (id: string, now: Date = new Date()): Promise<OwnershipTransferRecord | null> => {
-  const { rows } = await requirePool().query(
-    `UPDATE ownership_transfers SET status = 'accepting', updated_at = $2, accept_lease = $3
-     WHERE id = $1 AND status = 'pending' AND expires_at > $2 RETURNING *`,
-    [id, now, newLease()],
-  );
-  return rows[0] ? toRecord(rows[0]) : null;
+  const client = await requirePool().connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT id FROM ownership_transfers WHERE id = $1 FOR UPDATE', [id]);
+    const { rows } = await client.query(
+      `UPDATE ownership_transfers SET status = 'accepting', updated_at = $2, accept_lease = $3
+       WHERE id = $1 AND status = 'pending' AND expires_at > clock_timestamp() RETURNING *`,
+      [id, now, newLease()],
+    );
+    await client.query('COMMIT');
+    return rows[0] ? toRecord(rows[0]) : null;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
 };
 
 /**
