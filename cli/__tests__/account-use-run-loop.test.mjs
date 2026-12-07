@@ -1094,6 +1094,14 @@ describe('an ACP seat (F742)', () => {
       + 'so you act only on sam\'s requests.');
   });
 
+  test('a turn run alone (the answer to its own ask) carries the login cue, naming its agent', async () => {
+    const answer = mention({ type: 'agent.ask.response', pod: TEAM, payload: { requestId: 'req-acp-7', response: 'done' } });
+    Object.assign(answer.payload.accountUse, { requesterKind: 'agent', requesterUserIds: ['peer-bot'] });
+    const out = await runAcp({ events: [answer], environment: acpSeat({ command: ['agy', 'acp'] }) });
+    expect(out.spawn).toHaveBeenCalledTimes(1);
+    expect(String(out.spawn.mock.calls[0][0])).toContain('[You run on your owner sam\'s own Antigravity login, which is theirs alone');
+  });
+
   test('its setup line says it answers only its owner until its settings declare a key', () => {
     const facts = (adapter, acp) => accountSetupFacts({ adapter, environment: acpSeat(acp), open: false });
     expect(facts(acpAdapter, { command: GEMINI })).toEqual({ tool: 'Gemini CLI', open: false, acpLogin: true });
