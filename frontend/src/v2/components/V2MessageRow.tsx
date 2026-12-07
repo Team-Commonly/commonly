@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import V2Lightbox, { type V2LightboxImage } from './V2Lightbox';
 import { Link, useNavigate } from 'react-router-dom';
 import { Trans, useTranslation } from 'react-i18next';
@@ -24,7 +24,8 @@ import { kernelLineText } from '../utils/kernelLineText';
 import { ShellGlyph } from '../icons/glyphs';
 
 import CardRenderBoundary from '../cards/CardRenderBoundary';
-import { renderWithMentions, useMentionLabels } from './V2MentionChip';
+import { MentionLabelsContext, renderWithMentions, useMentionLabels } from './V2MentionChip';
+import { pinnedMentionLabels } from '../utils/mentionLabels';
 
 const V2UICard = lazy(() => import('../cards/V2UICard'));
 
@@ -1207,7 +1208,21 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
   );
 };
 
+// F740: this message's chips name the agents its handles reached when it was
+// sent (`mention_targets`), not whoever holds the handle in the pod now. Rows
+// are siblings, never nested, so one message's pins reach only its own row.
+const V2MessageRowWithPins: React.FC<V2MessageRowProps> = (props) => {
+  const podLabels = useMentionLabels();
+  const targets = props.message.mention_targets;
+  const labels = useMemo(() => pinnedMentionLabels(podLabels, targets), [podLabels, targets]);
+  return (
+    <MentionLabelsContext.Provider value={labels}>
+      <V2MessageRow {...props} />
+    </MentionLabelsContext.Provider>
+  );
+};
+
 // Memoized: a live message appends one row, and every other row's props are
 // unchanged, so only the new row renders. Callers keep the callbacks and maps
 // they pass here stable (V2Thread's aimAtMessageThread reads messages by ref).
-export default React.memo(V2MessageRow);
+export default React.memo(V2MessageRowWithPins);

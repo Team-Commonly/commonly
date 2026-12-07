@@ -160,7 +160,7 @@ describe('a hand-typed slug reaches the agent shown with that name, and a chip k
   };
   const targetsOf = async (row) => (await PGMessage.findById(String(row.id))).mention_targets;
 
-  test('the walk: the first agent keeps @claude-code, the suffixed name reaches the second, and the first chip stays', async () => {
+  test('the walk: the first keeps @claude-code, the suffixed name reaches the second, chip 1 stays', async () => {
     const a = await install('f740-cc-a');
     expect(a.botMetadata.displayName).toBe('Claude Code');
     const first = await say('@claude-code are you there?');

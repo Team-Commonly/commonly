@@ -97,11 +97,14 @@ const mentionKeysOf = (agent: V2Agent): string[] => {
 
 /**
  * F730. The rank the backend's mention map gives this install for each key
- * (agentMentionService.buildMentionMap, KEY_STRENGTH): its username 5 when it
- * isn't the bare name, its explicit `<agentName>-<instanceId>` key 4, its bare
- * name 3 while it is the agent's only install in the pod, its instanceId 2 and
- * its display slug 1. A key goes to the highest rank, and a tie to whichever
- * install the map reads last.
+ * (agentMentionService.buildMentionMap, KEY_STRENGTH), in the same order: its
+ * username when it isn't the bare name, its explicit `<agentName>-<instanceId>`
+ * key, its bare name while it is the agent's only install in the pod, its
+ * instanceId, then its display slug. A key goes to the highest rank. Two
+ * things are left to the server's `mentionKeys` (F740): the slug of the label
+ * the agent is shown with, which ranks above the install's slug, and who wins
+ * an equal slug claim. So a tie here routes to nobody, and the composer falls
+ * back to a key that is this install's alone.
  */
 const keyRanksOf = (agent: V2Agent, agents: V2Agent[]): Map<string, number> => {
   const name = rawAgentName(agent).toLowerCase();
@@ -204,6 +207,43 @@ export const buildMentionLabels = (members: V2PodMember[] = [], agents: V2Agent[
     if (member?.isBot && username && label && !labels.has(username)) labels.set(username, label);
   });
   return labels;
+};
+
+/** F740: the agent one of a message's @handles reached when it was sent (messages.mention_targets). */
+export interface MessageMentionTarget {
+  handle: string;
+  agentName: string;
+  instanceId?: string;
+  label?: string;
+}
+
+/**
+ * F740. The labels one message's chips read: the pod's, with each handle the
+ * message recorded pinned to the agent it reached when it was sent. A handle's
+ * owner can change later (a same-named agent joins, an agent leaves), and a
+ * chip that resolved it in the pod as it is now named an agent the message
+ * never reached. A pinned handle reads as that agent's name in the pod now, or
+ * the name it had when the message was sent if it is no longer here. A handle
+ * the message did not record, and every message from before, reads as before.
+ * Returns the pod map itself when there is nothing to pin.
+ */
+export const pinnedMentionLabels = (
+  labels: MentionLabels,
+  targets: ReadonlyArray<MessageMentionTarget | null | undefined> | null | undefined,
+): MentionLabels => {
+  const pinned = (Array.isArray(targets) ? targets : []).filter((target): target is MessageMentionTarget => (
+    !!target && typeof target === 'object'
+    && typeof target.handle === 'string' && target.handle.trim() !== ''
+    && typeof target.agentName === 'string' && target.agentName.trim() !== ''
+  ));
+  if (!pinned.length) return labels;
+  const next: MentionLabels = new Map(labels);
+  pinned.forEach((target) => {
+    const username = buildAgentUsername(target.agentName.toLowerCase(), target.instanceId);
+    const label = labels.get(username) || target.label?.trim() || username;
+    next.set(target.handle.trim().toLowerCase(), label);
+  });
+  return next;
 };
 
 // Only the fields the label map reads, so an equal pod read gives an equal key.
