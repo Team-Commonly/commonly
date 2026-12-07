@@ -75,12 +75,11 @@ describe('pod facts', () => {
   // every wrapped CLI, a future one included; only the stub calls no model.
   test('every adapter but the stub runs on an account', () => {
     expect([...ACCOUNT_FREE_ADAPTERS]).toEqual(['stub']);
-    for (const adapter of ['claude', 'codex', 'acp', 'opencode', 'goose', 'pi', 'qwen', 'dsh', 'hermes', 'some-future-cli']) {
+    // A missing or odd name fails closed.
+    for (const adapter of ['claude', 'codex', 'acp', 'opencode', 'goose', 'pi', 'qwen', 'dsh', 'hermes', 'some-future-cli', null, undefined, '', 42]) {
       expect(accountBound(adapter)).toBe(true);
     }
-    for (const adapter of ['stub', null, undefined, '', 42]) {
-      expect(accountBound(adapter)).toBe(false);
-    }
+    expect(accountBound('stub')).toBe(false);
   });
 });
 
@@ -99,7 +98,7 @@ describe('the verdict with the server stamp', () => {
     expect(verdictOf(stamped({ requesters: [STRANGER], pod: TEAM }), adapter)).toBe('team');
   });
 
-  test.each(['stub', null, ''])('adapter %s always runs', (adapter) => {
+  test.each(['stub'])('adapter %s always runs', (adapter) => {
     expect(verdictOf(stamped({ requesters: [STRANGER], pod: PUBLIC }), adapter)).toBe('run');
     expect(accountUseVerdict({ event: { type: 'chat.mention', payload: {} }, adapterName: adapter, facts: null })).toBe('run');
   });
@@ -308,7 +307,7 @@ describe('strings', () => {
   test('the refusals name the owner and the tool', () => {
     expect(refuseText({ tool: 'Claude Code', owner: 'sam' })).toBe(
       'I run on sam\'s own Claude Code login or API key, and this pod is open to people outside their team, so here I only '
-      + 'take requests from sam. To use Claude Code here, connect your own agent on your own login or API key.',
+      + 'take requests from sam. An agent that answers everyone here runs on Commonly itself: start one with Run it here.',
     );
     expect(refuseDmText({ tool: 'Codex', owner: 'sam' })).toBe(
       'I run on sam\'s own Codex login or API key, so in direct messages I only take requests from sam and people who '
@@ -446,6 +445,7 @@ describe('an ACP seat (F742)', () => {
   test.each([
     ['opencode', 'OpenCode'], ['goose', 'Goose'], ['pi', 'pi'], ['qwen', 'Qwen Code'],
     ['dsh', 'dsh'], ['hermes', 'Hermes'], ['some-future-cli', 'some-future-cli'], ['Bad Name!', 'CLI agent'],
+    [null, 'CLI agent'], ['constructor', 'constructor'],
   ])('adapter %s is named %j', (adapter, name) => {
     expect(accountToolName(adapter)).toBe(name);
   });
@@ -463,7 +463,7 @@ describe('an ACP seat (F742)', () => {
   });
 
   test('its setup line says it answers only its owner until its settings declare an API key', () => {
-    const hint = 'set "credential": "key" in its acp settings';
+    const hint = 'If it runs on an API key, set "credential": "key" in its acp settings';
     expect(setupLine({
       tool: 'Gemini CLI', open: false, credential: 'login', keyHint: hint,
     })).toBe(

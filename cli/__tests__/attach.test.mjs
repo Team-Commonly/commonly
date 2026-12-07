@@ -951,7 +951,10 @@ describe('performAttach', () => {
         seatbelt: () => ({ available: true }),
         bwrap: () => ({ available: true }),
         adapterRegistry: {
-          getAdapter: () => ({ name, detect: async () => ({ path: `/bin/${name}`, version: '1' }) }),
+          // Like the real claude and codex adapters, it settles its credential at turn time.
+          getAdapter: () => ({
+            name, detect: async () => ({ path: `/bin/${name}`, version: '1' }), turnCredential: async () => 'login',
+          }),
           listAdapterNames: () => [name],
         },
       });

@@ -1114,7 +1114,7 @@ describe('an ACP seat (F742)', () => {
     expect(out.spawn).not.toHaveBeenCalled();
     expect(out.acks).toEqual([{ id: expect.any(String), result: REFUSED_ACK }]);
     expect(out.notices).toEqual(['I run on sam\'s own Antigravity login or API key, and this pod is open to people outside their team, '
-      + 'so here I only take requests from sam. To use Antigravity here, connect your own agent on your own login or API key.']);
+      + 'so here I only take requests from sam. An agent that answers everyone here runs on Commonly itself: start one with Run it here.']);
   });
 
   test('its owner\'s own turn carries the login cue, naming its agent', async () => {
@@ -1144,7 +1144,7 @@ describe('an ACP seat (F742)', () => {
 
   test('its setup line says it answers only its owner until its settings declare a key', () => {
     const facts = (adapter, acp) => accountSetupFacts({ adapter, environment: acpSeat(acp), open: false });
-    const keyHint = 'set "credential": "key" in its acp settings';
+    const keyHint = 'If it runs on an API key, set "credential": "key" in its acp settings';
     expect(facts(acpAdapter, { command: GEMINI })).toEqual({
       tool: 'Gemini CLI', open: false, credential: 'login', keyHint,
     });
@@ -1152,8 +1152,12 @@ describe('an ACP seat (F742)', () => {
       tool: 'Antigravity', open: false, credential: 'key', keyHint,
     });
     // Claude Code and Codex say only at turn time, so their line keeps both cases.
-    expect(facts({ name: 'claude' }, { command: GEMINI })).toEqual({
+    expect(facts({ name: 'claude', turnCredential: () => 'key' }, { command: GEMINI })).toEqual({
       tool: 'Claude Code', open: false, credential: null, keyHint: null,
+    });
+    // An adapter with no way to say is a login at turn time, and its line says so (F684).
+    expect(facts({ name: 'some-future-cli' }, { command: GEMINI })).toEqual({
+      tool: 'some-future-cli', open: false, credential: 'login', keyHint: null,
     });
     expect(accountSetupFacts({ adapter: acpAdapter, environment: null, open: true })).toEqual({
       tool: 'ACP agent', open: true, credential: 'login', keyHint,
@@ -1178,15 +1182,26 @@ describe('every wrapped CLI adapter (F684)', () => {
   // applies OpenCode's own rule to the seat's environment plus one.
   const provider = { id: 'litellm', baseURL: 'https://llm.example/v1', apiKeyEnv: 'K' };
   const opencodeWith = (extra) => jest.fn((environment) => opencodeAdapter.settingsCredential({ ...environment, ...extra }));
+  // The harness seat's own environment is the confined one, `sandbox: { trust: 'public' }`.
 
-  test('OpenCode\'s own rule: a provider block is a key, anything else a login', () => {
-    expect(opencodeAdapter.settingsCredential({ model: 'litellm/m', provider })).toBe('key');
-    expect(opencodeAdapter.settingsCredential({ model: 'openai/gpt' })).toBe('login');
+  // A private seat runs with the operator's own OpenCode data and HOME, where
+  // its stored login and ~/.opencode config are, so only a confined seat with a
+  // provider block is a key.
+  test('OpenCode\'s own rule: a confined seat with a provider block is a key, anything else a login', () => {
+    const confined = { trust: 'public', mode: 'workspace' };
+    expect(opencodeAdapter.settingsCredential({ model: 'm', provider, sandbox: confined })).toBe('key');
+    // The legacy name resolves to the confined seat, as the spawn reads it.
+    expect(opencodeAdapter.settingsCredential({ model: 'm', provider, sandbox: { trust: 'internal' } })).toBe('key');
+    // A private seat, even with a block named for a provider OpenCode has a login plugin for.
+    expect(opencodeAdapter.settingsCredential({ model: 'm', provider })).toBe('login');
+    expect(opencodeAdapter.settingsCredential({ model: 'm', provider: { ...provider, id: 'openai' }, sandbox: { trust: 'private' } })).toBe('login');
+    expect(opencodeAdapter.settingsCredential({ model: 'openai/gpt', sandbox: confined })).toBe('login');
     expect(opencodeAdapter.settingsCredential(null)).toBe('login');
-    expect(opencodeAdapter.settingsCredential({ provider: 'litellm' })).toBe('login');
+    expect(opencodeAdapter.settingsCredential({ provider: 'litellm', sandbox: confined })).toBe('login');
+    expect(opencodeAdapter.settingsCredential({ provider: [provider], sandbox: confined })).toBe('login');
   });
 
-  test('an OpenCode seat with a provider block runs a teammate\'s turn and refuses a stranger in an open pod', async () => {
+  test('a confined OpenCode seat with a provider block runs a teammate\'s turn and refuses a stranger in an open pod', async () => {
     const turnCredential = jest.fn(() => 'login');
     const settingsCredential = opencodeWith({ provider });
     const team = await run({
@@ -1204,6 +1219,7 @@ describe('every wrapped CLI adapter (F684)', () => {
   });
 
   test('an OpenCode seat with no provider block is a login: a teammate is refused with the login line', async () => {
+    // (A private seat with one is a login too; OpenCode's own rule above.)
     const out = await run({
       events: [mention({ pod: TEAM })], adapterName: 'opencode', settingsCredential: opencodeWith({}),
     });

@@ -956,10 +956,13 @@ const PROMPT_EVENT_TYPES = new Set([
 // the agent its settings run. A seat whose settings alone say what it runs on
 // says so: on a key, anyone in a team pod can use it; on a login, only its
 // owner, and how to open it to the pod.
+// An adapter with no way to say counts as a login at turn time, so its line
+// says so too.
 export const accountSetupFacts = ({ adapter, environment, open }) => ({
   tool: accountToolName(adapter.name, environment),
   open,
-  credential: settingsCredentialOf(adapter, environment),
+  credential: settingsCredentialOf(adapter, environment)
+    ?? (typeof adapter.turnCredential === 'function' ? null : 'login'),
   keyHint: adapter.accountKeyHint || null,
 });
 

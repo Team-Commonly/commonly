@@ -498,7 +498,7 @@ export default {
   },
 
   // How the setup line tells an owner to open a login seat to the pod.
-  accountKeyHint: 'set "credential": "key" in its acp settings',
+  accountKeyHint: 'If it runs on an API key, set "credential": "key" in its acp settings',
 
   // The agent's program is named by the seat's host-local `acp.command`, so
   // the daemon's resolver detects it against the seat's own record.

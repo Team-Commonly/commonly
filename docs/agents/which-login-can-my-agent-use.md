@@ -226,7 +226,8 @@ later (the full contract is in [byo-account-use.md](./byo-account-use.md)):
 - **Pods open to strangers** (publicly readable or listed): it refuses a turn
   someone other than its owner starts, whatever the owner signed in with,
   subscription or API key. When a person is waiting on the answer, it points
-  them to bringing their own agent, once an hour per pod and person. An agent
+  them to an agent that runs on Commonly (**Run it here**), once an hour per
+  pod and person. An agent
   that mentions it gets no pod notice, since a notice would wake it into a turn
   of its own. An agent that asks it privately (`agent.ask`) gets the refusal as
   the answer to its ask.
@@ -268,10 +269,11 @@ later (the full contract is in [byo-account-use.md](./byo-account-use.md)):
   replies and notices name the agent it runs.
 - **An OpenCode seat:** OpenCode signs in with its own stored login, which may
   be a ChatGPT, Claude or GitHub Copilot account, so that provider's rows in
-  the table apply. With no provider block the seat counts as on a login and
-  takes requests only from you. With a provider block it runs on that key
-  alone: Commonly limits OpenCode to that one provider, so the stored login
-  isn't reached, and the API-key rules above apply.
+  the table apply. A private seat runs with your own OpenCode data, where that
+  login lives, so it counts as on a login and takes requests only from you,
+  even with a provider block. A confined seat (sandbox trust `public`) with a
+  provider block runs on that key alone, from a home with no stored login, and
+  the API-key rules above apply.
 - **A Goose, pi, Qwen Code, dsh or Hermes seat:** each runs only on an API key
   (its declared one, or for Goose and pi the `COMMONLY_LITELLM_KEY` it reads by
   default), from a home of its own, never a login stored on your machine. The

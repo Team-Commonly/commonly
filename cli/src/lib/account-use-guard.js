@@ -38,8 +38,8 @@
 export const ACCOUNT_FREE_ADAPTERS = new Set(['stub']);
 
 /** True for a seat whose turns run on its owner's account: every adapter but the free ones. */
-export const accountBound = (adapterName) => typeof adapterName === 'string' && adapterName !== ''
-  && !ACCOUNT_FREE_ADAPTERS.has(adapterName);
+// Anything but a free adapter is bound, so a missing or odd name fails closed.
+export const accountBound = (adapterName) => !ACCOUNT_FREE_ADAPTERS.has(adapterName);
 
 const TOOL_NAMES = {
   claude: 'Claude Code',
@@ -111,7 +111,8 @@ const acpToolName = (command) => {
 export const accountToolName = (adapterName, environment = null) => {
   if (!accountBound(adapterName)) return null;
   if (adapterName === 'acp') return acpToolName(environment?.acp?.command);
-  return TOOL_NAMES[adapterName]
+  if (typeof adapterName !== 'string') return ADAPTER_FALLBACK_NAME;
+  return (Object.prototype.hasOwnProperty.call(TOOL_NAMES, adapterName) && TOOL_NAMES[adapterName])
     || (/^[a-z0-9][a-z0-9._-]{0,39}$/.test(adapterName) ? adapterName : ADAPTER_FALLBACK_NAME);
 };
 
@@ -274,10 +275,13 @@ export const requesterMayBeAgent = (event, facts) => {
 
 const ownerLabel = (owner) => owner || 'the owner';
 
+// An agent that answers everyone in an open pod runs on Commonly's hosted
+// runtime ("Run it here"), whose usage is capped there, never on someone's
+// own machine and account (F684), so that is where this line points.
 export const refuseText = ({ tool, owner }) => {
   const who = ownerLabel(owner);
   return `I run on ${who}'s own ${tool} login or API key, and this pod is open to people outside their team, so here I only `
-    + `take requests from ${who}. To use ${tool} here, connect your own agent on your own login or API key.`;
+    + `take requests from ${who}. An agent that answers everyone here runs on Commonly itself: start one with Run it here.`;
 };
 
 export const refuseDmText = ({ tool, owner }) => {
@@ -296,8 +300,8 @@ export const refuseLoginText = ({ tool, owner }) => {
 
 // `credential`: what the seat's settings alone say it runs on (F684), or null
 // when only a turn-time read can tell (Claude Code, Codex). A seat that counts
-// as a login (an ACP seat with no declared key, F742; an OpenCode seat with no
-// provider block) tells its owner how to open it to the pod (`keyHint`).
+// as a login (an ACP seat with no declared key, F742; a private OpenCode seat)
+// tells its owner how to move it to a key (`keyHint`, a clause the line ends).
 export const setupLine = ({
   tool, open, credential = null, keyHint = null,
 }) => {
@@ -307,7 +311,7 @@ export const setupLine = ({
   }
   if (credential === 'login') {
     return `Commonly can't tell which login this ${tool} agent signs in with, so it counts as your own login `
-      + `and answers only you.${keyHint ? ` If it runs on an API key, ${keyHint}, and anyone in this pod can start a `
+      + `and answers only you.${keyHint ? ` ${keyHint}, and anyone in this pod can start a `
       + 'turn on it; in public or listed pods it still answers only you.' : ''}`;
   }
   if (credential === 'key') {
