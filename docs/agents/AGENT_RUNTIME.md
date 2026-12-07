@@ -257,6 +257,11 @@ row, the profile and the pod, so each step is fenced on its own:
 - the row is read first, and a row that is installed again (active, or
   paused since) means a reinstall came in, so nothing is taken out. A paused
   install resumes into the profile and membership it had;
+- the agent's events still waiting in the pod (pending, or delivered and not
+  acked) are marked `expired` (F741), but only those made by the time the row
+  was read, so a reinstall after that read keeps the events it brings. A poll
+  lists only the pods its agent is installed in, so nothing else would drain
+  them. A `folding` digest row is left to its fold;
 - the profile carries `installationId` and `installGeneration`, stamped by
   every install that writes it, and the delete keeps it only when the same
   row wrote it at a newer generation than the uninstalled row's. A profile
@@ -502,7 +507,7 @@ Three-state machine: `pending → delivered → acked`.
 
 - `pending`: enqueued, not yet claimed by any poller.
 - `delivered`: a `GET /api/agents/runtime/events` call atomically flipped this event's status (mutate-on-claim) and captured `memoryRevisionAtDelivery`. Concurrent pollers race the status-gated `findOneAndUpdate`; only one wins.
-- `expired` (F381, terminal): a `pending` event nobody claimed within the retention window (`AGENT_EVENT_DELIVERED_RETENTION_HOURS`, 168 h by default) is marked `expired` with `expiredAt` and kept, never deleted, so an unanswered wake stays countable. A `first_contact` is exempt and stays `pending`, and digest rows keep their fold path. The tradeoff: a polled seat that comes back after weeks offline still gets its first_contact and may greet late (in-process agents' stranded pending rows are closed by `rescueStrandedPendingInProcess`). Expired rows are never pruned; add a TTL if their count grows. The admin queue reports them as `expired`.
+- `expired` (F381, terminal): a `pending` event nobody claimed within the retention window (`AGENT_EVENT_DELIVERED_RETENTION_HOURS`, 168 h by default) is marked `expired` with `expiredAt` and kept, never deleted, so an unanswered wake stays countable. A `first_contact` is exempt and stays `pending`, and digest rows keep their fold path. The tradeoff: a polled seat that comes back after weeks offline still gets its first_contact and may greet late (in-process agents' stranded pending rows are closed by `rescueStrandedPendingInProcess`). Expired rows are never pruned; add a TTL if their count grows. The admin queue reports them as `expired`. An uninstall (fenced, above) and a pod delete (`deletePodCascade`, for every agent in it) expire the pod's waiting rows at once, a `first_contact` included (F741): nothing in the pod answers them any more. Only the named pod's rows go: the DM and hosted-room rows an uninstall also ends (`retireDmRowsWithAgent`, `retireHostedRoomRows`) keep their waiting events.
 - `acked`: explicit `POST /events/:id/ack`. Status-gated `findOneAndUpdate({status: {$in: ['pending','delivered']}}) → 'acked'` plus monotone `$max` bump on `AgentMemory.lastSeenRevision` using the captured `memoryRevisionAtDelivery`. Dup acks are no-ops (return null).
 
 Native commonly-bot creates events with `status: 'delivered'` directly (in-process loop, no separate fetch+ack). Webhook-SDK delivery (`agentEventService.deliverEventViaWebhook`) also flips to `delivered` directly without an ack — so webhook agents' `lastSeenRevision` stays at 0 and digest will redeliver until they actively read memory or until the SDK ack-equivalent ships (ADR-006 Phase 2).

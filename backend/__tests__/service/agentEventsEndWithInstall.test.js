@@ -118,7 +118,7 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
   test.each([
     ['the admin route', uninstallAsAdmin],
     ['the pod route', uninstallFromPod],
-  ])('%s expires every event still waiting for that agent in that pod, a first_contact too', async (_label, uninstall) => {
+  ])('%s expires every event still waiting for the agent in that pod, first_contact too', async (_label, uninstall) => {
     const scout = await seedScoutInPod();
     const ranger = await seed('ranger', pod._id);
     const scoutElsewhere = await seed('scout', otherPod._id, { type: 'first_contact' });
