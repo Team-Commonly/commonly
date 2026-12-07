@@ -512,6 +512,10 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
       ownerUserId: machine.ownerUserId,
       parentId: daemonCredential._id,
       machineId: machine.machineId,
+      // F659: still the owner's, and still bound to this computer, once the
+      // key is stored; a handover releases the binding before it revokes keys.
+      stillAuthorized: async () => (await ownsAgent(machine.ownerUserId, agentName, instanceId)).owned === true
+        && Boolean(await User.exists({ _id: agentUser._id, 'botMetadata.machineId': machine.machineId })),
     });
     const issuerStillActive = await AgentCredential.exists({
       _id: daemonCredential._id, status: 'active',
@@ -527,6 +531,9 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
   } catch (err) {
     if ((err as { code?: string })?.code === 'in_process_agent_no_token') {
       return res.status(409).json({ code: 'in_process_agent_no_token', message: (err as Error).message });
+    }
+    if ((err as { code?: string })?.code === 'mint_authority_lost') {
+      return res.status(409).json({ code: 'mint_authority_lost', message: (err as Error).message });
     }
     console.error('runtime-token mint error:', err);
     return res.status(500).json({ message: 'Server error' });

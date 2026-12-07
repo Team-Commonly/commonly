@@ -78,12 +78,12 @@ const DMService = require('./dmService');
 type Transfer = OwnershipTransferRecord;
 const { agentTargetKey, podTargetKey } = transfers;
 
-/** How long an accepting run holds its record before another may carry it on. */
 /** The computer binding a handover clears (see the header). */
 const RELEASED_BINDING = {
   'botMetadata.machineId': null, 'botMetadata.requestedMachineId': null, removedMachine: null, lastTurn: null,
 } as const;
 
+/** How long an accepting run holds its record before another may carry it on. */
 export const ACCEPT_LEASE_MS = 2 * 60 * 1000;
 /** How long an offer may go without its Activity row before the sweep steps in. */
 export const NOTICE_GRACE_MS = 2 * 60 * 1000;
@@ -543,6 +543,30 @@ const loadPending = async (id: string): Promise<Transfer> => {
 };
 
 /**
+ * The last step of an agent's handover, on every run. Until the pod rows name
+ * the recipient, the last owner still passes the key routes' installer check,
+ * so they could make a key between the revoke above and now. A runtime key
+ * names who made it: every one the last owner holds for this agent ends, and
+ * the recipient's stay. The agent's user token names nobody, so it ends
+ * whoever made it (a rerun can end one the recipient made between runs; they
+ * make another). A key whose check ran before the rows moved and whose write
+ * lands after this step is taken back by the issuer's own second look.
+ */
+const endLateKeys = async (botId: unknown, from: string): Promise<void> => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const tokens = require('../routes/registry/tokens');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const late = await require('../models/AgentCredential').find({
+    agentUserId: botId, kind: 'runtime', status: 'active', ownerUserId: from,
+  }).select('tokenHash').lean();
+  for (const credential of late as Array<{ tokenHash: string }>) {
+    // eslint-disable-next-line no-await-in-loop
+    await tokens.revokeRuntimeTokenEverywhere(credential.tokenHash);
+  }
+  await tokens.revokeAgentUserToken(botId);
+};
+
+/**
  * Carries out an agent's accept. Safe to run again on the same record: each
  * step is idempotent, and once the owner has moved, the checks and the steps
  * that end the last owner's access are skipped (they ran before the move).
@@ -603,24 +627,13 @@ const acceptAgent = async (transfer: Transfer) => {
     }
     fenced = { grantsEnded, configCleared, bindingReleased: true };
   }
-  // A token the last owner's computer was minting while the steps above ran
-  // (it read the agent as still theirs) would outlive the handover. Every
-  // runtime credential the last owner holds for this agent ends here, on a
-  // rerun too; one the new owner made is theirs and stays.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-  const lateCredentials = await require('../models/AgentCredential').find({
-    agentUserId: bot._id, kind: 'runtime', status: 'active', ownerUserId: from,
-  }).select('tokenHash').lean();
-  for (const credential of lateCredentials as Array<{ tokenHash: string }>) {
-    // eslint-disable-next-line no-await-in-loop, @typescript-eslint/no-require-imports, global-require
-    await require('../routes/registry/tokens').revokeRuntimeTokenEverywhere(credential.tokenHash);
-  }
   // From here the agent is the recipient's.
   const ownRows = podRows.filter((row) => sameId(row.installedBy, from)).map((row) => row._id);
   const rewritten = ownRows.length
     ? (await AgentInstallation.updateMany({ _id: { $in: ownRows } }, { $set: { installedBy: to } })).modifiedCount : 0;
   const dms = await handOverDms(bot._id, rows.filter((row) => isDmRow(row)), from, to);
   const adminPodsLeft = await leaveAdminChannels(bot._id);
+  await endLateKeys(bot._id, from);
   return {
     rowsRewritten: rewritten, ...fenced, ...dms, adminPodsLeft, ...(moved ? { resumed: true } : {}),
   };

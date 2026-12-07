@@ -250,6 +250,20 @@ export const revokeRuntimeTokensAfterLastUninstall = async (agentName: string, i
  * Every mint path refuses here rather than each route remembering to
  * (#2224).
  */
+/**
+ * The caller's right to the key ended while it was being made: a handover moved
+ * the agent between the caller's check and the write (F659).
+ */
+class MintAuthorityLost extends Error {
+  code = 'mint_authority_lost';
+
+  status = 409;
+
+  constructor() {
+    super('This agent changed hands while the key was being made, so no key was issued.');
+  }
+}
+
 class InProcessAgentTokenRefused extends Error {
   code = 'in_process_agent_no_token';
 
@@ -415,6 +429,15 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
     await revokeRuntimeTokenEverywhere(tokenRecord.tokenHash);
     throw new InProcessAgentTokenRefused();
   }
+  // The same for the caller's own rule for who may hold a key (an installer,
+  // the bound computer's owner), read again now the key is stored. A handover
+  // can move the agent between the caller's check and this write; its last
+  // step revokes the old owner's keys, so a key stored before that step is
+  // caught there and one stored after it is caught here.
+  if (issuer?.stillAuthorized && !(await issuer.stillAuthorized())) {
+    await revokeRuntimeTokenEverywhere(tokenRecord.tokenHash);
+    throw new MintAuthorityLost();
+  }
 
   await refuseDeletingOwner(tokenRecord.tokenHash, true);
   return {
@@ -453,6 +476,7 @@ const issueUserTokenForInstallation = async ({
   podId,
   scopes,
   force = false,
+  stillAuthorized,
 }: {
   agentName: any;
   instanceId: any;
@@ -460,6 +484,8 @@ const issueUserTokenForInstallation = async ({
   podId: any;
   scopes: any;
   force?: boolean;
+  /** The caller's rule for who may hold a key, read again once it's stored. */
+  stillAuthorized?: () => Promise<boolean>;
 }) => {
   const identity = { agentName: agentName.toLowerCase(), instanceId };
   if (await runsInProcess(null, identity)) throw new InProcessAgentTokenRefused();
@@ -470,11 +496,18 @@ const issueUserTokenForInstallation = async ({
   });
   await AgentIdentityService.ensureAgentInPod(agentUser, podId);
   const normalizedScopes = normalizeScopes(scopes);
-  // The same second look the runtime issuer takes once its token is stored.
+  // The same second looks the runtime issuer takes once its token is stored:
+  // the identity went in-process, or the caller's right to a key ended (a
+  // handover moved the agent between the caller's check and this write).
   const takeBackIfInProcess = async () => {
-    if (!await runsInProcess(agentUser, identity)) return;
-    await revokeAgentUserToken(agentUser._id);
-    throw new InProcessAgentTokenRefused();
+    if (await runsInProcess(agentUser, identity)) {
+      await revokeAgentUserToken(agentUser._id);
+      throw new InProcessAgentTokenRefused();
+    }
+    if (stillAuthorized && !(await stillAuthorized())) {
+      await revokeAgentUserToken(agentUser._id);
+      throw new MintAuthorityLost();
+    }
   };
 
   // Preserve existing token unless force-rotation is requested. Only the digest
@@ -526,6 +559,7 @@ module.exports = {
   revokeAgentUserToken,
   issueRuntimeTokenForAgent,
   InProcessAgentTokenRefused,
+  MintAuthorityLost,
   runsInProcess,
   issueRuntimeTokenForInstallation,
   issueUserTokenForInstallation,

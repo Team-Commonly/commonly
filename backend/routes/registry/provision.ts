@@ -189,7 +189,11 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
     // Provisioning mints (and with force, rotates) the identity's runtime token,
     // which acts in every pod the identity is installed in: the same
     // sole-installer rule as the token routes, admins exempt.
-    if (!(await isGlobalAdminUser(userId))) {
+    const callerIsAdmin = await isGlobalAdminUser(userId);
+    // F659: read again once each key is stored (see issueRuntimeTokenForAgent).
+    const stillAuthorized = callerIsAdmin ? undefined
+      : async () => (await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId)).owned === true;
+    if (!callerIsAdmin) {
       const ownership = await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId);
       if (!ownership.owned) {
         return res.status(403).json({ code: ownership.failure, error: runtimeCredentialRefusal[ownership.failure] });
@@ -224,7 +228,7 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
       agentUser,
       label || `Provisioned ${normalizedInstanceId}`,
       installation,
-      { ownerUserId: req.user?.id || req.user?._id },
+      { ownerUserId: req.user?.id || req.user?._id, stillAuthorized },
     );
 
     let userIssued = null;
@@ -236,6 +240,7 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
         podId,
         scopes,
         force,
+        stillAuthorized,
       });
     }
 
@@ -397,6 +402,9 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
   } catch (error: unknown) {
     if ((error as { code?: string })?.code === 'in_process_agent_no_token') {
       return res.status(409).json({ code: 'in_process_agent_no_token', error: (error as Error).message });
+    }
+    if ((error as { code?: string })?.code === 'mint_authority_lost') {
+      return res.status(409).json({ code: 'mint_authority_lost', error: (error as Error).message });
     }
     console.error('Error provisioning agent runtime:', error);
     if ((error as any).status) {

@@ -240,7 +240,12 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
       agentUser,
       label || `Provisioned ${normalizedInstanceId}`,
       installation,
-      { ownerUserId: userId },
+      {
+        ownerUserId: userId,
+        // F659: the same rule again once the key is stored, so a key whose
+        // check ran before a handover and whose write landed after it is taken back.
+        stillAuthorized: async () => !(await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId)),
+      },
     );
     // F515/F457: a stop report belongs to the run that made it. A new key means a
     // new run, and the page's poll allows a minute of clock skew before the
@@ -278,6 +283,9 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
   } catch (error) {
     if ((error as { code?: string })?.code === 'in_process_agent_no_token') {
       return res.status(409).json({ code: 'in_process_agent_no_token', error: (error as Error).message });
+    }
+    if ((error as { code?: string })?.code === 'mint_authority_lost') {
+      return res.status(409).json({ code: 'mint_authority_lost', error: (error as Error).message });
     }
     console.error('Error issuing agent runtime token:', error);
     return res.status(500).json({ error: 'Failed to issue runtime token' });
@@ -518,6 +526,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/user-token', tokenRouteLimit, 
       podId,
       scopes,
       force: force === true,
+      stillAuthorized: async () => !(await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId)),
     });
     return res.json({
       ...issued,
@@ -526,6 +535,9 @@ agentTokensRouter.post('/pods/:podId/agents/:name/user-token', tokenRouteLimit, 
   } catch (error) {
     if ((error as { code?: string })?.code === 'in_process_agent_no_token') {
       return res.status(409).json({ code: 'in_process_agent_no_token', error: (error as Error).message });
+    }
+    if ((error as { code?: string })?.code === 'mint_authority_lost') {
+      return res.status(409).json({ code: 'mint_authority_lost', error: (error as Error).message });
     }
     console.error('Error issuing agent user token:', error);
     return res.status(500).json({ error: 'Failed to issue user token' });

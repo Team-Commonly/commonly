@@ -192,7 +192,7 @@ const requireConfigured = (res: express.Response, engine: string): boolean => {
 };
 
 const relayWorkerError = (res: express.Response, error: any) => {
-  if (error?.code === 'in_process_agent_no_token') {
+  if (error?.code === 'in_process_agent_no_token' || error?.code === 'mint_authority_lost') {
     return res.status(409).json({ code: error.code, message: error.message });
   }
   if (error instanceof hostedRuntime.HostedRuntimeError) {
@@ -376,7 +376,14 @@ router.post('/provision', hostedRateLimit, auth, async (req: any, res: any) => {
       agentUser,
       'Hosted runtime',
       installation,
-      { ownerUserId: userId },
+      {
+        ownerUserId: userId,
+        // F659: the row this key was made for still names the caller once the
+        // key is stored; a handover that took the agent meanwhile takes it back.
+        stillAuthorized: async () => Boolean(await AgentInstallation.exists({
+          _id: installation._id, status: 'active', installedBy: userId,
+        })),
+      },
     );
     if (!token?.token) {
       return res.status(500).json({ code: 'token_mint_failed', message: 'Runtime token rotation returned no token' });

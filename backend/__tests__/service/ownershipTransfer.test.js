@@ -81,6 +81,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
     app.use('/api/ownership-transfers', require('../../routes/ownershipTransfers'));
     app.use('/api/pods', require('../../routes/pods'));
     app.use('/api/agent-binding', require('../../routes/agentBinding'));
+    app.use('/api/registry', require('../../routes/registry/agent-tokens'));
   });
   afterAll(async () => { await closeMongoDb(); });
   afterEach(async () => {
@@ -598,7 +599,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(await transferStatus(offered.id)).toBe('accepting');
     });
 
-    test('the last owner\'s computer can\'t mint a key while the handover runs, and one minted in flight ends with it', async () => {
+    test('the last owner\'s computer can\'t mint a key while the handover runs, and one stored before the last step ends with it', async () => {
       const { ana, ben, seat } = await scene();
       const offered = await offerTo(ana, seat, ben);
       const grants = require('../../services/roomGrantService');
@@ -621,6 +622,110 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(mint.status).toBe(409);
       expect((await AgentCredential.findById(inFlight._id).lean()).status).toBe('revoked');
       expect(await AgentCredential.countDocuments({ agentUserId: seat.bot._id, kind: 'runtime', status: 'active' })).toBe(0);
+    });
+
+    // The last owner asks for keys from the browser, which checks who installed
+    // the agent in the pod, not the computer binding.
+    const browserKey = (owner, pod) => request(app).post(`/api/registry/pods/${pod._id}/agents/claude/runtime-tokens`)
+      .set(as(owner)).send({ instanceId: 'default' });
+    const browserUserToken = (owner, pod) => request(app).post(`/api/registry/pods/${pod._id}/agents/claude/user-token`)
+      .set(as(owner)).send({ instanceId: 'default' });
+    const activeKeysOf = (seat, owner) => AgentCredential.countDocuments({
+      agentUserId: seat.bot._id, kind: 'runtime', status: 'active', ownerUserId: owner._id,
+    });
+    const userTokenOf = async (seat) => (await User.findById(seat.bot._id).select('+apiTokenHash').lean()).apiTokenHash;
+
+    test('keys the last owner makes from the browser while the pod rows change hands end with the handover', async () => {
+      const { ana, ben, seat, podA } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      const realUpdateMany = AgentInstallation.updateMany.bind(AgentInstallation);
+      const asked = {};
+      let fired = false;
+      // Other calls get the query back as is: some chain `.collation()` on it.
+      jest.spyOn(AgentInstallation, 'updateMany').mockImplementation((filter, update, ...rest) => {
+        if (!update?.$set?.installedBy || fired) return realUpdateMany(filter, update, ...rest);
+        fired = true;
+        return (async () => {
+          // The keys revoked, the owner moved, the rows not yet the recipient's.
+          asked.key = await browserKey(ana, podA);
+          asked.user = await browserUserToken(ana, podA);
+          return realUpdateMany(filter, update, ...rest);
+        })();
+      });
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+      expect(asked.key.status).toBe(200);
+      expect(asked.key.body.token).toMatch(/^cm_agent_/);
+      expect(asked.user.status).toBe(200);
+      expect(asked.user.body.token).toBeTruthy();
+      expect(await activeKeysOf(seat, ana)).toBe(0);
+      expect(await userTokenOf(seat)).toBeUndefined();
+      // Once the rows are Ben's, Ana is refused outright.
+      expect((await browserKey(ana, podA)).status).toBe(403);
+    });
+
+    test.each([
+      ['a browser key', (ana, podA) => browserKey(ana, podA)],
+      ['a browser user token', (ana, podA) => browserUserToken(ana, podA)],
+    ])('%s whose check ran before the handover and whose write lands after it is taken back', async (_kind, ask) => {
+      const { ana, ben, seat, podA } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      // The issuers place the agent in the pod after the owner check and before
+      // the write: the whole handover runs there.
+      const realEnsure = AgentIdentityService.ensureAgentInPod.bind(AgentIdentityService);
+      let accepted;
+      jest.spyOn(AgentIdentityService, 'ensureAgentInPod').mockImplementationOnce(async (...args) => {
+        accepted = await post(ben, `/${offered.id}/accept`);
+        return realEnsure(...args);
+      });
+      const res = await ask(ana, podA);
+      expect(accepted.status).toBe(200);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('mint_authority_lost');
+      expect(res.body.token).toBeUndefined();
+      expect(await activeKeysOf(seat, ana)).toBe(0);
+      expect(await userTokenOf(seat)).toBeUndefined();
+    });
+
+    test('a key the last owner\'s computer asked for before the handover, stored after it, is taken back', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      // Her daemon's request passed the owner and binding checks; it looks up
+      // its own credential next, and the whole handover runs there.
+      const realFindOne = AgentCredential.findOne.bind(AgentCredential);
+      let accepted;
+      jest.spyOn(AgentCredential, 'findOne').mockImplementation((filter, ...rest) => {
+        if (filter?.kind === 'daemon' && !filter.tokenHash && !accepted) {
+          accepted = post(ben, `/${offered.id}/accept`);
+          const query = realFindOne(filter, ...rest);
+          const { lean } = query;
+          query.lean = (...a) => accepted.then(() => lean.apply(query, a));
+          return query;
+        }
+        return realFindOne(filter, ...rest);
+      });
+      const res = await request(app).post('/api/agent-binding/runtime-token')
+        .set('Authorization', `Bearer ${seat.daemon}`).send({ agentName: 'claude', instanceId: 'default' });
+      expect((await accepted).status).toBe(200);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('mint_authority_lost');
+      expect(await activeKeysOf(seat, ana)).toBe(0);
+    });
+
+    test('the issuer takes a key back when the caller\'s rule no longer holds once it is stored', async () => {
+      const { ana, seat } = await scene();
+      const tokens = require('../../routes/registry/tokens');
+      await tokens.revokeEveryIdentityToken('claude', 'default');
+      const agentUser = await User.findById(seat.bot._id);
+      await expect(tokens.issueRuntimeTokenForAgent(agentUser, 'k', null, {
+        ownerUserId: ana._id, stillAuthorized: async () => false,
+      })).rejects.toMatchObject({ code: 'mint_authority_lost', status: 409 });
+      expect(await activeKeysOf(seat, ana)).toBe(0);
+      expect((await User.findById(seat.bot._id).lean()).agentRuntimeTokens || []).toHaveLength(0);
+      const kept = await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'k', null, {
+        ownerUserId: ana._id, stillAuthorized: async () => true,
+      });
+      expect(kept.token).toMatch(/^cm_agent_/);
+      expect(await activeKeysOf(seat, ana)).toBe(1);
     });
 
     test('a run that finds another run already moved the owner carries on, with no second accept audit', async () => {

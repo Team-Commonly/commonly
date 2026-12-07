@@ -423,7 +423,8 @@ describe('/api/hosted', () => {
     expect(JSON.stringify(res.body)).not.toContain('cm_agent_secret');
     expect(mockUserFindOne).toHaveBeenCalledWith({ username: 'scout-demo', isBot: true });
     expect(mockIssueToken).toHaveBeenCalledWith(
-      expect.objectContaining({ _id: 'bot-1' }), 'Hosted runtime', installation, { ownerUserId: 'owner-1' },
+      expect.objectContaining({ _id: 'bot-1' }), 'Hosted runtime', installation,
+      { ownerUserId: 'owner-1', stillAuthorized: expect.any(Function) },
     );
     expect(mockRevokeRuntimeTokens).toHaveBeenCalledWith({
       agentUser: expect.objectContaining({ _id: 'bot-1' }),
