@@ -12,7 +12,7 @@
 import mongoose from 'mongoose';
 import { AgentInstallation } from '../models/AgentRegistry';
 import AgentRuntimeObservation from '../models/AgentRuntimeObservation';
-import { IDENTITY_COLLATION } from './agentInstallationIdentity';
+import { IDENTITY_COLLATION, OLDEST_FIRST } from './agentInstallationIdentity';
 import { ownsRuntimeIdentity } from './runtimeIdentityOwnership';
 import { seatEnvironmentKey } from './seatEnvironmentProjection';
 
@@ -199,7 +199,7 @@ export const workSharingForReport = async (
     AgentInstallation.findOne({
       agentName: name, podId: podKey, status: 'active',
       ...(instance === 'default' ? { instanceId: { $in: ['default', null] } } : { instanceId: instance }),
-    }).collation(IDENTITY_COLLATION).select('workSharing workSharingRevision')
+    }).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST).select('workSharing workSharingRevision')
       .lean() as Promise<{ _id: unknown; workSharing?: ConsentRow; workSharingRevision?: number } | null>,
     Pod.findById(podKey).select('type publicRead communityListed joinPolicy members').lean(),
   ]);
@@ -371,14 +371,31 @@ export const projectWorkSharing = async (
   const installations = await AgentInstallation.find({
     installedBy: ownerUserId, status: 'active', 'workSharing.mode': { $in: SHARING_MODES },
   }).select('agentName instanceId podId workSharing').lean() as Array<{
-    agentName: string; instanceId?: string; podId: unknown; workSharing?: { mode?: string; setBy?: unknown };
+    _id: unknown; agentName: string; instanceId?: string; podId: unknown;
+    workSharing?: { mode?: string; setBy?: unknown };
   }>;
   const projected = new Map<string, Record<string, 'branch' | 'files'>>();
   if (!installations.length) return projected;
-  const pods = await Pod.find({ _id: { $in: installations.map(({ podId }) => podId) } })
+  // A report is held to the oldest active row for the agent in the pod
+  // (workSharingForReport), so a mode left on a newer duplicate is not passed
+  // on: the daemon would run git for a pod whose owner sees it off.
+  const rowKey = (row: { agentName: unknown; instanceId?: unknown; podId: unknown }) => (
+    `${seatEnvironmentKey(row.agentName, row.instanceId)}\0${String(row.podId)}`
+  );
+  const decides = new Map<string, string>();
+  (await AgentInstallation.find({
+    agentName: { $in: [...new Set(installations.map(({ agentName }) => agentName))] },
+    podId: { $in: installations.map(({ podId }) => podId) },
+    status: 'active',
+  }).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST).select('agentName instanceId podId')
+    .lean() as Array<{ _id: unknown; agentName: string; instanceId?: string; podId: unknown }>)
+    .forEach((row) => { if (!decides.has(rowKey(row))) decides.set(rowKey(row), String(row._id)); });
+  const deciding = installations.filter((row) => decides.get(rowKey(row)) === String(row._id));
+  if (!deciding.length) return projected;
+  const pods = await Pod.find({ _id: { $in: deciding.map(({ podId }) => podId) } })
     .select('type publicRead communityListed joinPolicy members').lean();
   const podById = new Map(pods.map((pod: { _id: unknown }) => [String(pod._id), pod]));
-  const standing = installations.filter(({ podId, workSharing }) => (
+  const standing = deciding.filter(({ podId, workSharing }) => (
     consentStands(workSharing, podById.get(String(podId)) as never)
   ));
   const memo = new Map<string, Promise<boolean>>();

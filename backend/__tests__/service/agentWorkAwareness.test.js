@@ -1281,6 +1281,32 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect((await AgentInstallation.findById(legacyId).lean()).workSharing.mode).toBe('branch');
       expect(await versionIn(alice, claude, pod)).toBe(saved.body.version);
     });
+
+    // Consent set on the current row before the list read oldest first stays
+    // on that row once a legacy row is found beside it. The owner now sees the
+    // legacy row, so the report gate and the daemon's mode list read it too.
+    test('consent on a newer duplicate: the report gate and the daemon read the row the owner sees', async () => {
+      const { alice, claude, pod } = await team();
+      const on = await share(alice, claude, pod, 'branch');
+      expect([on.status, on.body.mode]).toEqual([200, 'branch']);
+      expect(await workSharingForReport(claude.name, 'default', String(pod._id))).not.toBeNull();
+      const legacyId = mongoose.Types.ObjectId.createFromTime(Math.floor(Date.now() / 1000) - 3600);
+      await AgentInstallation.collection.insertOne({
+        _id: legacyId, agentName: claude.name, instanceId: 'Default', podId: pod._id, installedBy: alice._id,
+        version: '1.0.0', status: 'active', config: { runtime: { runtimeType: 'wrapper', adapter: 'codex' } },
+      });
+
+      const shown = (await sharing(alice, claude)).body.pods.find((row) => row.podId === String(pod._id));
+      expect(shown.mode).toBe('off');
+      expect(await workSharingForReport(claude.name, 'default', String(pod._id))).toBeNull();
+      expect((await projectWorkSharing(alice._id)).size).toBe(0);
+
+      const saved = await shareAt(alice, claude, pod, 'files', shown.version);
+      expect([saved.status, saved.body.mode]).toEqual([200, 'files']);
+      const gate = await workSharingForReport(claude.name, 'default', String(pod._id));
+      expect([gate?.installationId, gate?.mode]).toEqual([String(legacyId), 'files']);
+      expect([...(await projectWorkSharing(alice._id)).values()]).toEqual([{ [String(pod._id)]: 'files' }]);
+    });
   });
 
   // The agent can be installed in a pod its owner isn't in: someone else's

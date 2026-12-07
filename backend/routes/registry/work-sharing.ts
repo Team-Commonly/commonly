@@ -13,7 +13,7 @@ import mongoose from 'mongoose';
 import { AgentInstallation } from '../../models/AgentRegistry';
 import AgentRuntimeObservation from '../../models/AgentRuntimeObservation';
 import { cloudflareIpRateLimitKeyGenerator } from '../../middleware/ipRateLimit';
-import { IDENTITY_COLLATION, installationIdentityFilter } from '../../services/agentInstallationIdentity';
+import { IDENTITY_COLLATION, OLDEST_FIRST, installationIdentityFilter } from '../../services/agentInstallationIdentity';
 import { ownsRuntimeIdentity } from '../../services/runtimeIdentityOwnership';
 import { isWorkMode, podCarriesWork } from '../../services/agentWorkState';
 
@@ -69,13 +69,9 @@ const versionOf = (row: ConsentRow) => (
   `${Number(row.installGeneration) || 0}.${Number(row.workSharingRevision) || 0}.${String(row._id)}`
 );
 
-// The one row a pod's consent lives on, the same for the list and a save: a
-// legacy row (a mixed-case or missing instanceId) can sit active beside the
-// current one, so the oldest active row by _id decides, as in
-// AgentInstallation.rowInPod. Both routes read in that order, and the list
-// keeps the first row per pod, so a save sent with the version the list gave
-// lands on the row it was read from.
-const OLDEST_FIRST = { _id: 1 } as const;
+// Both routes read in OLDEST_FIRST order (agentInstallationIdentity.ts), and
+// the list keeps the first row per pod, so a save sent with the version the
+// list gave lands on the row it was read from.
 
 /** What the owner is shown when choosing: the pod's name and how many members will see it. */
 const describePod = (pod: PodRow) => ({
