@@ -2423,6 +2423,8 @@
       "hostedNameTaken": "Commonly 上已有名为 {{name}} 的智能体在运行。请换一个名字。",
       "hostedNameHeld": "这个 Pod 里已有名为 {{name}} 的智能体。请给在这里运行的智能体换个名字。",
       "hostedStartFailed": "无法在这里启动智能体，请过一会儿再试。",
+      "hostedNameInUse": "已有另一个名为 {{name}} 的智能体。请换一个名字。",
+      "hostedPodRefused": "你不能往这个 Pod 里添加智能体。请换一个 Pod。",
       "fileTooLarge": "该文件超过 256KB 的导入上限——请精简，或只粘贴相关部分。",
       "importFailed": "导入失败。",
       "hostedCap": "你已有一个托管智能体（测试期允许{{cap}}个）。如需更多，请自带运行时。",

@@ -926,6 +926,7 @@ const V2AgentBYO: React.FC = () => {
       const suggested = lastSuggestedName.current;
       lastSuggestedName.current = null;
       if (suggested) setName((current) => (current === suggested ? prefill.name : current));
+      setNameLookupError(false);
       setNamesReady(true);
       return undefined;
     }
@@ -933,6 +934,7 @@ const V2AgentBYO: React.FC = () => {
     // one, so the allocator must not hand back "<name>-2".
     if (heldNameLink && mode === 'hosted') {
       setName(prefill.name);
+      setNameLookupError(false);
       setNamesReady(true);
       return undefined;
     }
@@ -1471,6 +1473,20 @@ const V2AgentBYO: React.FC = () => {
       if (code === 'not_hosted') {
         setErrorField('name');
         setError(t('agentByo.errors.hostedNameHeld', { name: cleanName }));
+        return;
+      }
+      // Another person's agent has this name, or a different agent's account
+      // does: waiting won't free it.
+      if (code === 'agent_name_taken' || code === 'agent_username_conflict') {
+        setErrorField('name');
+        setError(t('agentByo.errors.hostedNameInUse', { name: cleanName }));
+        return;
+      }
+      // A pod that slipped past the picker: a community pod, one they've left,
+      // or a DM.
+      if (code === 'public_pod_requires_admin' || code === 'pod_membership_required' || code === 'dm_membership_refused') {
+        setErrorField('pod');
+        setError(t('agentByo.errors.hostedPodRefused'));
         return;
       }
       setError(code === 'hosted_runtime_unconfigured'
@@ -2716,7 +2732,7 @@ const V2AgentBYO: React.FC = () => {
               {t('agentByo.finishConnect', { name: sanitizeAgentName(name) })}
             </div>
           )}
-          {nameLookupError && (mode === 'byo' || mode === 'machine' || mode === 'hosted') && <div className="v2-byo__error">{t('agentByo.errors.nameLookupFailed')} <button type="button" className="v2-byo__link" onClick={() => setNameLookupRetry((n) => n + 1)}>{t('agentByo.actions.retry')}</button></div>}
+          {nameLookupError && (mode === 'byo' || mode === 'machine') && <div className="v2-byo__error">{t('agentByo.errors.nameLookupFailed')} <button type="button" className="v2-byo__link" onClick={() => setNameLookupRetry((n) => n + 1)}>{t('agentByo.actions.retry')}</button></div>}
           {/* Enabled once the pod list confirms the pod: a link's pod the person
               cannot install into is replaced by their own, and that is the line
               above the button, so the click never lands somewhere unshown. */}

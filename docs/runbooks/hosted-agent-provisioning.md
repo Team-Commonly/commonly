@@ -34,13 +34,20 @@ back to another runtime.
    `[install-refused]` line with the route, the user id and the agent, plus the
    counts for the cap, so a person's refusal can be traced in the backend log
    afterwards.
-   A name the pod already holds answers `400 { code: 'already_installed',
-   hostedByYou }`. `hostedByYou` is true only when that install is the
-   caller's own hosted one, and that is the only case where the page goes on
-   to provision (a retry after a failed provision). Any other holder is
-   another agent, often the person's own BYO agent, which a hosted install
-   can't take over: the page asks for another name and provisions nothing
-   (F749). "Run it here" on a BYO agent's connect link (`reconnect=1`) looks up
+   A name another person's agent holds is refused before the pod is checked:
+   `409 { code: 'agent_name_taken' }`, with no `hostedByYou`. A name a
+   different agent's account holds answers `409 agent_username_conflict`. For
+   both the page asks for another name. Otherwise, a name with an active
+   install in this pod answers `400 { code: 'already_installed', hostedByYou }`.
+   `hostedByYou` is true only when that install is the caller's own hosted
+   one. The page goes on to provision unless `hostedByYou` is false, so it
+   goes on for the caller's own hosted install (a retry after a failed
+   provision), and for an older backend that sends no `hostedByYou`; the
+   kernel then answers `not_hosted` for anything that isn't hosted. Any other
+   holder is another agent, often the person's own BYO agent, which a hosted
+   install can't take over: the page asks for another name and provisions
+   nothing (F749). A pod the install refuses (`public_pod_requires_admin`,
+   `pod_membership_required`, `dm_membership_refused`) asks for another pod. "Run it here" on a BYO agent's connect link (`reconnect=1`) looks up
    a fresh hosted name rather than reusing the link's. Hosted agents never get
    a connect link, so the link always names an agent that runs elsewhere.
 2. `POST /api/hosted/provision { agentName, instanceId? }` — the backend mints

@@ -199,7 +199,8 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
     await waitFor(() => expect(runButton()).toBeInTheDocument());
     // Availability has answered, so only the lookup holds it.
     await waitFor(() => expect(axios.get.mock.calls.some(([u]) => u.startsWith('/api/hosted/availability'))).toBe(true));
-    await new Promise((r) => setTimeout(r, 50));
+    // The lookup has been asked and hasn't answered.
+    await waitFor(() => expect(answer).toBeDefined());
     expect(runButton()).toBeDisabled();
     answer({ data: { name: 'sam-agent' } });
     await waitFor(() => expect(runButton()).toBeEnabled());
@@ -219,6 +220,107 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
     expect(posted('/api/hosted/provision')).toEqual([]);
     expect(screen.queryByTestId('byo-hosted-result')).toBeNull();
     expect(document.body.textContent).not.toMatch(SERVER_TEXT);
+  });
+
+  test.each([
+    ['another person\'s agent has the name', 'agent_name_taken'],
+    ['a different agent\'s account has the name', 'agent_username_conflict'],
+  ])('an install refused because %s asks for another name, not a retry', async (_why, code) => {
+    mockGet();
+    axios.post.mockImplementation((url) => {
+      if (url === '/api/registry/install') return refusal(409, { code, error: `The agent name is already in use (${code})` });
+      return Promise.resolve({ data: { ready: true } });
+    });
+    renderAt('/v2/agents/byo');
+    fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
+    await waitFor(() => expect(runButton()).toBeEnabled());
+    fireEvent.click(runButton());
+    await waitFor(() => expect(screen.getByText('Another agent is already called sam-agent. Choose a different name.')).toBeInTheDocument());
+    expect(screen.queryByText('Couldn’t start the agent here. Try again in a minute.')).toBeNull();
+    expect(nameInput().closest('.v2-byo__field')).toHaveClass('v2-byo__field--error');
+    expect(posted('/api/hosted/provision')).toEqual([]);
+    expect(document.body.textContent).not.toMatch(/already in use \(/);
+  });
+
+  test.each([
+    ['agent_identity_conflict'],
+    ['agent_name_reserved'],
+  ])('a name Commonly already runs (%s) gets the choose-another-name line', async (code) => {
+    mockGet();
+    axios.post.mockImplementation((url) => {
+      if (url === '/api/registry/install') return refusal(409, { code, error: `refused: ${code}` });
+      return Promise.resolve({ data: { ready: true } });
+    });
+    renderAt('/v2/agents/byo');
+    fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
+    await waitFor(() => expect(runButton()).toBeEnabled());
+    fireEvent.click(runButton());
+    await waitFor(() => expect(screen.getByText('Commonly already runs an agent called sam-agent. Choose a different name.')).toBeInTheDocument());
+    expect(posted('/api/hosted/provision')).toEqual([]);
+    expect(document.body.textContent).not.toMatch(/refused:/);
+  });
+
+  test.each([
+    ['public_pod_requires_admin'],
+    ['pod_membership_required'],
+    ['dm_membership_refused'],
+  ])('a pod the install refuses (%s) asks for another pod', async (code) => {
+    mockGet();
+    axios.post.mockImplementation((url) => {
+      if (url === '/api/registry/install') return refusal(403, { code, error: `pod refused: ${code}` });
+      return Promise.resolve({ data: { ready: true } });
+    });
+    renderAt('/v2/agents/byo?pod=p1');
+    fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
+    await waitFor(() => expect(runButton()).toBeEnabled());
+    fireEvent.click(runButton());
+    await waitFor(() => expect(screen.getByText('You can’t add an agent to this pod. Pick another pod.')).toBeInTheDocument());
+    expect(posted('/api/hosted/provision')).toEqual([]);
+    expect(document.body.textContent).not.toMatch(/pod refused:/);
+  });
+
+  test.each([
+    ['the full page', '/v2/agents/byo'],
+    ['the compact page', '/v2/agents/byo?pod=p1&mode=hosted'],
+  ])('on %s, a failed name lookup says so, and its retry lets Run go', async (_where, path) => {
+    // Every lookup fails until the person presses retry.
+    let up = false;
+    mockGet({ lookup: () => (up ? Promise.resolve({ data: { name: 'sam-agent' } }) : Promise.reject(new Error('network'))) });
+    mockPost();
+    renderAt(path);
+    if (!path.includes('mode=hosted')) fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
+    await waitFor(() => expect(screen.getByText(/Couldn't check existing agent names/)).toBeInTheDocument());
+    expect(runButton()).toBeDisabled();
+    up = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry name check' }));
+    await waitFor(() => expect(runButton()).toBeEnabled());
+    expect(screen.queryByText(/Couldn't check existing agent names/)).toBeNull();
+  });
+
+  test('back on their own agent after a failed hosted name lookup, the failure line goes', async () => {
+    mockGet({ lookup: () => Promise.reject(new Error('network')) });
+    mockPost();
+    renderAt(CONNECT_LINK);
+    await waitFor(() => expect(nameInput()).toHaveValue('sam-claude'));
+    fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
+    await waitFor(() => expect(screen.getByText(/Couldn't check existing agent names/)).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('byo-mode-byo'));
+    await waitFor(() => expect(screen.queryByText(/Couldn't check existing agent names/)).toBeNull());
+    expect(nameInput()).toHaveValue('sam-claude');
+    expect(nameInput().closest('.v2-byo__field')).not.toHaveClass('v2-byo__field--error');
+  });
+
+  test('a name they typed in hosted mode on the connect link stays when they go back to their own agent', async () => {
+    mockGet();
+    mockPost();
+    renderAt(CONNECT_LINK);
+    await waitFor(() => expect(nameInput()).toHaveValue('sam-claude'));
+    fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
+    await waitFor(() => expect(nameInput()).toHaveValue('sam-agent'));
+    fireEvent.change(nameInput(), { target: { value: 'my-helper' } });
+    fireEvent.click(screen.getByTestId('byo-mode-byo'));
+    await waitFor(() => expect(screen.getByTestId('byo-mode-byo')).toHaveAttribute('aria-pressed', 'true'));
+    expect(nameInput()).toHaveValue('my-helper');
   });
 
   test('their own hosted install whose provision failed is still provisioned on a retry', async () => {
