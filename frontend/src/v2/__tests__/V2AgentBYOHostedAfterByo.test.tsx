@@ -285,6 +285,26 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
     expect(document.body.textContent).not.toMatch(/pod refused:/);
   });
 
+  // The install's own payloads (pinned in install-already-installed-hosted-by-you.test.js).
+  test.each([
+    [403, { error: 'You must be a member of this pod', code: 'pod_membership_required' }],
+    [404, { error: 'Pod not found', code: 'pod_not_found' }],
+  ])('the install\'s %s for a pod they left or that is gone asks for another pod', async (status, body) => {
+    mockGet();
+    axios.post.mockImplementation((url) => {
+      if (url === '/api/registry/install') return refusal(status, body);
+      return Promise.resolve({ data: { ready: true } });
+    });
+    renderAt('/v2/agents/byo?pod=p1');
+    fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
+    await waitFor(() => expect(runButton()).toBeEnabled());
+    fireEvent.click(runButton());
+    await waitFor(() => expect(screen.getByText('You can’t add an agent to this pod. Pick another pod.')).toBeInTheDocument());
+    expect(screen.queryByText(/Try again in a minute/)).toBeNull();
+    expect(document.body.textContent).not.toContain(body.error);
+    expect(posted('/api/hosted/provision')).toEqual([]);
+  });
+
   test.each([
     ['the full page', '/v2/agents/byo'],
     ['the compact page', '/v2/agents/byo?pod=p1&mode=hosted'],
@@ -324,6 +344,36 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
     fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
     await waitFor(() => expect(nameInput()).toHaveValue('sam-agent'));
     fireEvent.change(nameInput(), { target: { value: 'my-helper' } });
+    fireEvent.click(screen.getByTestId('byo-mode-byo'));
+    await waitFor(() => expect(screen.getByTestId('byo-mode-byo')).toHaveAttribute('aria-pressed', 'true'));
+    expect(nameInput()).toHaveValue('my-helper');
+  });
+
+  test('a later lookup that answers with the typed name doesn\'t make it the page\'s, so the way back keeps it', async () => {
+    // The first hosted lookup suggests sam-agent; the one after the pod change
+    // happens to answer with exactly what the person typed.
+    let answer = 'sam-agent';
+    mockGet({
+      podList: [...pods, { _id: 'p2', name: 'Other', type: 'chat' }],
+      lookup: (url) => {
+        const base = new URLSearchParams(url.split('?')[1]).get('base');
+        return Promise.resolve({ data: { name: base === 'sam-claude' ? 'sam-claude' : answer } });
+      },
+    });
+    mockPost();
+    renderAt(CONNECT_LINK);
+    await waitFor(() => expect(nameInput()).toHaveValue('sam-claude'));
+    fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
+    await waitFor(() => expect(nameInput()).toHaveValue('sam-agent'));
+    fireEvent.change(nameInput(), { target: { value: 'my-helper' } });
+    answer = 'my-helper';
+    const lookups = () => axios.get.mock.calls.filter(([u]) => u.startsWith('/api/registry/agents/next-free-name?')).length;
+    const before = lookups();
+    const podSelect = [...document.querySelectorAll('select')].find((s) => s.querySelector('option[value="p2"]'));
+    fireEvent.change(podSelect, { target: { value: 'p2' } });
+    await waitFor(() => expect(lookups()).toBeGreaterThan(before));
+    await waitFor(() => expect(runButton()).toBeEnabled());
+    expect(nameInput()).toHaveValue('my-helper');
     fireEvent.click(screen.getByTestId('byo-mode-byo'));
     await waitFor(() => expect(screen.getByTestId('byo-mode-byo')).toHaveAttribute('aria-pressed', 'true'));
     expect(nameInput()).toHaveValue('my-helper');

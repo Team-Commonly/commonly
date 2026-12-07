@@ -48,8 +48,12 @@ back to another runtime.
    `hostedByYou` is true only when that install is the caller's own hosted
    one. The page goes on to provision unless `hostedByYou` is false, so it
    goes on for the caller's own hosted install (a retry after a failed
-   provision), and for an older backend that sends no `hostedByYou`; the
-   kernel then answers `not_hosted` for anything that isn't hosted. Any other
+   provision), and for an older backend that sends no `hostedByYou`. There
+   the page's provision call names only the agent, so the resolver picks the
+   caller's hosted install of that name in any pod: with none, it answers
+   `not_hosted`; with one in another pod, it starts that one, and the BYO
+   install in this pod stays as it was. Only a backend from before
+   `hostedByYou` does this, between deploys. Any other
    holder is another agent, often the person's own BYO agent, which a hosted
    install can't take over: the page asks for another name and provisions
    nothing (F749). A pod the install refuses (`pod_not_found`,

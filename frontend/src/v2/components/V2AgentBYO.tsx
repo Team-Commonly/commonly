@@ -480,6 +480,10 @@ const V2AgentBYO: React.FC = () => {
     return `${userSlug}-agent`;
   };
   const [name, setName] = useState<string>(prefill.name || defaultNameFor(null, ''));
+  // The field as last painted, for the name lookup's answer to decide whether
+  // it replaces what is there.
+  const nameRef = useRef(name);
+  nameRef.current = name;
   const [nameTouched, setNameTouched] = useState<boolean>(Boolean(prefill.name));
   const [namesReady, setNamesReady] = useState(false);
   const [nameLookupError, setNameLookupError] = useState(false);
@@ -955,12 +959,14 @@ const V2AgentBYO: React.FC = () => {
         if (!result?.name) throw new Error('Empty name suggestion');
         // A name the page suggested earlier is still the page's to replace,
         // e.g. "<name>-2" before the person picked the pod holding <name>.
-        // Read before the update: React runs the updater later.
-        const previous = lastSuggestedName.current;
-        lastSuggestedName.current = result.name;
-        setName((current) => (
-          !nameTouched || current === namePrefill || current === previous
-            ? result.name! : current));
+        // Only a suggestion the page puts in the field is recorded as its own:
+        // an answer that matches a typed name is still the person's, so the
+        // way back on a connect link never takes it.
+        const current = nameRef.current;
+        if (!nameTouched || current === namePrefill || current === lastSuggestedName.current) {
+          lastSuggestedName.current = result.name;
+          setName(result.name);
+        }
         setNamesReady(true);
       })
       .catch(() => { if (!cancelled) setNameLookupError(true); });
