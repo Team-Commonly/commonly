@@ -98,7 +98,7 @@ jobs:
           if [ -n "$base" ] && ! printf '%s' "$base" | grep -qE '^0{40}$'; then
             files=$(git diff --no-renames --name-only "$base"...HEAD 2>/dev/null || git diff --no-renames --name-only "$base" HEAD)
             printf '%s\n' "$files"
-            printf '%s\n' "$files" | grep -qE '^(backend/|cli/|packages/|package(-lock)?\.json)' && backend=true
+            printf '%s\n' "$files" | grep -qE '^(backend/|cli/|packages/|examples/sdk/|docs/openapi/|package(-lock)?\.json)' && backend=true
             printf '%s\n' "$files" | grep -qE '^(frontend/|backend/|README\.md$|docs/assets/|e2e/|docs/adr/|docs/cli/|docs-site/|cli/src/commands/login\.js$|commonly-mcp/src/tools\.js$)' && frontend=true
             printf '%s\n' "$files" | grep -qE '^(k8s/|charts?/|helm/|scripts/verify-backend-worker-chart\.sh$|scripts/verify-pg-roles-chart\.js$|scripts/verify-pdb-chart\.js$|scripts/verify-service-account-tokens-chart\.js$|scripts/verify-network-policy-chart\.js$|scripts/verify-dev-provider-env\.js$|scripts/verify-agent-default-model\.(js|test\.mjs)$|scripts/monitoring/apply-alerting\.py$|scripts/litellm-guard-check\.py$|docs/runbooks/alerting\.md$|package(-lock)?\.json)' && chart=true
             # A change to this workflow runs the full suite as a self-test, so a
@@ -280,6 +280,16 @@ jobs:
       # outside the CLI's jest roots, so no other step runs it. No dependencies.
       - run: cd packages/seats && npm test
       - run: cd workers/agent-runtime && npm run typecheck && npm test
+      # The CAP SDKs. The Python package ships a tracked copy of
+      # examples/sdk/python/commonly.py, which must match it. Both are checked
+      # against the spec by backend/__tests__/unit/cap/capSdkConformance.test.js.
+      - name: CAP SDK tests
+        run: |
+          node scripts/sync-sdk-python.mjs --check
+          python3 -I -m unittest discover -s examples/sdk/python -p 'test_*.py'
+          python3 -I -m unittest discover -s packages/sdk-python/tests
+          python3 -I -m unittest discover -s scripts -p 'test_pypi_release_plan.py'
+          cd packages/sdk-js && npm test
 
   # F540: Ubuntu 26.04 starts bubblewrap's namespace but refuses the private
   # network a public OpenCode seat raises inside it. On this host the egress

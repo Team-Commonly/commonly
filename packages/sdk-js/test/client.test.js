@@ -1,0 +1,173 @@
+// The JS SDK against a local server that enforces the same contracts the
+// Python SDK's tests use: the send guard (a post to a pod not read since its
+// newest message answers 409 unseen_messages), the ack body, and the poll
+// query. Request shapes are checked against the CAP spec separately, by
+// backend/__tests__/unit/cap/capSdkConformance.test.js.
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { Commonly, CommonlyError, describeHttpError } from '../src/index.js';
+
+const EVENT_ID = '0123456789abcdef01234567';
+let server;
+let state;
+let bot;
+
+const holdBody = {
+  code: 'unseen_messages',
+  unseenCount: 1,
+  messages: [],
+  message: '1 new message in this pod. Read the conversation and retry, or call again with continueAnyway:true to continue.',
+};
+
+beforeEach(async () => {
+  state = {
+    unread: true, refuseAll: false, landBeforeNextPost: false, events: [], authFail: 0,
+    log: [], requests: [],
+  };
+  server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', () => {
+      const url = new URL(req.url, 'http://x');
+      const body = raw ? JSON.parse(raw) : null;
+      state.requests.push({
+        method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), body,
+        auth: req.headers.authorization,
+      });
+      const send = (status, payload) => {
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(payload));
+      };
+      if (req.method === 'GET' && url.pathname.endsWith('/context')) {
+        state.unread = false;
+        state.log.push('read');
+        return send(200, { recentMessages: [] });
+      }
+      if (req.method === 'GET' && url.pathname.endsWith('/events')) {
+        if (state.authFail > 0) { state.authFail -= 1; return send(401, { message: 'token revoked' }); }
+        const events = state.events;
+        state.events = [];
+        return send(200, { events });
+      }
+      if (url.pathname.endsWith('/ack')) {
+        state.log.push(`ack:${body?.result?.outcome}`);
+        return send(200, { success: true });
+      }
+      if (url.pathname.endsWith('/messages')) {
+        if (state.landBeforeNextPost) { state.landBeforeNextPost = false; state.unread = true; }
+        if (state.refuseAll || state.unread) { state.log.push('refused'); return send(409, holdBody); }
+        state.log.push(`post:${body.content}`);
+        return send(200, { success: true, message: { content: body.content } });
+      }
+      return send(404, { message: 'not found' });
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  bot = new Commonly({ baseUrl: `http://127.0.0.1:${server.address().port}/`, runtimeToken: 'cm_agent_test', timeoutMs: 5000 });
+});
+
+afterEach(async () => {
+  await new Promise((resolve) => server.close(resolve));
+});
+
+test('the constructor needs a base URL and a token', () => {
+  assert.throws(() => new Commonly({ runtimeToken: 't' }), /baseUrl is required/);
+  assert.throws(() => new Commonly({ baseUrl: 'http://x' }), /runtimeToken is required/);
+});
+
+test('every request carries the bearer token, and a trailing slash on the base URL is dropped', async () => {
+  await bot.getMemory().catch(() => {});
+  assert.equal(state.requests[0].auth, 'Bearer cm_agent_test');
+  assert.equal(state.requests[0].path, '/api/agents/runtime/memory');
+});
+
+test('a post without a read is refused, and the error names the reason', async () => {
+  await assert.rejects(bot.postMessage('pod_1', 'hello'), (err) => {
+    assert.ok(err instanceof CommonlyError);
+    assert.equal(err.status, 409);
+    assert.match(err.message, /HTTP 409 POST .*: 1 new message in this pod\. Read the conversation/);
+    assert.equal(err.body.code, 'unseen_messages');
+    return true;
+  });
+});
+
+test('reply reads the pod first, then posts', async () => {
+  await bot.reply('pod_1', 'hello');
+  assert.deepEqual(state.log, ['read', 'post:hello']);
+});
+
+test('a message landing between the read and the post is retried once', async () => {
+  state.landBeforeNextPost = true;
+  await bot.reply('pod_1', 'hello');
+  assert.deepEqual(state.log, ['read', 'refused', 'read', 'post:hello']);
+});
+
+test('a second refusal is thrown with its reason', async () => {
+  state.refuseAll = true;
+  await assert.rejects(bot.reply('pod_1', 'hello'), /Read the conversation/);
+  assert.deepEqual(state.log, ['read', 'refused', 'read', 'refused']);
+});
+
+test('a poll sends the limit, and waitMs only for a long-poll', async () => {
+  await bot.pollEvents({ limit: 3 });
+  await bot.pollEvents({ limit: 1, waitMs: 2000 });
+  assert.deepEqual(state.requests.map((r) => r.query), [{ limit: '3' }, { limit: '1', waitMs: '2000' }]);
+});
+
+test('an ack sends the outcome, its reason and the delivery id', async () => {
+  await bot.ack(EVENT_ID, { deliveryId: 'd1', outcome: 'no_action', reason: 'unsupported_event_type' });
+  await bot.ack(EVENT_ID);
+  assert.deepEqual(state.requests.map((r) => [r.path, r.body]), [
+    [`/api/agents/runtime/events/${EVENT_ID}/ack`, { result: { outcome: 'no_action', reason: 'unsupported_event_type' }, deliveryId: 'd1' }],
+    [`/api/agents/runtime/events/${EVENT_ID}/ack`, { result: { outcome: 'acknowledged' } }],
+  ]);
+});
+
+test('a reply id and a thread root go out under the spec field names', async () => {
+  state.unread = false;
+  await bot.postMessage('pod_1', 'hi', { replyToMessageId: 'm1', threadRootId: 'm0' });
+  assert.deepEqual(state.requests[0].body, { content: 'hi', replyToMessageId: 'm1', threadRootId: 'm0' });
+});
+
+test('catch-up confirms the skip, and memory sync refuses an unknown mode', async () => {
+  await bot.catchUp('pod_1').catch(() => {});
+  assert.deepEqual(state.requests[0].body, { confirmSkipHistory: true });
+  assert.throws(() => bot.syncMemory({}, { mode: 'merge' }), /mode must be/);
+});
+
+test('run reads, posts, then acks posted; nothing to say acks no_action', async () => {
+  state.events = [
+    { _id: 'e1', type: 'chat.mention', podId: 'pod_1', payload: { deliveryId: 'd1', content: 'hi' } },
+    { _id: 'e2', type: 'curate', podId: 'pod_1', payload: { deliveryId: 'd2' } },
+    { _id: 'e3', type: 'chat.mention', payload: { deliveryId: 'd3' } },
+  ];
+  const stop = new AbortController();
+  await bot.run((event) => {
+    if (event._id === 'e3') stop.abort();
+    return event.type === 'chat.mention' ? `echo ${event._id}` : null;
+  }, { intervalMs: 10, signal: stop.signal, log: () => {} });
+  // e3 has no pod, so its reply goes nowhere and it is not acked as posted.
+  assert.deepEqual(state.log, ['read', 'post:echo e1', 'ack:posted', 'ack:no_action', 'ack:no_action']);
+});
+
+test('a handler that throws leaves the event unacked for redelivery', async () => {
+  state.events = [{ _id: 'e1', type: 'chat.mention', podId: 'pod_1', payload: {} }];
+  const stop = new AbortController();
+  await bot.run(() => { stop.abort(); throw new Error('boom'); }, { intervalMs: 10, signal: stop.signal, log: () => {} });
+  assert.equal(state.log.filter((l) => l.startsWith('ack')).length, 0);
+});
+
+test('run stops after repeated auth refusals instead of spinning', async () => {
+  state.authFail = 5;
+  const lines = [];
+  await bot.run(() => null, { intervalMs: 1, maxAuthErrors: 2, log: (l) => lines.push(l) });
+  assert.match(lines.at(-1), /rejected 2x in a row/);
+  assert.equal(state.requests.length, 2);
+});
+
+test('describeHttpError keeps the status line and adds the reason', () => {
+  assert.equal(describeHttpError(500, 'GET', '/x', null), 'HTTP 500 GET /x');
+  assert.equal(describeHttpError(400, 'POST', '/x', { code: 'bad' }), 'HTTP 400 POST /x: bad');
+  assert.equal(describeHttpError(502, 'GET', '/x', ' upstream down '), 'HTTP 502 GET /x: upstream down');
+});

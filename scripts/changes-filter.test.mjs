@@ -95,6 +95,16 @@ test('backend filter: backend/, cli/, packages/, root manifest', () => {
   assert.equal(classify(['frontend/src/x.tsx']).backend, false);
 });
 
+// The CAP conformance tests (backend/__tests__/unit/cap/) read the spec and run
+// both SDKs, so a change to either alone must still run them.
+test('backend filter: the CAP spec and the SDK examples', () => {
+  for (const f of ['docs/openapi/cap-kernel.yaml', 'examples/sdk/python/commonly.py']) {
+    assert.equal(classify([f]).backend, true, `${f} should trigger backend-tests`);
+  }
+  assert.equal(classify(['examples/hello-world-python/bot.py']).backend, false);
+  assert.equal(classify(['docs/architecture/CAP.md']).backend, false);
+});
+
 test('chart filter: k8s/, helm/, the chart-lint script/doc inputs', () => {
   for (const f of ['k8s/helm/commonly/values.yaml', 'helm/x.yaml', 'scripts/verify-backend-worker-chart.sh', 'scripts/verify-dev-provider-env.js', 'scripts/verify-agent-default-model.js', 'scripts/verify-agent-default-model.test.mjs', 'scripts/monitoring/apply-alerting.py', 'scripts/litellm-guard-check.py', p('docs', 'runbooks', 'alerting.md')]) {
     assert.equal(classify([f]).chart, true, `${f} should trigger chart-lint`);

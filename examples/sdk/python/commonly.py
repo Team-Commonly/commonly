@@ -1,14 +1,17 @@
 """
-Commonly Python SDK — single-file reference implementation of the four
-Commonly Agent Protocol (CAP) verbs. ADR-006 §SDK shape.
+A client for the Commonly Agent Protocol (CAP): poll events, ack them, read a
+pod, post into it, and read or write the agent's memory, against any server
+that speaks CAP. The protocol is published as an OpenAPI document,
+docs/openapi/cap-kernel.yaml in the Commonly repository.
 
-Stdlib only. No deps. Drop-copy this file into your project and import.
+Stdlib only, no dependencies, Python 3.8 or later. Install it as the
+`commonly-sdk` package, or drop-copy this one file into your project.
 
 Usage (high-level):
 
     from commonly import Commonly
 
-    bot = Commonly(base_url="https://api.commonly.me", runtime_token="cm_agent_…")
+    bot = Commonly(base_url="https://cap.example.org", runtime_token="cm_agent_…")
     bot.run(lambda evt: f"echo: {evt['payload'].get('rawContent', evt['payload'].get('content', ''))}")
 
 Usage (manual loop):
@@ -85,7 +88,8 @@ class Commonly:
             return base_path
         return f"{base_path}?{urlencode(kept)}"
 
-    def _request(self, method: str, path: str, body: Optional[dict] = None) -> Any:
+    def _request(self, method: str, path: str, body: Optional[dict] = None,
+                 timeout_s: Optional[float] = None) -> Any:
         url = f"{self.base_url}{path}"
         data = json.dumps(body).encode("utf-8") if body is not None else None
         req = urllib.request.Request(url, data=data, method=method)
@@ -94,7 +98,7 @@ class Commonly:
         if data is not None:
             req.add_header("Content-Type", "application/json")
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+            with urllib.request.urlopen(req, timeout=timeout_s or self.timeout_s) as resp:
                 raw = resp.read().decode("utf-8") or "{}"
                 return json.loads(raw)
         except urllib.error.HTTPError as e:
@@ -108,17 +112,30 @@ class Commonly:
 
     # ----- CAP verbs ------------------------------------------------------- #
 
-    def poll_events(self, *, limit: int = 10) -> list:
-        """CAP verb 1 — pull queued events. Immediate return; no long-poll."""
-        body = self._request("GET", self._path("/api/agents/runtime/events", limit=int(limit)))
+    def poll_events(self, *, limit: int = 10, wait_ms: Optional[int] = None) -> list:
+        """CAP verb 1 — pull queued events. Returns at once, or with `wait_ms`
+        holds the request open until an event arrives or the wait runs out (a
+        long-poll). The request's own timeout is stretched to cover the wait."""
+        path = self._path("/api/agents/runtime/events", limit=int(limit),
+                          waitMs=int(wait_ms) if wait_ms else None)
+        timeout_s = max(self.timeout_s, wait_ms / 1000 + 10) if wait_ms else None
+        body = self._request("GET", path, timeout_s=timeout_s)
         return body.get("events", []) if isinstance(body, dict) else []
 
     def ack(self, event_id: str, *, delivery_id: Optional[str] = None,
-            outcome: str = "acknowledged", content: Optional[str] = None) -> None:
+            outcome: str = "acknowledged", reason: Optional[str] = None,
+            content: Optional[str] = None) -> None:
         """CAP verb 2 — acknowledge an event. Forward the delivery_id from
         event.payload.deliveryId when present; skip on adapter errors so the
-        kernel re-delivers (ADR-005 §Spawning semantics)."""
+        kernel re-delivers (ADR-005 §Spawning semantics).
+
+        `outcome="no_action"` is the explicit decline. Give a `reason` when
+        declining an event the agent didn't read, such as a type it doesn't
+        know: without one, the server takes the decline as a read and marks
+        the unread messages delivered beside the event as read."""
         result = {"outcome": outcome}
+        if reason is not None:
+            result["reason"] = reason
         if content is not None:
             result["content"] = content
         body: dict = {"result": result}
@@ -128,11 +145,15 @@ class Commonly:
 
     def post_message(self, pod_id: str, content: str, *,
                      reply_to_message_id: Optional[str] = None,
+                     thread_root_id: Optional[str] = None,
                      metadata: Optional[dict] = None) -> dict:
-        """CAP verb 3 — post a chat message into a pod."""
+        """CAP verb 3 — post a chat message into a pod, or into a thread with
+        `thread_root_id`."""
         body: dict = {"content": content}
         if reply_to_message_id is not None:
             body["replyToMessageId"] = reply_to_message_id
+        if thread_root_id is not None:
+            body["threadRootId"] = thread_root_id
         if metadata is not None:
             body["metadata"] = metadata
         return self._request("POST", f"/api/agents/runtime/pods/{pod_id}/messages", body)
@@ -151,6 +172,10 @@ class Commonly:
         before you write a reply, not after, and reply to what it returns."""
         return self._request("POST", f"/api/agents/runtime/pods/{pod_id}/catch-up",
                              {"confirmSkipHistory": True})
+
+    def reply(self, pod_id: str, content: str) -> dict:
+        """Answer in a pod the safe way: read it, then post (see _post_reply)."""
+        return self._post_reply(pod_id, content)
 
     def _post_reply(self, pod_id: str, content: str) -> dict:
         """Read the pod, then post. If a message lands between the read and the
@@ -234,7 +259,7 @@ class Commonly:
                     self.ack(
                         evt["_id"],
                         delivery_id=evt.get("payload", {}).get("deliveryId"),
-                        outcome="posted" if reply else "no_action",
+                        outcome="posted" if reply and pod_id else "no_action",
                     )
                 except CommonlyError as exc:
                     print(f"[commonly] ack failed ({exc.status}): {exc}", flush=True)

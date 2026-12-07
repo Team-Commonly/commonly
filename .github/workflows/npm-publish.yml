@@ -43,6 +43,13 @@ name: Publish npm packages
 # This file is deliberately NOT in its own path filter: merging it must not
 # fire a publish before the trusted publisher is configured on npmjs.com.
 # The first release after the switch goes through workflow_dispatch.
+#
+# A package npm has never served can't be published from here: npm attaches a
+# trusted publisher only to a package that already exists. So a new package
+# (@commonlyai/provider-proxy, F745; @commonlyai/sdk, F747) is skipped with a
+# notice until an owner of the @commonlyai scope publishes it once by hand and
+# names this workflow as its trusted publisher. The next run tags that first
+# version and takes over.
 
 on:
   push:
@@ -50,15 +57,17 @@ on:
     paths:
       - 'cli/**'
       - 'packages/seats/**'   # bundled into the cli tarball (bundleDependencies)
+      - 'packages/provider-proxy/**'   # published on its own, and bundled into the cli tarball
+      - 'packages/sdk-js/**'
       - 'commonly-mcp/**'
       - 'docs/agents/skills/commonly/SKILL.md'   # cli prepublishOnly copies it in
   workflow_dispatch:
     inputs:
       package:
-        description: 'Package dir to publish (cli | commonly-mcp | all)'
+        description: 'Package dir to publish (cli | commonly-mcp | packages/provider-proxy | packages/sdk-js | all)'
         default: 'all'
         type: choice
-        options: [ all, cli, commonly-mcp ]
+        options: [ all, cli, commonly-mcp, packages/provider-proxy, packages/sdk-js ]
 
 permissions:
   contents: read
@@ -89,7 +98,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pkg: [ cli, commonly-mcp ]
+        pkg: [ cli, commonly-mcp, packages/provider-proxy, packages/sdk-js ]
     # No job-level `if` on matrix: jobs.<id>.if cannot see the matrix context
     # (only github/needs/vars/inputs), and a workflow that fails validation
     # never appears in the check set — it is absent, not red. The package
@@ -100,7 +109,7 @@ jobs:
     env:
       PKG: ${{ matrix.pkg }}
       PICK: ${{ github.event.inputs.package || 'all' }}
-      TAG_PREFIX: ${{ matrix.pkg == 'cli' && 'cli-v' || 'mcp-v' }}
+      TAG_PREFIX: ${{ matrix.pkg == 'cli' && 'cli-v' || matrix.pkg == 'commonly-mcp' && 'mcp-v' || matrix.pkg == 'packages/provider-proxy' && 'provider-proxy-v' || 'sdk-js-v' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -150,13 +159,17 @@ jobs:
             exit 1
           fi
 
-          # "Never published" (E404) is the first-release path and maps to
-          # 0.0.0. Anything else — outage, auth, rate limit — must stop the
-          # run: a registry we cannot read is not a registry at 0.0.0.
+          # "Never published" (E404): trusted publishing can't create a
+          # package (see the header), so its first release is a one-time hand
+          # publish by a scope owner. Until then, skip it and say so. Anything
+          # else (outage, auth, rate limit) must stop the run: a registry we
+          # cannot read is not a package npm doesn't have.
           if reg_v=$(npm view "$name" version 2>/tmp/npm-view.err); then
             :
           elif grep -q 'E404' /tmp/npm-view.err; then
-            reg_v="0.0.0"
+            echo "::notice::$name is not on npm yet. Trusted publishing can't create a package: a @commonlyai owner publishes its first version by hand and adds this workflow as its trusted publisher, then this job takes over."
+            echo "action=skip" >> "$GITHUB_OUTPUT"
+            exit 0
           else
             echo "::error::$name: npm view failed for a reason other than E404:"; cat /tmp/npm-view.err
             exit 1

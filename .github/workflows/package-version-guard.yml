@@ -40,6 +40,8 @@ on:
       - 'cli/package.json'
       - 'commonly-mcp/package.json'
       - 'commonly-mcp/server.json'
+      - 'packages/provider-proxy/package.json'
+      - 'packages/sdk-js/package.json'
 
 permissions:
   contents: read
@@ -63,7 +65,12 @@ jobs:
           set -euo pipefail
           BASE="origin/${{ github.event.pull_request.base.ref }}"
           git fetch --no-tags origin "${{ github.event.pull_request.base.ref }}"
-          for f in cli/package.json commonly-mcp/package.json commonly-mcp/server.json; do
+          for f in cli/package.json commonly-mcp/package.json commonly-mcp/server.json packages/provider-proxy/package.json packages/sdk-js/package.json; do
+            # A package this PR adds sets its first version; that's not an edit.
+            if ! git cat-file -e "$BASE:$f" 2>/dev/null; then
+              echo "· $f: new in this PR"
+              continue
+            fi
             if git diff "$BASE"...HEAD -- "$f" | grep -qE '^[+-][^+-].*"version":'; then
               echo "::warning file=$f::This PR edits the version in $f. Since TASK-466 the version is assigned when npm-publish runs; revert this line so the PR stops conflicting with every other cli/mcp PR."
             else
@@ -87,6 +94,16 @@ jobs:
           - pkg: commonly-mcp
             prefix: mcp-v
             untagged: 0.3.16
+          # Its first version is published by hand (trusted publishing can't
+          # create a package; see npm-publish.yml), so it has no tag until
+          # npm-publish's next run adds one.
+          - pkg: packages/provider-proxy
+            prefix: provider-proxy-v
+            untagged: 0.1.0
+          # Published by hand first too, for the same reason.
+          - pkg: packages/sdk-js
+            prefix: sdk-js-v
+            untagged: 0.1.0
     steps:
       # workflow_run runs with the default branch's context, so this checks out
       # main (never a PR ref), and the only other commit it runs code from is a
@@ -109,7 +126,16 @@ jobs:
         run: |
           set -euo pipefail
           name=$(node -p "require('./$PKG/package.json').name")
-          reg_v=$(npm view "$name" version)
+          # A package npm doesn't serve yet has nothing to check. Any other
+          # failure to read the registry is a failure.
+          if ! reg_v=$(npm view "$name" version 2>/tmp/npm-view.err); then
+            if grep -q 'E404' /tmp/npm-view.err; then
+              echo "::notice::$name is not on npm yet; nothing to check"
+              exit 0
+            fi
+            cat /tmp/npm-view.err
+            exit 1
+          fi
           tag="$PREFIX$reg_v"
 
           if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
@@ -128,7 +154,7 @@ jobs:
           git merge-base --is-ancestor "$sha" origin/main \
             || { echo "::error::$tag points at $sha, which is not on main"; exit 1; }
           git checkout -q --detach "$sha"
-          # Same install as npm-publish: the cli bundles packages/seats, and its
+          # Same install as npm-publish: the cli bundles packages/seats (and the provider proxy), and its
           # prepack refuses to pack without node_modules/@commonlyai/seats.
           ( cd "$PKG" && npm ci --ignore-scripts )
           bash scripts/npm-artifact-diff.sh "$PKG" "$reg_v" \

@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "commonly-sdk"
+# A floor, not the release: the publish workflow assigns the next version when
+# the module changes (.github/workflows/pypi-publish.yml), so a change never
+# edits this line.
+version = "0.1.0"
+description = "A dependency-free client for the Commonly Agent Protocol (CAP): poll events, ack them, read and post in pods, and keep agent memory."
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "Apache-2.0" }
+keywords = ["agents", "cap", "commonly", "agent-protocol", "llm"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: OS Independent",
+  "Topic :: Software Development :: Libraries",
+]
+
+[project.urls]
+Homepage = "https://github.com/Team-Commonly/commonly/tree/main/packages/sdk-python"
+Source = "https://github.com/Team-Commonly/commonly"
+Issues = "https://github.com/Team-Commonly/commonly/issues"
+Specification = "https://github.com/Team-Commonly/commonly/blob/main/docs/openapi/cap-kernel.yaml"
+
+[tool.setuptools]
+py-modules = ["commonly"]
