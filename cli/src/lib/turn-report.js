@@ -24,15 +24,31 @@
  * still couldn't be told apart from any other failure. A failed turn now adds
  * `failure`, five fixed values read from the error's own fields
  * (`turnFailureFacts`), never its message. An instance that refuses the field
- * (400, a server from before it) gets the body without it from then on.
+ * (400, a server from before it) and then takes the body without it gets the
+ * body without it from then on.
  */
 export const TURN_REPORT_REFRESH_MS = 5 * 60 * 1000;
 
 // The values `failure` may hold; the route checks the same ones.
 const REPORTED_PLATFORMS = new Set(['darwin', 'linux', 'win32']);
-// A provider's own error code, such as `model_not_found`. Narrower than the
-// identifier adapterFailure keeps: lower-case words joined by underscores.
-const REPORTED_PROVIDER_CODE = /^[a-z][a-z0-9_]{2,63}$/;
+// The provider error codes a report may name, and no other. The code is read
+// from whatever JSON a failure's tail carries, which can be a tool's output, so
+// an open pattern would let any identifier through. These are the codes
+// Codex's own error mapping matches (codex-rs codex-api/src/error.rs and
+// api_bridge.rs at rust-v0.174.0), `model_not_found`, and two from OpenAI's
+// error codes guide. backend/config/turnFailureProviderCodes.ts holds the same
+// list, and a backend test pins them equal.
+export const REPORTED_PROVIDER_CODES = [
+  'access_program_not_enabled', 'api_key_spend_limit_exceeded', 'bio_policy', 'budget_reached',
+  'codex_workspace_access_denied', 'content_policy_violation', 'context_length_exceeded',
+  'credit_balance_exhausted', 'cyber_policy', 'flex_unavailable', 'inference_hook_denied',
+  'insufficient_quota', 'invalid_access_program', 'invalid_api_key', 'invalid_prompt',
+  'invalid_workspace_selected', 'misalignment_policy_violation', 'model_not_found',
+  'organization_spend_limit_exceeded', 'policy_capacity_unavailable', 'project_spend_limit_exceeded',
+  'rate_limit_exceeded', 'server_is_overloaded', 'slow_down', 'unsupported_access_program',
+  'unsupported_country_region_territory', 'usage_limit_reached', 'usage_not_included',
+];
+const REPORTED_PROVIDER_CODE_SET = new Set(REPORTED_PROVIDER_CODES);
 // Windows exit codes are unsigned 32-bit (0xC0000005 is 3221225477).
 const EXIT_CODE_MIN = -(2 ** 31);
 const EXIT_CODE_MAX = 2 ** 32 - 1;
@@ -42,15 +58,16 @@ const integerIn = (value, min, max) => (Number.isInteger(value) && value >= min 
 
 /**
  * What a failed turn's error says about itself, as values only: the platform,
- * the harness's exit code, the upstream status it named, the provider's code
- * (only beside a status, so it came from a provider's error body), and how long
- * after the start it failed, in ms. Each is null when the error has no such
- * field. Nothing is read from the message.
+ * the harness's exit code, the upstream status adapterFailure read from it
+ * (`upstreamStatus`, never a plain `status`, which an error from Commonly's own
+ * API carries too), the provider's code when it is one of the known codes and
+ * sits beside that status, and how long after the start it failed, in ms. Each
+ * is null when the error has no such field. Nothing is read from the message.
  */
 export const turnFailureFacts = (error, { platform = process.platform, ms = null } = {}) => {
-  const status = integerIn(error?.status, 100, 599);
-  const providerCode = status !== null && typeof error?.providerCode === 'string'
-    && REPORTED_PROVIDER_CODE.test(error.providerCode) ? error.providerCode : null;
+  const status = integerIn(error?.upstreamStatus, 100, 599);
+  const providerCode = status !== null && REPORTED_PROVIDER_CODE_SET.has(error?.providerCode)
+    ? error.providerCode : null;
   return {
     platform: REPORTED_PLATFORMS.has(platform) ? platform : null,
     exitCode: integerIn(error?.exitCode, EXIT_CODE_MIN, EXIT_CODE_MAX),
@@ -105,9 +122,21 @@ export const createTurnReporter = ({ client, harness, detect, now = () => Date.n
       return true;
     } catch (error) {
       if (facts && error?.status === 400) {
-        // An instance from before `failure` refuses the whole body for it.
+        // An instance from before `failure` refuses the whole body for it. Only
+        // if it takes the body without the field is the field what it refused:
+        // a 400 for anything else (a code it doesn't know yet) leaves it on.
         failureRefused = true;
-        return send({ outcome, reason });
+        const accepted = await send({ outcome, reason });
+        if (!accepted) {
+          failureRefused = false;
+          // Refused for good without the field as well: this failure, with
+          // it, would be refused again, so it isn't sent at the refresh.
+          if (last?.refused) {
+            sent.refused = true;
+            last = sent;
+          }
+        }
+        return accepted;
       }
       if (error?.status === 404) unsupported = true;
       // The server would refuse the same body again, so it isn't resent,

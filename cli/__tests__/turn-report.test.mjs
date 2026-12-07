@@ -6,6 +6,7 @@ import { jest } from '@jest/globals';
 import {
   TURN_FAILURE_MAX_MS, TURN_REPORT_REFRESH_MS, createTurnReporter, reportableVersion, turnFailureFacts,
 } from '../src/lib/turn-report.js';
+import { adapterFailure } from '../src/lib/upstream-refusal.js';
 
 const reporter = ({ version = '0.125.0', post = jest.fn(async () => ({ recorded: true })), clock } = {}) => {
   const detect = jest.fn(async () => (version === null ? null : { path: '/x/codex', version }));
@@ -184,12 +185,26 @@ describe('createTurnReporter — failure facts', () => {
     await report.settled({ outcome: 'failed', reason: null, failure: failure() });
     expect(post).toHaveBeenCalledTimes(2);
   });
+
+  // A 400 the body without the field gets too was about something else, such
+  // as a code a server doesn't know yet, so the field stays on.
+  test('a body refused with and without the field leaves the field on for the next failure', async () => {
+    const post = jest.fn(async (_route, body) => {
+      if (body.reason === 'login') throw Object.assign(new Error('Bad Request'), { status: 400 });
+      return { recorded: true };
+    });
+    const { report } = reporter({ post });
+    await expect(report.settled({ outcome: 'failed', reason: 'login', failure: failure() })).resolves.toBe(false);
+    expect(post).toHaveBeenCalledTimes(2);
+    await expect(report.settled({ outcome: 'failed', reason: null, failure: failure({ exitCode: 3 }) })).resolves.toBe(true);
+    expect(post.mock.calls[2][1].failure).toEqual(failure({ exitCode: 3 }));
+  });
 });
 
 describe('turnFailureFacts', () => {
   test('reads the error\'s own fields, never its message', () => {
     const error = Object.assign(new Error('codex exited with code 7 (upstream 500): /Users/someone/x'), {
-      exitCode: 101, status: 403, providerCode: 'unsupported_country_region_territory',
+      exitCode: 101, status: 403, upstreamStatus: 403, providerCode: 'unsupported_country_region_territory',
     });
     expect(turnFailureFacts(error, { platform: 'darwin', ms: 1234.6 })).toEqual({
       platform: 'darwin', exitCode: 101, status: 403, providerCode: 'unsupported_country_region_territory', ms: 1235,
@@ -198,15 +213,26 @@ describe('turnFailureFacts', () => {
       .toEqual({ platform: 'linux', exitCode: null, status: null, providerCode: null, ms: 5 });
   });
 
-  test('a provider code is kept only beside a status, and only as lower-case words', () => {
+  // A code is read from any JSON in a failure's tail, a tool's output included.
+  test('a provider code is kept only beside an upstream status, and only when it is a known code', () => {
     expect(turnFailureFacts({ providerCode: 'model_not_found' }).providerCode).toBeNull();
-    expect(turnFailureFacts({ status: 404, providerCode: 'model_not_found' }).providerCode).toBe('model_not_found');
-    expect(turnFailureFacts({ status: 400, providerCode: 'Some.User-Name' }).providerCode).toBeNull();
-    expect(turnFailureFacts({ status: 400, providerCode: 'x'.repeat(65) }).providerCode).toBeNull();
+    expect(turnFailureFacts({ upstreamStatus: 404, providerCode: 'model_not_found' }).providerCode).toBe('model_not_found');
+    expect(turnFailureFacts({ upstreamStatus: 404, providerCode: 'someone_private_repo' }).providerCode).toBeNull();
+    expect(turnFailureFacts({ upstreamStatus: 400, providerCode: 'Some.User-Name' }).providerCode).toBeNull();
+  });
+
+  test('a tool\'s JSON with a status and a code-shaped value reaches no report', () => {
+    const error = adapterFailure('acp', 'tool call failed: {"status":404,"code":"someone_private_repo"}', { exitCode: 1 });
+    expect(turnFailureFacts(error, { platform: 'linux', ms: 10 }).providerCode).toBeNull();
+  });
+
+  // Commonly's own API errors carry `status` too; only the provider's counts.
+  test('a plain status is not read as an upstream one', () => {
+    expect(turnFailureFacts({ status: 503, providerCode: 'server_is_overloaded' })).toMatchObject({ status: null, providerCode: null });
   });
 
   test.each([
-    ['a status outside HTTP', { status: 99 }, 'status'],
+    ['a status outside HTTP', { upstreamStatus: 99 }, 'status'],
     ['a fractional exit code', { exitCode: 1.5 }, 'exitCode'],
     ['a string exit code', { exitCode: '1' }, 'exitCode'],
   ])('drops %s', (_label, error, field) => {

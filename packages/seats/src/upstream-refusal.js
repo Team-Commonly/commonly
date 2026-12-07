@@ -542,7 +542,12 @@ export const adapterFailure = (label, text, {
   // A field as well as words, so a seat's turn report can carry the number
   // without reading the message (F748).
   if (Number.isSafeInteger(exitCode)) error.exitCode = exitCode;
-  if (status !== null) error.status = status;
+  if (status !== null) {
+    error.status = status;
+    // The same number, marked as the provider's: an error from Commonly's own
+    // API carries a `status` too, and a turn report names only this one (F748).
+    error.upstreamStatus = status;
+  }
   const providerCode = providerCodeFrom(text, { credentials });
   if (providerCode !== null) error.providerCode = providerCode;
   // Only when the caller passed `signal`, so a path that must keep its own

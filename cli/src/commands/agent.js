@@ -3863,7 +3863,7 @@ export const performRun = ({
             outcome: 'failed',
             reason: spawnFailureReason(new Error(describeUpstreamRefusal(upstream))),
             // The status only: the refusal's detail is text.
-            failure: turnFailureFacts({ status: upstream.status }, { ms: spawnDurationMs }),
+            failure: turnFailureFacts({ upstreamStatus: upstream.status }, { ms: spawnDurationMs }),
           });
       }
       : null;

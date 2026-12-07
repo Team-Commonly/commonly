@@ -8,6 +8,7 @@ import { memoryWriteOwnerOnly } from '../services/spawnCredentialService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
 import { SPAWN_FAILURE_REASONS } from '../config/spawnFailureReasons';
+import { TURN_FAILURE_PROVIDER_CODES } from '../config/turnFailureProviderCodes';
 export {};
 
 // TASK-099: the refusal classes a driver may name on release. The enum is the
@@ -670,14 +671,15 @@ router.post('/listen-blocked', phase4RateLimit, agentRuntimeAuth, async (req: an
 // The latest report stands; the owner's agent-connection read shows a failure.
 // F748: a failed turn may add `failure`, five fixed values the CLI reads from
 // the error's own fields (cli/src/lib/turn-report.js turnFailureFacts): the
-// platform, the exit code, the upstream status, the provider's code (only beside
-// a status) and how long the turn ran. A failure no code names was reason null
-// and nothing else, so a Codex dying a second after it started couldn't be told
-// from any other failure. Every value is checked here too.
+// platform, the exit code, the upstream status, the provider's code (one of a
+// closed list, and only beside a status) and how long the turn ran. A failure
+// no code names was reason null and nothing else, so a Codex dying a second
+// after it started couldn't be told from any other failure. Every value is
+// checked here too.
 const TURN_REPORT_VERSION = /^\d{1,5}\.\d{1,5}(?:\.\d{1,6})?(?:-[0-9A-Za-z][0-9A-Za-z.]{0,23})?$/;
 const TURN_FAILURE_KEYS = 'exitCode,ms,platform,providerCode,status';
 const TURN_FAILURE_PLATFORMS = new Set(['darwin', 'linux', 'win32']);
-const TURN_FAILURE_PROVIDER_CODE = /^[a-z][a-z0-9_]{2,63}$/;
+const TURN_FAILURE_PROVIDER_CODE_SET: ReadonlySet<string> = new Set(TURN_FAILURE_PROVIDER_CODES);
 const TURN_FAILURE_MAX_MS = 60 * 60 * 1000;
 const nullOrIntegerIn = (value: unknown, min: number, max: number) => value === null
   || (Number.isInteger(value) && (value as number) >= min && (value as number) <= max);
@@ -688,8 +690,7 @@ const validTurnFailure = (failure: any) => Boolean(failure) && typeof failure ==
   && nullOrIntegerIn(failure.exitCode, -(2 ** 31), 2 ** 32 - 1)
   && nullOrIntegerIn(failure.status, 100, 599)
   && (failure.providerCode === null
-    || (failure.status !== null && typeof failure.providerCode === 'string'
-      && TURN_FAILURE_PROVIDER_CODE.test(failure.providerCode)))
+    || (failure.status !== null && TURN_FAILURE_PROVIDER_CODE_SET.has(failure.providerCode)))
   && nullOrIntegerIn(failure.ms, 0, TURN_FAILURE_MAX_MS);
 router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, res: any) => {
   const body = req.body || {};

@@ -126,6 +126,8 @@ describe('POST /api/agents/runtime/turn-report', () => {
       ['with a provider code and no status', failed(facts({ status: null }))],
       ['with a provider code that is not lower-case words', failed(facts({ providerCode: 'Some.User-Name' }))],
       ['with a provider code that is a path', failed(facts({ providerCode: '/users/x' }))],
+      // Shaped like a code, but no provider's: a tool's JSON can carry one.
+      ['with a provider code not on the list', failed(facts({ providerCode: 'someone_private_repo' }))],
       ['with a negative time', failed(facts({ ms: -1 }))],
       ['with a time over an hour', failed(facts({ ms: 3600001 }))],
     ])('refuses them %s', async (_label, body) => {
@@ -133,6 +135,18 @@ describe('POST /api/agents/runtime/turn-report', () => {
       expect(response.status).toBe(400);
       expect(response.body).toEqual({ code: 'invalid_turn_report' });
       expect(mockUpdateOne).not.toHaveBeenCalled();
+    });
+
+    // A code one side lacks is refused or dropped quietly, so the lists are pinned equal.
+    test('takes the same provider codes as the CLI sends', () => {
+      const fs = require('fs');
+      const path = require('path');
+      const { TURN_FAILURE_PROVIDER_CODES } = require('../../../config/turnFailureProviderCodes');
+      const source = fs.readFileSync(path.join(__dirname, '../../../../cli/src/lib/turn-report.js'), 'utf8');
+      const list = source.match(/export const REPORTED_PROVIDER_CODES = (\[[^\]]*\])/);
+      const cli = [...list[1].matchAll(/'([^']+)'/g)].map((found) => found[1]);
+      expect(cli.length).toBeGreaterThan(20);
+      expect([...cli].sort()).toEqual([...TURN_FAILURE_PROVIDER_CODES].sort());
     });
 
     test('a report without them is stored as before, with no failure field', async () => {
