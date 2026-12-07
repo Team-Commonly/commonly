@@ -952,6 +952,15 @@ const PROMPT_EVENT_TYPES = new Set([
   'first_contact',
 ]);
 
+// F662/F742: what the account setup line is worded by. An ACP seat names the
+// agent its settings run and, until its owner declares a key, says it answers
+// only its owner.
+export const accountSetupFacts = ({ adapter, environment, open }) => ({
+  tool: accountToolName(adapter.name, environment),
+  open,
+  acpLogin: adapter.name === 'acp' && adapter.turnCredential?.({ environment }) !== 'key',
+});
+
 // A person waiting on an answer outranks the seat's own housekeeping. Measured
 // on the published 0.1.108 smoke (TASK-289, walk 5): the greeting turn for a
 // fresh connect ran 14 s, a mention landed 1 s into it, and the answer came
@@ -1740,9 +1749,10 @@ export const performAttach = async ({
     client, podId, environment, adapterName, log,
   });
 
-  // F662: a wrapped Claude Code or Codex agent runs on its owner's own login or
-  // key, so say whose account answers here before it connects. Never a refusal:
-  // the run loop refuses per turn. A pod that can't be read gets the team line.
+  // F662: a wrapped Claude Code, Codex or ACP agent runs on its owner's own
+  // login or key, so say whose account answers here before it connects. Never
+  // a refusal: the run loop refuses per turn. A pod that can't be read gets
+  // the team line.
   if (ACCOUNT_BOUND_ADAPTERS.has(adapterName) && podId) {
     let pod = null;
     try {
@@ -1750,7 +1760,7 @@ export const performAttach = async ({
     } catch {
       pod = null;
     }
-    log(accountUseSetupLine({ tool: accountToolName(adapterName), open: podOpenToStrangers(pod) }));
+    log(accountUseSetupLine(accountSetupFacts({ adapter, environment, open: podOpenToStrangers(pod) })));
   }
 
   // Identity-bearing runtime tag from the adapter (e.g. 'codex', 'claude-
@@ -2639,6 +2649,9 @@ export const performRun = ({
   const runtimeInventoryPromise = reportRuntime ? Promise.resolve(adapter.inventory?.()).then((value) => value || { models: null, efforts: [] })
     .catch(() => ({ models: null, efforts: [] })) : Promise.resolve(null);
   let seatEnvironment = requestedSeatEnvironment;
+  // F742: the tool an account line names. An ACP seat's is the agent its
+  // settings run; the other adapters' is fixed.
+  const seatToolName = () => accountToolName(adapter.name, seatEnvironment);
   let lastSavedControls = null;
   // OpenCode retains tool calls in its resumed history, and Gemini's carry
   // signatures only one upstream can read, so changing providers, or the API
@@ -2915,7 +2928,11 @@ export const performRun = ({
         try {
           await client.post(
             `/api/agents/runtime/asks/${encodeURIComponent(event.payload.requestId)}/respond`,
-            { content: accountUseNoticeText({ verdict: 'refuse', adapterName: adapter.name, facts: accountFacts }) },
+            {
+              content: accountUseNoticeText({
+                verdict: 'refuse', adapterName: adapter.name, facts: accountFacts, tool: seatToolName(),
+              }),
+            },
           );
         } catch (err) {
           if (err?.status !== 409 || err?.body?.code !== 'already_responded') throw err;
@@ -2929,7 +2946,10 @@ export const performRun = ({
     // through its tools, so it is told whose requests it acts on. A seat on a
     // login is told so in every pod (F700).
     const ownerCue = ownerOnlyCue({
-      adapterName: adapter.name, facts: accountFacts, credential: await cueCredential(accountFacts?.credential || null),
+      adapterName: adapter.name,
+      facts: accountFacts,
+      credential: await cueCredential(accountFacts?.credential || null),
+      tool: seatToolName(),
     });
 
     // Snapshot the pod's recent messages so that, after the spawn, we can
@@ -4211,13 +4231,20 @@ export const performRun = ({
     const namesOwner = credential === 'login'
       ? rendered.find((entry) => entry.accountFacts?.ownerName)
       : null;
+    const tool = seatToolName();
     const ownerCue = (namesOwner
-      ? ownerOnlyCue({ adapterName: adapter.name, facts: namesOwner.accountFacts, credential })
+      ? ownerOnlyCue({
+        adapterName: adapter.name, facts: namesOwner.accountFacts, credential, tool,
+      })
       : null)
       || rendered
-        .map((entry) => ownerOnlyCue({ adapterName: adapter.name, facts: entry.accountFacts, credential }))
+        .map((entry) => ownerOnlyCue({
+          adapterName: adapter.name, facts: entry.accountFacts, credential, tool,
+        }))
         .find(Boolean)
-      || ownerOnlyCue({ adapterName: adapter.name, facts: null, credential });
+      || ownerOnlyCue({
+        adapterName: adapter.name, facts: null, credential, tool,
+      });
     return [
       `[Inbox batch: ${inboxCount} new event${inboxCount === 1 ? '' : 's'} in this pod. `
         + 'This is one turn: read the included items together, then decide what needs YOU.]',
@@ -4521,7 +4548,9 @@ export const performRun = ({
       type: event.type,
       key: `account-use-refused:${eventPodId}:${otherRequesterOf(facts)}`,
       podId: eventPodId,
-      text: accountUseNoticeText({ verdict: 'refuse', adapterName: adapter.name, facts }),
+      text: accountUseNoticeText({
+        verdict: 'refuse', adapterName: adapter.name, facts, tool: seatToolName(),
+      }),
       retries: 0,
     };
     if (queuedRefusalNotices.has(notice.key)) return;
@@ -7031,7 +7060,7 @@ Docs:
       // first mention. Fired, not awaited, like the update notice above.
       // F662: once at boot, whose account this agent's turns run on.
       if (ACCOUNT_BOUND_ADAPTERS.has(adapter.name)) {
-        console.log(`${stamp()} [${name}] ${accountUseSetupLine({ tool: accountToolName(adapter.name), open: false })}`);
+        console.log(`${stamp()} [${name}] ${accountUseSetupLine(accountSetupFacts({ adapter, environment: runEnvironment, open: false }))}`);
       }
       Promise.resolve(adapter.startNotice?.({ unconfined: hostUnconfined || codexUnconfined }))
         .then((notice) => { if (notice) console.warn(`${stamp()} [${name}] ${notice}`); })
