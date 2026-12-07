@@ -534,6 +534,23 @@ describe('acp adapter: a turn', () => {
     expectNoLeftovers(turn);
   });
 
+  // A passed-through value that is the start of another, listed first: marked
+  // one at a time, the shorter would split the longer, and its rest would show.
+  test('stderr that echoes a key holding another passed-through value shows neither part of it', async () => {
+    const prefix = 'pk-route-0000';
+    const secret = `${prefix}-SECRET-rest-of-the-key`;
+    const turn = await runTurn({ steps: [{ stderr: `could not reach the model with ${secret} now` }, { exit: 9 }] }, {
+      env: { PATH: process.env.PATH, HOME: root, FAKE_ROUTE_PREFIX: prefix, FAKE_PROVIDER_KEY: secret },
+      environment: {
+        acp: { command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')], passEnv: ['FAKE_ROUTE_PREFIX', 'FAKE_PROVIDER_KEY'] },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure?.message).toContain('could not reach the model with [redacted] now');
+    expect(turn.failure.message).not.toContain('SECRET');
+    expectNoLeftovers(turn);
+  });
+
   test('a character split across two stderr writes reaches the error whole', async () => {
     const turn = await runTurn({ steps: [{ stderrHex: 'e282' }, { stderrHex: 'ac' }, { exit: 6 }] });
     expect(turn.failure?.message).toMatch(/exited with code 6/);
