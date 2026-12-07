@@ -7,5 +7,8 @@
 // own. The two packages are siblings in both layouts this file runs in:
 // packages/{seats,provider-proxy} in this repo, and
 // node_modules/@commonlyai/{seats,provider-proxy} inside the CLI tarball,
-// which bundles both.
+// which bundles both. packages/seats doesn't declare the proxy as a
+// dependency, which is fine while it's private and ships only inside the CLI:
+// a standalone publish of seats would need to add it, or this subpath won't
+// load.
 export * from '../../../provider-proxy/src/index.js';

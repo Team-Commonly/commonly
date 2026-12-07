@@ -108,6 +108,9 @@ jobs:
       PKG: ${{ matrix.pkg }}
       PICK: ${{ github.event.inputs.package || 'all' }}
       TAG_PREFIX: ${{ matrix.pkg == 'cli' && 'cli-v' || matrix.pkg == 'commonly-mcp' && 'mcp-v' || 'provider-proxy-v' }}
+      # Only the package whose first version is still a hand publish may be
+      # absent from npm. For the others an E404 is an error, not a skip.
+      MAY_BE_ABSENT: ${{ matrix.pkg == 'packages/provider-proxy' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -164,12 +167,12 @@ jobs:
           # cannot read is not a package npm doesn't have.
           if reg_v=$(npm view "$name" version 2>/tmp/npm-view.err); then
             :
-          elif grep -q 'E404' /tmp/npm-view.err; then
+          elif [ "$MAY_BE_ABSENT" = "true" ] && grep -q 'E404' /tmp/npm-view.err; then
             echo "::notice::$name is not on npm yet. Trusted publishing can't create a package: a @commonlyai owner publishes its first version by hand and adds this workflow as its trusted publisher, then this job takes over."
             echo "action=skip" >> "$GITHUB_OUTPUT"
             exit 0
           else
-            echo "::error::$name: npm view failed for a reason other than E404:"; cat /tmp/npm-view.err
+            echo "::error::$name: npm view failed (an E404 is an error for a package that's already published):"; cat /tmp/npm-view.err
             exit 1
           fi
 

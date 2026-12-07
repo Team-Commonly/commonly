@@ -20,8 +20,9 @@ throwaway token, and the proxy swaps in the real key on the way out.
   copy of the key in a response (headers and body, across chunk boundaries) is
   replaced with `[redacted]`.
 - Provider redirects and compressed responses are refused, not followed or passed on.
-- An optional model pin refuses a completion for any other model before the
-  provider bills it, and checks the model that was served.
+- On `openai-chat`, an optional model pin refuses a completion for any other
+  model before the provider bills it, and checks the model that was served.
+  The other two wires don't apply the pin.
 
 It has no dependencies, and needs Node 22 or later.
 
@@ -49,12 +50,12 @@ await proxy.close();
 | Option | |
 |---|---|
 | `provider.baseURL` | The provider's base URL, `http:` or `https:`, with no credentials, query or fragment. Its path is kept, so routes are matched under it. |
-| `keyFile` | The file the key is read from when the proxy starts. It's opened with `O_NOFOLLOW` and checked again: a regular file, mode `0600`, one link, not empty. |
+| `keyFile` | The file the key is read from when the proxy starts. It's opened with `O_NOFOLLOW` and checked again: a regular file, mode `0600`, one link, not empty. The proxy doesn't check where the file is: that it's absolute, outside the workspace and outside what the agent can read is `resolveProviderKeyFile`'s check (below), so call that first. |
 | `keyMaterial` | The key itself, instead of `keyFile`. |
 | `wire` | `openai-chat` (the default), `anthropic-messages` or `openai-responses`. |
 | `tokenFile` | If set, the token is also written here with mode `0600`, for a child that reads it from a file. |
 | `socketPath`, `isolatedPort` | Listen on this Unix socket (mode `0600`) instead of a loopback port, for an agent in its own network namespace that reaches the socket as `127.0.0.1:<isolatedPort>`. |
-| `pinnedModel` | Every `chat/completions` request must name this model, and the response must say this model served it. |
+| `pinnedModel` | On `openai-chat`, every `chat/completions` request must name this model, and the response must say this model served it. The other wires ignore it. |
 | `adapterLabel` | The prefix on error messages and log lines. |
 
 It returns `{ baseURL, token, tokenFile, socketPath, port, modelCheck(), close() }`.
@@ -86,9 +87,11 @@ check on its own.
 
 ## Limits
 
-- **The key file check is only as good as the roots you pass.** The proxy refuses a key
-  file the sandboxed agent can read only when you pass `readableRoots`. Without them,
-  keep the key file outside every path the agent can read. Redaction removes only
+- **The key file check is only as good as the roots you pass.** The proxy itself
+  checks only the file (its type, mode and links), not where it is.
+  `resolveProviderKeyFile` refuses a key file the sandboxed agent can read, and
+  only when you pass `readableRoots`. Call it before `startProviderProxy`.
+  Without the roots, keep the key file outside every path the agent can read. Redaction removes only
   exact copies of the key from provider responses. It doesn't protect a key the
   agent can read from disk.
 - **Three wires, fixed routes.** It speaks `openai-chat`, `anthropic-messages` and

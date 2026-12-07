@@ -30,7 +30,8 @@ in a short module (`cli/src/lib/provider-proxy.js`) to add the sandbox read root
 
 Two limits a standalone user must know, and the package README must state:
 
-- The proxy refuses a key file the sandboxed agent can read only when the caller passes `readableRoots`.
+- `resolveProviderKeyFile` refuses a key file the sandboxed agent can read, and only when the caller passes
+  `readableRoots`; `startProviderProxy` checks only the file itself, not where it is.
   The CLI wrapper passes them; a standalone caller must pass them too, or keep the key file outside every
   path the agent can read. Redaction removes only exact key echoes in provider responses, so it doesn't
   protect a key the agent can read from disk.
@@ -38,9 +39,9 @@ Two limits a standalone user must know, and the package README must state:
   route allowlist, and refuses every other path or query. An agent that needs another provider endpoint
   can't use it unchanged.
 
-It runs anywhere already. `packages/seats` is `private: true` and ships bundled inside the CLI tarball. To
-publish it, move the proxy (and the record-v1 trace format it pairs with, `packages/seats/docs/record-v1.md`,
-if that stands alone too) into its own package with a README, and keep the CLI importing it.
+It runs anywhere already. It now ships as its own package, `@commonlyai/provider-proxy`
+(`packages/provider-proxy`), with a README, and the CLI still imports it. The record-v1 trace format it
+pairs with (`packages/seats/docs/record-v1.md`) stays in `packages/seats` for now.
 
 ### CAP spec and SDKs
 
