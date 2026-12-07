@@ -134,6 +134,30 @@ const credentialRuns = (haystack, needles) => {
 };
 
 /**
+ * `redactKnownCredentials` for the tail of a stream, kept as raw text running
+ * past the last `maxChars` by the longest credential's length.
+ *
+ * Every value is matched in the whole of `text`, so one split across writes,
+ * or two that overlap, are whole when matched: scrubbing each write as it came
+ * would consume the start a later value needed. Nothing from before the last
+ * `maxChars` is kept except as the marker of a value that runs into them. A
+ * value the start of the kept text cut through sits wholly before them, so it
+ * is dropped, and markers that shrink the text after it can't pull it back in.
+ */
+export const redactKnownCredentialsTail = (text, credentials = [], { maxChars, marker = '[redacted]' }) => {
+  const out = String(text ?? '');
+  const from = Math.max(0, out.length - maxChars);
+  let kept = '';
+  let at = from;
+  for (const [start, end] of credentialRuns(out, usableCredentials(credentials))) {
+    if (end <= from) continue;
+    kept += out.slice(at, Math.max(at, start)) + marker;
+    at = end;
+  }
+  return kept + out.slice(at);
+};
+
+/**
  * `redactKnownCredentials` for a reply that must also fit `maxBytes`, given
  * as bytes read past that cap by the longest credential's byte length.
  *

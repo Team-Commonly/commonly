@@ -59,7 +59,7 @@ import { deliverSeatCredential, withholdRuntimeCredential } from '../mcp-credent
 import { prepareMcpSpawn } from '../mcp-home.js';
 import { resolveOnPath } from '../resolve-on-path.js';
 import {
-  adapterFailure, MIN_CREDENTIAL_LENGTH, redactKnownCredentials, spawnCredentials,
+  adapterFailure, MIN_CREDENTIAL_LENGTH, redactKnownCredentials, redactKnownCredentialsTail, spawnCredentials,
 } from '../upstream-refusal.js';
 import { observeSpawn } from '../runtime-observation.js';
 
@@ -225,10 +225,12 @@ const runTurn = async ({
   let stderr = '';
   // Decoded as a stream, so a character split across two chunks stays whole.
   child.stderr?.setEncoding?.('utf8');
-  // Scrubbed before it is cut: a value cut through can't be matched later,
-  // and its surviving part would reach the error. What is kept runs past the
-  // tail by the longest credential, so one split across chunks is still whole
-  // when its end arrives, even one longer than the tail.
+  // Kept raw and scrubbed once, when the error is built: scrubbing each chunk
+  // as it came would let one value consume the start another needed (two
+  // that overlap, split across chunks). What is kept runs past the tail by
+  // the longest credential, so a value that reaches the tail is whole in it,
+  // even one longer than the tail, and one the cut ran through is dropped
+  // (redactKnownCredentialsTail).
   //
   // Each value becomes a marker the agent can't know, never plain
   // `[redacted]`, and the marker is handed to adapterFailure as one more
@@ -237,11 +239,11 @@ const runTurn = async ({
   // beside it (upstream-refusal.js, rule 2). Plain `[redacted]` would read
   // as clean text and keep that copy.
   const stderrMarker = `[redacted ${randomUUID()}]`;
-  const markCredentials = (text) => redactKnownCredentials(text, credentials, { marker: stderrMarker });
   const stderrKeep = STDERR_TAIL_CHARS + Math.max(0, ...credentials.map((value) => String(value).length));
   child.stderr?.on('data', (chunk) => {
-    stderr = markCredentials(stderr + String(chunk)).slice(-stderrKeep);
+    stderr = (stderr + String(chunk)).slice(-stderrKeep);
   });
+  const stderrTail = () => redactKnownCredentialsTail(stderr, credentials, { maxChars: STDERR_TAIL_CHARS, marker: stderrMarker });
   // Text the agent chose (a protocol version, an auth method id, a stop
   // reason) can echo a key it was given. It is scrubbed before clamp cuts
   // it, so a long key can't leave its first characters behind.
@@ -298,7 +300,7 @@ const runTurn = async ({
     if (err?.code !== 'ACP_CLOSED') return err;
     if (spawnError) return new Error(`acp adapter: the agent could not start (${spawnError.code || spawnError.name})`);
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, EXIT_WAIT_MS).unref?.())]);
-    return adapterFailure('acp', stderr.slice(-STDERR_TAIL_CHARS).trim() || 'the agent closed its connection mid-turn', {
+    return adapterFailure('acp', stderrTail().trim() || 'the agent closed its connection mid-turn', {
       credentials: [...credentials, stderrMarker], exitCode: exitInfo ? exitInfo.code : null, limit: 500,
       ...(exitInfo?.signal ? { signal: exitInfo.signal } : {}),
     });

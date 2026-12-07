@@ -18,6 +18,7 @@ const {
   readUpstreamRefusal,
   redactKnownCredentials,
   redactKnownCredentialsCapped,
+  redactKnownCredentialsTail,
   spawnCredentials,
   statusFromError,
 } = await import('../src/lib/upstream-refusal.js');
@@ -208,6 +209,32 @@ describe('redactKnownCredentials and spawnCredentials', () => {
       expect(redactKnownCredentials(`x AAAAAAAABBBBCCCCCCCC y`, list)).toBe('x [redacted] y');
     }
     expect(redactKnownCredentials(`k ${KEY}`, [KEY], { marker: '[gone]' })).toBe('k [gone]');
+  });
+
+  describe('redactKnownCredentialsTail', () => {
+    const K = `sk-${'0123456789'.repeat(2)}abcdefg`;
+
+    test('two values that overlap are one run, so neither leaves a part', () => {
+      const out = redactKnownCredentialsTail('AAAAAAAABBBBCCCCCCCC', ['AAAAAAAABBBB', 'BBBBCCCCCCCC'], { maxChars: 100 });
+      expect(out).toBe('[redacted]');
+    });
+
+    test('a value the start of the kept text cut through is dropped, however much the runs after it shrank', () => {
+      // Kept: the last 15 chars of a key, 15 more, two whole keys, then 40.
+      const text = `${K.slice(15)}${'a'.repeat(15)}${K}${K}${'z'.repeat(40)}`;
+      const out = redactKnownCredentialsTail(text, [K], { maxChars: 100 });
+      expect(out).toBe(`[redacted][redacted]${'z'.repeat(40)}`);
+      expect(out).not.toContain(K.slice(15, 20));
+    });
+
+    test('a value that runs into the tail is its marker, and nothing before it is kept', () => {
+      const out = redactKnownCredentialsTail(`${K}${'a'.repeat(50)}${K}tail`, [K], { maxChars: 10 });
+      expect(out).toBe('[redacted]tail');
+    });
+
+    test('text under the limit is scrubbed whole', () => {
+      expect(redactKnownCredentialsTail(`hi ${K} there`, [K], { maxChars: 100, marker: '[m]' })).toBe('hi [m] there');
+    });
   });
 
   describe('redactKnownCredentialsCapped', () => {

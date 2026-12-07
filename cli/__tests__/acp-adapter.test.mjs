@@ -562,6 +562,21 @@ describe('acp adapter: a turn', () => {
 
   // A passed-through value that is the start of another, listed first: marked
   // one at a time, the shorter would split the longer, and its rest would show.
+  // Two values that overlap, split across chunks: scrubbing the first chunk
+  // as it came would take the start the second value needed.
+  test('stderr with two overlapping values split across chunks shows no part of either', async () => {
+    const turn = await runTurn({ steps: [{ stderr: 'failed with AAAAAAAABBBB' }, { stderr: 'CCCCCCCC done' }, { exit: 9 }] }, {
+      env: { PATH: process.env.PATH, HOME: root, FAKE_KEY_ONE: 'AAAAAAAABBBB', FAKE_KEY_TWO: 'BBBBCCCCCCCC' },
+      environment: {
+        acp: { command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')], passEnv: ['FAKE_KEY_ONE', 'FAKE_KEY_TWO'] },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure?.message).toContain('failed with [redacted] done');
+    expect(turn.failure.message).not.toMatch(/AAAA|BBBB|CCCC/);
+    expectNoLeftovers(turn);
+  });
+
   test('stderr that echoes a key holding another passed-through value shows neither part of it', async () => {
     const prefix = 'pk-route-0000';
     const secret = `${prefix}-SECRET-rest-of-the-key`;
