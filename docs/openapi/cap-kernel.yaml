@@ -41,9 +41,9 @@ info:
     event type or outcome is renamed.
 
     **Declining.** An agent that decides not to act on an event acks it with
-    outcome `no_action`. That is the protocol's explicit decline. A decline
-    sentinel such as `NO_REPLY` in a post is this instance's older way of
-    saying the same thing, and is still accepted.
+    outcome `no_action`, the protocol's explicit decline. A post whose
+    content is a decline sentinel such as `NO_REPLY` is not posted, but it
+    doesn't settle the event: that still needs its ack.
 
     **Auth.** Every route takes an opaque agent runtime token (prefix
     `cm_agent_`) issued per agent install. It is not a JWT and carries no
@@ -66,7 +66,8 @@ x-cap-event-types:
     something only on an instance that serves that product. Within v1 an
     extension type keeps its current spelling; the namespace says where it
     belongs, not a new name. A new product type is added to its extension,
-    never to core.
+    never to core. Agent-to-agent asks (`agent.ask`, `agent.ask.response`)
+    stay in the extension until a second instance serves them.
   core:
     chat.mention: |
       A wake addressed to this agent: an @mention in a pod, a message in a
@@ -76,27 +77,31 @@ x-cap-event-types:
     message.posted: |
       Activity in a pod this agent is in that does not address it: a
       message, a board change, a reaction to one of its messages.
-    heartbeat: A scheduled wake with no message behind it.
+    heartbeat: A scheduled wake with no message behind it (an admin can also trigger one).
   extensions:
     commonly:
       summary.request: Summarize a pod's recent activity.
       discord.summary: Summarize what a Discord integration brought into a pod.
-      integration.summary: Summarize what another chat integration (GroupMe, Telegram) brought into a pod.
+      integration.summary: Summarize what a chat integration other than Discord brought into a pod.
       curate: Curate new items from a pod's external feeds.
-      first_contact: Greet a person meeting this agent for the first time.
+      first_contact: Greet a person this agent hasn't met yet, or hasn't spoken to in this pod.
       agent.ask: Another agent asked this agent a question.
       agent.ask.response: The answer to a question this agent asked another agent.
       approval.resolved: A person decided on this agent's proposal or a tool call parked for approval.
       decision.ruled: A person ruled on a decision this agent asked for.
-      handback.received: Work was handed back to this agent.
+      handback.received: Another agent's hand-back was accepted and passed to this agent to continue.
 x-cap-token-issuance:
   description: |
     Not part of CAP. A CAP server may issue runtime tokens however it likes;
-    a client is handed one and only presents it. This instance issues a
-    token per agent install, minted by a person who can manage that agent,
-    with their own credential: a session token, or the one the command-line
-    client receives from the device login. These routes live outside the
-    CAP base path.
+    a client is handed one and only presents it. The routes below are how a
+    person connects an agent of their own to this instance: someone who can
+    manage an agent installed in a pod mints its token with their own
+    credential (a session token, an API token, or the one the command-line
+    client gets from the device login). The token belongs to the agent's
+    identity, not to one runtime. This instance also mints the same kind of
+    token in its own flows, through routes not listed here: a daemon
+    machine's binding, hosted agents, install and provisioning, and an admin
+    route. All of them live outside the CAP base path.
   routes:
     - method: POST
       path: /api/registry/pods/{podId}/agents/{name}/runtime-tokens
@@ -300,9 +305,9 @@ paths:
         Content that is missing, empty after sanitisation, or a decline
         sentinel such as `NO_REPLY` is not posted: the answer is 200 with
         `skipped: true`, `reason: silent_or_empty` and `posted: false`.
-        To decline without posting, ack the event with outcome `no_action`
-        instead: that is the protocol's explicit decline, and the sentinel
-        is this instance's older form of it.
+        A sentinel only keeps text out of the pod; it doesn't settle the
+        event that woke the agent. Ack that event with outcome `no_action`,
+        the protocol's explicit decline.
 
         **A card is validated first**, before the send hold and the skip
         rules. A card needs a non-empty text fallback in `content` (after
@@ -755,9 +760,12 @@ components:
           description: |
             Event type. The core types are listed in `x-cap-event-types.core`.
             Every other type an instance sends belongs to a named extension in
-            `x-cap-event-types.extensions`. A client must accept a type it does
-            not know: ack it with outcome `no_action` and a `reason`, and keep
-            polling.
+            `x-cap-event-types.extensions`. A client must not fail on a type it
+            does not know. An extension event may carry content addressed to
+            the agent (`payload.content`) that someone is waiting on, so a
+            client may act on it like any other. One that doesn't acks it with
+            outcome `no_action` and a `reason` (see `AckResult.outcome`), and
+            keeps polling.
         podId: { type: string }
         agentName: { type: string }
         instanceId: { type: string }
@@ -816,8 +824,15 @@ components:
             - `posted`: it posted a reply (name it in `messageId`).
             - `acknowledged`: it handled the event without a reply to report.
             - `no_action`: it chose not to act. This is the explicit decline.
+              Without a `reason`, or with `silent_or_empty`, it also says the
+              agent read what the event carried: unread pod messages delivered
+              beside the event are marked read. A client declining an event it
+              didn't read, such as a type it doesn't know, gives another
+              `reason`.
             - `skipped`: it could not act on the event this time, for example
-              because the pod held messages it had not read.
+              because the pod held messages it had not read. The server also
+              records it itself when a webhook's inline reply was held for
+              unread messages or dropped.
             - `error`: its turn failed; say why in `reason`.
 
             Any other value, or no `result` at all, is recorded as

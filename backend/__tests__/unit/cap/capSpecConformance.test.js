@@ -340,13 +340,15 @@ describe('CAP spec conformance (docs/openapi/cap-kernel.yaml)', () => {
 
 const BACKEND = path.resolve(__dirname, '../../..');
 const EVENT_SERVICE_PATH = path.join(BACKEND, 'services/agentEventService.ts');
-const SOURCE_DIRS = ['services', 'routes', 'controllers', 'integrations'];
+// Directories the scan skips: dependencies, tests and build output.
+const SKIP_DIRS = new Set(['node_modules', '__tests__', '__mocks__', 'coverage', 'dist', 'build']);
 // The calls that hand an event to the queue: the event service itself, and
 // agentMentionService's deliverAddressed, which enqueues the event it is given.
 const ENQUEUE_CALL = /\b(?:AgentEventService\.enqueue|deliverAddressed)\(/g;
 // Enqueue sites whose type is neither a literal nor a local constant holding
-// literals. Each says why it adds no type of its own. An entry that no longer
-// matches a site fails the test, so the list cannot go stale.
+// literals. Each says why it adds no type of its own. Each entry must match
+// exactly one site, so the list cannot go stale and a second site with the
+// same expression is not covered silently.
 const OPAQUE_TYPE_SITES = {
   'routes/dev.ts type': 'a development route: the caller names the type',
   'services/runRequestService.ts row.heldEvent.type':
@@ -361,13 +363,13 @@ const sourceFiles = () => {
     fs.readdirSync(dir, { withFileTypes: true }).forEach((entry) => {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (entry.name !== '__tests__' && entry.name !== 'node_modules') walk(full);
+        if (!SKIP_DIRS.has(entry.name) && !entry.name.startsWith('.')) walk(full);
       } else if (/\.(ts|js)$/.test(entry.name) && !entry.name.endsWith('.d.ts')) {
         files.push(full);
       }
     });
   };
-  SOURCE_DIRS.forEach((dir) => walk(path.join(BACKEND, dir)));
+  walk(BACKEND);
   return files;
 };
 
@@ -413,26 +415,65 @@ const topLevelEntries = (body) => {
   return entries.filter(Boolean);
 };
 
-// Event-type-shaped literals in an expression, skipping the right-hand side of
-// a comparison (`x === 'discord' ? 'discord.summary' : ...` yields only the
-// two results).
-const typeLiterals = (expr) => [
-  ...expr.matchAll(/(?<![=!]==\s*)['"]([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*)['"]/g),
-].map((m) => m[1]);
+const TYPE_LITERAL = /^(['"])([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*)\1$/;
+
+// A top-level ternary's two results, or null. Skips strings, brackets, `?.`
+// and `??`; a ternary nested in the first result is counted past.
+const ternaryResults = (expr) => {
+  let depth = 0;
+  let question = -1;
+  let nested = 0;
+  for (let i = 0; i < expr.length; i += 1) {
+    const c = expr[i];
+    if (QUOTES.has(c)) i = skipString(expr, i);
+    else if (c === '(' || c === '{' || c === '[') depth += 1;
+    else if (c === ')' || c === '}' || c === ']') depth -= 1;
+    else if (depth === 0 && c === '?') {
+      if (expr[i + 1] === '?') i += 1;
+      else if (expr[i + 1] !== '.') {
+        if (question < 0) question = i;
+        else nested += 1;
+      }
+    } else if (depth === 0 && c === ':' && question >= 0) {
+      if (nested === 0) return [expr.slice(question + 1, i), expr.slice(i + 1)];
+      nested -= 1;
+    }
+  }
+  return null;
+};
+
+// The event types an expression can take, or null unless all of it is read:
+// a literal, a ternary whose results are each read (its condition can be
+// anything), or one of those in parentheses. Anything else, such as a call, a
+// variable in a result or `a ?? 'b'`, is unreadable, so a partial read can't
+// pass for a whole one.
+const resultTypes = (raw) => {
+  const expr = raw.trim();
+  if (expr.startsWith('(') && closingBracket(expr, 0) === expr.length - 1) {
+    return resultTypes(expr.slice(1, -1));
+  }
+  const literal = expr.match(TYPE_LITERAL);
+  if (literal) return [literal[2]];
+  const results = ternaryResults(expr);
+  if (!results) return null;
+  const [whenTrue, whenFalse] = results.map(resultTypes);
+  return whenTrue && whenFalse ? [...whenTrue, ...whenFalse] : null;
+};
 
 // The types a `type:` expression at `at` in `src` can take, or null when it
-// can't be read: a literal, or a local constant declared before the call whose
-// initializer holds the literals.
-const typesOf = (src, expr, at) => {
-  const direct = typeLiterals(expr);
-  if (direct.length) return direct;
+// can't be read: the expression itself, or a local constant whose nearest
+// declaration before the call reads in full. That declaration is taken
+// whatever its scope; a name reused across scopes in one file would need an
+// OPAQUE_TYPE_SITES entry.
+const typesOf = (src, rawExpr, at) => {
+  const expr = rawExpr.trim();
+  const direct = resultTypes(expr);
+  if (direct) return direct;
   if (!/^[A-Za-z_$][\w$]*$/.test(expr)) return null;
   const decls = [...src.slice(0, at).matchAll(
     new RegExp(`\\b(?:const|let)\\s+${escapeRegExp(expr)}\\b[^=;]*=([^;]+);`, 'g'),
   )];
-  if (!decls.length) return null;
-  const found = typeLiterals(decls[decls.length - 1][1]);
-  return found.length ? found : null;
+  return decls.length ? resultTypes(decls[decls.length - 1][1]) : null;
 };
 
 // Every enqueue site in the backend: { site, types } where types is null for
@@ -487,15 +528,24 @@ describe('CAP spec extensions (cap-kernel.yaml 1.2.0)', () => {
           unexplained.map((s) => `${s.where} (${s.key})`).join('\n  ')}`,
       );
     }
-    const stale = Object.keys(OPAQUE_TYPE_SITES).filter((key) => !opaque.some((s) => s.key === key));
-    expect(stale).toEqual([]);
+    const notOne = Object.keys(OPAQUE_TYPE_SITES)
+      .map((key) => [key, opaque.filter((s) => s.key === key).length])
+      .filter(([, count]) => count !== 1);
+    expect(notOne).toEqual([]);
   });
 
-  it('reads literal, constant and compared types', () => {
+  it('reads a type only when it reads the whole expression', () => {
     const src = "const kind = flag ? 'a.b' : 'c';\n";
     expect(typesOf(src, 'kind', src.length)).toEqual(['a.b', 'c']);
     expect(typesOf('', "x === 'discord' ? 'discord.summary' : 'integration.summary'", 0))
       .toEqual(['discord.summary', 'integration.summary']);
+    expect(typesOf('', "'discord' == x ? 'a.b' : ('c' )", 0)).toEqual(['a.b', 'c']);
+    expect(typesOf('', "a ? 'x' : b ? 'y' : 'z'", 0)).toEqual(['x', 'y', 'z']);
+    expect(typesOf('', "a ? b ? 'x' : 'y' : 'z'", 0)).toEqual(['x', 'y', 'z']);
+    expect(typesOf('', "a?.b ? 'x' : 'y'", 0)).toEqual(['x', 'y']);
+    expect(typesOf('', "flag ? 'chat.mention' : other", 0)).toBeNull();
+    expect(typesOf('', "pick('foo')", 0)).toBeNull();
+    expect(typesOf('', "a ?? 'x'", 0)).toBeNull();
     expect(typesOf('', 'row.held.type', 0)).toBeNull();
     expect(topLevelEntries("a, type: f(1, 2), b: { type: 'x' }")).toEqual(['a', 'type: f(1, 2)', "b: { type: 'x' }"]);
   });
