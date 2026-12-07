@@ -96,10 +96,10 @@ describe('github gig binding repository (ADR-034 step 2, tombstone deletes)', ()
     expect(unique).toEqual([[{ installationId: 1, owner: 1, repo: 1 }, { unique: true, background: true }]]);
   });
 
-  it('names the columns 0037 creates, with the tombstone columns, the unique key and the CHECK', () => {
+  it('names the columns 0046 creates, with the tombstone columns, the unique key and the CHECK', () => {
     githubGigBindingStore();
     const sql = fs.readFileSync(
-      path.join(__dirname, '../../../config/migrations/0037_github_gig_bindings.sql'), 'utf8',
+      path.join(__dirname, '../../../config/migrations/0046_github_gig_bindings.sql'), 'utf8',
     );
     const created = [...sql.matchAll(/^\s+([a-z_]+) (?:TEXT|INTEGER|TIMESTAMPTZ|BOOLEAN)/gm)].map((m) => m[1]);
     expect([mockPg.options.idColumn, ...mockPg.options.columns, 'pg_version', 'pg_deleted', 'deleted_at'].sort())

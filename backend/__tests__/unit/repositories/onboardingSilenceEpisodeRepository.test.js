@@ -116,10 +116,10 @@ describe('onboarding silence episode repository (ADR-034 step 2, tombstone delet
     }]]);
   });
 
-  it('names the columns 0038 creates, with the tombstone columns, the open key and the CHECKs', () => {
+  it('names the columns 0047 creates, with the tombstone columns, the open key and the CHECKs', () => {
     onboardingSilenceEpisodeStore();
     const sql = fs.readFileSync(
-      path.join(__dirname, '../../../config/migrations/0038_onboarding_silence_episodes.sql'), 'utf8',
+      path.join(__dirname, '../../../config/migrations/0047_onboarding_silence_episodes.sql'), 'utf8',
     );
     const created = [...sql.matchAll(/^\s+([a-z_]+) (?:TEXT|INTEGER|TIMESTAMPTZ|BOOLEAN|DOUBLE PRECISION|JSONB)/gm)]
       .map((m) => m[1]);

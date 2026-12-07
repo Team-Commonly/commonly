@@ -78,10 +78,10 @@ describe('github gig delivery repository (ADR-034 step 2, tombstone deletes)', (
     expect(mockPg.storeOptions.allowDeletes).toBeUndefined();
   });
 
-  it('names the columns 0030 creates, with the tombstone columns and both unique indexes', () => {
+  it('names the columns 0045 creates, with the tombstone columns and both unique indexes', () => {
     githubGigDeliveryStore();
     const sql = fs.readFileSync(
-      path.join(__dirname, '../../../config/migrations/0030_github_gig_deliveries.sql'), 'utf8',
+      path.join(__dirname, '../../../config/migrations/0045_github_gig_deliveries.sql'), 'utf8',
     );
     const created = [...sql.matchAll(/^\s+([a-z_]+) (?:TEXT|INTEGER|TIMESTAMPTZ|BOOLEAN)/gm)].map((m) => m[1]);
     expect([mockPg.options.idColumn, ...mockPg.options.columns, 'pg_version', 'pg_deleted', 'deleted_at'].sort())

@@ -389,9 +389,10 @@ boot once a `0023` file appears. `0023` (`DiscordSummaryHistory`) is on main, so
 (`StalledConnectEpisode`) follows `0032`, the last on main when it was numbered (`0033` belongs to another
 open lane; whichever of the two merges second renumbers above the other). `0040` (`AuditLog`) follows `0036`,
 the last on main when it was numbered; `0037` to `0039` belong to other open lanes, and a lane that merges
-after `0040` renumbers above it. `0045` (`GithubGigDelivery`) follows `0044`: `0041` to `0044` belong to open
-lanes that merge before it. `0046` (`GithubGigBinding`) follows `0045`. `0047`
-(`OnboardingSilenceEpisode`) follows `0046`.
+after `0040` renumbers above it. `0045` (`GithubGigDelivery`),
+`0046` (`GithubGigBinding`) and `0047` (`OnboardingSilenceEpisode`) follow `0044`, in that order: `0041` to
+`0044` belong to open lanes that merge before them. They must stay above every migration on main when they
+merge, so they renumber again if a lower one is still open then.
 
 **A model whose callers delete enters dual only as a tombstone store.** A plain delete removes the
 document and its row, and the version with them, so a late copy, a pg-mode compare-and-set or a backfill of
