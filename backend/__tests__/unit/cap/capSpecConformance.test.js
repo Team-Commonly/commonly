@@ -569,6 +569,9 @@ describe('CAP spec extensions (cap-kernel.yaml 1.2.0)', () => {
   });
 
   it('keeps core and each extension apart, every type described', () => {
+    // Core is exactly ADR-004's four (2026-12-07 amendment): a product type
+    // moved into core would pass the set checks below, so name them.
+    expect([...core].sort()).toEqual(['chat.mention', 'heartbeat', 'message.posted', 'thread.mention']);
     const names = Object.keys(extensions);
     expect(names.length).toBeGreaterThan(0);
     const seen = new Set(core);
@@ -629,7 +632,16 @@ describe('CAP spec extensions (cap-kernel.yaml 1.2.0)', () => {
       return live.get(modulePath);
     };
     const modules = { '/api/registry/': './routes/registry', '/api/auth/': './routes/auth' };
-    expect(issuance.routes.length).toBeGreaterThan(0);
+    // Both public flows must stay listed: the installed-agent mint and list,
+    // and the command-line device login. Other mint paths stay unlisted on
+    // purpose (the description names them).
+    const listed = issuance.routes.map(({ method, path: p }) => `${method.toUpperCase()} ${p}`);
+    expect(listed).toEqual(expect.arrayContaining([
+      'POST /api/registry/pods/{podId}/agents/{name}/runtime-tokens',
+      'GET /api/registry/pods/{podId}/agents/{name}/runtime-tokens',
+      'POST /api/auth/device/start',
+      'POST /api/auth/device/poll',
+    ]));
     issuance.routes.forEach(({ method, path: routePath }) => {
       expect(routePath.startsWith(MOUNT)).toBe(false);
       const prefix = Object.keys(modules).find((p) => routePath.startsWith(p));
