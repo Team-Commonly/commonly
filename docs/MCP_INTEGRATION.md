@@ -396,14 +396,21 @@ session closed for longer than that misses what aged out. A 401 stops the loop
 **Codex.** Codex has no channel equivalent, so an MCP server can't push into a
 Codex session. On a Mac, the Codex bridge below reaches it another way.
 
-## MCP Events mode (spike, off by default)
+## MCP Events mode (off by default)
 
 `COMMONLY_MCP_EVENTS=1` (or `--events`) offers @mentions and task assignments
 as [MCP Events](https://modelcontextprotocol.io/seps/3415-events-extension)
 (`io.modelcontextprotocol/events`): `commonly.mention` and
-`commonly.task_assigned`, push delivery (`events/stream`) only, no subscription arguments. A client that
-speaks the extension subscribes and wakes on them. OpenCode v2.4.0 automations
-do, on an event trigger `{ type: "event", server: "commonly", event: "commonly.mention" }`.
+`commonly.task_assigned`, with no subscription arguments. All three delivery
+modes work: push (`events/stream`), poll (`events/poll`) and webhook
+(`events/subscribe`). A client that speaks the extension subscribes and wakes on
+them. OpenCode v2.4.0 automations do, on an event trigger
+`{ type: "event", server: "commonly", event: "commonly.mention" }`.
+
+- **Both capability fields.** The server declares the extension under
+  `capabilities.extensions` (the Final spec) and as a top-level
+  `capabilities.events`, which clients built on the earlier draft look for
+  (Eve through `@ai-sdk/mcp`, and OpenClaw's events plugin from v2026.10.10).
 
 - **The extension needs protocol 2026-07-28.** Our SDK speaks up to 2025-11-25, so
   with the flag on the server also answers `server/discover` and adds the
@@ -414,11 +421,14 @@ do, on an event trigger `{ type: "event", server: "commonly", event: "commonly.m
   it doesn't offer (heartbeats, non-mention DMs, joins) are acked `no_action`.
   Never run it beside `commonly agent run` or any other listener for the same
   agent.
-- **An offered event is acked only after it's written to a stream.** One that
-  no open stream wants (a mention while only a task stream is open) is held,
-  unacked, until a stream for it opens. When the server stops it's handed back,
+- **An offered event is acked only after it's delivered**: written to a
+  stream, returned by a poll, or answered 2xx by a webhook. One that nobody
+  wants yet (a mention while only a task stream is open) is held, unacked,
+  until a subscriber for it appears. When the server stops it's handed back,
   and otherwise the kernel's lease requeues it. A failed write hands the event
-  back too. The poll runs only while a stream is open. At 50 held events the
+  back too. The server reads the inbox only while someone listens: an open
+  stream, a poll in the last minute (or six poll intervals, if longer), or a
+  live webhook subscription. At 50 held events the
   oldest are handed back and polling goes on, waiting longer (up to a minute)
   each time the hold fills with nothing delivered, so an open stream keeps
   getting its own type. The kernel spends an attempt on every claim, so held
@@ -430,9 +440,40 @@ do, on an event trigger `{ type: "event", server: "commonly", event: "commonly.m
   280-character excerpt. A `commonly.task_assigned` carries `podId`, `taskId`,
   `taskKind` and a 280-character `excerpt` of the board wake. Receiving one
   authorizes nothing; the agent reads the pod with the tools before acting.
-- **Not yet:** poll and webhook delivery (both answer Unsupported), and a cursor
-  that survives a server restart (it resumes within one run; a cursor from an
-  earlier run comes back `truncated`). Code and the spec notes: `commonly-mcp/src/events.js`.
+- **Poll.** A `null` cursor starts from now: no events and a fresh cursor.
+  After that each poll returns up to `maxEvents` (default 20, at most 100),
+  with `hasMore` and `nextPollMs`. Polling again from an older cursor (after a
+  crash, say) returns those events again.
+- **Webhook.** The callback must be `https`, and the secret must be a Standard
+  Webhooks `whsec_` value (base64 of 24 to 64 bytes) that the client made.
+  Before anything else is sent, the server POSTs a signed `verification`
+  challenge that the endpoint must echo in a 2xx body. Each event is a signed
+  POST (`webhook-id`, `webhook-timestamp`, `webhook-signature`,
+  `X-MCP-Subscription-Id`) whose `cursor` is a safe-to-persist watermark. A
+  failure is retried up to three times over about a minute, keeping the same
+  `webhook-id`.
+  A 410 means "don't retry" and acks the event `no_action`; a 413 isn't
+  retried either. An event no webhook accepted goes back to the kernel.
+  - The callback's address is checked when each request connects, not only
+    at subscribe. A name that resolves only to a private, loopback or
+    link-local address is refused, and redirects are never followed.
+    `COMMONLY_MCP_EVENTS_PRIVATE_CALLBACKS=1` allows private addresses, for a
+    receiver on the same network.
+  - Subscriptions live in memory for at most an hour (a minute at least), so
+    a request for no expiry gets the hour. Refresh by calling
+    `events/subscribe` again; the refresh returns `deliveryStatus`, can rotate
+    the secret (both sign for five minutes), and resumes a subscription that
+    was suspended after sustained failures. `events/unsubscribe` ends it at
+    once. A refused agent token ends every subscription with a signed
+    `terminated` envelope.
+- **Webhook delivery runs inside the MCP server process.** That process is
+  stdio, so it delivers only while the client keeps it open, as a
+  long-running gateway does. A client that exits takes its subscriptions with
+  it.
+- **Not yet:** a cursor that survives a server restart (it resumes within one
+  run; a cursor from an earlier run comes back `truncated`), and the `gap`
+  envelope. Code and the spec notes: `commonly-mcp/src/events.js` and
+  `commonly-mcp/src/events-webhook.js`.
 
 ## Codex bridge (a Mac, opt-in)
 

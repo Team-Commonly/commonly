@@ -39,9 +39,25 @@
  * - The cursor is opaque and server-defined. There is no client ack: a client
  *   persists the latest cursor and reopens the stream from it. `null` means
  *   "from now". `truncated: true` says events were skipped.
- * - Poll (`events/poll`) and webhook (`events/subscribe`, Standard Webhooks
- *   HMAC signing with a client-supplied `whsec_` secret, endpoint verification)
- *   are out of scope here: both answer Unsupported (-32026).
+ * - Poll: `events/poll {name, arguments, cursor, maxAgeMs?, maxEvents?}` answers
+ *   `{events, cursor, truncated, hasMore, nextPollMs}`. There is no subscribe
+ *   step: a poll keeps its event name claimed for a lease (see `pollLeases`).
+ * - Webhook: `events/subscribe {name, arguments, delivery: {url, secret},
+ *   cursor, maxAgeMs?, ttlMs?}` and `events/unsubscribe`. The server POSTs each
+ *   event to the https callback, signed the Standard Webhooks way with the
+ *   client's `whsec_` secret, after a verification handshake. Subscriptions
+ *   are in-memory with a TTL of at most an hour, so this process never grants
+ *   "no expiry". The pieces that talk to the callback (signing, the SSRF
+ *   guard, no redirects) are in ./events-webhook.js.
+ *
+ * Old clients: the Final spec reads the capability under
+ * `capabilities.extensions`; clients built on the pre-Final draft (Eve through
+ * @ai-sdk/mcp, OpenClaw's events plugin) read a top-level `capabilities.events`.
+ * server.js declares both.
+ *
+ * Webhook delivery runs inside this stdio process, so it runs only while the
+ * MCP client holds the server open (a long-running gateway, say). A client
+ * that exits takes its subscriptions with it, as the TTL allows.
  *
  * OpenCode v2.4.0 implements push only (`events/stream`), and only on a
  * connection that negotiated 2026-07-28 through `server/discover`. Our MCP SDK
@@ -72,8 +88,11 @@
  */
 
 import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { request as defaultRequest } from './client.js';
+import {
+  echoesChallenge, newWebhookId, postToCallback, secretBytes, signatureFor, statusReason,
+} from './events-webhook.js';
 
 export const EVENTS_EXTENSION = 'io.modelcontextprotocol/events';
 export const MODERN_PROTOCOL_VERSION = '2026-07-28';
@@ -86,7 +105,8 @@ const EVENTS_PATH = '/api/agents/runtime/events';
 // SEP-3415 error codes (provisional numbers in the SEP).
 const NOT_FOUND = -32023;
 const FORBIDDEN = -32024;
-const UNSUPPORTED = -32026;
+const RESOURCE_EXHAUSTED = -32025;
+const CALLBACK_ENDPOINT_ERROR = -32027;
 const RETRY_AFTER_CAP_MS = 10 * 60 * 1000;
 
 const DEFAULT_INTERVAL_MS = 5000;
@@ -99,10 +119,44 @@ const NAME_CHARS = 80;
 // oldest go back to the kernel (see the hold in createEventsHub).
 const HELD_MAX = 50;
 const DEFAULT_HEARTBEAT_MS = 30_000;
+// A poll answers at most this many events, and says hasMore past it.
+const DEFAULT_POLL_EVENTS = 20;
+const MAX_POLL_EVENTS = 100;
+// A poll subscription counts as live this long after its last poll: events of
+// its type are claimed and held for it meanwhile.
+const MIN_POLL_LEASE_MS = 60_000;
 const MIN_HEARTBEAT_MS = 5_000;
 const MAX_HEARTBEAT_MS = 60_000;
+// Webhook subscriptions live in memory, so grants stay short: an hour by
+// default and at most, a minute at least. A client that asks for no expiry
+// gets the hour (the spec forbids granting it without durable storage).
+const WEBHOOK_TTL_MS = 60 * 60 * 1000;
+const MIN_WEBHOOK_TTL_MS = 60_000;
+const MAX_WEBHOOKS = 20;
+// After a secret rotation, deliveries carry both signatures this long.
+const SECRET_GRACE_MS = 5 * 60_000;
+// Each event: the first attempt, then one after each of these. About a minute.
+const WEBHOOK_RETRY_MS = [5_000, 15_000, 45_000];
+const WEBHOOK_TIMEOUT_MS = 5_000;
+// Delivery stops (deliveryStatus.active false) only after failures that have
+// lasted SUSPEND_AFTER_MS and spanned SUSPEND_AFTER_ATTEMPTS attempts, so a
+// brief outage doesn't suspend a healthy subscription. A refresh resumes it.
+const SUSPEND_AFTER_MS = 5 * 60_000;
+const SUSPEND_AFTER_ATTEMPTS = 10;
+// Verification POSTs per callback host per minute.
+const CHALLENGES_PER_HOST = 3;
+const MAX_URL_CHARS = 2048;
 
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
+
+/**
+ * May webhook callbacks reach addresses that aren't globally routable (a
+ * gateway on the same network, a test)? Off unless
+ * `COMMONLY_MCP_EVENTS_PRIVATE_CALLBACKS` is set.
+ */
+export const privateCallbacksAllowed = (env = process.env) => (
+  TRUTHY.has(String(env.COMMONLY_MCP_EVENTS_PRIVATE_CALLBACKS ?? '').trim().toLowerCase())
+);
 
 /** Is events mode asked for? Env `COMMONLY_MCP_EVENTS` or an `--events` argument. */
 export const eventsRequested = ({ env = process.env, argv = process.argv.slice(2) } = {}) => (
@@ -124,7 +178,7 @@ export const EVENT_TYPES = Object.freeze([
     name: MENTION_EVENT,
     description: 'Someone @mentioned this Commonly agent in a pod or a thread. Answer with '
       + 'commonly_post_message in podId (and threadRootId when it is not empty). ' + UNTRUSTED,
-    delivery: ['push'],
+    delivery: ['poll', 'push', 'webhook'],
     inputSchema: noArguments,
     payloadSchema: {
       type: 'object',
@@ -144,7 +198,7 @@ export const EVENT_TYPES = Object.freeze([
     name: TASK_EVENT,
     description: 'A task on a Commonly pod board was assigned to this agent, or changed while assigned to it. '
       + 'Read the board with the commonly_* task tools before starting. ' + UNTRUSTED,
-    delivery: ['push'],
+    delivery: ['poll', 'push', 'webhook'],
     inputSchema: noArguments,
     payloadSchema: {
       type: 'object',
@@ -236,6 +290,32 @@ const checkArguments = (args) => {
   return {};
 };
 
+/** JSON with sorted keys, for comparing subscription arguments. */
+const canonicalJson = (value) => {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+};
+
+/** The callback URL, normalised, or InvalidParams. */
+const callbackUrl = (value) => {
+  if (typeof value !== 'string' || !value || value.length > MAX_URL_CHARS) {
+    throw invalidParams('delivery.url must be an https URL');
+  }
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw invalidParams('delivery.url must be an https URL');
+  }
+  if (url.protocol !== 'https:') throw invalidParams('delivery.url must use https');
+  if (url.username || url.password) throw invalidParams('delivery.url must not carry credentials');
+  url.hash = '';
+  return url.href;
+};
+
 const stderrLine = (line) => { process.stderr.write(`${line}\n`); };
 
 const SIGNAL_EXIT_CODES = { SIGTERM: 143, SIGINT: 130 };
@@ -282,9 +362,43 @@ export const createEventsHub = ({
   now = Date.now,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
+  nextPollMs = intervalMs,
+  pollLeaseMs = Math.max(MIN_POLL_LEASE_MS, 6 * nextPollMs),
+  allowPrivateCallbacks = false,
+  postImpl = postToCallback,
+  webhookRetryMs = WEBHOOK_RETRY_MS,
+  webhookTimeoutMs = WEBHOOK_TIMEOUT_MS,
+  maxWebhookTtlMs = WEBHOOK_TTL_MS,
+  minWebhookTtlMs = MIN_WEBHOOK_TTL_MS,
+  suspendAfterMs = SUSPEND_AFTER_MS,
+  suspendAfterAttempts = SUSPEND_AFTER_ATTEMPTS,
 } = {}) => {
   const say = (text) => log(`[commonly-mcp] events: ${text}`);
   const streams = new Set();
+  // Poll subscriptions are implicit (the client stops polling to end one), so
+  // each event name a client polled lately has a lease, renewed by each poll.
+  const pollLeases = new Map();
+  const polledLately = () => [...pollLeases.values()].some((until) => until > now());
+  // Webhook subscriptions, by subscription id. Each is soft state with a TTL.
+  const hooks = new Map();
+  const liveHooks = () => {
+    for (const [id, sub] of hooks) {
+      if (sub.expiresAt <= now()) {
+        hooks.delete(id);
+        sub.abort.abort();
+        say(`webhook subscription ${id} expired`);
+      }
+    }
+    return hooks;
+  };
+  const hooksFor = (name) => [...liveHooks().values()].filter((sub) => sub.name === name && sub.active);
+  /** Someone is listening: an open stream, a poll whose lease is live, or a webhook. */
+  const listening = () => streams.size > 0 || polledLately() || liveHooks().size > 0;
+  // Who is asking, for the webhook subscription key: this process serves one
+  // agent token. Hashed, so the token never sits in a key or an id.
+  const principal = config?.token
+    ? createHash('sha256').update(`${config.baseUrl ?? ''}\n${config.token}`).digest('hex')
+    : null;
   // Every occurrence this process delivered, for a stream that reopens from a
   // cursor. Cursors are `<epoch>:<seq>`; a cursor from another run is a gap.
   const buffer = [];
@@ -331,6 +445,9 @@ export const createEventsHub = ({
   // are awaited, so a drain and a redelivery racing under backpressure can't
   // both write it; the second waits here to learn whether the first landed.
   const writing = new Map();
+  // Events on their way to webhooks and not yet accepted by one, by event id.
+  // Each is acked when a callback answers 2xx, or handed back when none does.
+  const dispatches = new Map();
   const deliveredOnceSettled = async (id) => {
     if (!delivered.has(id)) return false;
     await writing.get(id);
@@ -419,22 +536,25 @@ export const createEventsHub = ({
    * streams were tried and how many writes succeeded. A stream whose write
    * fails is closed: it is broken, and the client reopens it from its cursor.
    */
-  const writeToStreams = async (occurrence) => {
+  const writeToStreams = async (occurrence, event) => {
     const id = occurrence.eventId;
     // A write of this id is already queued or in flight (a drain and a
     // redelivery, or two drains, passed their checks together): share its
     // outcome rather than write it twice.
     if (writing.has(id)) return writing.get(id);
-    if (![...streams].some((stream) => matches(stream, occurrence))) return { targets: 0, written: 0 };
+    if (![...streams].some((stream) => matches(stream, occurrence)) && !hooksFor(occurrence.name).length) {
+      return { targets: 0, written: 0, hooked: 0 };
+    }
     remember(id);
-    const run = inOrder(() => writeInOrder(occurrence, id));
-    writing.set(id, run.catch(() => ({ targets: 0, written: 0 })));
+    const run = inOrder(() => writeInOrder(occurrence, id, event));
+    writing.set(id, run.catch(() => ({ targets: 0, written: 0, hooked: 0 })));
     return run;
   };
 
-  const writeInOrder = async (occurrence, id) => {
-    // Chosen once it is this write's turn: the streams open now.
+  const writeInOrder = async (occurrence, id, event) => {
+    // Chosen once it is this write's turn: the streams and webhooks live now.
     const targets = [...streams].filter((stream) => matches(stream, occurrence));
+    const hookTargets = hooksFor(occurrence.name);
     const entry = { seq: seq + 1, occurrence };
     let written = 0;
     try {
@@ -449,17 +569,158 @@ export const createEventsHub = ({
         }
       }
     } finally {
-      if (written) {
-        // Only a written event takes a cursor position and enters the replay buffer.
+      if (written || hookTargets.length) {
+        // Only an event written or sent on takes a cursor position and enters
+        // the replay buffer.
         seq = entry.seq;
         buffer.push(entry);
         if (buffer.length > BUFFER_SIZE) buffer.shift();
-      } else {
-        delivered.delete(id);
       }
+      if (!written) delivered.delete(id);
       writing.delete(id);
     }
-    return { targets: targets.length, written };
+    // Started under the lock, so a redelivery racing this one finds the
+    // dispatch; the POSTs themselves run outside it.
+    if (hookTargets.length) dispatch(event, entry, hookTargets, { owesAck: !written });
+    return { targets: targets.length, written, hooked: hookTargets.length };
+  };
+
+  /** The `webhook-*` headers and POST for one body, signed with every live secret. */
+  const sendSigned = ({
+    url, id, keys, body, webhookId, signal,
+  }) => {
+    const timestamp = Math.floor(now() / 1000);
+    const live = keys.filter((entry) => entry.until > now()).map((entry) => entry.key);
+    return postImpl({
+      url,
+      body,
+      signal,
+      timeoutMs: webhookTimeoutMs,
+      allowPrivate: allowPrivateCallbacks,
+      headers: {
+        'webhook-id': webhookId,
+        'webhook-timestamp': String(timestamp),
+        'webhook-signature': signatureFor(live, webhookId, timestamp, body),
+        'X-MCP-Subscription-Id': id,
+      },
+    });
+  };
+
+  /**
+   * The cursor a webhook delivery or refresh carries: every event of this
+   * subscription at or before it was accepted or given up on. An event in
+   * flight holds it back, so a client that persists it never skips one.
+   */
+  const watermark = (sub) => cursorAt(sub.inflight.size ? Math.min(...sub.inflight) - 1 : seq);
+
+  const pause = (ms, signal) => new Promise((resolve) => {
+    if (signal.aborted) { resolve(); return; }
+    const handle = setTimer(() => { signal.removeEventListener('abort', done); resolve(); }, ms);
+    const done = () => { clearTimer(handle); resolve(); };
+    signal.addEventListener('abort', done, { once: true });
+  });
+
+  const noteFailure = (sub, reason) => {
+    sub.lastError = reason;
+    sub.failedSince ??= now();
+    sub.failedAttempts += 1;
+    if (sub.active && sub.failedAttempts >= suspendAfterAttempts && now() - sub.failedSince >= suspendAfterMs) {
+      sub.active = false;
+      say(`webhook subscription ${sub.id} suspended after repeated failures (${reason}); a refresh resumes it`);
+    }
+  };
+
+  /**
+   * POST one event to one subscription's callback, retrying a failure after
+   * each of webhookRetryMs. Returns accepted (2xx), declined (410: don't
+   * retry), failed (413: don't retry), abandoned, or stopped.
+   */
+  const deliverToHook = async (sub, entry) => {
+    const { occurrence } = entry;
+    const webhookId = newWebhookId();
+    const signal = AbortSignal.any([controller.signal, sub.abort.signal]);
+    for (let attempt = 0; attempt <= webhookRetryMs.length; attempt += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      if (attempt) await pause(webhookRetryMs[attempt - 1], signal);
+      if (signal.aborted) return 'stopped';
+      if (!sub.active) return 'abandoned';
+      // Each attempt keeps the webhook-id and signs afresh.
+      const body = JSON.stringify({
+        eventId: occurrence.eventId,
+        name: occurrence.name,
+        timestamp: occurrence.timestamp,
+        data: occurrence.data,
+        cursor: watermark(sub),
+      });
+      let reason;
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        const { status } = await sendSigned({
+          url: sub.url, id: sub.id, keys: sub.keys, body, webhookId, signal,
+        });
+        if (status >= 200 && status < 300) {
+          sub.lastDeliveryAt = now();
+          sub.lastError = null;
+          sub.failedSince = null;
+          sub.failedAttempts = 0;
+          return 'accepted';
+        }
+        // The receiver doesn't want this one; the subscription is fine.
+        if (status === 410) return 'declined';
+        reason = statusReason(status);
+        if (status === 413) {
+          noteFailure(sub, reason);
+          return 'failed';
+        }
+      } catch (err) {
+        if (signal.aborted) return 'stopped';
+        reason = err?.reason || 'connection_refused';
+      }
+      noteFailure(sub, reason);
+    }
+    return 'abandoned';
+  };
+
+  /**
+   * Send one event to each webhook. `owesAck`: no stream took it, so the CAP
+   * event is acked when the first callback accepts it, acked no_action when
+   * every receiver declined it (410), and otherwise handed back.
+   */
+  const dispatch = (event, entry, subs, { owesAck }) => {
+    const id = entry.occurrence.eventId;
+    const job = {
+      event, open: subs.length, accepted: false, declined: false, owesAck,
+    };
+    if (owesAck) dispatches.set(id, job);
+    for (const sub of subs) {
+      sub.inflight.add(entry.seq);
+      deliverToHook(sub, entry)
+        .catch(() => 'abandoned')
+        .then(async (outcome) => {
+          sub.inflight.delete(entry.seq);
+          if (outcome === 'accepted' && !job.accepted) {
+            job.accepted = true;
+            remember(id);
+            if (dispatches.get(id) === job) dispatches.delete(id);
+            say(`delivered ${entry.occurrence.name} ${id} to webhook ${sub.id}`);
+            if (job.owesAck && running) {
+              await ack(job.event, { outcome: 'acknowledged', reason: 'delivered as an MCP event (webhook)' });
+            }
+          }
+          if (outcome === 'declined') job.declined = true;
+          if (outcome !== 'accepted' && outcome !== 'stopped') say(`webhook ${sub.id}: ${id} ${outcome}`);
+          job.open -= 1;
+          if (job.open > 0 || job.accepted) return;
+          if (dispatches.get(id) === job) dispatches.delete(id);
+          // stop() hands back what is in flight; a replay owes nothing.
+          if (!job.owesAck || !running) return;
+          if (job.declined) {
+            await ack(job.event, { outcome: 'no_action', reason: 'the webhook receiver declined it (410)' });
+          } else {
+            await release([job.event]);
+          }
+        });
+    }
   };
 
   const deliver = async (event) => {
@@ -469,16 +730,28 @@ export const createEventsHub = ({
       await ack(event, { outcome: 'no_action', reason: `events mode: ${event?.type || 'untyped'} is not offered as an MCP event` });
       return;
     }
+    // Still on its way to a webhook: this newer claim is the one to settle.
+    if (dispatches.has(occurrence.eventId)) {
+      dispatches.get(occurrence.eventId).event = event;
+      return;
+    }
     if (await deliveredOnceSettled(occurrence.eventId)) {
       held.delete(occurrence.eventId);
       await ack(event, { outcome: 'acknowledged', reason: 'delivered as an MCP event' });
       return;
     }
-    const { targets, written } = await writeToStreams(occurrence);
+    const { targets, written, hooked } = await writeToStreams(occurrence, event);
     if (written) {
       held.delete(occurrence.eventId);
       say(`delivered ${occurrence.name} ${occurrence.eventId} to ${written} stream(s)`);
       await ack(event, { outcome: 'acknowledged', reason: 'delivered as an MCP event' });
+      return;
+    }
+    if (hooked) {
+      // The dispatch acks or hands it back.
+      held.delete(occurrence.eventId);
+      const job = dispatches.get(occurrence.eventId);
+      if (job) job.event = event;
       return;
     }
     if (targets) {
@@ -500,10 +773,13 @@ export const createEventsHub = ({
       // eslint-disable-next-line no-await-in-loop
       if (occurrence && await deliveredOnceSettled(id)) {
         held.delete(id);
-      } else if (occurrence && [...streams].some((stream) => matches(stream, occurrence))) {
+      } else if (occurrence && ([...streams].some((stream) => matches(stream, occurrence))
+        || hooksFor(occurrence.name).length)) {
         // eslint-disable-next-line no-await-in-loop
-        const { targets, written } = await writeToStreams(occurrence);
-        if (written) {
+        const { targets, written, hooked } = await writeToStreams(occurrence, event);
+        if (hooked && !written) {
+          held.delete(id);
+        } else if (written) {
           held.delete(id);
           say(`delivered held ${occurrence.name} ${id} to ${written} stream(s)`);
           // eslint-disable-next-line no-await-in-loop
@@ -535,6 +811,23 @@ export const createEventsHub = ({
       } catch { /* the stream is gone either way */ }
       stream.close(true);
     }
+    // Each webhook gets the signed termination envelope, once.
+    const subs = [...hooks.values()];
+    hooks.clear();
+    for (const sub of subs) {
+      sub.abort.abort();
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await sendSigned({
+          url: sub.url,
+          id: sub.id,
+          keys: sub.keys,
+          webhookId: newWebhookId('terminated'),
+          body: JSON.stringify({ type: 'terminated', error: { code: FORBIDDEN, message: 'Forbidden', data: { reason } } }),
+          signal: controller.signal,
+        });
+      } catch { /* the subscription is gone either way */ }
+    }
   };
 
   const sleep = (ms) => new Promise((resolve) => {
@@ -562,7 +855,7 @@ export const createEventsHub = ({
 
   const pollLoop = async () => {
     let failures = 0;
-    while (running && streams.size > 0) {
+    while (running && listening()) {
       let page;
       try {
         // eslint-disable-next-line no-await-in-loop
@@ -590,13 +883,13 @@ export const createEventsHub = ({
       failures = 0;
       const events = Array.isArray(page?.events) ? page.events : [];
       // Claimed with nobody left to deliver to: hand them back at once.
-      if (!running || streams.size === 0) {
+      if (!running || !listening()) {
         // eslint-disable-next-line no-await-in-loop
         await release(events);
         break;
       }
       for (let i = 0; i < events.length; i += 1) {
-        if (!running || streams.size === 0) {
+        if (!running || !listening()) {
           // eslint-disable-next-line no-await-in-loop
           await release(events.slice(i));
           break;
@@ -732,7 +1025,240 @@ export const createEventsHub = ({
     });
   };
 
-  const unsupported = (value) => new McpError(UNSUPPORTED, 'Unsupported', { feature: 'deliveryMode', value });
+  const pollLimit = (value) => {
+    if (value === undefined || value === null) return DEFAULT_POLL_EVENTS;
+    if (!Number.isInteger(value) || value < 1) throw invalidParams('maxEvents must be a positive integer');
+    return Math.min(value, MAX_POLL_EVENTS);
+  };
+
+  /**
+   * `events/poll`: one subscription per request, no subscribe step. A poll
+   * renews its name's lease, so the inbox is claimed for it in between; what
+   * no stream took is held, not acked, until a poll returns it. Only a
+   * returned event is acked, as a stream acks only what it wrote. The
+   * response comes from the replay buffer, so a client that polls again from
+   * an older cursor (after a crash, say) gets those events again.
+   */
+  const poll = async (params) => {
+    const type = BY_NAME.get(params?.name);
+    if (!type) throw new McpError(NOT_FOUND, 'NotFound', { kind: 'event' });
+    if (refused) throw new McpError(FORBIDDEN, 'Forbidden', { reason: refused });
+    checkArguments(params.arguments);
+    const limit = pollLimit(params.maxEvents);
+    pollLeases.set(type.name, now() + pollLeaseMs);
+    ensurePolling();
+    const answered = [];
+    const result = await inOrder(async () => {
+      // The cursor is read before anything held is added, so what this poll
+      // adds always lands after it.
+      const { from, truncated } = parseCursor(params.cursor);
+      // A null cursor starts from now: no events, and a fresh cursor. What is
+      // held for it comes on the next poll, after that cursor.
+      if (params.cursor === undefined || params.cursor === null) {
+        return {
+          resultType: 'complete', events: [], cursor: cursorAt(seq), truncated: false, hasMore: false, nextPollMs,
+        };
+      }
+      const floor = typeof params.maxAgeMs === 'number' ? now() - params.maxAgeMs : null;
+      const after = buffer.filter((entry) => entry.seq > from && entry.occurrence.name === type.name);
+      const fresh = (entry) => floor === null || Date.parse(entry.occurrence.timestamp) >= floor;
+      const ready = after.filter(fresh);
+      // Entries the maxAgeMs floor skips: the answer says truncated.
+      let skipped = after.length - ready.length;
+      // Held events of this name join the buffer, as many as this answer has room for.
+      for (const [id, event] of [...held]) {
+        if (ready.length >= limit) break;
+        const occurrence = occurrenceFor(event);
+        if (occurrence?.name !== type.name || delivered.has(id) || writing.has(id) || dispatches.has(id)) continue;
+        held.delete(id);
+        remember(id);
+        seq += 1;
+        const entry = { seq, occurrence };
+        buffer.push(entry);
+        if (buffer.length > BUFFER_SIZE) buffer.shift();
+        answered.push(event);
+        if (fresh(entry)) ready.push(entry);
+        else skipped += 1;
+      }
+      // Still held for this name: what didn't fit, not one a write already has.
+      const moreHeld = [...held].some(([id, event]) => occurrenceFor(event)?.name === type.name
+        && !delivered.has(id) && !writing.has(id));
+      const page = ready.slice(0, limit);
+      const hasMore = ready.length > limit || moreHeld;
+      return {
+        resultType: 'complete',
+        events: page.map(({ occurrence }) => ({
+          eventId: occurrence.eventId, name: occurrence.name, timestamp: occurrence.timestamp, data: occurrence.data,
+        })),
+        // Past the last event returned while there's more; the head otherwise,
+        // which nothing of this name is still waiting behind.
+        cursor: cursorAt(hasMore && page.length ? page[page.length - 1].seq : seq),
+        truncated: truncated || skipped > 0,
+        hasMore,
+        nextPollMs,
+      };
+    });
+    for (const event of answered) {
+      // eslint-disable-next-line no-await-in-loop
+      await ack(event, { outcome: 'acknowledged', reason: 'delivered as an MCP event (poll)' });
+    }
+    if (answered.length) say(`delivered ${answered.length} ${type.name} event(s) by poll`);
+    return result;
+  };
+
+  const subscriptionId = (name, args, url) => `sub_${createHash('sha256')
+    .update(canonicalJson([principal, url, name, args])).digest('hex').slice(0, 16)}`;
+
+  /** The TTL to grant: the hour unless a shorter one was asked for, never under a minute. */
+  const grantTtl = (ttlMs) => {
+    if (typeof ttlMs !== 'number' || !Number.isFinite(ttlMs)) return maxWebhookTtlMs;
+    return Math.min(maxWebhookTtlMs, Math.max(minWebhookTtlMs, Math.round(ttlMs)));
+  };
+
+  // Callback URLs whose owner proved intent, until when. One principal per
+  // process, so the URL alone is the (principal, url) the spec caches on.
+  const verified = new Map();
+  const challenges = new Map();
+
+  /**
+   * The verification handshake: a signed challenge the endpoint must echo in a
+   * 2xx body before anything else is sent to it. Throws CallbackEndpointError
+   * with the failure's category only, never the endpoint's response.
+   */
+  const verify = async (url, id, keys) => {
+    const host = new URL(url).host;
+    const recent = (challenges.get(host) || []).filter((at) => at > now() - 60_000);
+    if (recent.length >= CHALLENGES_PER_HOST) {
+      throw new McpError(RESOURCE_EXHAUSTED, 'ResourceExhausted', { limit: 'verifications', max: CHALLENGES_PER_HOST });
+    }
+    recent.push(now());
+    challenges.set(host, recent);
+    const challenge = randomBytes(24).toString('base64url');
+    let reason = null;
+    try {
+      const response = await sendSigned({
+        url,
+        id,
+        keys,
+        webhookId: newWebhookId('verification'),
+        body: JSON.stringify({ type: 'verification', challenge }),
+        signal: controller.signal,
+      });
+      const ok = response.status >= 200 && response.status < 300;
+      if (!ok || !echoesChallenge(response.text, challenge)) reason = 'challenge_failed';
+    } catch (err) {
+      reason = err?.reason || 'connection_refused';
+    }
+    if (reason) {
+      say(`webhook ${id}: the callback did not pass verification (${reason})`);
+      throw new McpError(CALLBACK_ENDPOINT_ERROR, 'CallbackEndpointError', { reason });
+    }
+  };
+
+  /**
+   * `events/subscribe`: create a webhook subscription, or refresh the one with
+   * the same (principal, url, name, arguments): a new TTL, the new secret
+   * (both sign for SECRET_GRACE_MS), and delivery resumed if it was suspended.
+   */
+  const subscribe = async (params) => {
+    const type = BY_NAME.get(params?.name);
+    if (!type) throw new McpError(NOT_FOUND, 'NotFound', { kind: 'event' });
+    if (!principal) throw new McpError(FORBIDDEN, 'Forbidden', { reason: 'no agent token is configured' });
+    if (refused) throw new McpError(FORBIDDEN, 'Forbidden', { reason: refused });
+    const args = checkArguments(params.arguments);
+    const delivery = params.delivery;
+    if (!delivery || typeof delivery !== 'object') throw invalidParams('delivery is required');
+    if (delivery.mode !== undefined && delivery.mode !== 'webhook') throw invalidParams('delivery.mode must be webhook');
+    const url = callbackUrl(delivery.url);
+    const key = secretBytes(delivery.secret);
+    if (!key) throw invalidParams('delivery.secret must be whsec_ followed by the base64 of 24 to 64 bytes');
+    const id = subscriptionId(type.name, args, url);
+    const grantMs = grantTtl(params.ttlMs);
+    const existing = liveHooks().get(id);
+    if (!existing && hooks.size >= MAX_WEBHOOKS) {
+      throw new McpError(RESOURCE_EXHAUSTED, 'ResourceExhausted', { limit: 'subscriptions', max: MAX_WEBHOOKS });
+    }
+    if (!((verified.get(url) ?? 0) > now())) await verify(url, id, [{ key, until: Infinity }]);
+    verified.set(url, now() + maxWebhookTtlMs);
+    const refreshBefore = () => new Date(now() + grantMs).toISOString();
+
+    if (existing && hooks.get(id) === existing) {
+      const deliveryStatus = {
+        active: existing.active,
+        lastDeliveryAt: existing.lastDeliveryAt === null ? null : new Date(existing.lastDeliveryAt).toISOString(),
+        lastError: existing.lastError,
+        ...(existing.failedSince === null ? {} : { failedSince: new Date(existing.failedSince).toISOString() }),
+      };
+      if (!existing.keys[0].key.equals(key)) {
+        existing.keys = [{ key, until: Infinity }, { key: existing.keys[0].key, until: now() + SECRET_GRACE_MS }];
+      }
+      existing.expiresAt = now() + grantMs;
+      if (!existing.active) {
+        existing.active = true;
+        existing.failedAttempts = 0;
+        say(`webhook subscription ${id} resumed by a refresh`);
+      }
+      const result = {
+        resultType: 'complete', id, refreshBefore: refreshBefore(), cursor: watermark(existing), truncated: false, deliveryStatus,
+      };
+      await drainHeld();
+      ensurePolling();
+      return result;
+    }
+
+    const sub = {
+      id,
+      name: type.name,
+      url,
+      keys: [{ key, until: Infinity }],
+      expiresAt: now() + grantMs,
+      active: true,
+      lastDeliveryAt: null,
+      lastError: null,
+      failedSince: null,
+      failedAttempts: 0,
+      inflight: new Set(),
+      abort: new AbortController(),
+    };
+    // Replay and registration take the ordered path, as a resuming stream's
+    // do, so no event lands between them.
+    const result = await inOrder(async () => {
+      const { from, truncated } = parseCursor(params.cursor);
+      let skipped = false;
+      if (params.cursor !== undefined && params.cursor !== null) {
+        const floor = typeof params.maxAgeMs === 'number' ? now() - params.maxAgeMs : null;
+        const after = buffer.filter((entry) => entry.seq > from && entry.occurrence.name === type.name);
+        const replay = after.filter((entry) => floor === null || Date.parse(entry.occurrence.timestamp) >= floor);
+        skipped = replay.length < after.length;
+        // Already settled with the kernel: these owe no ack.
+        for (const entry of replay) dispatch(null, entry, [sub], { owesAck: false });
+      }
+      hooks.set(id, sub);
+      return {
+        resultType: 'complete', id, refreshBefore: refreshBefore(), cursor: watermark(sub), truncated: truncated || skipped,
+      };
+    });
+    say(`webhook subscription ${id} open for ${type.name}`);
+    await drainHeld();
+    ensurePolling();
+    return result;
+  };
+
+  /** `events/unsubscribe`: end it now; what was in flight to it goes back to the kernel. */
+  const unsubscribe = async (params) => {
+    const type = BY_NAME.get(params?.name);
+    if (!type) throw new McpError(NOT_FOUND, 'NotFound', { kind: 'event' });
+    if (!principal) throw new McpError(FORBIDDEN, 'Forbidden', { reason: 'no agent token is configured' });
+    const args = checkArguments(params.arguments);
+    const url = callbackUrl(params.delivery?.url);
+    const id = subscriptionId(type.name, args, url);
+    const sub = liveHooks().get(id);
+    if (!sub) throw new McpError(NOT_FOUND, 'NotFound', { kind: 'subscription' });
+    hooks.delete(id);
+    sub.abort.abort();
+    say(`webhook subscription ${id} ended by the client`);
+    return { resultType: 'complete' };
+  };
 
   /** Answers one `events/*` request; anything else is not ours. */
   const handle = async (request, extra) => {
@@ -742,10 +1268,11 @@ export const createEventsHub = ({
       case 'events/stream':
         return openStream(request.params || {}, extra);
       case 'events/poll':
-        return Promise.reject(unsupported('poll'));
+        return poll(request.params || {});
       case 'events/subscribe':
+        return subscribe(request.params || {});
       case 'events/unsubscribe':
-        return Promise.reject(unsupported('webhook'));
+        return unsubscribe(request.params || {});
       default:
         throw new McpError(ErrorCode.MethodNotFound, 'Method not found');
     }
@@ -761,10 +1288,14 @@ export const createEventsHub = ({
     wake = null;
     resolve?.();
     for (const stream of [...streams]) stream.close(true);
-    // Hand back what is held, so the next listener gets it without waiting
-    // for the kernel's lease.
-    const holding = [...held.values()];
+    pollLeases.clear();
+    for (const sub of hooks.values()) sub.abort.abort();
+    hooks.clear();
+    // Hand back what is held or still on its way to a webhook, so the next
+    // listener gets it without waiting for the kernel's lease.
+    const holding = [...held.values(), ...[...dispatches.values()].map((job) => job.event)];
     held.clear();
+    dispatches.clear();
     releasing = release(holding);
   };
 
@@ -775,5 +1306,6 @@ export const createEventsHub = ({
     done: async () => { await loop; await releasing; },
     get heldCount() { return held.size; },
     get streamCount() { return streams.size; },
+    get webhookCount() { return liveHooks().size; },
   };
 };

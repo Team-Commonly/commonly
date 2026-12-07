@@ -30,6 +30,7 @@ import {
   EVENTS_EXTENSION,
   createEventsHub,
   discoverResult,
+  privateCallbacksAllowed,
 } from './events.js';
 
 const PACKAGE_NAME = '@commonlyai/mcp';
@@ -105,8 +106,10 @@ export const createServer = (config, {
       instructions: CHANNEL_INSTRUCTIONS,
     };
   } else if (events) {
-    // MCP Events spike (./events.js): off unless asked for.
-    options = { capabilities: { tools: {}, extensions: { [EVENTS_EXTENSION]: {} } } };
+    // MCP Events (./events.js): off unless asked for. Declared twice: the Final
+    // spec reads `extensions`, and clients that track the pre-Final draft
+    // (Eve through @ai-sdk/mcp, OpenClaw) read a top-level `events`.
+    options = { capabilities: { tools: {}, events: {}, extensions: { [EVENTS_EXTENSION]: {} } } };
   } else {
     options = { capabilities: { tools: {} } };
   }
@@ -145,7 +148,7 @@ export const createServer = (config, {
     // answered by the fallback handler, which only exists with the flag on.
     // `server/discover` is the piece of protocol 2026-07-28 a client such as
     // OpenCode needs before it uses events; see ./events.js.
-    const hub = createEventsHub({ config, ...eventsOptions });
+    const hub = createEventsHub({ config, allowPrivateCallbacks: privateCallbacksAllowed(env), ...eventsOptions });
     handle.events = hub;
     server.fallbackRequestHandler = async (request, extra) => {
       if (request.method === 'server/discover') {
