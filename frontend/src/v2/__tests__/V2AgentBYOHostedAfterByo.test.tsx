@@ -56,7 +56,7 @@ const byoAgent = {
 // The server's names: the BYO agent holds sam-claude in this pod.
 const held = new Set(['sam-claude']);
 
-const mockGet = ({ lookup } = {}) => {
+const mockGet = ({ lookup, podList = pods } = {}) => {
   axios.get.mockImplementation((url) => {
     if (url === '/api/registry/pods/p1/agents') return Promise.resolve({ data: { agents: [byoAgent] } });
     if (url.startsWith('/api/registry/agents/next-free-name?')) {
@@ -68,7 +68,7 @@ const mockGet = ({ lookup } = {}) => {
       return Promise.resolve({ data: { configured: true, caps: { agentsPerUser: 1, turnsPerDay: 200 } } });
     }
     if (url.startsWith('/api/hosted/status')) return Promise.resolve({ data: { runtime: {} } });
-    if (url === '/api/pods') return Promise.resolve({ data: pods });
+    if (url === '/api/pods') return Promise.resolve({ data: podList });
     return Promise.resolve({ data: {} });
   });
 };
@@ -225,6 +225,7 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
   test.each([
     ['another person\'s agent has the name', 'agent_name_taken'],
     ['a different agent\'s account has the name', 'agent_username_conflict'],
+    ['the identity under the name already holds a key', 'runtime_token_held'],
   ])('an install refused because %s asks for another name, not a retry', async (_why, code) => {
     mockGet();
     axios.post.mockImplementation((url) => {
@@ -263,7 +264,9 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
   test.each([
     ['public_pod_requires_admin'],
     ['pod_membership_required'],
+    ['pod_not_found'],
     ['dm_membership_refused'],
+    ['outsider_grant_non_native_agent_join'],
   ])('a pod the install refuses (%s) asks for another pod', async (code) => {
     mockGet();
     axios.post.mockImplementation((url) => {
@@ -275,6 +278,9 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
     await waitFor(() => expect(runButton()).toBeEnabled());
     fireEvent.click(runButton());
     await waitFor(() => expect(screen.getByText('You can’t add an agent to this pod. Pick another pod.')).toBeInTheDocument());
+    // The pod field is the one marked, not the name.
+    expect(document.querySelector('.v2-byo__field--error select')).not.toBeNull();
+    expect(nameInput().closest('.v2-byo__field')).not.toHaveClass('v2-byo__field--error');
     expect(posted('/api/hosted/provision')).toEqual([]);
     expect(document.body.textContent).not.toMatch(/pod refused:/);
   });
@@ -321,6 +327,38 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
     fireEvent.click(screen.getByTestId('byo-mode-byo'));
     await waitFor(() => expect(screen.getByTestId('byo-mode-byo')).toHaveAttribute('aria-pressed', 'true'));
     expect(nameInput()).toHaveValue('my-helper');
+  });
+
+  test('a name typed in hosted mode survives a later lookup (a pod change) and the way back', async () => {
+    mockGet({ podList: [...pods, { _id: 'p2', name: 'Other', type: 'chat' }] });
+    mockPost();
+    renderAt(CONNECT_LINK);
+    await waitFor(() => expect(nameInput()).toHaveValue('sam-claude'));
+    fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
+    await waitFor(() => expect(nameInput()).toHaveValue('sam-agent'));
+    fireEvent.change(nameInput(), { target: { value: 'my-helper' } });
+    const lookups = () => axios.get.mock.calls.filter(([u]) => u.startsWith('/api/registry/agents/next-free-name?')).length;
+    const before = lookups();
+    const podSelect = [...document.querySelectorAll('select')].find((s) => s.querySelector('option[value="p2"]'));
+    fireEvent.change(podSelect, { target: { value: 'p2' } });
+    // The pod change asks for a hosted name again; the typed one stays.
+    await waitFor(() => expect(lookups()).toBeGreaterThan(before));
+    await waitFor(() => expect(runButton()).toBeEnabled());
+    expect(nameInput()).toHaveValue('my-helper');
+    fireEvent.click(screen.getByTestId('byo-mode-byo'));
+    await waitFor(() => expect(screen.getByTestId('byo-mode-byo')).toHaveAttribute('aria-pressed', 'true'));
+    expect(nameInput()).toHaveValue('my-helper');
+  });
+
+  test('a provision that hits a cap lowered since the install says so, not "try again"', async () => {
+    mockGet();
+    mockPost({ provision: () => refusal(403, { code: 'hosted_cap_reached', cap: 1, holders: [{ agentName: 'old-agent' }] }) });
+    renderAt('/v2/agents/byo');
+    fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
+    await waitFor(() => expect(runButton()).toBeEnabled());
+    fireEvent.click(runButton());
+    await waitFor(() => expect(screen.getByText(/old-agent already holds your hosted agent slot/)).toBeInTheDocument());
+    expect(screen.queryByText('Couldn’t start the agent here. Try again in a minute.')).toBeNull();
   });
 
   test('their own hosted install whose provision failed is still provisioned on a retry', async () => {

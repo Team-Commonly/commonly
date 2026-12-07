@@ -1462,9 +1462,16 @@ const V2AgentBYO: React.FC = () => {
       setHosted({ agentName: cleanName, podId, ready: provisioned?.ready === true });
       return true;
     } catch (err) {
-      const e = err as { response?: { data?: { error?: string; message?: string; code?: string } }; message?: string };
+      const e = err as { response?: { data?: {
+        error?: string; message?: string; code?: string; cap?: number; holders?: Array<{ agentName?: string }>;
+      } }; message?: string };
       const code = e.response?.data?.code;
       // Each refusal gets a line that says what to do, never the server's text (F749).
+      // Provision checks the cap again: one lowered since the install.
+      if (code === 'hosted_cap_reached') {
+        setError(hostedCapNotice(t, e.response?.data, hosting?.caps.agentsPerUser));
+        return;
+      }
       if (code === IN_PROCESS_NAME_CODE || code === 'agent_identity_conflict' || code === 'agent_name_reserved') {
         setErrorField('name');
         setError(t('agentByo.errors.hostedNameTaken', { name: cleanName }));
@@ -1475,16 +1482,18 @@ const V2AgentBYO: React.FC = () => {
         setError(t('agentByo.errors.hostedNameHeld', { name: cleanName }));
         return;
       }
-      // Another person's agent has this name, or a different agent's account
-      // does: waiting won't free it.
-      if (code === 'agent_name_taken' || code === 'agent_username_conflict') {
+      // Another person's agent has this name, a different agent's account
+      // does, or the identity under it already holds a key: waiting won't
+      // free it.
+      if (code === 'agent_name_taken' || code === 'agent_username_conflict' || code === 'runtime_token_held') {
         setErrorField('name');
         setError(t('agentByo.errors.hostedNameInUse', { name: cleanName }));
         return;
       }
       // A pod that slipped past the picker: a community pod, one they've left,
-      // or a DM.
-      if (code === 'public_pod_requires_admin' || code === 'pod_membership_required' || code === 'dm_membership_refused') {
+      // one that's gone, a DM, or one that takes only native agents.
+      if (code === 'public_pod_requires_admin' || code === 'pod_membership_required' || code === 'pod_not_found'
+        || code === 'dm_membership_refused' || code === 'outsider_grant_non_native_agent_join') {
         setErrorField('pod');
         setError(t('agentByo.errors.hostedPodRefused'));
         return;

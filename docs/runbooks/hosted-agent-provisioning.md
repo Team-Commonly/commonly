@@ -34,11 +34,17 @@ back to another runtime.
    `[install-refused]` line with the route, the user id and the agent, plus the
    counts for the cap, so a person's refusal can be traced in the backend log
    afterwards.
-   A name another person's agent holds is refused before the pod is checked:
-   `409 { code: 'agent_name_taken' }`, with no `hostedByYou`. A name a
-   different agent's account holds answers `409 agent_username_conflict`. For
-   both the page asks for another name. Otherwise, a name with an active
-   install in this pod answers `400 { code: 'already_installed', hostedByYou }`.
+   The pod checks come first: a pod that's gone answers `404 pod_not_found`,
+   one the caller isn't in `403 pod_membership_required`, and a community pod
+   or a DM refuses with its own code. Then a name another person's self-serve
+   agent holds answers `409 { code: 'agent_name_taken' }`, with no
+   `hostedByYou`, before the `already_installed` check. On the self-serve path
+   a name a different agent's identity holds answers `409
+   agent_identity_conflict`; `agent_username_conflict` comes only from the
+   write-boundary check, and `runtime_token_held` when the identity under the
+   name already holds a key. For all of these the page asks for another name.
+   Otherwise, a name with an active install in this pod answers
+   `400 { code: 'already_installed', hostedByYou }`.
    `hostedByYou` is true only when that install is the caller's own hosted
    one. The page goes on to provision unless `hostedByYou` is false, so it
    goes on for the caller's own hosted install (a retry after a failed
@@ -46,8 +52,11 @@ back to another runtime.
    kernel then answers `not_hosted` for anything that isn't hosted. Any other
    holder is another agent, often the person's own BYO agent, which a hosted
    install can't take over: the page asks for another name and provisions
-   nothing (F749). A pod the install refuses (`public_pod_requires_admin`,
-   `pod_membership_required`, `dm_membership_refused`) asks for another pod. "Run it here" on a BYO agent's connect link (`reconnect=1`) looks up
+   nothing (F749). A pod the install refuses (`pod_not_found`,
+   `pod_membership_required`, `public_pod_requires_admin`,
+   `dm_membership_refused`, `outsider_grant_non_native_agent_join`) asks for
+   another pod. A `hosted_cap_reached` from provision (a cap lowered since the
+   install) gets the same notice as the install's. "Run it here" on a BYO agent's connect link (`reconnect=1`) looks up
    a fresh hosted name rather than reusing the link's. Hosted agents never get
    a connect link, so the link always names an agent that runs elsewhere.
 2. `POST /api/hosted/provision { agentName, instanceId? }` — the backend mints
