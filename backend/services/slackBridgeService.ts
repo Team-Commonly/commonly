@@ -271,7 +271,13 @@ export const sendSlackNoticeAgain = async (
   let integration: SlackIntegrationDoc | null;
   try {
     integration = await Integration.findOne({
-      _id: String(integrationId), type: 'slack', isActive: true, status: { $ne: 'error' },
+      _id: String(integrationId),
+      type: 'slack',
+      isActive: true,
+      status: { $ne: 'error' },
+      // As the relay reads it: a connector paused or with its relay off since hears nothing more.
+      'config.liveRelay': true,
+      'config.adminPause': { $exists: false },
     }).lean();
   } catch (error) {
     // Counted as a try, so a store that stays down ends in a give-up.

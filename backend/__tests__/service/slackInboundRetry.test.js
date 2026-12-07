@@ -207,6 +207,34 @@ describe('Slack messages relayed after the ack are run again when that fails (F7
     resolve.mockRestore();
   });
 
+  // A run that stalls past its lease (a pool that waits, a slow replica) while
+  // the sweep takes the row over must not post when it wakes up.
+  test('a run that outlives its lease never posts a second copy', async () => {
+    const { chatId } = await setup();
+    const PGPod = require('../../models/pg/Pod');
+    let release;
+    let reached;
+    const blocked = new Promise((resolve) => { reached = resolve; });
+    PGPod.findById.mockImplementationOnce(async (id) => {
+      reached();
+      await new Promise((resolve) => { release = resolve; });
+      return { id };
+    });
+    const event = { channel: chatId, channel_type: 'im', user: 'U1', text: 'slow one @nobody', ts: '1700000003.000100' };
+    const fields = slackRelayRetryFields('T1', event);
+    await claimDelivery('slack', 'T1:EvSlow', WEBHOOK_DELIVERY_TTL_MS, fields);
+    const slow = finishSlackEvent('T1:EvSlow', 'T1', event, fields.relayRetry.nextAttemptAt);
+    await blocked;
+
+    expect((await sweepSlackInboundRetries(later(11))).relayed).toBe(1);
+    expect(mockStored).toHaveLength(1);
+    release();
+    await slow;
+    expect(mockStored).toHaveLength(1);
+    expect(PGMessage.create).toHaveBeenCalledTimes(1);
+    expect(await row('T1:EvSlow')).not.toHaveProperty('relayRetry');
+  });
+
   test('a run that stopped after marking the write is never run again', async () => {
     const { chatId } = await setup();
     const event = { channel: chatId, channel_type: 'im', user: 'U1', text: 'crashed @nobody', ts: '1700000001.000100' };

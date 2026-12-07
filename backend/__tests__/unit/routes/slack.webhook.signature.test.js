@@ -36,7 +36,7 @@ describe('installable Slack webhook signature and acknowledgement', () => {
     jest.clearAllMocks();
     deliveries.create.mockResolvedValue({});
     deliveries.deleteOne.mockResolvedValue({});
-    deliveries.updateOne.mockResolvedValue({});
+    deliveries.updateOne.mockResolvedValue({ matchedCount: 1, modifiedCount: 1 });
   });
   afterAll(() => delete process.env.SLACK_SIGNING_SECRET);
 
@@ -209,8 +209,9 @@ describe('installable Slack webhook signature and acknowledgement', () => {
     await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
 
+    const lease = deliveries.create.mock.calls[0][0].relayRetry.nextAttemptAt;
     expect(deliveries.updateOne).toHaveBeenCalledWith(
-      { provider: 'slack', deliveryId: 'T1:Ev1', relayRetry: { $exists: true } },
+      { provider: 'slack', deliveryId: 'T1:Ev1', 'relayRetry.nextAttemptAt': lease },
       { $set: { 'relayRetry.unsure': true } },
     );
     expect(deliveries.updateOne).toHaveBeenLastCalledWith(

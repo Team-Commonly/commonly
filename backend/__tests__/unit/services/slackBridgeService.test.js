@@ -732,7 +732,12 @@ describe('sending a kept reply again', () => {
     await expect(sendSlackNoticeAgain(id, 'kept text')).resolves.toBe('sent');
     expect(post).toHaveBeenCalledWith('D1', 'kept text');
     expect(Integration.findOne).toHaveBeenCalledWith({
-      _id: id, type: 'slack', isActive: true, status: { $ne: 'error' },
+      _id: id,
+      type: 'slack',
+      isActive: true,
+      status: { $ne: 'error' },
+      'config.liveRelay': true,
+      'config.adminPause': { $exists: false },
     });
   });
 

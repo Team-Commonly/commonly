@@ -10,10 +10,9 @@
 //   - a reply to the chat that failed (a refusal, or "no lead") is kept on its
 //     own and only that text is sent again.
 // The sweep runs every minute on every replica. A row is claimed by moving its
-// `nextAttemptAt` forward (the lease), and every later write is fenced on that
-// value, so two replicas never run one row at once.
-//
-// Logs say where and when (channel, Slack ts), never the message text.
+// `nextAttemptAt` forward (the lease), and every later write, the pre-write
+// mark included, is fenced on that value. A run slower than its lease finds the
+// row taken over, stops before the pod write, and records nothing.
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
 const Integration = require('../models/Integration');
@@ -90,10 +89,23 @@ const keepNotice = async (deliveryId: string, integrationId: string, text: strin
   });
 };
 
-type RelayOutcome = 'done' | 'again' | 'unsure';
+type RelayOutcome = 'done' | 'again' | 'unsure' | 'lost';
 
-/** Finds the DM's binding and relays the message once. */
-export const runSlackRelay = async (deliveryId: string, teamId: string, event: SlackEvent): Promise<RelayOutcome> => {
+/** Another run took the row over while this one was slow: it stops before the write. */
+class LeaseLost extends Error {
+  constructor() { super('another run holds this delivery now'); }
+}
+
+/**
+ * Finds the DM's binding and relays the message once, under `lease` (the
+ * `nextAttemptAt` this run claimed the row with).
+ */
+export const runSlackRelay = async (
+  deliveryId: string,
+  teamId: string,
+  event: SlackEvent,
+  lease: Date,
+): Promise<RelayOutcome> => {
   const where = whereOf(event);
   let progress: SlackRelayProgress | null = null;
   try {
@@ -122,20 +134,27 @@ export const runSlackRelay = async (deliveryId: string, teamId: string, event: S
     const integrationId = String(integration._id);
     progress = {
       mayHaveWritten: false,
-      // Stored before the pod write. If this process stops after it, the sweep
-      // finds `unsure` and gives up rather than relay a second copy. If it
-      // throws, the write never runs and the relay is tried again.
+      // Stored before the pod write, and only while this run still holds the
+      // row: a run slower than its lease finds the sweep moved it and stops,
+      // so it never writes a second copy. If this process stops after the
+      // mark, the sweep finds `unsure` and gives up. If the mark throws, the
+      // write never runs and the relay is tried again.
       beforeWrite: async () => {
-        await WebhookDelivery.updateOne(
-          { provider: PROVIDER, deliveryId, relayRetry: { $exists: true } },
+        const marked = await WebhookDelivery.updateOne(
+          { provider: PROVIDER, deliveryId, 'relayRetry.nextAttemptAt': lease },
           { $set: { 'relayRetry.unsure': true } },
         );
+        if (marked?.modifiedCount !== 1) throw new LeaseLost();
       },
       onUnsentNotice: (text: string) => keepNotice(deliveryId, integrationId, text),
     };
     await relaySlackMessageToPod({ integration, event, progress });
     return 'done';
   } catch (error) {
+    if (error instanceof LeaseLost) {
+      console.warn('[slack-events] another run took over, this one stops before the write %s', where);
+      return 'lost';
+    }
     const unsure = Boolean(progress?.mayHaveWritten);
     // The format string stays constant: channel and ts come from Slack.
     console.error('[slack-events] %s %s: %s',
@@ -156,7 +175,9 @@ const settleRelay = async (
   lease: Date,
   event: SlackEvent | undefined,
   now: number,
-): Promise<'done' | 'again' | 'gave-up'> => {
+): Promise<'done' | 'again' | 'gave-up' | 'lost'> => {
+  // The row is another run's now, and its outcome is that run's to record.
+  if (outcome === 'lost') return 'lost';
   const fence = { provider: PROVIDER, deliveryId, 'relayRetry.nextAttemptAt': lease };
   const attempts = attemptsBefore + 1;
   if (outcome === 'again' && attempts < SLACK_RETRY_MAX_ATTEMPTS) {
@@ -182,7 +203,7 @@ export const finishSlackEvent = async (
   lease: Date,
 ): Promise<void> => {
   const kept = keptSlackEvent(event);
-  const outcome = await runSlackRelay(deliveryId, teamId, kept);
+  const outcome = await runSlackRelay(deliveryId, teamId, kept, lease);
   try {
     await settleRelay(deliveryId, outcome, 0, lease, kept, Date.now());
   } catch (error) {
@@ -196,7 +217,9 @@ export const finishSlackEvent = async (
  * Never throws for one row; a failed write leaves the row to its lease.
  */
 export const sweepSlackInboundRetries = async (clock: () => number = Date.now) => {
-  const counts = { relayed: 0, again: 0, gaveUp: 0, unsure: 0, noticesSent: 0, noticesAgain: 0, noticesDropped: 0 };
+  const counts = {
+    relayed: 0, again: 0, gaveUp: 0, unsure: 0, lost: 0, noticesSent: 0, noticesAgain: 0, noticesDropped: 0,
+  };
   for (let i = 0; i < SWEEP_BATCH; i += 1) {
     const now = clock();
     const lease = new Date(now + SLACK_RETRY_LEASE_MS);
@@ -218,11 +241,12 @@ export const sweepSlackInboundRetries = async (clock: () => number = Date.now) =
         counts.unsure += 1;
       } else {
         // eslint-disable-next-line no-await-in-loop
-        const outcome = await runSlackRelay(row.deliveryId, retry.teamId, retry.event || {});
+        const outcome = await runSlackRelay(row.deliveryId, retry.teamId, retry.event || {}, lease);
         const attempts = Number(retry.attempts) || 0;
         // eslint-disable-next-line no-await-in-loop
         const settled = await settleRelay(row.deliveryId, outcome, attempts, lease, retry.event, clock());
         if (outcome === 'unsure') counts.unsure += 1;
+        else if (settled === 'lost') counts.lost += 1;
         else if (settled === 'done') counts.relayed += 1;
         else if (settled === 'again') counts.again += 1;
         else counts.gaveUp += 1;

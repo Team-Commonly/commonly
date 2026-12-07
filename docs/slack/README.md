@@ -72,7 +72,13 @@ delivery claim (`WebhookDelivery`) carries the event and the retry:
   on the same backoff. A Slack error that says the chat is gone, or the shared
   app's auth failing, isn't retried.
 - The sweep claims a row by moving its next-run time forward 10 minutes, and
-  every later write checks that time, so replicas never run a row twice at once.
+  every later write checks that time, the pre-write mark included. A run slower
+  than its lease (a stalled database pool) finds the row taken over and stops
+  before the pod write.
+- If recording a run's outcome fails, the row runs again once its lease ends. A
+  relay that posted stays safe, because its mark went in before the post, but a
+  refusal reply, or a decision card's "already ruled" answer, can reach the chat
+  twice.
 - The message text stays on the row until the relay succeeds, gives up, or the
   claim's 24-hour expiry deletes the row. Logs give the channel and Slack ts,
   never the text.
