@@ -69,6 +69,16 @@ const importedSkillsReadLimit = rateLimit({
   keyGenerator: (req: unknown) => cloudflareIpRateLimitKeyGenerator(req),
   handler: (_req: unknown, res: Res) => res.status(429).json({ code: 'rate_limited' }),
 });
+// Archiving an imported skill is a database write per call.
+const importedSkillsWriteLimit = rateLimit({
+  windowMs: 60_000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: () => process.env.NODE_ENV === 'test',
+  keyGenerator: (req: unknown) => cloudflareIpRateLimitKeyGenerator(req),
+  handler: (_req: unknown, res: Res) => res.status(429).json({ code: 'rate_limited' }),
+});
 
 const getUserId = (req: AuthReq): string | undefined => req.user?.id || req.userId;
 
@@ -279,7 +289,7 @@ router.get('/pods/:podId/imported', importedSkillsReadLimit, auth, async (req: A
   }
 });
 
-router.delete('/pods/:podId/imported', auth, async (req: AuthReq, res: Res) => {
+router.delete('/pods/:podId/imported', importedSkillsWriteLimit, auth, async (req: AuthReq, res: Res) => {
   try {
     const userId = getUserId(req);
     const { podId } = req.params || {};

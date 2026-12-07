@@ -240,13 +240,18 @@ describeTier1('hand-back loop on real Mongo + PostgreSQL (ADR-037 Phase 1)', () 
     await Pod.updateOne({ _id: pod._id }, {
       $set: { soloCheck: { at: new Date(), version, closing: new Date(), closingToken: 'closing-now' } },
     }, { timestamps: false });
+    try {
+      const back = await handBack(id);
 
-    const back = await handBack(id);
-
-    expect(back.status).toBe(409);
-    expect(back.body).toMatchObject({ code: 'pod_closing' });
-    expect(await record(id)).toMatchObject({ status: 'plan_accepted' });
-    expect((await record(id)).changed ?? null).toBeNull();
+      expect(back.status).toBe(409);
+      expect(back.body).toMatchObject({ code: 'pod_closing' });
+      expect(await record(id)).toMatchObject({ status: 'plan_accepted' });
+      expect((await record(id)).changed ?? null).toBeNull();
+    } finally {
+      // Every test in this file shares the pod, so it opens again here, or each
+      // later test's first write is refused as closing.
+      await Pod.updateOne({ _id: pod._id }, { $unset: { soloCheck: 1 } }, { timestamps: false });
+    }
   });
 
   // What a refused ruling must leave alone: the card (status, ruling, lock),
