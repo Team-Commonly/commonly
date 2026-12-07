@@ -84,11 +84,16 @@ const OPAQUE_PLACEHOLDERS = [
   // command ("claude", "codex") to run on that computer (F458).
   'command',
   // activity.decision.waitingOn names the people an open card waits on, as a
-  // list ("Bea Ruiz和Dan"), not a count (F709).
+  // list ("Bea Ruiz和Dan"), not a count (F709). Since F723 it is written
+  // `{{names, gap}}` (the zh-only formatter in i18n/cjkGap.ts spaces it by the
+  // name's own edges), which this guard's placeholder pattern doesn't match;
+  // the entry stays for any plain `{{names}}` a new string brings.
   'names',
   // agentByo.machine.moveHarnessDiffers names the harness stored for an agent
   // and the one it listens with ("Codex", "Claude Code"), not counts (F706).
   'stored', 'listening',
+  // inspector.workspace.work.overlap names the files two agents both changed (F657).
+  'paths',
 ];
 
 // The exception runs the safe way: a name that is usually opaque and is a number

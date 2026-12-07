@@ -102,7 +102,6 @@
   "routes/registry/templates.ts PATCH /templates/:id [unlimited]",
   "routes/registry/templates.ts POST /templates [unlimited]",
   "routes/skills.ts DELETE /:skillId/rating [unlimited]",
-  "routes/skills.ts DELETE /pods/:podId/imported [unlimited]",
   "routes/skills.ts GET /:skillId/ratings [unlimited]",
   "routes/skills.ts GET /:skillId/ratings/summary [unlimited]",
   "routes/skills.ts GET /catalog [unlimited]",

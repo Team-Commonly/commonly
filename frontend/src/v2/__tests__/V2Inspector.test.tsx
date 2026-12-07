@@ -1,7 +1,7 @@
 /* eslint-disable react/display-name */
 import React from 'react';
 import {
-  fireEvent, render, screen, waitFor, within,
+  act, fireEvent, render, screen, waitFor, within,
 } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import V2Inspector, { INSPECTOR_OPEN_KEY, threadRowsFrom } from '../components/V2Inspector';
@@ -31,7 +31,7 @@ const detail = {
   hasMore: false, loadingOlder: false, loadOlder: jest.fn(), refresh: jest.fn(), sendMessage: jest.fn(),
 };
 
-const renderInspector = (props: Partial<React.ComponentProps<typeof V2Inspector>> = {}) => render(
+const inspectorElement = (props: Partial<React.ComponentProps<typeof V2Inspector>> = {}) => (
   <MemoryRouter>
     <V2Inspector
       detail={detail as any}
@@ -42,8 +42,9 @@ const renderInspector = (props: Partial<React.ComponentProps<typeof V2Inspector>
       onOpenInvite={jest.fn()}
       {...props}
     />
-  </MemoryRouter>,
+  </MemoryRouter>
 );
+const renderInspector = (props: Partial<React.ComponentProps<typeof V2Inspector>> = {}) => render(inspectorElement(props));
 
 describe('V2Inspector', () => {
   beforeEach(() => {
@@ -579,5 +580,190 @@ describe('V2Inspector', () => {
     fireEvent.click(await screen.findByRole('button', { name: '83 waiting on you' }));
     expect(mockNavigate).toHaveBeenCalledWith('/v2/activity');
     expect(screen.queryByText(/Nothing/)).not.toBeInTheDocument();
+  });
+});
+
+// ADR-038 (F657): one line under an agent whose owner shares where it's
+// working with this pod, from the thread's agent-states rows.
+describe('V2Inspector: where agents are working', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    sessionStorage.setItem(INSPECTOR_OPEN_KEY, JSON.stringify(['agents']));
+    mockGet.mockResolvedValue({});
+  });
+  const work = (extra = {}) => ({
+    repo: 'github.com/team/app', branch: 'feature/login', paths: ['src/auth.ts'], pathsTruncated: false,
+    untrackedCount: 0, receivedAt: new Date().toISOString(), ownerName: 'Ana', viewerOwns: false, ...extra,
+  });
+
+  it('shows the line under the agent it belongs to, and none under the others', () => {
+    renderInspector({ agentStates: [{ agentName: 'wren', instanceId: 'default', state: 'listening', work: work() }] });
+    const line = screen.getByRole('button', { name: 'Where Wren is working' });
+    expect(line).toHaveTextContent('team/app · feature/login · 1 file');
+    expect(screen.queryByRole('button', { name: 'Where Kai is working' })).not.toBeInTheDocument();
+    // The agent row still opens the agent; the line is its own button.
+    fireEvent.click(line);
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(screen.getByText('src/auth.ts')).toBeInTheDocument();
+  });
+
+  it('names the other agent by its label in the collision sentence when the viewer owns one', () => {
+    const overlap = { paths: ['src/auth.ts'], with: [{ agentName: 'kai', instanceId: 'default', ownerName: 'Ben' }] };
+    renderInspector({ agentStates: [
+      { agentName: 'wren', instanceId: 'default', work: work({ overlap }) },
+      { agentName: 'kai', instanceId: 'default', work: work({ viewerOwns: true, overlap: { paths: ['src/auth.ts'], with: [{ agentName: 'wren', instanceId: 'default' }] } }) },
+    ] });
+    fireEvent.click(screen.getByRole('button', { name: 'Where Wren is working' }));
+    expect(screen.getByText('Wren and Kai both changed src/auth.ts.')).toBeInTheDocument();
+  });
+
+  it('shows no line without agent states, or for a row with no readable work', () => {
+    const { unmount } = renderInspector();
+    expect(screen.queryByRole('button', { name: /is working$/ })).not.toBeInTheDocument();
+    unmount();
+    renderInspector({ agentStates: [{ agentName: 'wren', instanceId: 'default', work: { paths: 'nope' } }] });
+    expect(screen.queryByRole('button', { name: /is working$/ })).not.toBeInTheDocument();
+  });
+
+  // The server stops sending a record after 20 minutes. When no new read comes
+  // to replace it, the inspector drops it 20 minutes after it first showed it.
+  // The record's own time isn't compared with this browser's clock, which can
+  // be off: a record the server just sent shows whatever the clock says.
+  it('drops a record 20 minutes after it first showed with no new read, whatever this clock says', () => {
+    jest.useFakeTimers();
+    try {
+      const start = Date.parse('2026-12-06T10:00:00.000Z');
+      jest.setSystemTime(start);
+      const states = (receivedAt: string) => [{ agentName: 'wren', instanceId: 'default', work: work({ receivedAt }) }];
+      // Reported "25 minutes ago" by this clock, which runs fast: the server just sent it, so it shows.
+      const { rerender } = renderInspector({ agentStates: states(new Date(start - 25 * 60_000).toISOString()) });
+      expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
+
+      act(() => { jest.advanceTimersByTime(19 * 60_000); });
+      expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
+      act(() => { jest.advanceTimersByTime(2 * 60_000); });
+      expect(screen.queryByRole('button', { name: 'Where Wren is working' })).not.toBeInTheDocument();
+
+      // A new report starts its own 20 minutes.
+      rerender(inspectorElement({ agentStates: states(new Date(start).toISOString()) }));
+      expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // The layout unmounts the inspector when it's hidden and keeps the rows.
+  // It keeps when each report first showed too, so reopening never starts a
+  // dropped report's 20 minutes again.
+  it('a record dropped before the inspector was hidden stays dropped when it opens again', () => {
+    jest.useFakeTimers();
+    try {
+      const start = Date.parse('2026-12-06T10:00:00.000Z');
+      jest.setSystemTime(start);
+      const workFirstSeen = { current: new Map<string, number>() };
+      const states = (receivedAt: string) => [{ agentName: 'wren', instanceId: 'default', work: work({ receivedAt }) }];
+      const old = states(new Date(start).toISOString());
+      const { unmount } = renderInspector({ agentStates: old, workFirstSeen });
+      expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
+      act(() => { jest.advanceTimersByTime(21 * 60_000); });
+      expect(screen.queryByRole('button', { name: 'Where Wren is working' })).not.toBeInTheDocument();
+      unmount();
+
+      const { rerender } = renderInspector({ agentStates: old, workFirstSeen });
+      expect(screen.queryByRole('button', { name: 'Where Wren is working' })).not.toBeInTheDocument();
+      // A new report still starts its own 20 minutes.
+      rerender(inspectorElement({ agentStates: states(new Date(start + 21 * 60_000).toISOString()), workFirstSeen }));
+      expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // A pod change swaps the rows. Going back to the pod shows the same report,
+  // and its 20 minutes run from when this browser first saw it, not again.
+  it('a report seen before a pod change keeps its first-seen time when the pod comes back', () => {
+    jest.useFakeTimers();
+    try {
+      const start = Date.parse('2026-12-06T10:00:00.000Z');
+      jest.setSystemTime(start);
+      const workFirstSeen = { current: new Map<string, number>() };
+      const report = [{ agentName: 'wren', instanceId: 'default', work: work({ receivedAt: new Date(start).toISOString() }) }];
+      const { rerender } = renderInspector({ agentStates: report, workFirstSeen });
+      expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
+
+      // Another pod, with nobody working.
+      act(() => { jest.advanceTimersByTime(5 * 60_000); });
+      rerender(inspectorElement({ agentStates: [], workFirstSeen }));
+      // Back again: the same report still shows, on its first 20 minutes.
+      act(() => { jest.advanceTimersByTime(5 * 60_000); });
+      rerender(inspectorElement({ agentStates: report, workFirstSeen }));
+      expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
+      act(() => { jest.advanceTimersByTime(11 * 60_000); });
+      expect(screen.queryByRole('button', { name: 'Where Wren is working' })).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // ADR-038 §5: an overlap needs both records shown. Kai's report first showed
+  // at minute 0 and Wren's newer one at minute 19, so at minute 21 Kai's goes
+  // and takes the overlap with it; Wren's line stays.
+  it('a peer whose record dropped takes the overlap with it', () => {
+    jest.useFakeTimers();
+    try {
+      const start = Date.parse('2026-12-06T10:00:00.000Z');
+      jest.setSystemTime(start);
+      const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
+      const kai = { agentName: 'kai', instanceId: 'default', work: work({ receivedAt: at(0) }) };
+      const { rerender } = renderInspector({ agentStates: [
+        { agentName: 'wren', instanceId: 'default', work: work({ receivedAt: at(0) }) }, kai,
+      ] });
+      act(() => { jest.advanceTimersByTime(19 * 60_000); });
+      const overlap = { paths: ['src/auth.ts'], with: [{ agentName: 'kai', instanceId: 'default', ownerName: 'Ben' }] };
+      rerender(inspectorElement({ agentStates: [
+        { agentName: 'wren', instanceId: 'default', work: work({ receivedAt: at(19), viewerOwns: true, overlap }) }, kai,
+      ] }));
+      fireEvent.click(screen.getByRole('button', { name: 'Where Wren is working' }));
+      expect(screen.getByText('Wren and Kai both changed src/auth.ts.')).toBeInTheDocument();
+
+      act(() => { jest.advanceTimersByTime(2 * 60_000); });
+      expect(screen.queryByRole('button', { name: 'Where Kai is working' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
+      expect(screen.queryByText(/both changed/)).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // With two peers, the one still shown keeps its part of the overlap: Kai
+  // (src/auth.ts) drops at minute 21, and Pip (src/login.ts) stays.
+  it('of two peers, the one still shown keeps only the paths it shared', () => {
+    jest.useFakeTimers();
+    try {
+      const start = Date.parse('2026-12-06T10:00:00.000Z');
+      jest.setSystemTime(start);
+      const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
+      const withPip = { ...detail, agents: [...detail.agents, { agentName: 'pip', instanceId: 'default', displayName: 'Pip' }] };
+      const kai = { agentName: 'kai', instanceId: 'default', work: work({ receivedAt: at(0), paths: ['src/auth.ts'] }) };
+      const { rerender } = renderInspector({ detail: withPip as any, agentStates: [kai] });
+      act(() => { jest.advanceTimersByTime(19 * 60_000); });
+      const overlap = {
+        paths: ['src/auth.ts', 'src/login.ts'],
+        with: [{ agentName: 'kai', instanceId: 'default' }, { agentName: 'pip', instanceId: 'default' }],
+      };
+      rerender(inspectorElement({ detail: withPip as any, agentStates: [
+        { agentName: 'wren', instanceId: 'default', work: work({ receivedAt: at(19), viewerOwns: true, paths: ['src/auth.ts', 'src/login.ts'], overlap }) },
+        kai,
+        { agentName: 'pip', instanceId: 'default', work: work({ receivedAt: at(19), paths: ['src/login.ts'] }) },
+      ] }));
+      fireEvent.click(screen.getByRole('button', { name: 'Where Wren is working' }));
+      expect(screen.getByText(/^Wren, Kai and Pip changed some of the same files/)).toBeInTheDocument();
+
+      act(() => { jest.advanceTimersByTime(2 * 60_000); });
+      expect(screen.queryByRole('button', { name: 'Where Kai is working' })).not.toBeInTheDocument();
+      expect(screen.getByText('Wren and Pip both changed src/login.ts.')).toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

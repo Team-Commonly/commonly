@@ -330,3 +330,23 @@ describe('the @ picker reads display names (F645)', () => {
     expect(person.textContent).toContain('@growth-t002-10160904a');
   });
 });
+
+// ADR-038 (F657): the inspector shows where agents are working from the
+// thread's own agent-states read, so the layout gets each read with its pod.
+describe('the agent-states read reaches the inspector', () => {
+  test('each read is handed up with its pod, work and all', async () => {
+    const work = { repo: 'github.com/team/app', branch: 'main', paths: ['a.ts'], pathsTruncated: false, untrackedCount: 0 };
+    mockStates([{ agentName: 'sam-agent', instanceId: 'default', state: 'listening', isOwner: false, work }]);
+    const onAgentStates = jest.fn();
+    render(
+      <AuthContext.Provider value={authValue}>
+        <MemoryRouter>
+          <V2Thread detail={makeDetail()} onAgentStates={onAgentStates} />
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    await waitFor(() => expect(onAgentStates).toHaveBeenCalledWith('p1', [
+      expect.objectContaining({ agentName: 'sam-agent', work }),
+    ]));
+  });
+});

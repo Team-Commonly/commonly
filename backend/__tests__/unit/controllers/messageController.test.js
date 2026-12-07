@@ -5,6 +5,12 @@ const PGMessage = require('../../../models/pg/Message');
 const AgentMentionService = require('../../../services/agentMentionService');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
 
+// This suite mocks the pod model; the write fence's own cases run on real
+// stores in accountDeletionSoloPods.test.js.
+jest.mock('../../../services/podWriteFence', () => ({
+  refuseIfPodClosed: async () => {},
+  PodClosedError: class PodClosedError extends Error {},
+}));
 jest.mock('../../../models/Pod');
 jest.mock('../../../models/Message', () => ({
   create: jest.fn(),

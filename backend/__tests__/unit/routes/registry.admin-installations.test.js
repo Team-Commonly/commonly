@@ -16,6 +16,7 @@ jest.mock('../../../models/AgentRegistry', () => ({
     find: jest.fn(),
     findById: jest.fn(),
     updateOne: jest.fn(),
+    rowInPod: jest.fn(),
   },
 }));
 
@@ -25,6 +26,7 @@ jest.mock('../../../models/Pod', () => ({
 
 jest.mock('../../../models/User', () => ({
   find: jest.fn(),
+  findOne: jest.fn(),
 }));
 
 jest.mock('../../../models/AgentProfile', () => ({
@@ -46,6 +48,7 @@ jest.mock('../../../services/agentIdentityService', () => ({
     instanceId === 'default' ? agentName : `${agentName}-${instanceId}`
   )),
   removeAgentFromPod: jest.fn(),
+  ensureAgentInPod: jest.fn(),
 }));
 
 const { AgentInstallation } = require('../../../models/AgentRegistry');
@@ -158,6 +161,7 @@ describe('admin agent installations', () => {
 
     AgentInstallation.findById.mockResolvedValue(installation);
     AgentInstallation.updateOne.mockResolvedValue({ matchedCount: 1 });
+    AgentInstallation.rowInPod.mockResolvedValue({ _id: 'install-3', status: 'uninstalled', installGeneration: 3 });
     AgentProfile.deleteOne.mockResolvedValue(true);
     AgentIdentityService.removeAgentFromPod.mockResolvedValue(true);
 
@@ -170,8 +174,14 @@ describe('admin agent installations', () => {
       { $set: { status: 'uninstalled' } },
     );
     expect(mockRevokeAfterLastUninstall).toHaveBeenCalledWith('openclaw', 'default');
-    expect(AgentProfile.deleteOne).toHaveBeenCalled();
+    // Fenced on the row and the generation it reads uninstalled at (F725).
+    expect(AgentProfile.deleteOne).toHaveBeenCalledWith({
+      agentId: 'openclaw:default',
+      podId: 'pod-1',
+      $or: [{ installGeneration: { $not: { $gt: 3 } } }, { installationId: { $ne: 'install-3' } }],
+    });
     expect(AgentIdentityService.removeAgentFromPod).toHaveBeenCalled();
+    expect(AgentIdentityService.ensureAgentInPod).not.toHaveBeenCalled();
   });
 
   const reread = (row) => ({ select: () => ({ lean: () => Promise.resolve(row) }) });
@@ -181,6 +191,7 @@ describe('admin agent installations', () => {
       _id: 'install-4', agentName: 'openclaw', instanceId: 'default', podId: 'pod-1', status: 'paused',
     });
     AgentInstallation.updateOne.mockResolvedValue({ matchedCount: 1 });
+    AgentInstallation.rowInPod.mockResolvedValue({ status: 'uninstalled', installGeneration: 1 });
     AgentProfile.deleteOne.mockResolvedValue(true);
     AgentIdentityService.removeAgentFromPod.mockResolvedValue(true);
 
@@ -189,6 +200,58 @@ describe('admin agent installations', () => {
       { _id: 'install-4', status: 'paused', installGeneration: { $in: [null, 0] } },
       { $set: { status: 'uninstalled' } },
     );
+  });
+
+  // CodeRabbit on #4469: a retry of an uninstall whose cleanup failed partway
+  // finishes the pod step, fenced on the current row.
+  it('a row already uninstalled runs the fenced pod step again, then answers already uninstalled', async () => {
+    AgentInstallation.findById.mockResolvedValue({
+      _id: 'install-9', agentName: 'openclaw', instanceId: 'default', podId: 'pod-1', status: 'uninstalled', installGeneration: 5,
+    });
+    AgentInstallation.rowInPod.mockResolvedValue({ _id: 'install-9', status: 'uninstalled', installGeneration: 5 });
+    AgentProfile.deleteOne.mockResolvedValue(true);
+    AgentIdentityService.removeAgentFromPod.mockResolvedValue(true);
+
+    const res = await request(app).delete('/api/registry/admin/installations/install-9');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true, alreadyUninstalled: true });
+    expect(AgentInstallation.updateOne).not.toHaveBeenCalled();
+    expect(mockRevokeAfterLastUninstall).toHaveBeenCalledWith('openclaw', 'default');
+    expect(AgentProfile.deleteOne).toHaveBeenCalledWith({
+      agentId: 'openclaw:default',
+      podId: 'pod-1',
+      $or: [{ installGeneration: { $not: { $gt: 5 } } }, { installationId: { $ne: 'install-9' } }],
+    });
+    expect(AgentIdentityService.removeAgentFromPod).toHaveBeenCalledWith('openclaw', 'pod-1');
+  });
+
+  it('a row already uninstalled whose pod row is active again takes nothing out', async () => {
+    AgentInstallation.findById.mockResolvedValue({
+      _id: 'install-9', agentName: 'openclaw', instanceId: 'default', podId: 'pod-1', status: 'uninstalled',
+    });
+    AgentInstallation.rowInPod.mockResolvedValue({ _id: 'install-9', status: 'active', installGeneration: 6 });
+
+    const res = await request(app).delete('/api/registry/admin/installations/install-9');
+
+    expect(res.body).toEqual({ success: true, alreadyUninstalled: true });
+    expect(AgentProfile.deleteOne).not.toHaveBeenCalled();
+    expect(AgentIdentityService.removeAgentFromPod).not.toHaveBeenCalled();
+  });
+
+  it('a DM row retired with the agent is left in place: nothing is taken out of that DM', async () => {
+    AgentInstallation.findById.mockResolvedValue({
+      _id: 'install-dm', agentName: 'openclaw', instanceId: 'default', podId: 'dm-1', status: 'uninstalled',
+      retiredWithAgentAt: new Date('2026-12-01T00:00:00Z'),
+    });
+
+    const res = await request(app).delete('/api/registry/admin/installations/install-dm');
+
+    expect(res.body).toEqual({ success: true, alreadyUninstalled: true });
+    expect(mockRevokeAfterLastUninstall).toHaveBeenCalledWith('openclaw', 'default');
+    expect(AgentInstallation.rowInPod).not.toHaveBeenCalled();
+    expect(AgentProfile.deleteOne).not.toHaveBeenCalled();
+    expect(AgentIdentityService.removeAgentFromPod).not.toHaveBeenCalled();
   });
 
   it('a write that misses because the row was uninstalled meanwhile answers already uninstalled', async () => {
@@ -219,6 +282,7 @@ describe('admin agent installations', () => {
         status: 'uninstalled', agentName: 'openclaw', instanceId: 'default', podId: 'pod-1', installGeneration: 4,
       }));
     AgentInstallation.updateOne.mockResolvedValue({ matchedCount: 0 });
+    AgentInstallation.rowInPod.mockResolvedValue({ _id: 'install-7', status: 'uninstalled', installGeneration: 4 });
     AgentProfile.deleteOne.mockResolvedValue(true);
     AgentIdentityService.removeAgentFromPod.mockResolvedValue(true);
 
@@ -227,7 +291,11 @@ describe('admin agent installations', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ success: true, alreadyUninstalled: true });
     expect(mockRevokeAfterLastUninstall).toHaveBeenCalledWith('openclaw', 'default');
-    expect(AgentProfile.deleteOne).toHaveBeenCalledWith(expect.objectContaining({ podId: 'pod-1' }));
+    expect(AgentProfile.deleteOne).toHaveBeenCalledWith({
+      agentId: 'openclaw:default',
+      podId: 'pod-1',
+      $or: [{ installGeneration: { $not: { $gt: 4 } } }, { installationId: { $ne: 'install-7' } }],
+    });
     expect(AgentIdentityService.removeAgentFromPod).toHaveBeenCalledWith('openclaw', 'pod-1');
   });
 

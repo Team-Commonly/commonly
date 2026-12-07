@@ -13,7 +13,7 @@ import mongoose from 'mongoose';
 import { AgentInstallation } from '../../models/AgentRegistry';
 import AgentRuntimeObservation from '../../models/AgentRuntimeObservation';
 import { cloudflareIpRateLimitKeyGenerator } from '../../middleware/ipRateLimit';
-import { IDENTITY_COLLATION, installationIdentityFilter } from '../../services/agentInstallationIdentity';
+import { IDENTITY_COLLATION, OLDEST_FIRST, installationIdentityFilter } from '../../services/agentInstallationIdentity';
 import { ownsRuntimeIdentity } from '../../services/runtimeIdentityOwnership';
 import { isWorkMode, podCarriesWork } from '../../services/agentWorkState';
 
@@ -52,6 +52,29 @@ const ownerRefusal = async (req: express.Request, agentName: string, instanceId:
   return ownership.owned ? null : { status: 403, body: { code: 'work_sharing_owner_only' } };
 };
 
+/**
+ * Which consent a client saw: the install's generation, the consent's revision,
+ * and the row they were read from. An uninstall or a return from uninstalled
+ * moves the first, and every consent write moves the second, so a save sent
+ * against an older version is refused instead of landing after a newer choice
+ * or a reinstall. A row deleted and made again starts both at 0 like the one it
+ * replaced, so the row's id is part of it too.
+ * A version from before ids were part of it still parses, and never matches.
+ */
+type ConsentRow = {
+  _id?: unknown; installGeneration?: number; workSharingRevision?: number; workSharing?: { mode?: string };
+};
+const VERSION = /^\d{1,15}\.\d{1,15}(\.[a-f0-9]{24})?$/;
+// How much each mode shows: a save without a version may only lower it.
+const WIDTH: Record<string, number> = { off: 0, branch: 1, files: 2 };
+const versionOf = (row: ConsentRow) => (
+  `${Number(row.installGeneration) || 0}.${Number(row.workSharingRevision) || 0}.${String(row._id)}`
+);
+
+// Both routes read in OLDEST_FIRST order (agentInstallationIdentity.ts), and
+// the list keeps the first row per pod, so a save sent with the version the
+// list gave lands on the row it was read from.
+
 /** What the owner is shown when choosing: the pod's name and how many members will see it. */
 const describePod = (pod: PodRow) => ({
   podId: String(pod._id),
@@ -68,8 +91,11 @@ router.get('/agents/:name/work-sharing', limiter, auth, async (req: express.Requ
     if (refusal) return res.status(refusal.status).json(refusal.body);
     const installations = await AgentInstallation.find({
       ...installationIdentityFilter(agentName, instanceId), status: 'active',
-    }).collation(IDENTITY_COLLATION).select('podId workSharing')
-      .lean() as Array<{ podId: unknown; workSharing?: { mode?: string } }>;
+    }).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST)
+      .select('podId workSharing installGeneration workSharingRevision')
+      .lean() as Array<{
+        podId: unknown; workSharing?: { mode?: string }; installGeneration?: number; workSharingRevision?: number;
+      }>;
     const listed: PodRow[] = await Pod.find({
       _id: { $in: installations.map(({ podId }) => podId) }, members: (req as any).user.id,
     }).select('name type members publicRead communityListed joinPolicy').lean();
@@ -77,11 +103,18 @@ router.get('/agents/:name/work-sharing', limiter, auth, async (req: express.Requ
     // every pod-scoped read goes through, has to agree as well.
     const viewable = await Promise.all(listed.map((pod) => DMService.canViewPod((req as any).user.id, pod)));
     const pods = listed.filter((_pod, index) => viewable[index] === true);
-    const modeByPod = new Map(installations.map(({ podId, workSharing }) => (
-      [String(podId), workSharing?.mode || 'off']
-    )));
+    // Reversed, so the first row per pod (the oldest) is the one kept.
+    const byPod = new Map(installations
+      .map((installation) => [String(installation.podId), installation] as const).reverse());
     return res.json({
-      pods: pods.map((pod) => ({ ...describePod(pod), mode: modeByPod.get(String(pod._id)) || 'off' })),
+      pods: pods.map((pod) => {
+        const installation = byPod.get(String(pod._id));
+        return {
+          ...describePod(pod),
+          mode: installation?.workSharing?.mode || 'off',
+          version: installation ? versionOf(installation) : null,
+        };
+      }),
     });
   } catch (error) {
     console.error('work-sharing read failed:', (error as Error).message);
@@ -96,17 +129,24 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     const { agentName, instanceId } = identityOf(req);
     const { podId } = req.params;
     const mode = req.body?.mode;
+    // Optional, as the list gave it: a save sent against an older version is refused.
+    const expectedVersion = req.body?.expectedVersion;
     if (!agentName) return res.status(400).json({ code: 'agent_name_required' });
     if (!mongoose.isValidObjectId(podId)) return res.status(400).json({ code: 'invalid_pod_id' });
     if (!isWorkMode(mode)) return res.status(400).json({ code: 'invalid_work_sharing_mode' });
+    if (expectedVersion !== undefined && (typeof expectedVersion !== 'string' || !VERSION.test(expectedVersion))) {
+      return res.status(400).json({ code: 'invalid_expected_version' });
+    }
     const refusal = await ownerRefusal(req, agentName, instanceId);
     if (refusal) return res.status(refusal.status).json(refusal.body);
 
     const installation = await AgentInstallation.findOne({
       ...installationIdentityFilter(agentName, instanceId), podId, status: 'active',
-    }).collation(IDENTITY_COLLATION).select('_id installGeneration workSharing')
+    }).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST)
+      .select('_id installGeneration workSharing workSharingRevision')
       .lean() as {
-        _id: unknown; installGeneration?: number; workSharing?: { mode?: string; grantId?: unknown };
+        _id: unknown; installGeneration?: number; workSharingRevision?: number;
+        workSharing?: { mode?: string; grantId?: unknown };
       } | null;
     const pod: (PodRow & Record<string, unknown>) | null = await Pod.findById(podId)
       .select('name type members publicRead communityListed joinPolicy').lean();
@@ -115,9 +155,27 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     if (!installation || !pod || !(pod.members || []).some((member) => String(member) === userId)) {
       return res.status(404).json({ code: 'agent_not_in_pod' });
     }
+    // The consent changed since the client read it: another save landed, or the
+    // agent was reinstalled (which turns sharing off). This save may have been
+    // sent before a newer one, and is late, so nothing is stored and the client
+    // is told what is stored now.
+    const changed = (row: ConsentRow) => res.status(409).json({
+      code: 'work_sharing_changed', mode: row.workSharing?.mode || 'off', version: versionOf(row),
+    });
+    if (expectedVersion !== undefined && versionOf(installation) !== expectedVersion) return changed(installation);
     // Off is always allowed, so consent can be withdrawn from a pod that has
     // since gone public; turning it on needs a pod that carries work.
     if (mode !== 'off' && !podCarriesWork(pod)) return res.status(409).json({ code: 'work_sharing_pod_not_private' });
+    // A save with no version can't be told apart from one sent before the
+    // newest choice and delayed on the way, so it may narrow sharing or turn
+    // it off, never widen it: a late one can't undo a newer Off. Widening
+    // sends the version the list gave, as every list from this server does.
+    // Checked against the consent the write is fenced on (its grant), and
+    // again on each retry, since every change of mode is a new grant.
+    const widens = (stored: { mode?: string } | undefined) => (
+      expectedVersion === undefined && WIDTH[mode] > (WIDTH[stored?.mode || 'off'] ?? 0)
+    );
+    if (widens(installation.workSharing)) return changed(installation);
 
     // Only onto the install this request checked: an uninstall moves the
     // generation, and so does a return from uninstalled, which keeps the _id
@@ -168,8 +226,14 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
       }, { $unset: { work: 1 } });
     };
     type Before = { workSharing?: { grantId?: unknown }; workSharingRevision?: number } | null;
+    // With a version, the write is also fenced on the revision this request
+    // checked, so a save that lands between the check and the write is caught.
+    const revisionRead = Number(installation.workSharingRevision) || 0;
+    const atRevision = expectedVersion === undefined ? {}
+      : { workSharingRevision: revisionRead ? revisionRead : { $in: [null, 0] } };
     const writeConsent = (grantId: unknown, fence: Record<string, unknown>) => AgentInstallation.findOneAndUpdate({
       ...atGeneration,
+      ...atRevision,
       ...fence,
     }, {
       $set: { workSharing: { mode, setBy: (req as any).user.id, setAt: new Date(), grantId } },
@@ -178,11 +242,15 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     let read: { mode?: string; grantId?: unknown } | undefined = current;
     let grant: unknown = null;
     let before: Before = null;
+    let movedTo: ConsentRow | null = null;
     for (let attempt = 0; attempt < 3 && !before; attempt += 1) {
       if (attempt) {
-        const again = await AgentInstallation.findOne(atGeneration).select('workSharing')
-          .lean() as { workSharing?: { mode?: string; grantId?: unknown } } | null;
+        const again = await AgentInstallation.findOne(atGeneration)
+          .select('workSharing installGeneration workSharingRevision')
+          .lean() as (ConsentRow & { workSharing?: { mode?: string; grantId?: unknown } }) | null;
         if (!again) break;
+        if (expectedVersion !== undefined && versionOf(again) !== expectedVersion) { movedTo = again; break; }
+        if (widens(again.workSharing)) { movedTo = again; break; }
         read = again.workSharing;
       }
       const standing = read?.grantId || null;
@@ -190,7 +258,20 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
       // { field: null } also matches a row with no consent at all.
       before = await writeConsent(grant, { 'workSharing.grantId': standing ? { $eq: standing } : null });
     }
+    if (movedTo) return changed(movedTo);
     if (!before) return res.status(409).json({ code: 'work_sharing_install_changed' });
+    // The pod's open views read the agents' states again, so a narrowed or
+    // withdrawn record goes at once rather than at their next poll. The event
+    // carries no work: each view reads through the members-only route.
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+      const { getIO } = require('../../config/socket') as {
+        getIO: () => { to: (room: string) => { emit: (event: string, data: unknown) => void } } | null;
+      };
+      getIO()?.to(`pod_${String(pod._id)}`).emit('agentWorkChanged', { podId: String(pod._id) });
+    } catch (emitError) {
+      console.warn('work-sharing change not announced:', (emitError as Error).message);
+    }
     const replaced = before.workSharing?.grantId;
     const revision = (Number(before.workSharingRevision) || 0) + 1;
     const withdrawn: Record<string, unknown>[] = [{
@@ -204,7 +285,8 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     if (replaced && String(replaced) !== String(grant)) withdrawn.push({ 'work.grantId': { $eq: replaced } });
     await clearWork({ $or: withdrawn });
     const { eligible, ...shown } = describePod(pod);
-    return res.json({ ...shown, mode, eligible });
+    const version = versionOf({ _id: installation._id, installGeneration: generation, workSharingRevision: revision });
+    return res.json({ ...shown, mode, eligible, version });
   } catch (error) {
     console.error('work-sharing write failed:', (error as Error).message);
     return res.status(500).json({ code: 'work_sharing_unavailable' });

@@ -1,9 +1,10 @@
 # ADR-038: Show where each agent is working, with no locks
 
 **Status:** **Accepted** 2026-11-26 (F657), ratified by the maintainers under the founder's standing
-delegation, after two review rounds whose rulings are written below as decisions. **Phase 1's server
-half is built (F657, 2026-12-06), and it stays dormant until the wrapper reports;** see "Built" at the
-end of §6. The wrapper and the shell are not built yet.
+delegation, after two review rounds whose rulings are written below as decisions. **Phase 1 is
+built (F657):** the server half and the shell (the owner's per-pod control and the inspector line) on
+2026-12-06, and the wrapper's report from a daemon seat in `@commonlyai/cli` 0.1.426 on 2026-12-07.
+See the three "Built" notes at the end of §6.
 
 **Acknowledged unknowns** (detail in §6 and §7; accepting this ADR does not settle them):
 - overlap between a fork and its upstream is missed;
@@ -239,6 +240,11 @@ shows the owner the pod's name and its member count, and says two things:
 
 Per-pod consent decides who sees it, not what's in it. The mode is `off` until the owner sets it.
 
+**Where the owner chooses (decided 2026-12-06).** In the agent's settings, one control per pod
+(`V2AgentWorkSharing`, beside the wake list). The pod's name, its member count and both warnings show in
+a confirm at the moment the owner turns it on or widens it to files; narrowing or turning it off never
+asks.
+
 **Uninstalling the agent from a pod resets `workSharing` there to `off`,** so a later reinstall by
 someone else never revives the old consent.
 
@@ -273,6 +279,13 @@ ownership rollback deletes a row, and a later install makes a new one) may alrea
 The read hides such a record, and the next report replaces it.
 Nothing waits for a report; after narrowing, the branch shows again with the agent's next report. The read also checks the current mode, so a
 record shows no paths under `branch` even with the same grant.
+
+**One row decides.** Older data can hold two active rows for one agent in a pod (an instance id that
+differs only in case). The oldest active row (`OLDEST_FIRST`) holds the agent's consent there, and
+every surface reads that row: the owner's list and save, the report gate, the modes the daemon reads,
+and the pod's read of records. A newer duplicate's mode is listed as not in force and never counts:
+the read takes its second consent read from the deciding row, so a record written under a newer
+row's grant stops showing once an older row is active again.
 
 **Read.** `agent-states` includes `work` only when all of these hold:
 - the pod is the record's `podId`;
@@ -453,6 +466,45 @@ What the code settles that the sections above leave to it:
   - A row written before the generation existed has none. The owner's write then matches a missing
     or `0` generation, because a later save of the document can store the schema's default `0`
     without anything being uninstalled; an uninstall always takes it to `1` or more.
+
+**Built: the wrapper (F657, 2026-12-07).** A Claude Code or Codex seat run by the daemon reads its
+repo, branch and changed files after each turn and reports them for the pods its owner opted in; the
+server refuses any other report. It landed separately from the shell, in #4459: the code is in
+`cli/src/lib/work-state.js`, the turn loop in `cli/src/commands/agent.js` makes the report, and
+`cli/src/commands/daemon.js` keeps the owner's choices on disk. Shipped in `@commonlyai/cli` 0.1.426.
+
+**Built: the shell (F657, 2026-12-06).** The owner's control is `V2AgentWorkSharing` in the agent's
+settings; the line is `V2InspectorWorkLine` under each agent in the pod inspector, fed by the
+thread's `agent-states` read (`frontend/src/v2/utils/agentWork.ts` reads the record and shows nothing
+for a malformed one). What it settles:
+- A pod that can't carry work offers only Off. A save the server refuses says why, by its code. The
+  409 for a pod that isn't private is refused before anything is stored, so the mode chosen earlier
+  stays stored (the read hides the work while the pod is public), and the control offers only Off,
+  which withdraws it.
+- The owner's list gives each pod a `version`: the install's generation, the consent's revision and
+  the install row's id. A row deleted and made again (an install rollback) starts the first two at 0
+  like the row it replaced, so only the id tells them apart. A version from before the id was part of
+  it still parses and never matches, so it is answered with what is stored now.
+  A save sends it back as `expectedVersion`, and one sent against an older version stores nothing:
+  409 `work_sharing_changed` with the mode and version stored now. The write is fenced on the
+  revision as well, so a save that lands between the check and the write is caught too. A save lost
+  on the network can therefore never land after a newer choice or a reinstall. A client that sends
+  no version is served as before.
+- A save refused for a reinstall reads the pod's row again and shows it. A save whose outcome is
+  unknown (a 5xx, a lost connection, a code the shell doesn't know) may still land, so the second
+  read settles it only once the version has moved. Until then, or if the read fails, the row shows
+  no choice as stored. Every choice can still be sent, fenced on that version, so Off either stands
+  or comes back changed with what landed; anything but Off asks first, as if from Off. A successful
+  save takes the pod's eligibility and version from the answer.
+- A consent write emits `agentWorkChanged` (the pod id only) to the pod's room, and the thread reads
+  the agent states again at once. Only the latest read applies, and a failed read drops the work
+  records it can't vouch for, keeping the agents. With no new read, the inspector drops a record 20
+  minutes after it first showed it. That is timed from first sight, not the record's own time, so a
+  browser clock that's off can't hide a fresh record.
+- The overlap sentence names files only to a viewer who owns one of the agents (§5). Everyone else
+  sees a mark on the shared files, with words a screen reader reads. With two or more peers the
+  record's paths are a union, so the sentence names the files and the peers, not which peer changed
+  which file.
 
 ## 7. Acknowledged unknowns
 

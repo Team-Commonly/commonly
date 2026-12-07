@@ -144,6 +144,10 @@ const installDefaultAgentForPod = async ({ pod, userId }: { pod: any; userId: an
       },
       $set: {
         status: 'active',
+        // F725: an uninstall's cleanup leaves a profile stamped newer than
+        // the row it uninstalled.
+        installationId: installation._id,
+        installGeneration: installation.installGeneration || 0,
         persona: {
           tone: 'friendly',
           specialties: ['summarization', 'community updates', 'conversation starters', 'digest highlights'],
@@ -735,16 +739,21 @@ exports.joinPod = async (req: any, res: any) => {
         }
       }
 
-      await Pod.updateOne(
+      const joined = await Pod.updateOne(
         { _id: pod._id },
         {
           $addToSet: { members: userId },
           $set: { updatedAt: new Date() },
           // F619: bump the version so a stale whole-array save (leavePod,
           // removeAgentFromPod) gets VersionError instead of undoing this add.
+          // F718: the bump also makes a solo-pod delete that read the pod
+          // before this join match nothing.
           $inc: { __v: 1 },
         },
       );
+      // F718: the pod was deleted after it was read here (an account
+      // deletion's solo pod): nothing was joined, so nothing is mirrored.
+      if (joined?.matchedCount === 0) return res.status(404).json({ msg: 'Pod not found' });
       // F183: mirror into PG `pod_members` after the Mongo write. Best-effort;
       // a failure is logged and the join still answers from Mongo.
       await mirrorMemberAdded(String(pod._id), String(userId));

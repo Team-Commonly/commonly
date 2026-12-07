@@ -1044,6 +1044,19 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       return res.status(409).json(RUNTIME_TOKEN_HELD);
     }
 
+    // F725: an uninstall's cleanup that read this row before it came back can
+    // take the agent out of the pod after the add above. That cleanup puts the
+    // agent back only if it reads the row active, so this second add, made
+    // once the row is active, covers the other order. A member already is a
+    // read and no write.
+    if (agentUser) {
+      try {
+        await AgentIdentityService.ensureAgentInPod(agentUser, podId, effectiveRuntimeType, newHostedEngine);
+      } catch (identityError: unknown) {
+        console.warn('Failed to confirm agent membership after install:', (identityError as Error).message);
+      }
+    }
+
     // Use upsert by the natural key (podId + agentId) so reinstalling
     // over a stale row left behind by raw status='uninstalled' updates
     // doesn't duplicate-key-error out. Identity continuity (ADR-001
@@ -1071,6 +1084,10 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
           // Force back to active — a previous admin action or partial
           // uninstall may have left the profile paused/archived.
           status: 'active',
+          // An uninstall's cleanup leaves a profile stamped newer than the
+          // row it uninstalled (F725).
+          installationId: installation._id,
+          installGeneration: installation.installGeneration || 0,
         },
         $setOnInsert: {
           createdBy: userId,

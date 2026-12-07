@@ -2,6 +2,8 @@
 const PodAsset = require('../models/PodAsset');
 // eslint-disable-next-line global-require
 const mongoose = require('mongoose');
+// eslint-disable-next-line global-require
+const { refuseIfPodClosed } = require('./podWriteFence');
 
 const STOP_WORDS = new Set([
   'about', 'after', 'again', 'against', 'almost', 'also', 'among', 'and',
@@ -368,6 +370,8 @@ class PodAssetService {
       skillName: name,
     };
 
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    await refuseIfPodClosed(podObjectId);
     const asset = await PodAsset.findOneAndUpdate(
       { podId: podObjectId, type: 'skill', 'metadata.skillKey': skillKey },
       {
@@ -383,6 +387,8 @@ class PodAssetService {
           createdByType: createdBy ? 'user' : 'system',
           status: 'active',
         },
+        // F724: createdBy names the latest importer; every importer stays here.
+        ...(createdBy ? { $addToSet: { writers: createdBy } } : {}),
       },
       {
         new: true,

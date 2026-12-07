@@ -78,6 +78,10 @@ const signed = (req: any, res: any, next: () => void) => {
 
 const finishEvent = async (deliveryId: string, teamId: string, event: any): Promise<void> => {
   let relayStarted = false;
+  // Where and when, never what: a failure line names the channel and Slack's
+  // timestamp, and no message text.
+  const where = `channel=${String(event?.channel || '').replace(/[^a-zA-Z0-9_-]/g, '')} `
+    + `ts=${String(event?.ts || '').replace(/[^0-9.]/g, '')}`;
   try {
     // Keep provider input scalar before it reaches Mongoose. The direct
     // String/strip form is intentionally adjacent to the selector so both
@@ -107,7 +111,12 @@ const finishEvent = async (deliveryId: string, teamId: string, event: any): Prom
       await relaySlackMessageToPod({ integration, event });
     }
   } catch (error) {
-    console.error('[slack-events] processing failed:', (error as Error).message);
+    // After the ack Slack won't send this event again, so a failure past the
+    // relay's start is a lost line (F727 tracks retry); before it, the claim is
+    // released and Slack's retry can run.
+    // The format string stays constant: channel and ts come from Slack.
+    console.error('[slack-events] %s %s: %s', relayStarted ? 'not relayed after the ack' : 'processing failed',
+      where, (error as Error).message);
     // Once relay starts it may already have written the pod message. Keep the
     // claim on every downstream throw; only pre-relay lookup failures are safe
     // to release for a provider retry.

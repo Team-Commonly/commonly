@@ -19,6 +19,12 @@ jest.mock('../../../services/reactionAttributionService', () => ({
 jest.mock('../../../config/db-pg', () => ({ pool: { query: jest.fn() } }));
 jest.mock('../../../models/AgentRegistry', () => ({ AgentInstallation: { findOne: jest.fn() } }));
 jest.mock('../../../models/Pod', () => ({ findById: jest.fn() }));
+// The pod write fence reads the real pod model, which this suite mocks; its
+// own cases run on real stores (podWriteFence.contentPaths.test.js).
+jest.mock('../../../services/podWriteFence', () => ({
+  refuseIfPodClosed: async () => {},
+  PodClosedError: class PodClosedError extends Error {},
+}));
 jest.mock('../../../config/socket', () => ({ getIO: jest.fn() }));
 
 const reactionController = require('../../../controllers/reactionController');
