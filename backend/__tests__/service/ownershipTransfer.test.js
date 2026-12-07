@@ -492,6 +492,33 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(await ownsRuntimeIdentity(ana._id, 'claude', 'default')).toEqual({ owned: false, failure: 'unknown_installer' });
     });
 
+    test('a deletion whose billing step fails leaves the installer\'s paused row holding the owner, during and after', async () => {
+      const { ana, ben, podA, podB } = await scene();
+      await AgentInstallation.updateMany({ agentName: 'claude', podId: { $in: [podA._id, podB._id] } }, {
+        $set: { installedBy: ben._id, status: 'paused' },
+      });
+      const billing = require('../../services/billingService');
+      const { deleteOwnAccount } = require('../../services/accountDeletionService');
+      let during;
+      // While billing runs, Ben's deletion marker is set; then billing fails
+      // and the deletion takes the marker back, so Ben can resume his rows.
+      const spy = jest.spyOn(billing, 'cancelSubscriptionForDeletion').mockImplementation(async () => {
+        during = {
+          marked: Boolean((await User.findById(ben._id).lean()).accountDeletionRequestedAt),
+          owns: await ownsRuntimeIdentity(ana._id, 'claude', 'default'),
+        };
+        throw new Error('billing is down');
+      });
+      try {
+        await expect(deleteOwnAccount(String(ben._id), '', 'unused')).rejects.toThrow('billing is down');
+      } finally {
+        spy.mockRestore();
+      }
+      expect(during).toEqual({ marked: true, owns: { owned: false, failure: 'another_installer' } });
+      expect((await User.findById(ben._id).lean()).accountDeletionRequestedAt).toBeUndefined();
+      expect(await ownsRuntimeIdentity(ana._id, 'claude', 'default')).toEqual({ owned: false, failure: 'another_installer' });
+    });
+
     test('only the owner starts one; an admin only once the owner is gone', async () => {
       const { ana, ben, cy } = await scene();
       const admin = await person('admin', { role: 'admin' });
@@ -1217,6 +1244,11 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(first.status).toBe(409);
       expect(await transferStatus(offered.id)).toBe('accepting');
       expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.cancel' })).toBe(0);
+      // Nor does it take the offer out of Ben's Activity: the run holding the
+      // record may still finish it.
+      expect(await AttentionItem.countDocuments({
+        recipientUserId: ben._id, 'source.type': 'ownership_transfer', status: 'open',
+      })).toBe(1);
     });
 
     test('a run that finds the agent already the recipient\'s skips the steps that end the last owner\'s access', async () => {
