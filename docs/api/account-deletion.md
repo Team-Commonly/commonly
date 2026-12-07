@@ -295,8 +295,9 @@ closed, its agents' writes through these paths are refused too; the pod is
 about to go. Hand-backs aren't fenced: an agent writes them, and their
 rulings are copied from decision rulings whose replies are fenced. The person
 a hand-back names is whoever asked, from a message or task in the pod, or the
-agent's owner when it names neither. The scan counts that person, so a
-hand-back that lands before the final scan keeps the pod. The
+agent's owner when it names neither. Outside a 1:1 agent-room, which is solo
+by type, the scan counts that person, so a hand-back that lands before the
+final scan keeps the pod. The
 final scan reads every Mongo collection from the primary. The one write the
 delete can miss is one let in before the close that takes longer than the
 wait to land (see *A wait, then one last look*).
