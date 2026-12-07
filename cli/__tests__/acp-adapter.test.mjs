@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import acp from '../src/lib/adapters/acp.js';
+import acp, { stderrCollector } from '../src/lib/adapters/acp.js';
 import { getAdapter, listAdapterNames, listPublicAdapterNames } from '../src/lib/adapters/index.js';
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-acp-turn-agent.cjs');
@@ -169,6 +169,8 @@ describe('acp adapter: registry and environment', () => {
     [{ acp: { command: ['./bin/gemini'] } }, /absolute path or a bare name/],
     [{ acp: {} }, /non-empty array/],
     [{ acp: { command: ['gemini'], passEnv: ['COMMONLY_AGENT_TOKEN'] } }, /passEnv/],
+    [{ acp: { command: ['gemini'], secretEnv: ['COMMONLY_AGENT_TOKEN'] } }, /secretEnv cannot carry COMMONLY_/],
+    [{ acp: { command: ['gemini'], secretEnv: 'DB_AUTH' } }, /secretEnv must be a list/],
     [{ acp: { command: ['gemini'], extra: 1 } }, /unknown acp key/],
   ])('validateEnvironment refuses %p', async (environment, message) => {
     await expect(acp.validateEnvironment(environment, root)).rejects.toThrow(message);
@@ -190,6 +192,63 @@ describe('acp adapter: registry and environment', () => {
       })).rejects.toThrow('acp adapter: public seats are not supported yet');
     }
     expect(spawnImpl).not.toHaveBeenCalled();
+  });
+
+  // passEnv values skip the grant check, so a secret too short to scrub is
+  // refused, naming the variable and never its value.
+  test('a passed-through secret too short to scrub is refused before anything spawns', async () => {
+    const spawnImpl = jest.fn();
+    // DB_AUTH says nothing about a secret, so it counts as one only when
+    // listed in secretEnv.
+    const cases = [
+      ...['FAKE_API_TOKEN', 'DB_PASSWORD', 'OPENAI_API_KEY', 'apikey', 'MY_SECRET_VALUE'].map((name) => [name, { passEnv: [name] }]),
+      ['DB_AUTH', { secretEnv: ['DB_AUTH'] }],
+    ];
+    for (const [name, lists] of cases) {
+      const failure = await acp.spawn('hi', {
+        cwd: root,
+        runtimeToken: TOKEN,
+        env: { PATH: process.env.PATH, HOME: root, [name]: 'hunter2' },
+        environment: { acp: { command: [process.execPath, FAKE], ...lists } },
+        _spawnImpl: spawnImpl,
+      }).then(() => null, (err) => err);
+      expect(failure?.message).toBe(`acp adapter: the passed-through secret ${name} holds under 8 characters, too short to scrub from replies; the agent was not started`);
+      expect(failure.message).not.toContain('hunter2');
+    }
+    expect(spawnImpl).not.toHaveBeenCalled();
+  });
+});
+
+// The stderr bookkeeping, with chunk boundaries set exactly rather than left
+// to how the pipe delivers writes.
+describe('acp adapter: the stderr it keeps', () => {
+  const KEY = 'pk-live-SECRET-provider-value-0123456789';
+  const WITHHELD = /^its stderr is withheld: it echoed a credential and ran past the last 100 characters/;
+  const collect = (credentials, chunks, tailChars = 100, marker = '[m]') => {
+    const log = stderrCollector(credentials, { tailChars, marker });
+    for (const chunk of chunks) log.push(chunk);
+    return log.text();
+  };
+
+  test('an echo split across two chunks counts, so a long stream that held it is withheld', () => {
+    expect(collect([KEY], [`rejected ${KEY.slice(0, 15)}`, `${KEY.slice(15)} ${'x'.repeat(200)}`])).toMatch(WITHHELD);
+  });
+
+  // The marker is the value itself, so replacing leaves the text unchanged.
+  test('a value equal to the marker text still counts as an echo', () => {
+    expect(collect(['[redacted]'], [`[redacted]${'x'.repeat(200)}`], 100, '[redacted]')).toMatch(WITHHELD);
+  });
+
+  test('a long stream that never echoed shows its last characters', () => {
+    expect(collect([KEY], ['y'.repeat(50), 'x'.repeat(100)])).toBe('x'.repeat(100));
+  });
+
+  test('a short stream that echoed is scrubbed, overlapping values split across chunks included', () => {
+    expect(collect(['AAAAAAAABBBB', 'BBBBCCCCCCCC'], ['failed with AAAAAAAABBBB', 'CCCCCCCC done'])).toBe('failed with [m] done');
+  });
+
+  test('values under the floor are neither matched nor counted', () => {
+    expect(collect(['short'], [`short ${'x'.repeat(200)}`])).toBe('x'.repeat(100));
   });
 });
 
@@ -482,6 +541,47 @@ describe('acp adapter: a turn', () => {
     expectNoLeftovers(turn);
   });
 
+  // A structured body longer than the tail loses its opening, so the drop that
+  // takes an encoded copy with the echo can't see it is one (CodeRabbit). The
+  // plain echo is split across writes, so only a check over the joined stream
+  // finds it.
+  test('a long stderr body that echoed a key is withheld, with any encoded copy of it', async () => {
+    const secret = 'pk-live-SECRET-provider-value-0123456789';
+    const encoded = Buffer.from(secret).toString('base64');
+    const turn = await runTurn({
+      steps: [
+        { stderr: '{"error":{"message":"rejected pk-live-SECRET' },
+        { stderr: `-provider-value-0123456789","trace":"${'x'.repeat(9000)}","auth":"${encoded}"}}` },
+        { exit: 9 },
+      ],
+    }, {
+      env: { PATH: process.env.PATH, HOME: root, FAKE_PROVIDER_KEY: secret },
+      environment: {
+        acp: { command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')], passEnv: ['FAKE_PROVIDER_KEY'] },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure?.message).toMatch(/exited with code 9/);
+    expect(turn.failure.message).toContain('its stderr is withheld: it echoed a credential and ran past the last 8192 characters');
+    expect(turn.failure.message).not.toContain(encoded.slice(4, 20));
+    expect(turn.failure.message).not.toContain('SECRET');
+    expectNoLeftovers(turn);
+  });
+
+  test('a long stderr that never echoed a key still shows its tail', async () => {
+    // The error shows the start of the last 8192 characters (the x's).
+    const turn = await runTurn({ steps: [{ stderr: `${'y'.repeat(1000)}${'x'.repeat(8192)}` }, { exit: 9 }] }, {
+      env: { PATH: process.env.PATH, HOME: root, FAKE_PROVIDER_KEY: 'pk-live-never-echoed-value' },
+      environment: {
+        acp: { command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')], passEnv: ['FAKE_PROVIDER_KEY'] },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure?.message).toContain('exited with code 9: xxxxxxxxxxxxxxxx');
+    expect(turn.failure.message).not.toMatch(/withheld|yyyy/);
+    expectNoLeftovers(turn);
+  });
+
   test('a key longer than the tail, split across stderr writes, leaves no part of it in the error', async () => {
     const secret = `pk-live-${'0123456789abcdef'.repeat(560)}`;
     const turn = await runTurn({
@@ -534,11 +634,98 @@ describe('acp adapter: a turn', () => {
     expectNoLeftovers(turn);
   });
 
+  // A passed-through value that is the start of another, listed first: marked
+  // one at a time, the shorter would split the longer, and its rest would show.
+  // Two values that overlap, split across chunks: scrubbing the first chunk
+  // as it came would take the start the second value needed.
+  test('stderr with two overlapping values split across chunks shows no part of either', async () => {
+    const turn = await runTurn({ steps: [{ stderr: 'failed with AAAAAAAABBBB' }, { stderr: 'CCCCCCCC done' }, { exit: 9 }] }, {
+      env: { PATH: process.env.PATH, HOME: root, FAKE_KEY_ONE: 'AAAAAAAABBBB', FAKE_KEY_TWO: 'BBBBCCCCCCCC' },
+      environment: {
+        acp: { command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')], passEnv: ['FAKE_KEY_ONE', 'FAKE_KEY_TWO'] },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure?.message).toContain('failed with [redacted] done');
+    expect(turn.failure.message).not.toMatch(/AAAA|BBBB|CCCC/);
+    expectNoLeftovers(turn);
+  });
+
+  test('stderr that echoes a key holding another passed-through value shows neither part of it', async () => {
+    const prefix = 'pk-route-0000';
+    const secret = `${prefix}-SECRET-rest-of-the-key`;
+    const turn = await runTurn({ steps: [{ stderr: `could not reach the model with ${secret} now` }, { exit: 9 }] }, {
+      env: { PATH: process.env.PATH, HOME: root, FAKE_ROUTE_PREFIX: prefix, FAKE_PROVIDER_KEY: secret },
+      environment: {
+        acp: { command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')], passEnv: ['FAKE_ROUTE_PREFIX', 'FAKE_PROVIDER_KEY'] },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure?.message).toContain('could not reach the model with [redacted] now');
+    expect(turn.failure.message).not.toContain('SECRET');
+    expectNoLeftovers(turn);
+  });
+
   test('a character split across two stderr writes reaches the error whole', async () => {
     const turn = await runTurn({ steps: [{ stderrHex: 'e282' }, { stderrHex: 'ac' }, { exit: 6 }] });
     expect(turn.failure?.message).toMatch(/exited with code 6/);
     expect(turn.failure.message).toContain('€');
     expect(turn.failure.message).not.toContain('�');
+    expectNoLeftovers(turn);
+  });
+
+  test('short ordinary settings, an empty secret and a full-length one pass through', async () => {
+    const turn = await runTurn({ steps: [{ chunk: 'ok' }, { stop: 'end_turn' }] }, {
+      env: {
+        PATH: process.env.PATH, HOME: root, LOG_LEVEL: 'debug', TOKENIZER_PATH: '/t', KEYBOARD_LAYOUT: 'us', EMPTY_TOKEN: '', FAKE_PROVIDER_KEY: 'pk-full-length-key',
+      },
+      environment: {
+        acp: {
+          command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')],
+          passEnv: ['LOG_LEVEL', 'TOKENIZER_PATH', 'KEYBOARD_LAYOUT', 'EMPTY_TOKEN', 'FAKE_PROVIDER_KEY'],
+        },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure).toBeUndefined();
+    expect(turn.result.text).toBe('ok');
+    expectNoLeftovers(turn);
+  });
+
+  test('a secretEnv value reaches the agent and is scrubbed from its reply', async () => {
+    const secret = 'db-auth-value-long-enough';
+    const turn = await runTurn({ steps: [{ envEcho: 'DB_AUTH' }, { chunk: ` auth ${secret}` }, { stop: 'end_turn' }] }, {
+      env: { PATH: process.env.PATH, HOME: root, DB_AUTH: secret },
+      environment: {
+        acp: { command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')], secretEnv: ['DB_AUTH'] },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure).toBeUndefined();
+    expect(turn.result.text).toBe('[redacted] auth [redacted]');
+    expectNoLeftovers(turn);
+  });
+
+  // F717: the reply itself, not just the errors.
+  test('a reply that echoes a passed-through key or the seat token posts with them redacted', async () => {
+    const secret = 'pk-live-SECRET-provider-value-0123456789-and-then-some-more-characters';
+    const turn = await runTurn({
+      // One copy of the key is split across two updates, so redacting each
+      // update on its own would leave both halves.
+      steps: [
+        { chunk: `key ${secret}, split key ${secret.slice(0, 24)}` },
+        { chunk: `${secret.slice(24)}, token ${TOKEN}.` },
+        { stop: 'end_turn' },
+      ],
+    }, {
+      env: { PATH: process.env.PATH, HOME: root, FAKE_PROVIDER_KEY: secret },
+      environment: {
+        acp: { command: [process.execPath, FAKE, join(root, 'scenario.json'), join(root, 'record.jsonl')], passEnv: ['FAKE_PROVIDER_KEY'] },
+        mcp: [commonlyServer()],
+      },
+    });
+    expect(turn.failure).toBeUndefined();
+    expect(turn.result.text).toBe('key [redacted], split key [redacted], token [redacted].');
     expectNoLeftovers(turn);
   });
 

@@ -1503,6 +1503,26 @@ describe('codex adapter — spawn()', () => {
     expect(res.text).toBe('the reply');
   });
 
+  // F717: a reply that echoes a value this turn was handed (its seat
+  // credential, a provider key) posts with it redacted, as claude.js does.
+  test('a reply that echoes the seat credential or a provider key posts with them redacted', async () => {
+    const seatToken = 'cm_agent_'.padEnd(40, 'R');
+    const providerKey = 'sk-test-provider-key-0123456789-abcdefghij';
+    const { impl } = makeSpawnImpl({
+      outputContents: `Your token is ${seatToken} and the key is ${providerKey}. Done.`,
+    });
+
+    const res = await codex.spawn('hi', {
+      environment: { model: 'test-model' },
+      sessionId: null,
+      _spawnImpl: impl,
+      runtimeToken: seatToken,
+      env: { ...process.env, OPENAI_API_KEY: providerKey },
+    });
+
+    expect(res.text).toBe('Your token is [redacted] and the key is [redacted]. Done.');
+  });
+
   test('a finished turn with no text stays a silent turn', async () => {
     const { impl } = makeSpawnImpl({
       stdoutChunks: [

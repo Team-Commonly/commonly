@@ -104,7 +104,9 @@ import {
   probeWhp, startMicrovmTurn, stopOrphanSeatMsb, withSeatLock, writeMicrovmTurn,
 } from '../sandbox/microsandbox.js';
 import { MCP_BRIDGE_SECRET_ENV } from '../sandbox/microsandbox-mcp-bridge.js';
-import { adapterFailure, spawnCredentials } from '../upstream-refusal.js';
+import {
+  adapterFailure, redactKnownCredentials, redactKnownCredentialsCapped, spawnCredentials,
+} from '../upstream-refusal.js';
 import { publicSeatWithheldTools } from '../public-withheld-tools.js';
 import { startProviderProxy } from '../provider-proxy.js';
 import { resolveLaunch, resolveMcpCommand, resolveWindowsCommandWithReason } from '../windows-command.js';
@@ -2006,14 +2008,20 @@ export const prepareMicrovmCodexHome = async (home, ctx) => {
 // folder on the way checked again (the guest could write them during the turn).
 // `beforeStep(step)` runs before each host step and throws once the seat
 // lock's deadline has passed, so no step starts after it.
-const readMicrovmReply = async (home, name, beforeStep = () => {}) => {
+// The reply is scrubbed of the values the turn was handed as it is cut to
+// the cap (F717): the read runs past the cap by the longest credential, so
+// any key that starts before the cap is whole in it, and nothing from the
+// cap on is kept (redactKnownCredentialsCapped).
+const readMicrovmReply = async (home, name, beforeStep = () => {}, credentials = []) => {
   beforeStep('checking the replies folder');
   const replies = await ensureGuestDir(home, [GUEST_REPLIES_NAME]);
   beforeStep('reading the reply');
-  const read = await readGuestFile(replies, name, { maxBytes: MICROVM_REPLY_MAX_BYTES });
+  const overlap = Math.max(0, ...credentials.map((value) => Buffer.byteLength(String(value))));
+  const read = await readGuestFile(replies, name, { maxBytes: MICROVM_REPLY_MAX_BYTES + overlap });
   if (!read) return '';
-  const text = read.text.trim();
-  return read.truncated ? `${text}\n\n[reply truncated at ${MICROVM_REPLY_MAX_BYTES / 1024} KB]` : text;
+  const { text, cut } = redactKnownCredentialsCapped(Buffer.from(read.text), credentials, { maxBytes: MICROVM_REPLY_MAX_BYTES });
+  const reply = text.trim();
+  return cut || read.truncated ? `${reply}\n\n[reply truncated at ${MICROVM_REPLY_MAX_BYTES / 1024} KB]` : reply;
 };
 
 // After the turn: the reply and this turn's config.toml (it names the turn's
@@ -2250,6 +2258,9 @@ const runMicrovmTurn = async ({
         throw ctx.signal.reason || new Error('codex spawn cancelled before the process started');
       }
       let ran;
+      const turnCredentials = [
+        ...spawnCredentials(ctx, CODEX_PROVIDER_KEY_ENVS), key, providerProxy.token, ...bridgeSecrets(turn.mcpConfig),
+      ].filter(Boolean);
       stopIfPastDeadline('booting the VM');
       try {
         ran = await runCodex({
@@ -2260,9 +2271,7 @@ const runMicrovmTurn = async ({
           cwd: ctx.cwd,
           env: msbHostEnv(source),
           timeoutMs: ctx.timeoutMs || DEFAULT_TIMEOUT_MS,
-          credentials: [
-            ...spawnCredentials(ctx, CODEX_PROVIDER_KEY_ENVS), key, providerProxy.token, ...bridgeSecrets(turn.mcpConfig),
-          ].filter(Boolean),
+          credentials: turnCredentials,
           spawnImpl: ctx._spawnImpl || childSpawn,
           onSpawn: ctx.onSpawn,
           controls: codexControls(guestArgs),
@@ -2289,7 +2298,10 @@ const runMicrovmTurn = async ({
       // The check above can take minutes (msb's stop), so the deadline again.
       stopIfPastDeadline('reading the reply');
       vmGone = true;
-      const text = await readMicrovmReply(home, replyName, stopIfPastDeadline);
+      // A reply that echoes a value this turn was handed posts with it
+      // redacted, as claude.js does (F717); readMicrovmReply scrubs before
+      // it cuts the reply to its cap.
+      const text = await readMicrovmReply(home, replyName, stopIfPastDeadline, turnCredentials);
       if (!ran.turnCompleted && !text) throw adapterFailure('codex', 'the turn stopped before it finished');
       const newSessionId = ran.threadId || sessionId || null;
       const effort = ctx.environment?.effort;
@@ -2792,18 +2804,20 @@ export default {
         // the turn before Codex starts.
         if (credentialRelease.error) throw credentialRelease.error;
       }
+      const turnCredentials = [
+        ...spawnCredentials(ctx, CODEX_PROVIDER_KEY_ENVS), route?.key, providerProxy?.token,
+      ].filter(Boolean);
       const ran = await runCodex({
         args,
         cwd: ctx.cwd,
         env: childEnv,
         timeoutMs: ctx.timeoutMs || DEFAULT_TIMEOUT_MS,
         // The values this spawn was handed, for the failure tail's exact-match
-        // check: the seat credential and the provider key the route
-        // authenticates with. Snapshot HERE — `withholdRuntimeCredential` above
-        // already removed the token from the child copy, and after that there is
-        // nothing left to compare a tail against.
+        // check and the reply's: the seat credential and the provider key the
+        // route authenticates with. Taken from ctx, not the child copy, which
+        // `withholdRuntimeCredential` above already emptied of the token.
         // The per-turn proxy token is one too: codex was handed it in place of the key.
-        credentials: [...spawnCredentials(ctx, CODEX_PROVIDER_KEY_ENVS), route?.key, providerProxy?.token].filter(Boolean),
+        credentials: turnCredentials,
         spawnImpl, onSpawn: ctx.onSpawn, controls: codexControls(args), // test seam only — do not use in production
         ownGroup: wantsOwnProcessGroup(ctx),
         turnReap: ctx._turnReap,
@@ -2818,7 +2832,9 @@ export default {
 
       let text = '';
       try {
-        text = (await readFile(outputFile, 'utf8')).trim();
+        // A reply that echoes a value this turn was handed posts with it
+        // redacted, as claude.js does (F717).
+        text = redactKnownCredentials((await readFile(outputFile, 'utf8')).trim(), turnCredentials);
       } catch {
         // No file: a finished turn with no final message.
         // The run loop treats empty text as a silent turn and acknowledges it.

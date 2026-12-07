@@ -59,7 +59,7 @@ import { deliverSeatCredential, withholdRuntimeCredential } from '../mcp-credent
 import { prepareMcpSpawn } from '../mcp-home.js';
 import { resolveOnPath } from '../resolve-on-path.js';
 import {
-  adapterFailure, MIN_CREDENTIAL_LENGTH, redactKnownCredentials, spawnCredentials,
+  adapterFailure, MIN_CREDENTIAL_LENGTH, redactKnownCredentials, redactKnownCredentialsTail, spawnCredentials,
 } from '../upstream-refusal.js';
 import { observeSpawn } from '../runtime-observation.js';
 
@@ -78,12 +78,17 @@ const CLIENT_CAPABILITIES = Object.freeze({
   terminal: false,
   auth: { terminal: false },
 });
-const ACP_KEYS = new Set(['command', 'passEnv']);
+const ACP_KEYS = new Set(['command', 'passEnv', 'secretEnv']);
 // The same allowlist the goose, dsh and pi adapters start from. HOME is added
 // for a private seat: an ACP agent signs in through its own login, which lives
 // in the operator's home.
 const SAFE_ENV = /^(?:PATH|LANG|LC_[A-Z_]+|TERM|USER|LOGNAME|NO_COLOR|CI|SSL_CERT_FILE|SSL_CERT_DIR)$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// A passEnv name that says it holds a secret, as a whole `_` segment, so
+// TOKENIZER_PATH or KEYBOARD_LAYOUT are ordinary settings. A secret under
+// any other name (DB_AUTH, say) is listed in secretEnv instead: passed the
+// same way, and always treated as a secret.
+const SECRET_ENV_NAME = /(?:^|_)(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)/i;
 const MCP_ENV_ALLOWED = new Set(['COMMONLY_TOKEN_FILE', 'COMMONLY_API_URL', 'COMMONLY_INSTANCE_URL']);
 const PLACEHOLDER_RE = /\$\{(COMMONLY_[A-Z_]+)\}/g;
 const LOG_CHARS = 64;
@@ -106,7 +111,7 @@ export const validateAcpSpec = (spec) => {
   for (const key of Object.keys(spec)) {
     if (!ACP_KEYS.has(key)) throw new Error(`acp adapter: unknown acp key ${JSON.stringify(clamp(key))} (allowed: ${[...ACP_KEYS].join(', ')})`);
   }
-  const { command, passEnv } = spec;
+  const { command, passEnv, secretEnv } = spec;
   if (!Array.isArray(command) || command.length === 0 || command.length > MAX_ARGV) {
     throw new Error('acp adapter: environment.acp.command must be a non-empty array of strings (the agent\'s argv)');
   }
@@ -119,15 +124,19 @@ export const validateAcpSpec = (spec) => {
   if (!isAbsolute(program) && /[\\/]/.test(program)) {
     throw new Error('acp adapter: environment.acp.command[0] must be an absolute path or a bare name on PATH');
   }
-  if (passEnv !== undefined) {
-    if (!Array.isArray(passEnv) || !passEnv.every((name) => typeof name === 'string' && ENV_NAME.test(name))) {
-      throw new Error('acp adapter: environment.acp.passEnv must be a list of environment variable names');
-    }
-    if (passEnv.some((name) => name.startsWith('COMMONLY_'))) {
-      throw new Error('acp adapter: environment.acp.passEnv cannot carry COMMONLY_ variables; the seat credential arrives by file');
-    }
+  return { command: [...command], passEnv: envNames(passEnv, 'passEnv'), secretEnv: envNames(secretEnv, 'secretEnv') };
+};
+
+// A passEnv or secretEnv list, checked: names only, and never a COMMONLY_ one.
+const envNames = (list, key) => {
+  if (list === undefined) return [];
+  if (!Array.isArray(list) || !list.every((name) => typeof name === 'string' && ENV_NAME.test(name))) {
+    throw new Error(`acp adapter: environment.acp.${key} must be a list of environment variable names`);
   }
-  return { command: [...command], passEnv: passEnv ? [...passEnv] : [] };
+  if (list.some((name) => name.startsWith('COMMONLY_'))) {
+    throw new Error(`acp adapter: environment.acp.${key} cannot carry COMMONLY_ variables; the seat credential arrives by file`);
+  }
+  return [...list];
 };
 
 const resolveProgram = (program, pathValue) => (isAbsolute(program) ? program : resolveOnPath(program, pathValue));
@@ -191,6 +200,46 @@ export const buildAcpMcpServers = (servers, ctx) => {
 };
 
 /** For now every tool permission is refused, with the agent's own reject option; a seat policy comes later. */
+/**
+ * The stderr a turn keeps for its error: raw, the last `tailChars` plus the
+ * longest credential, scrubbed once by `text()`.
+ *
+ * Kept raw because scrubbing each chunk as it came would let one value take
+ * the start another needed (two that overlap, split across chunks). What is
+ * kept runs past the tail by the longest credential, so a value that reaches
+ * the tail is whole in it, even one longer than the tail, and one the cut ran
+ * through is dropped (redactKnownCredentialsTail).
+ *
+ * A stream that ran past the tail can't be checked whole: a structured body
+ * cut open no longer reads as one, so the drop that takes an encoded copy of
+ * a key with the echo can't apply. Such a stream that ever held a credential,
+ * looked for in each chunk joined to what was kept before it, is withheld with
+ * a notice; one that never did shows its tail. The echo is found by looking
+ * for each value, not by whether replacing changed the text, which a value
+ * equal to its own marker would not.
+ */
+export const stderrCollector = (credentials, { tailChars = STDERR_TAIL_CHARS, marker } = {}) => {
+  const usable = credentials.filter((value) => typeof value === 'string' && value.length >= MIN_CREDENTIAL_LENGTH);
+  const keep = tailChars + Math.max(0, ...usable.map((value) => value.length));
+  let kept = '';
+  let seen = 0;
+  let echoed = false;
+  return {
+    push(chunk) {
+      const joined = kept + chunk;
+      if (!echoed && usable.some((value) => joined.includes(value))) echoed = true;
+      seen += chunk.length;
+      kept = joined.slice(-keep);
+    },
+    text() {
+      if (echoed && seen > tailChars) {
+        return `its stderr is withheld: it echoed a credential and ran past the last ${tailChars} characters, so it could not be checked whole`;
+      }
+      return redactKnownCredentialsTail(kept, usable, { maxChars: tailChars, marker });
+    },
+  };
+};
+
 export const rejectPermission = (params) => {
   const options = Array.isArray(params?.options) ? params.options : [];
   const reject = options.find((option) => option?.kind === 'reject_once')
@@ -213,14 +262,9 @@ const timeoutError = (timeoutMs) => new Error(`acp adapter: timed out after ${ti
 const runTurn = async ({
   child, cwd, mcpServers, promptText, timeoutMs, cancelGraceMs, log, warn, credentials, permissionPolicy,
 }) => {
-  let stderr = '';
   // Decoded as a stream, so a character split across two chunks stays whole.
   child.stderr?.setEncoding?.('utf8');
-  // Scrubbed before it is cut: a value cut through can't be matched later,
-  // and its surviving part would reach the error. What is kept runs past the
-  // tail by the longest credential, so one split across chunks is still whole
-  // when its end arrives, even one longer than the tail.
-  //
+  // Kept raw and scrubbed once, when the error is built (stderrCollector).
   // Each value becomes a marker the agent can't know, never plain
   // `[redacted]`, and the marker is handed to adapterFailure as one more
   // credential. A structured body whose message echoed a key then still
@@ -228,13 +272,8 @@ const runTurn = async ({
   // beside it (upstream-refusal.js, rule 2). Plain `[redacted]` would read
   // as clean text and keep that copy.
   const stderrMarker = `[redacted ${randomUUID()}]`;
-  const markCredentials = (text) => credentials.reduce((out, value) => (
-    typeof value === 'string' && value.length >= MIN_CREDENTIAL_LENGTH ? out.split(value).join(stderrMarker) : out
-  ), text);
-  const stderrKeep = STDERR_TAIL_CHARS + Math.max(0, ...credentials.map((value) => String(value).length));
-  child.stderr?.on('data', (chunk) => {
-    stderr = markCredentials(stderr + String(chunk)).slice(-stderrKeep);
-  });
+  const stderrLog = stderrCollector(credentials, { marker: stderrMarker });
+  child.stderr?.on('data', (chunk) => stderrLog.push(String(chunk)));
   // Text the agent chose (a protocol version, an auth method id, a stop
   // reason) can echo a key it was given. It is scrubbed before clamp cuts
   // it, so a long key can't leave its first characters behind.
@@ -291,7 +330,7 @@ const runTurn = async ({
     if (err?.code !== 'ACP_CLOSED') return err;
     if (spawnError) return new Error(`acp adapter: the agent could not start (${spawnError.code || spawnError.name})`);
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, EXIT_WAIT_MS).unref?.())]);
-    return adapterFailure('acp', stderr.slice(-STDERR_TAIL_CHARS).trim() || 'the agent closed its connection mid-turn', {
+    return adapterFailure('acp', stderrLog.text().trim() || 'the agent closed its connection mid-turn', {
       credentials: [...credentials, stderrMarker], exitCode: exitInfo ? exitInfo.code : null, limit: 500,
       ...(exitInfo?.signal ? { signal: exitInfo.signal } : {}),
     });
@@ -342,7 +381,9 @@ const runTurn = async ({
     });
     promptActive = false;
     const stopReason = result?.stopReason;
-    const text = chunks.join('');
+    // A reply that echoes a value this turn was handed posts with it
+    // redacted, as claude.js does (F717).
+    const text = redactKnownCredentials(chunks.join(''), credentials);
     if (stopReason === 'end_turn') return text;
     if (stopReason === 'max_tokens' || stopReason === 'max_turn_requests') {
       warn(`[acp] the turn stopped at ${stopReason}; the reply may be cut short`);
@@ -441,6 +482,18 @@ export default {
       throw new Error('acp adapter: the seat workspace must be an absolute path');
     }
     const sourceEnv = ctx.env || process.env;
+    // passEnv and secretEnv values come straight from this environment, so
+    // no grant check has seen them. A secret shorter than the scrub's floor
+    // could reach a reply whole, so the turn is refused before the agent
+    // starts rather than pass it. A secret is any secretEnv entry, or a
+    // passEnv name that says it is one; other settings pass at any length.
+    const passed = [...spec.passEnv, ...spec.secretEnv];
+    const shortSecret = passed.find((name) => (spec.secretEnv.includes(name) || SECRET_ENV_NAME.test(name))
+      && typeof sourceEnv[name] === 'string' && sourceEnv[name].length > 0
+      && sourceEnv[name].length < MIN_CREDENTIAL_LENGTH);
+    if (shortSecret) {
+      throw new Error(`acp adapter: the passed-through secret ${shortSecret} holds under ${MIN_CREDENTIAL_LENGTH} characters, too short to scrub from replies; the agent was not started`);
+    }
     const program = resolveProgram(spec.command[0], sourceEnv.PATH);
     if (!program) throw new Error(`acp adapter: ${clamp(spec.command[0])} is not on PATH`);
     const requestedTimeout = Number(ctx.timeoutMs);
@@ -449,7 +502,7 @@ export default {
     // eslint-disable-next-line no-console
     const warn = (text) => console.warn(text);
     const log = typeof ctx._log === 'function' ? ctx._log : () => {};
-    const credentials = spawnCredentials(ctx, spec.passEnv);
+    const credentials = spawnCredentials(ctx, passed);
     const model = ctx.environment?.model;
     const modelKey = `${ctx.instanceUrl || ''}\0${ctx.agentName || ''}`;
     if (typeof model === 'string' && model.trim() && !warnedModel.has(modelKey)) {
@@ -474,7 +527,7 @@ export default {
       });
       const env = Object.fromEntries(Object.entries(sourceEnv).filter(([name]) => SAFE_ENV.test(name)));
       if (sourceEnv.HOME) env.HOME = sourceEnv.HOME;
-      for (const name of spec.passEnv) if (sourceEnv[name] !== undefined) env[name] = sourceEnv[name];
+      for (const name of passed) if (sourceEnv[name] !== undefined) env[name] = sourceEnv[name];
       withholdRuntimeCredential(env, { credentialFile: credential?.path || null });
       // Whatever the agent starts carries this turn's marker however it
       // detaches, so what is still running once the agent is gone is

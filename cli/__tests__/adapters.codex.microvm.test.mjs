@@ -869,6 +869,51 @@ describe('the codex adapter in a microVM', () => {
       expect(leftBehind().config).toBe(true);
     });
 
+    // F717: the guest's reply is scrubbed of what this turn was handed too.
+    test('a guest reply that echoes the host key or the seat token posts with them redacted', async () => {
+      fakeMsb([]);
+      const { impl } = recorder({ reply: `key ${HOST_KEY}, token ${SEAT_TOKEN}` });
+      const result = await withFlag('1', () => run(impl, { extra: { _startProviderProxy: proxyStub().start } }));
+      expect(result.text).toBe('key [redacted], token [redacted]');
+    });
+
+    // A key the end of the read cuts through isn't matched; the keys before it
+    // shrink to markers, and nothing from the cap on is kept, so no part of it
+    // posts. The long CODEX_API_KEY is the longest credential, so the read ends
+    // inside its third copy.
+    test('a key cut by the end of the read leaves no part, however much the keys before it shrank', async () => {
+      fakeMsb([]);
+      const longKey = `sk-long-${'k'.repeat(992)}`;
+      const reply = `${longKey}${longKey}${'a'.repeat(MICROVM_REPLY_MAX_BYTES + 1 - 2 * longKey.length)}${longKey}${'z'.repeat(100)}`;
+      const { impl } = recorder({ reply });
+      const result = await withFlag('1', () => run(impl, { env: { CODEX_API_KEY: longKey }, extra: { _startProviderProxy: proxyStub().start } }));
+      expect(result.text).toMatch(/\[reply truncated at 256 KB\]$/);
+      expect(result.text).not.toContain('sk-long-');
+      expect(result.text).not.toContain('kkkk');
+      expect(result.text).not.toContain('z');
+    });
+
+    // Markers can be longer than the keys they replace; the cap counts them.
+    test('a reply of short keys that grows past the cap when scrubbed is cut, and says so', async () => {
+      fakeMsb([]);
+      const shortKey = 'sk-eight';
+      const { impl } = recorder({ reply: shortKey.repeat(MICROVM_REPLY_MAX_BYTES / shortKey.length) });
+      const result = await withFlag('1', () => run(impl, { env: { CODEX_API_KEY: shortKey }, extra: { _startProviderProxy: proxyStub().start } }));
+      expect(result.text).toMatch(/\[reply truncated at 256 KB\]$/);
+      expect(result.text).not.toContain(shortKey);
+      expect(Buffer.byteLength(result.text)).toBeLessThan(MICROVM_REPLY_MAX_BYTES + 100);
+    });
+
+    // The cap cuts after the scrub, so a key it runs through leaves no part.
+    test('a key the reply cap runs through leaves no part of it in the reply', async () => {
+      fakeMsb([]);
+      const { impl } = recorder({ reply: `${'a'.repeat(MICROVM_REPLY_MAX_BYTES - 10)}${HOST_KEY}${'b'.repeat(100)}` });
+      const result = await withFlag('1', () => run(impl, { extra: { _startProviderProxy: proxyStub().start } }));
+      expect(result.text).toMatch(/\[reply truncated at 256 KB\]$/);
+      expect(result.text).not.toContain(HOST_KEY.slice(0, 10));
+      expect(result.text).not.toContain('b');
+    });
+
     test('a live VM of this seat is stopped before the HOME is touched, and the turn runs; another seat\'s is left', async () => {
       const vms = [
         { name: 'msb-left0ver', status: 'Running', label: seatLabel() },
