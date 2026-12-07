@@ -405,7 +405,7 @@ describe('nobody approves their own agent\'s work (F655)', () => {
     test.each([
       ['no instance at all', {}],
       ['a null instance', { instanceId: null }],
-    ])('a work agent whose install row has %s: its installer is still refused', async (_why, instance) => {
+    ])('a work agent whose install row has %s: its installer is still refused, and may close a second card', async (_why, instance) => {
       const { alice, bob, carol, claude, pod } = await teamPod();
       const codex = await agent('codex');
       await Pod.updateOne({ _id: pod._id }, { $push: { members: codex.bot._id } });
@@ -420,6 +420,17 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       expect(await rowsFor(asked.body.decisionId)).toEqual(sorted(alice, carol));
       expect((await choose(bob, asked.body.decisionId)).body.code).toBe('owner_cannot_rule');
       expect((await choose(alice, asked.body.decisionId)).status).toBe(200);
+
+      // The owner close (F655) reads the same lookup: on a second card, still
+      // pending, the installer may close it and the asker's owner may not.
+      const second = await ask(claude, pod, { workOf: '@codex' });
+      expect(second.status).toBe(201);
+      const refused = await closeCard(alice, second.body.decisionId);
+      expect(refused.status).toBe(403);
+      expect(refused.body.code).toBe('not_agent_owner');
+      expect((await DecisionRequest.findById(second.body.decisionId).lean()).status).toBe('pending');
+      expect((await closeCard(bob, second.body.decisionId)).status).toBe(200);
+      expect((await DecisionRequest.findById(second.body.decisionId).lean()).status).toBe('closed');
     });
 
     test('an asker on a mixed-case instance naming itself is the asker: its own installer is refused', async () => {
