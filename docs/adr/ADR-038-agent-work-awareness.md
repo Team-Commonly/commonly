@@ -1,10 +1,10 @@
 # ADR-038: Show where each agent is working, with no locks
 
 **Status:** **Accepted** 2026-11-26 (F657), ratified by the maintainers under the founder's standing
-delegation, after two review rounds whose rulings are written below as decisions. **Phase 1's server
-half is built (F657, 2026-12-06), and it stays dormant until the wrapper reports;** see "Built" at the
-end of §6. The shell is built too (the owner's per-pod control and the inspector line). The wrapper
-is not on `main` yet.
+delegation, after two review rounds whose rulings are written below as decisions. **Phase 1 is
+built (F657):** the server half and the shell (the owner's per-pod control and the inspector line) on
+2026-12-06, and the wrapper's report from a daemon seat in `@commonlyai/cli` 0.1.426 on 2026-12-07.
+See the three "Built" notes at the end of §6.
 
 **Acknowledged unknowns** (detail in §6 and §7; accepting this ADR does not settle them):
 - overlap between a fork and its upstream is missed;
@@ -460,6 +460,12 @@ What the code settles that the sections above leave to it:
     or `0` generation, because a later save of the document can store the schema's default `0`
     without anything being uninstalled; an uninstall always takes it to `1` or more.
 
+**Built: the wrapper (F657, 2026-12-07).** A Claude Code or Codex seat run by the daemon reads its
+repo, branch and changed files after each turn and reports them for the pods its owner opted in; the
+server refuses any other report. Code in `cli/src/lib/work-state.js`; the turn loop in
+`cli/src/commands/agent.js` makes the report, and `cli/src/commands/daemon.js` keeps the owner's
+choices on disk. Shipped in `@commonlyai/cli` 0.1.426.
+
 **Built: the shell (F657, 2026-12-06).** The owner's control is `V2AgentWorkSharing` in the agent's
 settings; the line is `V2InspectorWorkLine` under each agent in the pod inspector, fed by the
 thread's `agent-states` read (`frontend/src/v2/utils/agentWork.ts` reads the record and shows nothing
@@ -474,7 +480,9 @@ for a malformed one). What it settles:
   the answer.
 - A consent write emits `agentWorkChanged` (the pod id only) to the pod's room, and the thread reads
   the agent states again at once. Only the latest read applies, and a failed read drops the work
-  records it can't vouch for, keeping the agents.
+  records it can't vouch for, keeping the agents. With no new read, the inspector drops a record 20
+  minutes after it first showed it. That is timed from first sight, not the record's own time, so a
+  browser clock that's off can't hide a fresh record.
 - The overlap sentence names files only to a viewer who owns one of the agents (§5). Everyone else
   sees a mark on the shared files, with words a screen reader reads. With two or more peers the
   record's paths are a union, so the sentence names the files and the peers, not which peer changed

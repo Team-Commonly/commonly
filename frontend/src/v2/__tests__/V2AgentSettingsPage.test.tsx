@@ -1517,6 +1517,45 @@ describe('one Identity & access list (d215 frame)', () => {
       expect(document.querySelector('.v2-agent-work-sharing__pod[data-pod="pod-2"]')).toHaveTextContent('Design');
     });
 
+    test('a pod the agent is removed from on this page leaves the work-sharing list', async () => {
+      const base = fleet({ state: 'connected' });
+      let removed = false;
+      const shared = (podId, podName) => ({ podId, podName, memberCount: 3, eligible: true, mode: 'off' });
+      axios.get.mockImplementation((url, ...rest) => {
+        if (url.startsWith('/api/registry/agents/maya-claude/work-sharing')) {
+          return Promise.resolve({ data: { pods: removed ? [shared('pod-1', 'Workspace')] : [shared('pod-1', 'Workspace'), shared('pod-2', 'Design')] } });
+        }
+        if (url.includes('/manage-settings')) {
+          return base(url.split('?')[0], ...rest).then(({ data }) => ({ data: removed ? data : {
+            ...data,
+            installations: [...data.installations, { podId: 'pod-2', podName: 'Design', status: 'active' }],
+          } }));
+        }
+        return base(url, ...rest);
+      });
+      axios.delete.mockImplementation(() => {
+        removed = true;
+        return Promise.resolve({ data: { success: true } });
+      });
+      render(
+        <AuthContext.Provider value={authValue}>
+          <MemoryRouter initialEntries={['/v2/agents/maya-claude/default']}>
+            <Routes><Route path="/v2/agents/:agentName/:instanceId" element={<V2AgentSettingsPage />} /></Routes>
+          </MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      await waitFor(() => expect(document.querySelectorAll('.v2-agent-work-sharing__pod')).toHaveLength(2));
+      // The sharing list links the pod too; the remove button lives in the pods table's row.
+      await waitFor(() => expect(document.querySelectorAll('.v2-agent-wake-pods__pod')).toHaveLength(2));
+      const design = [...document.querySelectorAll('.v2-agent-wake-pods__pod')]
+        .find((row) => row.textContent.includes('Design'));
+      fireEvent.click(within(design).getByRole('button', { name: 'Remove from pod' }));
+      fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove from pod' }));
+      await waitFor(() => expect(axios.delete).toHaveBeenCalledWith(expect.stringContaining('/pods/pod-2')));
+      await waitFor(() => expect(document.querySelectorAll('.v2-agent-work-sharing__pod')).toHaveLength(1));
+      expect(document.querySelector('.v2-agent-work-sharing__pod[data-pod="pod-2"]')).toBeNull();
+    });
+
     test('an add after a failed first read shows the list loading, not an empty list', async () => {
       const base = fleet({ state: 'connected' });
       let added = false;

@@ -1,4 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, {
+  useEffect, useMemo, useRef, useState,
+} from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import V2Avatar from './V2Avatar';
@@ -18,7 +20,9 @@ import { buildAgentUsername, rawAgentName } from '../utils/threadAgentIdentity';
 import { attentionRowText, attentionText, type AttentionTextRef } from '../utils/attentionText';
 import V2Fold from './V2Fold';
 import V2InspectorWorkLine from './V2InspectorWorkLine';
-import { AgentWorkRecord, agentKey, readWork } from '../utils/agentWork';
+import {
+  AgentWorkRecord, WORK_RECORD_TTL_MS, agentKey, readWork,
+} from '../utils/agentWork';
 
 interface V2InspectorProps {
   detail: UseV2PodDetailResult;
@@ -202,8 +206,12 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
   const threads = useMemo(() => threadRowsFrom(detail.messages || []), [detail.messages]);
   // ADR-038 (F657): where each agent is working, by agent, when its owner
   // shares it with this pod. The server sends it only to members who are people.
-  // The minute clock drops a record past the server's 20 minutes even when no
-  // new read arrives to replace it.
+  // The server stops sending a record 20 minutes after it was reported. If no
+  // read comes to replace it, the minute clock drops it 20 minutes after this
+  // browser first saw it: never sooner than the server would, and the
+  // browser's own clock can be off by any amount, so the record's time isn't
+  // compared with it.
+  const firstSeen = useRef(new Map<string, number>());
   const [workClock, setWorkClock] = useState(() => Date.now());
   const hasWork = (agentStates || []).some((row) => Boolean(row && typeof row === 'object' && (row as { work?: unknown }).work));
   useEffect(() => {
@@ -215,12 +223,21 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
   const workByAgent = useMemo(() => {
     const map = new Map<string, AgentWorkRecord>();
     const now = Math.max(workClock, Date.now());
+    const seen = new Map<string, number>();
     (agentStates || []).forEach((row) => {
       const { agentName, instanceId, work } = (row || {}) as { agentName?: unknown; instanceId?: unknown; work?: unknown };
       if (typeof agentName !== 'string' || !agentName) return;
-      const record = readWork(work, { now });
-      if (record) map.set(agentKey(agentName, typeof instanceId === 'string' ? instanceId : undefined), record);
+      const record = readWork(work);
+      if (!record) return;
+      const key = agentKey(agentName, typeof instanceId === 'string' ? instanceId : undefined);
+      // A new report has a new time, so it starts its own 20 minutes.
+      const stamp = `${key}\n${record.receivedAt || ''}`;
+      const first = firstSeen.current.get(stamp) ?? now;
+      seen.set(stamp, first);
+      if (now - first <= WORK_RECORD_TTL_MS) map.set(key, record);
     });
+    // Only the records still on screen are remembered.
+    firstSeen.current = seen;
     return map;
   }, [agentStates, workClock]);
   const toggleGroup = (group: InspectorGroup) => {

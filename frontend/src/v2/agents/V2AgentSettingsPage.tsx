@@ -53,8 +53,10 @@ const V2AgentSettingsPage: React.FC = () => {
   const [keys, setKeys] = useState<RuntimeKey[]>([]);
   const [keysReadyFor, setKeysReadyFor] = useState<string | null>(null);
   const quietRefresh = useRef(false);
-  // Bumped when this page adds the agent to a pod or removes it from one, so
-  // the work-sharing list reads its pods again (ADR-038, F657).
+  // Bumped when this page adds the agent to a pod, so the work-sharing list
+  // reads its pods again (ADR-038, F657). An add refreshes quietly, keeping the
+  // section mounted. A remove needs no bump: its full refresh remounts the
+  // section, which reads the list again.
   const [podsVersion, setPodsVersion] = useState(0);
   const [keysForbidden, setKeysForbidden] = useState(false);
   // The list couldn't be read. Only the key row depends on it, so the page stays up.
@@ -452,7 +454,7 @@ const V2AgentSettingsPage: React.FC = () => {
           {phone && <>{tabs}<div className="v2-agent-settings-page__phonestatus">{status}</div></>}
           {roomFailed && <p role="alert" className="v2-agent-settings__error">{roomFailed}</p>}
           <V2AgentWakePods agentName={agentName} instanceId={instanceId} updatePod={updatePod}
-            onRemoved={(...removed) => { setAddedPod(null); setPodsVersion((version) => version + 1); onRemoved(...removed); }}
+            onRemoved={(...removed) => { setAddedPod(null); onRemoved(...removed); }}
             displayName={displayName}
             addedPod={addedPod?.identity === `${agentName}:${instanceId}` ? addedPod.name : null}
             onAdded={(name) => {

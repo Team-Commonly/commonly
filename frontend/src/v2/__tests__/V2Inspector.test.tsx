@@ -31,7 +31,7 @@ const detail = {
   hasMore: false, loadingOlder: false, loadOlder: jest.fn(), refresh: jest.fn(), sendMessage: jest.fn(),
 };
 
-const renderInspector = (props: Partial<React.ComponentProps<typeof V2Inspector>> = {}) => render(
+const inspectorElement = (props: Partial<React.ComponentProps<typeof V2Inspector>> = {}) => (
   <MemoryRouter>
     <V2Inspector
       detail={detail as any}
@@ -42,8 +42,9 @@ const renderInspector = (props: Partial<React.ComponentProps<typeof V2Inspector>
       onOpenInvite={jest.fn()}
       {...props}
     />
-  </MemoryRouter>,
+  </MemoryRouter>
 );
+const renderInspector = (props: Partial<React.ComponentProps<typeof V2Inspector>> = {}) => render(inspectorElement(props));
 
 describe('V2Inspector', () => {
   beforeEach(() => {
@@ -625,23 +626,27 @@ describe('V2Inspector: where agents are working', () => {
   });
 
   // The server stops sending a record after 20 minutes. When no new read comes
-  // to replace it, the inspector drops it itself, and keeps a fresh one.
-  it('drops a record past 20 minutes without a new read, and keeps a fresh one', () => {
+  // to replace it, the inspector drops it 20 minutes after it first showed it.
+  // The record's own time isn't compared with this browser's clock, which can
+  // be off: a record the server just sent shows whatever the clock says.
+  it('drops a record 20 minutes after it first showed with no new read, whatever this clock says', () => {
     jest.useFakeTimers();
     try {
       const start = Date.parse('2026-12-06T10:00:00.000Z');
       jest.setSystemTime(start);
-      renderInspector({ agentStates: [
-        { agentName: 'wren', instanceId: 'default', work: work({ receivedAt: new Date(start - 18 * 60_000).toISOString() }) },
-        { agentName: 'kai', instanceId: 'default', work: work({ receivedAt: new Date(start - 21 * 60_000).toISOString() }) },
-      ] });
+      const states = (receivedAt: string) => [{ agentName: 'wren', instanceId: 'default', work: work({ receivedAt }) }];
+      // Reported "25 minutes ago" by this clock, which runs fast: the server just sent it, so it shows.
+      const { rerender } = renderInspector({ agentStates: states(new Date(start - 25 * 60_000).toISOString()) });
       expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Where Kai is working' })).not.toBeInTheDocument();
 
-      act(() => { jest.advanceTimersByTime(60_000); });
+      act(() => { jest.advanceTimersByTime(19 * 60_000); });
       expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
       act(() => { jest.advanceTimersByTime(2 * 60_000); });
       expect(screen.queryByRole('button', { name: 'Where Wren is working' })).not.toBeInTheDocument();
+
+      // A new report starts its own 20 minutes.
+      rerender(inspectorElement({ agentStates: states(new Date(start).toISOString()) }));
+      expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
     } finally {
       jest.useRealTimers();
     }

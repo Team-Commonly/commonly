@@ -162,16 +162,6 @@ describe('where an agent is working, in the pod inspector', () => {
     expect(readWork({ ...base, untrackedCount: 3 })?.untrackedCount).toBe(3);
   });
 
-  it('with a clock, a record past 20 minutes reads as nothing; a fresh one, or one with no time, still reads', () => {
-    const now = Date.parse('2026-12-06T10:00:00.000Z');
-    const at = (minutes: number) => ({ repo: 'github.com/team/app', branch: 'main', receivedAt: new Date(now - minutes * 60_000).toISOString() });
-    expect(readWork(at(21), { now })).toBeNull();
-    expect(readWork(at(19), { now })).not.toBeNull();
-    expect(readWork({ repo: 'github.com/team/app', branch: 'main' }, { now })).not.toBeNull();
-    // Without a clock nothing expires here; the server's window still holds.
-    expect(readWork(at(21))).not.toBeNull();
-  });
-
   it('matches an agent whatever the case of its name or instance, and a missing instance as default', () => {
     expect(agentKey('Wren', 'Default')).toBe(agentKey('wren', 'default'));
     expect(agentKey('wren', undefined)).toBe('wren:default');

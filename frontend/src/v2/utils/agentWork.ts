@@ -46,18 +46,10 @@ const readOverlap = (value: unknown): AgentWorkRecord['overlap'] => {
 /** The server's window (ADR-038 §3): a record older than this is stale. */
 export const WORK_RECORD_TTL_MS = 20 * 60 * 1000;
 
-/**
- * The record, or null when there is nothing readable to show. With `now`, a
- * record received more than 20 minutes before it is null too: the server stops
- * sending it then, and a view whose reads stopped must not keep showing it.
- */
-export const readWork = (value: unknown, { now }: { now?: number } = {}): AgentWorkRecord | null => {
+/** The record, or null when there is nothing readable to show. */
+export const readWork = (value: unknown): AgentWorkRecord | null => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
-  if (now !== undefined && typeof raw.receivedAt === 'string') {
-    const received = Date.parse(raw.receivedAt);
-    if (Number.isFinite(received) && now - received > WORK_RECORD_TTL_MS) return null;
-  }
   if ((raw.repo !== null && raw.repo !== undefined && !text(raw.repo))
     || (raw.branch !== null && raw.branch !== undefined && !text(raw.branch))) return null;
   const repo = text(raw.repo);

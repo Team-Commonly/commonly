@@ -173,10 +173,18 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
         ['agentWorkChanged', { podId: String(pod._id) }],
       ]);
 
-      // A refused write stores nothing and announces nothing.
+      // A refused write stores nothing and announces nothing: not the owner
+      // (403), a pod the agent isn't in (404), a pod that isn't private (409).
       mockEmit.mockClear();
       const outsider = await person('carol');
       expect((await share(outsider, claude, pod, 'files')).status).toBe(403);
+      const elsewhere = await privatePod(alice, [alice], { name: 'Elsewhere' });
+      const gone = await share(alice, claude, elsewhere, 'files');
+      expect([gone.status, gone.body.code]).toEqual([404, 'agent_not_in_pod']);
+      const open = await privatePod(alice, [alice, claude.bot], { joinPolicy: 'open', name: 'Open' });
+      await install(claude, open);
+      const notPrivate = await share(alice, claude, open, 'files');
+      expect([notPrivate.status, notPrivate.body.code]).toEqual([409, 'work_sharing_pod_not_private']);
       expect(mockEmit).not.toHaveBeenCalled();
     });
 
@@ -1395,9 +1403,12 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
           });
         }
       });
+      mockEmit.mockClear();
       const res = await share(alice, claude, pod, 'files');
       expect(res.status).toBe(409);
       expect(res.body.code).toBe('work_sharing_install_changed');
+      // Nothing was stored, so nothing is announced.
+      expect(mockEmit).not.toHaveBeenCalled();
       const row = await AgentInstallation.findOne({ podId: pod._id }).lean();
       expect(row.status).toBe(reinstall ? 'active' : 'uninstalled');
       expect(row.workSharing).toBeUndefined();
