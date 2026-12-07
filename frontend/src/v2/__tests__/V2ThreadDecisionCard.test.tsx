@@ -502,7 +502,12 @@ describe('V2Thread decision cards', () => {
   });
   // F729: in the thread, a hand-back's changed message quotes the loaded
   // message and lands on it; the record shows once; Next reads the label.
-  test('a hand-back result card quotes the changed message, lands on it, and names Next by its label', async () => {
+  // The card row renders on two paths: a top-level message, and a reply in a
+  // thread (here, a reply in the summary's own thread).
+  test.each([
+    ['a top-level message', false],
+    ['a thread reply', true],
+  ])('a hand-back result card as %s quotes the changed message, lands on it, and names Next by its label', async (_where, asReply) => {
     const withSummary = {
       ...detail,
       messages: [
@@ -510,7 +515,7 @@ describe('V2Thread decision cards', () => {
           id: '41', pod_id: 'pod-1', user_id: 'human-2', user: { username: 'alice', isBot: false },
           content: 'Here is the summary of the fix', message_type: 'text', created_at: '2026-09-05T11:59:00.000Z',
         },
-        ...detail.messages,
+        ...detail.messages.map((message) => (asReply ? { ...message, thread_root_id: '41' } : message)),
       ],
     };
     mockGet.mockImplementation((url) => {
@@ -543,7 +548,10 @@ describe('V2Thread decision cards', () => {
     });
     render(
       <AuthContext.Provider value={auth}>
-        <MemoryRouter><V2Thread detail={withSummary} /></MemoryRouter>
+        {/* A thread starts folded; landing on the card opens it. */}
+        <MemoryRouter initialEntries={asReply ? ['/v2/pods/pod-1#message-42'] : undefined}>
+          <V2Thread detail={withSummary} />
+        </MemoryRouter>
       </AuthContext.Provider>,
     );
     const card = (await screen.findByText('Next: Codex Reviewer')).closest('[data-testid="decision-card"]');

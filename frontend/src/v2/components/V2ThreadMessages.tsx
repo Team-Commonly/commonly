@@ -220,6 +220,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
   // here. Only rows with such a card get it, so the rest keep their memo.
   const messageById = useMemo(() => new Map(messages.map((m) => [String(m.id), m])), [messages]);
   const messageForId = useCallback((id: string) => messageById.get(String(id)) || null, [messageById]);
+  const lookupFor = (decision?: V2DecisionCardData) => (decision?.handBack ? messageForId : undefined);
   useEffect(() => {
     if (!waiting) {
       setShowSpinner(false);
@@ -554,7 +555,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
                 // so links to that reply still land here.
                 sourceMessageId={settledRuling ? message.id : kept?.ruling?.messageId}
                 decision={rowDecision}
-                messageForId={rowDecision?.handBack ? messageForId : undefined}
+                messageForId={lookupFor(rowDecision)}
                 isDecisionRuling={Boolean(settledRuling)}
                 onDecisionRuled={onDecisionRuled}
                 agentDisplayNames={agentDisplayNames}
@@ -770,7 +771,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
                     message={reply}
                     sourceMessageId={ruling ? sourceId : kept?.ruling?.messageId}
                     decision={kept || (ruling ? undefined : decisionByMessageId.get(sourceId))}
-                    messageForId={(kept || (ruling ? undefined : decisionByMessageId.get(sourceId)))?.handBack ? messageForId : undefined}
+                    messageForId={lookupFor(kept || (ruling ? undefined : decisionByMessageId.get(sourceId)))}
                     isDecisionRuling={Boolean(ruling)}
                     onDecisionRuled={onDecisionRuled}
                     agentDisplayNames={agentDisplayNames}

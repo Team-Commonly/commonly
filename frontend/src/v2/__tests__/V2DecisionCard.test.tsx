@@ -653,6 +653,7 @@ describe('V2DecisionCard', () => {
           changed: [
             { kind: 'message', ref: '#message-77' },
             { kind: 'message', ref: 'the summary I posted' },
+            { kind: 'message', ref: 'standup-notes' },
             { kind: 'file', ref: 'src/login.ts' },
           ],
         },
@@ -661,6 +662,9 @@ describe('V2DecisionCard', () => {
       fireEvent.click(screen.getByRole('link', { name: 'Open the message' }));
       expect(onOpenMessage).toHaveBeenCalledWith('77');
       expect(screen.getByText('message: the summary I posted')).toBeInTheDocument();
+      // A slug is the agent's words, not an id: it stays as written.
+      expect(screen.getByText('message: standup-notes')).toBeInTheDocument();
+      expect(screen.getAllByRole('link')).toHaveLength(1);
       expect(screen.getByText('file: src/login.ts')).toBeInTheDocument();
     });
 
@@ -680,10 +684,17 @@ describe('V2DecisionCard', () => {
       }
     });
 
-    test('changedMessageId takes a bare id or a message anchor, nothing else', () => {
+    test('changedMessageId takes a message id, bare or as an anchor, and nothing else', () => {
       expect(changedMessageId('135324')).toBe('135324');
       expect(changedMessageId(' #message-41 ')).toBe('41');
       expect(changedMessageId('message-41')).toBe('41');
+      expect(changedMessageId('64b7f0c2e4b0a1d2c3e4f5a6')).toBe('64b7f0c2e4b0a1d2c3e4f5a6');
+      expect(changedMessageId('#message-64B7F0C2E4B0A1D2C3E4F5A6')).toBe('64B7F0C2E4B0A1D2C3E4F5A6');
+      // Words and slugs an agent might write are not ids.
+      expect(changedMessageId('summary')).toBeNull();
+      expect(changedMessageId('standup-notes')).toBeNull();
+      expect(changedMessageId('message-standup')).toBeNull();
+      expect(changedMessageId('64b7f0c2e4b0a1d2c3e4f5')).toBeNull();
       expect(changedMessageId('https://commonly.me/v2/pods/p#message-41')).toBeNull();
       expect(changedMessageId('the summary I posted')).toBeNull();
       expect(changedMessageId('')).toBeNull();

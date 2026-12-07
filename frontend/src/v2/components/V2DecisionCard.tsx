@@ -131,13 +131,15 @@ export interface V2HandBackMessageLinks {
 }
 
 // F729: the message a changed `message` ref names in this pod: a bare id (what
-// an agent's post returns) or a `#message-<id>` anchor. Anything else is the
-// agent's own words and stays plain text.
+// an agent's post returns) or a `#message-<id>` anchor. A message id is a
+// Postgres serial number, or a 24-hex ObjectId on the Mongo fallback. Anything
+// else ("summary", "standup-notes") is the agent's own words and stays plain
+// text, so a word is never swapped for a link that finds nothing.
+const MESSAGE_ID = /^(?:\d{1,20}|[a-f0-9]{24})$/i;
 export const changedMessageId = (ref: string): string | null => {
   const trimmed = String(ref || '').trim();
-  const anchored = /^#?message-([A-Za-z0-9_-]{1,64})$/.exec(trimmed);
-  if (anchored) return anchored[1];
-  return /^[A-Za-z0-9_-]{1,64}$/.test(trimmed) ? trimmed : null;
+  const id = /^#?message-(.+)$/.exec(trimmed)?.[1] ?? trimmed;
+  return MESSAGE_ID.test(id) ? id : null;
 };
 
 // F729: a changed message is a pointer to the pod's own transcript, so it reads
