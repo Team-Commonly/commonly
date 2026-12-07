@@ -145,6 +145,22 @@ describe('handing an agent or a pod to someone (F659)', () => {
     }
   });
 
+  test('an offer an admin started for the owner says it waits without naming who it\'s for, in English and Chinese, and can be taken back', async () => {
+    const hidden = { ...PENDING, to: null };
+    client.get.mockResolvedValue({ data: { candidates: [], blocked: 'owner_not_in_every_pod', pending: hidden } });
+    const { unmount } = render(<V2HandOverBody target={agentTarget} />);
+    expect(await screen.findByTestId('hand-over-waiting')).toHaveTextContent(`Waiting for someone to accept. The offer expires on ${dayIn('en-US')}.`);
+    expect(screen.getByRole('button', { name: 'Take it back' })).toBeTruthy();
+    unmount();
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    try {
+      render(<V2HandOverBody target={agentTarget} />);
+      expect(await screen.findByTestId('hand-over-waiting')).toHaveTextContent(`正在等对方接受，这次转交 ${dayIn('zh-CN')}到期。`);
+    } finally {
+      await act(async () => { await i18n.changeLanguage('en'); });
+    }
+  });
+
   test('an offer refused because the owner left one of its pods says so', async () => {
     client.get.mockResolvedValue({ data: { candidates: [BEN], pending: null } });
     client.post.mockRejectedValueOnce(refusal(409, 'owner_not_in_every_pod'));

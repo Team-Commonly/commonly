@@ -32,6 +32,7 @@
  * agent-config routes) applies it too, admins exempt.
  */
 
+import mongoose from 'mongoose';
 import { installationIdentityFilter } from './agentInstallationIdentity';
 
 export type OwnershipFailure = 'owner_installation_missing' | 'another_installer' | 'unknown_installer';
@@ -111,14 +112,28 @@ const ownershipInstallations = async (
  * Other people's paused rows in pods. They count against the owner with the
  * active ones (the sole-installer rule above). A handover whose pod rows were
  * all paused, and a pod row the old owner added while it ran, is one way to
- * get there. DM rows never count.
+ * get there. DM rows never count, and neither does a row whose installer is
+ * gone (their account deleted, or its deletion asked for): deleting an
+ * account pauses that person's rows, and they can't resume them, so the
+ * owner who stays isn't held by them. A row with no installer on record
+ * still counts.
  */
 const pausedPodRowsOfOthers = async (
   ownerUserId: unknown, agentName: string, instanceId: string,
 ): Promise<RuntimeInstallation[]> => {
   const { installations, dmPodTypes } = await identityRows(agentName, instanceId, { status: 'paused' });
-  return installations.filter((installation) => !dmPodTypes.has(String(installation.podId))
+  const others = installations.filter((installation) => !dmPodTypes.has(String(installation.podId))
     && String(installation.installedBy) !== String(ownerUserId));
+  const installerIds = [...new Set(others.map((installation) => installation.installedBy)
+    .filter((id) => id && mongoose.isValidObjectId(id)).map(String))];
+  if (!installerIds.length) return others;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const User = require('../models/User');
+  const present = await User.find({ _id: { $in: installerIds }, accountDeletionRequestedAt: null })
+    .select('_id').lean();
+  const staying = new Set(present.map((user: { _id: unknown }) => String(user._id)));
+  return others.filter((installation) => !mongoose.isValidObjectId(installation.installedBy)
+    || staying.has(String(installation.installedBy)));
 };
 
 /**

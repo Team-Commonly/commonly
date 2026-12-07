@@ -4272,6 +4272,7 @@
     "confirmAgent": "Hand {{name}} to {{person}}? Once they accept, it runs on their account. If it runs on your computer, it stops until they connect it from theirs. It loses your connectors and keys, and its DMs end, except the ones with {{person}}. Its memory goes with it.",
     "confirmPod": "Hand {{pod}} to {{person}}? Once they accept, they can remove members, change its settings and delete it.",
     "waiting": "Waiting for {{person}} to accept. The offer expires on {{date}}.",
+    "waitingSomeone": "Waiting for someone to accept. The offer expires on {{date}}.",
     "takeBack": "Take it back",
     "acceptInProgress": "They've accepted it, so it can't be taken back. It's still being finished.",
     "takingBack": "Taking it back…",

@@ -218,12 +218,6 @@ const podsWithout = async (podRows: AgentRow[], userId: unknown): Promise<string
   return pods.filter((pod: unknown) => !isListedPodMember(pod, userId)).map((pod: { _id: unknown }) => String(pod._id));
 };
 
-/**
- * Whether the owner can see every pod the agent is installed in. Who is in
- * every one of them decides who can receive it, so an owner who left one of
- * those pods would otherwise learn its members through the candidate list, or
- * by offering it to someone and reading the answer.
- */
 type PodSnapshot = { _id: unknown; type?: string; members?: unknown[] };
 
 /**
@@ -236,6 +230,12 @@ const agentPods = async (podRows: AgentRow[]): Promise<PodSnapshot[]> => {
   return Pod.find({ _id: { $in: ids } }).select('_id type members').lean();
 };
 
+/**
+ * Whether the owner can see every pod the agent is installed in. Who is in
+ * every one of them decides who can receive it, so an owner who left one of
+ * those pods would otherwise learn its members through the candidate list, or
+ * by offering it to someone and reading the answer.
+ */
 const ownerSeesEveryPod = async (actorId: unknown, pods: PodSnapshot[]): Promise<boolean> => {
   const seen = await Promise.all(pods.map((pod) => DMService.canViewPod(actorId, pod)));
   return seen.every(Boolean);
@@ -267,7 +267,18 @@ const agentLabel = (bot: { username?: string; botMetadata?: { displayName?: stri
 // ---------------------------------------------------------------------------
 // Views
 
-const view = (transfer: Transfer, names: Map<string, string>, labels: Map<string, string>) => ({
+/**
+ * Whether this view leaves out who the offer is for. An offer the old owner
+ * didn't start (an admin's, for an owner who left every pod or is gone, or the
+ * system's, for a leaving creator's pod) doesn't name its recipient to that
+ * owner: who could receive it depends on pods they're no longer in, so the
+ * name would say who is in them. The owner still sees the offer and can take
+ * it back. Everyone else sees it as before.
+ */
+const hidesRecipient = (transfer: Transfer, viewerId?: unknown): boolean => viewerId !== undefined
+  && transfer.starter !== 'owner' && sameId(viewerId, transfer.fromUserId);
+
+const view = (transfer: Transfer, names: Map<string, string>, labels: Map<string, string>, viewerId?: unknown) => ({
   id: String(transfer.id),
   kind: transfer.kind,
   status: transfer.status,
@@ -278,13 +289,17 @@ const view = (transfer: Transfer, names: Map<string, string>, labels: Map<string
   } : {}),
   ...(transfer.podId ? { podId: String(transfer.podId), podName: labels.get(`pod:${String(transfer.podId)}`) || '' } : {}),
   from: { id: String(transfer.fromUserId), name: names.get(String(transfer.fromUserId)) || '' },
-  to: { id: String(transfer.toUserId), name: names.get(String(transfer.toUserId)) || '' },
+  to: hidesRecipient(transfer, viewerId)
+    ? null
+    : { id: String(transfer.toUserId), name: names.get(String(transfer.toUserId)) || '' },
   starter: transfer.starter,
   expiresAt: transfer.expiresAt,
 });
 
-const viewsOf = async (records: Transfer[]) => {
-  const userIds = [...new Set(records.flatMap((t) => [String(t.fromUserId), String(t.toUserId)]))];
+const viewsOf = async (records: Transfer[], viewerId?: unknown) => {
+  const userIds = [...new Set(records.flatMap((t) => [
+    String(t.fromUserId), ...(hidesRecipient(t, viewerId) ? [] : [String(t.toUserId)]),
+  ]))];
   const users = await User.find({ _id: { $in: userIds } }).select('_id username displayName').lean();
   const names = new Map<string, string>(users.map((user: { _id: unknown; username?: string; displayName?: string }) => [
     String(user._id), nameOf(user),
@@ -298,7 +313,7 @@ const viewsOf = async (records: Transfer[]) => {
       [`agent:${String(bot._id)}`, agentLabel(bot)] as [string, string])),
     ...pods.map((pod: { _id: unknown; name?: string }) => [`pod:${String(pod._id)}`, String(pod.name || '')] as [string, string]),
   ]);
-  return records.map((transfer) => view(transfer, names, labels));
+  return records.map((transfer) => view(transfer, names, labels, viewerId));
 };
 
 // ---------------------------------------------------------------------------
@@ -1018,7 +1033,7 @@ export const expireTransfers = async (now = new Date()): Promise<number> => {
 /** The person's pending handovers: offered to them, and offered by them. */
 export const listTransfers = async (userId: string) => {
   const { incoming, outgoing } = await transfers.listOpenFor(String(userId), new Date());
-  return { incoming: await viewsOf(incoming), outgoing: await viewsOf(outgoing) };
+  return { incoming: await viewsOf(incoming, userId), outgoing: await viewsOf(outgoing, userId) };
 };
 
 /**
@@ -1076,7 +1091,7 @@ export const transferOptions = async (input: {
       id: String(person._id), name: nameOf(person), username: person.username,
     })),
     ...(blocked ? { blocked } : {}),
-    pending: waiting ? (await viewsOf([waiting]))[0] : null,
+    pending: waiting ? (await viewsOf([waiting], input.actorId))[0] : null,
   };
 };
 

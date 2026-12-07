@@ -14,7 +14,9 @@ export type HandOverTarget =
   | { kind: 'pod'; podId: string; label: string };
 
 interface Candidate { id: string; name: string; username?: string }
-interface Pending { id: string; to: { id: string; name: string }; expiresAt: string }
+// `to` is null when the offer was started for the owner, by an admin or on a
+// creator's leaving: the server doesn't say who it's for.
+interface Pending { id: string; to: { id: string; name: string } | null; expiresAt: string }
 interface Options { candidates: Candidate[]; blocked?: string; pending: Pending | null }
 
 const statusOf = (error: unknown): number | undefined => (error as { response?: { status?: number } })?.response?.status;
@@ -26,7 +28,11 @@ const optionsFrom = (data: Partial<Options> | undefined): Options => ({
     .map((c) => ({ id: String(c.id), name: String(c.name || c.username || ''), username: c.username })),
   ...(typeof data?.blocked === 'string' ? { blocked: data.blocked } : {}),
   pending: data?.pending && typeof data.pending.id === 'string'
-    ? { id: data.pending.id, to: { id: String(data.pending.to?.id || ''), name: String(data.pending.to?.name || '') }, expiresAt: String(data.pending.expiresAt || '') }
+    ? {
+      id: data.pending.id,
+      to: data.pending.to ? { id: String(data.pending.to.id || ''), name: String(data.pending.to.name || '') } : null,
+      expiresAt: String(data.pending.expiresAt || ''),
+    }
     : null,
 });
 
@@ -159,10 +165,9 @@ export const V2HandOverBody: React.FC<{ target: HandOverTarget; onOwner?: (owner
     body = (
       <>
         <p className="v2-hand-over__text" data-testid="hand-over-waiting">
-          {t('handOver.waiting', {
-            person: shown.pending.to.name,
-            date: dayOf(shown.pending.expiresAt, i18n.language),
-          })}
+          {shown.pending.to
+            ? t('handOver.waiting', { person: shown.pending.to.name, date: dayOf(shown.pending.expiresAt, i18n.language) })
+            : t('handOver.waitingSomeone', { date: dayOf(shown.pending.expiresAt, i18n.language) })}
         </p>
         <button type="button" className="v2p-b v2p-b-g v2p-b-sm" disabled={busy !== null} onClick={() => { void takeBack(); }}>
           {busy === 'cancel' ? t('handOver.takingBack') : t('handOver.takeBack')}

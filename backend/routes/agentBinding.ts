@@ -531,10 +531,12 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
     });
     // A key made between this rotation's revoke and its issue (the new
     // owner's, after a handover) is the agent's key now: nothing was minted.
+    // Its own code, because answering token_exists with rotate:true would end
+    // that key.
     if (!minted.token) {
       return res.status(409).json({
-        message: 'Agent already has a runtime token — pass rotate:true to invalidate it and mint one for this machine',
-        code: 'token_exists',
+        message: 'A runtime token was made for this agent while this rotation ran, so none was minted. It may be a new owner\'s: check who owns the agent before rotating again',
+        code: 'rotation_superseded',
       });
     }
     const issuerStillActive = await AgentCredential.exists({

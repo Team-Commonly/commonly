@@ -4236,6 +4236,7 @@
     "confirmAgent": "把{{name, gap}}转交给{{person, gap(side: start)}}？对方接受后，它就改用对方的账号运行。如果它在你的电脑上运行，转交后会停止运行，直到对方在自己的电脑上重新连接它。它不能再用你的连接器和密钥。它的私信都会结束，只保留它和对方之间的私信。它的记忆会一并转给对方。",
     "confirmPod": "把{{pod, gap}}转交给{{person, gap(side: start)}}？对方接受后，就能移除成员、修改设置，也能删除这个 Pod。",
     "waiting": "正在等{{person, gap}}接受，这次转交{{date, gap}}到期。",
+    "waitingSomeone": "正在等对方接受，这次转交{{date, gap}}到期。",
     "takeBack": "撤回",
     "acceptInProgress": "对方已经接受了，没法撤回。转交还在处理中。",
     "takingBack": "正在撤回…",

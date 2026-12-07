@@ -169,12 +169,14 @@ left the pod is refused with `not_member`.
    routes' installer check, so they can make a key after the revoke in step 3.
    Every runtime credential the old owner holds for the agent is revoked; a
    credential names who made it, so the new owner's stay. The agent's user
-   token names nobody, so the step reads its digest first, then checks that
-   the run still holds the record, and revokes that digest only. A run that
-   outlived its lease stops with `accept_in_progress` at the check. One that
-   read the digest before another run finished, and stalls after its check,
-   can end only the token stored then, never one the new owner made after the
-   handover ended.
+   token records who it was made for (`apiTokenIssuedBy`, written with the
+   token), so the step reads its digest and that field first, then checks that
+   the run still holds the record, and revokes that digest only, and only when
+   the token isn't the new owner's. A token from before that field ends
+   whoever made it. A run that outlived its lease stops with
+   `accept_in_progress` at the check. One that read the digest before another
+   run finished, and stalls after its check, can end only the token stored
+   then, never one the new owner made after the handover ended.
    A key whose check ran before step 5 and whose write lands
    after this step is taken back by its issuer: `issueRuntimeTokenForAgent`
    and `issueUserTokenForInstallation` read the caller's rule again once the
@@ -202,9 +204,8 @@ record for at most 2 minutes before another may take it over. While a record is
 accepting, Decline and Take it back answer `accept_in_progress`: the recipient
 has said yes. Every step can run again. Once the owner has moved, steps 2 to 4
 are skipped, so a rerun never cuts off a computer the new owner has connected
-since, or ends a DM or admin channel they've opened. Step 6 runs again, so a
-rerun also ends a user token the new owner made between runs; they make
-another. A failure before step 4 leaves the agent with its old owner, with part
+since, or ends a DM or admin channel they've opened. Step 6 runs again; it leaves
+a user token the new owner made between runs, since that token names them. A failure before step 4 leaves the agent with its old owner, with part
 of their access already ended (their DMs with it included): if the handover is
 then cancelled, they reconnect it. Because the accepting record holds the
 agent, a second handover can't start in between and end a room the first
@@ -252,9 +253,11 @@ credentials.
 - The checks before each step and each key write narrow a race to the time
   between a check and its write; they don't close it. A run that stalls longer
   than its lease inside step 3 can still revoke a credential the new owner made
-  in between. A key request whose last look passed just before the whole
-  handover ran can still replace the new owner's key with a rotation; they make
-  another. The late-key sweep (step 6) and an issuer's refusal end only the
+  in between. A rotation whose last look passed just before the whole
+  handover ran ends only the keys it read before that look, which were the old
+  owner's. When the new owner's key is stored by the time it issues, it mints
+  nothing and answers `rotation_superseded`; otherwise its issue is taken back
+  (`mint_authority_lost`). The late-key sweep (step 6) and an issuer's refusal end only the
   token they read or stored, so neither ends a key the new owner made after
   it. Hosted provision and deprovision check who installed the agent once,
   before they act.
@@ -266,7 +269,9 @@ credentials.
     refuse both people until it is removed. That holds when every row handed
     over is paused too: another person's paused pod row counts against an
     owner, because resuming a row runs no key check
-    (`runtimeIdentityOwnership`).
+    (`runtimeIdentityOwnership`). A paused row whose installer is gone (their
+    account deleted, or its deletion asked for) doesn't count: deleting an
+    account pauses that person's rows, and they can't resume them.
   - A late hosted room (an `agent-room` row) isn't counted while the agent
     has pod rows: the key routes' ownership read skips DM rows then. So the
     new owner still passes it, and that room keeps the old owner's name on it.

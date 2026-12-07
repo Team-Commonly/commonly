@@ -470,6 +470,21 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(await ownsRuntimeIdentity(ana._id, 'claude', 'default')).toEqual({ owned: true });
     });
 
+    test('a paused row whose installer deleted their account doesn\'t hold the owner who stays; one with no installer on record does', async () => {
+      const { ana, ben, podA, podB } = await scene();
+      // Deleting an account pauses that person's rows, and they can't resume them.
+      await AgentInstallation.updateMany({ agentName: 'claude', podId: { $in: [podA._id, podB._id] } }, {
+        $set: { installedBy: ben._id, status: 'paused' },
+      });
+      expect(await ownsRuntimeIdentity(ana._id, 'claude', 'default')).toEqual({ owned: false, failure: 'another_installer' });
+      await User.updateOne({ _id: ben._id }, { $set: { accountDeletionRequestedAt: new Date() } });
+      expect(await ownsRuntimeIdentity(ana._id, 'claude', 'default')).toEqual({ owned: true });
+      await User.deleteOne({ _id: ben._id });
+      expect(await ownsRuntimeIdentity(ana._id, 'claude', 'default')).toEqual({ owned: true });
+      await AgentInstallation.updateOne({ agentName: 'claude', podId: podA._id }, { $unset: { installedBy: 1 } });
+      expect(await ownsRuntimeIdentity(ana._id, 'claude', 'default')).toEqual({ owned: false, failure: 'unknown_installer' });
+    });
+
     test('only the owner starts one; an admin only once the owner is gone', async () => {
       const { ana, ben, cy } = await scene();
       const admin = await person('admin', { role: 'admin' });
@@ -482,6 +497,40 @@ describe('handing an agent or a pod to another person (F659)', () => {
       const late = await post(admin, '', { kind: 'agent', agentName: 'claude', toUserId: String(cy._id) });
       expect(late.status).toBe(201);
       expect(late.body.transfer).toMatchObject({ starter: 'admin', from: { id: String(ana._id) }, to: { id: String(cy._id) } });
+    });
+
+    test('an admin\'s offer for an owner who left every pod doesn\'t name its recipient to that owner', async () => {
+      const { ana, cy, podA, podB } = await scene();
+      const admin = await person('admin', { role: 'admin' });
+      await Pod.updateMany({ _id: { $in: [podA._id, podB._id] } }, { $pull: { members: ana._id } });
+      const started = await post(admin, '', { kind: 'agent', agentName: 'claude', toUserId: String(cy._id) });
+      expect(started.status).toBe(201);
+      const { id } = started.body.transfer;
+      expect(started.body.transfer).toMatchObject({ starter: 'admin', to: { id: String(cy._id) } });
+      const options = await request(app).get('/api/ownership-transfers/options')
+        .query({ kind: 'agent', agentName: 'claude' }).set(as(ana));
+      expect(options.status).toBe(200);
+      expect(options.body.candidates).toEqual([]);
+      expect(options.body.pending).toMatchObject({ id, starter: 'admin', from: { id: String(ana._id) }, to: null });
+      const listed = await request(app).get('/api/ownership-transfers').set(as(ana));
+      expect(listed.body.outgoing).toEqual([expect.objectContaining({ id, to: null })]);
+      const seenByOwner = JSON.stringify([options.body, listed.body]);
+      expect(seenByOwner).not.toContain(String(cy._id));
+      expect(seenByOwner).not.toContain(cy.username);
+      // The recipient still sees whose it is and who it's for, and the owner can take it back.
+      const theirs = await request(app).get('/api/ownership-transfers').set(as(cy));
+      expect(theirs.body.incoming).toEqual([expect.objectContaining({ id, to: { id: String(cy._id), name: expect.any(String) } })]);
+      expect((await post(ana, `/${id}/cancel`)).status).toBe(200);
+    });
+
+    test('an offer the owner started still names its recipient to them', async () => {
+      const { ana, ben, seat } = await scene();
+      const offer = await offerTo(ana, seat, ben);
+      const listed = await request(app).get('/api/ownership-transfers').set(as(ana));
+      expect(listed.body.outgoing).toEqual([expect.objectContaining({ id: offer.id, to: { id: String(ben._id), name: expect.any(String) } })]);
+      const options = await request(app).get('/api/ownership-transfers/options')
+        .query({ kind: 'agent', agentName: 'claude' }).set(as(ana));
+      expect(options.body.pending.to).toEqual({ id: String(ben._id), name: expect.any(String) });
     });
 
     test('one waits at a time; the recipient declines, the owner cancels, and others can\'t', async () => {
@@ -1028,9 +1077,14 @@ describe('handing an agent or a pod to another person (F659)', () => {
     });
 
     test('a daemon rotation that stalls after its last check ends only the keys it read, and the recipient\'s first key stays', async () => {
-      const { ana, ben, seat } = await scene();
+      const { ana, ben, seat, podA } = await scene();
       const tokens = require('../../routes/registry/tokens');
-      const anas = await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'Ana', null, { ownerUserId: ana._id });
+      // Each key also has an installation copy, the store an install route writes.
+      const rowInA = () => AgentInstallation.findOne({ agentName: 'claude', podId: podA._id });
+      const anas = await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'Ana', await rowInA(), { ownerUserId: ana._id });
+      const copies = async () => (await AgentInstallation.find({ agentName: 'claude' }).lean())
+        .flatMap((row) => (row.runtimeTokens || []).map((record) => record.tokenHash));
+      expect(await copies()).toContain(hash(anas.token));
       const offered = await offerTo(ana, seat, ben);
       // Her daemon's rotation passes its last check (still hers, still bound
       // here), then stalls. The handover, and Ben's first key, land before
@@ -1044,7 +1098,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
         if (fired || !filter?.['botMetadata.machineId']) return found;
         fired = true;
         accepted = await post(ben, `/${offered.id}/accept`);
-        bens = await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'Ben', null, { ownerUserId: ben._id });
+        bens = await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'Ben', await rowInA(), { ownerUserId: ben._id });
         return found;
       });
       const res = await request(app).post('/api/agent-binding/runtime-token')
@@ -1055,9 +1109,11 @@ describe('handing an agent or a pod to another person (F659)', () => {
       // Nothing was minted for her daemon, and Ben's key is live everywhere.
       expect(res.status).toBe(409);
       expect(res.body.token).toBeUndefined();
+      expect(res.body.code).toBe('rotation_superseded');
       expect((await AgentCredential.findOne({ tokenHash: hash(bens.token) }).lean()).status).toBe('active');
       const stored = (await User.findById(seat.bot._id).lean()).agentRuntimeTokens.map((row) => row.tokenHash);
       expect(stored).toEqual([hash(bens.token)]);
+      expect(await copies()).toEqual([hash(bens.token)]);
       expect((await AgentCredential.findOne({ tokenHash: hash(anas.token) }).lean()).status).toBe('revoked');
     });
 
