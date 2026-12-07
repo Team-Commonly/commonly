@@ -26,11 +26,14 @@ import mongoose, { Document, Schema } from 'mongoose';
 // acknowledged delivery again leaves the retry to us, so the row also holds it:
 //   - `relayRetry`: the event, written with the claim, so a failure or a crash
 //     after the ack can run the relay again. Cleared once the relay finishes.
-//     `unsure` is set just before the pod write; from then on a failure is
-//     never retried, because the message may already be stored. A "no lead"
-//     reply the run will owe once the message is stored goes in the same
-//     write (`pendingNotice`), so it outlives a run that stops or can't keep
-//     it, and becomes a `noticeRetry` then.
+//     `unsure` is set just before the pod write. Once the insert has started,
+//     a failure is never retried, because the message may already be stored.
+//     A failure between the mark and the insert (the closed-pod check, read
+//     after the mark) stored nothing: the run clears the mark and runs again.
+//     A "no lead" reply the run will owe once the message is stored goes in
+//     the same write (`pendingNotice`), so it outlives a run that stops or
+//     can't keep it, and becomes a `noticeRetry` then. Keeping any reply, or
+//     the pod refusing the message, drops it.
 //   - `noticeRetry`: a reply to the chat (a refusal, or "no lead") whose send
 //     failed. Only that text is sent again, and only to the chat it was
 //     written for (`chatId`): a connector bound to another chat since drops it.

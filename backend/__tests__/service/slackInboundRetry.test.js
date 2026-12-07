@@ -426,6 +426,32 @@ describe('Slack messages relayed after the ack are run again when that fails (F7
     }
   });
 
+  // Dropping the copy is best effort: a drop that fails is logged, and the
+  // refusal still goes out and the run still finishes.
+  test('a no-lead copy that cannot be dropped still lets the refusal go out', async () => {
+    const { chatId, pod } = await setup();
+    const original = WebhookDelivery.updateOne.bind(WebhookDelivery);
+    const spy = jest.spyOn(WebhookDelivery, 'updateOne').mockImplementation(async (filter, update, ...rest) => {
+      if (update?.$set?.['relayRetry.unsure']) {
+        await Pod.collection.updateOne({ _id: pod._id }, { $set: { soloCheck: { closing: new Date(), version: 0 } } });
+      }
+      if (update?.$unset?.['relayRetry.pendingNotice'] && !update.$set) throw new Error('write concern timeout');
+      return original(filter, update, ...rest);
+    });
+    const closed = 'This pod is being deleted, so your message wasn\'t posted.';
+    try {
+      const { deliveryId } = await deliver(chatId, { text: 'plain hello' });
+      expect(mockPosts.map((post) => post.text)).toEqual([closed]);
+      expect((await row(deliveryId)).relayRetry).toBeUndefined();
+      expect(warnSpy).toHaveBeenCalledWith('[slack-bridge] the no-lead copy was not dropped:', 'write concern timeout');
+      await sweepSlackInboundRetries(later(120));
+      expect(mockPosts.map((post) => post.text)).toEqual([closed]);
+      expect(mockStored).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   // The same, in two sweeps: the reply pass sends the kept refusal before the
   // relay's lease is over, and the relay is given up later. The second sweep
   // finds no kept reply, and must still not send "reached the pod".
