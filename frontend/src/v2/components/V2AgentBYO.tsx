@@ -839,6 +839,9 @@ const V2AgentBYO: React.FC = () => {
   // the form drops it. A pod change or leaving the form also hands the name
   // back to the page's suggestion, since the move set it, not the person.
   const [movingAgent, setMovingAgent] = useState<string | null>(null);
+  // The instance the move's key was issued for, set with movingAgent: the
+  // move clears `issued` as it opens the computer form.
+  const movingInstance = useRef('default');
   // F706: a move the person left by choosing another mode or another pod.
   // Back on the machine form, or back in the link's pod, it's a new agent
   // under a free name, as before the move existed (the old freshSetup): the
@@ -1560,7 +1563,10 @@ const V2AgentBYO: React.FC = () => {
       // same name and instance (checkedInSinceIssue), so it is the one
       // listening. A persona whose display name derived another instance at
       // install never reads as listening here, so it is never offered the
-      // move (CodeRabbit on #4472).
+      // move. A reconnect link names its instance, and a persona link holds
+      // no second instance, so the move takes the issued one, not
+      // `secondInstance` (CodeRabbit on #4472).
+      const placeInstance = moving ? movingInstance.current : secondInstance || 'default';
       if (moving && (!adapter || !machineInventory.some((row) => row.harness === adapter && row.installed))) {
         setError(adapter
           ? t('agentByo.machine.moveAdapterMissing', {
@@ -1572,7 +1578,7 @@ const V2AgentBYO: React.FC = () => {
       try {
         await api.post('/api/registry/install', {
           agentName: cleanName,
-          instanceId: secondInstance || 'default',
+          instanceId: placeInstance,
           podId,
           scopes: DEFAULT_INSTALL_SCOPES,
           config: {
@@ -1601,12 +1607,12 @@ const V2AgentBYO: React.FC = () => {
         if (!/already installed/i.test(msg)) throw installErr;
       }
       await api.post('/api/agent-binding/request', {
-        agentName: cleanName, instanceId: secondInstance || 'default', machineId,
+        agentName: cleanName, instanceId: placeInstance, machineId,
         ...(moving ? { expectAdapter: adapter } : {}),
       });
       setPlaced({
         agentName: cleanName,
-        instanceId: secondInstance || 'default',
+        instanceId: placeInstance,
         machineId,
         machineName: selectedMachineName,
         harness: adapter,
@@ -2401,6 +2407,7 @@ const V2AgentBYO: React.FC = () => {
       data-testid="byo-result-on-my-computer"
       onClick={() => {
         if (!issued) return;
+        movingInstance.current = issued.instanceId || 'default';
         setMovingAgent(issued.agentName);
         // The harness it listens with: the install keeps it, so the form shows no choice.
         setAdapter(listenAdapter);
