@@ -69,6 +69,14 @@ const versionOf = (row: ConsentRow) => (
   `${Number(row.installGeneration) || 0}.${Number(row.workSharingRevision) || 0}.${String(row._id)}`
 );
 
+// The one row a pod's consent lives on, the same for the list and a save: a
+// legacy row (a mixed-case or missing instanceId) can sit active beside the
+// current one, so the oldest active row by _id decides, as in
+// AgentInstallation.rowInPod. Both routes read in that order, and the list
+// keeps the first row per pod, so a save sent with the version the list gave
+// lands on the row it was read from.
+const OLDEST_FIRST = { _id: 1 } as const;
+
 /** What the owner is shown when choosing: the pod's name and how many members will see it. */
 const describePod = (pod: PodRow) => ({
   podId: String(pod._id),
@@ -85,7 +93,8 @@ router.get('/agents/:name/work-sharing', limiter, auth, async (req: express.Requ
     if (refusal) return res.status(refusal.status).json(refusal.body);
     const installations = await AgentInstallation.find({
       ...installationIdentityFilter(agentName, instanceId), status: 'active',
-    }).collation(IDENTITY_COLLATION).select('podId workSharing installGeneration workSharingRevision')
+    }).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST)
+      .select('podId workSharing installGeneration workSharingRevision')
       .lean() as Array<{
         podId: unknown; workSharing?: { mode?: string }; installGeneration?: number; workSharingRevision?: number;
       }>;
@@ -96,7 +105,9 @@ router.get('/agents/:name/work-sharing', limiter, auth, async (req: express.Requ
     // every pod-scoped read goes through, has to agree as well.
     const viewable = await Promise.all(listed.map((pod) => DMService.canViewPod((req as any).user.id, pod)));
     const pods = listed.filter((_pod, index) => viewable[index] === true);
-    const byPod = new Map(installations.map((installation) => [String(installation.podId), installation]));
+    // Reversed, so the first row per pod (the oldest) is the one kept.
+    const byPod = new Map(installations
+      .map((installation) => [String(installation.podId), installation] as const).reverse());
     return res.json({
       pods: pods.map((pod) => {
         const installation = byPod.get(String(pod._id));
@@ -133,7 +144,8 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
 
     const installation = await AgentInstallation.findOne({
       ...installationIdentityFilter(agentName, instanceId), podId, status: 'active',
-    }).collation(IDENTITY_COLLATION).select('_id installGeneration workSharing workSharingRevision')
+    }).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST)
+      .select('_id installGeneration workSharing workSharingRevision')
       .lean() as {
         _id: unknown; installGeneration?: number; workSharingRevision?: number;
         workSharing?: { mode?: string; grantId?: unknown };

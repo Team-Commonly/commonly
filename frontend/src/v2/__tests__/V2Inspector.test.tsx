@@ -679,6 +679,32 @@ describe('V2Inspector: where agents are working', () => {
     }
   });
 
+  // A pod change swaps the rows. Going back to the pod shows the same report,
+  // and its 20 minutes run from when this browser first saw it, not again.
+  it('a report seen before a pod change keeps its first-seen time when the pod comes back', () => {
+    jest.useFakeTimers();
+    try {
+      const start = Date.parse('2026-12-06T10:00:00.000Z');
+      jest.setSystemTime(start);
+      const workFirstSeen = { current: new Map<string, number>() };
+      const report = [{ agentName: 'wren', instanceId: 'default', work: work({ receivedAt: new Date(start).toISOString() }) }];
+      const { rerender } = renderInspector({ agentStates: report, workFirstSeen });
+      expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
+
+      // Another pod, with nobody working.
+      act(() => { jest.advanceTimersByTime(5 * 60_000); });
+      rerender(inspectorElement({ agentStates: [], workFirstSeen }));
+      // Back again: the same report still shows, on its first 20 minutes.
+      act(() => { jest.advanceTimersByTime(5 * 60_000); });
+      rerender(inspectorElement({ agentStates: report, workFirstSeen }));
+      expect(screen.getByRole('button', { name: 'Where Wren is working' })).toBeInTheDocument();
+      act(() => { jest.advanceTimersByTime(11 * 60_000); });
+      expect(screen.queryByRole('button', { name: 'Where Wren is working' })).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   // ADR-038 §5: an overlap needs both records shown. Kai's report first showed
   // at minute 0 and Wren's newer one at minute 19, so at minute 21 Kai's goes
   // and takes the overlap with it; Wren's line stays.

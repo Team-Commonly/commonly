@@ -1249,12 +1249,37 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       }
     });
 
-    test('a version that isn\'t one is refused', async () => {
+    test('a version that isn\'t one is refused, and changes nothing', async () => {
       const { alice, claude, pod } = await team();
+      // Sharing is on, so a refused Off that stored anything would show.
+      const on = await share(alice, claude, pod, 'files');
+      expect([on.status, on.body.mode]).toEqual([200, 'files']);
       for (const bad of ['abc', 3, '1.2.3', '', `1.2.${'g'.repeat(24)}`]) {
         const res = await shareAt(alice, claude, pod, 'off', bad);
         expect([res.status, res.body.code]).toEqual([400, 'invalid_expected_version']);
+        expect(await modeOf(claude, pod)).toBe('files');
+        expect(await versionIn(alice, claude, pod)).toBe(on.body.version);
       }
+    });
+
+    // A legacy row (here a mixed-case instanceId) can sit active beside the
+    // current one in the same pod. The list and a save must pick the same row,
+    // or a save sent with the version the list just gave is refused as late.
+    test('with a legacy row beside the current one, the list and a save pick the same row', async () => {
+      const { alice, claude, pod } = await team();
+      const legacyId = mongoose.Types.ObjectId.createFromTime(Math.floor(Date.now() / 1000) - 3600);
+      await AgentInstallation.collection.insertOne({
+        _id: legacyId, agentName: claude.name, instanceId: 'Default', podId: pod._id, installedBy: alice._id,
+        version: '1.0.0', status: 'active', config: { runtime: { runtimeType: 'wrapper', adapter: 'codex' } },
+      });
+      const listed = await versionIn(alice, claude, pod);
+      // The oldest active row decides, as AgentInstallation.rowInPod does.
+      expect(listed).toMatch(new RegExp(`\\.${legacyId}$`));
+
+      const saved = await shareAt(alice, claude, pod, 'branch', listed);
+      expect([saved.status, saved.body.mode]).toEqual([200, 'branch']);
+      expect((await AgentInstallation.findById(legacyId).lean()).workSharing.mode).toBe('branch');
+      expect(await versionIn(alice, claude, pod)).toBe(saved.body.version);
     });
   });
 

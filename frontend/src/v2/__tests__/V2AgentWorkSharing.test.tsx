@@ -355,6 +355,31 @@ describe('where the agent is working, shared per pod', () => {
       expect(client.put).toHaveBeenCalledWith(url, { mode: 'branch', instanceId: 'laptop' });
     });
 
+    // Mid-rollout: the list came from a server that gave no version, and the
+    // second read from one that does. The lost save wasn't fenced, so that
+    // version can't say it won't still land: the row stays unconfirmed, and
+    // Off still goes, fenced on the version the second read gave.
+    it('a lost unversioned save read back by a server that gives versions stays unconfirmed; Off still goes', async () => {
+      client.get.mockResolvedValueOnce(pods({ version: undefined }));
+      client.put.mockRejectedValueOnce(new Error('Network Error'));
+      renderSharing();
+      const row = await rowFor('Launch');
+      client.get.mockResolvedValue(pods({ version: '1.4' }));
+      await turnOnBranch(row);
+
+      await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(screen.getByRole('alert'))
+        .toHaveTextContent(i18n.t('agentSettings.workSharing.unconfirmed', { pod: 'Launch' })));
+      expect(client.put).toHaveBeenCalledWith(url, { mode: 'branch', instanceId: 'laptop' });
+      expect(choice(row, 'Off')).not.toBeChecked();
+      expect(choice(row, 'Branch only')).not.toBeChecked();
+
+      client.put.mockResolvedValueOnce({ data: { ...POD, mode: 'off', version: '1.5' } });
+      fireEvent.click(choice(row, 'Off'));
+      await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(url, { mode: 'off', instanceId: 'laptop', expectedVersion: '1.4' }));
+      await waitFor(() => expect(choice(row, 'Off')).toBeChecked());
+    });
+
     it('a reinstall\'s refusal is final: the second read shows Off even at the same version', async () => {
       client.get.mockResolvedValue(pods({ mode: 'branch', version: '2.3' }));
       client.put.mockRejectedValueOnce(refusal(409, 'work_sharing_install_changed'));

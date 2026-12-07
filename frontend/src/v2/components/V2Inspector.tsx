@@ -230,7 +230,13 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
   const workByAgent = useMemo(() => {
     const map = new Map<string, AgentWorkRecord>();
     const now = Math.max(workClock, Date.now());
+    // A stamp off screen is kept while its 20 minutes run: a pod change swaps
+    // the rows, and going back must not start a report's time over. One past
+    // its time and off screen is gone, so the map stays small.
     const seen = new Map<string, number>();
+    firstSeen.current.forEach((first, stamp) => {
+      if (now - first <= WORK_RECORD_TTL_MS) seen.set(stamp, first);
+    });
     (agentStates || []).forEach((row) => {
       const { agentName, instanceId, work } = (row || {}) as { agentName?: unknown; instanceId?: unknown; work?: unknown };
       if (typeof agentName !== 'string' || !agentName) return;
@@ -243,7 +249,8 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
       seen.set(stamp, first);
       if (now - first <= WORK_RECORD_TTL_MS) map.set(key, record);
     });
-    // Only the records still on screen are remembered.
+    // A stamp on screen is remembered however old it is, so a record past its
+    // time stays dropped while the server still sends it.
     firstSeen.current = seen;
     // ADR-038 §5: an overlap needs both records shown. A peer whose record
     // dropped here leaves it, with the paths only it shared.

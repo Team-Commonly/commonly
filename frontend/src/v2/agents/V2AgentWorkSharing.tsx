@@ -30,6 +30,8 @@ interface SharedPod {
 const statusOf = (error: unknown): number | undefined => (error as { response?: { status?: number } })?.response?.status;
 const codeOf = (error: unknown): string | undefined => (error as { response?: { data?: { code?: string } } })?.response?.data?.code;
 const isMode = (value: unknown): value is WorkMode => MODES.includes(value as WorkMode);
+// The `unsure` a reread gets for a save sent with no version: never a version.
+const UNVERSIONED = 'unversioned';
 
 const rowsFrom = (data: { pods?: unknown } | undefined): SharedPod[] => (Array.isArray(data?.pods) ? data.pods : [])
   .filter((pod: Partial<SharedPod>) => typeof pod?.podId === 'string' && pod.podId)
@@ -166,12 +168,18 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
   // older version. Until then, and if the read fails, the row shows no choice
   // as stored. Every choice can still be sent, fenced on that version, so Off
   // always goes through or says what is stored now; anything but Off asks first.
+  //
+  // A save sent with no version (the list came from a server that gave none)
+  // was not fenced, so no version this read shows can say it won't still land.
+  // The row stays unconfirmed at the version read here, and a later read
+  // settles it once that moves. Off is still sent, fenced on that version.
   const reread = async (pod: SharedPod, requested: string, mode: WorkMode, unsure?: string) => {
     try {
       const { data } = await axios.get(`${base}?instanceId=${encodeURIComponent(instanceId)}`);
       if (identityRef.current !== requested) return;
       const fresh = rowsFrom(data).find((row) => row.podId === pod.podId);
-      const settled = !unsure || !fresh || (fresh.version !== undefined && fresh.version !== unsure);
+      const settled = !unsure || !fresh
+        || (unsure !== UNVERSIONED && fresh.version !== undefined && fresh.version !== unsure);
       updateRows(requested, (rows) => (fresh
         ? rows.map((row) => (row.podId === pod.podId ? { ...fresh, ...(settled ? {} : { uncertain: true }) } : row))
         : rows.filter((row) => row.podId !== pod.podId)));
@@ -253,7 +261,7 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
         setError(reinstalled
           ? t('agentSettings.workSharing.refusedReinstalled', { pod: pod.podName })
           : t('agentSettings.workSharing.saveFailed'));
-        await reread(pod, requested, mode, reinstalled ? undefined : sent || 'unknown');
+        await reread(pod, requested, mode, reinstalled ? undefined : sent || UNVERSIONED);
       }
     } finally {
       if (identityRef.current === requested) {
