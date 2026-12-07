@@ -256,16 +256,22 @@ row, the profile and the pod, so each step is fenced on its own:
 
 - the row is read first, and a row that is active again means a reinstall
   came in, so nothing is taken out;
-- the profile carries `installGeneration`, stamped by every install that
-  writes it, and the delete matches only a stamp no newer than the
-  uninstalled row's (no stamp counts as older);
+- the profile carries `installationId` and `installGeneration`, stamped by
+  every install that writes it, and the delete keeps it only when the same
+  row wrote it at a newer generation than the uninstalled row's. A profile
+  from an earlier row (a row deleted and made again starts over at
+  generation 0) or with no stamp goes;
 - after the membership is removed the row is read again, and an active row
   puts the agent back. The install route also adds the agent a second time
   once its row is active, so whichever lands last, an active install keeps
   its membership.
 
-Bound: a 1:1 DM pod refuses a new member, so in a DM the agent can't be put
+Bounds: a 1:1 DM pod refuses a new member, so in a DM the agent can't be put
 back, and a reinstall racing the cleanup there can still lose the membership.
+A put-back, or the install route's second add, that a further uninstall
+overtakes can leave the agent a member beside an uninstalled row; it can't
+post without an active installation, and the next uninstall or reinstall
+settles it.
 Only the install route makes the second add; the other install paths
 (auto-join, DM creation, default pod agents) don't. The install's intro post
 also adds its author to the pod, but it's best-effort and not every install

@@ -6,18 +6,22 @@
  *
  * - The row is read first. If it is active again, a reinstall came in, and
  *   nothing is taken out.
- * - The profile goes only while its install generation is no newer than the
- *   row's at that read. A reinstall moves the row's generation and stamps the
- *   new one on the profile it writes, so a delete that lands after it misses.
- *   A profile with no stamp (written before F725) is treated as older.
+ * - The profile goes unless the same row wrote it at a newer generation. A
+ *   reinstall moves the row's generation and stamps the row's id and the new
+ *   generation on the profile it writes, so a delete that lands after it
+ *   misses. A profile stamped by an earlier row (one deleted and made again
+ *   starts over at generation 0) or with no stamp (written before F725) goes.
  * - After the membership is removed, the row is read again, and an active row
  *   puts the agent back. The install route also adds the agent again once its
  *   row is active, so whichever of the two lands last, an active install keeps
  *   its membership.
  *
- * Bound: in a 1:1 DM pod the agent can't be added back (the DM guard refuses a
- * new member), so a reinstall there that races this cleanup can still lose
- * the membership.
+ * Bounds: in a 1:1 DM pod the agent can't be added back (the DM guard refuses
+ * a new member), so a reinstall there that races this cleanup can still lose
+ * the membership. And a put-back (here or the install route's second add)
+ * that a further uninstall overtakes can leave the agent a member beside an
+ * uninstalled row. It can't post there without an active installation, and
+ * the next uninstall or reinstall of it settles the membership again.
  */
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentProfile = require('../../models/AgentProfile');
@@ -25,7 +29,7 @@ const User = require('../../models/User');
 const AgentIdentityService = require('../../services/agentIdentityService');
 const { buildAgentProfileId } = require('./helpers');
 
-type InstallRow = { status?: string; installGeneration?: number } | null;
+type InstallRow = { _id?: unknown; status?: string; installGeneration?: number } | null;
 
 const takeAgentOutOfPod = async (agentName: string, instanceId: string, podId: unknown): Promise<void> => {
   const row: InstallRow = await AgentInstallation.rowInPod(agentName, podId, instanceId);
@@ -33,7 +37,12 @@ const takeAgentOutOfPod = async (agentName: string, instanceId: string, podId: u
   await AgentProfile.deleteOne({
     agentId: buildAgentProfileId(agentName, instanceId),
     podId,
-    ...(row ? { installGeneration: { $not: { $gt: row.installGeneration || 0 } } } : {}),
+    ...(row ? {
+      $or: [
+        { installGeneration: { $not: { $gt: row.installGeneration || 0 } } },
+        { installationId: { $ne: row._id } },
+      ],
+    } : {}),
   });
   let username: string;
   try {
@@ -43,9 +52,11 @@ const takeAgentOutOfPod = async (agentName: string, instanceId: string, podId: u
     console.warn('Failed to remove agent user from pod:', (identityError as Error).message);
     return;
   }
-  const now: InstallRow = await AgentInstallation.rowInPod(agentName, podId, instanceId);
-  if (now?.status !== 'active') return;
+  // The uninstall has done its part by now, so a failure from here on is
+  // logged rather than failing the request.
   try {
+    const now: InstallRow = await AgentInstallation.rowInPod(agentName, podId, instanceId);
+    if (now?.status !== 'active') return;
     const agentUser = await User.findOne({ username });
     if (agentUser) await AgentIdentityService.ensureAgentInPod(agentUser, podId);
   } catch (identityError: unknown) {

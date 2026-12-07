@@ -8,6 +8,7 @@
  */
 
 const express = require('express');
+const mongoose = require('mongoose');
 const request = require('supertest');
 const jwt = require('jsonwebtoken');
 
@@ -154,7 +155,37 @@ describe('an uninstall that a reinstall overtakes (F725)', () => {
     const kept = await profile();
     expect(kept).toBeTruthy();
     expect(kept.installGeneration).toBe(current.installGeneration);
+    expect(String(kept.installationId)).toBe(String(current._id));
     expect(await isMember()).toBe(true);
+  });
+
+  // A row deleted and made again starts over at generation 0, so a profile an
+  // earlier row stamped higher must not outlive this row's uninstall.
+  test('a profile an earlier row wrote goes, whatever its generation', async () => {
+    await AgentProfile.updateOne(
+      { podId: pod._id, agentName: AGENT },
+      { $set: { installationId: new mongoose.Types.ObjectId(), installGeneration: 9 } },
+    );
+
+    expect((await uninstallAsAdmin()).status).toBe(200);
+
+    expect(await profile()).toBeNull();
+    expect(await isMember()).toBe(false);
+  });
+
+  test('a reread that fails once the agent is out still answers the uninstall as done', async () => {
+    const original = AgentInstallation.rowInPod.bind(AgentInstallation);
+    jest.spyOn(AgentInstallation, 'rowInPod')
+      .mockImplementationOnce((...args) => original(...args))
+      .mockRejectedValueOnce(new Error('read failed'));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    expect((await uninstallAsAdmin()).status).toBe(200);
+
+    expect((await row()).status).toBe('uninstalled');
+    expect(await profile()).toBeNull();
+    expect(await isMember()).toBe(false);
+    expect(warn.mock.calls.some(([line]) => String(line).includes('put a reinstalled agent back'))).toBe(true);
   });
 
   test('a reinstall just before the membership removal is put back in the pod', async () => {

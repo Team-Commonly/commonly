@@ -1086,6 +1086,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
           status: 'active',
           // An uninstall's cleanup leaves a profile stamped newer than the
           // row it uninstalled (F725).
+          installationId: installation._id,
           installGeneration: installation.installGeneration || 0,
         },
         $setOnInsert: {
