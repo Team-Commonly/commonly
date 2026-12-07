@@ -292,7 +292,9 @@ router.delete('/pods/:podId/imported', auth, async (req: AuthReq, res: Res) => {
     if (scope === 'agent' && (!agentName || !instanceId)) return res.status(400).json({ error: 'agentName and instanceId are required for agent scope.' });
     if (scope === 'agent') await ensureAgentSkillEditor(podId || '', agentName, instanceId, userId);
     const skillKey = PodAssetService.buildScopedSkillKey({ name, scope, agentName: scope === 'agent' ? agentName : undefined, instanceId: scope === 'agent' ? instanceId : undefined });
-    const asset = await PodAsset.findOneAndUpdate({ podId, type: 'skill', status: 'active', 'metadata.skillKey': skillKey }, { $set: { status: 'archived' } }, { new: true }) as { _id: unknown } | null;
+    // F724: archiving is a write too, so the caller joins the asset's writers.
+    const archived = { $set: { status: 'archived' }, ...(userId ? { $addToSet: { writers: userId } } : {}) };
+    const asset = await PodAsset.findOneAndUpdate({ podId, type: 'skill', status: 'active', 'metadata.skillKey': skillKey }, archived, { new: true }) as { _id: unknown } | null;
     if (!asset) return res.status(404).json({ error: 'Skill not found' });
     return res.json({ success: true, assetId: asset._id });
   } catch (error) {

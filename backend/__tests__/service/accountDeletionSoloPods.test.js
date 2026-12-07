@@ -281,6 +281,17 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
     ['an agent that made an asset', async ({ p, scout }) => {
       await PodAsset.collection.insertOne({ podId: p._id, createdBy: scout._id, createdByType: 'agent' });
     }, true],
+    // F724: a person's edit of an asset an agent made counts as theirs.
+    ['a person who edited an agent\'s asset', async ({ p, other, scout }) => {
+      await PodAsset.collection.insertOne({
+        podId: p._id, createdBy: scout._id, createdByType: 'agent', writers: [scout._id, other._id],
+      });
+    }, false],
+    ['an agent that edited an asset', async ({ p, scout, human }) => {
+      await PodAsset.collection.insertOne({
+        podId: p._id, createdBy: human._id, createdByType: 'user', writers: [human._id, scout._id],
+      });
+    }, true],
     ['a person recorded as its creator', async ({ p, other }) => {
       await Pod.updateOne({ _id: p._id }, { $set: { createdBy: other._id } });
     }, false],

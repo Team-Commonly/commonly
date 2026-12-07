@@ -50,8 +50,9 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   person, nobody else created it, and nothing still stored in it was made by
   another person: a chat message other than a system line (PG, or the Mongo
   fallback), a reaction, a post or a comment, a file, a pod asset (memory,
-  notes), a task or a task note, an announcement, a link, a decision ruling, or
-  a hand-back's request or ruling. Each is checked by its author id. A former
+  notes) or an edit of one, a task or a task note, an announcement, a link, a
+  decision ruling, or a hand-back's request or ruling. Each is checked by its
+  author id; a pod asset also by everyone who wrote to it (`PodAsset.writers`). A former
   member whose messages expired (PG chat is deleted after 30 days) leaves
   nothing behind, so marks such as first-message records and read points don't
   count, and there is no date cutoff.
@@ -302,9 +303,13 @@ final scan reads every Mongo collection from the primary. The one write the
 delete can miss is one let in before the close that takes longer than the
 wait to land (see *A wait, then one last look*).
 
-The solo check reads a pod asset's creator, so a person's later edit of an
-asset an agent created (pod memory, say) doesn't count as theirs. That is a
-gap in the check itself, not in the fence, and F724 tracks it.
+A pod asset records everyone who wrote to it through a person's route
+(`PodAsset.writers`, since F724): pod memory, daily and skill writes, skill
+imports and skill archives. So a person's edit of an asset an agent created
+(pod memory, say) counts as theirs. Edits made before the list existed aren't
+in it; the backfill for earlier deletions (F719) counts the solo pods holding
+an agent-made asset that changed after it was created, before it deletes
+anything.
 
 Receipts deliberately retain the opaque id after cleanup because not every late
 producer is fenced. With N retained receipts, a healthy 100-per-minute sweep can

@@ -387,6 +387,8 @@ class PodAssetService {
           createdByType: createdBy ? 'user' : 'system',
           status: 'active',
         },
+        // F724: createdBy names the latest importer; every importer stays here.
+        ...(createdBy ? { $addToSet: { writers: createdBy } } : {}),
       },
       {
         new: true,

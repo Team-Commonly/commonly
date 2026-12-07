@@ -30,6 +30,8 @@ interface IPodAsset extends Document {
   metadata: Record<string, unknown>;
   createdBy?: Types.ObjectId | null;
   createdByType: PodAssetCreatedByType;
+  /** Everyone who wrote to it through an authenticated route (F724). */
+  writers?: Types.ObjectId[];
   status: PodAssetStatus;
   createdAt: Date;
   updatedAt: Date;
@@ -61,6 +63,12 @@ const PodAssetSchema = new Schema<IPodAsset>(
       default: 'system',
       index: true,
     },
+    // F724: everyone who wrote to the asset through an authenticated route,
+    // its creator included, added with $addToSet. The solo check
+    // (soloPodService) reads it, so a person's edit of an asset an agent made
+    // counts as theirs. No default: a row loaded without it and saved whole
+    // must not write an empty list over a writer added meanwhile.
+    writers: { type: [Schema.Types.ObjectId], ref: 'User', default: undefined },
     status: { type: String, enum: ['active', 'archived'], default: 'active', index: true },
   },
   { timestamps: true },

@@ -175,6 +175,9 @@ const makersIn = async (pod: PodRow): Promise<Makers[]> => {
       ids: await PodAsset.distinct('createdBy', { podId }).read('primary'),
       unnamed: Boolean(await PodAsset.exists({ podId, createdBy: null, createdByType: 'user' }).read('primary')),
     });
+    // F724: everyone who wrote to an asset, so a person's edit of one an agent
+    // made counts as theirs. Edits before the list existed aren't in it.
+    found.push({ kind: 'pod asset edits', ids: await PodAsset.distinct('writers', { podId }).read('primary') });
     // A task from a person before tasks stamped their creator names nobody;
     // starter and agent tasks carry their own source.
     found.push({
