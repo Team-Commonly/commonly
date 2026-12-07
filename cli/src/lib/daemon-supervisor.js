@@ -7,7 +7,7 @@ import {
 } from './declared-mcp-guard.js';
 
 import { seatBaseline } from './default-environment.js';
-import { getAdapter } from './adapters/index.js';
+import { canonicalAdapterName, getAdapter } from './adapters/index.js';
 import { providerRefusal } from './environment.js';
 import { onlyModes } from './work-state.js';
 import { withholdGrantBroker } from './grant-broker-guard.js';
@@ -463,8 +463,7 @@ export const createDaemonSupervisor = ({
       const wanted = environmentFor(row);
       if (wanted?.declared && !admitDeclared(row, wanted.value, existing)) return false;
       const declaredAdapter = row.runtime && typeof row.runtime === 'object'
-        && typeof row.runtime.adapter === 'string'
-        ? row.runtime.adapter.trim().toLowerCase()
+        ? canonicalAdapterName(row.runtime.adapter)
         : null;
       let adapterChanged = false;
       let nextAdapter = existing.adapter;
@@ -568,8 +567,7 @@ export const createDaemonSupervisor = ({
       return 'ready';
     }
     const requestedAdapter = row.runtime && typeof row.runtime === 'object'
-      && typeof row.runtime.adapter === 'string'
-      ? row.runtime.adapter.trim().toLowerCase()
+      ? canonicalAdapterName(row.runtime.adapter)
       : null;
     let adapter = null;
     if (requestedAdapter) {
@@ -809,7 +807,7 @@ export const createDaemonSupervisor = ({
       // apply — a requested adapter this machine does not have — so the record
       // is the honest answer there too: it names the adapter that kept running.
       const current = loadToken(recordKey);
-      seat.adapter = current ? (current.adapter || null) : (row.runtime?.adapter || null);
+      seat.adapter = current ? (current.adapter || null) : canonicalAdapterName(row.runtime?.adapter);
       seat.model = current ? (current.environment?.model || null) : (row.runtime?.model || null);
       seat.effort = current ? (current.environment?.effort || null) : (row.runtime?.effort || null);
       if (ready === 'changed' && seat.child) {

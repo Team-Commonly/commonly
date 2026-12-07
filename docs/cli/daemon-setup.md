@@ -169,8 +169,8 @@ one for a new agent.
 
 The move keeps the harness the agent listens with, which takes two checks.
 The daemon runs the adapter saved on the seat it reads (`runtime.adapter` on
-the owner's oldest install that declares a runtime, as `/assigned` projects
-it) if that CLI is installed on the computer, and otherwise picks one itself.
+the owner's oldest active install that declares a runtime or a non-empty
+environment, as `/assigned` projects it) if that CLI is installed on the computer, and otherwise picks one itself.
 A poller's `reportedCli` is display only and never counts.
 
 - The page refuses the move, writing nothing, unless the chosen computer

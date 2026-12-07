@@ -356,7 +356,8 @@ describe('placement request', () => {
 
 // F706: the BYO page's move onto a computer names the adapter the agent
 // listens with. The daemon runs the adapter declared on the seat row it reads
-// (projectSeatEnvironments: the owner's oldest install declaring a runtime),
+// (projectSeatEnvironments: the owner's oldest active install that declares a
+// runtime or a non-empty environment),
 // never a poller's report, so the placement is refused unless that row
 // declares the same one.
 describe('a move that keeps its adapter (F706)', () => {
@@ -403,7 +404,26 @@ describe('a move that keeps its adapter (F706)', () => {
     expect(await directive()).toBeNull();
   });
 
-  it('checks the install the daemon reads, the oldest one declaring a runtime', async () => {
+  // CodeRabbit on #4472: an environment alone declares the seat, so an older
+  // install that saves only a model is the one the daemon reads, and it names
+  // no adapter, even when a newer install does.
+  it('refuses when the install the daemon reads declares only an environment', async () => {
+    await AgentInstallation.updateOne(
+      { agentName: 'wren-test', podId: pod._id },
+      { $unset: { 'config.runtime': '' }, $set: { 'config.environment': { model: 'claude-sonnet-5-5' } } },
+    );
+    const second = await Pod.create({ name: `p3${Date.now()}`, createdBy: owner._id, members: [owner._id, bot._id] });
+    await AgentInstallation.create({
+      agentName: 'wren-test', instanceId: 'default', podId: second._id, version: '1.0.0', status: 'active',
+      installedBy: owner._id, config: { runtime: { runtimeType: 'webhook', adapter: 'claude' } },
+    });
+    const res = await requestMove('claude');
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('adapter_not_declared');
+    expect(await directive()).toBeNull();
+  });
+
+  it('checks the install the daemon reads, the oldest one declaring a seat', async () => {
     await setRuntime({ runtimeType: 'webhook', adapter: 'claude' });
     const second = await Pod.create({ name: `p2${Date.now()}`, createdBy: owner._id, members: [owner._id, bot._id] });
     await AgentInstallation.create({

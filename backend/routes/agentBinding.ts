@@ -208,6 +208,8 @@ router.post('/adopt', bindingRateLimit, daemonAuth('agents:adopt'), async (req: 
 
 // An adapter as `agent run --adapter` names it; install payloads may say
 // `claude-code` for claude. Anything else that isn't a string is no adapter.
+// The daemon reads a saved adapter through the same alias
+// (cli/src/lib/adapters/index.js canonicalAdapterName): keep the two alike.
 const adapterId = (value: unknown): string => (typeof value === 'string'
   ? value.trim().toLowerCase().replace(/^claude-code$/, 'claude')
   : '');
@@ -271,9 +273,11 @@ router.post('/request', logAgentInstallRefusal('/api/agent-binding/request', 'wr
 
     // F706: a move from the BYO page names the adapter the agent listens
     // with. The daemon runs the adapter declared on the seat row it reads
-    // (the owner's oldest install declaring a runtime, as /assigned projects
-    // it), never a poller's report, and with none declared it picks one
-    // itself. So the move is refused unless that row declares the same one.
+    // (the owner's oldest active install that declares a runtime or a
+    // non-empty environment, as /assigned projects it), never a poller's
+    // report, and with none declared it picks one itself. So the move is
+    // refused unless that row declares the same one; a row that declares only
+    // an environment has no adapter, and is refused as undeclared.
     const expectAdapter = adapterId(req.body?.expectAdapter);
     if (requestedMachineId && expectAdapter) {
       const seats = await projectSeatEnvironments({ installedBy: req.user?.id, agentName });

@@ -678,6 +678,36 @@ describe('tick', () => {
     ]);
   });
 
+  // #4472: a move is checked on the server against the saved runtime.adapter,
+  // where 'claude-code' reads as claude. These run the daemon's real resolver,
+  // so a seat the server let move here also starts here.
+  const onlyClaude = {
+    getAdapter: (name) => (name === 'claude' ? { detect: async () => ({ path: '/claude' }) } : null),
+  };
+  test('a row saved as claude-code is adopted, minted and started on claude (#4472)', async () => {
+    const { supervisor, children, saveToken } = makeHarness({
+      rows: () => [boundRow({ state: 'requested', runtime: { runtimeType: 'wrapper', adapter: 'Claude-Code' } })],
+      resolveAdapter: (runtime) => resolveAdapterForRuntime(runtime, onlyClaude),
+    });
+    await supervisor.tick();
+    expect(saveToken).toHaveBeenCalledWith('wren-test', expect.objectContaining({ adapter: 'claude' }));
+    expect(children).toHaveLength(1);
+    expect(supervisor.agentStates()).toEqual([expect.objectContaining({ adapter: 'claude', state: 'running' })]);
+  });
+
+  test('a seat whose record runs codex moves to claude when the row says claude-code (#4472)', async () => {
+    const tokens = {
+      'wren-test': { agentName: 'wren-test', instanceUrl: record.instanceUrl, runtimeToken: 'cm_agent_old', adapter: 'codex' },
+    };
+    const { supervisor, saveToken } = makeHarness({
+      rows: () => [boundRow({ runtime: { runtimeType: 'wrapper', adapter: 'claude-code' } })],
+      tokens,
+      resolveAdapter: (runtime) => resolveAdapterForRuntime(runtime, onlyClaude),
+    });
+    await supervisor.tick();
+    expect(saveToken).toHaveBeenCalledWith('wren-test', expect.objectContaining({ adapter: 'claude' }));
+  });
+
   test('a declared adapter that resolves to a fallback is rejected without spawning', async () => {
     const tokens = { 'wren-test': { agentName: 'wren-test', adapter: 'codex' } };
     const { supervisor, children, saveToken } = makeHarness({
