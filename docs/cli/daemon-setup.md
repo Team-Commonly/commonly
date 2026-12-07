@@ -224,23 +224,24 @@ Limits:
 
 - A foreground run started *after* the seat isn't stopped, so the two still
   split messages. The mark only covers a takeover.
-- It takes this CLI or later on both sides: the daemon writes the mark, and
-  the foreground run watches for it. A computer set up earlier needs its setup
-  line run again (see above), and a terminal run started from an older CLI
-  needs to be started again from this one, before a move stops it on the same
-  `$HOME`.
+- It takes this CLI or later on both sides: the seat the daemon starts writes
+  the mark, and the foreground run watches for it. An older daemon's seat
+  writes a plain-time mark, or none, and this CLI ignores a plain-time mark, so
+  nothing is stopped. A computer set up earlier needs its setup line run again
+  (see above), and a terminal run started from an older CLI needs to be
+  started again from this one, before a move stops it on the same `$HOME`.
 - The harness check reads the computer's last report of its harnesses. The
   daemon probes a harness it found installed again only in its full refresh,
   every five minutes (`runtime-inventory.js`), and sends the result with its
   next heartbeat (every 30 seconds by default). A harness removed in that
   window still passes. The daemon then leaves the seat unstarted, as above, and
   since no seat starts, no mark is written and the terminal run keeps going.
-- The daemon writes the mark once Node reports the seat's process started
-  (`spawn`), before it has polled once. A child that fails to spawn writes
-  none, and the daemon respawns it like an exit. A seat that
-  exits at once has still stopped the terminal run, whose line says the agent
-  keeps running. The daemon restarts the seat with a backoff and records its
-  exit code.
+- The seat writes the mark when its poll loop starts, before its first poll
+  has succeeded. A seat that exits at a start check writes none, and the
+  terminal run keeps serving. A seat that dies after its loop started, such
+  as on a poll that keeps failing, has already stopped the terminal run, whose
+  line says the agent keeps running. The daemon restarts the seat with a
+  backoff and records its exit code.
 
 ## Code
 
