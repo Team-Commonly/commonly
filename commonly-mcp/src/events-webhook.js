@@ -13,7 +13,9 @@
  *   address that isn't globally routable is refused (unless the operator
  *   allowed private callbacks), and the socket connects to the address that
  *   was checked, with the original hostname kept for TLS and the Host header,
- *   so DNS can't swap it in between. Redirects are never followed.
+ *   so DNS can't swap it in between. Redirects are never followed, and the
+ *   request never goes through an HTTP proxy: a proxy would resolve the
+ *   callback's hostname itself, where the check never sees it.
  * - Failures are reported only as the spec's categories (connection_refused,
  *   timeout, tls_error, http_4xx, http_5xx, challenge_failed), never with the
  *   endpoint's own response, so a callback URL can't be used as an oracle.
@@ -58,8 +60,9 @@ const blocked4 = new net.BlockList();
 const global6 = new net.BlockList();
 global6.addSubnet('2000::', 3, 'ipv6');
 const blocked6 = new net.BlockList();
-// Inside 2000::/3: TEREDO and other IETF assignments, documentation, 6to4.
-[['2001::', 23], ['2001:db8::', 32], ['2002::', 16]].forEach(([address, prefix]) => blocked6.addSubnet(address, prefix, 'ipv6'));
+// Inside 2000::/3: TEREDO and other IETF assignments, documentation (RFC 3849
+// and RFC 9637), 6to4.
+[['2001::', 23], ['2001:db8::', 32], ['2002::', 16], ['3fff::', 20]].forEach(([address, prefix]) => blocked6.addSubnet(address, prefix, 'ipv6'));
 
 /**
  * Is this address globally routable (IANA special-purpose registries)? An
@@ -120,11 +123,21 @@ const reasonFor = (err) => {
 
 const MAX_RESPONSE_BYTES = 4096;
 
+// Callbacks never use Node's global agent. With NODE_USE_ENV_PROXY (or
+// --use-env-proxy) and HTTPS_PROXY set, the global agent sends the request
+// through the proxy as `CONNECT <hostname>:443`, so the proxy resolves the
+// callback's name inside its own network and guardedLookup never runs. An
+// agent of our own ignores the proxy environment. No keep-alive: every
+// request resolves and checks the address afresh.
+const directAgent = new https.Agent({ keepAlive: false });
+
 /**
  * POST one signed body to an https callback. Resolves `{ status, text }` for
  * any HTTP answer (a redirect is an answer, not followed); rejects with
  * `{ reason }` for a connection that failed. `text` holds at most 4 KiB, and
- * only the verification handshake reads it.
+ * only the verification handshake reads it: past that the connection is
+ * dropped. `timeoutMs` bounds the whole exchange, not just a quiet socket, so
+ * an endpoint that answers a byte at a time can't hold a delivery open.
  */
 export const postToCallback = ({
   url, headers, body, timeoutMs = 5000, allowPrivate = false, resolve, signal, agent,
@@ -146,29 +159,51 @@ export const postToCallback = ({
     fail(new CallbackError('connection_refused', 'callback address is not globally routable'));
     return;
   }
+  let settled = false;
+  let deadline = null;
+  const settle = (finish, value) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(deadline);
+    finish(value);
+  };
   const request = https.request(target, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...headers },
     lookup: guardedLookup({ allowPrivate, resolve }),
     timeout: timeoutMs,
     signal,
-    ...(agent ? { agent } : {}),
+    agent: agent ?? directAgent,
   }, (response) => {
     const chunks = [];
     let size = 0;
+    const answer = () => settle(done, { status: response.statusCode, text: Buffer.concat(chunks).toString('utf8') });
     response.on('data', (chunk) => {
       if (size < MAX_RESPONSE_BYTES) chunks.push(chunk.subarray(0, MAX_RESPONSE_BYTES - size));
       size += chunk.length;
+      if (size >= MAX_RESPONSE_BYTES) {
+        answer();
+        request.destroy();
+      }
     });
-    response.on('end', () => done({ status: response.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
-    response.on('error', (err) => fail(new CallbackError(reasonFor(err), err.message)));
+    response.on('end', answer);
+    response.on('error', (err) => settle(fail, new CallbackError(reasonFor(err), err.message)));
   });
-  request.on('timeout', () => request.destroy(new CallbackError('timeout')));
-  request.on('error', (err) => fail(err instanceof CallbackError ? err : new CallbackError(reasonFor(err), err.message)));
+  const timedOut = () => {
+    settle(fail, new CallbackError('timeout'));
+    request.destroy();
+  };
+  deadline = setTimeout(timedOut, timeoutMs);
+  request.on('timeout', timedOut);
+  request.on('error', (err) => settle(fail, err instanceof CallbackError ? err : new CallbackError(reasonFor(err), err.message)));
   request.end(body);
 });
 
-/** The category for an HTTP status that isn't a 2xx. */
+/**
+ * The category for an HTTP status that isn't a 2xx. The spec's categories
+ * have none for 3xx: a redirect we don't follow is the receiver's setup, so
+ * it counts with the 4xx answers.
+ */
 export const statusReason = (status) => (status >= 500 ? 'http_5xx' : 'http_4xx');
 
 /** Did the endpoint echo the challenge? Constant-time on the nonce. */

@@ -3,10 +3,11 @@
  * secret and signature, the address guard, and POSTs to a real https server
  * on this machine. The hub's use of it is in events.test.mjs.
  */
-import { execFileSync } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
 import { createHmac } from 'crypto';
 import fs from 'fs';
 import https from 'https';
+import net from 'net';
 import os from 'os';
 import path from 'path';
 import {
@@ -79,7 +80,7 @@ describe('the address guard', () => {
     ['8.8.8.8', true], ['1.1.1.1', true], ['172.32.0.1', true],
     ['::1', false], ['::', false], ['fe80::1', false], ['fc00::1', false], ['fd12:3456::1', false],
     ['::ffff:127.0.0.1', false], ['::ffff:10.0.0.1', false], ['::ffff:8.8.8.8', true],
-    ['2001:db8::1', false], ['2002::1', false], ['64:ff9b::a00:1', false],
+    ['2001:db8::1', false], ['2002::1', false], ['3fff::1', false], ['64:ff9b::a00:1', false],
     ['2606:4700:4700::1111', true], ['not-an-address', false], ['', false],
   ])('%s is global: %s', (address, global) => {
     expect(isGlobalAddress(address)).toBe(global);
@@ -205,6 +206,37 @@ describe('POSTs to the callback', () => {
     expect(big.text).toHaveLength(4096);
   });
 
+  it('stops reading at 4 KiB and answers, even from an endpoint that never ends its response', async () => {
+    const { port } = await receiver((req, body, res) => {
+      res.writeHead(200);
+      res.write('y'.repeat(8192));
+      // ...and never ends.
+    });
+    const started = Date.now();
+    const answer = await postToCallback({
+      url: `https://localhost:${port}/`, body: '{}', headers: signed, allowPrivate: true, agent: trusting(), timeoutMs: 3000,
+    });
+    expect(answer).toEqual({ status: 200, text: 'y'.repeat(4096) });
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it('times out the whole exchange, not just a quiet socket, so a drip of bytes cannot hold it open', async () => {
+    const drips = [];
+    const { port } = await receiver((req, body, res) => {
+      res.writeHead(200);
+      drips.push(setInterval(() => res.write('z'.repeat(50)), 100));
+    });
+    const started = Date.now();
+    try {
+      await expect(postToCallback({
+        url: `https://localhost:${port}/`, body: '{}', headers: signed, allowPrivate: true, agent: trusting(), timeoutMs: 600,
+      })).rejects.toMatchObject({ reason: 'timeout' });
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      drips.forEach(clearInterval);
+    }
+  });
+
   it('names a timeout, an untrusted certificate, and a refused connection by category only', async () => {
     const { port } = await receiver(() => { /* never answers */ });
     await expect(postToCallback({
@@ -222,4 +254,54 @@ describe('POSTs to the callback', () => {
       url: `https://localhost:${closedPort}/`, body: '{}', headers: signed, allowPrivate: true, agent: trusting(),
     })).rejects.toMatchObject({ reason: 'connection_refused' });
   });
+});
+
+describe('an HTTP proxy in the environment', () => {
+  // NODE_USE_ENV_PROXY is read when Node starts, so this runs in a child. Its
+  // global agent is the control: it does go through the proxy. The callback
+  // must not: through a proxy the proxy resolves the name, past the guard.
+  it('never carries a callback, which is still resolved and refused by the guard', async () => {
+    const lines = [];
+    const proxy = net.createServer((socket) => {
+      socket.once('data', (data) => { lines.push(data.toString('latin1').split('\r\n')[0]); socket.destroy(); });
+    });
+    await new Promise((resolve) => { proxy.listen(0, '127.0.0.1', resolve); });
+    const moduleUrl = new URL('../src/events-webhook.js', import.meta.url).href;
+    const child = `
+      import https from 'node:https';
+      const { postToCallback } = await import(${JSON.stringify(moduleUrl)});
+      const resolve = (hostname, options, callback) => {
+        console.log('LOOKUP ' + hostname);
+        callback(null, [{ address: '10.0.0.1', family: 4 }]);
+      };
+      try {
+        await postToCallback({ url: 'https://internal.test/hook', body: '{}', headers: {}, resolve, timeoutMs: 2000 });
+        console.log('ANSWERED');
+      } catch (err) {
+        console.log('REFUSED ' + err.reason);
+      }
+      const control = https.request('https://control.test/x', { method: 'POST' });
+      control.on('error', () => {});
+      control.end();
+      setTimeout(() => process.exit(0), 500);
+    `;
+    let out = '';
+    try {
+      await new Promise((resolve, reject) => {
+        const run = spawn(process.execPath, ['--input-type=module', '-e', child], {
+          env: {
+            ...process.env, NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: `http://127.0.0.1:${proxy.address().port}`, NO_PROXY: '',
+          },
+          stdio: ['ignore', 'pipe', 'inherit'],
+        });
+        run.stdout.on('data', (chunk) => { out += chunk; });
+        run.on('error', reject);
+        run.on('exit', resolve);
+      });
+    } finally {
+      await new Promise((resolve) => { proxy.close(resolve); });
+    }
+    expect(out.trim().split('\n')).toEqual(['LOOKUP internal.test', 'REFUSED connection_refused']);
+    expect(lines).toEqual(['CONNECT control.test:443 HTTP/1.1']);
+  }, 10_000);
 });

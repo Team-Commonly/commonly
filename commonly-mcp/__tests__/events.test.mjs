@@ -1511,6 +1511,113 @@ describe('events by webhook', () => {
     }
   });
 
+  it('a refresh that resumes a suspended webhook replays what a poll took while it was suspended, with no second ack', async () => {
+    let failing = true;
+    const api = queuedApi();
+    const hook = endpoint(() => (failing ? 500 : 200));
+    const peer = await rawPeer(on(api, hook, { suspendAfterAttempts: 2, suspendAfterMs: 0 }));
+    const poll = async (cursor) => (await peer.send('events/poll', { name: MENTION_EVENT, cursor }).answered).result;
+    try {
+      await subscribe(peer);
+      api.queue.push(mention('e1'));
+      expect(await waitFor(() => releases(api).length === 1)).toBe(true);
+      // Suspended. A poll for the same name takes e2 and gives it a cursor position.
+      const start = await poll(null);
+      api.queue.push(mention('e2'));
+      expect(await waitFor(() => api.queue.length === 0)).toBe(true);
+      await sleep(20);
+      expect((await poll(start.cursor)).events.map((e) => e.eventId)).toEqual(['e2']);
+      expect(await waitFor(() => acks(api).length === 1)).toBe(true);
+      expect(hook.events().filter((post) => post.body.eventId === 'e2')).toHaveLength(0);
+      failing = false;
+      const resumed = (await subscribe(peer)).result;
+      expect(resumed).toMatchObject({ truncated: false, deliveryStatus: { active: false } });
+      // The watermark stays before e2 until the webhook has it.
+      expect(resumed.cursor).toBe(start.cursor);
+      expect(await waitFor(() => hook.events().some((post) => post.body.eventId === 'e2'))).toBe(true);
+      await sleep(30);
+      // The poll already settled e2 with the kernel.
+      expect(acks(api)).toHaveLength(1);
+      // Replayed once: suspended and resumed again, it has nothing more to send.
+      failing = true;
+      api.queue.push(mention('e3'));
+      expect(await waitFor(() => releases(api).length === 2)).toBe(true);
+      failing = false;
+      expect((await subscribe(peer)).result.deliveryStatus.active).toBe(false);
+      await sleep(30);
+      expect(hook.events().filter((post) => post.body.eventId === 'e2')).toHaveLength(1);
+    } finally {
+      await peer.close();
+    }
+  });
+
+  it('acks no_action only when every receiver declined: a 410 from one and failures from another hand it back', async () => {
+    const api = queuedApi();
+    const hook = endpoint((post) => (post.url === URL1 ? 410 : 503));
+    const peer = await rawPeer(on(api, hook));
+    try {
+      await subscribe(peer);
+      await peer.send('events/subscribe', { name: MENTION_EVENT, delivery: { url: URL2, secret: SECRET2 }, cursor: null }).answered;
+      api.queue.push(mention('e1'));
+      expect(await waitFor(() => releases(api).length === 1)).toBe(true);
+      expect(releases(api)[0].body.events).toEqual([{ eventId: 'e1', deliveryId: 'd-e1' }]);
+      expect(acks(api)).toHaveLength(0);
+    } finally {
+      await peer.close();
+    }
+  });
+
+  it('two subscribes for one key at once make one subscription, and replay once', async () => {
+    const api = queuedApi();
+    const hook = endpoint();
+    const peer = await rawPeer(on(api, hook));
+    try {
+      await subscribe(peer);
+      api.queue.push(mention('e1'));
+      expect(await waitFor(() => acks(api).length === 1)).toBe(true);
+      const at = () => peer.send('events/subscribe', {
+        name: MENTION_EVENT, delivery: { url: URL2, secret: SECRET2 }, cursor: 'ep1:0',
+      }).answered;
+      const [a, b] = await Promise.all([at(), at()]);
+      expect(a.result.id).toBe(b.result.id);
+      // One created it; the other found it and refreshed it.
+      expect([a, b].filter((r) => r.result.deliveryStatus)).toHaveLength(1);
+      await sleep(30);
+      expect(hook.events().filter((post) => post.url === URL2)).toHaveLength(1);
+      // Nothing orphaned: one unsubscribe ends delivery to it.
+      await peer.send('events/unsubscribe', { name: MENTION_EVENT, delivery: { url: URL2 } }).answered;
+      api.queue.push(mention('e2'));
+      expect(await waitFor(() => acks(api).length === 2)).toBe(true);
+      await sleep(30);
+      expect(hook.events().filter((post) => post.url === URL2 && post.body.eventId === 'e2')).toHaveLength(0);
+    } finally {
+      await peer.close();
+    }
+  });
+
+  it('holds to 20 subscriptions when the last ones are asked for at once', async () => {
+    const api = queuedApi();
+    const hook = endpoint();
+    const peer = await rawPeer(on(api, hook));
+    const at = (i) => peer.send('events/subscribe', {
+      name: MENTION_EVENT, delivery: { url: `https://h${i}.example/in`, secret: SECRET }, cursor: null,
+    }).answered;
+    try {
+      for (let i = 0; i < 19; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        expect((await at(i)).result).toBeDefined();
+      }
+      const last = await Promise.all([at(19), at(20)]);
+      expect(last.filter((r) => r.result)).toHaveLength(1);
+      expect(last.find((r) => r.error).error).toMatchObject({ code: -32025, data: { limit: 'subscriptions', max: 20 } });
+      // Full: refused before any challenge goes out.
+      expect((await at(21)).error).toMatchObject({ code: -32025 });
+      expect(hook.control('verification').filter((post) => post.url.includes('h21.'))).toHaveLength(0);
+    } finally {
+      await peer.close();
+    }
+  });
+
   it('a new subscription from an older cursor gets what this run already sent, within maxAgeMs', async () => {
     const api = queuedApi();
     const hook = endpoint();

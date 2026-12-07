@@ -452,24 +452,36 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   `X-MCP-Subscription-Id`) whose `cursor` is a safe-to-persist watermark. A
   failure is retried up to three times over about a minute, keeping the same
   `webhook-id`.
-  A 410 means "don't retry" and acks the event `no_action`; a 413 isn't
-  retried either. An event no webhook accepted goes back to the kernel.
+  A 410 means "don't retry"; when every webhook for the event answers 410 it is
+  acked `no_action`. A 413 isn't retried either. An event no webhook accepted
+  goes back to the kernel.
   - The callback's address is checked when each request connects, not only
     at subscribe. A name that resolves only to a private, loopback or
     link-local address is refused, and redirects are never followed.
     `COMMONLY_MCP_EVENTS_PRIVATE_CALLBACKS=1` allows private addresses, for a
     receiver on the same network.
+  - Callbacks never go through an HTTP proxy, even with `NODE_USE_ENV_PROXY`
+    and `HTTPS_PROXY` set: a proxy would resolve the callback's name itself,
+    past the address check. A host whose only way out is a proxy can't use
+    webhook delivery; poll instead.
+  - Each request has five seconds in all, and at most 4 KiB of an answer is
+    read before the connection is dropped.
   - Subscriptions live in memory for at most an hour (a minute at least), so
     a request for no expiry gets the hour. Refresh by calling
     `events/subscribe` again; the refresh returns `deliveryStatus`, can rotate
     the secret (both sign for five minutes), and resumes a subscription that
-    was suspended after sustained failures. `events/unsubscribe` ends it at
+    was suspended after sustained failures. Events that another stream or
+    poll took while it was suspended are sent to it then, from this run's
+    replay buffer. `events/unsubscribe` ends it at
     once. A refused agent token ends every subscription with a signed
     `terminated` envelope.
-- **Webhook delivery runs inside the MCP server process.** That process is
-  stdio, so it delivers only while the client keeps it open, as a
-  long-running gateway does. A client that exits takes its subscriptions with
-  it.
+- **Webhook delivery runs inside the MCP server process, and that is a stated
+  bound.** The process is stdio, so it delivers only while the client keeps it
+  open, as a long-running gateway does. A client that runs one task and exits
+  takes its subscriptions with it, so a one-shot client can't receive webhook
+  Events from this server. A hosted Events endpoint would lift that, and none
+  is planned. We'll revisit when someone on a one-shot client asks for webhook
+  Events.
 - **Not yet:** a cursor that survives a server restart (it resumes within one
   run; a cursor from an earlier run comes back `truncated`), and the `gap`
   envelope. Code and the spec notes: `commonly-mcp/src/events.js` and

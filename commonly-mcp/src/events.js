@@ -392,6 +392,17 @@ export const createEventsHub = ({
     return hooks;
   };
   const hooksFor = (name) => [...liveHooks().values()].filter((sub) => sub.name === name && sub.active);
+  /**
+   * An event that takes a cursor position while a webhook for its name is
+   * suspended is never sent to it. The first such position is kept, so the
+   * refresh that resumes the webhook replays from there instead of handing
+   * back a watermark that has passed them.
+   */
+  const noteMissed = (entry) => {
+    for (const sub of hooks.values()) {
+      if (!sub.active && sub.name === entry.occurrence.name) sub.missedFrom ??= entry.seq;
+    }
+  };
   /** Someone is listening: an open stream, a poll whose lease is live, or a webhook. */
   const listening = () => streams.size > 0 || polledLately() || liveHooks().size > 0;
   // Who is asking, for the webhook subscription key: this process serves one
@@ -575,6 +586,7 @@ export const createEventsHub = ({
         seq = entry.seq;
         buffer.push(entry);
         if (buffer.length > BUFFER_SIZE) buffer.shift();
+        noteMissed(entry);
       }
       if (!written) delivered.delete(id);
       writing.delete(id);
@@ -684,12 +696,13 @@ export const createEventsHub = ({
   /**
    * Send one event to each webhook. `owesAck`: no stream took it, so the CAP
    * event is acked when the first callback accepts it, acked no_action when
-   * every receiver declined it (410), and otherwise handed back.
+   * every receiver declined it (410), and otherwise handed back: one receiver
+   * that declined doesn't speak for one whose delivery failed.
    */
   const dispatch = (event, entry, subs, { owesAck }) => {
     const id = entry.occurrence.eventId;
     const job = {
-      event, open: subs.length, accepted: false, declined: false, owesAck,
+      event, open: subs.length, accepted: false, declined: 0, owesAck,
     };
     if (owesAck) dispatches.set(id, job);
     for (const sub of subs) {
@@ -707,14 +720,14 @@ export const createEventsHub = ({
               await ack(job.event, { outcome: 'acknowledged', reason: 'delivered as an MCP event (webhook)' });
             }
           }
-          if (outcome === 'declined') job.declined = true;
+          if (outcome === 'declined') job.declined += 1;
           if (outcome !== 'accepted' && outcome !== 'stopped') say(`webhook ${sub.id}: ${id} ${outcome}`);
           job.open -= 1;
           if (job.open > 0 || job.accepted) return;
           if (dispatches.get(id) === job) dispatches.delete(id);
           // stop() hands back what is in flight; a replay owes nothing.
           if (!job.owesAck || !running) return;
-          if (job.declined) {
+          if (job.declined === subs.length) {
             await ack(job.event, { outcome: 'no_action', reason: 'the webhook receiver declined it (410)' });
           } else {
             await release([job.event]);
@@ -1076,6 +1089,7 @@ export const createEventsHub = ({
         const entry = { seq, occurrence };
         buffer.push(entry);
         if (buffer.length > BUFFER_SIZE) buffer.shift();
+        noteMissed(entry);
         answered.push(event);
         if (fresh(entry)) ready.push(entry);
         else skipped += 1;
@@ -1126,6 +1140,9 @@ export const createEventsHub = ({
    * with the failure's category only, never the endpoint's response.
    */
   const verify = async (url, id, keys) => {
+    for (const [host, times] of challenges) {
+      if (!times.some((at) => at > now() - 60_000)) challenges.delete(host);
+    }
     const host = new URL(url).host;
     const recent = (challenges.get(host) || []).filter((at) => at > now() - 60_000);
     if (recent.length >= CHALLENGES_PER_HOST) {
@@ -1174,55 +1191,70 @@ export const createEventsHub = ({
     if (!key) throw invalidParams('delivery.secret must be whsec_ followed by the base64 of 24 to 64 bytes');
     const id = subscriptionId(type.name, args, url);
     const grantMs = grantTtl(params.ttlMs);
-    const existing = liveHooks().get(id);
-    if (!existing && hooks.size >= MAX_WEBHOOKS) {
-      throw new McpError(RESOURCE_EXHAUSTED, 'ResourceExhausted', { limit: 'subscriptions', max: MAX_WEBHOOKS });
-    }
+    const full = () => new McpError(RESOURCE_EXHAUSTED, 'ResourceExhausted', { limit: 'subscriptions', max: MAX_WEBHOOKS });
+    // Checked before the challenge so a full server sends none, and again
+    // under the lock below, since another subscribe may finish in between.
+    if (!liveHooks().has(id) && hooks.size >= MAX_WEBHOOKS) throw full();
+    for (const [known, until] of verified) if (until <= now()) verified.delete(known);
     if (!((verified.get(url) ?? 0) > now())) await verify(url, id, [{ key, until: Infinity }]);
     verified.set(url, now() + maxWebhookTtlMs);
     const refreshBefore = () => new Date(now() + grantMs).toISOString();
 
-    if (existing && hooks.get(id) === existing) {
-      const deliveryStatus = {
-        active: existing.active,
-        lastDeliveryAt: existing.lastDeliveryAt === null ? null : new Date(existing.lastDeliveryAt).toISOString(),
-        lastError: existing.lastError,
-        ...(existing.failedSince === null ? {} : { failedSince: new Date(existing.failedSince).toISOString() }),
-      };
-      if (!existing.keys[0].key.equals(key)) {
-        existing.keys = [{ key, until: Infinity }, { key: existing.keys[0].key, until: now() + SECRET_GRACE_MS }];
+    // Refresh or create under the ordered path, as a resuming stream's replay
+    // does, so no event lands between a replay and the registration, and two
+    // subscribes for one key settle on one subscription.
+    const { result, opened } = await inOrder(async () => {
+      const existing = liveHooks().get(id);
+      if (existing) {
+        const deliveryStatus = {
+          active: existing.active,
+          lastDeliveryAt: existing.lastDeliveryAt === null ? null : new Date(existing.lastDeliveryAt).toISOString(),
+          lastError: existing.lastError,
+          ...(existing.failedSince === null ? {} : { failedSince: new Date(existing.failedSince).toISOString() }),
+        };
+        if (!existing.keys[0].key.equals(key)) {
+          existing.keys = [{ key, until: Infinity }, { key: existing.keys[0].key, until: now() + SECRET_GRACE_MS }];
+        }
+        existing.expiresAt = now() + grantMs;
+        let truncated = false;
+        if (!existing.active) {
+          existing.active = true;
+          existing.failedAttempts = 0;
+          if (existing.missedFrom !== undefined) {
+            // What passed while it was suspended, from the replay buffer; what
+            // the buffer no longer holds makes the answer truncated.
+            truncated = !buffer.length || buffer[0].seq > existing.missedFrom;
+            for (const entry of buffer) {
+              if (entry.seq >= existing.missedFrom && entry.occurrence.name === existing.name) {
+                dispatch(null, entry, [existing], { owesAck: false });
+              }
+            }
+            delete existing.missedFrom;
+          }
+          say(`webhook subscription ${id} resumed by a refresh`);
+        }
+        return {
+          result: {
+            resultType: 'complete', id, refreshBefore: refreshBefore(), cursor: watermark(existing), truncated, deliveryStatus,
+          },
+          opened: false,
+        };
       }
-      existing.expiresAt = now() + grantMs;
-      if (!existing.active) {
-        existing.active = true;
-        existing.failedAttempts = 0;
-        say(`webhook subscription ${id} resumed by a refresh`);
-      }
-      const result = {
-        resultType: 'complete', id, refreshBefore: refreshBefore(), cursor: watermark(existing), truncated: false, deliveryStatus,
+      if (hooks.size >= MAX_WEBHOOKS) throw full();
+      const sub = {
+        id,
+        name: type.name,
+        url,
+        keys: [{ key, until: Infinity }],
+        expiresAt: now() + grantMs,
+        active: true,
+        lastDeliveryAt: null,
+        lastError: null,
+        failedSince: null,
+        failedAttempts: 0,
+        inflight: new Set(),
+        abort: new AbortController(),
       };
-      await drainHeld();
-      ensurePolling();
-      return result;
-    }
-
-    const sub = {
-      id,
-      name: type.name,
-      url,
-      keys: [{ key, until: Infinity }],
-      expiresAt: now() + grantMs,
-      active: true,
-      lastDeliveryAt: null,
-      lastError: null,
-      failedSince: null,
-      failedAttempts: 0,
-      inflight: new Set(),
-      abort: new AbortController(),
-    };
-    // Replay and registration take the ordered path, as a resuming stream's
-    // do, so no event lands between them.
-    const result = await inOrder(async () => {
       const { from, truncated } = parseCursor(params.cursor);
       let skipped = false;
       if (params.cursor !== undefined && params.cursor !== null) {
@@ -1235,10 +1267,13 @@ export const createEventsHub = ({
       }
       hooks.set(id, sub);
       return {
-        resultType: 'complete', id, refreshBefore: refreshBefore(), cursor: watermark(sub), truncated: truncated || skipped,
+        result: {
+          resultType: 'complete', id, refreshBefore: refreshBefore(), cursor: watermark(sub), truncated: truncated || skipped,
+        },
+        opened: true,
       };
     });
-    say(`webhook subscription ${id} open for ${type.name}`);
+    if (opened) say(`webhook subscription ${id} open for ${type.name}`);
     await drainHeld();
     ensurePolling();
     return result;
