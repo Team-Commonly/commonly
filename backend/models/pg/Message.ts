@@ -1,4 +1,5 @@
 import { resolvePgMessageId } from '../../services/pgMessageId';
+import { replyExcerpt } from '../../utils/replyExcerpt';
 interface PgPool {
   query: (sql: string, params?: unknown[]) => Promise<{
     rows: Record<string, unknown>[];
@@ -124,7 +125,8 @@ function formatMessage(raw: MessageRow): FormattedMessage {
     replyTo: msg.reply_msg_id
       ? {
           id: msg.reply_msg_id.toString(),
-          content: (msg.reply_content || '').slice(0, 150),
+          // F734: cut at a word, with an ellipsis, never inside a file marker.
+          content: replyExcerpt(msg.reply_content || ''),
           username: msg.reply_username || 'Unknown',
           userId: msg.reply_user_id || '',
           // A system parent is the platform's, whoever it is stored under (F434).
