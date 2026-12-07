@@ -794,6 +794,18 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       expect(receipt.soloPodsCheckAt).toBeUndefined();
     });
 
+    test('a finished list drops a schedule left on it, so it doesn\'t hold a due slot', async () => {
+      const human = await person();
+      await AccountDeletion.create({
+        _id: human._id, soloPodsDue: true, soloPodIds: [], soloPodsDeletedAt: new Date(),
+        soloPodsCheckAt: new Date(Date.now() - 60 * 1000),
+      });
+
+      await sweepAccountDeletions();
+
+      expect((await AccountDeletion.findById(human._id).lean()).soloPodsCheckAt).toBeUndefined();
+    });
+
     test('marking and closing a pod moves neither its version nor its place in anyone\'s list', async () => {
       const human = await person();
       const workspace = await pod(human, [human]);

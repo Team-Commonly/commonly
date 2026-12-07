@@ -35,7 +35,7 @@ const schema = new Schema<IAccountDeletion>({
   soloPodsCheckAt: { type: Date },
 });
 schema.index({ lastSweptAt: 1, _id: 1 });
-schema.index({ soloPodsCheckAt: 1, _id: 1 }, { sparse: true });
+schema.index({ soloPodsCheckAt: 1, _id: 1 });
 export default mongoose.model<IAccountDeletion>('AccountDeletion', schema);
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 module.exports = exports.default; Object.assign(module.exports, exports);

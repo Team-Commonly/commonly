@@ -131,8 +131,15 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
  * round, and the pass is marked done only when the list is empty.
  */
 const deleteSoloPods = async (userId: string): Promise<void> => {
-  const receipt = await AccountDeletion.findById(userId).select('soloPodsDue soloPodIds soloPodsDeletedAt').lean();
-  if (!receipt?.soloPodsDue || receipt.soloPodsDeletedAt) return;
+  const receipt = await AccountDeletion.findById(userId)
+    .select('soloPodsDue soloPodIds soloPodsDeletedAt soloPodsCheckAt').lean();
+  if (!receipt?.soloPodsDue) return;
+  if (receipt.soloPodsDeletedAt) {
+    // Two passes racing past a wait can leave a schedule on a finished list;
+    // left alone, it would take a due slot on every sweep.
+    if (receipt.soloPodsCheckAt) await AccountDeletion.updateOne({ _id: userId }, { $unset: { soloPodsCheckAt: 1 } });
+    return;
+  }
   let podIds = receipt.soloPodIds;
   // Both writers put the list in the receipt; this only fills one that lacks
   // it, as a backstop.
