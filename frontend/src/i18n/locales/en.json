@@ -3986,6 +3986,7 @@
       "refusedGone": "This agent isn't in {{pod}} anymore, or you aren't, so the pod is off the list.",
       "refusedReinstalled": "This agent was removed from {{pod}}, or removed and added back, while you were saving, so your change wasn't saved. Try again.",
       "saveFailed": "Couldn't save that. Try again.",
+      "changed": "Sharing for {{pod}} changed before your choice arrived, so it wasn't saved. Here's what's saved now.",
       "unconfirmed": "Couldn't confirm what's saved for {{pod}}. Choose again. Off always stops sharing.",
       "loadFailed": "Couldn't load where this agent's work is shared.",
       "retry": "Try again"

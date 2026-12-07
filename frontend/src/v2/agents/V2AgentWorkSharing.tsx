@@ -23,6 +23,8 @@ interface SharedPod {
   mode: WorkMode;
   /** A save whose outcome is unknown and a read that couldn't confirm it: no choice shows as stored. */
   uncertain?: boolean;
+  /** Which consent the list saw. A save sends it back, and one sent against an older version is refused. */
+  version?: string;
 }
 
 const statusOf = (error: unknown): number | undefined => (error as { response?: { status?: number } })?.response?.status;
@@ -37,6 +39,7 @@ const rowsFrom = (data: { pods?: unknown } | undefined): SharedPod[] => (Array.i
     memberCount: Number(pod.memberCount) || 0,
     eligible: pod.eligible === true,
     mode: isMode(pod.mode) ? pod.mode : 'off',
+    ...(typeof pod.version === 'string' ? { version: pod.version } : {}),
   }));
 
 // `refreshKey` changes when the agent's pods may have changed (the page added
@@ -114,19 +117,29 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
   const updateRows = (requested: string, change: (rows: SharedPod[]) => SharedPod[]) => setPods((current) => (
     current && current.identity === requested ? { ...current, rows: change(current.rows) } : current));
 
-  // After a save whose outcome is unknown: this pod's row shows what is
+  // After a save that didn't land as sent: this pod's row shows what is
   // stored now, or goes if the agent is no longer there. Only this row:
-  // another pod's save may land after the read. If the read fails too, the
-  // row shows no choice as stored; Off can still be sent, and anything else
-  // asks first.
-  const reread = async (pod: SharedPod, requested: string) => {
+  // another pod's save may land after the read.
+  //
+  // `unsure` is the version a save went out with when nothing says whether it
+  // landed (a 500, a lost connection). It may still land after this read, so
+  // the read confirms only once the version has moved: the save then either
+  // landed or can't anymore, since the server refuses one sent against an
+  // older version. Until then, and if the read fails, the row shows no choice
+  // as stored. Every choice can still be sent, fenced on that version, so Off
+  // always goes through or says what is stored now; anything but Off asks first.
+  const reread = async (pod: SharedPod, requested: string, mode: WorkMode, unsure?: string) => {
     try {
       const { data } = await axios.get(`${base}?instanceId=${encodeURIComponent(instanceId)}`);
       if (identityRef.current !== requested) return;
       const fresh = rowsFrom(data).find((row) => row.podId === pod.podId);
+      const settled = !unsure || !fresh || (fresh.version !== undefined && fresh.version !== unsure);
       updateRows(requested, (rows) => (fresh
-        ? rows.map((row) => (row.podId === pod.podId ? fresh : row))
+        ? rows.map((row) => (row.podId === pod.podId ? { ...fresh, ...(settled ? {} : { uncertain: true }) } : row))
         : rows.filter((row) => row.podId !== pod.podId)));
+      if (!settled) setError(t('agentSettings.workSharing.unconfirmed', { pod: pod.podName }));
+      // It landed after all (or the same choice did): nothing failed.
+      else if (unsure && fresh?.mode === mode) setError(null);
     } catch {
       if (identityRef.current !== requested) return;
       updateRows(requested, (rows) => rows.map((row) => (row.podId === pod.podId ? { ...row, uncertain: true } : row)));
@@ -155,20 +168,32 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
     savedAt.current.set(pod.podId, saveCount.current);
     setBusyPods([...busyRef.current]);
     setError(null);
+    const sent = pod.version;
     try {
-      const { data } = await axios.put(`${base}/pods/${encodeURIComponent(pod.podId)}`, { mode, instanceId });
+      const { data } = await axios.put(`${base}/pods/${encodeURIComponent(pod.podId)}`, {
+        mode, instanceId, ...(sent ? { expectedVersion: sent } : {}),
+      });
       if (identityRef.current !== requested) return;
       const saved = isMode(data?.mode) ? data.mode : mode;
       // The answer says whether the pod can still see work, which may have
       // changed since the list was read.
       const eligible = typeof data?.eligible === 'boolean' ? { eligible: data.eligible as boolean } : {};
+      const version = typeof data?.version === 'string' ? { version: data.version as string } : {};
       updateRows(requested, (rows) => rows.map((row) => (row.podId === pod.podId
-        ? { ...row, mode: saved, uncertain: false, ...eligible } : row)));
+        ? { ...row, mode: saved, uncertain: false, ...eligible, ...version } : row)));
     } catch (requestError) {
       if (identityRef.current !== requested) return;
       const status = statusOf(requestError);
       const code = codeOf(requestError);
-      if (status === 409 && code === 'work_sharing_pod_not_private') {
+      const body = (requestError as { response?: { data?: { mode?: unknown; version?: unknown } } })?.response?.data;
+      if (status === 409 && code === 'work_sharing_changed' && isMode(body?.mode) && typeof body?.version === 'string') {
+        // Another choice landed first (or a reinstall turned it off), so this
+        // one was refused as late. The answer says what is stored now.
+        const now = { mode: body.mode as WorkMode, version: body.version as string };
+        updateRows(requested, (rows) => rows.map((row) => (row.podId === pod.podId
+          ? { ...row, ...now, uncertain: false } : row)));
+        setError(t('agentSettings.workSharing.changed', { pod: pod.podName }));
+      } else if (status === 409 && code === 'work_sharing_pod_not_private') {
         // Refused before anything was stored. The pod stopped being private
         // and invite-only: only Off is left, so a retry can't run into the
         // same refusal.
@@ -184,11 +209,13 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
         // Nothing here says what is stored now. A reinstall during the save
         // (409) stored nothing but reset the choice to Off; a 500 can come
         // after the choice was stored (its cleanup failed); a lost connection
-        // says nothing at all. So the row is read again.
-        setError(status === 409 && code === 'work_sharing_install_changed'
+        // says nothing at all, and the save may still land. So the row is read
+        // again, and only the reinstall's answer is final.
+        const reinstalled = status === 409 && code === 'work_sharing_install_changed';
+        setError(reinstalled
           ? t('agentSettings.workSharing.refusedReinstalled', { pod: pod.podName })
           : t('agentSettings.workSharing.saveFailed'));
-        await reread(pod, requested);
+        await reread(pod, requested, mode, reinstalled ? undefined : sent || 'unknown');
       }
     } finally {
       if (identityRef.current === requested) {

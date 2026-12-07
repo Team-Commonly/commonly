@@ -250,28 +250,122 @@ describe('where the agent is working, shared per pod', () => {
   });
 
   // The server stores the choice before its cleanup, so a 500 can follow a
-  // save that landed. The row shows what a second read says is stored.
+  // save that landed. A second read whose version moved shows what is stored,
+  // and a choice that landed after all isn't a failure.
   it('a failed save reads the pod again, and shows a choice that was stored anyway', async () => {
+    client.get.mockResolvedValue({ data: { pods: [{ ...POD, version: '0.1' }, PUBLIC_POD] } });
     client.put.mockRejectedValue(refusal(500, 'work_sharing_unavailable'));
     renderSharing();
     const row = await rowFor('Launch');
-    client.get.mockResolvedValue({ data: { pods: [{ ...POD, mode: 'branch' }, PUBLIC_POD] } });
+    client.get.mockResolvedValue({ data: { pods: [{ ...POD, mode: 'branch', version: '0.2' }, PUBLIC_POD] } });
     await turnOnBranch(row);
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.saveFailed'));
     await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
     expect(client.get).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('a save lost on the way back reads the pod again too', async () => {
+  it('a save lost on the way back reads the pod again too, and one whose version moved is settled', async () => {
+    client.get.mockResolvedValue({ data: { pods: [{ ...POD, version: '0.1' }, PUBLIC_POD] } });
     client.put.mockRejectedValue(new Error('Network Error'));
     renderSharing();
     const row = await rowFor('Launch');
-    client.get.mockResolvedValue({ data: { pods: [{ ...POD, mode: 'branch' }, PUBLIC_POD] } });
+    // Another choice landed first: the row shows it, and says this one failed.
+    client.get.mockResolvedValue({ data: { pods: [{ ...POD, mode: 'files', version: '0.2' }, PUBLIC_POD] } });
     await turnOnBranch(row);
 
-    await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
+    await waitFor(() => expect(choice(row, 'Branch and files')).toBeChecked());
     expect(client.get).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.saveFailed'));
+  });
+
+  // A save lost on the network may still land after the second read. The
+  // list's version, sent with each save, is how the page knows.
+  describe('the version a save is sent against', () => {
+    const pods = (pod: Record<string, unknown>) => ({ data: { pods: [{ ...POD, ...pod }, PUBLIC_POD] } });
+    const url = '/api/registry/agents/codex/work-sharing/pods/pod-1';
+
+    it('a save sends the version the list gave, and the next save sends the one it answered', async () => {
+      client.get.mockResolvedValue(pods({ version: '3.7' }));
+      client.put.mockResolvedValueOnce({ data: { ...POD, mode: 'branch', version: '3.8' } });
+      renderSharing();
+      const row = await rowFor('Launch');
+      await turnOnBranch(row);
+      await waitFor(() => expect(client.put).toHaveBeenCalledWith(url, { mode: 'branch', instanceId: 'laptop', expectedVersion: '3.7' }));
+      await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
+
+      fireEvent.click(choice(row, 'Off'));
+      await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(url, { mode: 'off', instanceId: 'laptop', expectedVersion: '3.8' }));
+    });
+
+    it('a lost save whose second read is at the same version shows no choice as stored; Off still goes, on that version', async () => {
+      client.get.mockResolvedValue(pods({ version: '1.4' }));
+      client.put.mockRejectedValueOnce(new Error('Network Error'));
+      renderSharing();
+      const row = await rowFor('Launch');
+      await turnOnBranch(row);
+
+      await waitFor(() => expect(choice(row, 'Off')).not.toBeChecked());
+      expect(choice(row, 'Branch only')).not.toBeChecked();
+      expect(screen.getByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.unconfirmed', { pod: 'Launch' }));
+      expect(client.get).toHaveBeenCalledTimes(2);
+
+      // The read said Off, but the lost save may land: Off is sent anyway, with
+      // no question, so it either stands or says what landed.
+      client.put.mockResolvedValueOnce({ data: { ...POD, mode: 'off', version: '1.5' } });
+      fireEvent.click(choice(row, 'Off'));
+      await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(url, { mode: 'off', instanceId: 'laptop', expectedVersion: '1.4' }));
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      await waitFor(() => expect(choice(row, 'Off')).toBeChecked());
+    });
+
+    it('the lost save landing after the read: Off is refused as late and the row shows what landed, then Off goes on the new version', async () => {
+      client.get.mockResolvedValue(pods({ version: '1.4' }));
+      client.put.mockRejectedValueOnce(new Error('Network Error'));
+      renderSharing();
+      const row = await rowFor('Launch');
+      await turnOnBranch(row);
+      await waitFor(() => expect(choice(row, 'Off')).not.toBeChecked());
+
+      client.put.mockRejectedValueOnce(Object.assign(new Error('refused'), {
+        response: { status: 409, data: { code: 'work_sharing_changed', mode: 'branch', version: '1.5' } },
+      }));
+      fireEvent.click(choice(row, 'Off'));
+      await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
+      expect(screen.getByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.changed', { pod: 'Launch' }));
+      expect(client.get).toHaveBeenCalledTimes(2);
+
+      client.put.mockResolvedValueOnce({ data: { ...POD, mode: 'off', version: '1.6' } });
+      fireEvent.click(choice(row, 'Off'));
+      await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(url, { mode: 'off', instanceId: 'laptop', expectedVersion: '1.5' }));
+      await waitFor(() => expect(choice(row, 'Off')).toBeChecked());
+    });
+
+    // A server from before versions (the backend rolls separately) gives
+    // none, so nothing can show the lost save is settled.
+    it('a lost save against a server that gives no version shows no choice as stored', async () => {
+      client.put.mockRejectedValueOnce(new Error('Network Error'));
+      renderSharing();
+      const row = await rowFor('Launch');
+      await turnOnBranch(row);
+
+      await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(choice(row, 'Off')).not.toBeChecked());
+      expect(screen.getByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.unconfirmed', { pod: 'Launch' }));
+      expect(client.put).toHaveBeenCalledWith(url, { mode: 'branch', instanceId: 'laptop' });
+    });
+
+    it('a reinstall\'s refusal is final: the second read shows Off even at the same version', async () => {
+      client.get.mockResolvedValue(pods({ mode: 'branch', version: '2.3' }));
+      client.put.mockRejectedValueOnce(refusal(409, 'work_sharing_install_changed'));
+      renderSharing();
+      const row = await rowFor('Launch');
+      client.get.mockResolvedValue(pods({ mode: 'off', version: '2.3' }));
+      fireEvent.click(choice(row, 'Off'));
+
+      await waitFor(() => expect(choice(row, 'Off')).toBeChecked());
+      expect(screen.getByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.refusedReinstalled', { pod: 'Launch' }));
+    });
   });
 
   it('a saved answer says whether the pod can still see work', async () => {
@@ -297,14 +391,16 @@ describe('where the agent is working, shared per pod', () => {
   });
 
   it('a 409 the shell doesn\'t know reads as a failed save, reads the pod again and leaves it open', async () => {
+    client.get.mockResolvedValue({ data: { pods: [{ ...POD, version: '0.4' }, PUBLIC_POD] } });
     client.put.mockRejectedValue(refusal(409));
     renderSharing();
     const row = await rowFor('Launch');
     await turnOnBranch(row);
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.saveFailed'));
+    // Its outcome is unknown and the version didn't move: no choice shows as stored.
+    expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.unconfirmed', { pod: 'Launch' }));
     await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
-    expect(choice(row, 'Off')).toBeChecked();
+    expect(choice(row, 'Off')).not.toBeChecked();
     expect(choice(row, 'Branch only')).not.toBeDisabled();
   });
 

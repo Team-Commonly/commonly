@@ -474,10 +474,18 @@ for a malformed one). What it settles:
   409 for a pod that isn't private is refused before anything is stored, so the mode chosen earlier
   stays stored (the read hides the work while the pod is public), and the control offers only Off,
   which withdraws it.
-- A save whose outcome is unknown (the 409 for a reinstall, a 5xx, a lost connection) reads the
-  pod's row again. If that read fails too, the row shows no choice as stored: Off can still be sent,
-  and anything else asks first, as if from Off. A successful save takes the pod's eligibility from
-  the answer.
+- The owner's list gives each pod a `version`: the install's generation and the consent's revision.
+  A save sends it back as `expectedVersion`, and one sent against an older version stores nothing:
+  409 `work_sharing_changed` with the mode and version stored now. The write is fenced on the
+  revision as well, so a save that lands between the check and the write is caught too. A save lost
+  on the network can therefore never land after a newer choice or a reinstall. A client that sends
+  no version is served as before.
+- A save refused for a reinstall reads the pod's row again and shows it. A save whose outcome is
+  unknown (a 5xx, a lost connection, a code the shell doesn't know) may still land, so the second
+  read settles it only once the version has moved. Until then, or if the read fails, the row shows
+  no choice as stored. Every choice can still be sent, fenced on that version, so Off either stands
+  or comes back changed with what landed; anything but Off asks first, as if from Off. A successful
+  save takes the pod's eligibility and version from the answer.
 - A consent write emits `agentWorkChanged` (the pod id only) to the pod's room, and the thread reads
   the agent states again at once. Only the latest read applies, and a failed read drops the work
   records it can't vouch for, keeping the agents. With no new read, the inspector drops a record 20
