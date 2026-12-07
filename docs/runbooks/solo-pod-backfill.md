@@ -99,18 +99,21 @@ isn't in the copy. The server writes them itself, and none holds anyone's
 words.
 
 The Mongo side covers the pod and its messages, posts, summaries, assets,
-integrations, installs, profiles, links, decisions, attention rows, tasks,
+uploads' records (`File`), integrations, installs, profiles, links, decisions, attention rows, tasks,
 announcements, agent events and runs, approvals, and first-message and silence
 marks. The Postgres side covers the pod, its members, messages, reactions,
 hand-backs and message claims. Settings that can hold a credential are left
 out of the copy: an integration's config and ingest tokens, and an install's
 config and runtime tokens. The rest is copied as stored. That includes message
 text, agent event payloads and approval details, so treat the directory as
-private pod content. Files kept in the object store (a link's QR image, for
-one) aren't in it; only their records are. Keep it with the ops record until
-the lead says it can go, somewhere a reboot doesn't wipe and never in a
-repository. There is no restore script. Each file is JSON (ids and dates as
-strings), enough to rebuild a pod by hand if one was deleted wrongly.
+private pod content. Bytes kept in the object store aren't in it, only
+their records: a person's uploads (which F726 deletes with the pod) and a
+link's QR image. An older upload that kept its bytes in its record has them
+in the copy. Keep it with the ops record until the lead says it can go,
+somewhere a reboot doesn't wipe and never in a repository. There is no
+restore script. Each file is JSON (ids and dates as strings), enough to
+rebuild a pod's rows by hand if one was deleted wrongly; its uploads' bytes
+can't come back.
 
 Each pod logs one line:
 

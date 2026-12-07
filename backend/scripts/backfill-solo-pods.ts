@@ -44,6 +44,7 @@ const MODELS: Record<string, () => any> = { // eslint-disable-line @typescript-e
   Post: () => require('../models/Post'),
   Summary: () => require('../models/Summary'),
   PodAsset: () => require('../models/PodAsset'),
+  File: () => require('../models/File'),
   Integration: () => require('../models/Integration'),
   AgentRegistry: () => require('../models/AgentRegistry'),
   AgentProfile: () => require('../models/AgentProfile'),
@@ -227,6 +228,10 @@ const MONGO_EXPORTS: { model: string; filter: (podId: string) => Record<string, 
   { model: 'Post', filter: (podId) => ({ podId }) },
   { model: 'Summary', filter: (podId) => ({ podId }) },
   { model: 'PodAsset', filter: (podId) => ({ podId }) },
+  // An upload's record (F726 deletes it, and its bytes, with the pod). An
+  // older upload that kept its bytes in the record keeps them in the copy; the
+  // object store's bytes aren't copied.
+  { model: 'File', filter: (podId) => ({ podId }) },
   { model: 'Integration', filter: (podId) => ({ podId }), select: '-config -ingestTokens' },
   { model: 'AgentInstallation', filter: (podId) => ({ podId }), select: '-config -runtimeTokens' },
   { model: 'AgentProfile', filter: (podId) => ({ podId }) },

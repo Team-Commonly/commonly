@@ -26,6 +26,7 @@ const Task = require('../../models/Task');
 const Integration = require('../../models/Integration');
 const Announcement = require('../../models/Announcement');
 const PodAsset = require('../../models/PodAsset');
+const File = require('../../models/File');
 const AgentMemory = require('../../models/AgentMemory');
 const AccountDeletion = require('../../models/AccountDeletion');
 const { AgentInstallation } = require('../../models/AgentRegistry');
@@ -515,6 +516,12 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
         config: { webhookSecret: 'live-webhook-secret' },
         runtimeTokens: [{ tokenHash: 'live-rt-hash' }],
       });
+      // An upload, which the delete removes with the pod (F726): its record is
+      // in the copy, the bytes an older one kept in its record included.
+      await File.collection.insertOne({
+        fileName: `backfill-${workspace._id}.txt`, originalName: 'notes.txt', contentType: 'text/plain',
+        size: 5, data: Buffer.from('notes'), uploadedBy: ada._id, podId: workspace._id, createdAt: new Date(),
+      });
       jest.spyOn(console, 'log').mockImplementation(() => {});
 
       const report = await runBackfill({ apply: true, planPath, backupDir });
@@ -536,6 +543,9 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       expect(body.mongo.Integration).toHaveLength(1);
       expect(body.mongo.Announcement).toHaveLength(1);
       expect(body.mongo.AgentInstallation).toHaveLength(1);
+      expect(body.mongo.File.map((row) => row.originalName)).toEqual(['notes.txt']);
+      expect(Buffer.from(body.mongo.File[0].data, 'base64').toString()).toBe('notes');
+      expect(await File.countDocuments({ podId: workspace._id })).toBe(0);
       ['live-secret-bot-token', 'live-ingest-hash', 'live-webhook-secret', 'live-rt-hash']
         .forEach((secret) => expect(copy.text).not.toContain(secret));
     });
