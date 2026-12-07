@@ -4927,6 +4927,8 @@ const handBackAuthor = (req: any, podId: string) => {
     instanceId: String(installation.instanceId || 'default').toLowerCase(),
     displayName: installation.displayName,
     installationConfig: installation.config || null,
+    // F731: a public seat's turn its owner didn't wake must say who asked.
+    publicTurn: memoryWriteOwnerOnly(req.agentCredential),
   };
 };
 const handBackPodScope = (req: any) => (podId: string): boolean => (

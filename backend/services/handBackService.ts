@@ -181,6 +181,9 @@ interface Author {
   instanceId: string;
   displayName?: string;
   installationConfig?: Record<string, unknown> | null;
+  // F731: a public seat's turn that its owner didn't wake (F145's marker on
+  // the spawn credential). A stranger may have steered it.
+  publicTurn?: boolean;
 }
 
 /** ADR-037 §4: both owner sources, each kept only when it names a person. */
@@ -363,6 +366,14 @@ export const sendPlan = async (input: {
     if (!task) fail('No task with that id in this pod', 400, 'task_not_found');
   }
   const requester = await resolveRequester({ author, podId, sourceMessageId, task, owners });
+  // F731: a plan that names nobody who asked falls back to the owner as its
+  // requester, which leaves every other person, the stranger who steered a
+  // public seat included, free to review it. On a public turn the owner didn't
+  // wake, the plan must name who asked: the message, or a person's task.
+  if (author.publicTurn && requester.provenance === 'owner') {
+    fail('On a public seat a plan must name who asked: pass asked.sourceMessageId, '
+      + 'the message that asked for this work', 400, 'source_required');
+  }
   let next: HandBackRecord['next'] = null;
   if (nextInput) {
     const installed = await AgentInstallation.findOne({
