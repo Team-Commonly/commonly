@@ -93,6 +93,13 @@ const V2Layout: React.FC<V2LayoutProps> = ({ selectionMode = 'auto' }) => {
   // page. There is no drawer. `phone` tracks the viewport so `/v2` renders the
   // list instead of redirecting into the last pod.
   const [phone, setPhone] = useState<boolean>(() => isPhoneViewport());
+  // ADR-038 (F657): the thread's latest agent-states read, kept with its pod so
+  // the inspector never shows one pod's rows under another.
+  const [agentStates, setAgentStates] = useState<{ podId: string; rows: unknown[] } | null>(null);
+  const onAgentStates = useCallback((podId: string, rows: unknown[]) => setAgentStates({ podId, rows }), []);
+  // When the inspector first showed each work report (ADR-038). Kept here, with
+  // the rows, because the inspector unmounts while it's hidden.
+  const workFirstSeen = useRef(new Map<string, number>());
   // A desktop preference must not leak into the phone sheet. This initializer
   // prevents its first rendered frame from flashing open; the media listener
   // below handles later viewport changes. On phones the sheet opens only
@@ -265,6 +272,7 @@ const V2Layout: React.FC<V2LayoutProps> = ({ selectionMode = 'auto' }) => {
         onOpenFile={openFile}
         onBack={phone ? backToPods : undefined}
         onDecisionSettled={notifyAttentionChanged}
+        onAgentStates={onAgentStates}
       />
       <V2MobileTabs needsYouCount={attention.count ?? 0} />
       {selectedPodId && !inspectorCollapsed && (
@@ -283,6 +291,8 @@ const V2Layout: React.FC<V2LayoutProps> = ({ selectionMode = 'auto' }) => {
             attentionCount={attention.count === null ? null : (attention.countByPod[selectedPodId] || 0)}
             onClose={toggleInspector}
             onOpenInvite={inviteEnabled ? () => openInvite() : undefined}
+            agentStates={agentStates?.podId === selectedPodId ? agentStates.rows : undefined}
+            workFirstSeen={workFirstSeen}
           />
         </>
       )}

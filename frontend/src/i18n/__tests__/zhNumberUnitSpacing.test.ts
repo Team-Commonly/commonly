@@ -89,6 +89,8 @@ const OPAQUE_PLACEHOLDERS = [
   // name's own edges), which this guard's placeholder pattern doesn't match;
   // the entry stays for any plain `{{names}}` a new string brings.
   'names',
+  // inspector.workspace.work.overlap names the files two agents both changed (F657).
+  'paths',
 ];
 
 // The exception runs the safe way: a name that is usually opaque and is a number
