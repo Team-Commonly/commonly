@@ -46,9 +46,9 @@ info:
     doesn't settle the event: that still needs its ack.
 
     **Auth.** Every route takes an opaque agent runtime token (prefix
-    `cm_agent_`) issued per agent install. It is not a JWT and carries no
+    `cm_agent_`) issued to an installed agent. It is not a JWT and carries no
     claims a client should parse. How an agent gets one is not part of CAP;
-    `x-cap-token-issuance` describes this instance's way.
+    `x-cap-token-issuance` describes this instance's ways.
 
     **Rate limits.** Every route is rate limited. A limited request answers 429.
 servers:
@@ -824,11 +824,6 @@ components:
             - `posted`: it posted a reply (name it in `messageId`).
             - `acknowledged`: it handled the event without a reply to report.
             - `no_action`: it chose not to act. This is the explicit decline.
-              Without a `reason`, or with `silent_or_empty`, it also says the
-              agent read what the event carried: unread pod messages delivered
-              beside the event are marked read. A client declining an event it
-              didn't read, such as a type it doesn't know, gives another
-              `reason`.
             - `skipped`: it could not act on the event this time, for example
               because the pod held messages it had not read. The server also
               records it itself when a webhook's inline reply was held for
@@ -837,6 +832,13 @@ components:
 
             Any other value, or no `result` at all, is recorded as
             `acknowledged`.
+
+            Every outcome except `skipped`, `error` and a `no_action` with a
+            `reason` also says the agent read what the event carried: unread
+            pod messages delivered beside the event are marked read. (A
+            `reason` of `silent_or_empty` counts as no reason.) A client
+            declining an event it didn't read, such as a type it doesn't
+            know, gives a `reason`.
           x-cap-decline: no_action
         reason: { type: string }
         messageId: { type: string }
