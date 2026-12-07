@@ -14,7 +14,7 @@
  * failure answers nobody, and each caller keeps its old behaviour.
  */
 import mongoose from 'mongoose';
-import { IDENTITY_COLLATION, OLDEST_FIRST } from './agentInstallationIdentity';
+import { IDENTITY_COLLATION, OLDEST_FIRST, installationIdentityFilter } from './agentInstallationIdentity';
 
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const User = require('../models/User');
@@ -85,13 +85,19 @@ export const resolveAgentOwnersOrThrow = async (input: OwnerLookup): Promise<Age
   }
   const key = installKey(agent, { agentName: input.agentName, instanceId: input.instanceId });
   if (!podId || !key) return { ...NOBODY };
-  // The row the caller named, exactly. Failing that, one that differs only by
-  // case: an asker's instance reaches here lowercased, and a legacy row can be
-  // stored mixed case ('ReviewSeat'). The unique index is case-sensitive, so
-  // both spellings can be live in one pod, and every reader takes the oldest.
-  const live = { podId, agentName: key.agentName, instanceId: key.instanceId, status: LIVE_INSTALL };
-  const installation = (await AgentInstallation.findOne(live).select('installedBy').lean()
-    || await AgentInstallation.findOne(live).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST)
+  // The row the caller named, exactly. Failing that, the identity's rows the
+  // way every other reader matches them (rowInPod, the mention map): case
+  // apart, since an asker's instance reaches here lowercased and a legacy row
+  // can be stored mixed case ('ReviewSeat'), and with the default instance
+  // also matching a row from before instance ids were stored (missing or
+  // null). The unique index is case-sensitive, so several spellings can be
+  // live in one pod, and every reader takes the oldest.
+  const exact = { podId, agentName: key.agentName, instanceId: key.instanceId, status: LIVE_INSTALL };
+  const identity = {
+    podId, status: LIVE_INSTALL, ...installationIdentityFilter(key.agentName, key.instanceId.toLowerCase()),
+  };
+  const installation = (await AgentInstallation.findOne(exact).select('installedBy').lean()
+    || await AgentInstallation.findOne(identity).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST)
       .select('installedBy').lean()) as { installedBy?: unknown } | null;
   const installedBy = idOf(installation?.installedBy);
   const ownerUserId = idOf(agent?.botMetadata?.ownerUserId);

@@ -399,6 +399,29 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       expect((await choose(alice, asked.body.decisionId)).status).toBe(200);
     });
 
+    // A row from before instance ids were stored has none, or null. Every
+    // other reader (loadPodMentionMap, rowInPod) takes it as the default
+    // instance, so the owner lookup must too, or the card names no owner.
+    test.each([
+      ['no instance at all', {}],
+      ['a null instance', { instanceId: null }],
+    ])('a work agent whose install row has %s: its installer is still refused', async (_why, instance) => {
+      const { alice, bob, carol, claude, pod } = await teamPod();
+      const codex = await agent('codex');
+      await Pod.updateOne({ _id: pod._id }, { $push: { members: codex.bot._id } });
+      await AgentInstallation.collection.insertOne({
+        agentName: 'codex', podId: pod._id, installedBy: bob._id, version: '1.0.0', status: 'active',
+        createdAt: new Date(), ...instance,
+      });
+      const asked = await ask(claude, pod, { workOf: '@codex' });
+      expect(asked.status).toBe(201);
+      const card = await DecisionRequest.findById(asked.body.decisionId).lean();
+      expect(String(card.owners.installedBy)).toBe(String(bob._id));
+      expect(await rowsFor(asked.body.decisionId)).toEqual(sorted(alice, carol));
+      expect((await choose(bob, asked.body.decisionId)).body.code).toBe('owner_cannot_rule');
+      expect((await choose(alice, asked.body.decisionId)).status).toBe(200);
+    });
+
     test('an asker on a mixed-case instance naming itself is the asker: its own installer is refused', async () => {
       const alice = await person('alice');
       const bob = await person('bob');

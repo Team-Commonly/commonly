@@ -442,10 +442,13 @@ describe('commonly_request_decision', () => {
     const tool = byName.commonly_request_decision;
     expect(tool.inputSchema.properties.workOf).toEqual({ type: 'string' });
     expect(tool.inputSchema.required).not.toContain('workOf');
-    expect(tool.description).toContain("that agent's owner cannot rule it, and yours can");
+    expect(tool.description).toContain("that agent's owners cannot rule it");
+    // The asker's owner rules only when they don't also own the work agent.
+    expect(tool.description).toContain("Your owner may rule it only when they don't also own that agent");
+    expect(tool.description).toContain("naming any of that agent's owners in `deciderUserIds` is refused (`decider_is_owner`)");
     expect(tool.description).toContain('work_agent_not_found');
     // The close belongs to the work agent's owner on such a card, not the asker's.
-    expect(tool.description).toContain("on a `workOf` card, the owner of the agent whose work it is can close it, and yours can't");
+    expect(tool.description).toContain('on a `workOf` card, the owner of the agent whose work it is can close it; being your owner alone does not permit closure');
   });
 
   it('declares deciderUserIds as 1 to 5 member ids read from commonly_get_context', () => {
