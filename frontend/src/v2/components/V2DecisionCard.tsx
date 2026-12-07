@@ -527,9 +527,11 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled }) =>
           reader's open/closed choice holds. */}
       {ruling && (
         <p className="v2-decision-card__settled" role="status">
+          {/* Never undefined: a formatted placeholder (zh `{{by, gap}}`) prints itself raw
+              when its value is undefined, where a plain one printed nothing. */}
           {ruling.reason
-            ? t('activity.decision.ruledWithReason', { by: ruling.byName || ruling.by, value: ruling.value, reason: ruling.reason })
-            : t('activity.decision.ruled', { by: ruling.byName || ruling.by, value: ruling.value })}
+            ? t('activity.decision.ruledWithReason', { by: ruling.byName || ruling.by || '', value: ruling.value, reason: ruling.reason })
+            : t('activity.decision.ruled', { by: ruling.byName || ruling.by || '', value: ruling.value })}
         </p>
       )}
       {!ruling && closed && <p className="v2-decision-card__settled" role="status">{t('activity.decision.closed')}</p>}

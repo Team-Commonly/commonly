@@ -153,6 +153,30 @@ describe('V2DecisionCard', () => {
     }
   });
 
+  // F723: the zh ruled line formats its name, and i18next prints a formatted
+  // placeholder raw when its value is undefined. A ruling with no name reads
+  // without one, never as template text.
+  test('in Chinese, a ruling with no name reads without one, not as a placeholder', async () => {
+    await i18n.changeLanguage('zh-CN');
+    try {
+      const { unmount } = render(<V2DecisionCard decision={{ ...handBackCard, ruling: { value: 'Accept' } }} />);
+      expect(screen.getByText(/已裁定/).textContent).toMatch(/^已裁定：Accept$/);
+      expect(document.body.textContent).not.toContain('{{');
+      unmount();
+      // The line with a reason is a template of its own.
+      const { unmount: unmountReason } = render(
+        <V2DecisionCard decision={{ ...handBackCard, ruling: { value: 'Accept', reason: '可以' } }} />,
+      );
+      expect(screen.getByText(/已裁定/).textContent).toMatch(/^已裁定：Accept。可以$/);
+      expect(document.body.textContent).not.toContain('{{');
+      unmountReason();
+      render(<V2DecisionCard decision={{ ...handBackCard, ruling: { value: 'Accept', byName: '周屿', reason: '可以' } }} />);
+      expect(screen.getByText(/已裁定/).textContent).toMatch(/^周屿已裁定：Accept。可以$/);
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+
   // F711: a card the server already closed, read back from history, opens closed.
   test('a card the server closed opens closed, with nothing to rule', () => {
     const { unmount } = render(<V2DecisionCard decision={{ ...decision, status: 'closed' as const }} />);
