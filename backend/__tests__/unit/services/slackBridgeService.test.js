@@ -284,6 +284,41 @@ describe('Slack installable bridge', () => {
     expect(api.postMessage).toHaveBeenCalledWith('D1', said);
   });
 
+  // Best effort: a refusal that doesn't send is logged with where and when,
+  // never the message text.
+  test.each([
+    ['Slack refuses it', (api) => api.postMessage.mockResolvedValue({ ok: false, error: 'channel_not_found' }), 'channel_not_found'],
+    ['the send throws', (api) => api.postMessage.mockRejectedValue(new Error('socket hang up')), 'socket hang up'],
+  ])('a refusal that does not send (%s) logs the channel and timestamp, not the text', async (_case, fail, reason) => {
+    Pod.findById.mockReturnValue(podWithMembers('Alpha'));
+    User.findById.mockReturnValue({
+      select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue({ username: 'sam' }) }),
+    });
+    const api = { postMessage: jest.fn() };
+    fail(api);
+    SlackApi.mockImplementation(() => api);
+    // eslint-disable-next-line global-require
+    const fence = require('../../../services/podWriteFence');
+    fence.refuseIfPodClosed.mockRejectedValueOnce(new fence.PodClosedError(false));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const result = await relaySlackMessageToPod({
+      integration: {
+        ...integration, scope: 'user',
+        config: { ...integration.config, linkedUserId: 'user-1', slackUserId: 'U1', gates: {} },
+      },
+      event: { text: 'my private plans', user: 'U1', ts: '171234.5678' },
+    });
+
+    expect(result).toEqual({ relayed: false });
+    const lines = warn.mock.calls.map((call) => call.join(' ')).filter((line) => line.includes('pod-closed reply not sent'));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('channel=D1 ts=171234.5678');
+    expect(lines[0]).toContain(reason);
+    expect(lines[0]).not.toContain('my private plans');
+    warn.mockRestore();
+  });
+
   test('a plain DM from a Slack user other than the bound one writes nothing (F131 review)', async () => {
     Pod.findById.mockReturnValue(podWithMembers('Alpha'));
     PGMessage.create.mockResolvedValue({ id: 'pg-1' });

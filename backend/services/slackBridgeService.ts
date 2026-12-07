@@ -186,16 +186,26 @@ const podClosedReply = (gone: boolean): string => (gone
   ? 'This pod no longer exists, so your message wasn\'t posted.'
   : 'This pod is being deleted, so your message wasn\'t posted.');
 
-const replyPodClosed = async (integration: SlackIntegrationDoc, gone: boolean): Promise<void> => {
+// Best effort, like the bridge's other refusals; a send that fails is logged
+// with where and when, never the message text (F727 tracks retry).
+const replyPodClosed = async (integration: SlackIntegrationDoc, gone: boolean, eventTs?: string): Promise<void> => {
   const chatId = integration.config?.chatId;
   const botTokenRef = integration.config?.botTokenRef;
-  if (!chatId || !botTokenRef) return;
+  const where = `channel=${String(chatId || '').replace(/[^a-zA-Z0-9_-]/g, '')} `
+    + `ts=${String(eventTs || '').replace(/[^0-9.]/g, '')}`;
+  if (!chatId || !botTokenRef) {
+    console.warn(`[slack-bridge] pod-closed reply not sent ${where}: no bound chat`);
+    return;
+  }
   try {
     const token = await connectorSecrets.get(String(botTokenRef));
     const sent = await new SlackApi(token).postMessage(String(chatId), podClosedReply(gone));
+    if (!sent?.ok) {
+      console.warn(`[slack-bridge] pod-closed reply not sent ${where}: ${String(sent?.error || 'unknown error')}`);
+    }
     await deliveryFailures.noteBoundChatDeliveryFailure(integration, chatId, sent);
   } catch (error) {
-    console.warn('[slack-bridge] could not send pod-closed reply:', (error as Error).message);
+    console.warn(`[slack-bridge] pod-closed reply not sent ${where}:`, (error as Error).message);
   }
 };
 
@@ -497,7 +507,7 @@ export const relaySlackMessageToPod = async (opts: {
     if (!(error instanceof PodClosedError)) throw error;
     // Nothing was stored. The event finishes as handled, so a Slack retry of
     // it is deduplicated and the chat hears this once.
-    await replyPodClosed(integration, error.code === 'pod_gone');
+    await replyPodClosed(integration, error.code === 'pod_gone', event.ts);
     return { relayed: false };
   }
   // Slack's notice is best effort. A slow Slack API must not hold the inbound
