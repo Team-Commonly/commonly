@@ -251,6 +251,16 @@ describe('/api/hosted', () => {
     expect(mockMarkByoOpened).not.toHaveBeenCalled();
   });
 
+  it('a bot account, or a session whose user is gone, records no visit', async () => {
+    mockUserFindById.mockImplementation(() => userRead({ _id: 'owner-1', isBot: true, preferences: { usageEvents: true } }));
+    await request(app).get('/api/hosted/availability').set('CF-IPCountry', 'US');
+    mockUserFindById.mockImplementation(() => userRead(null));
+    const res = await request(app).get('/api/hosted/availability').set('CF-IPCountry', 'US');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(res.status).toBe(200);
+    expect(mockMarkByoOpened).not.toHaveBeenCalled();
+  });
+
   it('a switch left unset where it starts on records the visit', async () => {
     mockUserFindById.mockImplementation(() => userRead({ _id: 'owner-1', preferences: {} }));
     await request(app).get('/api/hosted/availability').set('CF-IPCountry', 'US');

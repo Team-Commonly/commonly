@@ -9,7 +9,8 @@ Commands, keys, names, and clipboard contents are never sent.
 The steps the browser sends are usage data. They follow the same gate as
 `POST /api/stats/ui-event` (`services/usageEvents.ts` `usageAllowed`): the
 person's `preferences.usageEvents`, Do Not Track, Global Privacy Control, and
-off by default in the EU, the EEA and the UK. With the gate closed, or when the
+off by default in the EU, the EEA and the UK, and wherever the country is
+unknown (no `CF-IPCountry`, `XX`, or Tor's `T1`). With the gate closed, or when the
 setting can't be read, `/byo-step` answers `200 {ok: true}` as usual and writes
 nothing: no `byo_telemetry` row, no shown, copy or setup mark on the User row,
 and no `welcomeShownAt`. `byoOpenedAt` and `byoOpenedOs`, which the

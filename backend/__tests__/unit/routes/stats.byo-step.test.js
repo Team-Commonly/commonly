@@ -131,6 +131,21 @@ describe('POST /api/stats/byo-step', () => {
       await request(app).post('/api/stats/byo-step').send({ step: 'page-viewed' });
       nothingKept();
     });
+
+    it('a session whose user is gone keeps nothing and answers the same', async () => {
+      mockUserFindById.mockImplementation(() => userRead(null));
+      const res = await request(app).post('/api/stats/byo-step').send({ step: 'page-viewed' });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ ok: true });
+      nothingKept();
+    });
+
+    it('an unset switch where usage data starts on records the step', async () => {
+      mockUserFindById.mockImplementation(() => userRead({ preferences: {} }));
+      await request(app).post('/api/stats/byo-step').set('CF-IPCountry', 'US').send({ step: 'byo-offer-shown' });
+      expect(mockMarkSurface.mock.calls).toEqual([['human-1', 'byoOfferShownAt']]);
+      expect(mockInsertOne).toHaveBeenCalledWith(expect.objectContaining({ step: 'byo-offer-shown' }));
+    });
   });
 
   it('records only the fixed command kind, never command or token contents', async () => {

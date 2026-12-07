@@ -25,7 +25,7 @@ covers `welcomeShownAt`, `byoOpenedAt` (with `byoOpenedOs`), and the shown,
 copy and setup marks the Bring your own page sends. They are written only for
 someone whose product usage is recorded: not with Do Not Track or Global
 Privacy Control, not after they switch it off, and not in the EU, the EEA or
-the UK unless they switched it on. From F750's deploy, a missing mark there can
+the UK, or from an unknown country (Tor included), unless they switched it on. From F750's deploy, a missing mark there can
 mean the person isn't counted. Count those marks as floors, and read
 `preferences.usageEvents` before treating a gap as a stall. The marks the
 server sets as it works (`podOpenedAt`, `firstStartAt`, the welcome hosted
