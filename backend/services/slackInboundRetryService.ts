@@ -12,9 +12,11 @@
 //     only to that chat. A reply that can't be kept fails the run: a refusal
 //     sent before anything was stored is then run again whole. A "no lead"
 //     reply comes after the message is stored, so the pre-write mark keeps a
-//     copy of it, and a run that ends unsure (it stopped, or couldn't keep the
-//     reply) hands that copy to the reply pass. If a run stops between sending
-//     it and recording its outcome, the chat can get it twice, never none.
+//     copy of it. The copy goes to the reply pass when the run fails after the
+//     write returned (it couldn't keep the reply), or when the run stopped and
+//     the sweep can't tell. A run that failed before its write returned drops
+//     it. If a run stops between sending the reply and recording its outcome,
+//     the chat can get it twice.
 //   - a decision-card reply marks the row `unsure` just before the ruling, so a
 //     run that stops after a ruling never comes back as a late reply.
 // The sweep runs every minute on every replica. A relay row is claimed by
@@ -89,7 +91,12 @@ export const slackRelayRetryFields = (teamId: string, event: unknown, now = Date
   },
 });
 
-type RelayOutcome = 'done' | 'again' | 'unsure' | 'lost';
+// 'unsure': failed once the message may be stored, before the write returned.
+// 'stored': failed after the write returned, so the message is stored.
+// 'stopped' (the sweep only): a run stopped after its mark, and nobody knows
+// whether its write returned.
+type RelayOutcome = 'done' | 'again' | 'unsure' | 'stored' | 'lost';
+type SettledOutcome = RelayOutcome | 'stopped';
 
 /** Another run took the row over while this one was slow: it stops before the write. */
 class LeaseLost extends Error {
@@ -188,12 +195,16 @@ export const runSlackRelay = async (
       console.warn('[slack-events] another run took over, this one stops before the write %s', where);
       return 'lost';
     }
-    const unsure = Boolean(progress?.mayHaveWritten);
+    let outcome: RelayOutcome = 'again';
+    if (progress?.stored) outcome = 'stored';
+    else if (progress?.mayHaveWritten) outcome = 'unsure';
     // The format string stays constant: channel and ts come from Slack.
-    console.error('[slack-events] %s %s: %s',
-      unsure ? 'failed once the message may be stored, not relayed again' : 'not relayed yet, will try again',
-      where, (error as Error).message);
-    return unsure ? 'unsure' : 'again';
+    console.error('[slack-events] %s %s: %s', {
+      stored: 'failed once the message was stored, not relayed again',
+      unsure: 'failed once the message may be stored, not relayed again',
+      again: 'not relayed yet, will try again',
+    }[outcome as 'stored' | 'unsure' | 'again'], where, (error as Error).message);
+    return outcome;
   }
 };
 
@@ -203,7 +214,7 @@ export const runSlackRelay = async (
  */
 const settleRelay = async (
   deliveryId: string,
-  outcome: RelayOutcome,
+  outcome: SettledOutcome,
   attemptsBefore: number,
   lease: Date,
   event: SlackEvent | undefined,
@@ -223,11 +234,12 @@ const settleRelay = async (
   if (outcome === 'again') {
     console.error('[slack-events] gave up after %d tries %s', attempts, whereOf(event));
   }
-  // Unsure: the message may be stored, and a "no lead" reply its mark kept was
-  // neither sent nor kept for the reply pass, so it becomes that reply's
-  // retry, with the same hold.
+  // The message is stored, or a run stopped and nobody knows: a "no lead"
+  // reply its mark kept was neither sent nor kept for the reply pass, so it
+  // becomes that reply's retry, with the same hold. A run that failed before
+  // its write returned owes no reply it knows of, and drops the copy.
   let owed: { integrationId?: string; chatId?: string; text?: string } | null = null;
-  if (outcome === 'unsure') {
+  if (outcome === 'stored' || outcome === 'stopped') {
     const row = await WebhookDelivery.findOne(fence).select('relayRetry.pendingNotice noticeRetry').lean();
     if (row && !row.noticeRetry && row.relayRetry?.pendingNotice?.text) owed = row.relayRetry.pendingNotice;
   }
@@ -288,7 +300,7 @@ export const sweepSlackInboundRetries = async (clock: () => number = Date.now) =
         console.error('[slack-events] a run stopped once the message may be stored, not relayed again %s',
           whereOf(retry.event));
         // eslint-disable-next-line no-await-in-loop
-        await settleRelay(row.deliveryId, 'unsure', Number(retry.attempts) || 0, lease, retry.event, clock());
+        await settleRelay(row.deliveryId, 'stopped', Number(retry.attempts) || 0, lease, retry.event, clock());
         counts.unsure += 1;
       } else {
         // eslint-disable-next-line no-await-in-loop
@@ -296,7 +308,7 @@ export const sweepSlackInboundRetries = async (clock: () => number = Date.now) =
         const attempts = Number(retry.attempts) || 0;
         // eslint-disable-next-line no-await-in-loop
         const settled = await settleRelay(row.deliveryId, outcome, attempts, lease, retry.event, clock());
-        if (outcome === 'unsure') counts.unsure += 1;
+        if (outcome === 'unsure' || outcome === 'stored') counts.unsure += 1;
         else if (settled === 'lost') counts.lost += 1;
         else if (settled === 'done') counts.relayed += 1;
         else if (settled === 'again') counts.again += 1;

@@ -76,11 +76,15 @@ delivery claim (`WebhookDelivery`) carries the event and the retry:
   isn't retried. A reply that can't be kept fails the run: before the message
   is stored the run goes again whole, and after it, the run ends as unsure.
 - The no-lead reply is owed only once the message is stored, so the pre-write
-  mark keeps a copy of it (`relayRetry.pendingNotice`). A run that ends unsure,
-  because it stopped or couldn't keep the reply, hands that copy to the reply
-  pass, unless a reply is already kept on the row. The message is never posted
-  again. If a run stops between sending the reply and recording its outcome,
-  the chat can hear it twice, but never not at all.
+  mark keeps a copy of it (`relayRetry.pendingNotice`). The copy goes to the
+  reply pass, unless a reply is already kept on the row, in two cases: the run
+  failed after its pod write returned (it couldn't keep the reply), or the run
+  stopped and the sweep can't tell whether its write returned. A run that
+  failed before its write returned, or found the pod closing, drops the copy.
+  The message is never posted again. If a run stops between sending the reply
+  and recording its outcome, the chat can hear it twice. If it stops after the
+  mark but before its write, the chat can hear it for a message that wasn't
+  stored.
 - The sweep claims a relay row by moving its next-run time forward 10 minutes.
   The run's own writes to the row check that time: the pre-write mark, keeping
   a reply, and recording the outcome. A run slower than its lease (a stalled

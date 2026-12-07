@@ -179,6 +179,20 @@ describe('Slack messages relayed after the ack are run again when that fails (F7
     expect(PGMessage.create).toHaveBeenCalledTimes(1);
   });
 
+  // The mark kept a no-lead copy, but the write never returned: the chat must
+  // not hear that the message reached the pod.
+  test('a message that owes a no-lead reply, whose write fails, is never told it reached the pod', async () => {
+    const { chatId } = await setup();
+    PGMessage.create.mockRejectedValueOnce(new Error('write timed out'));
+    const { deliveryId } = await deliver(chatId, { text: 'plain hello' });
+    const after = await row(deliveryId);
+    expect(after.relayRetry).toBeUndefined();
+    expect(after.noticeRetry).toBeUndefined();
+    await sweepSlackInboundRetries(later(120));
+    expect(mockPosts).toHaveLength(0);
+    expect(PGMessage.create).toHaveBeenCalledTimes(1);
+  });
+
   test('the row is marked before the message is stored, so a stop after that never posts twice', async () => {
     const { chatId } = await setup();
     let markedAtWrite = null;
@@ -511,6 +525,38 @@ describe('Slack messages relayed after the ack are run again when that fails (F7
 
     // CodeRabbit on #4477: the run ends unsure, and the copy its pre-write
     // mark kept becomes the reply's retry, so only the reply is sent again.
+    test('a pod closed after the mark, whose reply could not be kept, never hears it was reached', async () => {
+      const { chatId, pod } = await setup();
+      const original = WebhookDelivery.updateOne.bind(WebhookDelivery);
+      let keepLeft = 1;
+      const spy = jest.spyOn(WebhookDelivery, 'updateOne').mockImplementation(async (filter, update, ...rest) => {
+        if (update?.$set?.['relayRetry.unsure']) {
+          await Pod.collection.updateOne(
+            { _id: pod._id },
+            { $set: { soloCheck: { closing: new Date(), version: 0 } } },
+          );
+        }
+        if (update?.$set?.noticeRetry && keepLeft > 0) {
+          keepLeft -= 1;
+          throw new Error('write concern timeout');
+        }
+        return original(filter, update, ...rest);
+      });
+      const closed = 'This pod is being deleted, so your message wasn\'t posted.';
+      mockPostResults.push(new Error('ETIMEDOUT'));
+      try {
+        const { deliveryId } = await deliver(chatId, { text: 'plain hello' });
+        const after = await row(deliveryId);
+        expect(after.relayRetry).toBeUndefined();
+        expect(after.noticeRetry).toBeUndefined();
+        await sweepSlackInboundRetries(later(120));
+        expect(mockPosts.map((post) => post.text)).toEqual([closed]);
+        expect(mockStored).toHaveLength(0);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     test('a no-lead reply that could not be kept is still sent again: the message is posted once', async () => {
       const { chatId } = await setup();
       mockPostResults.push({ ok: false, error: 'internal_error' });
