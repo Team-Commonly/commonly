@@ -37,27 +37,34 @@
  * marker. The marker alone does not show that the turn started a process: a
  * daemon that hands a client's environment to a worker passes it on from
  * outside the turn. So a group is taken only while nothing in it reads as
- * another's: every member started inside the window and is neither this
- * process nor an ancestor of it, none carries another turn's marker, none is
- * a running kept process or under one, and the process whose pid is the
- * group's id has exited or is one found here. That last check covers the
- * child's own group too. A group id outlives its leader and is not reused
- * while the group has a member, so a live process holding the child's pid is
- * a stranger it was handed to after the group emptied, or the child itself,
- * whose marker covers it.
+ * another's: every member started inside the window (one whose start time
+ * can't be read counts as older) and is neither this process nor an ancestor
+ * of it, none carries another turn's marker, none is a running kept process
+ * or under one, and the process whose pid is the group's id has exited, is
+ * one found here, or started inside the window with an environment that reads
+ * as no one's, holding no NAME=value entry. A running leader whose
+ * environment reads as someone else's owns its group. A group id outlives its
+ * leader and is not reused while the group has a member, so a group reached
+ * through a process found here is still the one its leader made. The child's
+ * own group may have emptied, so it is read only while its pid is absent from
+ * the table: a live process holding that pid is a stranger it was handed to
+ * after the group emptied, or the child itself, whose marker covers it.
  *
  * What it does not catch: an Apple platform binary (sh, bash, sleep) on macOS,
  * or a process that cleared its environment, in a group with nothing else
  * found in it. That is the shape a tool shell started in a group of its own
  * leaves when it backgrounds one and exits, which codex and claude's Bash tool
  * both do; it is also every such process under a child that did not lead its
- * own session. Those are left running. The same unreadable environment hides
+ * own session. Those are left running, and so is one in a group whose
+ * running leader reads as someone else's. On macOS that includes an Apple
+ * shell whose command line holds a NAME=value word, since `ps -E` shows the
+ * command line with the environment. The same unreadable environment hides
  * a keep setting: a kept Apple binary is not seen as kept, so one in a turn's
  * group is stopped, and a process it starts is kept only if that process
  * keeps the setting itself. And one group is taken that is not the turn's: a
  * daemon from outside any turn, started inside the window, that hands the
- * turn's environment to a worker in a group whose leader has exited. Its
- * other processes in that group are stopped with the worker.
+ * turn's environment to a worker in a group whose leader has exited or reads
+ * as no one's. Its other processes in that group are stopped with the worker.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -183,13 +190,15 @@ export const findTurnProcesses = (mark, since, io = {}, { honorKeep = true, grou
     const otherTurn = (pid) => [...(environments.get(pid) || [])]
       .some((token) => token.startsWith(`${TURN_MARK_ENV}=`) && token !== marked);
     const shared = new Set(rows.filter((row) => !recentPids.has(row.pid) || otherTurn(row.pid)).map((row) => row.pgid));
+    const readsAsNoOne = (pid) => recentPids.has(pid)
+      && ![...(environments.get(pid) || [])].some((token) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(token));
     const holdsKept = new Set(recent.filter((row) => kept(row.pid) || underKept(row)).map((row) => row.pgid));
     for (const row of recent) {
       if (!byGroup.has(row.pgid)) byGroup.set(row.pgid, []);
       byGroup.get(row.pgid).push(row);
     }
     turnGroup = (pgid) => Number.isInteger(pgid) && pgid > 0 && !shared.has(pgid) && !holdsKept.has(pgid)
-      && (!byPid.has(pgid) || found.has(pgid));
+      && (!byPid.has(pgid) || found.has(pgid) || readsAsNoOne(pgid));
   }
   const stack = [...found.values()];
   const take = (row) => { found.set(row.pid, row); stack.push(row); };
@@ -201,7 +210,7 @@ export const findTurnProcesses = (mark, since, io = {}, { honorKeep = true, grou
       if (!found.has(member.pid) && !kept(member.pid)) take(member);
     }
   };
-  takeGroup(group);
+  if (!byPid.has(group)) takeGroup(group);
   while (stack.length) {
     const row = stack.pop();
     for (const child of byParent.get(row.pid) || []) {

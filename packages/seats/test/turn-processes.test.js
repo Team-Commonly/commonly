@@ -318,7 +318,8 @@ test('a group is taken only while nothing in it reads as outside the turn', () =
   const old = at(since - 3_600_000);
   // Each daemon hands the turn's environment to one worker it starts beside another.
   const table = () => [
-    { pid: 500, ppid: 1, pgid: 500, started: old }, // this process
+    { pid: 1, ppid: 0, pgid: 1, started: old }, // what orphans are reparented to
+    { pid: 500, ppid: 400, pgid: 500, started: old }, // this process, its parent missing from the table
     { pid: 800, ppid: 1, pgid: 800, started: old }, // kept, from an earlier turn
     { pid: 801, ppid: 800, pgid: 800, started: fresh },
     { pid: 802, ppid: 800, pgid: 800, started: fresh },
@@ -333,6 +334,12 @@ test('a group is taken only while nothing in it reads as outside the turn', () =
     { pid: 833, ppid: 831, pgid: 830, started: fresh },
     { pid: 841, ppid: 1, pgid: 841, started: fresh }, // marked, leading its group
     { pid: 842, ppid: 1, pgid: 841, started: fresh }, // in that group, environment withheld
+    { pid: 850, ppid: 1, pgid: 850, started: fresh }, // a shell still running, environment withheld
+    { pid: 851, ppid: 850, pgid: 850, started: fresh }, // marked
+    { pid: 852, ppid: 850, pgid: 850, started: fresh }, // environment withheld
+    { pid: 870, ppid: 1, pgid: 870, started: old }, // kept, from an earlier turn
+    { pid: 871, ppid: 870, pgid: 870, started: old }, // its child, not kept
+    { pid: 872, ppid: 871, pgid: 870, started: fresh }, // under both, given the turn's environment
   ];
   const pair = `${TURN_MARK_ENV}=m-o`;
   const all = new Map([
@@ -342,15 +349,21 @@ test('a group is taken only while nothing in it reads as outside the turn', () =
     [820, new Set(['PATH=/bin'])], [821, new Set([pair])], [822, new Set(['sh'])],
     [831, new Set([`${TURN_MARK_ENV}=m-other`])], [832, new Set([pair])], [833, new Set(['sh'])],
     [841, new Set([pair])], [842, new Set(['sleep'])],
+    [850, new Set(['zsh', '-c', 'node', 'server', '&', 'tail', '-f', 'log'])], [851, new Set([pair])],
+    [852, new Set(['tail', '-f', 'log'])],
+    [870, new Set([`${KEEP_PROCESS_ENV}=1`])], [871, new Set(['PATH=/bin'])], [872, new Set([pair])],
+    [1, new Set([`${KEEP_PROCESS_ENV}=1`])],
   ]);
   const envs = (pids) => new Map([...all].filter(([pid]) => pids.includes(pid)));
 
   const found = findTurnProcesses('m-o', since, { table, envs, self: 500 }, { group: 600 });
 
-  // 801 is under a kept process, however long ago that started. 812, 821 and
-  // 832 carry the marker, but their groups hold a process from before the
-  // turn, a running leader not found here, and another turn's process.
-  assert.deepEqual(found.map((row) => row.pid).sort(), [812, 821, 832, 841, 842]);
+  // 801 and 872 are under a kept process, however long ago that started; pid 1
+  // keeps nothing. 812, 821 and 832 carry the marker, but their groups hold a
+  // process from before the turn, a running leader whose environment reads as
+  // someone else's, and another turn's process. A running leader whose
+  // environment reads as no one's does not hold its group back.
+  assert.deepEqual(found.map((row) => row.pid).sort(), [812, 821, 832, 841, 842, 850, 851, 852]);
 });
 
 test('a turn reads the group of a child started to lead one, after it has exited, and no other', { skip: !POSIX }, async () => {
