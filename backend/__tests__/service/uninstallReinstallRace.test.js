@@ -230,6 +230,34 @@ describe('an uninstall that a reinstall overtakes (F725)', () => {
     expect(await isMember()).toBe(true);
   });
 
+  // A paused install is still installed: resuming it must find its profile
+  // and membership where they were (CodeRabbit on #4469).
+  test('that retry leaves a reinstall paused by then alone too', async () => {
+    const installation = await row();
+    jest.spyOn(AgentInstallation, 'rowInPod').mockRejectedValueOnce(new Error('read failed'));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    expect((await uninstallAsAdmin()).status).toBe(500);
+    // The retry reads the row uninstalled; a reinstall lands and is paused
+    // before the pod step reads it.
+    const original = AgentInstallation.rowInPod.bind(AgentInstallation);
+    let ran = false;
+    jest.spyOn(AgentInstallation, 'rowInPod').mockImplementationOnce(async (...args) => {
+      expect((await install()).status).toBe(200);
+      await AgentInstallation.updateOne({ _id: installation._id }, { $set: { status: 'paused' } });
+      ran = true;
+      return original(...args);
+    });
+
+    const retry = await request(app)
+      .delete(`/api/registry/admin/installations/${installation._id}`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(retry.status).toBe(200);
+    expect(ran).toBe(true);
+    expect((await row()).status).toBe('paused');
+    expect(await profile()).toBeTruthy();
+    expect(await isMember()).toBe(true);
+  });
+
   // A DM row retired with the agent keeps the agent in the DM on purpose: a
   // reinstall brings the row back, and the 1:1 guard refuses a new member. An
   // admin DELETE of that row must not take the agent out (gate on #4469).
@@ -265,6 +293,23 @@ describe('an uninstall that a reinstall overtakes (F725)', () => {
 
     expect((await row()).status).toBe('active');
     expect(await profile()).toBeTruthy();
+    expect(await isMember()).toBe(true);
+  });
+
+  test('a reinstall paused just before the membership removal is put back in the pod', async () => {
+    const installation = await row();
+    const original = AgentIdentityService.removeAgentFromPod.bind(AgentIdentityService);
+    let ran = false;
+    jest.spyOn(AgentIdentityService, 'removeAgentFromPod').mockImplementationOnce(async (...args) => {
+      expect((await install()).status).toBe(200);
+      await AgentInstallation.updateOne({ _id: installation._id }, { $set: { status: 'paused' } });
+      ran = true;
+      return original(...args);
+    });
+
+    expect((await uninstallAsAdmin()).status).toBe(200);
+    expect(ran).toBe(true);
+    expect((await row()).status).toBe('paused');
     expect(await isMember()).toBe(true);
   });
 

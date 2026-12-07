@@ -254,15 +254,16 @@ first and then take the agent's profile and membership out of the pod
 (`routes/registry/uninstallCleanup.ts`). There is no transaction across the
 row, the profile and the pod, so each step is fenced on its own:
 
-- the row is read first, and a row that is active again means a reinstall
-  came in, so nothing is taken out;
+- the row is read first, and a row that is installed again (active, or
+  paused since) means a reinstall came in, so nothing is taken out. A paused
+  install resumes into the profile and membership it had;
 - the profile carries `installationId` and `installGeneration`, stamped by
   every install that writes it, and the delete keeps it only when the same
   row wrote it at a newer generation than the uninstalled row's. A profile
   from an earlier row (a row deleted and made again starts over at
   generation 0) or with no stamp goes;
-- after the membership is removed the row is read again, and an active row
-  puts the agent back. The install route also adds the agent a second time
+- after the membership is removed the row is read again, and an installed
+  row (active or paused) puts the agent back. The install route also adds the agent a second time
   once its row is active, so whichever lands last, an active install keeps
   its membership.
 

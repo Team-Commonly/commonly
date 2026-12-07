@@ -4,15 +4,15 @@
  * three records live in different collections with no transaction across
  * them, so each step is fenced on its own:
  *
- * - The row is read first. If it is active again, a reinstall came in, and
- *   nothing is taken out.
+ * - The row is read first. If it is installed again (active, or paused since),
+ *   a reinstall came in, and nothing is taken out.
  * - The profile goes unless the same row wrote it at a newer generation. A
  *   reinstall moves the row's generation and stamps the row's id and the new
  *   generation on the profile it writes, so a delete that lands after it
  *   misses. A profile stamped by an earlier row (one deleted and made again
  *   starts over at generation 0) or with no stamp (written before F725) goes.
- * - After the membership is removed, the row is read again, and an active row
- *   puts the agent back. The install route also adds the agent again once its
+ * - After the membership is removed, the row is read again, and an installed
+ *   row (active or paused) puts the agent back. The install route also adds the agent again once its
  *   row is active, so whichever of the two lands last, an active install keeps
  *   its membership.
  *
@@ -31,10 +31,13 @@ const AgentIdentityService = require('../../services/agentIdentityService');
 const { buildAgentProfileId } = require('./helpers');
 
 type InstallRow = { _id?: unknown; status?: string; installGeneration?: number } | null;
+// Installed, whether running or paused: a paused install resumes into the
+// profile and membership it had, so neither is taken out from under it.
+const isInstalled = (row: InstallRow): boolean => row?.status === 'active' || row?.status === 'paused';
 
 const takeAgentOutOfPod = async (agentName: string, instanceId: string, podId: unknown): Promise<void> => {
   const row: InstallRow = await AgentInstallation.rowInPod(agentName, podId, instanceId);
-  if (row?.status === 'active') return;
+  if (isInstalled(row)) return;
   await AgentProfile.deleteOne({
     agentId: buildAgentProfileId(agentName, instanceId),
     podId,
@@ -57,7 +60,7 @@ const takeAgentOutOfPod = async (agentName: string, instanceId: string, podId: u
   // logged rather than failing the request.
   try {
     const now: InstallRow = await AgentInstallation.rowInPod(agentName, podId, instanceId);
-    if (now?.status !== 'active') return;
+    if (!isInstalled(now)) return;
     const agentUser = await User.findOne({ username });
     if (agentUser) await AgentIdentityService.ensureAgentInPod(agentUser, podId);
   } catch (identityError: unknown) {
