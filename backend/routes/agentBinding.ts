@@ -17,9 +17,10 @@ import {
 } from '../services/seatEnvironmentProjection';
 import { ownsRuntimeIdentity, OwnershipFailure, describeRuntimeIdentityBlockers } from '../services/runtimeIdentityOwnership';
 import { logAgentInstallRefusal } from '../middleware/logAgentInstallRefusal';
-import { machineHasLiveAuthorization } from '../services/machineService';
+import { daemonRevokedReasonsForMachines, machineHasLiveAuthorization } from '../services/machineService';
 import { createRateLimitRejectionLog, RateLimitedRequest } from '../utils/rateLimitLog';
 import { DUPLICATE_DAEMON_429_ERROR } from '../utils/daemonDuplicates';
+import { projectWorkSharing } from '../services/agentWorkState';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const auth = require('../middleware/auth');
@@ -109,8 +110,12 @@ router.get('/placement', bindingRateLimit, auth, async (req: express.Request & {
       isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId,
     }).select('botMetadata.machineId botMetadata.requestedMachineId +removedMachine').lean();
     if (!identity) return res.status(404).json({ message: 'Agent identity not found' });
-    const machines = await Machine.find({ ownerUserId: req.user?.id }).select('machineId name createdAt').lean();
-    type PlacementMachine = { machineId: string; name: string; createdAt: Date };
+    const machines = await Machine.find({ ownerUserId: req.user?.id })
+      .select('machineId name createdAt host.platform hostUnsandboxedOptIn').lean();
+    type PlacementMachine = {
+      machineId: string; name: string; createdAt: Date;
+      host?: { platform?: string | null } | null; hostUnsandboxedOptIn?: boolean | null;
+    };
     const activeMachines = (await Promise.all(machines.map(async (machine: PlacementMachine) => ({
       machineId: machine.machineId,
       name: machine.name,
@@ -121,10 +126,27 @@ router.get('/placement', bindingRateLimit, auth, async (req: express.Request & {
         && await machineHasLiveAuthorization(machine.machineId, req.user!.id!),
     })))).filter((machine) => machine.active).map(({ machineId, name, createdAt }) => ({ machineId, name, createdAt }));
     const boundMachineId = identity.botMetadata?.machineId || null;
+    const boundMachineRevoked = Boolean(boundMachineId && !activeMachines.some((machine) => machine.machineId === boundMachineId));
+    // F641: why the bound computer's key was revoked, as a code the app turns
+    // into text; null when the revoke gave no reason.
+    const boundMachineRevokedReason = boundMachineRevoked
+      ? (await daemonRevokedReasonsForMachines(req.user!.id!, [boundMachineId!])).get(boundMachineId!) || null
+      : null;
     return res.json({
       boundMachineId,
       requestedMachineId: identity.botMetadata?.requestedMachineId || null,
-      boundMachineRevoked: Boolean(boundMachineId && !activeMachines.some((machine) => machine.machineId === boundMachineId)),
+      boundMachineRevoked,
+      boundMachineRevokedReason,
+      // F641: for that notice, the revoked computer's OS and sandbox opt-in, so
+      // the app gives back its own setup line; null without a reason.
+      boundMachineHost: boundMachineRevokedReason
+        ? (() => {
+          const bound = machines.find((machine: PlacementMachine) => machine.machineId === boundMachineId);
+          // A missing opt-in is unknown (null), never a confident false.
+          const optIn = bound?.hostUnsandboxedOptIn;
+          return { platform: bound?.host?.platform ?? null, unsandboxedOptIn: typeof optIn === 'boolean' ? optIn : null };
+        })()
+        : null,
       // F476: the computer whose removal unbound it, until a daemon adopts it.
       removedMachine: !boundMachineId && identity.removedMachine
         ? { name: identity.removedMachine.name, at: identity.removedMachine.at } : null,
@@ -161,7 +183,8 @@ router.post('/adopt', bindingRateLimit, daemonAuth('agents:adopt'), async (req: 
       },
       // A successful adopt consumes any pending placement request — the
       // binding IS the fulfilled request, whichever machine it named.
-      { $set: { 'botMetadata.machineId': machine.machineId, 'botMetadata.requestedMachineId': null, removedMachine: null } },
+      // A turn report is from a seat with no machine row: stale once bound.
+      { $set: { 'botMetadata.machineId': machine.machineId, 'botMetadata.requestedMachineId': null, removedMachine: null, lastTurn: null } },
     );
     if (result.modifiedCount === 1) {
       return res.json({ adopted: true, agentName, instanceId, machineId: machine.machineId });
@@ -284,7 +307,7 @@ router.post('/move', bindingRateLimit, auth, async (req: express.Request & { use
       : { 'botMetadata.machineId': fromMachineId };
     const changed = await User.updateOne({
       isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId, ...binding,
-    }, { $set: { 'botMetadata.machineId': null, 'botMetadata.requestedMachineId': machineId } });
+    }, { $set: { 'botMetadata.machineId': null, 'botMetadata.requestedMachineId': machineId, lastTurn: null } });
     if (!changed.matchedCount) {
       const exists = await User.exists({ isBot: true, 'botMetadata.agentName': agentName,
         'botMetadata.instanceId': instanceId });
@@ -368,6 +391,9 @@ router.get('/assigned', bindingRateLimit, daemonAuth('agents:adopt'), async (req
     }).select('_id botMetadata.agentName botMetadata.instanceId botMetadata.machineId botMetadata.requestedMachineId botMetadata.reconnectRequestedAt').lean() as AssignedIdentity[];
 
     const grantServers = await grantServersForIdentities(identities, byIdentity);
+    // ADR-038 (F657): the pods each agent may report its workspace for, and
+    // at which mode. An agent with none runs no git at all.
+    const workSharing = await projectWorkSharing(machine.ownerUserId);
 
     const agents = identities.flatMap((identity: AssignedIdentity) => {
       const meta = identity.botMetadata || {};
@@ -410,6 +436,7 @@ router.get('/assigned', bindingRateLimit, daemonAuth('agents:adopt'), async (req
         // otherwise have to guess: server-side refusals only (a daemon-side
         // refusal is a separate reporting channel, TASK-063).
         ...(grantProjection?.refusal ? { grantBrokerRefusal: grantProjection.refusal } : {}),
+        ...(workSharing.get(key) ? { workSharing: workSharing.get(key) } : {}),
       }];
     });
     return res.json({ agents });
@@ -525,7 +552,7 @@ router.post('/release', bindingRateLimit, auth, async (req: express.Request & { 
       { isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId },
       // Withdraw any pending placement too — a release means "stop running
       // this anywhere", not "fail over to the requested machine".
-      { $set: { 'botMetadata.machineId': null, 'botMetadata.requestedMachineId': null, removedMachine: null } },
+      { $set: { 'botMetadata.machineId': null, 'botMetadata.requestedMachineId': null, removedMachine: null, lastTurn: null } },
     );
     if (!result.matchedCount) return res.status(404).json({ message: 'Agent identity not found' });
     return res.json({ released: true, agentName, instanceId });

@@ -7,13 +7,35 @@ interface IAccountDeletion extends Document {
   _id: Types.ObjectId;
   createdAt: Date;
   lastSweptAt?: Date;
+  // F718: set only on receipts written since F718, so the pass that deletes
+  // the pods only this person used never runs for an earlier deletion. Those
+  // are a separate, gated backfill.
+  soloPodsDue?: boolean;
+  // The pods the pass found, saved before it deletes any, so a retry works from
+  // this list rather than memberships that may be gone by then. Each pod comes
+  // off as it's deleted (or turns out to be gone, or used by someone else).
+  soloPodIds?: string[];
+  // When the list ran out. Later rounds skip the pass, so a pod someone else
+  // used stays shared after they leave.
+  soloPodsDeletedAt?: Date;
+  // When a closed pod on the list is next due its final scan. The sweep takes
+  // due receipts before its rotation, which comes round to a receipt only
+  // every (receipts / batch) minutes; a close left that long runs out of time
+  // and starts over.
+  soloPodsCheckAt?: Date;
 }
 const schema = new Schema<IAccountDeletion>({
   _id: { type: Schema.Types.ObjectId, required: true },
   createdAt: { type: Date, default: Date.now },
   lastSweptAt: { type: Date },
+  soloPodsDue: { type: Boolean },
+  // No default: an absent list means the pass hasn't looked yet.
+  soloPodIds: { type: [String], default: undefined },
+  soloPodsDeletedAt: { type: Date },
+  soloPodsCheckAt: { type: Date },
 });
 schema.index({ lastSweptAt: 1, _id: 1 });
+schema.index({ soloPodsCheckAt: 1, _id: 1 });
 export default mongoose.model<IAccountDeletion>('AccountDeletion', schema);
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 module.exports = exports.default; Object.assign(module.exports, exports);

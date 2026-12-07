@@ -26,7 +26,7 @@ let store: DualStore | undefined;
 /**
  * ADR-034 step 2 for stalled-connect episodes, selected by
  * STORE_MODE_STALLED_CONNECT_EPISODE. Table:
- * config/migrations/0029_stalled_connect_episodes.sql. Built on first use
+ * config/migrations/0034_stalled_connect_episodes.sql. Built on first use
  * outside mongo, so mongo mode loads nothing new.
  *
  * installationId and installedBy are ObjectIds in Mongo and hex text in
@@ -34,9 +34,9 @@ let store: DualStore | undefined;
  * it. No path is `select: false`, and no caller deletes an episode.
  *
  * Every read stays on Mongo in dual and pg-read (findPageMongo): each decides
- * what a person is told, in the pod or by email (a nudge, a resolution post,
- * a digest line, a waiting-owner email), and a Postgres row lagging another
- * process's claim, close or digest mark would say a line twice.
+ * what a person is told (the installer's Needs-you row, a digest line, a
+ * waiting-owner email), and a Postgres row lagging another process's claim,
+ * notice, close or digest mark would say a line twice.
  */
 export function stalledConnectEpisodeStore(): DualStore {
   store ??= createDualStore({
@@ -48,8 +48,8 @@ export function stalledConnectEpisodeStore(): DualStore {
       idColumn: 'id',
       columns: ['installation_id', 'pod_id', 'installed_by', 'installer_username', 'agent_name', 'instance_id',
         'display_name', 'token_issued_at', 'token_source', 'producer', 'nudged_at', 'nudge_message_id',
-        'resolved_at', 'resolution_message_id', 'digested_at', 'digested_again_at', 'status', 'created_at',
-        'updated_at'],
+        'noticed_at', 'resolved_at', 'resolution_message_id', 'digested_at', 'digested_again_at', 'status',
+        'created_at', 'updated_at'],
     }),
     toRow: (doc) => ({
       id: String(doc._id),
@@ -65,6 +65,7 @@ export function stalledConnectEpisodeStore(): DualStore {
       producer: doc.producer ?? null,
       nudged_at: doc.nudgedAt ?? null,
       nudge_message_id: doc.nudgeMessageId ?? null,
+      noticed_at: doc.noticedAt ?? null,
       resolved_at: doc.resolvedAt ?? null,
       resolution_message_id: doc.resolutionMessageId ?? null,
       digested_at: doc.digestedAt ?? null,
@@ -91,6 +92,7 @@ export function stalledConnectEpisodeStore(): DualStore {
         producer: row.producer ?? 'timer',
         nudgedAt: dateOrNull(row.nudged_at),
         ...optional('nudgeMessageId', row.nudge_message_id),
+        ...optional('noticedAt', dateOrNull(row.noticed_at)),
         ...optional('resolvedAt', dateOrNull(row.resolved_at)),
         ...optional('resolutionMessageId', row.resolution_message_id),
         ...optional('digestedAt', dateOrNull(row.digested_at)),
@@ -141,13 +143,17 @@ const readAllMongo = async (filter: Doc, fields: string[]): Promise<Doc[]> => {
 const EXPLAINED_FIELDS = 'agentName instanceId installedBy tokenIssuedAt installationId podId';
 
 /**
- * Episodes of these agents whose nudge actually posted, for the scan's
- * one-line-per-token rule. mongo makes the pre-step-2 `find(..).select(..)
- * .lean()`. dual and pg-read read Mongo: the answer decides whether a nudge
- * is posted. pg refuses until step 4 (findPageMongo does).
+ * Episodes of these agents whose notice actually reached the installer (a
+ * Needs-you row, F666, or before it a pod post), for the scan's
+ * one-notice-per-token rule. mongo makes the pre-step-2 `find(..).select(..)
+ * .lean()`. dual and pg-read read Mongo: the answer decides whether a notice
+ * is written. pg refuses until step 4 (findPageMongo does).
  */
 export async function findExplainedEpisodes(agentNames: string[]): Promise<Doc[]> {
-  const filter = { agentName: { $in: [...new Set(agentNames)] }, nudgeMessageId: { $nin: [null, ''] } };
+  const filter = {
+    agentName: { $in: [...new Set(agentNames)] },
+    $or: [{ noticedAt: { $ne: null } }, { nudgeMessageId: { $nin: [null, ''] } }],
+  };
   if (storeMode(NAME) === 'mongo') {
     return StalledConnectEpisode.find(filter).select(EXPLAINED_FIELDS).lean() as unknown as Promise<Doc[]>;
   }
@@ -161,7 +167,7 @@ export type StalledConnectEpisodeInsert = {
 };
 
 /**
- * Claims one token-episode before the nudge posts: the created episode, or
+ * Claims one token-episode before the installer's notice is written: the created episode, or
  * null when (installationId, tokenIssuedAt) was already claimed (by an earlier
  * pass or the other producer), which means "already explained". Any other
  * error propagates.
@@ -185,16 +191,51 @@ export async function claimStalledConnectEpisode(fields: StalledConnectEpisodeIn
 }
 
 /**
- * Records the nudge's message id on its episode. mongo makes the pre-step-2
- * `updateOne({ _id }, { $set })`; dual and pg-read the helper's `setWhere` on
- * `_id`. pg refuses until step 4 (setWhere does).
+ * The open episode a claim lost to whose notice never reached anyone (no
+ * `noticedAt`, no pre-F666 post), for the scan's retry; null when there is
+ * none. mongo makes the pre-step-2 `findOne(..).lean()`. dual and pg-read read
+ * Mongo (findPageMongo): the answer decides whether a notice is written. pg
+ * refuses until step 4.
  */
-export async function recordNudgeMessage(episodeId: unknown, nudgeMessageId: string): Promise<void> {
+export async function findUnnoticedOpenEpisode(installationId: unknown, tokenIssuedAt: Date): Promise<Doc | null> {
+  const filter = {
+    installationId, tokenIssuedAt, status: 'open', noticedAt: null, nudgeMessageId: { $in: [null, ''] },
+  };
   if (storeMode(NAME) === 'mongo') {
-    await StalledConnectEpisode.updateOne({ _id: episodeId }, { $set: { nudgeMessageId } });
+    return StalledConnectEpisode.findOne(filter).lean() as unknown as Promise<Doc | null>;
+  }
+  const [episode] = await stalledConnectEpisodeStore().findPageMongo(filter, { sort: { _id: 1 }, limit: 1 });
+  return episode ?? null;
+}
+
+/**
+ * Records when the installer's Needs-you row was written. mongo makes the
+ * pre-step-2 `updateOne({ _id }, { $set })`; dual and pg-read the helper's
+ * `setWhere` on `_id`. pg refuses until step 4 (setWhere does).
+ */
+export async function recordEpisodeNoticed(episodeId: unknown, noticedAt: Date): Promise<void> {
+  if (storeMode(NAME) === 'mongo') {
+    await StalledConnectEpisode.updateOne({ _id: episodeId }, { $set: { noticedAt } });
     return;
   }
-  await stalledConnectEpisodeStore().setWhere({ _id: episodeId }, { nudgeMessageId });
+  await stalledConnectEpisodeStore().setWhere({ _id: episodeId }, { noticedAt });
+}
+
+/**
+ * One episode's status, for the scan's re-read after it writes a notice; null
+ * when there is no such episode. mongo makes the pre-step-2
+ * `findById(..).select('status').lean()`. dual and pg-read read Mongo: a
+ * Postgres row lagging another pass's close would leave the notice open for
+ * good. pg refuses until step 4.
+ */
+export async function findEpisodeStatus(episodeId: unknown): Promise<Doc | null> {
+  if (storeMode(NAME) === 'mongo') {
+    return StalledConnectEpisode.findById(episodeId).select('status').lean() as unknown as Promise<Doc | null>;
+  }
+  const [episode] = await stalledConnectEpisodeStore().findPageMongo({ _id: episodeId }, {
+    sort: { _id: 1 }, limit: 1, fields: ['status'],
+  });
+  return episode ?? null;
 }
 
 export type StalledConnectResolution = { status: 'resolved'; resolvedAt: Date; resolutionMessageId?: string };

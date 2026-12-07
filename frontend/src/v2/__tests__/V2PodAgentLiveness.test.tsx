@@ -98,6 +98,8 @@ describe('group pod agent liveness', () => {
     // F571: the two sandbox stops.
     [{ reason: 'sandbox-unavailable', harness: null }, "Sam Agent isn't connected yet: its computer can't start the sandbox it runs in."],
     [{ reason: 'unsandboxed-refused', harness: null }, "Sam Agent isn't connected yet: --unsandboxed doesn't apply on its computer."],
+    // F689: a first run that found its Codex below the version its turns need.
+    [{ reason: 'harness-too-old', harness: 'codex' }, "Sam Agent isn't connected yet: Codex on its computer is older than it needs."],
   ])('says why it is not connected: %j', async (listenReason, line) => {
     mockStates([{
       agentName: 'sam-agent', instanceId: 'default', displayName: 'Sam Agent', state: 'never-connected', lastUsedAt: null, isOwner: false, listenReason,

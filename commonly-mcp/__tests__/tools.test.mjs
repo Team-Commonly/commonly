@@ -40,7 +40,8 @@ describe('tool registry shape', () => {
     // + 1 delete-own-message (commonly_delete_message, F141): remove a stray post.
     // + 1 public PR read (commonly_read_public_pr, F646): read-only, public repos,
     //   no credential of anyone's, for a seat whose sandbox has no network.
-    expect(tools).toHaveLength(36);
+    // + 4 hand-back tools (ADR-037, F654): send a plan, hand back, read, withdraw.
+    expect(tools).toHaveLength(40);
   });
 
   it('exposes no GitHub PR tool — that surface is `gh`, not the kernel', () => {
@@ -96,7 +97,7 @@ describe('commonly_post_message', () => {
 
   it('forwards UI card payload and explicit type alongside the text fallback', async () => {
     const fetchSpy = installFetch(async () => okResponse({ id: 'card1' }));
-    const payload = { catalogId: 'commonly.ui', catalogRev: 1, catalogHash: 'sha256:bb8b4de07f90c06ee48f254d86478b5bd347c738b3e86cf65e2f32e26534db57', kind: 'ui', v: 1, lang: 'openui@1', source: 'root = Text("hello")' };
+    const payload = { catalogId: 'commonly.ui', catalogRev: 3, catalogHash: 'sha256:b2d601737b88addd13814a962dead835f5a6b72381ae8dc215a0ff79c641b9f6', kind: 'ui', v: 1, lang: 'openui@1', source: 'root = Text("hello")' };
     await byName.commonly_post_message.call({ podId: 'p', content: 'fallback', messageType: 'card', payload });
     expect(JSON.parse(fetchSpy.mock.calls[0][1].body)).toEqual({ content: 'fallback', messageType: 'card', payload });
     expect(byName.commonly_post_message.inputSchema.properties.messageType.enum).toContain('card');
@@ -109,7 +110,7 @@ describe('commonly_post_message', () => {
 
   it('teaches every runtime the list-results card rule, with the live catalogue tuple', () => {
     const description = byName.commonly_post_message.description;
-    const live = JSON.parse(readFileSync(new URL('../../backend/config/uiCardCatalogueRevision.json', import.meta.url), 'utf8'));
+    const live = JSON.parse(readFileSync(new URL('../../backend/config/uiCardCatalogueRevision.rev3.json', import.meta.url), 'utf8'));
     expect(description).toContain('CARD RULE: when a linear.*, sentry.* or atlassian.* list tool');
     expect(description).toContain(`"catalogId":"${live.catalogId}"`);
     expect(description).toContain(`"catalogHash":"${live.catalogHash}"`);
@@ -409,6 +410,25 @@ describe('commonly_request_decision', () => {
       options: [{ label: 'Atlas' }, { label: 'Birch' }], deciderUserIds,
     });
     expect(JSON.parse(fetchSpy.mock.calls[0][1].body)).toMatchObject({ deciderUserIds });
+  });
+
+  // F655: an approval card asks for a second person; the route enforces it.
+  it('passes independentReview through and says the owner cannot rule such a card', async () => {
+    const fetchSpy = installFetch(async () => okResponse({ decisionId: 'd3', status: 'pending' }));
+    await byName.commonly_request_decision.call({
+      podId: 'POD', decisionClass: 'implementation', title: 'Merge?', question: 'Ready to merge?',
+      options: [{ label: 'Merge' }, { label: 'Hold' }], independentReview: true,
+    });
+    expect(JSON.parse(fetchSpy.mock.calls[0][1].body)).toMatchObject({ independentReview: true });
+    const tool = byName.commonly_request_decision;
+    expect(tool.inputSchema.properties.independentReview).toEqual({ type: 'boolean' });
+    expect(tool.inputSchema.required).not.toContain('independentReview');
+    expect(tool.description).toContain('decider_is_owner');
+    // The owner may close it without a ruling, and then no event comes.
+    expect(tool.description).toContain('close such a card without a ruling');
+    expect(tool.description).toContain('a closed card sends no `decision.ruled` event');
+    expect(tool.description).toContain('in a pod where every person is one of your owners, they still may');
+    expect(tool.description).toContain('An older Commonly server refuses `independentReview` with 400 `unsupported_decision_fields`');
   });
 
   it('declares deciderUserIds as 1 to 5 member ids read from commonly_get_context', () => {
@@ -1229,7 +1249,7 @@ describe('per-event inbox checkpoint', () => {
 });
 
 test('post schema publishes the current catalogue tuple without a private manifest lookup', () => {
-  const revision = JSON.parse(readFileSync(new URL('../../backend/config/uiCardCatalogueRevision.json', import.meta.url), 'utf8'));
+  const revision = JSON.parse(readFileSync(new URL('../../backend/config/uiCardCatalogueRevision.rev3.json', import.meta.url), 'utf8'));
   const description = byName.commonly_post_message.inputSchema.properties.payload.description;
   for (const value of Object.values(revision)) expect(description).toContain(String(value));
   expect(description).not.toContain('published catalogue revision manifest');
@@ -1313,5 +1333,58 @@ describe('commonly_read_public_pr (F646)', () => {
     const res = await tool().call({ owner: 'acme', repo: 'secret', number: 1 });
     expect(res.isError).toBe(true);
     expect(res.content[0].text).toContain('pr_not_found_or_private');
+  });
+});
+
+describe('hand-back tools (ADR-037, F654)', () => {
+  it('commonly_send_plan posts the plan to the pod route and never sends a requester', async () => {
+    const fetchSpy = installFetch(async () => okResponse({ handBack: { id: 'h1', status: 'plan_sent' } }));
+    const res = await byName.commonly_send_plan.call({
+      podId: 'p 1', reviewerUserId: 'u2', asked: { text: 'Fix it', sourceMessageId: '42' },
+      plan: 'Pin the clock', next: { agentName: 'codex' },
+    });
+    expect(res.isError).toBeUndefined();
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(url).toBe('https://x.example/api/agents/runtime/pods/p%201/hand-backs');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({
+      reviewerUserId: 'u2', asked: { text: 'Fix it', sourceMessageId: '42' }, plan: 'Pin the clock', next: { agentName: 'codex' },
+    });
+    expect(byName.commonly_send_plan.inputSchema.properties.asked.properties.requesterUserId).toBeUndefined();
+    expect(byName.commonly_send_plan.description).toMatch(/no_eligible_reviewer/);
+    expect(byName.commonly_send_plan.description).toMatch(/commonly_request_decision/);
+  });
+
+  it('commonly_hand_back posts the three agent fields to the record route', async () => {
+    const fetchSpy = installFetch(async () => okResponse({ handBack: { id: 'h1', status: 'handed_back' } }));
+    const body = {
+      changed: [{ kind: 'pr', ref: 'https://example.com/a/b/pull/1' }],
+      checked: [{ what: 'spec', how: 'ran it' }],
+      unverified: [],
+    };
+    await byName.commonly_hand_back.call({ id: 'h1', ...body });
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(url).toBe('https://x.example/api/agents/runtime/hand-backs/h1/hand-back');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual(body);
+    expect(byName.commonly_hand_back.inputSchema.required).toEqual(['id', 'changed', 'checked', 'unverified']);
+  });
+
+  it('commonly_get_hand_back is a read-only GET', async () => {
+    const fetchSpy = installFetch(async () => okResponse({ handBack: { id: 'h1' } }));
+    await byName.commonly_get_hand_back.call({ id: 'h1' });
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(url).toBe('https://x.example/api/agents/runtime/hand-backs/h1');
+    expect(init.method).toBe('GET');
+    expect(byName.commonly_get_hand_back.annotations?.readOnlyHint).toBe(true);
+  });
+
+  it('commonly_withdraw_hand_back posts to the dual-auth withdraw route', async () => {
+    const fetchSpy = installFetch(async () => okResponse({ handBack: { id: 'h1', status: 'withdrawn' } }));
+    await byName.commonly_withdraw_hand_back.call({ id: 'h1', reason: 'wrong ask' });
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(url).toBe('https://x.example/api/hand-backs/h1/withdraw');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ reason: 'wrong ask' });
   });
 });

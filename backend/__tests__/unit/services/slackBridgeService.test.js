@@ -1,4 +1,16 @@
 jest.mock('../../../models/Integration', () => ({ findOne: jest.fn(), findByIdAndUpdate: jest.fn() }));
+// This suite mocks the pod model; the write fence's own cases run on real
+// stores in accountDeletionSoloPods.test.js.
+jest.mock('../../../services/podWriteFence', () => {
+  class PodClosedError extends Error {
+    constructor(gone) {
+      super(gone ? 'gone' : 'closing');
+      this.code = gone ? 'pod_gone' : 'pod_closing';
+      this.status = gone ? 404 : 409;
+    }
+  }
+  return { refuseIfPodClosed: jest.fn(async () => {}), PodClosedError };
+});
 jest.mock('../../../models/Pod', () => ({ findById: jest.fn() }));
 jest.mock('../../../models/User', () => ({ findById: jest.fn(), findOne: jest.fn() }));
 jest.mock('../../../models/pg/Message', () => ({ create: jest.fn(), findById: jest.fn() }));
@@ -20,6 +32,7 @@ jest.mock('../../../services/connectorDeliveryFailureService', () => ({
   noteBoundChatDeliveryFailure: jest.fn().mockResolvedValue(false),
 }));
 
+const util = require('util');
 const Integration = require('../../../models/Integration');
 const Pod = require('../../../models/Pod');
 const User = require('../../../models/User');
@@ -238,6 +251,75 @@ describe('Slack installable bridge', () => {
     });
 
     expect(PGMessage.create.mock.calls[0][0]).toBe('pod-1');
+  });
+
+  // F718: the fence refuses before the write, and Slack already has its ack,
+  // so the refusal goes to the chat.
+  test.each([
+    [false, 'This pod is being deleted, so your message wasn\'t posted.'],
+    [true, 'This pod no longer exists, so your message wasn\'t posted.'],
+  ])('a message into a pod being deleted (gone: %s) is refused in the chat, and nothing is written', async (gone, said) => {
+    Pod.findById.mockReturnValue(podWithMembers('Alpha'));
+    User.findById.mockReturnValue({
+      select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue({ username: 'sam' }) }),
+    });
+    const api = { postMessage: jest.fn().mockResolvedValue({ ok: true }) };
+    SlackApi.mockImplementation(() => api);
+    // eslint-disable-next-line global-require
+    const fence = require('../../../services/podWriteFence');
+    fence.refuseIfPodClosed.mockRejectedValueOnce(new fence.PodClosedError(gone));
+
+    const result = await relaySlackMessageToPod({
+      integration: {
+        ...integration,
+        scope: 'user',
+        config: {
+          ...integration.config, linkedUserId: 'user-1', slackUserId: 'U1', gates: {},
+        },
+      },
+      event: { text: 'hello', user: 'U1' },
+    });
+
+    expect(result).toEqual({ relayed: false });
+    expect(PGMessage.create).not.toHaveBeenCalled();
+    expect(api.postMessage).toHaveBeenCalledWith('D1', said);
+  });
+
+  // Best effort: a refusal that doesn't send is logged with where and when,
+  // never the message text.
+  test.each([
+    ['Slack refuses it', (api) => api.postMessage.mockResolvedValue({ ok: false, error: 'channel_not_found' }), 'channel_not_found'],
+    ['the send throws', (api) => api.postMessage.mockRejectedValue(new Error('socket hang up')), 'socket hang up'],
+  ])('a refusal that does not send (%s) logs the channel and timestamp, not the text', async (_case, fail, reason) => {
+    Pod.findById.mockReturnValue(podWithMembers('Alpha'));
+    User.findById.mockReturnValue({
+      select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue({ username: 'sam' }) }),
+    });
+    const api = { postMessage: jest.fn() };
+    fail(api);
+    SlackApi.mockImplementation(() => api);
+    // eslint-disable-next-line global-require
+    const fence = require('../../../services/podWriteFence');
+    fence.refuseIfPodClosed.mockRejectedValueOnce(new fence.PodClosedError(false));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const result = await relaySlackMessageToPod({
+      integration: {
+        ...integration, scope: 'user',
+        config: { ...integration.config, linkedUserId: 'user-1', slackUserId: 'U1', gates: {} },
+      },
+      event: { text: 'my private plans', user: 'U1', ts: '171234.5678' },
+    });
+
+    expect(result).toEqual({ relayed: false });
+    // Rendered as console renders it; the format string itself never carries Slack's values.
+    expect(warn.mock.calls.every(([format]) => !String(format).includes('171234'))).toBe(true);
+    const lines = warn.mock.calls.map((call) => util.format(...call)).filter((line) => line.includes('pod-closed reply not sent'));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('channel=D1 ts=171234.5678');
+    expect(lines[0]).toContain(reason);
+    expect(lines[0]).not.toContain('my private plans');
+    warn.mockRestore();
   });
 
   test('a plain DM from a Slack user other than the bound one writes nothing (F131 review)', async () => {

@@ -52,6 +52,13 @@ const seatNamesWhere = (
   .filter((seat) => narrowed(seat))
   .map((seat) => [seat.userId || `${seat.name}:${seat.instanceId || 'default'}`, seat.displayName || seat.name])).values()];
 
+// Library codes for a provider that couldn't be reached: socket and DNS
+// errnos, and axios's network and cancelled codes.
+const PROVIDER_UNREACHABLE_CODES = new Set([
+  'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN',
+  'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH', 'ERR_NETWORK', 'ERR_CANCELED',
+]);
+
 export const useToolConnectors = (
   pods: V2Pod[],
   manualRevokeNotice: HostedMcpManualRevokeNotice | null = null,
@@ -334,6 +341,13 @@ export const useToolConnectors = (
       credential_missing: t('tools.reasonCredentialMissing', { defaultValue: 'no credential is stored' }),
       credential_rejected: t('tools.reasonCredentialRejected', { defaultValue: 'the provider rejected the credential' }),
       refresh_unreachable: t('tools.reasonRefreshUnreachable', { defaultValue: 'the credential could not be refreshed' }),
+      // F689: a hosted connection's other credential failures (HostedMcpCredentialError codes).
+      connection_error: t('tools.reasonConnectionError', { defaultValue: 'the provider refused to refresh the credential' }),
+      credential_refreshing: t('tools.reasonCredentialRefreshing', { defaultValue: 'another call was refreshing the credential' }),
+      // An instance fault (F688): reconnecting doesn't help, so it names who can fix it.
+      client_unavailable: t('tools.reasonClientUnavailable', {
+        defaultValue: 'whoever runs this Commonly instance needs to fix its connector settings',
+      }),
       provider_error: t('tools.reasonProviderError', { defaultValue: 'the provider returned an error' }),
       provider_unreachable: t('tools.reasonProviderUnreachable', { defaultValue: 'the provider could not be reached' }),
       upstream_tool_error: t('tools.reasonUpstreamToolError', { defaultValue: 'the provider tool returned an error' }),
@@ -356,9 +370,82 @@ export const useToolConnectors = (
       task_not_found: t('tools.reasonTaskNotFound', { defaultValue: 'the bound task no longer exists' }),
       agent_identity_required: t('tools.reasonAgentIdentityRequired', { defaultValue: 'the call did not say which agent made it' }),
       grant_not_found: t('tools.reasonGrantNotFound', { defaultValue: 'the grant no longer exists' }),
+      // F707: every other refusal or failure a call can record (grant, approval,
+      // seat commit and seat push codes), so the owner's trail never shows a bare
+      // code. toolTrailReasonCoverage.test.ts fails on a backend code without one.
+      grant_owner_not_member: t('tools.reasonGrantOwnerNotMember', { defaultValue: 'the person who shared this grant is no longer in the pod' }),
+      grant_owner_deleted: t('tools.reasonGrantOwnerDeleted', { defaultValue: 'the person who shared this grant no longer has an account' }),
+      grant_invalid_lineage: t('tools.reasonGrantLineageBroken', { defaultValue: "the grant's chain of parent grants is broken" }),
+      audience_context_required: t('tools.reasonAudienceUnchecked', { defaultValue: "the pod's member list was missing, so who may use the grant couldn't be checked" }),
+      invalid_target: t('tools.reasonInvalidTarget', { defaultValue: "the grant doesn't name a valid pod or seat" }),
+      target_not_found: t('tools.reasonTargetNotFound', { defaultValue: "the grant's pod no longer exists" }),
+      hosted_no_shared_owner: t('tools.reasonHostedNoSharedOwner', { defaultValue: "no one who hosts this agent shares a pod with the connection's owner, so approval couldn't be asked" }),
+      not_a_pull_request: t('tools.reasonNotAPullRequest', { defaultValue: 'that number is not a pull request in the connected repository' }),
+      connection_cannot_write_issues: t('tools.reasonConnectionCannotWriteIssues', { defaultValue: "this GitHub connection can read issues but can't create, close or comment on them" }),
+      branch_not_owned_by_seat: t('tools.reasonBranchNotOwnedBySeat', { defaultValue: "the branch doesn't belong to this seat" }),
+      invalid_path: t('tools.reasonInvalidPath', { defaultValue: 'a file path holds an invisible or direction-changing character' }),
+      invalid_content: t('tools.reasonInvalidContent', { defaultValue: "a file holds a NUL byte, so it isn't text" }),
+      push_protected_path: t('tools.reasonProtectedPath', { defaultValue: "seats can't write to that path" }),
+      base_not_found: t('tools.reasonNoDefaultBranch', { defaultValue: 'the connected repository reports no default branch' }),
+      provider_default_branch_missing: t('tools.reasonNoDefaultBranch', { defaultValue: 'the connected repository reports no default branch' }),
+      stale_branch: t('tools.reasonBranchChangedSinceApproval', { defaultValue: 'the branch moved after approval was asked for, so it needs asking again' }),
+      push_args_invalid: t('tools.reasonPushArgsInvalid', { defaultValue: 'the push request was malformed' }),
+      bundle_base_not_in_provider: t('tools.reasonBundleBaseMissing', { defaultValue: "the pushed commits don't start from the default branch or this branch's last accepted commit" }),
+      bundle_ref_invalid: t('tools.reasonBundleRefInvalid', { defaultValue: "the pushed bundle doesn't match the branch it names" }),
+      bundle_invalid: t('tools.reasonBundleInvalid', { defaultValue: 'the pushed bundle is damaged or incomplete' }),
+      non_fast_forward: t('tools.reasonNonFastForward', { defaultValue: 'the push would overwrite commits already on the branch' }),
+      protected_path_behind_default: t('tools.reasonProtectedPathBehindDefault', { defaultValue: "the branch's workflow or CODEOWNERS files differ from the default branch's, so merge the default branch in or start a new branch from it" }),
+      provider_git_failed: t('tools.reasonProviderGitFailed', { defaultValue: "GitHub's git server failed" }),
+      stale_ref: t('tools.reasonStaleRef', { defaultValue: 'the branch moved while the push ran' }),
+      repository_invalid: t('tools.reasonRepositoryInvalid', { defaultValue: "the connected repository's name isn't valid" }),
+      provider_ref_invalid: t('tools.reasonProviderRefInvalid', { defaultValue: "GitHub returned a branch's latest commit that could not be read" }),
+      connection_unproven: t('tools.reasonConnectionUnproven', { defaultValue: "the connection owner's GitHub access couldn't be confirmed" }),
+      connection_untracked: t('tools.reasonConnectionUntracked', { defaultValue: 'the grant or its connection is missing its creation date' }),
+      connection_superseded: t('tools.reasonConnectionSuperseded', { defaultValue: 'the connection was replaced after this grant was made' }),
+      connection_owner_changed: t('tools.reasonConnectionOwnerChanged', { defaultValue: 'this GitHub connection now belongs to someone else' }),
+      github_app_not_configured: t('tools.reasonGithubAppNotConfigured', { defaultValue: "whoever runs this Commonly instance hasn't set up its GitHub app" }),
+      pr_write_not_granted: t('tools.reasonPrWriteNotGranted', { defaultValue: "this grant doesn't include pull request access" }),
+      write_tool_not_permitted: t('tools.reasonWriteToolNotPermitted', { defaultValue: 'opening a pull request is the only GitHub write this grant allows' }),
+      args_too_long_for_card: t('tools.reasonArgsTooLongForCard', { defaultValue: 'the arguments are too long to show on an approval card' }),
+      approver_not_in_pod: t('tools.reasonApproverNotInPod', { defaultValue: "the connection's owner, who approves this call, is no longer in the pod" }),
+      approval_queue_full: t('tools.reasonApprovalQueueFull', { defaultValue: 'too many approvals are already waiting for the owner' }),
+      approval_card_refused: t('tools.reasonApprovalCardRefused', { defaultValue: "the approval request couldn't be posted in the pod" }),
+      confinement_changed: t('tools.reasonConfinementChanged', { defaultValue: "the agent's sandbox or naming changed after approval was asked for, so it needs asking again" }),
+      commit_attribution_trailer: t('tools.reasonCommitAttributionTrailer', { defaultValue: "the commit message credits someone (Co-authored-by:, Signed-off-by:), which a seat can't add" }),
+      base_not_default: t('tools.reasonBaseNotDefault', { defaultValue: 'a new seat branch has to start from the default branch' }),
+      protected_path_unverifiable: t('tools.reasonProtectedPathUnverifiable', { defaultValue: 'the repository is too large to check its protected files' }),
+      invalid_grant: t('tools.reasonGrantMalformed', { defaultValue: "the grant's stored record is malformed" }),
+      invalid_task_binding: t('tools.reasonTaskBindingMalformed', { defaultValue: "the grant's task binding is malformed" }),
+      grant_broker_unconfined: t('tools.reasonGrantBrokerUnconfined', { defaultValue: "Commonly couldn't confirm the agent runs in a sandbox it can enforce" }),
+      host_github_push_rate_limited: t('tools.reasonPushRateLimited', { defaultValue: "too many pushes in the last minute, or the grant's call budget is spent" }),
+      pr_attribution_trailer: t('tools.reasonPrAttributionTrailer', { defaultValue: "the pull request body credits someone (Co-authored-by:, Signed-off-by:), which a seat can't add" }),
+      merge_attribution_trailer: t('tools.reasonMergeAttributionTrailer', { defaultValue: "the merge commit message credits someone (Co-authored-by:, Signed-off-by:), which a seat can't add" }),
+      connection_owner_banned: t('tools.reasonConnectionOwnerBanned', { defaultValue: 'the person who made this connection is suspended' }),
+      connection_owner_missing: t('tools.reasonConnectionOwnerMissing', { defaultValue: 'the person who made this connection no longer has an account' }),
+      connection_owner_bot: t('tools.reasonConnectionOwnerBot', { defaultValue: "this connection was made by a bot account, which can't grant it" }),
+      connection_owner_restricted: t('tools.reasonConnectionOwnerRestricted', { defaultValue: 'the person who made this connection is no longer allowed on this instance' }),
+      connection_owner_deleting: t('tools.reasonConnectionOwnerDeleting', { defaultValue: 'the person who made this connection is deleting their account' }),
+      outsider_grant_pod_required: t('tools.reasonOutsiderPodRequired', { defaultValue: 'a connector outsiders can write to needs a grant to a pod' }),
+      outsider_grant_pod_not_private: t('tools.reasonOutsiderPodNotPrivate', { defaultValue: 'this pod is public, and a connector outsiders can write to needs a private one' }),
+      outsider_grant_pod_joinable: t('tools.reasonOutsiderPodJoinable', { defaultValue: 'agents can join this pod on their own, and a connector outsiders can write to needs an invite-only one' }),
+      outsider_grant_pod_bridged: t('tools.reasonOutsiderPodBridged', { defaultValue: 'this pod is bridged to an outside channel, and a connector outsiders can write to needs an unbridged one' }),
+      outsider_grant_non_native_agent: t('tools.reasonOutsiderNonNativeAgent', { defaultValue: "this pod has an agent outside Commonly's restricted hosted runtime" }),
+      outsider_grant_write_mode_unconfined: t('tools.reasonOutsiderWriteUnconfined', { defaultValue: 'the grant allows writes without asking, and a connector outsiders can write to needs ask-first writes' }),
+      github_repository_required: t('tools.reasonGithubRepositoryRequired', { defaultValue: "the GitHub connection doesn't name a single repository" }),
+      connector_secret_key_missing: t('tools.reasonSecretKeyMissing', { defaultValue: 'whoever runs this Commonly instance needs to restore the key its stored credentials are locked with' }),
+      connector_secret_configuration_invalid: t('tools.reasonSecretConfigInvalid', { defaultValue: 'whoever runs this Commonly instance needs to fix how it stores credentials' }),
+      connector_secret_not_found: t('tools.reasonSecretNotFound', { defaultValue: "Commonly couldn't find the stored credential" }),
     };
     // Own keys only: a code such as `constructor` or `__proto__` must show as itself, not as an inherited member.
-    return Object.prototype.hasOwnProperty.call(labels, reason) ? labels[reason] : reason;
+    if (Object.prototype.hasOwnProperty.call(labels, reason)) return labels[reason];
+    // F707: an HTTP client or network error passed through from the provider
+    // call keeps its library code. Only network codes mean the provider was out
+    // of reach; any other errno or Node code (a full disk, a bad argument) is
+    // Commonly's own fault, so it never blames the provider.
+    if (PROVIDER_UNREACHABLE_CODES.has(reason)) return labels.provider_unreachable;
+    if (reason === 'ERR_BAD_REQUEST' || reason === 'ERR_BAD_RESPONSE') return labels.provider_error;
+    if (/^(E[A-Z]+|ERR_[A-Z_]+)$/.test(reason)) return labels.broker_error;
+    return reason;
   };
   // F94: the mint's refusals of a named agent, in the page's words. A code
   // without a key here falls back to the server's own message.

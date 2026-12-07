@@ -1085,13 +1085,37 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     expect(ruleBody(v2, '.v2-decision-card__options')).toContain('gap: 12px');
     expect(ruleBody(v2, '.v2-decision-card__option')).toContain('display: grid');
     expect(ruleBody(v2, '.v2-decision-card__option')).toContain('gap: 4px');
+    // F655: a choice the viewer can't make (an owner waiting on a teammate, or a
+    // reason still owed) must not look like a live button.
+    const disabledChoice = ruleBody(v2, '.v2-root button.v2-decision-card__choice:disabled');
+    expect(disabledChoice).toContain('opacity: 0.45');
+    expect(disabledChoice).toContain('cursor: not-allowed');
+    // Hand-back cards (ADR-037): long record text wraps inside the card, and
+    // the reason editor can shrink with it.
+    const handBack = ruleBody(v2, '.v2-decision-card__handback');
+    expect(handBack).toContain('min-width: 0');
+    expect(handBack).toContain('overflow-wrap: anywhere');
+    expect(ruleBody(v2, '.v2-decision-card__reason textarea')).toContain('min-width: 0');
+    // The agent-for and redo lines, and the attempt history, wrap the same way
+    // (a long agent name, owner name or reviewer reason never widens the card).
+    // The agent-for line shares its rule with the redo line.
+    expect(v2).toContain('.v2-decision-card__handback-for,\n.v2-decision-card__handback-redo {');
+    const forAndRedo = ruleBody(v2, '.v2-decision-card__handback-redo');
+    expect(forAndRedo).toContain('min-width: 0');
+    expect(forAndRedo).toContain('overflow-wrap: anywhere');
+    const history = ruleBody(v2, '.v2-decision-card__history');
+    expect(history).toContain('min-width: 0');
+    expect(history).toContain('overflow-wrap: anywhere');
     expect(thread).toContain("loadDecisionPages<T>(");
     expect(thread).toContain("'/api/activity/decision-queue'");
     expect(thread).toContain("'/api/activity/decision-history'");
     expect(thread).toContain('DECISION_MESSAGE_ID_BATCH_SIZE = 200');
     expect(thread).toContain('loadDecisionPagesForMessageIds<ThreadDecision>');
     expect(thread).toContain('loadedMessageIdsRef.current = [...new Set(messages');
-    expect(thread).toContain('if (pendingData)');
+    // Open cards update only from a read that succeeded, each read on its own
+    // (the queue, and the owner's waiting cards, F655).
+    expect(thread).toMatch(/if \(queueData\) \{?\s*setQueueDecisions\(/);
+    expect(thread).toMatch(/if \(waitingData\) \{?\s*setWaitingDecisions\(/);
     expect(thread).toContain('settledDecisionByMessageId');
   });
 
@@ -1506,11 +1530,15 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     // edge, and the nav scrolled sideways. The fix is the offset, not a cap:
     // the full count stays visible (see V2CommunityNav "not a capped ... 99+").
     expect(navRail).toContain('title={String(count)}');
-    expect(navRail).toContain('className="v2-rail__badge--activity"');
+    expect(navRail).toContain('className="v2-rail__badge v2-rail__badge--activity"');
+    // MUI's Badge left the rail; the count is plain markup on the v2 tokens.
+    expect(navRail).not.toContain('@mui/material/Badge');
+    expect(ruleBody(v2, '.v2-rail__badge')).toContain('position: relative');
+    expect(ruleBody(v2, '.v2-rail__item-icon .v2-rail__badge-count')).toContain('position: absolute');
     // Only the Activity badge takes the inward offset. The base rule keeps -14px,
     // and the Activity selector outranks it (0,3,0 against 0,2,0).
-    expect(ruleBody(v2, '.v2-rail__item-icon .v2-rail__badge--activity .MuiBadge-badge')).toContain('right: -6px');
-    expect(ruleBody(v2, '.v2-rail__item-icon .MuiBadge-badge')).toContain('right: -14px');
+    expect(ruleBody(v2, '.v2-rail__item-icon .v2-rail__badge--activity .v2-rail__badge-count')).toContain('right: -6px');
+    expect(ruleBody(v2, '.v2-rail__item-icon .v2-rail__badge-count')).toContain('right: -14px');
   });
 
   test('team-card actions wrap on narrow screens so the agent name keeps width', () => {
@@ -1554,13 +1582,18 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     expect(ruleBody(v2, '.v2-system-action-line time')).toContain('var(--v2-font-mono)');
   });
 
-  test('the feedback popover overrides the legacy dark MUI paper theme', () => {
-    // body.modern-ui .MuiPaper-root has enough specificity to beat a two-class
-    // selector and turn portaled v2 popovers dark. Keep the compound Paper
-    // selector that won the real-browser specificity check.
-    const rule = ruleBody(v2, '.v2-root .v2-feedback-menu__popover.MuiPaper-root');
+  test('the rail menus are v2 surfaces fixed beside their button, not MUI paper', () => {
+    // They used to be MUI Popovers, whose paper the legacy body.modern-ui
+    // .MuiPaper-root theme turned dark. V2RailMenu renders no MUI class, so
+    // the surface comes from its own rule.
+    const rule = ruleBody(v2, '.v2-rail-menu');
+    expect(rule).toContain('position: fixed');
     expect(rule).toContain('background: var(--v2-surface)');
     expect(rule).toContain('border: 1px solid var(--v2-border)');
+    expect(v2).not.toMatch(/(account|feedback)-menu__popover\.MuiPaper-root/);
+    ['V2AccountMenu', 'V2FeedbackMenu'].forEach((name) => {
+      expect(read(`../components/${name}.tsx`)).not.toContain('@mui/');
+    });
   });
 
   test('the first-run modal stays within the mobile viewport', () => {
@@ -1889,6 +1922,33 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     expect(phoneChat.slice(0, phoneChat.indexOf('\n}\n'))).toMatch(/\.v2-msg__content pre \{\s*white-space: pre-wrap;\s*overflow-wrap: anywhere;\s*\}/);
     expect(messageRow).toContain('COLLAPSE_AFTER_LINES = 6');
     expect(messageRow).toContain('<V2Lightbox');
+  });
+
+  test('owner byline (F655): one muted line beside the name; only the owner name is cut', () => {
+    const chat = read('../chat/chat-message.css');
+    const owner = ruleBody(chat, '.v2-msg__owner');
+    expect(owner).toContain('display: inline-flex');
+    // A zero basis with a floor: on the phone it shrinks before it wraps, so
+    // an owner never pushes the head to a third line, and never grows past
+    // its own text.
+    expect(owner).toContain('flex: 1 1 0');
+    expect(owner).toContain('min-width: 8em');
+    expect(owner).toContain('max-width: max-content');
+    expect(owner).toContain('white-space: nowrap');
+    expect(owner).toContain('color: var(--v2-text-muted)');
+    // The name gives way with an ellipsis...
+    const name = ruleBody(chat, '.v2-msg__owner-name');
+    expect(name).toContain('min-width: 0');
+    expect(name).toContain('overflow: hidden');
+    expect(name).toContain('text-overflow: ellipsis');
+    // ...and "'s agent" / " 的智能体" never does, leading space kept.
+    const suffix = ruleBody(chat, '.v2-msg__owner-suffix');
+    expect(suffix).toContain('flex-shrink: 0');
+    expect(suffix).toContain('white-space: pre');
+    expect(owner).not.toContain('text-overflow');
+    expect(messageRow).toContain('className="v2-msg__owner"');
+    expect(messageRow).toContain('className="v2-msg__owner-name"');
+    expect(messageRow).toContain('className="v2-msg__owner-suffix"');
   });
 
   test('threading restyle (PR 2b): runtime tag, 20px reaction chips, two-line quote, thread chip, band, strip, white jump pill', () => {
@@ -2557,7 +2617,7 @@ describe('v2 layout invariants (CSS rule presence)', () => {
         '.v2-rail__brand-icon',
         // (TASK-735): the rail's needs-you count is the artboard's filled
         // cobalt badge.
-        '.v2-rail__item-icon .MuiBadge-badge',
+        '.v2-rail__item-icon .v2-rail__badge-count',
         '.v2-root button.v2-decision-card__choice--primary',
         // Direction C (walk-3 miss 62, ux-lead 64476 (1)): an agent's transcript
         // avatar is a flat cobalt square with white initials — the mark that
@@ -3190,7 +3250,7 @@ describe('v2 layout invariants (CSS rule presence)', () => {
       // The rail badge is the exact count at any width, in mono and never clipped.
       // (TASK-735): the artboard's .nav .bd, a filled cobalt count ringed
       // by the shell ground, replaced the bordered surface badge.
-      const badge = ruleBody(v2, '.v2-rail__item-icon .MuiBadge-badge');
+      const badge = ruleBody(v2, '.v2-rail__item-icon .v2-rail__badge-count');
       expect(badge).toContain('var(--v2-font-mono)');
       expect(badge).toContain('background: var(--v2-accent)');
       expect(badge).toContain('box-shadow: 0 0 0 2px var(--v2-shell-bg)');
@@ -3241,7 +3301,7 @@ describe('v2 layout invariants (CSS rule presence)', () => {
         "'./connectors/ConnectorsPage'",
         "'./components/V2ActivityPage'",
         "'./components/V2ArtifactsPage'",
-        "'../components/admin/GlobalIntegrations'",
+        "'./components/V2GlobalIntegrations'",
       ]) {
         expect(shell).toContain(`React.lazy(() => import(${heavy}))`);
       }
@@ -5860,6 +5920,37 @@ test('OpenUI cards keep the approved phone controls and table records', () => {
   expect(css).toContain('.ui.gone{border-style:dashed');
 });
 
+test('revision 3 charts scale to the card and draw in v2 tokens only', () => {
+  const css = read('../cards/uiCard.css');
+  // Without width:100% and height:auto the 480-wide viewBox overflows a phone card.
+  expect(css).toContain('.v2-ui-card .ui-ch-svg { display:block; width:100%; height:auto; max-width:100%;');
+  // The value table is for screen readers; it must never take layout width.
+  expect(css).toContain('.v2-ui-card .ui-ch-data { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;');
+  const rules = css.split('\n').filter(line => /\.ui-(ch|pg)|--c[1-4]:/.test(line));
+  expect(rules.length).toBeGreaterThanOrEqual(10);
+  for (const rule of rules) expect(rule).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|data-v2-theme|prefers-color-scheme/i);
+});
+
+test('card motion (spinner, pulse, progress, chart draw-in) stops under prefers-reduced-motion', () => {
+  const css = read('../cards/uiCard.css');
+  const start = css.indexOf('@media (prefers-reduced-motion: reduce)');
+  expect(start).toBeGreaterThan(-1);
+  // The media block's own rules, so a selector in a sibling rule that leaves
+  // the motion on cannot pass.
+  const block = css.slice(css.indexOf('{', start) + 1);
+  const rules = [...block.slice(0, block.search(/\n\}/)).matchAll(/([^{}]+)\{([^}]*)\}/g)]
+    .map(([, selectors, body]) => ({ selectors: selectors.split(',').map(s => s.trim()), body }));
+  ['li.active .gl .arc', 'li.pending .gl', '.ui-pg-t > span', '.ui-ch-svg .mk'].forEach((selector) => {
+    expect(css).toMatch(new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{[^}]*animation:ui-`));
+    const own = rules.filter(rule => rule.selectors.some(s => s.endsWith(selector)));
+    expect(own.length).toBeGreaterThan(0);
+    own.forEach(rule => {
+      expect(rule.body).toMatch(/animation:\s*none/);
+      expect(rule.body).toMatch(/transition:\s*none/);
+    });
+  });
+});
+
 test('OpenUI table cells break only between words; a long token scrolls the table inside its card (F650)', () => {
   const css = read('../cards/uiCard.css').replace(/\/\*[\s\S]*?\*\//g, '');
   // `overflow-wrap:anywhere` on a cell drops its min-content to one character, so
@@ -5871,6 +5962,22 @@ test('OpenUI table cells break only between words; a long token scrolls the tabl
   // below its min-content so the card stays inside the message column.
   expect(css).toContain('.v2-ui-card .ui-table .ui-tw { overflow-x:auto; }');
   expect(css).toContain('.v2-ui-card .ui-table { min-width:0; }');
+});
+
+test('Global Integrations grids shrink inside the column and stack on a phone', () => {
+  const css = read('../components/V2GlobalIntegrations.css');
+  // Zero-minimum tracks: a long token or URL can't push a grid past its column.
+  expect(ruleBody(css, '.v2-global-int__pair')).toContain('grid-template-columns: repeat(2, minmax(0, 1fr));');
+  expect(ruleBody(css, '.v2-global-int__grid')).toContain('grid-template-columns: repeat(3, minmax(0, 1fr));');
+  expect(ruleBody(css, '.v2-global-int__stats')).toContain('grid-template-columns: repeat(3, minmax(0, 1fr));');
+  // The fieldset that locks the forms during a save lays out as the page column does.
+  const form = ruleBody(css, '.v2-global-int__form');
+  ['display: flex;', 'flex-direction: column;', 'gap: 20px;', 'border: 0;', 'padding: 0;'].forEach((decl) => expect(form).toContain(decl));
+  ['.v2-global-int__form', '.v2-global-int__card', '.v2-global-int__field', '.v2-global-int__input'].forEach((selector) => {
+    expect(ruleBody(css, selector)).toContain('min-width: 0;');
+  });
+  const phone = css.slice(css.indexOf('@media (max-width: 760px)'));
+  expect(phone).toMatch(/\.v2-global-int__pair,\s*\.v2-global-int__grid,\s*\.v2-global-int__stats\s*\{\s*grid-template-columns: minmax\(0, 1fr\);/);
 });
 
 test('the card Source line (TASK-607) uses v2 tokens only, one value per token, no dark-only colours', () => {
@@ -6858,7 +6965,7 @@ test('small text on the raw accent uses on-ink, so it reads in dark too', () => 
   [
     '.v2-root button.v2-pods__row--selected .v2-pods__row-mark:not(.v2-avatar)',
     '.v2-mobile-tabs__count',
-    '.v2-rail__item-icon .MuiBadge-badge',
+    '.v2-rail__item-icon .v2-rail__badge-count',
   ].forEach((selector) => expect(ruleBody(css, selector)).toContain('color: var(--v2-on-ink)'));
   expect(ruleBody(read('../components/V2YourTeamPage.css'), '.v2-team .v2-team-card__mark--needsYou'))
     .toContain('color: var(--v2-on-ink)');
@@ -7051,5 +7158,67 @@ describe('pod context inspector layout', () => {
   it('collapses the grid and the split on a phone', () => {
     expect(ruleBody(css, '.v2-pod-context__grid', { within: phone })).toContain('grid-template-columns: repeat(2, minmax(0, 1fr));');
     expect(ruleBody(css, '.v2-pod-context__split', { within: phone })).toContain('grid-template-columns: minmax(0, 1fr);');
+  });
+});
+
+// The rail's account and feedback menus (V2RailMenu) keep their top edge 16px
+// inside the viewport. On a viewport shorter than the menu plus 32px, the
+// lower items fell off the bottom with no way to scroll (#4423 review). The
+// cap and the scroll are what keep every item reachable.
+describe('the rail menu fits a short viewport', () => {
+  it('caps its height at the viewport less both edges, and scrolls past it', () => {
+    const rule = ruleBody(readV2Css(), '.v2-rail-menu');
+    expect(rule).toContain('max-height: calc(100vh - 32px);');
+    expect(rule).toContain('max-height: calc(100dvh - 32px);');
+    expect(rule).toContain('overflow-y: auto;');
+    expect(rule).not.toMatch(/overflow:\s*hidden/);
+  });
+});
+
+// F657: where an agent is working, in the pod inspector. A long path is one
+// unbreakable word, so the paths and the overlap sentence must wrap inside it,
+// and under zh the sentence breaks inside the path so 。 never sits alone on a
+// line (browser check, 12-06). The shared-path mark is placed, not inline: inline,
+// it stayed alone above a path that wrapped.
+describe('the inspector work line wraps long paths', () => {
+  const css = read('../chat/chat-inspector.css');
+  it('wraps paths and the overlap sentence anywhere, and breaks inside a path under zh', () => {
+    expect(ruleBody(css, '.v2-workspace-inspector__work-paths li')).toContain('overflow-wrap: anywhere;');
+    expect(ruleBody(css, '.v2-workspace-inspector__work-overlap')).toContain('overflow-wrap: anywhere;');
+    expect(ruleBody(css, '.v2-root:lang(zh) .v2-workspace-inspector__work-overlap')).toContain('word-break: break-all;');
+  });
+  it('trims the repo and branch in a narrow inspector, never the file count', () => {
+    expect(ruleBody(css, '.v2-workspace-inspector__work-summary')).toContain('display: flex;');
+    expect(ruleBody(css, '.v2-workspace-inspector__work-part')).toContain('text-overflow: ellipsis;');
+    expect(ruleBody(css, '.v2-workspace-inspector__work-part')).toContain('min-width: 3em;');
+    expect(css).toMatch(/\.v2-workspace-inspector__work-part\[data-part="files"\],\s*\.v2-workspace-inspector__work-sep \{ flex: none;/);
+  });
+  it('places the shared-path mark beside the path', () => {
+    expect(ruleBody(css, '.v2-workspace-inspector__work-paths li[data-shared="true"]::before')).toContain('position: absolute;');
+  });
+  it('scrolls a long path list inside its own box and clips the summary', () => {
+    // Without the cap a 50-path record pushes every agent below it out of the inspector.
+    const paths = ruleBody(css, '.v2-workspace-inspector__work-paths');
+    expect(paths).toContain('max-height: 180px;');
+    expect(paths).toContain('overflow-y: auto;');
+    // The ellipsis needs overflow hidden on both, or a long branch spills past the column.
+    expect(ruleBody(css, '.v2-workspace-inspector__work-summary')).toContain('overflow: hidden;');
+    expect(ruleBody(css, '.v2-workspace-inspector__work-part')).toContain('overflow: hidden;');
+  });
+});
+
+// F657: the owner's work-sharing list on agent Settings. At 390 the three
+// choices don't fit beside the pod's name, so the phone block drops them onto
+// a full-width row under it (browser check, 12-06).
+describe('the work-sharing list stacks its choices on a phone', () => {
+  const surface = read('../agents/v2-agent-settings-surface.css');
+  const phone = blockContaining(surface, '@media (max-width: 600px)', '.v2-agent-work-sharing__pod');
+  it('keeps two columns for the name and puts the choices on their own row', () => {
+    expect(phone).not.toBe('');
+    expect(selectorRuleBody(phone, '.v2-agent-settings-page .v2-agent-work-sharing__pod {'))
+      .toContain('grid-template-columns: minmax(0, 1fr) auto;');
+    const choices = selectorRuleBody(phone, '.v2-agent-settings-page .v2-agent-work-sharing__pod .ac');
+    expect(choices).toContain('grid-column: 1 / -1;');
+    expect(choices).toContain('justify-content: flex-start;');
   });
 });

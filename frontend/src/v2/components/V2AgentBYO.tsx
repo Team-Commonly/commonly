@@ -18,10 +18,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Trans, useTranslation } from 'react-i18next';
+import {
+  hasDaemonRevokedReasonText, revokedComputerSetup, V2KeepsUnsandboxedNote, V2UnsandboxedUnknownNote,
+} from './V2DaemonRevokedReason';
 import axios from '../../utils/axiosConfig';
 import { recordByoStep, type ByoCopyType, type ByoStallReason, type ByoStep } from '../utils/byoTelemetry';
 import getApiBaseUrl from '../../utils/apiBaseUrl';
-import { browserIsWindows, daemonSetupCommandFor } from '../utils/daemonSetupCommand';
+import {
+  browserIsWindows, daemonSetupCommandFor, SETUP_CODE_PATTERN, withSetupCode,
+} from '../utils/daemonSetupCommand';
 import { defaultMachine, machineDisplayName } from '../utils/machineLabel';
 import { keepsInstanceKeys } from '../utils/machineInstanceKeys';
 import V2FeaturePage from './V2FeaturePage';
@@ -181,10 +186,20 @@ const AGENT_KIND = 'agent' as const;
 // shows it. F457 and F515 sent the first three; F571 the sandbox stops and a
 // refused key. Codes only: an unknown one shows nothing.
 type RunStopReason = 'harness-missing' | 'harness-signed-out' | 'node-too-old'
-  | 'sandbox-unavailable' | 'unsandboxed-refused' | 'token-refused';
+  | 'sandbox-unavailable' | 'unsandboxed-refused' | 'token-refused' | 'harness-too-old';
 const LISTEN_BLOCKED_SHOWN: ReadonlySet<string> = new Set([
-  'harness-signed-out', 'node-too-old', 'sandbox-unavailable', 'unsandboxed-refused',
+  'harness-signed-out', 'node-too-old', 'sandbox-unavailable', 'unsandboxed-refused', 'harness-too-old',
 ]);
+// F689: a harness below the version its turns need, and the command that
+// updates it (the install command, as the CLI prints it). A harness without
+// one here shows nothing, rather than a fix this page can't name.
+const HARNESS_UPDATE_COMMAND: Readonly<Record<string, string>> = {
+  codex: 'npm i -g @openai/codex',
+  claude: 'npm i -g @anthropic-ai/claude-code',
+};
+const runStopShown = (row: { reason?: unknown; harness?: unknown }) => (
+  row.reason !== 'harness-too-old' || (typeof row.harness === 'string' && Boolean(HARNESS_UPDATE_COMMAND[row.harness]))
+);
 const RUN_STOPPED_SHOWN: ReadonlySet<string> = new Set(['token-refused']);
 // The stops whose copy names only the agent (each has a OneLine twin).
 const RUN_STOP_COPY: Partial<Record<RunStopReason, string>> = {
@@ -222,9 +237,49 @@ type MachineRow = {
   hostUnconfined?: boolean;
   // The CLI version its daemon last reported running; null when too old to say.
   cliVersion?: string | null;
+  // F641: its OS (Node's platform name; null when too old to say) and whether
+  // its owner opted out of the sandbox, for its own setup line.
+  platform?: string | null;
+  unsandboxedOptIn?: boolean | null;
+  // F641: why an operator revoked its key, as a stable code, while no live key replaced it.
+  revokedReason?: string;
 };
 const MACHINE_STATUS_POLL_MS = 4000;
 const HARNESS_RECHECK_MS = 10_000;
+// F692: after the "Add a computer" line is copied, the page reads the computer
+// list every 5 s, says what usually stops setup if nothing came in 4 minutes,
+// and stops reading after 20. Setup that dies before login never reaches the
+// server, so silence here is all the page can see of it.
+const SETUP_WATCH_POLL_MS = 5_000;
+const SETUP_QUIET_AFTER_MS = 4 * 60_000;
+// F693: a stage `daemon setup --code` reported, as GET /api/machines/setup-code/:code
+// returns it. The page words each fixed value itself.
+type SetupReport = { stage?: string; reason?: string; at?: string };
+const SETUP_REPORT_KEYS: Record<string, string> = {
+  started: 'agentByo.addComputer.report.started',
+  'signing-in': 'agentByo.addComputer.report.signingIn',
+  registering: 'agentByo.addComputer.report.registering',
+  installing: 'agentByo.addComputer.report.installing',
+  done: 'agentByo.addComputer.report.done',
+};
+const SETUP_STOP_KEYS: Record<string, string> = {
+  'node-too-old': 'agentByo.addComputer.report.stopped.nodeTooOld',
+  'foreign-daemon': 'agentByo.addComputer.report.stopped.foreignDaemon',
+  'cli-install-failed': 'agentByo.addComputer.report.stopped.cliInstallFailed',
+  'login-failed': 'agentByo.addComputer.report.stopped.loginFailed',
+  'register-failed': 'agentByo.addComputer.report.stopped.registerFailed',
+  'daemon-install-failed': 'agentByo.addComputer.report.stopped.daemonInstallFailed',
+  unknown: 'agentByo.addComputer.report.stopped.unknown',
+};
+// The key for a report, or null for a stage this page doesn't know, which
+// keeps the plain watching line. A stop with a reason it doesn't know reads as
+// unknown.
+const setupReportKey = (report: SetupReport | null): string | null => {
+  if (!report?.stage) return null;
+  if (report.stage === 'stopped') return SETUP_STOP_KEYS[report.reason || 'unknown'] || SETUP_STOP_KEYS.unknown;
+  return SETUP_REPORT_KEYS[report.stage] || null;
+};
+const SETUP_WATCH_FOR_MS = 20 * 60_000;
 const MACHINE_STATUS_MAX_TICKS = 30;
 // Registration mints a machine-local credential, so it is inherently a terminal
 // act — this page's job is to make it ONE paste (daemonSetupCommand), after
@@ -481,6 +536,9 @@ const V2AgentBYO: React.FC = () => {
   // the machine they browse on is not always the one they set up.
   // A handoff card's link names the OS its person picked there.
   const [setupOs, setSetupOs] = useState<SetupOs>(() => prefill.os || browserOs());
+  // F667: an OS picked in the add-a-computer block itself. Until then a block
+  // opened for a revoked computer follows that computer's record, not setupOs.
+  const [addComputerOsPicked, setAddComputerOsPicked] = useState(false);
   const repoPod = pods.find((p) => p._id === (issued?.podId || podId));
   // The prompt says the key "hasn't been used" only when nothing has used it.
   const neverConnected = existingConnection?.connection.state === 'never' && !existingConnection.connection.keyUsed;
@@ -596,6 +654,51 @@ const V2AgentBYO: React.FC = () => {
   // ADR-026 Phase 2: "on my computer" — install + placement request; the
   // daemon on the chosen machine adopts, provisions, and starts the agent.
   const [machines, setMachines] = useState<MachineRow[]>([]);
+  const machinesRef = useRef<MachineRow[]>(machines);
+  machinesRef.current = machines;
+  // Bumped on every write of the computer list, so a read that started before
+  // a newer write (the setup watch's) can't put its older answer back.
+  const machinesWriteSeqRef = useRef(0);
+  // The computer list has been read at least once. Until then an empty list is
+  // unknown, not "no computers", so the setup watch can't take it as the
+  // computers that were there before the copy.
+  const machinesReadRef = useRef(false);
+  // F692: one watch per copy of the setup line; a second copy starts it again.
+  const [setupWatchRun, setSetupWatchRun] = useState(0);
+  const [setupWatch, setSetupWatch] = useState<'off' | 'waiting' | 'quiet'>('off');
+  // F693: the code the add-a-computer line carries, and the newest stage setup
+  // reported against it since the last copy.
+  const [setupCode, setSetupCode] = useState<string | null>(null);
+  const setupCodeAskedRef = useRef(false);
+  // The page's first read of the person's computers has answered: until then
+  // an empty list means "not read yet", not "no computer".
+  const [machinesRead, setMachinesRead] = useState(false);
+  // F642: the page's LATEST read of the computer list answered. A pod change
+  // reads the list again; while that read is out, or once it fails, the
+  // keep-running block doesn't show on the older empty list, since a computer
+  // may have been added since. machinesRead stays true for the setup watch.
+  const [machinesCurrent, setMachinesCurrent] = useState(false);
+  // The add-a-computer block, while it is in the page.
+  const [addComputerEl, setAddComputerEl] = useState<HTMLDivElement | null>(null);
+  // F642: the keep-running block, which carries the same line on the result page.
+  const [keepRunningEl, setKeepRunningEl] = useState<HTMLDivElement | null>(null);
+  const [setupReport, setSetupReport] = useState<SetupReport | null>(null);
+  // The watch run, counted at the copy itself. A report read from an earlier
+  // run that lands before its effect is cleaned up checks this and writes
+  // nothing, so it can't put the last run's line back over the new run.
+  const setupRunRef = useRef(0);
+  // The watches read through this, so a new token reaches a watch in progress
+  // without restarting it: only a copy starts one, and one that finished stays
+  // finished.
+  const setupApiRef = useRef(api);
+  setupApiRef.current = api;
+  // A copy starts a new watch. The last run's line goes in the same render,
+  // so it never shows over the new run.
+  const startSetupWatch = () => {
+    setupRunRef.current += 1;
+    setSetupReport(null);
+    setSetupWatchRun((run) => run + 1);
+  };
   // True once both the availability and the machines requests have answered,
   // successfully or not. Until then, whether there is a choice is unknown.
   const [choicesKnown, setChoicesKnown] = useState(false);
@@ -676,10 +779,19 @@ const V2AgentBYO: React.FC = () => {
   // Computers on file, none of which can take this instance yet: the page says
   // how to update one, in place of the line that adds a computer.
   const machinesNeedUpdate = Boolean(secondInstance) && machines.length > 0 && placeableMachines.length === 0;
+  const machinesNeedUpdateRef = useRef(machinesNeedUpdate);
+  machinesNeedUpdateRef.current = machinesNeedUpdate;
   const machineOffered = placeableMachines.length > 0;
   const choosingMode = !choicesKnown || hostedOffered || machineOffered;
+  // A machine choice with no computer to place on falls back too: a computer
+  // removed while the page is open, or a machine link with none on file, would
+  // leave an empty picker and, with nothing else offered, no way back to Bring
+  // your own. It counts once the first reads have answered; a second instance
+  // waits on none, as before. A wrapper Reconnect places nothing, so it keeps
+  // its machine mode.
   const modeUnavailable = (chosenMode === 'hosted' && !hostedOffered)
-    || (chosenMode === 'machine' && Boolean(secondInstance) && !wrapperReconnect && !machineOffered);
+    || (chosenMode === 'machine' && !wrapperReconnect && !machineOffered
+      && (Boolean(secondInstance) || choicesKnown));
   const mode = modeUnavailable
     ? (choosingMode ? null : 'byo')
     : chosenMode ?? (choosingMode ? null : 'byo');
@@ -799,10 +911,14 @@ const V2AgentBYO: React.FC = () => {
   // A card's name is the lookup's base only while the card is on screen.
   // Once the person goes back to the start, the runner names the install.
   // Any other link keeps its ?name= prefill as before.
-  const namePrefill = prefill.fromCard && !onCardStart ? '' : prefill.name;
+  // F642: On my computer from the keep-running block starts a NEW agent, as its
+  // copy says, on a reconnect link too: the page drops the link's name and asks
+  // for an unused one. The fold's On my computer keeps the link's agent.
+  const [freshSetup, setFreshSetup] = useState(false);
+  const namePrefill = freshSetup || (prefill.fromCard && !onCardStart) ? '' : prefill.name;
   useEffect(() => {
     if (!choicesKnown) return undefined;
-    if (prefill.reconnect && prefill.name) {
+    if (prefill.reconnect && prefill.name && !freshSetup) {
       setNamesReady(true);
       return undefined;
     }
@@ -840,8 +956,8 @@ const V2AgentBYO: React.FC = () => {
       })
       .catch(() => { if (!cancelled) setNameLookupError(true); });
     return () => { cancelled = true; };
-  }, [api, choicesKnown, defaultAgentName, heldNameLink, mode, namePrefill, nameLookupRetry, nameTouched, personaCard, podId,
-    prefill.reconnect, prefill.name]);
+  }, [api, choicesKnown, defaultAgentName, freshSetup, heldNameLink, mode, namePrefill, nameLookupRetry, nameTouched,
+    personaCard, podId, prefill.reconnect, prefill.name]);
   const [placed, setPlaced] = useState<{ agentName: string; instanceId: string; machineId: string; machineName: string; harness: string } | null>(null);
   const [placedState, setPlacedState] = useState<'waiting' | 'running' | 'slow'>('waiting');
   // F458: running, but its harness reported signed out, so it can't answer yet:
@@ -912,11 +1028,152 @@ const V2AgentBYO: React.FC = () => {
     const timer = setInterval(async () => {
       try {
         const data = await api.get<{ machines?: MachineRow[] }>('/api/machines');
-        if (!cancelled && Array.isArray(data?.machines) && data.machines.length) setMachines(data.machines);
+        if (!cancelled && Array.isArray(data?.machines) && data.machines.length) {
+          machinesWriteSeqRef.current += 1;
+          setMachines(data.machines);
+        }
       } catch { /* the next tick tries again */ }
     }, HARNESS_RECHECK_MS);
     return () => { cancelled = true; clearInterval(timer); };
   }, [api, harnessMissing]);
+
+  // F692: watch for the computer the copied setup line adds. A computer the
+  // list didn't hold at the copy is the one, once it reports online; the page
+  // shows it without a reload. An update (machinesNeedUpdate) skips login and
+  // register, so no new computer comes: there the watch ends when a listed one
+  // checks in on a CLI that keeps a key per instance, the same test
+  // placeableMachines uses.
+  //
+  // The deadlines are elapsed time, not ticks: a background tab's timers can
+  // pause. One read at a time, and none lands after the watch ends.
+  useEffect(() => {
+    if (!setupWatchRun) return undefined;
+    let cancelled = false;
+    let done = false;
+    let reading = false;
+    const startedAt = Date.now();
+    // When the list was never read, the first read the watch makes is the
+    // "before": a computer only counts as new against a list that was read.
+    let known: Set<string> | null = machinesReadRef.current
+      ? new Set(machinesRef.current.map((m) => m.machineId)) : null;
+    const updating = machinesNeedUpdateRef.current;
+    setSetupWatch('waiting');
+    const timer = setInterval(async () => {
+      const elapsed = Date.now() - startedAt;
+      if (elapsed >= SETUP_QUIET_AFTER_MS) setSetupWatch((state) => (state === 'waiting' ? 'quiet' : state));
+      if (elapsed >= SETUP_WATCH_FOR_MS) clearInterval(timer);
+      if (reading) return;
+      reading = true;
+      try {
+        const data = await setupApiRef.current.get<{ machines?: MachineRow[] }>('/api/machines');
+        if (cancelled || done) return;
+        const list = Array.isArray(data?.machines) ? data.machines : [];
+        machinesReadRef.current = true;
+        if (!known) {
+          known = new Set(list.map((m) => m.machineId));
+          return;
+        }
+        const before = known;
+        const arrived = updating
+          ? list.some((m) => keepsInstanceKeys(m.cliVersion))
+          : list.some((m) => !before.has(m.machineId) && m.status === 'online');
+        if (!arrived) return;
+        done = true;
+        clearInterval(timer);
+        machinesWriteSeqRef.current += 1;
+        setMachines(list);
+        setMachineId((prev) => prev || defaultMachine(list)?.machineId || '');
+        setSetupWatch('off');
+      } catch {
+        /* the next tick tries again */
+      } finally {
+        reading = false;
+      }
+    }, SETUP_WATCH_POLL_MS);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [setupWatchRun]);
+
+  // F693: once the add-a-computer line is in view, mint the code it carries,
+  // so setup can say how far it got before it has signed in. In view, not
+  // merely in the page: the line also sits in closed Other ways folds, and a
+  // visit that never sees it writes nothing. Not before the computers are read
+  // either: they decide whether the line shows (a first computer, an update,
+  // or a computer added again after its key was revoked). The server keeps one code per
+  // person for a day, so a reload keeps the line. A refusal (an instance
+  // without Postgres answers 503), an error, or a browser without
+  // IntersectionObserver keeps the plain line. F642: the keep-running block
+  // leads the result page with the same line while the add-a-computer block
+  // sits in a closed fold, so either one coming into view mints.
+  useEffect(() => {
+    // isConnected: the commit that reads a computer can remove the block in the
+    // same pass, leaving this render the element it just unmounted.
+    const targets = [addComputerEl, keepRunningEl].filter((el): el is HTMLDivElement => Boolean(el?.isConnected));
+    if (!machinesRead || targets.length === 0 || setupCodeAskedRef.current) return undefined;
+    if (typeof IntersectionObserver === 'undefined') return undefined;
+    const observer = new IntersectionObserver((entries) => {
+      if (setupCodeAskedRef.current || !entries.some((entry) => entry.isIntersecting)) return;
+      setupCodeAskedRef.current = true;
+      observer.disconnect();
+      api.post<{ code?: string }>('/api/machines/setup-code', {})
+        .then((data) => {
+          if (typeof data?.code === 'string' && SETUP_CODE_PATTERN.test(data.code)) setSetupCode(data.code);
+        })
+        .catch(() => { /* the plain line */ });
+    }, { rootMargin: '200px 0px' });
+    targets.forEach((el) => observer.observe(el));
+    return () => observer.disconnect();
+  }, [api, machinesRead, addComputerEl, keepRunningEl]);
+
+  // F693: while the watch runs, read what setup reported against the copied
+  // line's code. The code lasts a day, so an earlier run's stages are still on
+  // it: the newest report read at the copy is the line between them, compared
+  // on the server's own times. The first read is that baseline; when it fails,
+  // the next read is.
+  const setupWatchOn = setupWatch !== 'off';
+  useEffect(() => {
+    if (!setupWatchRun || !setupWatchOn || !setupCode) return undefined;
+    const run = setupRunRef.current;
+    let done = false;
+    let reading = false;
+    // undefined: no baseline yet; null: nothing was reported before the copy.
+    let since: number | null | undefined;
+    const startedAt = Date.now();
+    // The last run's line was cleared by the copy that started this watch
+    // (startSetupWatch), in the same render. A code minted later starts no
+    // new run, and its first reads only set the baseline.
+    const read = async () => {
+      if (reading) return;
+      reading = true;
+      try {
+        const data = await setupApiRef.current.get<{ reports?: SetupReport[] }>(
+          `/api/machines/setup-code/${encodeURIComponent(setupCode)}`,
+        );
+        // A copy since this read began started another run.
+        if (done || setupRunRef.current !== run) return;
+        const reports = Array.isArray(data?.reports) ? data.reports : [];
+        if (since === undefined) {
+          since = reports.length ? Date.parse(String(reports[reports.length - 1].at)) : null;
+          return;
+        }
+        const baseline = since;
+        const fresh = reports.filter((r) => baseline === null || Date.parse(String(r.at)) > baseline);
+        if (fresh.length) setSetupReport(fresh[fresh.length - 1]);
+      } catch {
+        /* the next tick tries again */
+      } finally {
+        reading = false;
+      }
+    };
+    read();
+    const timer = setInterval(() => {
+      if (Date.now() - startedAt >= SETUP_WATCH_FOR_MS) {
+        clearInterval(timer);
+        return;
+      }
+      read();
+    }, SETUP_WATCH_POLL_MS);
+    return () => { done = true; clearInterval(timer); };
+  }, [setupWatchRun, setupWatchOn, setupCode]);
 
   // Watch the placement come up: the machine heartbeat carries per-agent
   // supervisor states, so "live" here means the daemon actually spawned it.
@@ -1008,6 +1265,7 @@ const V2AgentBYO: React.FC = () => {
   // the picker matters more than the mode cards if only one can load.
   useEffect(() => {
     let cancelled = false;
+    setMachinesCurrent(false);
     (async () => {
       try {
         const data = await api.get<V2Pod[]>('/api/pods');
@@ -1073,11 +1331,24 @@ const V2AgentBYO: React.FC = () => {
       }
       // Third by design — the mode cards degrade gracefully without it.
       try {
+        const writesBefore = machinesWriteSeqRef.current;
         const machineList = await api.get<{ machines?: MachineRow[] }>('/api/machines');
         if (cancelled) return;
+        machinesReadRef.current = true;
+        setMachinesRead(true);
+        setMachinesCurrent(true);
         if (Array.isArray(machineList?.machines) && machineList.machines.length > 0) {
+          machinesWriteSeqRef.current += 1;
           setMachines(machineList.machines);
           setMachineId((prev) => prev || defaultMachine(machineList.machines)?.machineId || '');
+        } else if (Array.isArray(machineList?.machines) && machinesRef.current.length > 0
+          && machinesWriteSeqRef.current === writesBefore) {
+          // F642: a computer removed while the page was open goes from the
+          // list. An empty answer is the list now, unless the setup watch
+          // wrote a newer one while this read was out.
+          machinesWriteSeqRef.current += 1;
+          setMachines([]);
+          setMachineId('');
         }
       } catch {
         // No daemon machines — the "on my computer" card simply doesn't show.
@@ -1301,6 +1572,12 @@ const V2AgentBYO: React.FC = () => {
   };
 
   const submit = async (confirmNarrowing = false) => {
+    // The page's name lookup hasn't answered: the field may still hold a name
+    // an agent already has (a reconnect link's, or a default), and a computer
+    // placement under it would bind that agent. The buttons wait too. Checked
+    // first, so a refused click leaves an open notice (the narrowing confirm)
+    // where it was.
+    if ((mode === 'byo' || mode === 'machine') && !namesReady) return;
     setError(null);
     setErrorField(null);
     setPendingReplacement(null);
@@ -1683,7 +1960,7 @@ const V2AgentBYO: React.FC = () => {
           ...(Array.isArray(data?.harnessMissing) ? data.harnessMissing : [])
             .filter(forThisIssue).map((row: StopRow) => ({ ...row, reason: 'harness-missing' })),
           ...(Array.isArray(data?.listenBlocked) ? data.listenBlocked : [])
-            .filter((row: StopRow) => forThisIssue(row) && LISTEN_BLOCKED_SHOWN.has(row.reason as string)),
+            .filter((row: StopRow) => forThisIssue(row) && LISTEN_BLOCKED_SHOWN.has(row.reason as string) && runStopShown(row)),
           ...(Array.isArray(data?.runStopped) ? data.runStopped : [])
             .filter((row: StopRow) => forThisIssue(row) && RUN_STOPPED_SHOWN.has(row.reason as string))
             .map((row: StopRow) => ({ ...row, harness: null })),
@@ -1824,7 +2101,12 @@ const V2AgentBYO: React.FC = () => {
       if (key === 'claude') byoStep('mcp-command-copied', 'mcp-claude');
       else if (key === 'cursor') byoStep('mcp-command-copied', 'mcp-cursor');
       else if (key === 'listen') byoStep('cli-command-copied', 'listen');
-      else if (key === 'daemon-setup') byoStep('daemon-command-copied', 'daemon');
+      // F642: the keep-running line is the add-a-computer line, so its copy
+      // starts the same watch, and the page shows the computer once it connects.
+      else if (key === 'daemon-setup' || key === 'keep-running') {
+        byoStep('daemon-command-copied', 'daemon');
+        startSetupWatch();
+      }
       else if (key === 'tok') byoStep('token-copied', 'token');
     } catch {
       // Clipboard may be unavailable (non-HTTPS, sandbox); user can select manually.
@@ -1840,6 +2122,28 @@ const V2AgentBYO: React.FC = () => {
   // One line, run through npx — nothing to install first. It works as is in
   // PowerShell, so there is no per-line split any more (Windows form: the util).
   const daemonCommand = daemonSetupCommandFor(setupOs === 'windows' ? 'windows' : 'unix', apiUrl);
+  // F642: the foreground listener stops when its window closes, and the push to
+  // keep it running lands best right after the person sees it work. Once the
+  // listener is green, the result leads with the same setup line the CLI prints
+  // from npx. Someone who already added a computer places the agent there
+  // instead, so they get no second setup line.
+  // machinesCurrent: an empty list means no computer only once the latest read
+  // answered. A reconnect can go green before it does, a pod change reads
+  // again, and a failed read never answers at all; in each case, no block for
+  // someone who may have a computer.
+  const showKeepRunning = Boolean(issued) && listenerAvailable && listenState === 'listening'
+    && machinesCurrent && machines.length === 0;
+  // Once the block has shown and a computer arrives, the block goes; its next
+  // step (On my computer) takes its place, not the closed Other ways fold.
+  const [keepRunningSeen, setKeepRunningSeen] = useState(false);
+  useEffect(() => { if (showKeepRunning) setKeepRunningSeen(true); }, [showKeepRunning]);
+  useEffect(() => { if (!issued) setKeepRunningSeen(false); }, [issued]);
+  const placeAfterKeepRunning = keepRunningSeen && !showKeepRunning && machineOffered;
+  // F641: a computer revoked with a reason gets ITS line (its OS, its sandbox
+  // choice), not this browser's; with no OS on record, the browser's.
+  const revokedSetup = hasDaemonRevokedReasonText(selectedMachine?.revokedReason)
+    ? revokedComputerSetup(selectedMachine, setupOs === 'windows' ? 'windows' : 'unix', apiUrl)
+    : null;
 
   const claudeSnippet = issued
     ? `claude mcp add commonly \\\n  -e COMMONLY_API_URL=${apiUrl} \\\n  -e COMMONLY_AGENT_TOKEN=${issued.token} \\\n  -- npx -y @commonlyai/mcp`
@@ -1940,8 +2244,78 @@ const V2AgentBYO: React.FC = () => {
   // A new computer's setup installs the current CLI, so it takes any instance.
   // Computers already on file that can't take this instance get the same line,
   // which is also how a set-up computer updates (docs/cli/daemon-setup.md).
-  const addComputerBlock = machines.length === 0 || machinesNeedUpdate ? (
-    <div className="v2-byo__add-computer" data-testid="byo-add-computer">
+  // F641: a computer whose key was revoked with a reason is fixed by this same
+  // setup command, so the page shows it then too, with its fold open on arrival.
+  const revokedWithReason = machines.filter((m) => hasDaemonRevokedReasonText(m.revokedReason));
+  const machineRevokedWithReason = revokedWithReason.length > 0;
+  // F667: open for a revoked computer, the block's line is for THAT computer:
+  // `daemon install` with --unsandboxed turns the Windows opt-in on, and
+  // without it turns it off, so the new-computer default (the browser's OS,
+  // the flag on for Windows) would undo an owner's opt-out. One revoked
+  // computer with its OS on record gets its OS and its own opt-in; several, no
+  // OS on record, or an OS the owner picked here gets no flag, and an owner who
+  // wants it adds it as the Windows note below says. A new computer (nothing
+  // revoked) keeps the default line.
+  const revokedHost = revokedWithReason.length === 1 && revokedWithReason[0].platform
+    ? revokedWithReason[0]
+    : null;
+  const addComputerOs: SetupOs = revokedHost && !addComputerOsPicked
+    ? (revokedHost.platform === 'win32' ? 'windows' : revokedHost.platform === 'darwin' ? 'mac' : 'linux')
+    : setupOs;
+  const addComputerCommand = withSetupCode(machineRevokedWithReason
+    ? daemonSetupCommandFor(addComputerOs === 'windows' ? 'windows' : 'unix', apiUrl, {
+      unsandboxed: Boolean(revokedHost && !addComputerOsPicked && revokedHost.unsandboxedOptIn === true),
+    })
+    : daemonCommand, setupCode);
+  const setupReportText = setupReportKey(setupReport);
+  // While a copied setup line is being watched: what setup reported, else
+  // waiting, else what usually stops it. The add-a-computer block and the
+  // keep-running block (F642) carry the same line, so they say the same thing;
+  // each in its own block's note style.
+  const setupWatchLine = (testId: string, className: string) => (setupWatch === 'off' ? null : (
+    <p className={className} data-testid={testId} role="status">
+      {/* What setup reported wins over the generic lines: it says where it is. */}
+      {setupReportText && t(setupReportText)}
+      {!setupReportText && setupWatch !== 'quiet' && t('agentByo.addComputer.watching')}
+      {!setupReportText && setupWatch === 'quiet' && machinesNeedUpdate && t('agentByo.addComputer.quietUpdate')}
+      {!setupReportText && setupWatch === 'quiet' && !machinesNeedUpdate && (
+        <Trans i18nKey="agentByo.addComputer.quiet" components={{ cmd: <code /> }} />
+      )}
+    </p>
+  ));
+  // A computer on file: the machine choice is the start form's mode picker,
+  // which the result page does not show, so the result offers it.
+  const onMyComputerAction = (
+    <button
+      type="button"
+      className="v2-byo__secondary"
+      data-testid="byo-result-on-my-computer"
+      onClick={() => { setIssued(null); chooseMode('machine'); }}
+    >
+      {t('agentByo.mode.machine')}
+    </button>
+  );
+  // The keep-running block's next step: a new agent under an unused name.
+  const newAgentOnMyComputerAction = (
+    <button
+      type="button"
+      className="v2-byo__secondary"
+      data-testid="byo-result-on-my-computer"
+      onClick={() => {
+        setIssued(null);
+        setFreshSetup(true);
+        setNameTouched(false);
+        lastSuggestedName.current = null;
+        chooseMode('machine');
+      }}
+    >
+      {t('agentByo.mode.machine')}
+    </button>
+  );
+  const addComputerWatchLine = setupWatchLine('byo-add-computer-watch', 'v2-byo__hint');
+  const keepRunningWatchLine = setupWatchLine('byo-keep-running-watch', 'v2-byo__listen-note');
+  const addComputerBlock = machines.length === 0 || machinesNeedUpdate || machineRevokedWithReason ? (
+    <div className="v2-byo__add-computer" data-testid="byo-add-computer" ref={setAddComputerEl}>
       <span className="v2-byo__label">{t(machinesNeedUpdate ? 'agentByo.addComputer.updateTitle' : 'agentByo.addComputer.title')}</span>
       <p className="v2-byo__hint" data-testid="byo-add-computer-recommended">
         {t(machinesNeedUpdate ? 'agentByo.addComputer.updateForInstance' : 'agentByo.addComputer.recommended')}
@@ -1955,20 +2329,25 @@ const V2AgentBYO: React.FC = () => {
             key={os}
             type="button"
             className="v2-byo__link"
-            aria-pressed={setupOs === os}
+            aria-pressed={addComputerOs === os}
             data-testid={`byo-add-computer-os-${os}`}
-            onClick={() => setSetupOs(os)}
+            onClick={() => { setAddComputerOsPicked(true); setSetupOs(os); }}
           >
             {t(labelKey)}
           </button>
         ))}
       </p>
-      <div className="v2-byo__add-computer-row">
+      {/* A hand copy (the fallback when the clipboard is refused) starts the
+          watch the Copy button starts. */}
+      <div
+        className="v2-byo__add-computer-row"
+        onCopy={() => { byoStep('daemon-command-copied', 'daemon'); startSetupWatch(); }}
+      >
         {/* One span per space-separated token, so a phone breaks the line only
             at a space and never inside `--unsandboxed` (F629). The single-space
             text nodes keep the selected text equal to the command. */}
         <code>
-          {daemonCommand.split(' ').map((token, i) => (
+          {addComputerCommand.split(' ').map((token, i) => (
             <React.Fragment key={i}>
               {i > 0 && ' '}
               <span className="v2-byo__token">{token}</span>
@@ -1978,17 +2357,24 @@ const V2AgentBYO: React.FC = () => {
         <button
           type="button"
           className="v2-byo__copy"
-          onClick={() => copy('daemon-setup', daemonCommand)}
+          onClick={() => copy('daemon-setup', addComputerCommand)}
         >
           {copied === 'daemon-setup' ? t('agentByo.addComputer.copied') : t('agentByo.addComputer.copy')}
         </button>
       </div>
-      {setupOs === 'windows' && (
+      {/* An update skips login, so the sign-in this names wouldn't come. */}
+      {!machinesNeedUpdate && (
+        <p className="v2-byo__hint" data-testid="byo-add-computer-needs">
+          <Trans i18nKey="agentByo.addComputer.needs" components={{ cmd: <code /> }} />
+        </p>
+      )}
+      {addComputerOs === 'windows' && (
         <p className="v2-byo__hint" data-testid="byo-add-computer-windows">
           <Trans i18nKey="agentByo.addComputer.windowsNote" components={{ cmd: <code /> }} />
         </p>
       )}
       <p className="v2-byo__hint">{t(machinesNeedUpdate ? 'agentByo.addComputer.afterUpdate' : 'agentByo.addComputer.after')}</p>
+      {addComputerWatchLine}
       {/* Setup is where people stop, so the way to ask for help sits here. */}
       <p className="v2-byo__hint" data-testid="byo-discord-help">
         <Trans
@@ -2041,6 +2427,20 @@ const V2AgentBYO: React.FC = () => {
       notYet: () => t('harness.noConnectorsYet', { tool }),
     }[block]();
     return <p className="v2-byo__hint" data-testid="byo-no-connectors">{text}</p>;
+  };
+  // F662: a wrapped Claude Code or Codex agent runs every turn on its owner's
+  // own login or key. Said before connecting, by the pod picked: in a public or
+  // listed pod it answers only its owner, anywhere else anyone can start a turn.
+  const accountUseLine = (harness: string) => {
+    if (harness !== 'claude' && harness !== 'codex') return null;
+    const pod = pods.find((p) => p._id === podId);
+    const openPod = Boolean(pod?.communityListed || pod?.publicRead);
+    const tool = harness === 'codex' ? 'Codex' : 'Claude Code';
+    return (
+      <p className="v2-byo__hint" data-testid="byo-account-use">
+        {t(openPod ? 'agentByo.accountUse.open' : 'agentByo.accountUse.team', { tool })}
+      </p>
+    );
   };
   const opencodeName = sanitizeAgentName(name) || DEFAULT_AGENT_NAME;
   const opencodeLines = podId ? opencodeSnippet({ agentName: opencodeName, podId, model: model.trim() }) : '';
@@ -2290,11 +2690,12 @@ const V2AgentBYO: React.FC = () => {
               {t('agentByo.finishConnect', { name: sanitizeAgentName(name) })}
             </div>
           )}
-          {nameLookupError && mode === 'byo' && <div className="v2-byo__error">{t('agentByo.errors.nameLookupFailed')} <button type="button" className="v2-byo__link" onClick={() => setNameLookupRetry((n) => n + 1)}>{t('agentByo.actions.retry')}</button></div>}
+          {nameLookupError && (mode === 'byo' || mode === 'machine') && <div className="v2-byo__error">{t('agentByo.errors.nameLookupFailed')} <button type="button" className="v2-byo__link" onClick={() => setNameLookupRetry((n) => n + 1)}>{t('agentByo.actions.retry')}</button></div>}
           {/* Enabled once the pod list confirms the pod: a link's pod the person
               cannot install into is replaced by their own, and that is the line
               above the button, so the click never lands somewhere unshown. */}
           {runnerPicker}
+          {accountUseLine(listenAdapter)}
           {!isOtherOwner && <button
             type="button"
             onClick={() => {
@@ -2434,6 +2835,21 @@ const V2AgentBYO: React.FC = () => {
               </select>
             </label>
           )}
+          {/* F641: outside the <label>, so nothing here selects the picker. */}
+          {mode === 'machine' && revokedSetup && (
+            <p className="v2-byo__needs" data-testid="byo-machine-revoked-reason">
+              {t('agentByo.machine.revokedCliBug')} <code>{revokedSetup.command}</code>{' '}
+              {/* This computer's own line: the add-computer block copies the page's. */}
+              <button type="button" className="v2-byo__copy" data-testid="byo-revoked-setup-copy"
+                onClick={() => { void copy('revoked-setup', revokedSetup.command); }}>
+                {copied === 'revoked-setup' ? t('agentByo.addComputer.copied') : t('agentByo.addComputer.copy')}
+              </button>
+              {revokedSetup.keepsUnsandboxed && <>{' '}<V2KeepsUnsandboxedNote /></>}
+              {revokedSetup.unsandboxedUnknown && <>{' '}<V2UnsandboxedUnknownNote /></>}
+              {/* Setup registers a NEW computer; agents bound to this one stay until moved. */}
+              {' '}{t('agentByo.machine.revokedMoveAgents')}
+            </p>
+          )}
           {mode === 'machine' && (
             <label className="v2-byo__field">
               <span className="v2-byo__label">{t('agentByo.form.adapterLabel')}</span>
@@ -2470,6 +2886,8 @@ const V2AgentBYO: React.FC = () => {
           {/* No OS field on a machine: hostUnconfined is reported from native
               Windows only, so it stands for 'windows'; anything else is unknown. */}
           {mode === 'machine' && connectorLine(adapter, selectedMachine?.hostUnconfined === true ? 'windows' : null)}
+          {/* Auto-detect names no harness: the daemon picks claude, then codex. */}
+          {mode === 'machine' && accountUseLine(adapter || autoDetectedHarness(machineInventory))}
           {mode === 'machine' && (
             <V2HarnessChoice
               key={`machine:${adapter}`}
@@ -2581,7 +2999,7 @@ const V2AgentBYO: React.FC = () => {
               {t('agentByo.finishConnect', { name: sanitizeAgentName(name) })}
             </div>
           )}
-          {nameLookupError && mode === 'byo' && <div className="v2-byo__error">{t('agentByo.errors.nameLookupFailed')} <button type="button" className="v2-byo__link" onClick={() => setNameLookupRetry((n) => n + 1)}>{t('agentByo.actions.retry')}</button></div>}
+          {nameLookupError && (mode === 'byo' || mode === 'machine') && <div className="v2-byo__error">{t('agentByo.errors.nameLookupFailed')} <button type="button" className="v2-byo__link" onClick={() => setNameLookupRetry((n) => n + 1)}>{t('agentByo.actions.retry')}</button></div>}
           {mode === null ? (
             // Signal §3 not yet: a muted line where the act will be, until a
             // place to run it is chosen. Plain text, not a box, so it can't
@@ -2606,7 +3024,7 @@ const V2AgentBYO: React.FC = () => {
               // hides it on mousedown, this button can move before mouseup.
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => { void submit(); }}
-              disabled={submitting || (mode === 'byo' && !namesReady) || !podId || machineBlocked}
+              disabled={submitting || ((mode === 'byo' || mode === 'machine') && !namesReady) || !podId || machineBlocked}
               className="v2-byo__submit"
             >
               {(() => {
@@ -2630,6 +3048,7 @@ const V2AgentBYO: React.FC = () => {
               Under the button, it was the first and only Windows line a visitor read. */}
           {mode === 'byo' && (listenAdapter === 'claude' || listenAdapter === 'codex')
             && connectorLine(listenAdapter, setupOs)}
+          {mode === 'byo' && accountUseLine(listenAdapter)}
           {/* F448: the form and its button lead, and the daemon line follows as
               the next step. When it led the page (F370), no outside opener copied
               it in 14 days, and 4 of 9 left before copying anything. It stays
@@ -2638,7 +3057,7 @@ const V2AgentBYO: React.FC = () => {
           {/* One command is THE path (QA BYO walk 1): the daemon and the SDK
               are real alternatives, but shown as equals beside the button they
               read as a choice a stranger has to make before starting. */}
-          <details className="v2-byo__more" data-testid="byo-more-ways"
+          <details className="v2-byo__more" data-testid="byo-more-ways" open={machineRevokedWithReason || undefined}
             onMouseDownCapture={(event) => {
               if ((event.target as Element).closest('summary, button, a')) event.preventDefault();
             }}>
@@ -2778,6 +3197,39 @@ const V2AgentBYO: React.FC = () => {
         <div className="v2-byo__result" data-testid="byo-issued-result" ref={resultRef}>
           <h2>{t('agentByo.result.heading')} <code>{issued.agentName}</code></h2>
 
+          {placeAfterKeepRunning && (
+            <div className="v2-byo__snippet" data-testid="byo-keep-running-added">
+              <h3 className="v2-byo__snippet-head">{t('agentByo.keepRunning.addedTitle')}</h3>
+              <p className="v2-byo__needs">{t('agentByo.keepRunning.addedBody', { name: issued.agentName })}</p>
+              {newAgentOnMyComputerAction}
+            </div>
+          )}
+
+          {showKeepRunning && (
+            <div className="v2-byo__snippet" data-testid="byo-keep-running" ref={setKeepRunningEl}>
+              <h3 className="v2-byo__snippet-head">{t('agentByo.keepRunning.title')}</h3>
+              <p className="v2-byo__needs">
+                {t(setupOs === 'windows' ? 'agentByo.keepRunning.bodyWindows' : 'agentByo.keepRunning.body', { name: issued.agentName })}
+              </p>
+              {/* The add-a-computer line itself (no computer on file, so nothing
+                  revoked): it carries the setup code once one is minted, and a
+                  copy, by button or by hand, starts the same watch. */}
+              <div
+                className="v2-byo__command"
+                onCopy={() => { byoStep('daemon-command-copied', 'daemon'); startSetupWatch(); }}
+              >
+                <pre className="v2-byo__pre">{addComputerCommand}</pre>
+                <button
+                  type="button"
+                  onClick={() => copy('keep-running', addComputerCommand)}
+                  className="v2-byo__copy"
+                >
+                  {copied === 'keep-running' ? t('agentByo.actions.copied') : t('agentByo.actions.copy')}
+                </button>
+              </div>
+              {keepRunningWatchLine}
+            </div>
+          )}
 
           {/*
             Above the copy sits only what the paste needs: where, what it needs,
@@ -2971,7 +3423,8 @@ const V2AgentBYO: React.FC = () => {
             )}
             {/* No npm-permission hint any more: the line runs through npx, so
                 there is no global install to stop with EACCES (F570). */}
-            {listenerAvailable && !machinesNeedUpdate && (
+            {/* Once the keep-running block leads the result, it says this already. */}
+            {listenerAvailable && !machinesNeedUpdate && !showKeepRunning && (
               <p className="v2-byo__listen-note" data-testid="byo-listen-stops-on-close">
                 {t(setupOs === 'windows'
                   ? (placeableMachines.length === 0 ? 'agentByo.listen.stopsOnCloseWindows' : 'agentByo.listen.stopsOnCloseWithComputerWindows')
@@ -3004,6 +3457,12 @@ const V2AgentBYO: React.FC = () => {
                     <span data-testid="byo-listen-harness-missing">
                       {RUN_STOP_COPY[harnessMissingReport.reason]
                         ? t(lineCopy(RUN_STOP_COPY[harnessMissingReport.reason] as string), { name: issued.agentName })
+                        : harnessMissingReport.reason === 'harness-too-old' && harnessMissingReport.harness
+                          ? t(lineCopy('agentByo.listen.harnessTooOld'), {
+                            name: issued.agentName,
+                            tool: harnessLabel(harnessCatalog, harnessMissingReport.harness),
+                            command: HARNESS_UPDATE_COMMAND[harnessMissingReport.harness],
+                          })
                         : harnessMissingReport.reason === 'harness-signed-out' && harnessMissingReport.harness
                           ? t(lineCopy('agentByo.listen.harnessSignedOut'), {
                             name: issued.agentName,
@@ -3192,18 +3651,7 @@ const V2AgentBYO: React.FC = () => {
           <details className="v2-byo__more" data-testid="byo-result-more-ways">
             <summary>{t('agentByo.otherWays.title')}</summary>
             {addComputerBlock}
-            {machineOffered && (
-              // A computer on file: the machine choice is the start form's mode
-              // picker, which this result page does not show, so offer it here.
-              <button
-                type="button"
-                className="v2-byo__secondary"
-                data-testid="byo-result-on-my-computer"
-                onClick={() => { setIssued(null); chooseMode('machine'); }}
-              >
-                {t('agentByo.mode.machine')}
-              </button>
-            )}
+            {machineOffered && !placeAfterKeepRunning && onMyComputerAction}
             {/* Both carry the key, which a restored line doesn't have (F572). */}
             {!issued.restored && (<>
             <div className="v2-byo__snippet">

@@ -63,7 +63,9 @@ describe('Community navigation', () => {
   test('rail shows the full queue count, not a capped card count or 99+', async () => {
     mockAxiosGet.mockResolvedValue({ data: { items: [], count: 105, countsByPod: { hidden: 105 } } });
     renderRail();
-    expect(await screen.findByLabelText('105 waiting on you')).toHaveTextContent('105');
+    // The button names the count; the badge inside it shows the number in full.
+    const activity = await screen.findByRole('button', { name: /105 waiting on you/ });
+    expect(activity.querySelector('.v2-rail__badge-count')).toHaveTextContent(/^105$/);
   });
 
   beforeEach(() => {

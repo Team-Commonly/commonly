@@ -1,15 +1,16 @@
 /* eslint-disable import/no-unresolved, import/extensions -- TypeScript modules expose CJS exports. */
 /**
  * A stalled-connect episode through every real path that touches it, against a
- * real mongod: the scan's claim and nudge (once per token, never twice), its
- * close when the seat connects, the daily digest's +24h and +7d lines with the
+ * real mongod: the scan's claim and the installer's private notice (once per
+ * token, never twice, retried when its write failed; nothing is posted, F666),
+ * its close when the seat connects, the daily digest's +24h and +7d lines with the
  * sent email's marks, the digest's choice of who to email, and the
  * waiting-owner email's read. Every outcome pinned.
  *
  * ADR-034 step 2: this file runs as it is in every store mode. By default it
  * runs in mongo. In dual or pg-read (STORE_MODE_STALLED_CONNECT_EPISODE) it
  * needs a throwaway Postgres whose default schema has run the full migration
- * set (0029 for the episodes, and the earlier ones for the messages tables the
+ * set (0034 for the episodes, and the earlier ones for the messages tables the
  * digest reads), its PG_* settings, and INTEGRATION_TEST=true with MONGO_URI (a replica-set mongod):
  * without INTEGRATION_TEST the test setup removes PG_HOST. Then the same
  * assertions hold and each test also checks Postgres matches Mongo (verify)
@@ -28,8 +29,8 @@ const mockReads = {};
 jest.mock('../../repositories/stalledConnectEpisodeRepository', () => {
   const actual = jest.requireActual('../../repositories/stalledConnectEpisodeRepository');
   const wrapped = {};
-  ['findExplainedEpisodes', 'findOpenEpisodesPage', 'findDueStalledEpisodes', 'findInstallerStalledEpisodes',
-    'findNewestOpenEpisodes'].forEach((name) => {
+  ['findExplainedEpisodes', 'findOpenEpisodesPage', 'findUnnoticedOpenEpisode', 'findEpisodeStatus',
+    'findDueStalledEpisodes', 'findInstallerStalledEpisodes', 'findNewestOpenEpisodes'].forEach((name) => {
     mockReads[name] = [];
     wrapped[name] = (...args) => {
       mockReads[name].push(args);
@@ -45,6 +46,8 @@ const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const AgentEvent = require('../../models/AgentEvent');
 const { AgentInstallation } = require('../../models/AgentRegistry');
+const AttentionItem = require('../../models/AttentionItem');
+const AttentionItemService = require('../../services/attentionItemService');
 const Episode = require('../../models/StalledConnectEpisode');
 const { stalledConnectEpisodeStore } = require('../../repositories/stalledConnectEpisodeRepository');
 const { scan, RESOLVE_PAGE_SIZE } = require('../../services/stalledConnectService');
@@ -61,7 +64,7 @@ const HOUR = 60 * MINUTE;
 const ACCEPTED = { data: { data: { succeeded: 1, failed: 0, failures: [] } } };
 const pgPool = () => require('../../config/db-pg').pool; // eslint-disable-line global-require
 const pgRow = async (id) => (await pgPool().query(
-  'SELECT status, nudge_message_id, digested_at, digested_again_at, resolved_at, pg_version'
+  'SELECT status, nudge_message_id, noticed_at, digested_at, digested_again_at, resolved_at, pg_version'
   + ' FROM stalled_connect_episodes WHERE id = $1',
   [String(id)],
 )).rows[0];
@@ -90,7 +93,7 @@ describe(`stalled-connect episodes (${MODE})`, () => {
   afterAll(closeMongoDb);
   beforeEach(async () => {
     await Promise.all([Episode.deleteMany({}), User.deleteMany({}), Pod.deleteMany({}),
-      AgentInstallation.deleteMany({}), AgentEvent.deleteMany({})]);
+      AgentInstallation.deleteMany({}), AgentEvent.deleteMany({}), AttentionItem.deleteMany({})]);
     if (MODE !== 'mongo') {
       await pgPool().query('TRUNCATE stalled_connect_episodes');
       // Clears the store's 5-second flag cache on an empty collection.
@@ -114,48 +117,87 @@ describe(`stalled-connect episodes (${MODE})`, () => {
     }
   });
 
-  it('the scan claims one episode per token, nudges once, and closes it when the seat connects', async () => {
-    const now = new Date();
-    const issued = new Date(now.getTime() - 20 * MINUTE);
-    const owner = await person('dana');
-    const bot = await botRow('flow-agent', [{ tokenHash: 'h1', createdAt: issued }]);
+  const flowWorld = async (name, agentName, tokenHash, issued) => {
+    const owner = await person(name);
+    const bot = await botRow(agentName, [{ tokenHash, createdAt: issued }]);
     const team = await Pod.create({ name: 'Team', type: 'chat', createdBy: owner._id, members: [owner._id, bot._id] });
     await AgentInstallation.create({
-      agentName: 'flow-agent', instanceId: 'default', podId: team._id, version: '1.0.0', installedBy: owner._id,
+      agentName, instanceId: 'default', podId: team._id, version: '1.0.0', installedBy: owner._id,
       status: 'active', config: { runtime: { host: 'byo', runtimeType: 'local-cli' } },
     });
+    return { owner, bot };
+  };
+  const openRows = (owner) => AttentionItem.countDocuments({ recipientUserId: owner._id, status: 'open' });
+
+  it('the scan claims one episode per token, tells the installer once, and closes it on connect', async () => {
+    const now = new Date();
+    const { owner, bot } = await flowWorld('dana', 'flow-agent', 'h1', new Date(now.getTime() - 20 * MINUTE));
 
     const first = await scan({ now });
     expect(first.nudged).toHaveLength(1);
-    expect(mockPost).toHaveBeenCalledTimes(1);
+    // F666: one private Needs-you row for the installer, and nothing posted.
+    expect(mockPost).not.toHaveBeenCalled();
+    expect(await openRows(owner)).toBe(1);
     // The scan reads through the repository: the explained-tokens read for this
-    // agent, and the open-episode sweep from the start, one page at a time.
+    // agent, the episode's re-read after the notice, and the open-episode sweep
+    // from the start, one page at a time.
     expect(readCalls('findExplainedEpisodes')).toEqual([[['flow-agent']]]);
-    expect(readCalls('findOpenEpisodesPage')[0]).toEqual([null, RESOLVE_PAGE_SIZE]);
     const [episode] = await Episode.find({}).lean();
-    expect(episode).toMatchObject({ status: 'open', nudgeMessageId: 'm1', producer: 'timer' });
+    expect(readCalls('findEpisodeStatus').map(([id]) => String(id))).toEqual([String(episode._id)]);
+    expect(readCalls('findOpenEpisodesPage')[0]).toEqual([null, RESOLVE_PAGE_SIZE]);
+    expect(episode).toMatchObject({ status: 'open', producer: 'timer' });
+    expect(episode.noticedAt).toBeInstanceOf(Date);
+    expect(episode.nudgeMessageId).toBeUndefined();
     if (MODE !== 'mongo') {
-      expect(await pgRow(episode._id)).toMatchObject({ status: 'open', nudge_message_id: 'm1', pg_version: 2 });
+      // The claim at version 1, the notice's mark at 2.
+      const row = await pgRow(episode._id);
+      expect(row).toMatchObject({ status: 'open', nudge_message_id: null, pg_version: 2 });
+      expect(row.noticed_at.getTime()).toBe(episode.noticedAt.getTime());
     }
 
-    // The same token on the next pass: already explained, no second claim or post.
+    // The same token on the next pass: already explained, no second claim or row.
     const second = await scan({ now });
     expect(second.nudged).toEqual([]);
-    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(await AttentionItem.countDocuments({ recipientUserId: owner._id })).toBe(1);
     expect(await Episode.countDocuments({})).toBe(1);
 
-    // The wrapper listens: the next pass keeps the nudge's promise and closes it.
+    // The wrapper listens: the next pass closes the episode and its row.
     await User.updateOne({ _id: bot._id }, { $set: { 'agentRuntimeTokens.0.lastListenedAt': new Date() } });
     const third = await scan({ now: new Date() });
     expect(third.resolved).toHaveLength(1);
-    expect(mockPost).toHaveBeenCalledTimes(2);
-    expect(mockPost.mock.calls[1][0].metadata.kind).toBe('stalled-connect-resolved');
+    expect(mockPost).not.toHaveBeenCalled();
+    expect(await openRows(owner)).toBe(0);
     const closed = await Episode.findById(episode._id).lean();
-    expect(closed).toMatchObject({ status: 'resolved', resolutionMessageId: 'm1' });
+    expect(closed).toMatchObject({ status: 'resolved' });
+    expect(closed.resolvedAt).toBeInstanceOf(Date);
     if (MODE !== 'mongo') {
       expect(await pgRow(episode._id)).toMatchObject({ status: 'resolved', pg_version: 3 });
     }
     expect((await scan({ now: new Date() })).resolved).toEqual([]);
+  });
+
+  it('a notice whose write failed after the claim is retried on the next pass, through the same episode', async () => {
+    const now = new Date();
+    const { owner } = await flowWorld('lee', 'retry-agent', 'r1', new Date(now.getTime() - 20 * MINUTE));
+    jest.spyOn(AttentionItemService, 'recordStalledConnect').mockRejectedValueOnce(new Error('storage down'));
+
+    expect((await scan({ now })).nudged).toEqual([]);
+    expect(await openRows(owner)).toBe(0);
+    const [claimed] = await Episode.find({}).lean();
+    expect(claimed.noticedAt).toBeUndefined();
+
+    // The claim loses to the stored episode, which the repository finds unnoticed.
+    expect((await scan({ now: new Date(now.getTime() + 5 * MINUTE) })).nudged).toHaveLength(1);
+    const [[installationId, issuedAt]] = readCalls('findUnnoticedOpenEpisode');
+    expect(String(installationId)).toBe(String(claimed.installationId));
+    expect(issuedAt.getTime()).toBe(claimed.tokenIssuedAt.getTime());
+    expect(await openRows(owner)).toBe(1);
+    expect(await Episode.countDocuments({})).toBe(1);
+    const noticed = await Episode.findById(claimed._id).lean();
+    expect(noticed.noticedAt).toBeInstanceOf(Date);
+    if (MODE !== 'mongo') {
+      expect((await pgRow(claimed._id)).noticed_at.getTime()).toBe(noticed.noticedAt.getTime());
+    }
   });
 
   const digestSetup = async (openedHoursAgo) => {
@@ -241,7 +283,7 @@ describe(`stalled-connect episodes (${MODE})`, () => {
     expect((await waiting.sweepWaitingOwnerEmails({ now: new Date() })).sent).toBe(0);
   });
 
-  it('pg: the scan claims nothing, posts nothing and writes nothing', async () => {
+  it('pg: the scan claims nothing, tells nobody and writes nothing', async () => {
     process.env[ENV] = 'pg';
     const now = new Date();
     const owner = await person('pat');
@@ -253,6 +295,7 @@ describe(`stalled-connect episodes (${MODE})`, () => {
     });
     await scan({ now }).catch(() => null);
     expect(mockPost).not.toHaveBeenCalled();
+    expect(await AttentionItem.countDocuments({})).toBe(0);
     expect(await Episode.countDocuments({})).toBe(0);
   });
 });

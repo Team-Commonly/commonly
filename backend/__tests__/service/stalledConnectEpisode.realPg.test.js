@@ -1,6 +1,6 @@
 /* eslint-disable import/no-unresolved, import/extensions -- TypeScript modules expose CJS exports. */
 /**
- * ADR-034 step 2 for StalledConnectEpisode on real PostgreSQL: migration 0029
+ * ADR-034 step 2 for StalledConnectEpisode on real PostgreSQL: migration 0034
  * and its unique key, and a dual claim, nudge record, digest mark and close
  * through the real pgTableAdapter SQL, with racing claims taking the episode
  * once and verify finding both stores equal.
@@ -21,7 +21,7 @@ const repo = require('../../repositories/stalledConnectEpisodeRepository');
 
 const real = process.env.INTEGRATION_TEST === 'true' ? describe : describe.skip;
 const MIGRATION = fs.readFileSync(
-  path.join(__dirname, '../../config/migrations/0029_stalled_connect_episodes.sql'), 'utf8',
+  path.join(__dirname, '../../config/migrations/0034_stalled_connect_episodes.sql'), 'utf8',
 );
 const ENV = 'STORE_MODE_STALLED_CONNECT_EPISODE';
 const NOW = new Date('2026-11-20T12:00:00.000Z');
@@ -47,7 +47,7 @@ real('StalledConnectEpisode on real PostgreSQL (ADR-034 step 2)', () => {
     if (database) await database.close();
   });
 
-  it('0029 is a no-op on a second run, and (installation_id, token_issued_at) is unique', async () => {
+  it('0034 is a no-op on a second run, and (installation_id, token_issued_at) is unique', async () => {
     await database.pool.query(MIGRATION);
     const { rows } = await database.pool.query(
       `SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()
@@ -67,7 +67,7 @@ real('StalledConnectEpisode on real PostgreSQL (ADR-034 step 2)', () => {
     await expect(insert('d', null, NOW)).rejects.toMatchObject({ code: '23502' });
   });
 
-  it('dual: racing claims take one episode; nudge, mark and close copy; verify agrees', async () => {
+  it('dual: racing claims take one episode; notice, mark and close copy; verify agrees', async () => {
     process.env[ENV] = 'dual';
     const fields = {
       installationId: new Types.ObjectId(), podId: String(new Types.ObjectId()), installedBy: new Types.ObjectId(),
@@ -79,7 +79,7 @@ real('StalledConnectEpisode on real PostgreSQL (ADR-034 step 2)', () => {
     const won = claims.filter(Boolean);
     expect(won).toHaveLength(1);
     const id = won[0]._id;
-    await repo.recordNudgeMessage(id, '101');
+    await repo.recordEpisodeNoticed(id, NOW);
     await repo.markStalledEpisodeDigested(id, { digestedAt: NOW });
     await repo.resolveStalledConnectEpisode(id, { status: 'resolved', resolvedAt: NOW, resolutionMessageId: '102' });
 
@@ -98,7 +98,8 @@ real('StalledConnectEpisode on real PostgreSQL (ADR-034 step 2)', () => {
       token_source: null,
       producer: 'timer',
       nudged_at: NOW,
-      nudge_message_id: '101',
+      nudge_message_id: null,
+      noticed_at: NOW,
       resolved_at: NOW,
       resolution_message_id: '102',
       digested_at: NOW,

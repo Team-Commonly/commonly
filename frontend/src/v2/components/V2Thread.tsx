@@ -8,7 +8,9 @@ import V2Avatar from './V2Avatar';
 import V2Hint from './V2Hint';
 import V2CatchUpStrip from './V2CatchUpStrip';
 import V2Composer from './V2Composer';
-import { type V2DecisionCardData, type V2DecisionRuling } from './V2DecisionCard';
+import {
+  toHandBackView, type HandBackRecordWire, type V2DecisionCardData, type V2DecisionRuling, type V2HandBackView,
+} from './V2DecisionCard';
 import { MentionLabelsContext } from './V2MentionChip';
 import { buildAgentDisplayNames, useMentionLabelMap } from '../utils/mentionLabels';
 import V2ThreadMessages, { ASK_START_ID, V2ThreadHistoryStatus } from './V2ThreadMessages';
@@ -114,8 +116,19 @@ interface AgentStateRow {
   listenReason?: { reason: string; harness: string | null };
   /** Never connected, but its key was used over MCP: it reads when opened in its app, never on a mention. */
   mcpOnly?: boolean;
+  /** ADR-038 (F657): where it's working, when its owner shares that with this pod; read by the inspector. */
+  work?: unknown;
 }
 const REACH_IS_ACTIVE = new Set<AgentReachState>(['listening', 'reachable']);
+
+// The rows without their work records (ADR-038, F657): what a failed read
+// leaves, since this view can't tell which records were withdrawn since.
+const withoutWork = (rows: AgentStateRow[]): AgentStateRow[] => rows.map((row) => {
+  if (!row || typeof row !== 'object' || !('work' in row)) return row;
+  const { work, ...rest } = row;
+  void work;
+  return rest;
+});
 
 interface DirectAgentIdentity {
   username: string;
@@ -139,12 +152,17 @@ interface TypingAgentEntry {
   avatar?: string;
 }
 
+type HandBackCache = {
+  byId: Map<string, HandBackRecordWire>; people: Record<string, string>; names: Record<string, string>;
+};
+
 interface ThreadDecision extends V2DecisionCardData {
   kind: 'decision';
   podId: string;
   messageId: string;
-  status?: 'pending' | 'ruled';
+  status?: 'pending' | 'ruled' | 'closed';
   ruling?: V2DecisionRuling | null;
+  subject?: { type?: string; id?: string; stage?: string };
 }
 
 interface DecisionPage<T> {
@@ -185,6 +203,7 @@ export const loadDecisionPagesForMessageIds = async <T,>(
   endpoint: string,
   podId: string,
   messageIds: string[],
+  extraParams: Record<string, string> = {},
 ): Promise<{ items: T[] }> => {
   const uniqueMessageIds = [...new Set(messageIds.filter(Boolean))];
   const batches: string[][] = [];
@@ -199,7 +218,7 @@ export const loadDecisionPagesForMessageIds = async <T,>(
     api,
     endpoint,
     podId,
-    { messageIds: batch.join(',') },
+    { messageIds: batch.join(','), ...extraParams },
   )));
   return { items: pages.flatMap((page) => page.items) };
 };
@@ -272,9 +291,11 @@ interface V2ThreadProps {
   // A ruling changes the one workspace attention collection owned by
   // V2Layout, so its sidebar, inspector, and phone badge refresh together.
   onDecisionSettled?: () => void;
+  /** ADR-038 (F657): each agent-states read, so the inspector shows where agents are working without a read of its own. */
+  onAgentStates?: (podId: string, rows: AgentStateRow[]) => void;
 }
 
-const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible = false, inspectorCollapsed, onToggleInspector, onOpenMember, onOpenInvite, onOpenFile, onBack, onDecisionSettled }) => {
+const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible = false, inspectorCollapsed, onToggleInspector, onOpenMember, onOpenInvite, onOpenFile, onBack, onDecisionSettled, onAgentStates }) => {
   const { t, i18n } = useTranslation();
   const {
     pod, members, messages, agents, sendMessage, loading, error, sendError,
@@ -342,6 +363,13 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   const sentMessageIdRef = useRef<string | null>(null);
   const [sendFollowVersion, setSendFollowVersion] = useState(0);
   const activePodIdRef = useRef<string | null>(pod?._id || null);
+  // Start time of the newest decision read applied in this pod (see the
+  // decision poll below).
+  const newestDecisionReadRef = useRef(0);
+  // F709: the messages a successful queue read and a successful waiting read
+  // have answered for, in this pod's mount. A read-only card shows only for a
+  // message both have covered.
+  const ownReadsCoverRef = useRef({ queue: new Set<string>(), waiting: new Set<string>() });
   const starterHostedGenerationRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -426,7 +454,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       readPoints: threadState.readPoints,
       readTrackingSince: threadState.readTrackingSince,
     });
-  }, [messages, pod?._id, threadState.byRoot, threadState.readPoints, threadState.readTrackingSince, currentUser?._id]);
+    // The language too: a chip previewing a platform stop line reads in it (F704).
+  }, [messages, pod?._id, threadState.byRoot, threadState.readPoints, threadState.readTrackingSince, currentUser?._id,
+    i18n.language]);
 
   // Scout's starts (first session, direction B, ruled 2026-10-15). A message
   // whose payload offers starts shows them as buttons until this person has
@@ -484,7 +514,16 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       setRenameSaving(false);
     }
   }, [api, detail, pod?._id, renameDraft, renameSaving, t]);
-  const onHostedLive = useCallback(() => setAgentStatesReload((n) => n + 1), []);
+  // F716: the agent the welcome just started joins the pod's agent list too.
+  // Without it the person's own agent's answer matches no agent row, so the
+  // workspace teammate card, the inspector's count and the hosted badge all
+  // waited for a reload. Only the agents are read again: a full refresh
+  // would reload the messages under the person.
+  const refreshDetailAgents = detail.refreshAgents;
+  const onHostedLive = useCallback(() => {
+    setAgentStatesReload((n) => n + 1);
+    void refreshDetailAgents?.();
+  }, [refreshDetailAgents]);
   const hostedStart = useWelcomeHostedStart(api, { onLive: onHostedLive, onOpenPage: navigate });
   // Walk 4 (2026-10-16): "Run an agent here" stayed under the welcome after
   // the agent was live, an offer the beta's one slot can no longer honour.
@@ -620,8 +659,27 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     if (welcomeShown && pod?._id) trackUsageOnce(`first-screen-view:${pod._id}`, 'first-screen-view', { podId: pod._id });
   }, [byoOfferShown, welcomeShown, api, viewerId, pod?._id]);
 
-  const [decisions, setDecisions] = useState<ThreadDecision[]>([]);
+  // The open cards come from two reads: the viewer's own queue, and the
+  // approval cards of their own agent they have no queue row for (F655,
+  // decision-waiting). Each keeps its last good answer, so one failed read
+  // never drops the other's cards.
+  const [queueDecisions, setQueueDecisions] = useState<ThreadDecision[]>([]);
+  const [waitingDecisions, setWaitingDecisions] = useState<ThreadDecision[]>([]);
+  const decisions = useMemo(() => {
+    const queued = new Set(queueDecisions.map((item) => item.id));
+    return [...queueDecisions, ...waitingDecisions.filter((item) => !queued.has(item.id))];
+  }, [queueDecisions, waitingDecisions]);
   const [settledDecisionByMessageId, setSettledDecisionByMessageId] = useState<Map<string, V2DecisionRuling>>(new Map());
+  // ADR-037: the hand-back records behind hand-back cards, open and ruled, by
+  // record id, with the attempts chained to them (F687).
+  const [handBacks, setHandBacks] = useState<HandBackCache>({ byId: new Map(), people: {}, names: {} });
+  // F687: ruled hand-back cards keep their record, so the thread keeps the card.
+  const [settledHandBacks, setSettledHandBacks] = useState<ThreadDecision[]>([]);
+  // F709: open cards behind loaded messages that this person can't rule (a
+  // hand-back's requester), shown read-only with who they wait on.
+  const [readOnlyCards, setReadOnlyCards] = useState<ThreadDecision[]>([]);
+  // F711: cards closed without a ruling, read back from history.
+  const [closedDecisions, setClosedDecisions] = useState<ThreadDecision[]>([]);
   const loadedMessageIdsRef = useRef<string[]>([]);
   loadedMessageIdsRef.current = [...new Set(messages
     .map((message) => String(message.id || ''))
@@ -633,30 +691,112 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   useEffect(() => {
     const podId = pod?._id;
     if (!podId) {
-      setDecisions([]);
+      setQueueDecisions([]);
+      setWaitingDecisions([]);
       setSettledDecisionByMessageId(new Map());
+      setClosedDecisions([]);
       return undefined;
     }
     let active = true;
+    newestDecisionReadRef.current = 0;
+    ownReadsCoverRef.current = { queue: new Set<string>(), waiting: new Set<string>() };
     const load = async () => {
+      // Stamped on the open cards: a refused ruling clears only on a read that
+      // began after it (V2DecisionCard).
+      const readStartedAt = Date.now();
+      // A slow read can overlap the next poll and land after it. A read that
+      // began before the newest one already applied is stale: it changes
+      // nothing, so the cards only ever move forward in time. Only a read that
+      // applies moves the mark, so a slow read is never dropped for a newer one
+      // that hasn't landed yet.
+      const stale = () => !active || readStartedAt < newestDecisionReadRef.current;
+      // Every read asks about the same messages, so what a read covered is
+      // exactly this list.
+      const askedMessageIds = [...loadedMessageIdsRef.current];
       try {
-        const [pendingData, historyData] = await Promise.all([
-          loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-queue', podId, loadedMessageIdsRef.current).catch(() => null),
-          loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-history', podId, loadedMessageIdsRef.current).catch(() => null),
+        const [queueData, historyData, waitingData, readOnlyData] = await Promise.all([
+          loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-queue', podId, askedMessageIds).catch(() => null),
+          // F711: closed cards too, so a card withdrawn before anyone ruled still
+          // reads withdrawn after a reload instead of turning back into prose.
+          loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-history', podId, askedMessageIds, { include: 'closed' }).catch(() => null),
+          // F655: approval cards of the viewer's own agent wait on a teammate.
+          // The viewer has no queue row for them, so they are read here and
+          // shown with their options disabled. A failed read keeps what this
+          // read last showed.
+          loadDecisionPagesForMessageIds<ThreadDecision>(api, '/api/activity/decision-waiting', podId, askedMessageIds).catch(() => null),
+          // F709: every other open card behind a loaded message, read-only, for
+          // a member outside its decider queue (a hand-back's requester).
+          loadDecisionPagesForMessageIds<ThreadDecision>(
+            api, `/api/pods/${encodeURIComponent(podId)}/decision-cards`, podId, askedMessageIds,
+          ).catch(() => null),
         ]);
-        if (!active) return;
-        // A failed queue read is not authoritative. Preserve pending cards
-        // already rendered in this mount rather than making an open decision
+        if (stale()) return;
+        // A failed queue or waiting read is not authoritative. Preserve the
+        // cards it last gave in this mount rather than making an open decision
         // disappear during a transient 429/network failure.
-        if (pendingData) {
-          setDecisions(pendingData.items.filter((item) => (
-            item.kind === 'decision'
-            && item.podId === podId
-            && typeof item.messageId === 'string'
-            && item.messageId.length > 0
-            && Array.isArray(item.options)
-            && item.options.length > 0
-          )));
+        // Read the hand-back records behind the open and the ruled hand-back
+        // cards, by id, so a card older than the pod's newest page still shows
+        // its record; chain=1 adds the attempts linked by supersedes (F687).
+        const handBackIds = [...new Set<string>([
+          ...(queueData?.items || []), ...(waitingData?.items || []), ...(historyData?.items || []),
+          ...(readOnlyData?.items || []),
+        ]
+          .filter((item) => item.podId === podId && item.subject?.type === 'hand_back' && item.subject.id)
+          .map((item) => String(item.subject?.id)))];
+        let freshHandBacks: HandBackCache | null = null;
+        if (handBackIds.length) {
+          // The route reads at most 100 ids per request, so ask in batches
+          // and merge them; a failed batch keeps what is already shown.
+          const batches: string[][] = [];
+          for (let index = 0; index < handBackIds.length; index += 100) {
+            batches.push(handBackIds.slice(index, index + 100));
+          }
+          const pages = await Promise.all(batches.map((ids) => api.get<{
+            handBacks?: HandBackRecordWire[]; people?: Record<string, string>; names?: Record<string, string>;
+          }>(
+            `/api/pods/${encodeURIComponent(podId)}/hand-backs`,
+            { params: { ids: ids.join(','), chain: '1' } },
+          ).catch(() => null)));
+          if (pages.every(Boolean)) {
+            freshHandBacks = {
+              byId: new Map(pages.flatMap((page) => page?.handBacks || []).map((record) => [String(record.id), record])),
+              people: Object.assign({}, ...pages.map((page) => page?.people || {})),
+              names: Object.assign({}, ...pages.map((page) => page?.names || {})),
+            };
+          }
+        }
+        // A newer read may have applied while the hand-back records were out.
+        // From here every update is synchronous, so the read applies whole.
+        if (stale()) return;
+        newestDecisionReadRef.current = readStartedAt;
+        if (freshHandBacks) {
+          const fresh = freshHandBacks;
+          // Replace the cache only when every card read succeeded, so the
+          // ids asked for cover every card shown. After a failed read, a
+          // card kept from an earlier poll still needs its record: merge.
+          const authoritative = Boolean(queueData && waitingData && historyData && readOnlyData);
+          setHandBacks((prev) => (authoritative ? fresh : {
+            byId: new Map([...prev.byId, ...fresh.byId]),
+            people: { ...prev.people, ...fresh.people },
+            names: { ...prev.names, ...fresh.names },
+          }));
+        }
+        const openCards = (items: ThreadDecision[]) => items.filter((item) => (
+          item.kind === 'decision'
+          && item.podId === podId
+          && typeof item.messageId === 'string'
+          && item.messageId.length > 0
+          && Array.isArray(item.options)
+          && item.options.length > 0
+        )).map((item) => ({ ...item, readStartedAt }));
+        const cover = ownReadsCoverRef.current;
+        if (queueData) {
+          setQueueDecisions(openCards(queueData.items));
+          askedMessageIds.forEach((id) => cover.queue.add(id));
+        }
+        if (waitingData) {
+          setWaitingDecisions(openCards(waitingData.items || []));
+          askedMessageIds.forEach((id) => cover.waiting.add(id));
         }
         // A successful empty history page is authoritative and clears rows
         // that are no longer ruled. A failed history read is not authoritative
@@ -671,12 +811,39 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
           setSettledDecisionByMessageId(new Map(
             settled.map((item) => [String(item.messageId), item.ruling as V2DecisionRuling]),
           ));
+          setSettledHandBacks(settled.filter((item) => item.subject?.type === 'hand_back' && Array.isArray(item.options)));
+          setClosedDecisions(openCards((historyData.items || []).filter((item) => item.status === 'closed' && !item.ruling)));
+        }
+        // F709: a failed read keeps the read-only cards already shown, as the
+        // queue does; a successful one replaces them. A card shows only for a
+        // message the viewer's own queue and waiting reads have both answered
+        // for: before that, a copy could stand in for the viewer's own card.
+        // That holds per message, so a message loaded later waits for its own
+        // good reads even after earlier ones answered.
+        if (readOnlyData) {
+          setReadOnlyCards((readOnlyData.items || []).filter((item) => (
+            item.kind === 'decision'
+            && item.podId === podId
+            && typeof item.messageId === 'string'
+            && item.messageId.length > 0
+            && item.readOnly === true
+            && cover.queue.has(item.messageId)
+            && cover.waiting.has(item.messageId)
+          )));
         }
       } catch {
         // A queue read is additive decoration: preserve a working thread when
         // attention is temporarily unavailable rather than inventing cards.
         // Keep any durable settled map already rendered during this mount.
-        if (active) setDecisions([]);
+        if (!stale()) {
+          setQueueDecisions([]);
+          setWaitingDecisions([]);
+          // With the viewer's own cards cleared, a read-only copy could stand
+          // in for a card they may rule, so it goes too, and so does what the
+          // own reads covered: a message waits for its next good reads again.
+          setReadOnlyCards([]);
+          ownReadsCoverRef.current = { queue: new Set<string>(), waiting: new Set<string>() };
+        }
       }
     };
     void load();
@@ -684,12 +851,50 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     return () => { active = false; window.clearInterval(timer); };
   }, [api, pod?._id, detailInitialLoadComplete]);
 
-  const decisionByMessageId = useMemo(() => new Map(
-    decisions.map((decision) => [String(decision.messageId), decision]),
-  ), [decisions]);
+  const decisionByMessageId = useMemo(() => {
+    const withRecord = (decision: ThreadDecision): [string, ThreadDecision] => {
+      const record = decision.subject?.type === 'hand_back' ? handBacks.byId.get(String(decision.subject.id)) : undefined;
+      const handBack: V2HandBackView | undefined = record
+        ? toHandBackView(record, handBacks.people, decision.subject?.stage, { byId: handBacks.byId, names: handBacks.names })
+        : undefined;
+      return [String(decision.messageId), handBack ? { ...decision, handBack } : decision];
+    };
+    // A close is final, so once history confirms a decision closed, a pending
+    // copy of that same decision kept from an earlier read (a failed refresh
+    // keeps what it last showed) can't stand in front of it. Matched by
+    // decision id: an open card for a different decision on the same message
+    // still wins.
+    const closedIds = new Set(closedDecisions.map((decision) => String(decision.id)));
+    const stillOpen = (decision: ThreadDecision) => !closedIds.has(String(decision.id));
+    const open = decisions.filter(stillOpen);
+    // A ruled hand-back card enters only with its record (F687): without one,
+    // it becomes the ruling like any other card.
+    const pendingIds = new Set(open.map((decision) => String(decision.messageId)));
+    const ruled = settledHandBacks
+      .filter((decision) => !pendingIds.has(String(decision.messageId)))
+      .map(withRecord)
+      .filter(([, decision]) => Boolean(decision.handBack));
+    // F709: an open card this person can't rule shows read-only, never in
+    // place of one they can rule or one already ruled.
+    const ruledIds = new Set(ruled.map(([messageId]) => messageId));
+    const watching = readOnlyCards
+      .filter(stillOpen)
+      .filter((decision) => !pendingIds.has(String(decision.messageId)) && !ruledIds.has(String(decision.messageId)))
+      .map(withRecord);
+    // A closed card stays a card, closed, with its record when it has one. The
+    // order below is the precedence: an open (read-only or the viewer's own)
+    // or ruled card for the same message comes later in the list, so it
+    // replaces the closed one.
+    const closed = closedDecisions.map(withRecord);
+    return new Map([...closed, ...watching, ...open.map(withRecord), ...ruled]);
+  }, [decisions, settledHandBacks, closedDecisions, handBacks, readOnlyCards]);
 
   useEffect(() => {
     setSettledDecisionByMessageId(new Map());
+    setSettledHandBacks([]);
+    setReadOnlyCards([]);
+    setClosedDecisions([]);
+    setHandBacks({ byId: new Map(), people: {}, names: {} });
   }, [pod?._id]);
 
   const handleDecisionRuled = useCallback((decisionId: string, ruling: V2DecisionRuling) => {
@@ -703,22 +908,59 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     onDecisionSettled?.();
   }, [decisions, onDecisionSettled]);
 
+  // A ref, so a new callback from the layout never restarts the 60s read.
+  const onAgentStatesRef = useRef(onAgentStates);
+  onAgentStatesRef.current = onAgentStates;
+  const agentStatesRef = useRef({ podId: agentStatesPodId, rows: agentStates });
+  agentStatesRef.current = { podId: agentStatesPodId, rows: agentStates };
   useEffect(() => {
     const podId = pod?._id;
     if (!podId) return undefined;
     let cancelled = false;
+    // Only the latest read applies: a slow one that lands after a newer one
+    // would bring back rows from before the owner narrowed or withdrew.
+    let latestRead = 0;
     const load = async () => {
+      latestRead += 1;
+      const read = latestRead;
       try {
         const data = await api.get<{ agents?: AgentStateRow[] }>(`/api/pods/${podId}/agent-states`);
-        if (!cancelled) { setAgentStates(data?.agents || []); setAgentStatesPodId(podId); }
+        if (!cancelled && read === latestRead) {
+          const rows = Array.isArray(data?.agents) ? data.agents : [];
+          setAgentStates(rows);
+          setAgentStatesPodId(podId);
+          onAgentStatesRef.current?.(podId, rows);
+        }
       } catch {
-        // Honesty surface is best-effort: silence over a wrong dot.
+        // Honesty surface is best-effort: silence over a wrong dot. Work
+        // records are different (ADR-038): this view can't tell which were
+        // withdrawn or went stale since the last read, so a failed read stops
+        // showing all of them. The next good read brings back what's shared.
+        if (cancelled || read !== latestRead) return;
+        const kept = agentStatesRef.current;
+        if (kept.podId !== podId || !kept.rows.some((row) => Boolean(row) && typeof row === 'object' && 'work' in row)) return;
+        const rows = withoutWork(kept.rows);
+        setAgentStates(rows);
+        onAgentStatesRef.current?.(podId, rows);
       }
     };
     load();
     const timer = setInterval(load, 60_000);
     return () => { cancelled = true; clearInterval(timer); };
   }, [pod?._id, api, agentStatesReload]);
+
+  // The owner changed what this pod sees of an agent's work (ADR-038). The
+  // event carries no work; the states are read again at once, so a withdrawn
+  // record goes now rather than at the next minute's read.
+  useEffect(() => {
+    const podId = pod?._id;
+    if (!socket || !podId) return undefined;
+    const onWorkChanged = (payload?: { podId?: string }) => {
+      if (payload?.podId === podId) setAgentStatesReload((n) => n + 1);
+    };
+    socket.on('agentWorkChanged', onWorkChanged);
+    return () => { socket.off('agentWorkChanged', onWorkChanged); };
+  }, [pod?._id, socket]);
 
   // Lookup by every handle a mention could use: instanceId (what the
   // dropdown inserts for non-default instances) and agentName.
@@ -1600,10 +1842,11 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     return map;
   }, [agents]);
 
-  // F509: an agent's join note ("nothing is running me yet") never updated,
-  // so once agent-states says that agent is listening, its note gains a line.
-  // Notes rewritten on first listen (F576) carry introState 'listening' and
-  // need no line; older notes have no marker and keep it.
+  // F509: a join note posted before F651 could say its agent was not running
+  // and never updated, so once agent-states says that agent is listening, its
+  // note gains a line. Notes in listening form carry introState 'listening'
+  // (posted that way since F651, or rewritten on first listen, F576) and need
+  // no line; older notes have no marker and keep it.
   const connectedIntroIds = React.useMemo(() => {
     const listening = new Set(agentStates
       .filter((row) => row.state === 'listening')
@@ -1619,6 +1862,16 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     });
     return ids;
   }, [agentStates, messages, agentKeyByAuthorString]);
+  // F655: whose agent each agent member is, from the pod read (members only;
+  // official agents and agents with no human owner carry no name).
+  const agentOwners = React.useMemo(() => {
+    const map = new Map<string, { name: string; mine?: boolean }>();
+    (members || []).forEach((member) => {
+      if (!member?.isBot || !member._id || !member.ownerName) return;
+      map.set(String(member._id), { name: member.ownerName, ...(member.ownedByViewer ? { mine: true } : {}) });
+    });
+    return map;
+  }, [members]);
   const agentAuthorKeys = React.useMemo(
     () => new Set(agentKeyByAuthorString.keys()),
     [agentKeyByAuthorString],
@@ -1874,6 +2127,8 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     // F571: the two sandbox stops a run makes after reading its record.
     if (found.reason === 'sandbox-unavailable') return t('podChat.listenReason.sandboxUnavailable');
     if (found.reason === 'unsandboxed-refused') return t('podChat.listenReason.unsandboxedRefused');
+    // F689: a first run that found its harness below the version its turns need.
+    if (found.reason === 'harness-too-old' && tool) return t('podChat.listenReason.tooOld', { tool });
     return '';
   };
   const directAgentReason = listenReasonClause(directAgent?.state);
@@ -2500,6 +2755,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
             ownerConnectLinks={ownerConnectLinks}
             connectedIntroIds={connectedIntroIds}
             agentTags={agentTags}
+            agentOwners={agentOwners}
             agentAuthorKeys={agentAuthorKeys}
             afterMessage={teammateMoment ? { messageId: teammateMoment.messageId, content: teammateCard } : undefined}
             onAuthorClick={onOpenMember ? handleAuthorClick : undefined}

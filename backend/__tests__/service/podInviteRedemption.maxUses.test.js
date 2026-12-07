@@ -322,7 +322,9 @@ describe('redeemPodInvite members and vanished pods', () => {
     expect(await members()).toContain(String(a._id));
   });
 
-  test('a pod deleted between the lookup and the join refuses as not found and gives the use back', async () => {
+  // The closed-pod check (F718) reads the pod again before the use is
+  // counted, so a pod gone by then refuses without counting one.
+  test('a pod deleted between the lookup and the claim refuses as not found and counts no use', async () => {
     const invite = await makeInvite({ maxUses: 5 });
     const a = await person();
     const findById = Pod.findById.bind(Pod);
@@ -331,11 +333,33 @@ describe('redeemPodInvite members and vanished pods', () => {
       await Pod.deleteOne({ _id: pod._id });
       return doc;
     });
+    const claim = jest.spyOn(PodInvite, 'updateOne');
+    try {
+      const result = await redeemPodInvite(invite.token, a._id);
+      expect(result).toEqual({ ok: false, status: 404, body: { msg: 'Pod no longer exists' } });
+      // Before the restore, which clears the spy's calls.
+      expect(claim).not.toHaveBeenCalled();
+    } finally {
+      lookup.mockRestore();
+      claim.mockRestore();
+    }
+    expect(await uses(invite)).toBe(0);
+  });
+
+  test('a pod deleted between the claim and the join refuses as not found and gives the use back', async () => {
+    const invite = await makeInvite({ maxUses: 5 });
+    const a = await person();
+    const updateOne = PodInvite.updateOne.bind(PodInvite);
+    const claim = jest.spyOn(PodInvite, 'updateOne').mockImplementationOnce(async (...args) => {
+      const result = await updateOne(...args);
+      await Pod.deleteOne({ _id: pod._id });
+      return result;
+    });
     let result;
     try {
       result = await redeemPodInvite(invite.token, a._id);
     } finally {
-      lookup.mockRestore();
+      claim.mockRestore();
     }
     expect(result).toEqual({ ok: false, status: 404, body: { msg: 'Pod no longer exists' } });
     expect(await uses(invite)).toBe(0);

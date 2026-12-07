@@ -12,6 +12,9 @@ const ExternalLink = require('../models/ExternalLink');
 import { getObjectStore } from './objectStore';
 const { AgentInstallation } = require('../models/AgentRegistry');
 const AgentProfile = require('../models/AgentProfile');
+const DecisionRequest = require('../models/DecisionRequest');
+const AttentionItem = require('../models/AttentionItem');
+const handBackRepository = require('../repositories/handBackRepository');
 const { retireHostedRoomRows } = require('./hostedRuntimeService');
 const { retireDmRowsWithAgent } = require('./agentDmRowService');
 
@@ -25,7 +28,16 @@ if (process.env.PG_HOST) {
   PGMessage = require('../models/pg/Message');
 }
 
-export const deletePodCascade = async (podId: string): Promise<void> => {
+/**
+ * `requireAll` (account deletion's solo pods): when any of the parts deleted
+ * together fails, throw after trying them all, before the pod's own rows go,
+ * so the caller can retry the whole cascade. Without it a failed part is
+ * dropped, as a pod delete always has.
+ */
+export const deletePodCascade = async (
+  podId: string,
+  { requireAll = false }: { requireAll?: boolean } = {},
+): Promise<void> => {
   // An agent whose last install was in this pod loses its runtime token, as
   // on uninstall. Uninstall the rows and revoke before deleting anything:
   // if a revoke throws, the rows are still here and a retried delete finds
@@ -56,7 +68,7 @@ export const deletePodCascade = async (podId: string): Promise<void> => {
     await PGMessage.deleteByPodId(podId);
   }
 
-  await Promise.allSettled([
+  const settled = await Promise.allSettled([
     Post.deleteMany({ podId }),
     Summary.deleteMany({ podId }),
     PodAsset.deleteMany({ podId }),
@@ -65,8 +77,19 @@ export const deletePodCascade = async (podId: string): Promise<void> => {
     AgentProfile.deleteMany({ podId }),
     // F406: a pod's links go with it, and so do the QR images they stored.
     ExternalLink.deleteMany({ podId }),
+    // F714: its decision cards, the attention rows they and its messages
+    // raised, and its hand-back records. Left behind, they outlived the pod
+    // with nothing that could show or close them. A spend-cap row stays: a
+    // hosted agent has one a day, moved to whichever pod the last cap hit was
+    // in, and its email goes out only when it is first written, so deleting it
+    // would send that day's cap email again.
+    DecisionRequest.deleteMany({ podId }),
+    AttentionItem.deleteMany({ podId, 'source.type': { $ne: 'spend_cap' } }),
+    handBackRepository.deleteForPod(String(podId)),
     ...(/^[0-9a-f]{24}$/i.test(String(podId)) ? [getObjectStore().deletePrefix(`qr/${podId}/`)] : []),
   ]);
+  const failed = settled.filter((result) => result.status === 'rejected').length;
+  if (requireAll && failed) throw new Error(`${failed} of the pod's deletions failed`);
 
   if (PGPod) {
     await PGPod.delete(podId);

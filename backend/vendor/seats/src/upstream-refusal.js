@@ -90,14 +90,116 @@ export const MIN_CREDENTIAL_LENGTH = 8;
  * registered with it, whatever its length, and the valet refuses to grant a
  * credential shorter than this (credential_denied), so no granted value is
  * ever below the floor.
+ *
+ * Every occurrence of every value is found first and overlapping ones are
+ * redacted as one run, so the order the values come in doesn't matter: a value
+ * inside another, or two that overlap, leave no part of either beside the
+ * marker. Replacing one value at a time would split the longer one around the
+ * shorter's marker, and what was left of it would no longer match. `marker`
+ * replaces each run (adapters that keep a tail pass their own; see acp.js).
  */
-export const redactKnownCredentials = (text, credentials = []) => {
-  let out = String(text ?? '');
-  for (const value of credentials) {
-    if (typeof value !== 'string' || value.length < MIN_CREDENTIAL_LENGTH) continue;
-    out = out.split(value).join('[redacted]');
+export const redactKnownCredentials = (text, credentials = [], { marker = '[redacted]' } = {}) => {
+  const out = String(text ?? '');
+  let kept = '';
+  let at = 0;
+  for (const [start, end] of credentialRuns(out, usableCredentials(credentials))) {
+    kept += out.slice(at, start) + marker;
+    at = end;
   }
-  return out;
+  return kept + out.slice(at);
+};
+
+const usableCredentials = (credentials) => credentials.filter(
+  (value) => typeof value === 'string' && value.length >= MIN_CREDENTIAL_LENGTH,
+);
+
+// Where the needles occur in the haystack (a string with string needles, or a
+// Buffer with Buffer needles), as [start, end) runs in order, merged where they
+// overlap.
+const credentialRuns = (haystack, needles) => {
+  const runs = [];
+  for (const needle of needles) {
+    for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + 1)) {
+      runs.push([at, at + needle.length]);
+    }
+  }
+  runs.sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const [start, end] of runs) {
+    const last = merged[merged.length - 1];
+    if (last && start < last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  }
+  return merged;
+};
+
+/**
+ * `redactKnownCredentials` for the tail of a stream, kept as raw text running
+ * past the last `maxChars` by the longest credential's length.
+ *
+ * Every value is matched in the whole of `text`, so one split across writes,
+ * or two that overlap, are whole when matched: scrubbing each write as it came
+ * would consume the start a later value needed. Nothing from before the last
+ * `maxChars` is kept except as the marker of a value that runs into them. A
+ * value the start of the kept text cut through sits wholly before them, so it
+ * is dropped, and markers that shrink the text after it can't pull it back in.
+ */
+export const redactKnownCredentialsTail = (text, credentials = [], { maxChars, marker = '[redacted]' }) => {
+  const out = String(text ?? '');
+  const from = Math.max(0, out.length - maxChars);
+  let kept = '';
+  let at = from;
+  for (const [start, end] of credentialRuns(out, usableCredentials(credentials))) {
+    if (end <= from) continue;
+    kept += out.slice(at, Math.max(at, start)) + marker;
+    at = end;
+  }
+  return kept + out.slice(at);
+};
+
+/**
+ * `redactKnownCredentials` for a reply that must also fit `maxBytes`, given
+ * as bytes read past that cap by the longest credential's byte length.
+ *
+ * A value that starts before the cap is then whole in `bytes` and is matched.
+ * Nothing from the cap on is kept: a value the end of the read cut through
+ * isn't matched, and runs before it that shrank to a marker would otherwise
+ * pull its first part inside the cap. The cap counts the markers too, since
+ * one can be longer than the value it replaces, and a cut backs off to a
+ * character boundary. `cut` is true when anything in `bytes` was left out.
+ */
+export const redactKnownCredentialsCapped = (bytes, credentials = [], { maxBytes, marker = '[redacted]' }) => {
+  const mark = Buffer.from(marker);
+  const runs = credentialRuns(bytes, usableCredentials(credentials).map((value) => Buffer.from(value)));
+  const end = Math.min(bytes.length, maxBytes);
+  const pieces = [];
+  let size = 0;
+  let at = 0;
+  // The plain bytes from `at` to `stop` that fit; false when some didn't.
+  const plainTo = (stop) => {
+    const want = Math.max(0, stop - at);
+    let take = Math.max(0, Math.min(want, maxBytes - size));
+    // A cut inside a character backs off to its first byte. A run never
+    // starts on a continuation byte, so a stop at one is never moved.
+    while (take > 0 && at + take < bytes.length && (bytes[at + take] & 0xc0) === 0x80) take -= 1;
+    pieces.push(bytes.subarray(at, at + take));
+    size += take;
+    at += take;
+    return take === want;
+  };
+  let full = false;
+  for (const [start, stop] of runs) {
+    if (start >= end) break;
+    if (!plainTo(start) || size + mark.length > maxBytes) {
+      full = true;
+      break;
+    }
+    pieces.push(mark);
+    size += mark.length;
+    at = stop;
+  }
+  if (!full) plainTo(end);
+  return { text: Buffer.concat(pieces).toString('utf8'), cut: at < bytes.length };
 };
 
 /**

@@ -1,4 +1,5 @@
 import type { V2PodMember } from '../hooks/useV2Pods';
+import { nameList } from './nameList';
 
 // Pod types that are one conversation with someone, not a named group.
 // agent-admin is an owner's private room with their agent.
@@ -50,13 +51,5 @@ export const podTabName = (
     : others;
   const labels = [...new Set(parties.map(memberTabLabel).filter(Boolean))];
   if (labels.length === 0) return null;
-  if (labels.length === 1) return labels[0];
-  // Intl.ListFormat is in every browser we support but not in this TS lib.
-  const { ListFormat } = Intl as unknown as {
-    ListFormat?: new (locale: string, options: { style: string; type: string }) => { format: (list: string[]) => string };
-  };
-  try {
-    if (ListFormat) return new ListFormat(language, { style: 'long', type: 'conjunction' }).format(labels);
-  } catch { /* an unknown locale: fall through */ }
-  return labels.join(', ');
+  return nameList(labels, language);
 };

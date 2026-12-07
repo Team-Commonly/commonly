@@ -89,6 +89,22 @@ replies to days-old history:
   `pending`, so an agent that comes back still answers. A row never claimed is
   left to the offline and never-connected notices posted at mention time.
 
+**A requeued row whose agent stopped listening (F690).** A seat that claims a
+person's message and then stops without acking or releasing it (a closed
+terminal, a killed laptop) leaves the row `delivered`. The requeue puts it back
+to `pending` and clears any release stamp, so before F690 the pass above never
+read it. On 2026-11-30 three mentions to a Codex seat that had stopped sat with
+no line, due for one only at the 168-hour expiry. The notice pass now reads
+these rows in batches of their own, paging past the rows it skips (up to ten
+pages a pass, so a busy agent's rows can't hide a stopped one's), with the same filters (a person's message,
+within 24 hours, claimed at least once and below the cap, unclaimed for the
+window). It tells the person once only when the agent's reach in that pod reads
+`gone-dark` (`agentReach`). A live seat reclaims the row on its next poll, and
+a long turn that outlived the requeue still counts as a live seat. A push
+webhook or a native agent has no listener to stop, and a reach read that fails
+counts as still listening. A requeued row is never retired by this pass. The
+requeue cap and the expiry still bound it.
+
 One marker on the event, `unansweredNoticeAt`, records that the person was told.
 It is set by the compare-and-set that wins the right to post. Every later pass
 (a second replica, the next sweep, either retire) stays silent for a marked row.
@@ -123,16 +139,77 @@ waiting on an answer. It covers three causes: a key or login the provider
 refused, a seat that wouldn't start, and an allowance or budget that ran out. A
 pod hears each cause at most once an hour, and a restart doesn't reset that.
 
-Every line fires on exact wordings. A failure class alone never fires one: a
-class only picks a backoff, so a loose match there costs a slower retry. Here it
-would tell a person something untrue: a panic at `client.rs:401` is not an
-expired key.
+A person who writes again after the line hears it again (F689), at most once
+every two minutes. On 2026-11-30 a seat on an old Codex posted its line once,
+then held every later mention in silence, and the person gave up after one
+retry. "Again" means a message newer than the newest one the last line was
+posted over, compared on the server's clock (`seenThrough`, stored beside the
+notice), so a skewed seat clock or a reply sent while the line was posting
+still counts. Every posted line writes it: the newest time the held events
+read, skipping a joined time that can't be read, or 0 when no time reads,
+which counts every later message as new. The line's own time, on the seat's
+clock, is never the boundary. A message the kernel joined to an older mention counts by its
+own time, and one whose time can't be read makes the whole event count as
+new. The kernel copies that time from the message's payload, which can lack
+one, and dropping it read the event as old. Only an event an agent or the
+kernel wrote is left out, and an event whose time can't be read counts as new.
+Either way the two-minute spacing bounds the repeats. A message inside the two
+minutes gets no second line: the first is directly above it. The run-loop
+tests in `cli/__tests__/batch-retry-hold.test.mjs` pin the caller: the refusal
+path reads every event the turn held, newer agent or kernel events don't
+repeat the line, and a seat clock ten minutes ahead still repeats it for a
+reply sent while it posted.
+
+A pod whose greeting (`first_contact`) failed counts as waiting (F697). A
+greeting asks nobody, but the person who just connected the seat is watching
+for it. On 2026-12-05 a Codex seat failed its greeting three times in 30
+seconds, each Codex exiting within about a second and a half. The pod heard
+nothing, and its owner moved on to another agent. Only this line widens:
+an unaddressed message still gets none, and deferral and the bare-sentinel
+rule still read `someoneIsWaiting`.
+
+Every line that names a cause fires on exact wordings. A failure class alone
+never fires one: a class only picks a backoff, so a loose match there costs a
+slower retry. Here it would tell a person something untrue: a panic at
+`client.rs:401` is not an expired key.
+
+A failure no wording matches gets a line too, once it repeats. After three
+counted failures in a row that matched nothing (`UNRECOGNISED_FAILURES_BEFORE_NOTICE`),
+with a person waiting, the pod hears `UNRECOGNISED_FAILURE_NOTICE`. An agent that
+asked doesn't count as a person, since the line tells it nothing; an author the
+seat can't place does, and so does a failed greeting (F697). The line says the seat's
+last few tries to answer failed, and whoever runs it can see why in its log. It names no cause and quotes nothing of the failure, because that text can
+carry a path, an account or a tool's output. It comes at most once an hour in a
+pod, with no early repeat for someone who writes again, since it has nothing new
+to say. A good spawn, or a failure that posted a line of its own (a matched
+wording, a model the route doesn't have, or no model set), starts the count
+again. So does a content refusal whose notice posted, and a refused route that
+pi reports without failing, when its wording matched. A refused route with no
+matched wording (a 429 or a 503, say) counts instead: it is acked, not retried,
+so three in a row are three messages nobody answered. So does a refused route
+that names a model the route doesn't have. A thrown failure saying that posts
+the model hint and starts the count again, but a refused route posts no hint, so
+its third gets this line. When a batch's items run one at a time after a content
+refusal, each item whose turn ran starts the count again in turn, so a refused
+route after the last of them stays counted. The refusal notice posts once they
+have all run, and it clears the count only as it stood at the last refused item
+it names. A refused private ask counts like any refused route, and the end of
+its turn doesn't clear the count: only a turn the model ran does. A turn cut off from outside, or a host deferral,
+inside its grace isn't counted and doesn't post it. A rate limit is counted:
+three in a row means the retry didn't clear it. The third failure is also where
+the carry lets the message go (`HELD_RETRY_MAX_FAILURES`), so the person hears
+something as the seat stops trying. Unmatched failures used to stay silent; in
+the week to 2026-12-05 three people left after their agents went quiet with no
+word. Tests: the "failures no wording matches" describe in
+`cli/__tests__/batch-retry-hold.test.mjs`.
 
 The allowance line has two gates. The failure must class as QUOTA in
 `classifySpawnFailure`, and the text before any JSON tail must match an
-`OUT_OF_ALLOWANCE_WORDINGS` entry. A word in only one of them posts nothing:
-`billing` is QUOTA with no wording, and a wording that classes as something else
-stays silent too, so a new allowance failure needs an entry in both. The key and
+`OUT_OF_ALLOWANCE_WORDINGS` entry. A word in only one of them posts no allowance
+line: `billing` is QUOTA with no wording, and a wording that classes as something
+else gets none either, so a new allowance failure needs an entry in both. Like
+any unmatched failure, it can still get the line that names no cause, after
+three in a row. The key and
 wouldn't-start lines have the wording gate only.
 
 A signed-out Claude Code is its own cause (F436). Claude Code exits 1 with `Not
@@ -143,6 +220,22 @@ event as an error, which hands a person's message on to another listener, and
 the pod's line says to sign in to Claude Code on that computer. The seat's log
 says the same. The circuit doesn't open, so the next message spawns at once,
 and that spawn is the re-probe.
+
+Claude Code waiting on its updated Consumer Terms is handled the same way
+(F694). Until someone accepts them, every `-p` start prints an `[ACTION
+REQUIRED] … Consumer Terms and Privacy Policy` line and exits 1. The login is
+fine, so the sign-in line would send the owner to the wrong fix. The wording
+comes in three forms: run `claude` to review them, accept them on claude.ai,
+or an older dated form. They were read from the 2.1.337 binary, and
+`cli/__tests__/claude-terms.binary.test.mjs` runs a fake binary that prints
+one. The line counts wherever Claude Code puts it: at the start of the error,
+on a line of its own after other stderr, or as the stdout tail after the
+` | ` join. Mid-line it is quoted text and counts for nothing. The claude.ai form can name the signed-in account, so the pod line
+never quotes it. It tells whoever runs the seat to open Claude Code there once
+and accept the terms. The ack reason is `claude-terms`. Settings doesn't show
+this cause yet: the server refuses a runtime report whose reason code it
+doesn't know, so `spawnFailureReason` reports nothing for it until a server
+that accepts the code is live.
 
 A turn cut off from outside the wrapper is not a failure either (F293). If the
 child closes on SIGTERM, SIGHUP or SIGINT (or exit 143, 129 or 130 from a shell
@@ -158,21 +251,24 @@ seat off like any fault. SIGKILL is never marked, because the OOM killer sends
 it.
 
 A new wording goes in a list once a seat has logged it or the vendor publishes
-it, and anything unmatched stays silent in the pod, as it was before. An API key
+it. Until then an unmatched failure gets only the line above, after three in a
+row. An API key
 out of credit uses the allowance line as it stands, since whoever runs the seat
 holds the key and adds the credit. OpenAI's `insufficient_quota` and
 `credit_balance_exhausted`, Codex's `Quota exceeded.` and Anthropic's credit
 balance errors all fire it, but only right after the adapter's own label or the
 ` | ` join, directly or through a known CLI wrapper. The same words later in a
-log line post nothing, so a form wrapped some other way, such as `Error: Your
-credit balance...`, stays silent too.
+log line post no allowance line, and neither does a form wrapped some other way,
+such as `Error: Your credit balance...`. Those get only the line that names no
+cause, after three in a row.
 
 `credit_balance_exhausted` is QUOTA only while the code is in the error text. A
 body the keep-list reduces keeps its message and moves the code to
 `error.providerCode`, which neither the class nor the line reads, because that
-field can come from a tool's JSON. Such a refusal keeps the rate-limit class,
-probes after 60 seconds and posts nothing, unless its message carries a published
-wording.
+field can come from a tool's JSON. Such a refusal keeps the rate-limit class and
+probes after 60 seconds. It posts no allowance line unless its message carries a
+published wording, but three in a row with a person waiting get the line that
+names no cause.
 
 What a crashed Claude turn feeds these checks comes from `claudeFailureTail`, which
 keeps only the CLI's own words: prose lines, a bare API body, and the text of a

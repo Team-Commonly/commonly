@@ -1,4 +1,5 @@
 import { podMemberPopulate } from '../services/podMemberPopulate';
+import { attachWorkRecords } from '../services/agentWorkState';
 import { closeAgentRoom, reopenAgentRoom } from '../services/agentRoomCloseService';
 import { addPodMemberByUsername } from '../services/podMemberAddService';
 import { noteUnsandboxedPodSettingsChange, podQualifiesForUnsandboxed } from '../services/unsandboxedPodLineService';
@@ -6,6 +7,7 @@ import path from 'path';
 import fs from 'fs';
 import { createHash, randomBytes } from 'crypto';
 import { getObjectStore } from '../services/objectStore';
+import { refuseIfPodClosed, PodClosedError } from '../services/podWriteFence';
 import rateLimit from 'express-rate-limit';
 import { SharedRateLimitStore } from '../middleware/sharedRateLimitStore';
 // eslint-disable-next-line global-require
@@ -222,12 +224,17 @@ router.post('/announcement', auth, async (req: AuthReq, res: Res) => {
     const pod = await Pod.findById(podId) as { createdBy?: { toString: () => string }; announcements?: unknown[]; save: () => Promise<void> } | null;
     if (!pod) return res.status(404).json({ message: 'Pod not found' });
     if (pod.createdBy?.toString() !== req.user?.id) return res.status(403).json({ message: 'Only pod owner can create announcements' });
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    await refuseIfPodClosed(podId);
     const announcement = new Announcement({ podId, title, content, createdBy: req.user?.id });
     await announcement.save();
     pod.announcements?.push(announcement._id);
     await pod.save();
     return res.status(201).json(announcement);
   } catch (error) {
+    if (error instanceof PodClosedError) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     console.error('Error creating announcement:', error);
     return res.status(500).json({ message: 'Server error' });
   }
@@ -345,6 +352,8 @@ router.post('/external-link', externalLinkCreateRateLimit, auth, qrCodeUpload, r
     const isOwner = pod.createdBy?.toString() === userId;
     const isMember = pod.members?.some((m) => m.toString() === userId);
     if (!isOwner && !isMember) return res.status(403).json({ message: 'Only pod members can add links' });
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    await refuseIfPodClosed(podId);
     const externalLink = new ExternalLink({ podId, name, type, createdBy: userId });
     let storedKey: string | null = null;
     if (type === 'wechat' && req.file) {
@@ -364,6 +373,9 @@ router.post('/external-link', externalLinkCreateRateLimit, auth, qrCodeUpload, r
     await pod.save();
     return res.status(201).json(externalLink);
   } catch (error) {
+    if (error instanceof PodClosedError) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     console.error('Error creating external link:', error);
     return res.status(500).json({ message: 'Server error' });
   }
@@ -825,7 +837,7 @@ router.get('/:podId/agent-states', agentStatesRateLimit, auth, async (req: AuthR
     const { ownsRuntimeIdentity } = require('../services/runtimeIdentityOwnership');
 
     const installations = await AgentInstallation.find({ podId, status: 'active' })
-      .select('agentName instanceId displayName installedBy config runtimeTokens webhookDelivery')
+      .select('agentName instanceId displayName installedBy config runtimeTokens webhookDelivery workSharing')
       .lean();
     if (!installations.length) return res.json({ agents: [] });
 
@@ -840,8 +852,10 @@ router.get('/:podId/agent-states', agentStatesRateLimit, auth, async (req: AuthR
     const userTokensByIdentity = new Map<string, Array<{ lastListenedAt?: Date }>>();
     const machineByIdentity = new Map<string, unknown>();
     const listenReasonByIdentity = new Map<string, unknown>();
+    const botByIdentity = new Map<string, any>();
     (agentUsers || []).forEach((u: any) => {
       const key = `${String(u.botMetadata?.agentName || '').toLowerCase()}:${String(u.botMetadata?.instanceId || 'default').toLowerCase()}`;
+      botByIdentity.set(key, u);
       userTokensByIdentity.set(key, u.agentRuntimeTokens || []);
       machineByIdentity.set(key, u.botMetadata?.machineId);
       listenReasonByIdentity.set(key, listenReasonFor(u.botMetadata));
@@ -906,6 +920,19 @@ router.get('/:podId/agent-states', agentStatesRateLimit, auth, async (req: AuthR
         row.noSavedKey = true;
       }));
     }
+
+    // ADR-038 (F657): where each agent is working, for the pod's listed
+    // members only, with the collision hint. The rules live in agentWorkState.
+    await attachWorkRecords({
+      pod: pod as never,
+      podId,
+      callerId,
+      candidates: installations.map((inst: any, index: number) => {
+        const agentType = AgentIdentityService.resolveAgentType(String(inst.agentName || '').toLowerCase());
+        const key = `${agentType}:${String(inst.instanceId || 'default').toLowerCase()}`;
+        return { installation: inst, row: agents[index], bot: botByIdentity.get(key) };
+      }),
+    }).catch((error: Error) => console.warn('Could not read where the pod\'s agents are working:', error.message));
 
     return res.json({ agents });
   } catch (error) {

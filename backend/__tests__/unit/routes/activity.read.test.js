@@ -141,6 +141,16 @@ describe('activity read routes', () => {
     });
   });
 
+  // F711: the pod thread asks for closed cards so a withdrawn card survives a reload.
+  it('GET /api/activity/decision-history forwards include=closed, and refuses any other include', async () => {
+    await request(app).get('/api/activity/decision-history?podId=pod-1&include=closed').expect(200);
+    expect(ActivityService.getDecisionHistory).toHaveBeenLastCalledWith('user123', { podId: 'pod-1', includeClosed: true });
+    await request(app).get('/api/activity/decision-history?podId=pod-1&include=pending').expect(400);
+    await request(app).get('/api/activity/decision-history?podId=pod-1&include=closed&include=closed').expect(400);
+    await request(app).get('/api/activity/decision-history?podId=pod-1').expect(200);
+    expect(ActivityService.getDecisionHistory).toHaveBeenLastCalledWith('user123', { podId: 'pod-1' });
+  });
+
   it('GET /api/activity/decision-history rejects unsafe pagination', async () => {
     await request(app).get('/api/activity/decision-history?limit=0').expect(400);
     await request(app).get('/api/activity/decision-history?offset=-1').expect(400);

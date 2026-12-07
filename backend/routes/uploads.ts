@@ -48,6 +48,7 @@ const { refuseDollarKeys } = require('../middleware/refuseDollarKeys');
 // eslint-disable-next-line global-require
 const agentRuntimeAuth = require('../middleware/agentRuntimeAuth');
 import { getObjectStore } from '../services/objectStore';
+import { refuseIfPodClosed, PodClosedError } from '../services/podWriteFence';
 import { loadSessionAccount, sessionRefusal } from '../services/sessionAccountService';
 import { requirePodMember } from '../services/podMembershipService';
 
@@ -285,6 +286,8 @@ const handleUpload = async (
     const kind = kindFromName(req.file.originalname);
     const podId = req.body?.podId?.toString().trim() || null;
 
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    if (podId) await refuseIfPodClosed(podId);
     await store.put(fileName, req.file.buffer, req.file.mimetype);
 
     // Metadata-only File record. Bytes live in the ObjectStore driver;
@@ -326,6 +329,10 @@ const handleUpload = async (
       podId,
     });
   } catch (err) {
+    if (err instanceof PodClosedError) {
+      res.status(err.status).json({ msg: err.message, code: err.code });
+      return;
+    }
     const e = err as { message?: string };
     console.error('Upload error:', e.message);
     res.status(500).json({ msg: 'Server Error' });

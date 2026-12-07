@@ -8,7 +8,9 @@ const { waitFor } = require('../utils/testUtils');
 
 const real = process.env.INTEGRATION_TEST === 'true' ? describe : describe.skip;
 // Every migration that ships, in order. A new migration adds its name here, so
-// two lanes claiming the same number conflict on this line.
+// two lanes claiming the same number conflict on this line. It also goes at the
+// end of the upgrade list in messageContract.realPg.test.js, which replays every
+// migration from 0005 up and checks the names it applied.
 const SHIPPED = ['0001_legacy_schema.sql', '0002_record_chains.sql', '0003_self_created_tables.sql',
   '0004_tool_call_provider_ref.sql', '0005_message_summary_kind.sql',
   '0006_message_receipt.sql', '0007_tool_call_caller_confinement.sql',
@@ -19,7 +21,8 @@ const SHIPPED = ['0001_legacy_schema.sql', '0002_record_chains.sql', '0003_self_
   '0020_needs_you_email_quotas.sql', '0021_agent_computer_takeovers.sql', '0022_billing_events.sql',
   '0023_discord_summary_histories.sql', '0024_needs_you_emails.sql', '0025_agent_task_row_wake_states.sql',
   '0026_agent_provider_keys.sql', '0027_hosted_mcp_dcr_registrations.sql',
-  '0028_waitlist_requests.sql', '0029_stalled_connect_episodes.sql'];
+  '0028_waitlist_requests.sql', '0029_hand_backs.sql', '0030_message_actor.sql', '0031_daemon_setup_codes.sql',
+  '0032_hand_back_overdue.sql', '0034_stalled_connect_episodes.sql'];
 // The three tables 0003 took over from runtime DDL, and every column each must
 // end with (0004 adds tool_calls' provider columns). Shared by the fresh and the
 // retrofit case: both must reach it.
@@ -143,6 +146,24 @@ real('Postgres migrations: real DDL, rollback and competing boots', () => {
       provider_repo: null, provider_ref: null,
     }]);
     expect(await runPgMigrations(pool)).toEqual([]);
+  });
+
+  it('adds the overdue columns to a populated hand_backs table without touching its rows', async () => {
+    const shipped = path.join(__dirname, '../../config/migrations');
+    const overdue = SHIPPED.find((name) => name.endsWith('_hand_back_overdue.sql'));
+    const before = SHIPPED.slice(0, SHIPPED.indexOf(overdue));
+    before.forEach((name) => fs.copyFileSync(path.join(shipped, name), path.join(directory, name)));
+    expect(await runPgMigrations(pool, directory)).toEqual(before);
+    await pool.query(`INSERT INTO hand_backs (id, pod_id, author_agent_user_id, agent_name, instance_id, asked,
+        reviewer_user_id, plan, status)
+      VALUES ('hb-old', 'pod', 'agent', 'claude', 'default', '{"text":"old ask"}', 'reviewer', '{"text":"old plan"}',
+        'plan_sent')`);
+    const row = (await pool.query("SELECT * FROM hand_backs WHERE id = 'hb-old'")).rows[0];
+    fs.copyFileSync(path.join(shipped, overdue), path.join(directory, overdue));
+    expect(await runPgMigrations(pool, directory)).toEqual([overdue]);
+    expect((await pool.query("SELECT * FROM hand_backs WHERE id = 'hb-old'")).rows[0]).toEqual({
+      ...row, plan_overdue_at: null, plan_overdue_told: null, handback_overdue_at: null, handback_overdue_told: null,
+    });
   });
 
   it('rolls back both DDL and completion on failure, then retries only the failed migration', async () => {

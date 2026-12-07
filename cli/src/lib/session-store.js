@@ -186,6 +186,12 @@ export const noticeDue = (agentName, key, windowMs, now = Date.now()) => {
   return !Number.isFinite(last) || now - last >= windowMs || last > now;
 };
 
+/** When `key` was last recorded, in ms; NaN when never. */
+export const noticeRecordedAt = (agentName, key) => {
+  if (!agentName || !key) return NaN;
+  return Date.parse(readNotices(agentName)[key]);
+};
+
 export const recordNotice = (agentName, key, now = Date.now()) => {
   if (!agentName || !key) return;
   const state = readNotices(agentName);

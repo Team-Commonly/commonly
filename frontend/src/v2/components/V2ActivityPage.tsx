@@ -8,6 +8,7 @@ import { ATTENTION_CHANGED, notifyAttentionChanged } from '../hooks/useV2PodAtte
 import V2Segmented from './V2Segmented';
 import { usePhone } from '../connectors/usePhone';
 import { compactAge, compactNow } from '../utils/compactTime';
+import { attentionRowText, type AttentionText } from '../utils/attentionText';
 import './V2ActivityPage.css';
 
 type ActivityWindow = 'today' | '7d';
@@ -47,13 +48,17 @@ interface NeedsYouItem {
   sourceType?: string;
   // A settled decision keeps its ruling (from durable history) so the 0-state
   // can say when the last ask was answered.
-  ruling?: { value?: string; by?: string; byName?: string; at?: string | null } | null;
+  ruling?: { value?: string; by?: string; byName?: string; reason?: string; at?: string | null } | null;
   kind: 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
   title: string;
   detail: string;
+  /** F704: the server-written title and detail as keys for the viewer's language. */
+  i18n?: AttentionText;
   podId: string | null;
   podName: string;
   options?: Array<{ label: string; description?: string; recommended?: boolean }>;
+  // ADR-037 §2: a card that takes only these values, some with a reason.
+  allowedValues?: Array<{ value: string; reasonRequired?: boolean }>;
   timestamp: string | null;
   // Mention rows carry where they live so a reply can land IN the thread.
   messageId?: number | string;
@@ -61,7 +66,32 @@ interface NeedsYouItem {
   // A parked tool call. This row shows only its description, so Approve lives
   // on the card, where the arguments are.
   reviewOnCard?: boolean;
+  // F655: false when the viewer owns the asking agent of an approval card, so
+  // a teammate decides it. Read fresh on every load, so a stale row can't stay enabled.
+  viewerMayRule?: boolean;
 }
+
+const sameValue = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** ADR-037 §2: a card with allowed values offers exactly those, in order. */
+const decisionChoices = (item: NeedsYouItem): NonNullable<NeedsYouItem['options']> => (item.allowedValues?.length
+  ? item.allowedValues.map((allowed) => (item.options || []).find((option) => sameValue(option.label, allowed.value))
+    || { label: allowed.value })
+  : item.options || []);
+const decisionAsksReason = (item: NeedsYouItem): boolean => Boolean(item.allowedValues?.some((allowed) => allowed.reasonRequired));
+const decisionNeedsReason = (item: NeedsYouItem, value: string): boolean => Boolean(item.allowedValues?.some((allowed) => (
+  allowed.reasonRequired && sameValue(allowed.value, value)
+)));
+/** The server's ruling refusals, each as its own line. */
+const decisionRefusalKey = (code: unknown): string => {
+  if (code === 'decision_closed') return 'activity.decision.closed';
+  // F655: the viewer owns the asking agent; a teammate decides this card.
+  if (code === 'owner_cannot_rule') return 'activity.decision.ownerCannotRule';
+  if (code === 'subject_stage_mismatch' || code === 'subject_check_missing') return 'activity.decision.movedOn';
+  if (code === 'reason_required') return 'activity.decision.reasonRequired';
+  if (code === 'value_not_allowed') return 'activity.decision.valueNotAllowed';
+  return 'activity.decision.actionFailed';
+};
 
 interface BoardItem {
   id: string;
@@ -404,11 +434,22 @@ const V2ActivityPage: React.FC = () => {
   const [rulingId, setRulingId] = useState<string | null>(null);
   const [otherDecisionId, setOtherDecisionId] = useState<string | null>(null);
   const [otherDecisionValue, setOtherDecisionValue] = useState('');
-  const [ruledDecisions, setRuledDecisions] = useState<Record<string, { value: string; by?: string }>>({});
+  // ADR-037: the reason typed on a card that requires one, by item id.
+  const [decisionReasons, setDecisionReasons] = useState<Record<string, string>>({});
+  const [ruledDecisions, setRuledDecisions] = useState<Record<string, { value: string; by?: string; reason?: string }>>({});
   const [settledQueueDecisions, setSettledQueueDecisions] = useState<Record<string, NeedsYouItem>>({});
   const [queue, setQueue] = useState<NeedsYouItem[]>([]);
   const queueRef = useRef<NeedsYouItem[]>([]);
-  const [queueCount, setQueueCount] = useState<number | null>(null);
+  const [serverQueueCount, setQueueCount] = useState<number | null>(null);
+  // F648: a card ruled here leaves Needs you at once, so the count drops with
+  // it rather than waiting for the refetch. Only rows still in the loaded queue
+  // are subtracted, so a refetch that has already dropped the row (or a slow or
+  // stale one that still carries it) gives the same number.
+  const queueCount = useMemo(() => {
+    if (serverQueueCount === null) return null;
+    const ruledHere = queue.filter((item) => item.kind === 'decision' && ruledDecisions[item.id]).length;
+    return Math.max(serverQueueCount - ruledHere, 0);
+  }, [serverQueueCount, queue, ruledDecisions]);
   const [queueCountsByPod, setQueueCountsByPod] = useState<Record<string, number>>({});
   const [queueRemaining, setQueueRemaining] = useState(0);
   // True while another page is expected to load itself. The way-back control
@@ -435,6 +476,9 @@ const V2ActivityPage: React.FC = () => {
   const [historyMoreError, setHistoryMoreError] = useState(false);
   const [queueFailed, setQueueFailed] = useState(false);
   const [queueHydrated, setQueueHydrated] = useState(false);
+  // F655: rows a ruling was refused on because the viewer owns the asking
+  // agent, with when the refusal came back.
+  const [ownerWaitingIds, setOwnerWaitingIds] = useState<Map<string, number>>(() => new Map());
   const actionFocusGenerationRef = useRef(0);
   const queueScopeRef = useRef('all');
   const queueGenerationRef = useRef(0);
@@ -596,6 +640,8 @@ const V2ActivityPage: React.FC = () => {
     setHistoryLoadingMore(false);
     const token = localStorage.getItem('token');
     const headers = { 'x-auth-token': token ?? '' };
+    // F655: a refusal is overturned only by a read that began after it.
+    const queueReadStartedAt = Date.now();
     // Recap and attention are independent facts. A failed queue read must
     // never substitute recap mentions or pretend the queue is empty.
     Promise.all([
@@ -661,6 +707,7 @@ const V2ActivityPage: React.FC = () => {
                 value: String(item.ruling?.value),
                 // F645: people read the ruler's display name; the handle is only a fallback.
                 ...(item.ruling?.byName || item.ruling?.by ? { by: item.ruling.byName || item.ruling.by } : {}),
+                ...(item.ruling?.reason ? { reason: item.ruling.reason } : {}),
               };
             });
             return next;
@@ -694,8 +741,6 @@ const V2ActivityPage: React.FC = () => {
           return;
         }
         setQueueFailed(false);
-        setQueueCount(queueResponse!.data.count);
-        setQueueCountsByPod(queueResponse!.data.countsByPod || {});
         const mapQueueItems = (items: QueueResponse['items']) => items.map((item) => ({
           ...item,
           detail: item.detail || '',
@@ -725,10 +770,30 @@ const V2ActivityPage: React.FC = () => {
             ? nextResponse.data.remaining
             : Math.max((nextResponse.data?.count || 0) - nextOffset, 0);
         }
+        // The later pages were awaited after the check above, so a newer
+        // refresh may own the page by now; a superseded one publishes nothing.
+        if (!active) return;
         revalidationExtentRef.current = 0;
         revalidationScopeRef.current = null;
+        // The count and the queue are one pair: publish them together, only
+        // after every loaded page revalidated. A failed later page lands in the
+        // catch with the previous pair intact, so the F648 subtraction never
+        // takes the new count from the old rows.
         queueRef.current = queueItems;
         setQueue(queueItems);
+        // F655: a refused row whose fresh read now lets the viewer rule (the
+        // teammate left) is rulable again; a read from before the refusal
+        // can't say that.
+        setOwnerWaitingIds((current) => {
+          const cleared = queueItems.filter((item) => item.viewerMayRule === true
+            && (current.get(item.id) ?? Infinity) < queueReadStartedAt);
+          if (!cleared.length) return current;
+          const next = new Map(current);
+          cleared.forEach((item) => next.delete(item.id));
+          return next;
+        });
+        setQueueCount(queueResponse!.data.count);
+        setQueueCountsByPod(queueResponse!.data.countsByPod || {});
         setQueueRemaining(Math.max(queueResponse!.data.count - queueItems.length, 0));
         setQueueAutoPending(Math.max(queueResponse!.data.count - queueItems.length, 0) > 0);
         // The initial destination is an account-level global fact computed by
@@ -945,6 +1010,7 @@ const V2ActivityPage: React.FC = () => {
               value: String(item.ruling?.value),
               // F645: people read the ruler's display name; the handle is only a fallback.
               ...(item.ruling?.byName || item.ruling?.by ? { by: item.ruling.byName || item.ruling.by } : {}),
+              ...(item.ruling?.reason ? { reason: item.ruling.reason } : {}),
             };
           });
           return next;
@@ -1042,17 +1108,21 @@ const V2ActivityPage: React.FC = () => {
       .filter((ms) => Number.isFinite(ms));
     return times.length ? new Date(Math.max(...times)).toISOString() : null;
   }, [podId, settledQueueDecisions]);
+  // F648: Needs you holds only what still needs this person. A settled decision
+  // is history, so it renders under Decided, never in this list.
+  // A row ruled here leaves at once, before the queue refresh drops it.
   const visibleQueue = useMemo(() => {
-    const settled = Object.values(settledQueueDecisions)
-      .filter((item) => podId === 'all' || item.podId === podId)
-      .filter((item) => !queue.some((open) => open.id === item.id));
     // Ruling 66311: Needs you never folds and runs oldest waiting first —
-    // the ask that has waited longest sits at the top. Settled cards follow.
-    const open = [...queue].sort((a, b) => (
-      new Date(a.timestamp || 0).getTime() - new Date(b.timestamp || 0).getTime()
-    ));
-    return [...open, ...settled];
-  }, [podId, queue, settledQueueDecisions]);
+    // the ask that has waited longest sits at the top.
+    return queue
+      .filter((item) => !(item.kind === 'decision' && ruledDecisions[item.id]))
+      .sort((a, b) => (
+        new Date(a.timestamp || 0).getTime() - new Date(b.timestamp || 0).getTime()
+      ));
+  }, [queue, ruledDecisions]);
+  const decidedItems = useMemo(() => Object.values(settledQueueDecisions)
+    .filter((item) => podId === 'all' || item.podId === podId)
+    .filter((item) => !visibleQueue.some((open) => open.id === item.id)), [podId, visibleQueue, settledQueueDecisions]);
 
   const openPod = (targetPodId: string | null, messageId?: number | string) => {
     if (!targetPodId) return;
@@ -1063,7 +1133,10 @@ const V2ActivityPage: React.FC = () => {
         podId,
         recap,
         queue,
-        queueCount,
+        // The raw server count pairs with the raw queue; the restored page
+        // subtracts its own rulings again (F648), so the adjusted count would
+        // subtract them twice.
+        queueCount: serverQueueCount,
         queueRemaining,
         queueCountsByPod,
         replyDrafts,
@@ -1142,6 +1215,15 @@ const V2ActivityPage: React.FC = () => {
 
   const ruleDecision = async (item: NeedsYouItem, value: string) => {
     if (rulingId || !value.trim()) return;
+    // A waiting row's controls are hidden or disabled; this keeps a stale
+    // editor or a fast double-click from sending anyway.
+    if (item.viewerMayRule === false || ownerWaitingIds.has(item.id)) return;
+    const reason = (decisionReasons[item.id] || '').trim();
+    if (decisionNeedsReason(item, value) && !reason) {
+      setActionErrorItemId(item.id);
+      setActionError(t('activity.decision.reasonRequired'));
+      return;
+    }
     const restoreActionFocus = captureActionFocus(item);
     setRulingId(item.id);
     setActionError(null);
@@ -1150,15 +1232,20 @@ const V2ActivityPage: React.FC = () => {
       const token = localStorage.getItem('token');
       const response = await axios.post<{
         ok?: boolean;
-        decision?: { ruling?: { value?: string; by?: string; byName?: string } | null };
+        decision?: { ruling?: { value?: string; by?: string; byName?: string; reason?: string } | null };
       }>(
         `/api/activity/decisions/${encodeURIComponent(item.id)}/choose`,
-        { value },
+        reason && decisionAsksReason(item) ? { value, reason } : { value },
         { headers: { 'x-auth-token': token ?? '' } },
       );
       if (!response.data?.ok) throw new Error('Decision ruling failed');
       const settled = response.data.decision?.ruling;
-      const ruling = { value: settled?.value || value.trim(), ...(settled?.byName || settled?.by ? { by: settled.byName || settled.by } : {}) };
+      const settledReason = settled?.reason || (decisionAsksReason(item) ? reason : '');
+      const ruling = {
+        value: settled?.value || value.trim(),
+        ...(settled?.byName || settled?.by ? { by: settled.byName || settled.by } : {}),
+        ...(settledReason ? { reason: settledReason } : {}),
+      };
       setRuledDecisions((current) => ({
         ...current,
         [item.id]: ruling,
@@ -1169,17 +1256,30 @@ const V2ActivityPage: React.FC = () => {
       setOtherDecisionValue('');
       setReloadKey((value) => value + 1);
     } catch (error) {
-      const standing = axios.isAxiosError(error) ? error.response?.data?.decision?.ruling : null;
+      // Read the response off any error shape: a refusal's code matters even
+      // where the HTTP client is not axios's own (tests, a wrapper).
+      const standing = (error as {
+        response?: { data?: { decision?: { ruling?: { value?: string; by?: string; byName?: string; reason?: string } | null } } };
+      })?.response?.data?.decision?.ruling;
       if (standing?.value) {
-        const ruling = { value: standing.value, ...(standing.byName || standing.by ? { by: standing.byName || standing.by } : {}) };
+        const ruling = {
+          value: standing.value,
+          ...(standing.byName || standing.by ? { by: standing.byName || standing.by } : {}),
+          ...(standing.reason ? { reason: standing.reason } : {}),
+        };
         setRuledDecisions((current) => ({
           ...current,
           [item.id]: ruling,
         }));
         setSettledQueueDecisions((current) => ({ ...current, [item.id]: item }));
+      } else if ((error as { response?: { data?: { code?: string } } })?.response?.data?.code === 'owner_cannot_rule') {
+        // F655: the row turns into the waiting row rather than an error.
+        setOwnerWaitingIds((current) => new Map(current).set(item.id, Date.now()));
       } else {
         setActionErrorItemId(item.id);
-        setActionError(t('activity.decision.actionFailed'));
+        setActionError(t(decisionRefusalKey(
+          (error as { response?: { data?: { code?: string } } })?.response?.data?.code,
+        )));
         restoreActionFocus();
       }
     } finally {
@@ -1503,8 +1603,12 @@ const V2ActivityPage: React.FC = () => {
                     {visibleQueue.map((item) => {
                       const ruled = item.kind === 'decision' ? ruledDecisions[item.id] : undefined;
                       const choosing = item.kind === 'decision' && (item.options || []).length > 0 && !ruled;
+                      const waitsOnTeammate = choosing && (item.viewerMayRule === false || ownerWaitingIds.has(item.id));
+                      const waitingId = `${rowDomId(item)}-waiting`;
                       const secondary = secondaryActs(item);
                       const titleId = `${rowDomId(item)}-title`;
+                      // F704: server-written text in the viewer's language.
+                      const text = attentionRowText(t, item);
                       return (
                         <article key={item.id} data-activity-item-id={item.id} data-attention-id={item.attentionItemId} tabIndex={-1} className={`v2-activity__queue-row v2-activity__queue-row--${item.kind}${choosing ? ' v2-activity__queue-row--open' : ''}${ruled ? ' v2-activity__queue-row--settled' : ''}`}>
                           {/* The kind is a mark; its word stays for assistive tech. */}
@@ -1513,10 +1617,10 @@ const V2ActivityPage: React.FC = () => {
                           </span>
                           <div className="v2-activity__queue-copy">
                             <div className="v2-activity__queue-line">
-                              <strong id={titleId} className="v2-activity__queue-name">{item.kind === 'mention' && item.actorName ? item.actorName : item.title}</strong>
+                              <strong id={titleId} className="v2-activity__queue-name">{item.kind === 'mention' && item.actorName ? item.actorName : text.title}</strong>
                               <span className="v2-activity__queue-meta">{shortPodName(item.podName)}{item.timestamp ? ` · ${relativeTime(item.timestamp)}` : ''}</span>
                             </div>
-                            {item.detail && (
+                            {text.detail && (
                               <button
                                 type="button"
                                 className={`v2-activity__queue-detail${expandedDetailIds.has(item.id) ? ' v2-activity__queue-detail--expanded' : ''}${dismissedDetailIds.has(item.id) ? ' v2-activity__queue-detail--dismissed' : ''}`}
@@ -1543,19 +1647,39 @@ const V2ActivityPage: React.FC = () => {
                                   return next;
                                 })}
                               >
-                                {item.detail}
+                                {text.detail}
                               </button>
                             )}
                             {ruled && (
                               <span className="v2-activity__decision-ruled" role="status">
-                                {t('activity.decision.ruled', ruled)}
+                                {t(ruled.reason ? 'activity.decision.ruledWithReason' : 'activity.decision.ruled', ruled)}
                               </span>
                             )}
                             {choosing && (
                               <>
+                                {waitsOnTeammate && (
+                                  <p id={waitingId} className="v2-activity__decision-waiting" role="status">{t('activity.decision.ownerCannotRuleRow')}</p>
+                                )}
+                                {decisionAsksReason(item) && !waitsOnTeammate && (
+                                  <label className="v2-activity__editor v2-activity__decision-reason">
+                                    <span>{t('activity.decision.reasonLabel')}</span>
+                                    <textarea
+                                      rows={2}
+                                      maxLength={2000}
+                                      placeholder={t('activity.decision.reasonPlaceholder')}
+                                      value={decisionReasons[item.id] || ''}
+                                      onChange={(event) => {
+                                        const next = event.target.value;
+                                        setDecisionReasons((current) => ({ ...current, [item.id]: next }));
+                                      }}
+                                      disabled={rulingId === item.id}
+                                      required
+                                    />
+                                  </label>
+                                )}
                                 {/* The decision is the only open row: its choices are keys inside it, in authored order. */}
                                 <div className="v2-activity__keys" role="group" aria-labelledby={titleId}>
-                                  {(item.options || []).map((option, index) => {
+                                  {decisionChoices(item).map((option, index) => {
                                     const descriptionId = `${rowDomId(item)}-${index}-description`;
                                     return (
                                       <button
@@ -1563,30 +1687,35 @@ const V2ActivityPage: React.FC = () => {
                                         type="button"
                                         className="v2p-b v2p-b-s v2p-b-sm v2-activity__option"
                                         onClick={() => ruleDecision(item, option.label)}
-                                        disabled={rulingId === item.id}
+                                        disabled={waitsOnTeammate || rulingId === item.id
+                                          || (decisionNeedsReason(item, option.label) && !(decisionReasons[item.id] || '').trim())}
                                         aria-label={t(option.recommended
                                           ? 'activity.decision.ruleOptionRecommended'
                                           : 'activity.decision.ruleOption', { option: option.label })}
-                                        aria-describedby={option.description ? descriptionId : undefined}
+                                        aria-describedby={[option.description ? descriptionId : '', waitsOnTeammate ? waitingId : '']
+                                          .filter(Boolean).join(' ') || undefined}
                                       >
                                         {rulingId === item.id ? t('activity.decision.working') : option.label}
                                         {option.recommended && rulingId !== item.id && <span className="v2-activity__option-recommended">{t('activity.decision.recommended')}</span>}
                                       </button>
                                     );
                                   })}
-                                  <button
-                                    type="button"
-                                    className="v2p-b v2p-b-g v2p-b-sm v2-activity__option v2-activity__option--other"
-                                    onClick={() => setOtherDecisionId((current) => current === item.id ? null : item.id)}
-                                    disabled={rulingId === item.id}
-                                    aria-expanded={otherDecisionId === item.id}
-                                  >
-                                    {t('activity.decision.other')}
-                                  </button>
+                                  {!item.allowedValues?.length && !waitsOnTeammate && (
+                                    <button
+                                      type="button"
+                                      className="v2p-b v2p-b-g v2p-b-sm v2-activity__option v2-activity__option--other"
+                                      onClick={() => setOtherDecisionId((current) => current === item.id ? null : item.id)}
+                                      disabled={rulingId === item.id}
+                                      aria-expanded={otherDecisionId === item.id}
+                                    >
+                                      {t('activity.decision.other')}
+                                    </button>
+                                  )}
                                 </div>
-                                {(item.options || []).some((option) => option.description) && (
+                                {decisionChoices(item).some((option) => option.description) && (
                                   <ul className="v2-activity__option-notes">
-                                    {(item.options || []).map((option, index) => option.description && (
+                                    {/* The same ordered list as the buttons, so each description id pairs with its own button. */}
+                                    {decisionChoices(item).map((option, index) => option.description && (
                                       <li key={option.label}>
                                         <b>{option.label}</b>
                                         {' '}
@@ -1595,7 +1724,9 @@ const V2ActivityPage: React.FC = () => {
                                     ))}
                                   </ul>
                                 )}
-                                {otherDecisionId === item.id && (
+                                {/* A row that starts waiting closes its open editor; the draft
+                                    stays, for when the viewer may rule again. */}
+                                {otherDecisionId === item.id && !item.allowedValues?.length && !waitsOnTeammate && (
                                   <div className="v2-activity__editor v2-activity__decision-other" data-testid="decision-other">
                                     <textarea
                                       aria-label={t('activity.decision.otherPlaceholder')}
@@ -1657,6 +1788,84 @@ const V2ActivityPage: React.FC = () => {
                     </button>
                   </div>
                 )}
+                {visibleQueue.length === 0 && queueMoreError && !queueFailed && (
+                  <div className="v2-activity__foot">
+                    <button type="button" className="v2p-b v2p-b-s v2p-b-sm v2-activity__queue-more" onClick={() => setReloadKey((value) => value + 1)}>{t('activity.needsYou.retry', { defaultValue: 'Retry' })}</button>
+                  </div>
+                )}
+              </section>
+
+              {/* F648: a ruled decision is history, not something that needs you. */}
+              {(decidedItems.length > 0 || historyRemaining > 0 || historyMoreError) && (
+              <section className="v2-activity__section v2-activity__decided" aria-labelledby="activity-decided">
+                <div className="v2-activity__gtitle">
+                  <ShellGlyph name="check" size={13} />
+                  <h2 id="activity-decided">{t('activity.decided.title')}</h2>
+                  {decidedItems.length > 0 && <span className="v2-activity__gtitle-r">{decidedItems.length}</span>}
+                </div>
+                <div className="v2-activity__list v2-activity__queue">
+                  {/* The settled-card markup Needs you rendered before F648, element for
+                      element, so the v2-activity__queue-* CSS still applies. */}
+                  {decidedItems.map((item) => {
+                    const ruled = ruledDecisions[item.id];
+                    const titleId = `${rowDomId(item)}-title`;
+                    const text = attentionRowText(t, item);
+                    return (
+                      <article key={item.id} data-activity-item-id={item.id} data-attention-id={item.attentionItemId} tabIndex={-1} className={`v2-activity__queue-row v2-activity__queue-row--${item.kind}${ruled ? ' v2-activity__queue-row--settled' : ''}`}>
+                        <span className="v2-activity__queue-mark" role="img" aria-label={t(`activity.needsYou.kinds.${item.kind}`)} title={t(`activity.needsYou.kinds.${item.kind}`)}>
+                          <KindGlyph kind={item.kind} />
+                        </span>
+                        <div className="v2-activity__queue-copy">
+                          <div className="v2-activity__queue-line">
+                            <strong id={titleId} className="v2-activity__queue-name">{text.title}</strong>
+                            <span className="v2-activity__queue-meta">{shortPodName(item.podName)}{item.timestamp ? ` · ${relativeTime(item.timestamp)}` : ''}</span>
+                          </div>
+                          {text.detail && (
+                            <button
+                              type="button"
+                              className={`v2-activity__queue-detail${expandedDetailIds.has(item.id) ? ' v2-activity__queue-detail--expanded' : ''}${dismissedDetailIds.has(item.id) ? ' v2-activity__queue-detail--dismissed' : ''}`}
+                              aria-expanded={expandedDetailIds.has(item.id)}
+                              onClick={() => {
+                                const collapsing = expandedDetailIds.has(item.id);
+                                setExpandedDetailIds((current) => {
+                                  const next = new Set(current);
+                                  if (next.has(item.id)) next.delete(item.id);
+                                  else next.add(item.id);
+                                  return next;
+                                });
+                                setDismissedDetailIds((current) => {
+                                  const next = new Set(current);
+                                  if (collapsing) next.add(item.id);
+                                  else next.delete(item.id);
+                                  return next;
+                                });
+                              }}
+                              onBlur={() => setDismissedDetailIds((current) => {
+                                if (!current.has(item.id)) return current;
+                                const next = new Set(current);
+                                next.delete(item.id);
+                                return next;
+                              })}
+                            >
+                              {text.detail}
+                            </button>
+                          )}
+                          {ruled && (
+                            <span className="v2-activity__decision-ruled" role="status">
+                              {t(ruled.reason ? 'activity.decision.ruledWithReason' : 'activity.decision.ruled', ruled)}
+                            </span>
+                          )}
+                          {actionErrorItemId === item.id && actionError && (
+                            <div className="v2-activity__row-action-error v2-activity__action-error" role="alert">{actionError}</div>
+                          )}
+                        </div>
+                        <div className="v2-activity__acts">
+                          {primaryKey(item)}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
                 {(historyRemaining > 0 || historyMoreError) && (
                   <div className="v2-activity__foot">
                     <button
@@ -1674,12 +1883,8 @@ const V2ActivityPage: React.FC = () => {
                     </button>
                   </div>
                 )}
-                {visibleQueue.length === 0 && queueMoreError && !queueFailed && (
-                  <div className="v2-activity__foot">
-                    <button type="button" className="v2p-b v2p-b-s v2p-b-sm v2-activity__queue-more" onClick={() => setReloadKey((value) => value + 1)}>{t('activity.needsYou.retry', { defaultValue: 'Retry' })}</button>
-                  </div>
-                )}
               </section>
+              )}
 
               <section className="v2-activity__section v2-activity__moved" aria-labelledby="activity-moved-forward">
                 <div className="v2-activity__gtitle">

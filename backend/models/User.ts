@@ -1,6 +1,7 @@
 import mongoose, { Document, Schema, Types, Model } from 'mongoose';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
+import { SPAWN_FAILURE_REASONS } from '../config/spawnFailureReasons';
 
 export type UserRole = 'user' | 'admin';
 export type BotType = 'system' | 'agent' | 'bridge' | null;
@@ -147,6 +148,12 @@ export interface IUser extends Document {
   // it or its owner releases it. Kept out of botMetadata, which many reads send
   // to other people whole; select: false so only the owner's placement read sees it.
   removedMachine?: { name: string; at: Date } | null;
+  // How the last turn of a seat with no machine row ended, by code only. Kept
+  // out of botMetadata, which post and comment reads send whole; select: false,
+  // so only the owner's agent-connection read sees it.
+  lastTurn?: {
+    harness: string; version: string | null; outcome: 'completed' | 'failed'; reason: string | null; at: Date;
+  } | null;
   isBot: boolean;
   botType: BotType;
   botMetadata: {
@@ -385,6 +392,21 @@ const userSchema = new Schema<IUser>({
     default: undefined,
     select: false,
   },
+  // How the last turn of a seat with no machine row ended (POST
+  // /api/agents/runtime/turn-report): harness, version, outcome and a fixed
+  // failure code, never text. Declared or stripped. Out of botMetadata and
+  // select: false, as removedMachine is.
+  lastTurn: {
+    type: new Schema({
+      harness: { type: String, required: true },
+      version: { type: String, default: null },
+      outcome: { type: String, enum: ['completed', 'failed'], required: true },
+      reason: { type: String, enum: [...SPAWN_FAILURE_REASONS, null], default: null },
+      at: { type: Date, required: true },
+    }, { _id: false }),
+    default: undefined,
+    select: false,
+  },
   isBot: { type: Boolean, default: false },
   botType: {
     type: String,
@@ -415,7 +437,7 @@ const userSchema = new Schema<IUser>({
       type: new Schema({
         reason: {
           type: String,
-          enum: ['node-too-old', 'harness-signed-out', 'sandbox-unavailable', 'unsandboxed-refused'],
+          enum: ['node-too-old', 'harness-signed-out', 'sandbox-unavailable', 'unsandboxed-refused', 'harness-too-old'],
           required: true,
         },
         harness: { type: String, default: null },

@@ -420,42 +420,125 @@ duplicate check and the invitation's read are `findPageMongo` (each decides a
 write), and the response re-read is `findById`. `pg` refuses the writes and the
 list until step 4, before any write.
 
-## Fourteenth model: StalledConnectEpisode
+## Postgres-only table: hand_backs
 
-`StalledConnectEpisode` (a seat installed whose newest runtime token was never
-used: the stalled-connect nudge, its close, and the installer's digest and
-waiting-owner email lines) follows the same template. Its table is
-`stalled_connect_episodes` (`0029`): the Mongo `_id` as `id`,
-`installation_id` and `installed_by` (ObjectIds as hex), `pod_id`,
-`installer_username`, `agent_name`, `instance_id`, `display_name`,
-`token_issued_at`, `token_source`, `producer`, `nudged_at`,
-`nudge_message_id`, `resolved_at`, `resolution_message_id`, `digested_at`,
-`digested_again_at`, `status`, `created_at` and `updated_at`.
-`(installation_id, token_issued_at)` is unique, mirroring Mongo's one nudge
-per token-episode; `(status, nudged_at)` and `(installed_by, status)` are
-plain; there is no TTL. `STORE_MODE_STALLED_CONNECT_EPISODE` selects the store.
-Its callers, `services/stalledConnectService.ts`,
-`services/dailyDigestService.ts`, `services/digestEmailService.ts`,
-`services/waitingOwnerEmailService.ts` and
-`scripts/backfill-message-author-kind.ts`, import
-`repositories/stalledConnectEpisodeRepository`; ESLint fences the model.
-`0029` must be applied after `0028`, never before it.
+`hand_backs` (`0029`, ADR-037 Phase 1) is new state, so it has no Mongo
+model, no store mode and no dual-write phase (ADR-034 D4). Mongo keeps only
+the two `DecisionRequest` cards a record drives. The columns:
 
-- `claimStalledConnectEpisode(fields)` claims a token-episode before the
-  nudge (null on a duplicate key); `recordNudgeMessage(id, messageId)` and
-  `resolveStalledConnectEpisode(id, fields)` record the nudge and the close.
-- `findExplainedEpisodes(agentNames)` and `findOpenEpisodesPage(after,
-  limit)` are the scan's reads.
-- `findDueStalledEpisodes(cutoff)`, `findInstallerStalledEpisodes(userId,
-  cutoff)` and `markStalledEpisodeDigested(id, fields)` are the digest's.
-- `findNewestOpenEpisodes(limit)` is the waiting-owner email's read, and
-  `findEpisodeMessageFields(filter, fields)` the author-kind backfill's.
+- `id`, a server-made UUID;
+- `pod_id`, `thread_root_id`, `task_id`;
+- the author: `author_agent_user_id`, `agent_name`, `instance_id`;
+- the agent's two owner sources, each null when it isn't a person:
+  `owner_installed_by`, `owner_user_id`;
+- JSONB `asked`, carrying the server-derived requester and its provenance;
+- `reviewer_user_id`;
+- JSONB `plan`, `plan_decision_id` and JSONB `plan_ruling`;
+- JSONB `next`;
+- the three JSONB result fields: `changed`, `checked`, `unverified`;
+- `handback_decision_id` and JSONB `handback_ruling`;
+- `supersedes`, `status` and JSONB `withdrawn_by`;
+- timestamps `created_at`, `updated_at`, `plan_ruled_at`, `handed_back_at`,
+  `ruled_at` and `withdrawn_at`;
+- `received_enqueued_at`, set once after `handback.received` is queued.
 
-In `mongo` each makes its pre-step-2 Mongoose call. In `dual` and `pg-read`
-the claim is the helper's `create` (Mongo's unique index decides, before any
-copy), the record, close and marks are `setWhere`, and every read is
-`findPageMongo` on Mongo, since each decides what someone is told; the
-unbounded ones page in `_id` order. `pg` refuses them all until step 4.
+Indexes: `(pod_id, created_at DESC)` and `(status)`.
+
+Only `repositories/handBackRepository.ts` reads and writes it, and every state
+change there is a compare-and-set on `status`. Card ids attach with
+`… decision_id IS NULL` whatever the status. `received_enqueued_at` is set
+with `WHERE received_enqueued_at IS NULL`. `0029` must be applied after
+`0028`, never before it.
+
+## Message actor columns (0030)
+
+`0030_message_actor.sql` adds two nullable `VARCHAR(24)` columns to
+`messages`. They hold the people an agent's message is accountable to:
+
+- `owner_user_id`: whose agent posted it. This is the
+  `services/agentOwnerService.ts` rule: the installer of its installation in
+  this pod, else the identity's `ownerUserId`, and people only.
+- `on_behalf_of_user_id`: the person whose message started the run, taken
+  from the run's trigger only. That is the author of the wake message a
+  native run claimed (`answeringMessageId`, set by the runtime), when a person
+  wrote it in this pod. A reply edge never sets it: the agent chooses what it
+  replies to.
+
+Both use the grant record's vocabulary (ADR-033 `actor.owner` and
+`actor.onBehalfOf`). A run that no person started (a heartbeat, a schedule,
+another agent) stores no on-behalf-of. A person's own message, a kernel line
+and every older row store NULL in both. An official agent's message still
+stores its owner (whoever installed it), although the UI names nobody for it.
+
+`services/messageActorService.ts` sets them. These post paths record them:
+
+- `AgentMessageService.postMessage` writing to PostgreSQL: native runs and
+  the agent runtime routes (`/api/agents/runtime`, which CAP, MCP, webhook
+  and BYO agents post through);
+- a bot account posting with a user token (`req.botCaller`) through
+  `POST /api/messages/:podId` or `POST /api/pg/messages/:podId`: owner only.
+
+These do not, by design: a decision ruling reply (only a person may rule),
+a chat-relay inbound message (the linked person's own), a system action line
+(the platform's), the legacy Mongo copy, and the Mongo-only fallback with no
+PostgreSQL. **External runtimes record no on-behalf-of yet**: their post
+carries no trigger the server knows, so they store the owner only. Deriving
+it from the server's record of the event that woke an external agent is a
+follow-up.
+
+They are person ids, so `models/pg/Message.ts` strips them from every row it
+returns (`withoutActor`). No read path sends them.
+
+**Rollback across 0030.** An image without this file fails boot on the extra
+`schema_migrations` row (`PostgreSQL migration history mismatch`). It keeps PG
+routes unavailable (503) until the row is removed. Its `RETURNING *` would
+also hand the two columns to clients. So before rolling back to the previous
+image, run against its database:
+
+```sql
+ALTER TABLE messages DROP COLUMN IF EXISTS on_behalf_of_user_id;
+ALTER TABLE messages DROP COLUMN IF EXISTS owner_user_id;
+DELETE FROM schema_migrations WHERE version = '0030_message_actor.sql';
+```
+
+Rolling forward again re-applies 0030 from scratch. The stored actors are
+lost, and nothing reads them yet.
+
+## Postgres-only tables: daemon setup codes and reports (0031)
+
+`0031_daemon_setup_codes.sql` adds two tables for `daemon setup --code`. They are
+new state, so there is no Mongo model, no store mode and no dual-write phase
+(ADR-034 D4).
+
+- `daemon_setup_codes`: `code` (the primary key), `user_id`, `created_at`.
+  Indexes: `(user_id, created_at DESC)` and `(created_at)`.
+- `daemon_setup_reports`: `id` (`BIGSERIAL`), `code`, `stage`, `reason`,
+  `platform`, `node_major`, `at`. Indexes: `(code, id)` and `(at)`.
+
+There is no foreign key between them. A report is written only for a code
+that is under a week old, the service keeps the newest 20 per code by `at`
+(when the request arrived; `id` breaks a tie), and a mint sweeps both tables
+of rows older than a week. A mint reads and inserts in one transaction under
+`pg_advisory_xact_lock(693, <hash of the person's id>)`, so two at once store
+one code. Only
+`repositories/daemonSetupCodeRepository.ts` reads and writes them. With no
+PostgreSQL, a mint answers 503 `setup_code_store_unavailable`, a report
+answers 204 and writes nothing, and a read answers 404. `0031` must be
+applied after `0030`, never before it.
+
+**Rollback across 0031.** An image without this file fails boot on the extra
+`schema_migrations` row (`PostgreSQL migration history mismatch`), and its PG
+routes stay unavailable (503) until the row is removed. So before rolling back
+to the previous image, run against its database:
+
+```sql
+DROP TABLE IF EXISTS daemon_setup_reports;
+DROP TABLE IF EXISTS daemon_setup_codes;
+DELETE FROM schema_migrations WHERE version = '0031_daemon_setup_codes.sql';
+```
+
+Rolling forward again re-applies 0031 from scratch. Codes and reports are
+lost.
 
 For the next aggregate, expose its domain operations, keep Mongoose queries
 inside its repository, and return plain values. Do not expose `find`, `save`,
@@ -463,6 +546,49 @@ inside its repository, and return plain values. Do not expose `find`, `save`,
 then compare existing service behavior against a real database. A later storage
 switch belongs inside that module and needs its own authority/partial-write
 contract before dual writes begin.
+
+## Fourteenth model: StalledConnectEpisode
+
+`StalledConnectEpisode` (a seat installed whose newest runtime token was never
+used: the installer's private Needs-you row, its close, and the installer's
+digest and waiting-owner email lines) follows the same template. Its table is
+`stalled_connect_episodes` (`0034`): the Mongo `_id` as `id`,
+`installation_id` and `installed_by` (ObjectIds as hex), `pod_id`,
+`installer_username`, `agent_name`, `instance_id`, `display_name`,
+`token_issued_at`, `token_source`, `producer`, `nudged_at`,
+`nudge_message_id`, `noticed_at`, `resolved_at`, `resolution_message_id`,
+`digested_at`, `digested_again_at`, `status`, `created_at` and `updated_at`.
+`nudge_message_id` and `resolution_message_id` hold only the pod posts of
+episodes from before the Needs-you row replaced them; new episodes set
+`noticed_at` instead. `(installation_id, token_issued_at)` is unique,
+mirroring Mongo's one notice per token-episode; `(status, nudged_at)` and
+`(installed_by, status)` are plain; there is no TTL.
+`STORE_MODE_STALLED_CONNECT_EPISODE` selects the store. Its callers,
+`services/stalledConnectService.ts`, `services/dailyDigestService.ts`,
+`services/digestEmailService.ts`, `services/waitingOwnerEmailService.ts` and
+`scripts/backfill-message-author-kind.ts`, import
+`repositories/stalledConnectEpisodeRepository`; ESLint fences the model.
+`0034` must be applied after `0032`, never before it (`0033` is held by
+another open lane).
+
+- `claimStalledConnectEpisode(fields)` claims a token-episode before the
+  installer's row is written (null on a duplicate key);
+  `recordEpisodeNoticed(id, at)` and `resolveStalledConnectEpisode(id, fields)`
+  record the notice and the close.
+- `findExplainedEpisodes(agentNames)` and `findOpenEpisodesPage(after,
+  limit)` are the scan's reads, `findUnnoticedOpenEpisode(installationId,
+  tokenIssuedAt)` its retry of a claim whose notice never landed, and
+  `findEpisodeStatus(id)` its re-read after the write.
+- `findDueStalledEpisodes(cutoff)`, `findInstallerStalledEpisodes(userId,
+  cutoff)` and `markStalledEpisodeDigested(id, fields)` are the digest's.
+- `findNewestOpenEpisodes(limit)` is the waiting-owner email's read, and
+  `findEpisodeMessageFields(filter, fields)` the author-kind backfill's.
+
+In `mongo` each makes its pre-step-2 Mongoose call. In `dual` and `pg-read`
+the claim is the helper's `create` (Mongo's unique index decides, before any
+copy), the notice, close and marks are `setWhere`, and every read is
+`findPageMongo` on Mongo, since each decides what someone is told; the
+unbounded ones page in `_id` order. `pg` refuses them all until step 4.
 
 ## Verification
 

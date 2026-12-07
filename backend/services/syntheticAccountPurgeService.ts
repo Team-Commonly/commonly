@@ -16,8 +16,13 @@ import { withAdminUserMutationLock } from './adminUserMutationService';
  *   not a bot) and older than minAgeMs:
  *     disposable pods by H → deletePodCascade + the pod-keyed rows it does not
  *                             cover (tasks, agent events/runs, approvals,
- *                             attention items, first-message and silence marks,
- *                             PG message claims)
+ *                             first-message and silence marks, PG message
+ *                             claims). Attention rows are removed here too,
+ *                             before the cascade, except spend-cap rows, which
+ *                             the cascade keeps as well (F714). The
+ *                             cascade also deletes the pod's decision cards and
+ *                             hand-backs; the dry-run tally doesn't count those
+ *                             two.
  *     Scout's per-user bot  → its User (Mongo + PG), memory, events
  *     seats H approved      → the ephemeral registry row, its bot User if one
  *                             was ever minted, its memory and installations
@@ -247,7 +252,9 @@ const purgeSyntheticAccountsUnlocked = async (
       await remove('agentevents', AgentEvent, { podId });
       await remove('agentruns', AgentRun, { podId });
       await remove('approvalactions', ApprovalAction, { podId });
-      await remove('attentionitems', AttentionItem, { podId });
+      // Spend-cap rows follow the cascade's rule, so the two paths agree. One
+      // addressed to this account goes below, with the account's own rows.
+      await remove('attentionitems', AttentionItem, { podId, 'source.type': { $ne: 'spend_cap' } });
       await remove('podmemberfirstmessages', PodMemberFirstMessage, { podId });
       await remove('onboardingsilenceepisodes', OnboardingSilenceEpisode, { podId });
       await pgRemove('pg.message_claims', 'DELETE FROM message_claims WHERE pod_id = $1', [podId]);
@@ -289,11 +296,18 @@ const purgeSyntheticAccountsUnlocked = async (
         { installedBy: human._id, status: 'active' }, { $set: { status: 'paused' } },
       );
       tally('agentinstallations.paused', paused.modifiedCount);
+      const leftPods = await Pod.find({ members: human._id, type: { $nin: [...DM_POD_TYPES_GUARD] } })
+        .select('_id').lean();
       const res = await Pod.updateMany(
         { members: human._id, type: { $nin: [...DM_POD_TYPES_GUARD] } },
         { $pull: { members: human._id } },
       );
       tally('pod.members', res.modifiedCount);
+      // F675: as on a leave, the pods' pending cards are re-asked. Never throws.
+      for (const pod of leftPods) {
+        // eslint-disable-next-line no-await-in-loop, global-require, @typescript-eslint/no-require-imports
+        await require('./attentionItemService').recomputeDecisionRowsForPod(pod._id);
+      }
     } else {
       tally('agentinstallations.paused', await AgentInstallation.countDocuments({
         installedBy: human._id, status: 'active', podId: { $nin: pods.map((pod: any) => pod._id) },

@@ -5,12 +5,25 @@ import { publicCodexVersionError } from '../src/lib/adapters/tested-version.js';
 import { claudeFailureTail } from '../src/lib/adapters/claude.js';
 import { claimReleaseFor } from '../src/lib/claim-outcome.js';
 import {
+  CLAUDE_SIGNED_OUT_FIX,
   CLAUDE_SIGNED_OUT_NOTICE,
+  CLAUDE_SIGNED_OUT_READ_ONLY_FIX,
+  CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE,
+  CLAUDE_TERMS_FIX,
+  CLAUDE_TERMS_NOTICE,
   LOGIN_NOTICE,
   OUT_OF_ALLOWANCE_NOTICE,
   TOOLS_UNAVAILABLE_NOTICE,
+  UNRECOGNISED_FAILURE_NOTICE,
+  UNRECOGNISED_FAILURES_BEFORE_NOTICE,
   WONT_START_NOTICE,
+  CANT_ANSWER_NOTICE_WINDOW_MS,
+  CANT_ANSWER_REPEAT_MIN_MS,
   cantAnswerNotice,
+  cantAnswerNoticeDue,
+  newestMessageAt,
+  seenBoundaryOf,
+  claudeSetupFault,
   claudeSignedOutResult,
   codexVersionNotice,
   isClaudeSignedOut,
@@ -405,7 +418,7 @@ describe('cantAnswerNotice', () => {
   });
 
   test('every line fits one chat message and says what to do', () => {
-    [CLAUDE_SIGNED_OUT_NOTICE, LOGIN_NOTICE, WONT_START_NOTICE, OUT_OF_ALLOWANCE_NOTICE, TOOLS_UNAVAILABLE_NOTICE, codexVersionNotice('0.159.3')].forEach((line) => {
+    [CLAUDE_SIGNED_OUT_NOTICE, CLAUDE_TERMS_NOTICE, LOGIN_NOTICE, WONT_START_NOTICE, OUT_OF_ALLOWANCE_NOTICE, TOOLS_UNAVAILABLE_NOTICE, UNRECOGNISED_FAILURE_NOTICE, codexVersionNotice('0.159.3')].forEach((line) => {
       expect(line.length).toBeLessThanOrEqual(400);
       expect(line).toMatch(/^I can’t answer right now: /);
       expect(line).toContain('your message again');
@@ -430,7 +443,257 @@ describe('spawnFailureReason', () => {
 
   test('names nothing for a cause it does not know, or no error', () => {
     expect(spawnFailureReason(new Error('codex exited with code 1: something odd'))).toBeNull();
+    // F694: the server refuses a whole report whose code it doesn't know, so
+    // the terms cause stays out of the list until a server that takes it is live.
+    expect(spawnFailureReason(new Error("claude exited with code 1: [ACTION REQUIRED] We've updated our Consumer Terms and Privacy Policy. You must run `claude` to review the updated terms."))).toBeNull();
     expect(spawnFailureReason(adapterFailure('codex', 'boom', { exitCode: 2 }))).toBeNull();
     expect(spawnFailureReason(null)).toBeNull();
+  });
+});
+
+// F689: qq***12 was told once that the seat needed a newer Codex, then wrote
+// "retry" and "hello" and heard nothing for the rest of the hour. A person who
+// writes again after the line is told again; retries of the same held
+// messages, and a burst of messages, are not.
+describe('cantAnswerNoticeDue', () => {
+  const at = Date.parse('2026-11-30T03:50:24Z');
+  const asked = (iso) => ({ createdAt: iso });
+
+  test('a pod never told is due', () => {
+    expect(cantAnswerNoticeDue({ lastNoticeAt: NaN, now: at, waiting: [] })).toBe(true);
+  });
+
+  test('a person who writes again after the line is told again', () => {
+    expect(cantAnswerNoticeDue({
+      lastNoticeAt: at, now: Date.parse('2026-11-30T03:55:40Z'), waiting: [asked('2026-11-30T03:49:37Z'), asked('2026-11-30T03:55:38Z')],
+    })).toBe(true);
+  });
+
+  test('the same held messages retried later are not told again inside the hour', () => {
+    expect(cantAnswerNoticeDue({
+      lastNoticeAt: at, now: at + 30 * 60 * 1000, waiting: [asked('2026-11-30T03:49:37Z')],
+    })).toBe(false);
+  });
+
+  test('a burst right after the line waits for the spacing', () => {
+    expect(cantAnswerNoticeDue({
+      lastNoticeAt: at, now: at + CANT_ANSWER_REPEAT_MIN_MS - 1000, waiting: [asked('2026-11-30T03:50:50Z')],
+    })).toBe(false);
+  });
+
+  test('past the hour it is due whatever is waiting', () => {
+    expect(cantAnswerNoticeDue({ lastNoticeAt: at, now: at + CANT_ANSWER_NOTICE_WINDOW_MS, waiting: [] })).toBe(true);
+  });
+
+  test('a notice stamped in the future (a clock moved back) is due', () => {
+    expect(cantAnswerNoticeDue({ lastNoticeAt: at + 60_000, now: at, waiting: [] })).toBe(true);
+  });
+
+  // A guard that can't read its input lets the line through: one line too many
+  // beats a person met with silence. The spacing still holds.
+  test('an event with no readable time counts as new once the spacing has passed', () => {
+    expect(cantAnswerNoticeDue({ lastNoticeAt: at, now: at + 10 * 60 * 1000, waiting: [{}] })).toBe(true);
+    expect(cantAnswerNoticeDue({ lastNoticeAt: at, now: at + 60 * 1000, waiting: [{}] })).toBe(false);
+  });
+
+  // The kernel joins a later message to an earlier unanswered mention without
+  // changing the row's createdAt.
+  test('a message joined to an older event after the line counts as new', () => {
+    const joined = (iso) => ({ createdAt: '2026-11-30T03:49:37Z', payload: { coalesced: [{ createdAt: iso }] } });
+    const now = at + 10 * 60 * 1000;
+    expect(cantAnswerNoticeDue({ lastNoticeAt: at, now, waiting: [joined('2026-11-30T03:55:38Z')] })).toBe(true);
+    expect(cantAnswerNoticeDue({ lastNoticeAt: at, now, waiting: [joined('2026-11-30T03:49:50Z')] })).toBe(false);
+  });
+
+  // `seenThrough` is the newest message the line was posted over, on the
+  // server's clock, so "new" never compares the server's time to the seat's.
+  describe('with the newest message the line was posted over', () => {
+    const seenThrough = Date.parse('2026-11-30T03:49:37Z');
+    const now = at + 10 * 60 * 1000;
+
+    test('a message after it is new, even when the server clock runs behind the seat\'s', () => {
+      expect(cantAnswerNoticeDue({ lastNoticeAt: at, seenThrough, now, waiting: [asked('2026-11-30T03:49:58Z')] })).toBe(true);
+    });
+
+    test('a reply written while the line was being posted is new', () => {
+      expect(cantAnswerNoticeDue({ lastNoticeAt: at, seenThrough, now, waiting: [asked('2026-11-30T03:50:23Z')] })).toBe(true);
+    });
+
+    test('the messages the line was posted over are not', () => {
+      expect(cantAnswerNoticeDue({
+        lastNoticeAt: at, seenThrough, now, waiting: [asked('2026-11-30T03:41:02Z'), asked('2026-11-30T03:49:37Z')],
+      })).toBe(false);
+    });
+  });
+});
+
+describe('newestMessageAt', () => {
+  test('is the latest of the row, its message and the messages joined to it', () => {
+    expect(newestMessageAt({
+      createdAt: '2026-11-30T03:49:37Z',
+      payload: { createdAt: '2026-11-30T03:49:36Z', coalesced: [{ createdAt: '2026-11-30T03:52:00Z' }, { createdAt: '2026-11-30T03:50:00Z' }] },
+    })).toBe(Date.parse('2026-11-30T03:52:00Z'));
+  });
+
+  test('is NaN when no time can be read', () => {
+    expect(newestMessageAt({ payload: { coalesced: [{}] } })).toBeNaN();
+    expect(newestMessageAt(undefined)).toBeNaN();
+  });
+
+  // A joined message is one a person wrote after the row. The kernel copies its
+  // time from the message's payload, which can lack one; dropping it read the
+  // event as old, and the person who wrote again heard nothing.
+  test('is NaN when a joined message\'s time can\'t be read, whatever the row says', () => {
+    expect(newestMessageAt({ createdAt: '2026-11-30T03:49:37Z', payload: { coalesced: [{ createdAt: 'garbage' }] } })).toBeNaN();
+    expect(newestMessageAt({ createdAt: '2026-11-30T03:49:37Z', payload: { coalesced: [{ messageId: 'm2' }] } })).toBeNaN();
+  });
+
+  test('so a held row with an unreadable joined message is due, while readable times keep their meaning', () => {
+    const at = Date.parse('2026-11-30T03:50:24Z');
+    const due = (event) => cantAnswerNoticeDue({
+      lastNoticeAt: at, seenThrough: Date.parse('2026-11-30T03:49:37Z'), now: at + 3 * 60 * 1000, waiting: [event],
+    });
+    const row = (coalesced) => ({ createdAt: '2026-11-30T03:49:37Z', payload: { coalesced } });
+    expect(due(row([{ createdAt: 'garbage' }]))).toBe(true);
+    expect(due(row([{ createdAt: '2026-11-30T03:49:30Z' }]))).toBe(false);
+    expect(due(row([{ createdAt: '2026-11-30T03:51:00Z' }]))).toBe(true);
+  });
+});
+
+describe('seenBoundaryOf', () => {
+  test('is the newest readable time across the events, an unreadable joined time skipped', () => {
+    expect(seenBoundaryOf([
+      { createdAt: '2026-11-30T03:49:37Z', payload: { coalesced: [{ messageId: 'm2' }, { createdAt: '2026-11-30T03:49:50Z' }] } },
+      { createdAt: '2026-11-30T03:49:40Z', payload: { createdAt: '2026-11-30T03:49:41Z' } },
+    ])).toBe(Date.parse('2026-11-30T03:49:50Z'));
+    expect(seenBoundaryOf([{ createdAt: '2026-11-30T03:49:37Z', payload: { coalesced: [{ createdAt: 'garbage' }] } }]))
+      .toBe(Date.parse('2026-11-30T03:49:37Z'));
+  });
+
+  // Never NaN: a missing boundary sent the next check to the line's own time,
+  // which is on the seat's clock.
+  test('is 0 when no time reads, so every message after it counts as new', () => {
+    expect(seenBoundaryOf([{ payload: { coalesced: [{}] } }])).toBe(0);
+    expect(seenBoundaryOf([])).toBe(0);
+    expect(seenBoundaryOf(undefined)).toBe(0);
+    const at = Date.parse('2026-11-30T04:00:00Z');
+    expect(cantAnswerNoticeDue({
+      lastNoticeAt: at, seenThrough: 0, now: at + 3 * 60 * 1000, waiting: [{ createdAt: '2026-11-30T03:50:05Z' }],
+    })).toBe(true);
+  });
+});
+
+// F694: the three wordings Claude Code 2.1.337 prints, and exits 1 on, at a -p
+// start while its updated Consumer Terms wait to be accepted. The web one can
+// carry the signed-in account, so the line never quotes the text.
+describe('Claude Code waiting on its updated terms (F694)', () => {
+  const IN_TERMINAL = "[ACTION REQUIRED] We've updated our Consumer Terms and Privacy Policy. You must run `claude` to review the updated terms.";
+  const ON_WEB = "[ACTION REQUIRED] We've updated our Consumer Terms and Privacy Policy. You'll need to accept them at https://claude.ai/settings/data-privacy-controls as sam@example.test to continue.";
+  const DATED = '[ACTION REQUIRED] An update to our Consumer Terms and Privacy Policy has taken effect on October 8, 2025. You must run `claude` to review the updated terms.';
+
+  test.each([
+    ['the in-terminal wording', `claude exited with code 1: ${IN_TERMINAL}`],
+    ['the accept-on-the-web wording', `claude exited with code 1: ${ON_WEB}`],
+    ['the dated wording', `claude exited 1: ${DATED}`],
+    ['the wording after stderr, before the failed result', `claude exited with code 1: ${IN_TERMINAL} | ${IN_TERMINAL}`],
+    ['the wording as the failed result, after other stderr', `claude exited with code 1: (node:123) a warning | ${ON_WEB}`],
+    ['the wording as the failed result, after stderr of several lines', `claude exited with code 1: warning one\nwarning two | ${IN_TERMINAL}`],
+    ['the wording on its own stderr line, after warnings', `claude exited with code 1: (node:123) a warning\n\n${IN_TERMINAL}`],
+    ['a curly apostrophe', `claude exited with code 1: ${IN_TERMINAL.replaceAll("'", '’')}`],
+  ])('is its own cause on %s, and the line names the fix without quoting it', (_label, message) => {
+    const notice = cantAnswerNotice(new Error(message));
+    expect(notice).toEqual({ cause: 'claude-terms', text: CLAUDE_TERMS_NOTICE });
+    expect(notice.text).not.toContain('sam@example.test');
+    expect(notice.text).not.toContain('ACTION REQUIRED');
+    expect(claudeSetupFault(new Error(message))).toEqual({ reason: 'claude-terms', fix: CLAUDE_TERMS_FIX });
+  });
+
+  test('the same words from another harness, or inside a tool\'s output, are not this cause', () => {
+    expect(causeOf(new Error(`codex exited with code 1: ${IN_TERMINAL}`))).not.toBe('claude-terms');
+    expect(causeOf(new Error(`claude exited with code 1: the tool printed: ${IN_TERMINAL}`))).toBeNull();
+    expect(causeOf(new Error(`claude exited with code 1: line one\nthe tool printed: ${IN_TERMINAL}`))).toBeNull();
+    expect(claudeSetupFault(new Error(`codex exited with code 1: ${IN_TERMINAL}`))).toBeNull();
+  });
+
+  test('the line says to open Claude Code there once, and the log says how', () => {
+    expect(CLAUDE_TERMS_NOTICE).toMatch(/open Claude Code there once/);
+    expect(CLAUDE_TERMS_FIX).toMatch(/run `claude` here once/);
+    expect(CLAUDE_TERMS_FIX).toMatch(/acked, not held/);
+  });
+
+  test('signed out stays its own cause and its own fix', () => {
+    const error = new Error('claude exited with code 1: Not logged in · Please run /login');
+    expect(claudeSetupFault(error)?.reason).toBe('claude-signed-out');
+    expect(isClaudeSignedOut(new Error(`claude exited with code 1: ${IN_TERMINAL}`))).toBe(false);
+  });
+});
+
+// A failure no wording matches used to post nothing, so a person waited on a
+// seat that had quietly stopped answering. After a few in a row the seat says
+// that much, once an hour, and never quotes the failure: its text can carry a
+// path, an account or a tool's output.
+describe('the line for failures no wording matches', () => {
+  test('waits for three in a row', () => {
+    expect(UNRECOGNISED_FAILURES_BEFORE_NOTICE).toBe(3);
+  });
+
+  test('says the tries failed and where to look, and nothing about why', () => {
+    expect(UNRECOGNISED_FAILURE_NOTICE).toMatch(/my last few tries to answer failed\./);
+    expect(UNRECOGNISED_FAILURE_NOTICE).toMatch(/can see why in my log/);
+    expect(UNRECOGNISED_FAILURE_NOTICE).not.toMatch(/exit|code \d|error/i);
+  });
+
+  test('comes at most once an hour, even for someone who writes again', () => {
+    const at = Date.parse('2026-12-05T10:00:00Z');
+    const later = { createdAt: '2026-12-05T10:05:00Z' };
+    const due = (now) => cantAnswerNoticeDue({
+      lastNoticeAt: at, seenThrough: at, now, waiting: [later], repeat: false,
+    });
+    expect(due(at + 10 * 60 * 1000)).toBe(false);
+    expect(due(at + CANT_ANSWER_NOTICE_WINDOW_MS - 1)).toBe(false);
+    expect(due(at + CANT_ANSWER_NOTICE_WINDOW_MS)).toBe(true);
+    expect(cantAnswerNoticeDue({ lastNoticeAt: NaN, waiting: [later], repeat: false })).toBe(true);
+    // The repeat other lines make for a person who writes again stays as it was.
+    expect(cantAnswerNoticeDue({
+      lastNoticeAt: at, seenThrough: at, now: at + 10 * 60 * 1000, waiting: [later],
+    })).toBe(true);
+  });
+});
+
+// F671: a public Claude seat on macOS reads its owner's login but can't save a
+// renewed one. The adapter marks such a turn's failure, and its sign-out line
+// says the sign-out can come back and what avoids it.
+describe('a sign-out from a seat that can\'t save a renewed login (F671)', () => {
+  const signedOut = (mark) => Object.assign(
+    new Error('claude exited with code 1: Not logged in · Please run /login'),
+    mark ? { keychainReadOnly: true } : {},
+  );
+
+  test('the marked failure keeps its cause, with the line that says why it can come back', () => {
+    expect(cantAnswerNotice(signedOut(true))).toEqual({ cause: 'claude-signed-out', text: CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE });
+    expect(cantAnswerNotice(signedOut(false))).toEqual({ cause: 'claude-signed-out', text: CLAUDE_SIGNED_OUT_NOTICE });
+    expect(isClaudeSignedOut(signedOut(true))).toBe(true);
+  });
+
+  test('its log line names the cause and the two ways out', () => {
+    expect(claudeSetupFault(signedOut(true))).toEqual({ reason: 'claude-signed-out', fix: CLAUDE_SIGNED_OUT_READ_ONLY_FIX });
+    expect(claudeSetupFault(signedOut(false))).toEqual({ reason: 'claude-signed-out', fix: CLAUDE_SIGNED_OUT_FIX });
+    expect(CLAUDE_SIGNED_OUT_READ_ONLY_FIX).toMatch(/can't save a renewed one/);
+    expect(CLAUDE_SIGNED_OUT_READ_ONLY_FIX).toMatch(/Sign in again \(\/login\), or run the seat on an API key/);
+  });
+
+  test('the line fits one chat message, says what to do, and names the API key', () => {
+    expect(CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE.length).toBeLessThanOrEqual(400);
+    expect(CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE).toMatch(/^I can’t answer right now: /);
+    expect(CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE).toMatch(/can’t save a renewed one, so this can happen again/);
+    expect(CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE).toMatch(/move me to an API key, which avoids it/);
+  });
+
+  test('the mark changes only the sign-out line', () => {
+    const terms = Object.assign(new Error("claude exited with code 1: [ACTION REQUIRED] We've updated our Consumer Terms and Privacy Policy. You must run `claude` to review the updated terms."), { keychainReadOnly: true });
+    expect(cantAnswerNotice(terms)).toEqual({ cause: 'claude-terms', text: CLAUDE_TERMS_NOTICE });
+    expect(claudeSetupFault(terms)).toEqual({ reason: 'claude-terms', fix: CLAUDE_TERMS_FIX });
+    const denied = Object.assign(new Error('claude exited with code 1: 401 Unauthorized'), { keychainReadOnly: true });
+    expect(cantAnswerNotice(denied)?.text).not.toBe(CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE);
   });
 });

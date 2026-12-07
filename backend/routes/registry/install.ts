@@ -13,7 +13,9 @@ const rateLimit = require('express-rate-limit');
 const auth = require('../../middleware/auth');
 const { cloudflareIpRateLimitKeyGenerator } = require('../../middleware/ipRateLimit');
 const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
-const { resolveUnnamedInstanceId } = require('../../services/installInstanceId');
+const {
+  resolveUnnamedInstanceId, identityInUse, callerInstanceIds, newAgentIdentityWarning, uncheckedAgentIdentityWarning,
+} = require('../../services/installInstanceId');
 const AgentProfile = require('../../models/AgentProfile');
 const { isDefaultWorkspaceName } = require('../../config/defaultWorkspacePod');
 const AgentTemplate = require('../../models/AgentTemplate');
@@ -35,7 +37,7 @@ const {
 };
 const AgentMessageService = require('../../services/agentMessageService');
 const { loadPodMentionMap, routedMentionHandle } = require('../../services/agentMentionService');
-const { deriveAgentState, keyOnlyOnPage, runInstructionFor } = require('../../services/agentStateService');
+const { deriveAgentState } = require('../../services/agentStateService');
 const FirstContactService = require('../../services/firstContactService');
 const HostedRuntime = require('../../services/hostedRuntimeService');
 const HostedEngine = require('../../services/hostedEngine');
@@ -58,6 +60,7 @@ const {
   sanitizeRuntimeConfig,
   buildAgentProfileId,
   composeInstallIntro,
+  installIntroPlan,
 } = require('./helpers');
 const {
   AUTO_GRANTED_INTEGRATION_SCOPES,
@@ -279,6 +282,20 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       normalizedInstanceId = await resolveUnnamedInstanceId(displayName, agentName);
     }
     if (res.locals) res.locals.agentInstallInstanceId = normalizedInstanceId;
+
+    // F653: asked before any write. An install whose identity nobody holds mints
+    // a permanent agent (new User, empty memory), which a displayName-only call
+    // does without saying so. The pick stands; the answer says it. Best effort:
+    // a failed lookup never stops the install, and the answer then says it
+    // could not tell rather than saying nothing.
+    let identityCheck: 'new' | 'held' | 'unknown' | null = null;
+    if (!addition) {
+      try {
+        identityCheck = (await identityInUse(safeAgentName, normalizedInstanceId)) ? 'held' : 'new';
+      } catch {
+        identityCheck = 'unknown';
+      }
+    }
 
     // A personal pod holds the agent it was made with, and only while it's there.
     // ensureAgentInPod returns null for a DM and adds to an agent-admin pod, so
@@ -986,6 +1003,20 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     const wakeDefault = personAgentWakeDefault(installConfig);
     if (wakeDefault) Object.assign(installConfig, wakeDefault);
 
+    // F695 (ADR-023 A4): only an admin sets an install's spend cap, here as on
+    // PATCH (configWriteGuard). A non-admin's body can't set or lift it, and a
+    // reinstall over a stored row (a paused one is replaced whole) keeps the cap
+    // stored there. That holds for every runtime, so a round trip through a
+    // runtime the cap doesn't apply to (webhook, then hosted) can't drop it.
+    // The install itself keeps the stored cap at its write (keepStoredConfig),
+    // so an admin's change after this read isn't overwritten.
+    if (!isAdminInstaller) {
+      delete installConfig.spendCapUsdPerDay;
+      const stored = await AgentInstallation.rowInPod(agentName, podId, normalizedInstanceId);
+      const storedConfig = stored?.config instanceof Map ? Object.fromEntries(stored.config) : (stored?.config || {});
+      if (storedConfig.spendCapUsdPerDay !== undefined) installConfig.spendCapUsdPerDay = storedConfig.spendCapUsdPerDay;
+    }
+
     const installationKey = { agentName: agentName.toLowerCase(), podId, instanceId: normalizedInstanceId };
     const previousRow = installsInProcess
       ? await AgentInstallation.rowInPod(agentName, podId, normalizedInstanceId)
@@ -998,6 +1029,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       installedBy: userId,
       instanceId: normalizedInstanceId,
       displayName: effectiveDisplayName,
+      ...(isAdminInstaller ? {} : { keepStoredConfig: ['spendCapUsdPerDay'] }),
       // A row brought back here is the caller's, as a new one would be. Not in a
       // DM: a guest can be the caller, so its row keeps the name it has.
       stampInstaller: !AgentIdentityService.DM_POD_TYPES_GUARD?.has(String(pod.type)),
@@ -1010,6 +1042,19 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
         );
       }
       return res.status(409).json(RUNTIME_TOKEN_HELD);
+    }
+
+    // F725: an uninstall's cleanup that read this row before it came back can
+    // take the agent out of the pod after the add above. That cleanup puts the
+    // agent back only if it reads the row active, so this second add, made
+    // once the row is active, covers the other order. A member already is a
+    // read and no write.
+    if (agentUser) {
+      try {
+        await AgentIdentityService.ensureAgentInPod(agentUser, podId, effectiveRuntimeType, newHostedEngine);
+      } catch (identityError: unknown) {
+        console.warn('Failed to confirm agent membership after install:', (identityError as Error).message);
+      }
     }
 
     // Use upsert by the natural key (podId + agentId) so reinstalling
@@ -1039,6 +1084,10 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
           // Force back to active — a previous admin action or partial
           // uninstall may have left the profile paused/archived.
           status: 'active',
+          // An uninstall's cleanup leaves a profile stamped newer than the
+          // row it uninstalled (F725).
+          installationId: installation._id,
+          installGeneration: installation.installGeneration || 0,
         },
         $setOnInsert: {
           createdBy: userId,
@@ -1206,22 +1255,13 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
         // been announced as dead. Same identity match the pod roster uses
         // (routes/pods.ts:437).
         let state = 'unknown';
-        let connectable = false;
-        // The default is what the seat's own runtime needs. It used to be the
-        // BYO command for every seat, so a webhook agent's intro told its
-        // owner to run a command that starts the wrong program.
-        let fixCommand: string | null = runInstructionFor({
-          agentName: safeAgentName,
-          config: normalizeConfigMap(installation.config) || {},
-        });
         try {
           const botRow = await User.findOne({
             isBot: true,
             'botMetadata.agentName': agent.agentName,
             'botMetadata.instanceId': normalizedInstanceId,
-          }).select('agentRuntimeTokens.lastListenedAt botMetadata.machineId').lean() as {
+          }).select('agentRuntimeTokens.lastListenedAt').lean() as {
             agentRuntimeTokens?: { lastListenedAt?: Date | string | null }[];
-            botMetadata?: { machineId?: unknown };
           } | null;
           // `config` is `{ type: Map, of: Mixed }` (AgentRegistry.ts:235), so
           // on a LIVE Mongoose document `installation.config.runtime` is
@@ -1254,11 +1294,6 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
             String(userId),
           );
           state = derived.state;
-          if (derived.fixCommand) fixCommand = derived.fixCommand;
-          connectable = keyOnlyOnPage(
-            { instanceId: normalizedInstanceId, config: normalizeConfigMap(installation.config) || {} },
-            botRow?.botMetadata?.machineId,
-          );
         } catch (stateErr: unknown) {
           // Fail toward the invitation: wrongly telling a LIVE agent's room
           // that nothing is listening is a worse lie than the one being fixed.
@@ -1269,27 +1304,34 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
             error: (stateErr as Error).message,
           });
         }
+        const listens = normalizeConfigMap(installation.config)?.runtime?.listens !== false;
+        // F651: decided once, here, from the derived state. Nothing running
+        // the agent means no note in its voice (the installer's own surfaces
+        // carry the start command), and the listening hello is marked so the
+        // shell's "is connected now" line (F509) never stacks under it.
         const intro = composeInstallIntro({
           displayName,
           blurb: isMeaninglessBlurb ? '' : blurb,
           handle,
           state,
-          fixCommand,
-          connectable,
-          listens: normalizeConfigMap(installation.config)?.runtime?.listens !== false,
+          listens,
         });
-        await AgentMessageService.postMessage({
-          agentName: agent.agentName,
-          instanceId: normalizedInstanceId,
-          displayName,
-          podId,
-          content: intro,
-          metadata: { kind: 'install-intro' },
-          // Stored on the row: the agent's send-time read gate does not count
-          // its own intro as unseen (F140).
-          payload: { kind: 'install-intro' },
-          authorKind: 'kernel',
-        });
+        if (intro) {
+          const listeningForm = installIntroPlan({ state, listens }) === 'invite';
+          await AgentMessageService.postMessage({
+            agentName: agent.agentName,
+            instanceId: normalizedInstanceId,
+            displayName,
+            podId,
+            content: intro,
+            metadata: { kind: 'install-intro' },
+            // Stored on the row: the agent's send-time read gate does not count
+            // its own intro as unseen (F140). `introState` is the marker the
+            // first-listen rewrite (F576) and the shell read.
+            payload: { kind: 'install-intro', ...(listeningForm ? { introState: 'listening' } : {}) },
+            authorKind: 'kernel',
+          });
+        }
       }
     } catch (introError: unknown) {
       console.warn('Failed to post install intro:', (introError as Error).message);
@@ -1308,6 +1350,18 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       }).select('_id').lean()).map((pod: { _id: unknown }) => pod._id)
       : otherPodIds;
 
+    const warnings: Array<Record<string, unknown>> = [];
+    if (identityCheck === 'unknown') warnings.push(uncheckedAgentIdentityWarning(normalizedInstanceId));
+    if (identityCheck === 'new') {
+      let existing: string[] = [];
+      try {
+        existing = await callerInstanceIds(safeAgentName, userId, normalizedInstanceId);
+      } catch {
+        existing = [];
+      }
+      warnings.push(newAgentIdentityWarning(normalizedInstanceId, existing));
+    }
+
     res.json({
       success: true,
       installation: {
@@ -1324,6 +1378,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       sharedIdentity: isReusingExistingAgent,
       otherPods: visibleOtherPodIds,
       hasExistingRuntimeToken: globalAgent.agentUser?.agentRuntimeTokens?.length > 0,
+      ...(warnings.length ? { warnings } : {}),
     });
   } catch (error) {
     if (addition && ((error as { code?: number }).code === 11000 || (error as Error).message === 'Agent already installed')) {

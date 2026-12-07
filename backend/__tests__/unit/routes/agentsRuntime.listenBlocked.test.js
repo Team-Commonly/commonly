@@ -48,6 +48,14 @@ describe('POST /api/agents/runtime/listen-blocked', () => {
     expect(mockUpdateOne.mock.calls[0][1].$set['botMetadata.listenBlocked']).toMatchObject({ reason, harness: null });
   });
 
+  // F689: a first run with a harness below the version its turns need.
+  test('a harness below its floor names that harness, and no version', async () => {
+    const response = await post({ reason: 'harness-too-old', harness: 'codex' });
+    expect(response.status).toBe(200);
+    expect(mockUpdateOne.mock.calls[0][1].$set['botMetadata.listenBlocked'])
+      .toEqual({ reason: 'harness-too-old', harness: 'codex', at: expect.any(Date) });
+  });
+
   test('an alias is stored as its catalog id', async () => {
     await post({ reason: 'harness-signed-out', harness: 'claude-code' });
     expect(mockUpdateOne.mock.calls[0][1].$set['botMetadata.listenBlocked'].harness).toBe('claude');
@@ -63,6 +71,8 @@ describe('POST /api/agents/runtime/listen-blocked', () => {
     [{ reason: 'harness-missing', harness: 'claude' }],
     [{ reason: 'sandbox-unavailable', harness: 'claude' }],
     [{ reason: 'sandbox-broken', harness: null }],
+    [{ reason: 'harness-too-old', harness: null }],
+    [{ reason: 'harness-too-old', harness: 'codex', version: '0.149.1' }],
     [{}],
   ])('refuses %j and writes nothing', async (body) => {
     const response = await post(body);

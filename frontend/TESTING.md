@@ -199,6 +199,11 @@ export default ReactMarkdown;
 **Symptom**: `Cannot read properties of undefined (reading 'catch')`
 **Solution**: Ensure axios mock returns proper Promise for all expected endpoints
 
+### A portal test passes wherever the portal goes
+**Symptom**: a test that asserts where a portal renders (inside `.v2-root`, say) still passes after the component is changed to portal into `document.body`.
+**Cause**: `setupTests.ts` mocks `createPortal` to render its child inline, so the child always sits where the component is. A file-level `jest.mock('react-dom', …)` in the test doesn't undo it, because `react-dom` is already loaded by then.
+**Solution**: patch the mocked module for that file only, as `V2AccountMenu.test.tsx` does: `require('react-dom').createPortal = jest.requireActual('react-dom').createPortal` in `beforeAll`, restored in `afterAll`. Then check the test fails with the host changed.
+
 ## Expected Console Output
 When running tests, expect to see:
 - React Router future flag warnings (informational)

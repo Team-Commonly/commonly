@@ -28,7 +28,7 @@ describe('logMongoOnlyMessages', () => {
     expect(mockCount).toHaveBeenCalledWith({ reconciledAt: { $exists: false } });
     expect(log).toHaveBeenCalledTimes(1);
     expect(log.mock.calls[0][0]).toMatch(/3 chat messages are only in MongoDB/);
-    expect(log.mock.calls[0][0]).toMatch(/npm run backfill:local-messages/);
+    expect(log.mock.calls[0][0]).toMatch(/node dist\/scripts\/backfill-local-messages-to-pg\.js/);
   });
 
   it('says nothing when every message has been copied', async () => {

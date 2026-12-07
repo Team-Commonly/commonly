@@ -200,6 +200,26 @@ describe('syntheticAccountPurgeService', () => {
     expect(again.accounts).toHaveLength(0);
   });
 
+  // F714: the pod pass follows the cascade's rule and skips spend-cap rows.
+  // (The only writer addresses one to the agent's installer, and a purged pod
+  // has only the account's own installs, so in practice its row goes with the
+  // account's own rows; this pins the pod pass alone.)
+  it('its pod pass skips a spend-cap row, in the dry-run count too', async () => {
+    const { pod } = await syntheticAccount();
+    const before = await purgeSyntheticAccounts({ apply: false, now: NOW, pool: fakePool() });
+    await AttentionItem.collection.insertOne({
+      podId: pod._id, recipientUserId: id(), source: { type: 'spend_cap', id: 'spend_cap_agent-1' },
+    });
+
+    const dry = await purgeSyntheticAccounts({ apply: false, now: NOW, pool: fakePool() });
+    expect(dry.counts.attentionitems).toBe(before.counts.attentionitems);
+    await purgeSyntheticAccounts({ apply: true, now: NOW, pool: fakePool() });
+
+    expect(await Pod.countDocuments({ _id: pod._id })).toBe(0);
+    expect(await AttentionItem.countDocuments({ podId: pod._id, 'source.type': { $ne: 'spend_cap' } })).toBe(0);
+    expect(await AttentionItem.countDocuments({ 'source.type': 'spend_cap' })).toBe(1);
+  });
+
   it('refuses an account whose pod another human has joined, and deletes none of it', async () => {
     const { human, pod } = await syntheticAccount();
     const visitor = await insertUser({ username: 'visitor', email: 'visitor@example.com' });

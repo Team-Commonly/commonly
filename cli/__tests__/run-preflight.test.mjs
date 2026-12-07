@@ -87,6 +87,56 @@ describe('harnessFindings', () => {
     expect(adapter.detect).not.toHaveBeenCalled();
   });
 
+  // F689: a first run with a Codex below the seat's floor used to listen and
+  // refuse every turn. It now stops here, as a signed-out harness does.
+  describe('a harness below its tested version', () => {
+    const old = (found) => ({ detect: async () => true, versionShortfall: jest.fn(async () => ({ found, required: '0.159.3' })) });
+
+    test('a Codex below the floor is one line naming both versions and the update', async () => {
+      const findings = await harnessFindings({ adapterName: 'codex', adapter: old('0.149.1'), env: {}, runStatus: status(0) });
+      expect(findings).toHaveLength(1);
+      expect(findings[0].reason).toBe('harness-too-old');
+      expect(findings[0].harness).toBe('codex');
+      expect(findings[0].line).toMatch(/^This computer has Codex 0\.149\.1, and this agent needs Codex 0\.159\.3 or later\. Update it \(npm(\.cmd)? i -g @openai\/codex\), then run this line again\.$/);
+    });
+
+    test('it comes before a sign-in finding, so the update is what the page says', async () => {
+      const findings = await harnessFindings({ adapterName: 'codex', adapter: old('0.149.1'), env: {}, runStatus: status(1) });
+      expect(findings.map((f) => f.reason)).toEqual(['harness-too-old', 'harness-signed-out']);
+    });
+
+    test('a seat on its own provider block is still floored', async () => {
+      const findings = await harnessFindings({
+        adapterName: 'codex', adapter: old('0.149.1'), env: {}, runStatus: status(1), environment: { provider: { id: 'x' } },
+      });
+      expect(findings.map((f) => f.reason)).toEqual(['harness-too-old']);
+    });
+
+    test('a tested version, or one the adapter could not read, gives no finding', async () => {
+      const adapter = { detect: async () => true, versionShortfall: async () => null };
+      expect(await harnessFindings({ adapterName: 'codex', adapter, env: {}, runStatus: status(0) })).toEqual([]);
+    });
+
+    test('a run typed --unsandboxed is not floored here; the adapter is asked with unconfined', async () => {
+      const adapter = old('0.149.1');
+      await harnessFindings({ adapterName: 'codex', adapter, env: { PATH: '/x' }, runStatus: status(0), unconfined: true });
+      expect(adapter.versionShortfall).toHaveBeenCalledWith({ env: { PATH: '/x' }, unconfined: true });
+    });
+
+    test('a saved seat (checkVersion false) is not asked: its adapter warns at start', async () => {
+      const adapter = old('0.149.1');
+      expect(await harnessFindings({
+        adapterName: 'codex', adapter, env: {}, runStatus: status(0), checkVersion: false,
+      })).toEqual([]);
+      expect(adapter.versionShortfall).not.toHaveBeenCalled();
+    });
+
+    test('a probe that throws is no verdict', async () => {
+      const adapter = { detect: async () => true, versionShortfall: async () => { throw new Error('boom'); } };
+      expect(await harnessFindings({ adapterName: 'codex', adapter, env: {}, runStatus: status(0) })).toEqual([]);
+    });
+  });
+
   test('an adapter with no checked login probe is not asked', async () => {
     const runStatus = jest.fn(status(1));
     expect(await harnessFindings({ adapterName: 'pi', adapter: installed, env: {}, runStatus })).toEqual([]);
@@ -116,7 +166,15 @@ describe('reportListenBlocked', () => {
     const post = jest.fn(async () => ({}));
     await reportListenBlocked({ post }, { reason: 'something-else', harness: null });
     expect(post).not.toHaveBeenCalled();
-    expect(LISTEN_BLOCKED_REASONS).toEqual(['node-too-old', 'harness-signed-out', 'sandbox-unavailable', 'unsandboxed-refused']);
+    expect(LISTEN_BLOCKED_REASONS).toEqual([
+      'node-too-old', 'harness-signed-out', 'sandbox-unavailable', 'unsandboxed-refused', 'harness-too-old',
+    ]);
+  });
+
+  test('a harness below its floor sends its code and the harness id, never the version', async () => {
+    const post = jest.fn(async () => ({}));
+    await reportListenBlocked({ post }, { reason: 'harness-too-old', harness: 'codex', line: 'Codex 0.149.1 …' });
+    expect(post).toHaveBeenCalledWith('/api/agents/runtime/listen-blocked', { reason: 'harness-too-old', harness: 'codex' });
   });
 
   // F571: the two sandbox stops after the record is read carry no harness and

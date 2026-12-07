@@ -51,6 +51,8 @@ interface V2ThreadMessagesProps {
   // F509: ids of join notes whose agent is listening now.
   connectedIntroIds?: Set<string>;
   agentTags?: Map<string, string>;
+  /** F655: agent user id -> its owner's name, and whether the viewer is that owner. */
+  agentOwners?: Map<string, { name: string; mine?: boolean }>;
   agentAuthorKeys: Set<string>;
   onAuthorClick?: (author: string) => void;
   onOpenFile?: (fileName: string) => void;
@@ -167,6 +169,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
   ownerConnectLinks,
   connectedIntroIds,
   agentTags,
+  agentOwners,
   agentAuthorKeys,
   onAuthorClick,
   onOpenFile,
@@ -236,9 +239,11 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
   // reveals the rest for that root (walk-3 §3).
   const [expandedAll, setExpandedAll] = useState<Set<string>>(() => new Set());
   // The resting state of a thread is the chip (ux-lead 64476 (4)). Which
-  // roots are open is a session gesture held here; the server `collapsed`
-  // row is written to match on each open/close (it still drives the wake
-  // path), but a fresh mount shows chips. The one exception: a thread
+  // roots are open is a session gesture held here and nowhere else: opening
+  // or closing a thread writes nothing to the server (F649). The stored
+  // `collapsed` row has no reader — not the wake path, not this render, which
+  // mounts chips — so a PUT per peek bought nothing and spent the caller's
+  // shared reaction rate-limit bucket. The one exception to chips: a thread
   // whose root I wrote opens for me while it holds an agent reply I haven't
   // read — see the asker auto-open below.
   const [openRoots, setOpenRoots] = useState<Set<string>>(() => new Set());
@@ -274,14 +279,13 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
         if (settled === undefined || newest > settled) settledAgentAtRef.current.set(rootId, newest);
       }
     }
-    threadState.setCollapsed?.(rootId, !open);
-  }, [threadState, threadView]);
+  }, [threadView]);
 
   // The asker's view: a thread whose root I wrote and that holds an
   // agent reply I haven't read opens for me, on mount and as replies land.
   // Waits for the state fetch, or a thread I already read would open on its
   // own-message fallback before the server's read point arrives. The open is
-  // local: the server's `collapsed` row is written only by a gesture.
+  // local, like every open (F649).
   const stateReady = threadState.ready !== false;
   useEffect(() => {
     if (!stateReady || !viewerId) return;
@@ -457,6 +461,14 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
     };
   };
 
+  // F687: a ruled hand-back card keeps its record, so it stays a card, settled,
+  // instead of turning into the reviewer's ruling reply. Other ruled cards do.
+  const keptCard = (sourceId: string): V2DecisionCardData | undefined => {
+    const ruling = settledDecisionByMessageId.get(sourceId);
+    const card = ruling ? decisionByMessageId.get(sourceId) : undefined;
+    return card?.handBack ? { ...card, ruling: card.ruling || ruling } : undefined;
+  };
+
   // A settled ruling keeps the ordinary reply id it created when the choice
   // was acknowledged. When that source request is rendered inside an
   // expanded thread, replace the request with the ruling and omit the
@@ -475,10 +487,12 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
       ))
       .map((reply) => {
         const settledRuling = settledDecisionByMessageId.get(String(reply.id));
+        const kept = keptCard(String(reply.id));
         return {
           sourceId: String(reply.id),
-          message: settledRuling ? rulingMessage(reply, settledRuling) : reply,
-          ruling: settledRuling,
+          message: settledRuling && !kept ? rulingMessage(reply, settledRuling) : reply,
+          ruling: kept ? undefined : settledRuling,
+          kept,
         };
       });
   };
@@ -510,11 +524,14 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
           const liveHostedCaps = liveHosted
             ? message.payload?.starts?.find((start) => start.action === WELCOME_HOSTED_ACTION)?.caps
             : undefined;
-          const settledRuling = settledDecisionByMessageId.get(String(message.id));
+          const kept = keptCard(String(message.id));
+          const settledRuling = kept ? undefined : settledDecisionByMessageId.get(String(message.id));
           const renderedMessage = settledRuling ? rulingMessage(message, settledRuling) : message;
           const previousMessage = previous && previous.kind === 'message'
             ? (() => {
-              const previousRuling = settledDecisionByMessageId.get(String(previous.message.id));
+              const previousRuling = keptCard(String(previous.message.id))
+                ? undefined
+                : settledDecisionByMessageId.get(String(previous.message.id));
               return previousRuling ? rulingMessage(previous.message, previousRuling) : previous.message;
             })()
             : undefined;
@@ -528,14 +545,17 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
               )}
               <V2MessageRow
                 message={renderedMessage}
-                sourceMessageId={settledRuling ? message.id : undefined}
-                decision={settledRuling ? undefined : decisionByMessageId.get(String(message.id))}
+                // A kept hand-back card answers for its hidden ruling reply too,
+                // so links to that reply still land here.
+                sourceMessageId={settledRuling ? message.id : kept?.ruling?.messageId}
+                decision={kept || (settledRuling ? undefined : decisionByMessageId.get(String(message.id)))}
                 isDecisionRuling={Boolean(settledRuling)}
                 onDecisionRuled={onDecisionRuled}
                 agentDisplayNames={agentDisplayNames}
                 ownerConnectLinks={ownerConnectLinks}
                 introConnectedNow={Boolean(connectedIntroIds?.has(String(message.id)))}
                 agentTags={agentTags}
+                agentOwners={agentOwners}
                 agentAuthorKeys={agentAuthorKeys}
                 onAuthorClick={onAuthorClick}
                 onOpenFile={onOpenFile}
@@ -685,9 +705,10 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
         }
 
         const state = threadState.byRoot.get(item.rootId);
-        // The request source has already transformed into the human's ruling
-        // in the flat transcript above. Its durable reply remains in the
-        // server list, but rendering both would show the same pick twice.
+        // A settled request either became the human's ruling in the flat
+        // transcript above, or (a hand-back) stayed a card that shows the
+        // ruling itself. Its durable ruling reply remains in the server list,
+        // but rendering it too would show the same pick twice.
         if (settledDecisionByMessageId.has(item.rootId)) return null;
         const rootItem = view[index - 1];
         const rootMessage = rootItem && rootItem.kind === 'message' && String(rootItem.message.id) === item.rootId
@@ -737,18 +758,19 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
                   </button>
                 )}
                 {hiddenHasAfter && afterMessage?.content}
-                {renderedReplyEntries(shownReplies).map(({ sourceId, message: reply, ruling }, replyIndex, renderedReplies) => (
+                {renderedReplyEntries(shownReplies).map(({ sourceId, message: reply, ruling, kept }, replyIndex, renderedReplies) => (
                   <React.Fragment key={reply.id}>
                   <V2MessageRow
                     message={reply}
-                    sourceMessageId={ruling ? sourceId : undefined}
-                    decision={ruling ? undefined : decisionByMessageId.get(sourceId)}
+                    sourceMessageId={ruling ? sourceId : kept?.ruling?.messageId}
+                    decision={kept || (ruling ? undefined : decisionByMessageId.get(sourceId))}
                     isDecisionRuling={Boolean(ruling)}
                     onDecisionRuled={onDecisionRuled}
                     agentDisplayNames={agentDisplayNames}
                     ownerConnectLinks={ownerConnectLinks}
                     introConnectedNow={Boolean(connectedIntroIds?.has(String(reply.id)))}
                     agentTags={agentTags}
+                    agentOwners={agentOwners}
                     agentAuthorKeys={agentAuthorKeys}
                     onAuthorClick={onAuthorClick}
                     onOpenFile={onOpenFile}

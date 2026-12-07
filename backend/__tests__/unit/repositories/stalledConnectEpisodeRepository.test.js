@@ -28,6 +28,7 @@ const ENV = 'STORE_MODE_STALLED_CONNECT_EPISODE';
 const HOUR = 60 * 60 * 1000;
 const NOW = new Date('2026-11-20T12:00:00.000Z');
 const ago = (hours) => new Date(NOW.getTime() - hours * HOUR);
+const NOTICED = ago(0.5);
 
 const insert = (over = {}) => ({
   installationId: new Types.ObjectId(),
@@ -75,11 +76,11 @@ describe('stalled-connect episode repository (ADR-034 step 2)', () => {
   const upserts = () => mockPg.current.calls.filter((call) => call === 'upsert').length;
   const verify = () => repo.stalledConnectEpisodeStore().verify();
 
-  it('declares the table and names the columns 0029 creates, with the unique key', () => {
+  it('declares the table and names the columns 0034 creates, with the unique key', () => {
     repo.stalledConnectEpisodeStore();
     expect(mockPg.options).toMatchObject({ table: 'stalled_connect_episodes', idColumn: 'id' });
     const sql = fs.readFileSync(
-      path.join(__dirname, '../../../config/migrations/0029_stalled_connect_episodes.sql'), 'utf8',
+      path.join(__dirname, '../../../config/migrations/0034_stalled_connect_episodes.sql'), 'utf8',
     );
     const created = [...sql.matchAll(/^\s+([a-z_]+) (?:TEXT|INTEGER|TIMESTAMPTZ)/gm)].map((m) => m[1]);
     expect([mockPg.options.idColumn, ...mockPg.options.columns, 'pg_version'].sort()).toEqual(created.sort());
@@ -94,10 +95,10 @@ describe('stalled-connect episode repository (ADR-034 step 2)', () => {
       const created = await repo.claimStalledConnectEpisode(fields);
       expect(created._id).toBeDefined();
       expect(await repo.claimStalledConnectEpisode({ ...fields, producer: 'reactive' })).toBeNull();
-      await repo.recordNudgeMessage(created._id, 'msg-1');
+      await repo.recordEpisodeNoticed(created._id, NOTICED);
       await repo.resolveStalledConnectEpisode(created._id, { status: 'resolved', resolvedAt: NOW });
       const doc = await raw(created._id);
-      expect(doc).toMatchObject({ nudgeMessageId: 'msg-1', status: 'resolved', resolvedAt: NOW });
+      expect(doc).toMatchObject({ noticedAt: NOTICED, status: 'resolved', resolvedAt: NOW });
       expect(doc.pgVersion).toBeUndefined();
       expect(mockPg.current.calls).toEqual([]);
     });
@@ -105,14 +106,37 @@ describe('stalled-connect episode repository (ADR-034 step 2)', () => {
     it('makes the pre-step-2 updateOne calls, filters and $sets as passed', async () => {
       const calls = [];
       jest.spyOn(Episode, 'updateOne').mockImplementation(async (...args) => { calls.push(args); });
-      await repo.recordNudgeMessage('id1', 'm');
+      await repo.recordEpisodeNoticed('id1', NOTICED);
       await repo.resolveStalledConnectEpisode('id2', { status: 'resolved', resolvedAt: NOW });
       await repo.markStalledEpisodeDigested('id3', { digestedAt: NOW });
       expect(calls).toEqual([
-        [{ _id: 'id1' }, { $set: { nudgeMessageId: 'm' } }],
+        [{ _id: 'id1' }, { $set: { noticedAt: NOTICED } }],
         [{ _id: 'id2', status: 'open' }, { $set: { status: 'resolved', resolvedAt: NOW } }],
         [{ _id: 'id3', status: 'open' }, { $set: { digestedAt: NOW } }],
       ]);
+    });
+
+    it('the retry read and the status re-read make the pre-step-2 calls', async () => {
+      const lost = insert();
+      const { _id: id } = await repo.claimStalledConnectEpisode(lost);
+      const found = await repo.findUnnoticedOpenEpisode(lost.installationId, lost.tokenIssuedAt);
+      expect(String(found._id)).toBe(String(id));
+      expect(await repo.findEpisodeStatus(id)).toEqual({ _id: id, status: 'open' });
+      // Noticed, or posted before F666: no longer a retry.
+      await repo.recordEpisodeNoticed(id, NOTICED);
+      expect(await repo.findUnnoticedOpenEpisode(lost.installationId, lost.tokenIssuedAt)).toBeNull();
+      const posted = insert({ nudgeMessageId: 'm1' });
+      await repo.claimStalledConnectEpisode(posted);
+      expect(await repo.findUnnoticedOpenEpisode(posted.installationId, posted.tokenIssuedAt)).toBeNull();
+      expect(await repo.findEpisodeStatus(new Types.ObjectId())).toBeNull();
+      const findOne = jest.spyOn(Episode, 'findOne');
+      const inst = new Types.ObjectId();
+      await repo.findUnnoticedOpenEpisode(inst, NOW);
+      expect(findOne).toHaveBeenCalledWith({
+        installationId: inst, tokenIssuedAt: NOW, status: 'open', noticedAt: null,
+        nudgeMessageId: { $in: [null, ''] },
+      });
+      expect(mockPg.current.calls).toEqual([]);
     });
 
     it('passes through a claim error that is not a duplicate key', async () => {
@@ -129,8 +153,9 @@ describe('stalled-connect episode repository (ADR-034 step 2)', () => {
         insert({ installedBy: installer, nudgedAt: ago(30), digestedAt: ago(5) }),
         insert({ agentName: 'other-agent', nudgeMessageId: '' }),
         insert({ nudgedAt: ago(200), status: 'resolved', resolutionMessageId: '42' }),
+        insert({ nudgedAt: ago(10), noticedAt: NOTICED }),
       ];
-      await Episode.insertMany(seeds);
+      const stored = await Episode.insertMany(seeds);
       // A non-string id the script's $type filter skips.
       await Episode.collection.insertOne({ ...insert(), nudgeMessageId: 7 });
       const reads = () => Promise.all([
@@ -140,6 +165,9 @@ describe('stalled-connect episode repository (ADR-034 step 2)', () => {
         repo.findInstallerStalledEpisodes(installer, ago(0)),
         repo.findNewestOpenEpisodes(3),
         repo.findEpisodeMessageFields(episodeReferenceQuery(), EPISODE_MESSAGE_FIELDS),
+        repo.findUnnoticedOpenEpisode(seeds[1].installationId, seeds[1].tokenIssuedAt),
+        repo.findUnnoticedOpenEpisode(seeds[4].installationId, seeds[4].tokenIssuedAt),
+        repo.findEpisodeStatus(stored[3]._id),
       ]);
       const mongo = await reads();
       process.env[ENV] = mode;
@@ -153,7 +181,12 @@ describe('stalled-connect episode repository (ADR-034 step 2)', () => {
       // Newest first; mongo mode leaves ties on nudgedAt unordered, dual breaks them by _id.
       expect(sortById(dual[4])).toEqual(sortById(mongo[4]));
       expect(dual[4].map((d) => d.nudgedAt.getTime())).toEqual(mongo[4].map((d) => d.nudgedAt.getTime()));
-      expect(mongo.map((r) => r.length)).toEqual([2, 2, 1, 2, 3, 2]);
+      // A notice (F666) explains a token as a pre-F666 post does.
+      expect(mongo.slice(0, 6).map((r) => r.length)).toEqual([3, 2, 1, 2, 3, 2]);
+      expect(dual.slice(6)).toEqual(mongo.slice(6));
+      expect(String(mongo[6]._id)).toBe(String(stored[1]._id));
+      expect(mongo[7]).toBeNull();
+      expect(mongo[8]).toEqual({ _id: stored[3]._id, status: 'resolved' });
     });
 
     it('a read pages past MONGO_READ_PAGE and returns every match', async () => {
@@ -183,7 +216,7 @@ describe('stalled-connect episode repository (ADR-034 step 2)', () => {
       expect(won).toHaveLength(1);
       const id = won[0]._id;
       expect(upserts()).toBe(1);
-      await repo.recordNudgeMessage(id, 'msg-1');
+      await repo.recordEpisodeNoticed(id, NOTICED);
       await repo.markStalledEpisodeDigested(id, { digestedAt: NOW });
       await repo.markStalledEpisodeDigested(id, {});
       await repo.resolveStalledConnectEpisode(id, {
@@ -194,7 +227,7 @@ describe('stalled-connect episode repository (ADR-034 step 2)', () => {
       await repo.markStalledEpisodeDigested(id, { digestedAgainAt: NOW });
       const doc = await raw(id);
       expect(doc).toMatchObject({
-        nudgeMessageId: 'msg-1', digestedAt: NOW, status: 'resolved', resolvedAt: NOW, resolutionMessageId: 'msg-2',
+        noticedAt: NOTICED, digestedAt: NOW, status: 'resolved', resolvedAt: NOW, resolutionMessageId: 'msg-2',
         pgVersion: 4,
       });
       expect(doc.digestedAgainAt).toBeUndefined();
@@ -214,7 +247,8 @@ describe('stalled-connect episode repository (ADR-034 step 2)', () => {
           token_source: 'installation',
           producer: 'timer',
           nudged_at: fields.nudgedAt,
-          nudge_message_id: 'msg-1',
+          nudge_message_id: null,
+          noticed_at: NOTICED,
           resolved_at: NOW,
           resolution_message_id: 'msg-2',
           digested_at: NOW,
@@ -236,7 +270,7 @@ describe('stalled-connect episode repository (ADR-034 step 2)', () => {
         const created = await repo.claimStalledConnectEpisode(fields);
         const first = (await raw(created._id)).updatedAt;
         await new Promise((resolve) => { setTimeout(resolve, 5); });
-        await repo.recordNudgeMessage(created._id, 'msg-1');
+        await repo.recordEpisodeNoticed(created._id, NOTICED);
         await repo.markStalledEpisodeDigested(created._id, { digestedAt: NOW });
         await repo.resolveStalledConnectEpisode(created._id, { status: 'resolved', resolvedAt: NOW });
         const doc = await raw(created._id);
@@ -287,7 +321,7 @@ describe('stalled-connect episode repository (ADR-034 step 2)', () => {
     const unchanged = async () => expect(await raw(id)).toEqual(before);
     await expect(repo.claimStalledConnectEpisode(insert())).rejects.toThrow(refused);
     await unchanged();
-    await expect(repo.recordNudgeMessage(id, 'm')).rejects.toThrow(refused);
+    await expect(repo.recordEpisodeNoticed(id, NOTICED)).rejects.toThrow(refused);
     await unchanged();
     await expect(repo.resolveStalledConnectEpisode(id, { status: 'resolved', resolvedAt: NOW }))
       .rejects.toThrow(refused);
@@ -301,6 +335,9 @@ describe('stalled-connect episode repository (ADR-034 step 2)', () => {
     await expect(repo.findDueStalledEpisodes(NOW)).rejects.toThrow(refused);
     await expect(repo.findInstallerStalledEpisodes(new Types.ObjectId(), NOW)).rejects.toThrow(refused);
     await expect(repo.findNewestOpenEpisodes(5)).rejects.toThrow(refused);
+    await expect(repo.findUnnoticedOpenEpisode(before.installationId, before.tokenIssuedAt))
+      .rejects.toThrow(refused);
+    await expect(repo.findEpisodeStatus(id)).rejects.toThrow(refused);
     await expect(repo.findEpisodeMessageFields(episodeReferenceQuery(), EPISODE_MESSAGE_FIELDS))
       .rejects.toThrow(refused);
     expect(await Episode.countDocuments({})).toBe(1);

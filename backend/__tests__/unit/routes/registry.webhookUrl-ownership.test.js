@@ -44,6 +44,8 @@ const queryResult = (value) => {
 jest.mock('../../../models/AgentRegistry', () => ({
   AgentRegistry: { getByName: jest.fn(), incrementInstalls: jest.fn() },
   AgentInstallation: {
+    // The install route reads the stored row for its spend cap (F695).
+    rowInPod: jest.fn().mockResolvedValue(null),
     findOne: jest.fn((filter) => queryResult(
       'installedBy' in filter ? (mockInstalls.find((doc) => matches(doc, filter)) || null) : mockPrimary,
     )),

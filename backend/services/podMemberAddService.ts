@@ -89,5 +89,9 @@ export const addPodMemberByUsername = async (
   if (!written.matchedCount) return { refusal: 'pod_not_found' };
   // Best-effort, as on every other join path: a failure is logged inside.
   await mirrorMemberAdded(String(pod._id), targetId);
+  // F675: open cards that fall back to any member now wait on them too.
+  // Never throws, emails nobody.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  await require('./attentionItemService').recomputeDecisionRowsForPod(pod._id, { joinedUserId: target._id });
   return { alreadyMember: false, member };
 };

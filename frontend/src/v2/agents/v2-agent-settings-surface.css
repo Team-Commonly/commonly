@@ -378,3 +378,16 @@
   .v2-root .v2-agent-settings-page .v2-agent-skills button { min-height: 44px; }
   .v2-agent-settings-page .v2-agent-settings-page__panel--pad:not([hidden]) { padding: 10px 12px; }
 }
+
+/* ADR-038 (F657): what each pod sees of where the agent is working. On a phone the
+   three choices drop under the pod's name, since they don't fit beside it at 390. */
+.v2-agent-settings-page .v2-agent-work-sharing__intro { margin: 0 4px 8px; font-size: 12.5px; line-height: 1.45; color: var(--se); }
+.v2-agent-settings-page .v2-agent-work-sharing__error { margin: 0 4px 8px; font-size: 13px; color: var(--ink); }
+.v2-agent-settings-page .v2-agent-work-sharing__pod .lb a { color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+.v2-agent-settings-page .v2-agent-work-sharing__pod .lb a:hover { text-decoration: underline; }
+.v2-agent-settings-page .v2-agent-work-sharing .seg > label:has(input:disabled) { opacity: .55; cursor: default; }
+.v2-agent-settings-page .v2-agent-work-sharing__note { grid-column: 1 / -1; margin-top: -8px; font-size: 12px; line-height: 1.4; color: var(--mu); }
+@media (max-width: 600px) {
+  .v2-agent-settings-page .v2-agent-work-sharing__pod { grid-template-columns: minmax(0, 1fr) auto; padding: 8px 4px 8px 12px; }
+  .v2-agent-settings-page .v2-agent-work-sharing__pod .ac { grid-column: 1 / -1; justify-content: flex-start; }
+}

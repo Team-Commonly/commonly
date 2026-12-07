@@ -394,9 +394,176 @@ class ActivityService {
     // membership-checked by this indexed reader.
     // eslint-disable-next-line global-require
     const AttentionItemService = require('./attentionItemService');
-    return Object.keys(options).length > 0
-      ? AttentionItemService.getOpenQueue(userId, options)
-      : AttentionItemService.getOpenQueue(userId);
+    const queue = Object.keys(options).length > 0
+      ? await AttentionItemService.getOpenQueue(userId, options)
+      : await AttentionItemService.getOpenQueue(userId);
+    await ActivityService.withDecisionCardRules(queue?.items, userId);
+    return queue;
+  }
+
+  /**
+   * F655: for each approval card, whether this viewer owns its agent and
+   * whether they may rule it, by the same rule chooseDecision applies
+   * (decisionOwnerRule). The pod's people are read once per pod. A card whose
+   * owner read fails is left out, so the shell keeps its row as it was and the
+   * ruling itself still checks. The viewer learns only their own answer.
+   */
+  static async viewerRuleMap(rows: any[], userId: unknown): Promise<Map<string, { mayRule: boolean; owner: boolean }>> {
+    // eslint-disable-next-line global-require
+    const { isApprovalCard, ownerRuleInPod } = require('./decisionOwnerRule');
+    // eslint-disable-next-line global-require
+    const { humanMemberIds, isOwner } = require('./agentOwnerService');
+    const answers = new Map<string, { mayRule: boolean; owner: boolean }>();
+    const approval = rows.filter((row) => isApprovalCard(row));
+    if (!approval.length || !userId) return answers;
+    const people = new Map<string, string[]>();
+    for (const row of approval) {
+      try {
+        const podKey = String(row.podId);
+        if (!people.has(podKey)) {
+          // eslint-disable-next-line no-await-in-loop
+          people.set(podKey, await humanMemberIds(await Pod.findById(podKey).select('members').lean()));
+        }
+        // eslint-disable-next-line no-await-in-loop
+        const rule = await ownerRuleInPod(row, null, people.get(podKey));
+        const viewer = String(userId);
+        const owner = isOwner(rule.owners, userId);
+        let mayRule = !rule.excluded.has(viewer);
+        // An owner the owner rule lets through (nobody else in the pod) still
+        // meets chooseDecision's decider rule: a card that names someone else,
+        // or takes no fallback once they've left, isn't theirs to rule. It
+        // stays waiting, so its withdraw/close stays in reach. A non-owner's
+        // answer stays the owner rule's alone, since the shell reads `false`
+        // as the owner's waiting state.
+        if (mayRule && owner) {
+          const present = new Set(people.get(podKey));
+          const presentDeciders = (row.deciders || [])
+            .map((decider: any) => String(decider.userId))
+            .filter((deciderId: string) => present.has(deciderId) && !rule.excluded.has(deciderId));
+          const noFallback = row.deciderFallback === 'none' && (row.deciders || []).length > 0;
+          if ((presentDeciders.length || noFallback) && !presentDeciders.includes(viewer)) mayRule = false;
+        }
+        answers.set(String(row._id), { mayRule, owner });
+      } catch (error) {
+        console.warn('[activity] decision card owner rule lookup failed:', (error as Error).message);
+      }
+    }
+    return answers;
+  }
+
+  /**
+   * F655: the pending approval cards among these pod messages whose agent the
+   * viewer owns. The viewer may have no attention row for them (excluded at
+   * ask time), so the thread reads them here. Each says whether the viewer
+   * may rule it now: false with `viewerReason: 'owner'` while a teammate
+   * decides, true once nobody else in the pod could. Null when the viewer may
+   * not see the pod. Empty for someone who may see it without being in it (an
+   * agent DM's shared-pod fan-out, an admin): they own no card there, and a
+   * refusal would keep the thread from showing the pod's cards read-only
+   * (F709). Shaped like a decision-queue row.
+   */
+  static async getWaitingDecisions(
+    userId: unknown, options: { podId: string; messageIds: string[] },
+  ): Promise<Record<string, unknown>[] | null> {
+    const pod = await Pod.findById(options.podId).select('_id name type members').lean();
+    if (!pod || !userId) return null;
+    // eslint-disable-next-line global-require
+    const DMService = require('./dmService');
+    if (!(await DMService.canViewPod(String(userId), pod))) return null;
+    if (!isListedPodMember(pod, String(userId))) return [];
+    if (!options.messageIds.length) return [];
+    // eslint-disable-next-line global-require
+    const DecisionRequest = require('../models/DecisionRequest');
+    const rows = await DecisionRequest.find({
+      podId: options.podId,
+      status: 'pending',
+      messageId: { $in: options.messageIds },
+      $or: [{ independentReview: true }, { 'subject.type': 'hand_back' }],
+    }).lean();
+    const rules = await ActivityService.viewerRuleMap(rows, userId);
+    // A card whose rule couldn't be read is unknown, not "not yours": an empty
+    // answer would drop the owner's card and its withdraw, so fail the read
+    // (500, retryable) and let the shell keep what it last showed.
+    if (rows.some((row: any) => !rules.has(String(row._id)))) {
+      throw new Error('decision owner rule lookup failed for a waiting card');
+    }
+    return rows
+      .filter((row: any) => rules.get(String(row._id))?.owner === true)
+      .map((row: any) => ({
+        id: String(row._id),
+        kind: 'decision',
+        sourceType: 'decision_request',
+        podId: String(row.podId),
+        podName: pod.name || 'Pod',
+        messageId: row.messageId,
+        threadRootId: String(row.threadRootId || row.messageId || ''),
+        actorName: row.agentName,
+        title: row.title,
+        detail: row.question,
+        options: (row.options || []).map((option: any) => ({
+          label: option.label,
+          ...(option.description ? { description: option.description } : {}),
+          ...(option.recommended ? { recommended: true } : {}),
+        })),
+        ...(row.allowedValues?.length ? {
+          allowedValues: row.allowedValues.map((allowed: any) => ({
+            value: allowed.value, reasonRequired: Boolean(allowed.reasonRequired),
+          })),
+        } : {}),
+        ...(row.subject?.type ? { subject: { type: row.subject.type, id: row.subject.id, stage: row.subject.stage } } : {}),
+        status: row.status,
+        viewerMayRule: rules.get(String(row._id))?.mayRule === true,
+        ...(rules.get(String(row._id))?.mayRule === true ? {} : { viewerReason: 'owner' }),
+        // Every card here is the viewer's own agent's: they may close it
+        // (or withdraw its hand-back) even while they may also rule it.
+        viewerIsOwner: true,
+        createdAt: row.createdAt,
+      }));
+  }
+
+  /**
+   * ADR-037 §2: a card's allowed values and subject live on the card, not on
+   * the recipient's attention row, so the shell can show only the allowed
+   * choices and a reason box. Read once per page, only for decision cards.
+   */
+  static async withDecisionCardRules(items: unknown, userId?: unknown): Promise<void> {
+    if (!Array.isArray(items)) return;
+    const cards = items.filter((item: any) => item?.sourceType === 'decision_request' && item?.id);
+    if (!cards.length) return;
+    try {
+      // eslint-disable-next-line global-require
+      const DecisionRequest = require('../models/DecisionRequest');
+      const rows = await DecisionRequest.find({ _id: { $in: cards.map((item: any) => String(item.id)) } })
+        .select('_id podId agentUserId agentName instanceId allowedValues subject independentReview owners deciders deciderFallback').lean();
+      const byId = new Map(rows.map((row: any) => [String(row._id), row]));
+      // F655: an approval card says whether this viewer may rule it. A row
+      // can outlive the viewer's right (a teammate joined after the ask).
+      // A failed lookup leaves the card as it was; the ruling itself is still checked.
+      const rules = userId
+        ? await ActivityService.viewerRuleMap(rows, userId).catch((error: Error) => {
+          console.warn('[activity] decision card viewer rule lookup failed:', error.message);
+          return new Map<string, { mayRule: boolean; owner: boolean }>();
+        })
+        : new Map<string, { mayRule: boolean; owner: boolean }>();
+      cards.forEach((item: any) => {
+        const row: any = byId.get(String(item.id));
+        const rule = rules.get(String(item.id));
+        if (rule) {
+          item.viewerMayRule = rule.mayRule;
+          if (rule.mayRule === false) item.viewerReason = 'owner';
+          if (rule.owner) item.viewerIsOwner = true;
+        }
+        if (row?.allowedValues?.length) {
+          item.allowedValues = row.allowedValues.map((allowed: any) => ({
+            value: allowed.value, reasonRequired: Boolean(allowed.reasonRequired),
+          }));
+        }
+        if (row?.subject?.type) item.subject = { type: row.subject.type, id: row.subject.id, stage: row.subject.stage };
+      });
+    } catch (error) {
+      // The card still renders its options; the server enforces the rules on ruling.
+      console.warn('[activity] decision card rules lookup failed:', (error as Error).message);
+    }
   }
 
   /**
@@ -435,17 +602,21 @@ class ActivityService {
 
     // eslint-disable-next-line global-require
     const DecisionRequest = require('../models/DecisionRequest');
+    // F711: closed cards (withdrawn before anyone ruled) only when asked, so the
+    // Activity page's history stays rulings only.
     const historyQuery = {
       podId: { $in: podIds },
-      status: 'ruled',
+      status: options.includeClosed === true ? { $in: ['ruled', 'closed'] } : 'ruled',
       ...(hasMessageFilter
         ? { messageId: { $in: messageIds } }
         : { messageId: { $exists: true } }),
     };
     const [count, rows] = await Promise.all([
       DecisionRequest.countDocuments(historyQuery),
+      // `_id` breaks ties, so a row never repeats or drops between pages that
+      // share an updatedAt (F711 made the set wider).
       DecisionRequest.find(historyQuery)
-        .sort({ updatedAt: -1 })
+        .sort({ updatedAt: -1, _id: -1 })
         .skip(offset)
         .limit(limit)
         .lean(),
@@ -466,14 +637,17 @@ class ActivityService {
       detail: row.question,
       options: row.options || [],
       status: row.status,
+      ...(row.subject?.type ? { subject: { type: row.subject.type, id: row.subject.id, stage: row.subject.stage } } : {}),
       ruling: row.ruling ? {
         value: row.ruling.value,
+        ...(row.ruling.reason ? { reason: row.ruling.reason } : {}),
         by: row.ruling.byUsername,
         // F645: the name people read; `by` stays the handle.
         byName: rulerNameOf(row, rulerNames),
         at: row.ruling.at,
         messageId: row.ruling.messageId,
       } : null,
+      ...(row.status === 'closed' && row.closedAt ? { closedAt: row.closedAt } : {}),
       createdAt: row.createdAt,
     }));
     const remaining = Math.max(count - offset - items.length, 0);
@@ -485,6 +659,125 @@ class ActivityService {
       remaining,
       hasMore: remaining > 0,
     };
+  }
+
+  /**
+   * F709: the open cards behind messages a person already has, so a pod
+   * member who can't rule one (a hand-back's requester, say) still sees the
+   * card, who it waits on, and its history. Read-only: no allowed values and
+   * nothing that rules; ruling stays with the decider's own queue. Keyed by
+   * message ids, so it lists nothing the person couldn't already see, and
+   * DMService.canViewPod decides who may read it at all.
+   *
+   * A card the viewer may rule is left out, by the rule chooseDecision applies
+   * now, not by whether their queue row exists yet: the card is created before
+   * its rows are written, so a read in between would otherwise show a decider
+   * their own card read-only. Their queue read brings it with its controls.
+   */
+  static async getOpenDecisionCards(
+    userId: unknown,
+    podId: string,
+    messageIds: string[],
+  ): Promise<{ items: unknown[] }> {
+    if (!/^[a-f0-9]{24}$/i.test(String(podId || ''))) throw new Error('Access denied');
+    const pod = await Pod.findById(podId).select('_id type members').lean();
+    // eslint-disable-next-line global-require
+    const DMService = require('./dmService');
+    if (!pod || !(await DMService.canViewPod(userId, pod))) throw new Error('Access denied');
+    const ids = [...new Set(messageIds.map((id) => String(id).trim()).filter(Boolean))];
+    if (!ids.length) return { items: [] };
+    // eslint-disable-next-line global-require
+    const DecisionRequest = require('../models/DecisionRequest');
+    const rows = await DecisionRequest.find({ podId: pod._id, status: 'pending', messageId: { $in: ids } })
+      .select('_id podId messageId agentUserId agentName instanceId title question options status subject deciders '
+        + 'deciderFallback independentReview owners createdAt')
+      .lean();
+    // eslint-disable-next-line global-require
+    const { humanMemberIds } = require('./agentOwnerService');
+    const personIds: string[] = await humanMemberIds(pod);
+    const mayRule = await Promise.all(rows.map((row: any) => (
+      ActivityService.viewerMayRuleOpenCard(row, pod, userId, personIds)
+    )));
+    const readOnly = rows.filter((_row: any, index: number) => !mayRule[index]);
+    const deciderIds = [...new Set(readOnly.flatMap((row: any) => (row.deciders || [])
+      .map((decider: any) => String(decider.userId || '')))
+      .filter((id: string) => /^[a-f0-9]{24}$/i.test(id)))];
+    const names = new Map<string, string>();
+    if (deciderIds.length) {
+      try {
+        const users = await User.find({ _id: { $in: deciderIds } }).select('username displayName').lean();
+        users.forEach((user: any) => {
+          const name = String(user.displayName || '').trim() || user.username;
+          if (name) names.set(String(user._id), String(name));
+        });
+      } catch {
+        // A name is display only; the handle stored on the card stands in.
+      }
+    }
+    return {
+      items: readOnly.map((row: any) => ({
+        id: String(row._id),
+        kind: 'decision',
+        podId: String(row.podId),
+        messageId: row.messageId,
+        actorName: row.agentName,
+        title: row.title,
+        detail: row.question,
+        options: (row.options || []).map((option: any) => ({
+          label: option.label,
+          ...(option.description ? { description: option.description } : {}),
+          ...(option.recommended ? { recommended: true } : {}),
+        })),
+        status: row.status,
+        ...(row.subject?.type
+          ? { subject: { type: row.subject.type, id: row.subject.id, stage: row.subject.stage } }
+          : {}),
+        // Who it waits on, by the name people read, as the ruling check counts
+        // them (decisionRequestService.choose): the deciders still in the pod;
+        // all of them when the card has no fallback; none when every decider
+        // has left and a fallback applies (any member may then rule; see the
+        // follow-up on queue rows for that case).
+        waitingOn: (() => {
+          const listed = row.deciders || [];
+          const present = listed.filter((decider: any) => isListedPodMember(pod, String(decider.userId || '')));
+          const waiting = present.length || row.deciderFallback !== 'none' ? present : listed;
+          return waiting
+            .map((decider: any) => names.get(String(decider.userId || '')) || decider.username)
+            .filter(Boolean);
+        })(),
+        readOnly: true,
+        createdAt: row.createdAt,
+      })),
+    };
+  }
+
+  /**
+   * Whether this viewer may rule a pending card now, by chooseDecision's rule
+   * (decisionRequestService): the owner rule first (F655), then the deciders
+   * still in the pod, then the fallback to any member unless the card set
+   * `deciderFallback: 'none'`. Keep the two in step. An owner read that fails
+   * answers no, so the card stays read-only and the ruling itself still checks.
+   */
+  static async viewerMayRuleOpenCard(
+    row: any, pod: any, userId: unknown, personIds: string[],
+  ): Promise<boolean> {
+    const viewer = String(userId || '');
+    if (!viewer || !isListedPodMember(pod, viewer)) return false;
+    try {
+      // eslint-disable-next-line global-require
+      const { ownerRuleInPod } = require('./decisionOwnerRule');
+      const { excluded } = await ownerRuleInPod(row, null, personIds);
+      if (excluded.has(viewer)) return false;
+      const deciders = row.deciders || [];
+      const present = deciders.filter((decider: any) => (
+        isListedPodMember(pod, String(decider.userId || '')) && !excluded.has(String(decider.userId || ''))
+      ));
+      const noFallback = row.deciderFallback === 'none' && deciders.length > 0;
+      if (present.length || noFallback) return present.some((decider: any) => String(decider.userId) === viewer);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   static async getPodFeed(

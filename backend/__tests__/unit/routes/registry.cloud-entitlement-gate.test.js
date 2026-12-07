@@ -22,6 +22,8 @@ jest.mock('../../../models/AgentRegistry', () => ({
     incrementInstalls: jest.fn(),
   },
   AgentInstallation: {
+    // The install route reads the stored row for its spend cap (F695).
+    rowInPod: jest.fn().mockResolvedValue(null),
     findOne: jest.fn(),
     find: jest.fn(),
     install: jest.fn(),

@@ -128,6 +128,8 @@ export interface V2Message {
     actionType?: string;
     summary?: string;
     params?: Record<string, unknown>;
+    /** kind 'kernel-line': the key of a platform stop line, read with `params` (F704). */
+    line?: string;
     status?: string;
     decision?: string;
     ownerUserId?: string;
@@ -234,6 +236,11 @@ export interface UseV2PodDetailResult {
   searchOlderForMessage?: (messageId: string | number, retry?: boolean) => Promise<void>;
   retryHistorySearch?: () => Promise<void>;
   refresh: () => Promise<void>;
+  /**
+   * Reads the pod's agents again, leaving the pod and its messages as they
+   * are. A failed read keeps the list it had (F716).
+   */
+  refreshAgents?: () => Promise<void>;
   // `threadRootId` posts INTO a thread without addressing anyone: the backend
   // takes it as membership and leaves reply_to null, so joining a thread does
   // not ping the root's author (@ux-lead 56879, resolver in #1128).
@@ -382,6 +389,13 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
   const activePodIdRef = useRef<string | null>(podId);
   const connectionRef = useRef({ podId: null as string | null, wasConnected: false, hasConnected: false });
   const refreshSequenceRef = useRef(0);
+  // Agent reads can overlap (the load's read and a refreshAgents after a
+  // welcome start). A list applies only if it is newer than the last one
+  // applied, so a slow first read can't put back a list without the agent
+  // that just joined. A failed read never counts as applied, so it can't
+  // block an older read that answered.
+  const agentsRequestRef = useRef(0);
+  const agentsAppliedRef = useRef(0);
   const messagesRef = useRef<V2Message[]>([]);
   // Set while a reconnect catch-up is in flight: the fields socket updates
   // touched, by message id. Only the newest catch-up applies, so its own
@@ -654,7 +668,8 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
     if (targetId) await searchOlderForMessage(targetId, true);
   }, [searchOlderForMessage]);
 
-  const fetchAgents = useCallback(async (id: string) => {
+  const fetchAgents = useCallback(async (id: string, { keepOnError = false }: { keepOnError?: boolean } = {}) => {
+    const request = ++agentsRequestRef.current;
     try {
       const data = await api.get<AgentsResponse>(`/api/registry/pods/${id}/agents`, { timeout: REQUEST_TIMEOUT_MS });
       // Registry returns each agent with `name` (e.g. "openclaw"), but the
@@ -666,11 +681,21 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
         ...a,
         agentName: a.agentName || a.name || '',
       }));
-      if (activePodIdRef.current === id) setAgents(normalized);
+      if (activePodIdRef.current === id && request > agentsAppliedRef.current) {
+        agentsAppliedRef.current = request;
+        setAgents(normalized);
+      }
     } catch {
-      if (activePodIdRef.current === id) setAgents([]);
+      if (!keepOnError && activePodIdRef.current === id && request > agentsAppliedRef.current) setAgents([]);
     }
   }, [api]);
+
+  // F716: an agent that joins after the pod loaded (the welcome's "Run an
+  // agent here") is missing from `agents` until something reads them again.
+  // This reads only the agents, so the messages already shown stay put.
+  const refreshAgents = useCallback(async () => {
+    if (podId) await fetchAgents(podId, { keepOnError: true });
+  }, [podId, fetchAgents]);
 
   const refresh = useCallback(async () => {
     const refreshSequence = ++refreshSequenceRef.current;
@@ -952,6 +977,7 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
     searchOlderForMessage,
     retryHistorySearch,
     refresh,
+    refreshAgents,
     sendMessage,
   };
 };

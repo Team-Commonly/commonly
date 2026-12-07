@@ -18,6 +18,11 @@ interface GroupableMessage {
   payload?: { kind?: string } | null;
 }
 
+// A payload card draws its own chrome, so it never groups. A platform stop
+// line's payload only carries its translation key (F704): it groups like the
+// plain text it is.
+const isCard = (m: GroupableMessage): boolean => Boolean(m.payload?.kind) && m.payload?.kind !== 'kernel-line';
+
 export const isGroupedWithPrevious = (
   m: GroupableMessage,
   prev?: GroupableMessage,
@@ -27,7 +32,7 @@ export const isGroupedWithPrevious = (
   if ((m.author_kind ?? null) !== (prev.author_kind ?? null)) return false;
   if ((m.user?.username || '') !== (prev.user?.username || '')) return false;
   if (m.replyTo || m.reply_content) return false;
-  if (m.payload?.kind || prev.payload?.kind) return false;
+  if (isCard(m) || isCard(prev)) return false;
   const a = new Date(m.created_at ?? NaN).getTime();
   const b = new Date(prev.created_at ?? NaN).getTime();
   if (!Number.isFinite(a) || !Number.isFinite(b)) return false;

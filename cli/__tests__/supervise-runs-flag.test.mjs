@@ -342,7 +342,9 @@ describe('COMMONLY_SUPERVISE_RUNS with the real codex adapter', () => {
     try {
       const run = harness({
         events: [event('evt-9', '@echo review #0049')],
-        adapter: codex,
+        // Its CODEX_HOME holds no auth.json, so it reads as a login; the turn
+        // isn't the owner's, so it runs only on an API key (F700).
+        adapter: { ...codex, turnCredential: () => 'key' },
         extra: { environment: { model: 'gpt-test' }, workspacePath: workspace },
       });
       const deadline = Date.now() + 30_000;

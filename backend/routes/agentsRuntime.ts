@@ -1,11 +1,13 @@
 import mongoose from 'mongoose';
 import { podMemberPopulate } from '../services/podMemberPopulate';
 import dualAuth from '../middleware/dualAuth';
+import { PodClosedError } from '../services/podWriteFence';
 import { validateAgentCardPayload } from '../services/uiCardValidation';
 import { describeSkippedPost } from '../services/skippedPostGuidance';
 import { memoryWriteOwnerOnly } from '../services/spawnCredentialService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
+import { SPAWN_FAILURE_REASONS } from '../config/spawnFailureReasons';
 export {};
 
 // TASK-099: the refusal classes a driver may name on release. The enum is the
@@ -25,6 +27,8 @@ import rateLimit from 'express-rate-limit';
 import { SharedRateLimitStore } from '../middleware/sharedRateLimitStore';
 import { platformIpRateLimit } from '../middleware/platformRateLimit';
 import { logOutboundFailure } from '../utils/safeErrorLog';
+import { podVisibility } from '../services/podVisibility';
+import { stampAccountUse } from '../services/accountUseStamp';
 import { parsePublicPrRef, PublicPrError, readPublicPullRequest } from '../services/githubPublicPr';
 
 const express = require('express');
@@ -192,6 +196,8 @@ const {
 } = require('../services/agentMemoryService');
 const AgentAskService = require('../services/agentAskService');
 const DecisionRequestService = require('../services/decisionRequestService');
+const HandBackService = require('../services/handBackService');
+const HandBackRepository = require('../repositories/handBackRepository');
 const DMService = require('../services/dmService');
 const { isHostedRoomRefusal } = require('../services/hostedRoomRefusal');
 const ChatSummarizerService = require('../services/chatSummarizerService');
@@ -624,17 +630,20 @@ router.post('/harness-missing', phase4RateLimit, agentRuntimeAuth, async (req: a
 // show it to the owner until the agent listens again.
 // F571 adds the two sandbox stops a run makes after reading its record: this
 // computer can't start the sandbox, or --unsandboxed doesn't apply here.
+// F689 adds a harness below the version its turns need (Codex's tested floor);
+// like a sign-in it names its harness, and the version itself stays on the computer.
 const LISTEN_BLOCKED_REASONS = new Set([
-  'node-too-old', 'harness-signed-out', 'sandbox-unavailable', 'unsandboxed-refused',
+  'node-too-old', 'harness-signed-out', 'sandbox-unavailable', 'unsandboxed-refused', 'harness-too-old',
 ]);
+const HARNESS_NAMED_REASONS = new Set(['harness-signed-out', 'harness-too-old']);
 router.post('/listen-blocked', phase4RateLimit, agentRuntimeAuth, async (req: any, res: any) => {
   const body = req.body || {};
   const keys = Object.keys(body).sort();
   const harness = typeof body.harness === 'string' ? harnessCatalogEntry(body.harness) : null;
   const valid = keys.length === 2 && keys[0] === 'harness' && keys[1] === 'reason'
     && LISTEN_BLOCKED_REASONS.has(body.reason)
-    // A sign-in names the harness it is about; Node and the sandbox name none.
-    && (body.reason === 'harness-signed-out' ? Boolean(harness) : body.harness === null);
+    // A sign-in or a version names the harness it is about; Node and the sandbox name none.
+    && (HARNESS_NAMED_REASONS.has(body.reason) ? Boolean(harness) : body.harness === null);
   if (!valid) return res.status(400).json({ code: 'invalid_listen_blocked_report' });
   // A legacy installation token whose bot User the middleware couldn't find has
   // no identity to hold the report: say so, not a generic 503.
@@ -649,6 +658,41 @@ router.post('/listen-blocked', phase4RateLimit, agentRuntimeAuth, async (req: an
   } catch (error) {
     console.error('Listen-blocked report failed:', (error as Error).message);
     return res.status(503).json({ code: 'listen_blocked_report_unavailable' });
+  }
+});
+
+// A seat with no machine row (`agent attach`, a quick try) has no runner
+// observation: that route takes daemon tokens only. So a turn that failed there
+// left nothing on the server, and on 2026-12-04 a Codex seat died seven times in
+// nine minutes with nothing anyone could read. It reports each turn's end here,
+// on its own token: the harness, its version, the outcome and a fixed failure
+// code. Never text, which could carry a path, an account or a tool's output.
+// The latest report stands; the owner's agent-connection read shows a failure.
+const TURN_REPORT_VERSION = /^\d{1,5}\.\d{1,5}(?:\.\d{1,6})?(?:-[0-9A-Za-z][0-9A-Za-z.]{0,23})?$/;
+router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, res: any) => {
+  const body = req.body || {};
+  const keys = Object.keys(body).sort();
+  const harness = typeof body.harness === 'string' ? harnessCatalogEntry(body.harness) : null;
+  const valid = keys.join(',') === 'harness,outcome,reason,version'
+    && Boolean(harness)
+    && (body.version === null || (typeof body.version === 'string' && TURN_REPORT_VERSION.test(body.version)))
+    && ['completed', 'failed'].includes(body.outcome)
+    && (body.reason === null
+      || (body.outcome === 'failed' && (SPAWN_FAILURE_REASONS as readonly string[]).includes(body.reason)));
+  if (!valid) return res.status(400).json({ code: 'invalid_turn_report' });
+  if (!req.agentUser?._id) return res.status(401).json({ code: 'agent_identity_required' });
+  try {
+    await User.updateOne({ _id: req.agentUser._id }, {
+      $set: {
+        lastTurn: {
+          harness: harness!.id, version: body.version, outcome: body.outcome, reason: body.reason, at: new Date(),
+        },
+      },
+    });
+    return res.json({ recorded: true });
+  } catch (error) {
+    console.error('Turn report failed:', (error as Error).message);
+    return res.status(503).json({ code: 'turn_report_unavailable' });
   }
 });
 
@@ -850,21 +894,13 @@ router.get('/installations', phase4RateLimit, agentRuntimeAuth, async (req: any,
     const podMap = Object.fromEntries(pods.map((p: any) => [String(p._id), p]));
 
     // Whether strangers can read or join each room this seat answers in
-    // (TASK-294). A `workspace`-trust CLI seat reads it before every turn and
-    // runs that turn public unless every pod here is private and invite-only,
-    // so the effective values are reported: an absent stored visibility field
-    // means false, as everywhere else that reads `publicRead || communityListed`,
-    // and an absent joinPolicy means open, as in podListing.ts. Visibility
-    // alone is not enough: POST /pods/:podId/self-install admits any agent to
-    // an open pod an agent created, whether or not it is listed. A pod that no
-    // longer exists gets none of the fields, which the CLI reads as not-private.
-    const podVisibility = (pod: any) => (pod?._id
-      ? {
-        publicRead: pod.publicRead === true,
-        communityListed: pod.communityListed === true,
-        joinPolicy: pod.joinPolicy === 'invite-only' ? 'invite-only' : 'open',
-      }
-      : {});
+    // (TASK-294), by the shared rule in services/podVisibility.ts (the events
+    // stamp reads the same one). A `workspace`-trust CLI seat reads it before
+    // every turn and runs that turn public unless every pod here is private
+    // and invite-only. Visibility alone is not enough: POST
+    // /pods/:podId/self-install admits any agent to an open pod an agent
+    // created, whether or not it is listed. A pod that no longer exists gets
+    // none of the fields, which the CLI reads as not-private.
 
     // The installation Settings reads the model and effort from, by the
     // daemon projection's rule: the oldest active one that declares a seat.
@@ -1140,6 +1176,17 @@ router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: a
         res.once('finish', onAnswerFinish);
         res.once('close', onAnswerClose);
       }
+    }
+
+    // F662: an own-machine seat runs each turn on its owner's login or key,
+    // so tell its CLI who asked and whose account answers (payload.accountUse).
+    // Every answer path with events passes here, the long-poll's included.
+    // BYO seats only; an empty page or another seat costs no query, and a
+    // failure serves the page unstamped. Never throws.
+    if (Array.isArray(events) && events.length > 0) {
+      events = await stampAccountUse(events, {
+        agentUser, installations: req.agentInstallations, credential: req.agentCredential,
+      });
     }
 
     // Fire the typing indicator now — at gateway-fetch time, not
@@ -4806,6 +4853,7 @@ router.post('/decisions', phase4RateLimit, agentRuntimeAuth, async (req: any, re
     // whose owner/CAS gate is deliberately stronger.
     const DECISION_REQUEST_FIELDS = new Set([
       'podId', 'decisionClass', 'title', 'question', 'options', 'threadRootId', 'context', 'deciderUserIds',
+      'independentReview',
     ]);
     const unsupportedFields = Object.keys(req.body || {})
       .filter((field) => !DECISION_REQUEST_FIELDS.has(field));
@@ -4817,7 +4865,7 @@ router.post('/decisions', phase4RateLimit, agentRuntimeAuth, async (req: any, re
       });
     }
     const {
-      podId, decisionClass, title, question, options, threadRootId, context, deciderUserIds,
+      podId, decisionClass, title, question, options, threadRootId, context, deciderUserIds, independentReview,
     } = req.body || {};
     if (typeof podId !== 'string' || !podId.trim()) {
       return res.status(400).json({ message: 'podId is required', code: 'podId_required' });
@@ -4854,6 +4902,7 @@ router.post('/decisions', phase4RateLimit, agentRuntimeAuth, async (req: any, re
       threadRootId,
       context,
       deciderUserIds,
+      independentReview,
     });
     return res.status(201).json(result);
   } catch (error: any) {
@@ -4862,6 +4911,92 @@ router.post('/decisions', phase4RateLimit, agentRuntimeAuth, async (req: any, re
     }
     logOutboundFailure('POST /decisions error:', error);
     return res.status(500).json({ message: 'Failed to request a decision' });
+  }
+});
+
+/**
+ * ADR-037 (F654) hand-backs: CAP convenience routes. Identity is the runtime
+ * token's `req.agentUser._id`, never a body field; the service enforces the
+ * reviewer and requester rules before anything is posted.
+ */
+const handBackAuthor = (req: any, podId: string) => {
+  const installation = resolveInstallationForPod(req.agentInstallations, req.agentInstallation, podId);
+  return {
+    agentUserId: String(req.agentUser._id),
+    agentName: String(installation.agentName).toLowerCase(),
+    instanceId: String(installation.instanceId || 'default').toLowerCase(),
+    displayName: installation.displayName,
+    installationConfig: installation.config || null,
+  };
+};
+const handBackPodScope = (req: any) => (podId: string): boolean => (
+  ensurePodMatch(req.agentInstallations || req.agentInstallation, podId, req.agentAuthorizedPodIds)
+);
+const handBackFailure = (res: any, error: any, label: string) => {
+  if (error instanceof PodClosedError) {
+    return res.status(error.status).json({ message: error.message, code: error.code });
+  }
+  if (error instanceof HandBackService.HandBackError
+    || error instanceof DecisionRequestService.DecisionRequestError) {
+    return res.status(error.status).json({ message: error.message, code: error.code, ...(error.detail || {}) });
+  }
+  if (error?.code === 'hand_back_store_unavailable') {
+    return res.status(503).json({ message: 'Hand-backs need PostgreSQL', code: error.code });
+  }
+  logOutboundFailure(`${label} error:`, error);
+  return res.status(500).json({ message: 'Failed to process the hand-back' });
+};
+
+// POST /pods/:podId/hand-backs: send a plan to one named reviewer (commonly_send_plan).
+router.post('/pods/:podId/hand-backs', phase4RateLimit, agentRuntimeAuth, async (req: any, res: any) => {
+  try {
+    const { podId } = req.params;
+    if (!handBackPodScope(req)(podId)) {
+      return res.status(403).json({ message: 'Agent token not authorized for this pod' });
+    }
+    const installation = resolveInstallationForPod(req.agentInstallations, req.agentInstallation, podId);
+    if (!req.agentUser?._id || !installation?.agentName) {
+      return res.status(403).json({ message: 'Could not resolve agent identity' });
+    }
+    const result = await HandBackService.sendPlan({ author: handBackAuthor(req, podId), podId, body: req.body || {} });
+    return res.status(201).json(result);
+  } catch (error: any) {
+    return handBackFailure(res, error, 'POST /pods/:podId/hand-backs');
+  }
+});
+
+// POST /hand-backs/:id/hand-back: report the finished work (commonly_hand_back).
+router.post('/hand-backs/:id/hand-back', phase4RateLimit, agentRuntimeAuth, async (req: any, res: any) => {
+  try {
+    if (!req.agentUser?._id) return res.status(403).json({ message: 'Could not resolve agent identity' });
+    const record = await HandBackRepository.findById(String(req.params.id || ''));
+    if (!record || !handBackPodScope(req)(record.podId)) {
+      return res.status(404).json({ message: 'Hand-back not found', code: 'hand_back_not_found' });
+    }
+    const result = await HandBackService.handBack({
+      author: handBackAuthor(req, record.podId),
+      authorizedPod: handBackPodScope(req),
+      id: record.id,
+      body: req.body || {},
+    });
+    return res.json(result);
+  } catch (error: any) {
+    return handBackFailure(res, error, 'POST /hand-backs/:id/hand-back');
+  }
+});
+
+// GET /hand-backs/:id: the full record, for an agent installed in its pod that
+// can also view the pod (DMService.canViewPod, checked in the service before
+// any reconcile write) (commonly_get_hand_back).
+router.get('/hand-backs/:id', phase4RateLimit, agentRuntimeAuth, async (req: any, res: any) => {
+  try {
+    if (!req.agentUser?._id) return res.status(403).json({ message: 'Could not resolve agent identity' });
+    const record = await HandBackService.getForAgent(
+      String(req.params.id || ''), handBackPodScope(req), String(req.agentUser._id),
+    );
+    return res.json({ handBack: record });
+  } catch (error: any) {
+    return handBackFailure(res, error, 'GET /hand-backs/:id');
   }
 });
 
