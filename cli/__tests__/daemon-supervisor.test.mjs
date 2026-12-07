@@ -1548,6 +1548,47 @@ describe('the work-sharing list', () => {
       expect(children).toHaveLength(2);
     });
 
+    test('a child that exits during a check, with the daemon stopped before it passes, gets no respawn', async () => {
+      const { supervisor, children, timers, hold } = checkHeldAt();
+      await supervisor.tick();
+      const check = hold();
+      const ticking = supervisor.tick();
+      await check.reachedAt;
+      const before = timers.length;
+      children[0].child.emit('exit', 1);
+      supervisor.stop();
+      check.pass();
+      await ticking;
+
+      expect(timers.slice(before)).toEqual([]);
+      expect(children).toHaveLength(1);
+      expect(supervisor.agentStates()[0]).toEqual(expect.objectContaining({ state: 'stopped', restarts: 0 }));
+    });
+
+    // The poll timer doesn't wait for a tick, so one can be called while the
+    // last is still checking its token. It shares that run: no second work
+    // list is fetched, and no older check can pass after a newer one refused.
+    test('a tick called while one is still running shares it', async () => {
+      const { supervisor, client, children, hold } = checkHeldAt();
+      await supervisor.tick();
+      const fetches = () => client.get.mock.calls
+        .filter(([path]) => String(path).includes('/api/agent-binding/assigned')).length;
+      expect(fetches()).toBe(1);
+
+      const check = hold();
+      const first = supervisor.tick();
+      await check.reachedAt;
+      const second = supervisor.tick();
+      expect(second).toBe(first);
+      expect(fetches()).toBe(2);
+      check.pass();
+      await Promise.all([first, second]);
+      expect(children).toHaveLength(1);
+
+      await supervisor.tick();
+      expect(fetches()).toBe(3);
+    });
+
     test('with no record, a held seat waits for a work list before it starts', async () => {
       const { supervisor, client, children, state, tokens, breakDisk } = setUp({ [POD]: 'files' });
       await supervisor.tick();

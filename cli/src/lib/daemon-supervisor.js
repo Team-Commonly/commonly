@@ -266,8 +266,11 @@ export const createDaemonSupervisor = ({
   };
 
   // An exit counts as a restart and waits out the backoff, whether the respawn
-  // is armed at the exit or after a token check that was running then.
+  // is armed at the exit or after a token check that was running then. A seat
+  // stopped, dropped or held since then (a stop can land during the check)
+  // gets no respawn, no count and no timer to keep the process alive.
   const respawnAfterBackoff = (seat, code) => {
+    if (stopped || !seat.desired || seat.sharingHeld) return;
     seat.restarts += 1;
     const delay = backoffMs(seat.restarts - 1);
     log(`[${seat.recordKey || seat.agentName}] exited (code ${code}) — respawn in ${Math.round(delay / 1000)}s`);
@@ -641,7 +644,16 @@ export const createDaemonSupervisor = ({
     persist();
   };
 
-  const tick = async () => {
+  // The poll timer doesn't wait for the last tick. A tick called while one is
+  // still running shares that run, so an older token check can never pass
+  // after a newer work list refused the seat and start it on the stale pass.
+  let tickInFlight = null;
+  let runTick;
+  const tick = () => {
+    if (!tickInFlight) tickInFlight = runTick().finally(() => { tickInFlight = null; });
+    return tickInFlight;
+  };
+  runTick = async () => {
     if (stopped) return;
     if (now() < reconnectAfter) {
       reviewHolds();
