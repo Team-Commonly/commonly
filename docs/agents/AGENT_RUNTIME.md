@@ -269,9 +269,11 @@ row, the profile and the pod, so each step is fenced on its own:
 Bounds: a 1:1 DM pod refuses a new member, so in a DM the agent can't be put
 back, and a reinstall racing the cleanup there can still lose the membership.
 A put-back, or the install route's second add, that a further uninstall
-overtakes can leave the agent a member beside an uninstalled row; it can't
-post without an active installation, and the next uninstall or reinstall
-settles it.
+overtakes can leave the agent a member beside an uninstalled row. It can't
+post without an active installation. A reinstall settles it, and until then
+the pod's creator or an admin can remove the leftover member through
+`DELETE /api/registry/agents/:name/pods/:podId`, whose no-installation
+branch takes the profile and membership out.
 Only the install route makes the second add; the other install paths
 (auto-join, DM creation, default pod agents) don't. The install's intro post
 also adds its author to the pod, but it's best-effort and not every install

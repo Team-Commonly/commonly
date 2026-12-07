@@ -20,8 +20,9 @@
  * a new member), so a reinstall there that races this cleanup can still lose
  * the membership. And a put-back (here or the install route's second add)
  * that a further uninstall overtakes can leave the agent a member beside an
- * uninstalled row. It can't post there without an active installation, and
- * the next uninstall or reinstall of it settles the membership again.
+ * uninstalled row. It can't post there without an active installation. A
+ * reinstall settles it, and until then the pod's creator or an admin can
+ * remove the leftover member (the pod route's no-installation branch).
  */
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentProfile = require('../../models/AgentProfile');
