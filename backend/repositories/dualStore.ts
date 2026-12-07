@@ -463,8 +463,11 @@ interface DualStoreOptions {
    * With `deletes`: the unique fields a delete frees in its mark step (dual and
    * pg-read only), so a re-insert under the same key while the document is
    * marked gets no duplicate-key error. `'sentinel'` rewrites a string field to
-   * `"\0deleted:" + _id`; `'unset'` removes the field (for a partial or sparse
-   * index). The marked document already reads as absent through the helper.
+   * `"\0deleted:" + _id`; `'unset'` removes the field, and suits only a partial
+   * or sparse unique index: a plain one indexes the missing field as null, so
+   * a second marked document's mark fails on a duplicate key (the delete
+   * throws; nothing is lost). The marked document already reads as absent
+   * through the helper.
    */
   releaseKeys?: Record<string, 'sentinel' | 'unset'>;
   /**

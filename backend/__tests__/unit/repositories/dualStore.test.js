@@ -2386,13 +2386,16 @@ describe('dual-store helper (ADR-034 D3)', () => {
         const { pg, s } = dual();
         const doc = await s.create({ title: 'v1' });
         const id = String(doc._id);
+        // A pg-read read caches "nothing flagged", so only the delete's own
+        // raise keeps the next read off Postgres within the cache window.
+        process.env[ENV] = 'pg-read';
+        expect(await s.findById(doc._id)).toMatchObject({ title: 'v1' });
         // A row Mongo never wrote, above the version the delete takes (2).
         pg.rows.set(id, { row: { ...pg.live(id).row, title: 'pg-only' }, version: 7 });
         expect(await s.remove(doc._id)).toBe(true);
         expect(await Widget.findById(doc._id).lean()).toMatchObject({ pgDeleted: true, pgPending: 2 });
         expect(pg.live(id)).toMatchObject({ version: 7 });
         expect(dualStoreStats(NAME)['pg-ahead']).toBe(1);
-        process.env[ENV] = 'pg-read';
         expect(await s.findById(doc._id)).toBeNull();
         // Repair keeps the marker while the live row stands.
         expect(await s.repair({ limit: 10 })).toMatchObject({ deleted: 0, failed: 1 });
