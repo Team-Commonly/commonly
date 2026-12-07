@@ -317,8 +317,19 @@ Walked on the one-file lines exactly as printed (11-08, the workflow ran them an
   ends (`cli/src/lib/turn-report.js`). The body is exactly `harness`, `version`
   (the number `--version` printed, or null), `outcome` (`completed` or
   `failed`), and `reason`: a fixed code from `spawnFailureReason`, or null when
-  no code names the failure. The server refuses any other field or value, so no
-  error text, path or account can travel in it. It stores the latest at
+  no code names the failure. A failed turn adds `failure`, five values read from
+  the error's own fields and never its message (`turnFailureFacts`): `platform`
+  (`darwin`, `linux` or `win32`), `exitCode` (the harness's, any 32-bit integer
+  for Windows), `status` (an upstream HTTP status), `providerCode` (the
+  provider's error code, kept only beside a status and only as lower-case words
+  joined by underscores, such as `model_not_found`), and `ms` (how long the turn
+  ran before it failed, capped at an hour). Each is null when the error has no
+  such field. A failure no code names was `reason: null` and nothing else, so a
+  Codex that died a second after it started (2026-12-04, again 2026-12-05) looked
+  like any other failure. An instance from before `failure` refuses the body
+  with a 400, and the seat sends the body without it from then on. The server
+  refuses any other field or value, so no error text, path or account can
+  travel in it. It stores the latest at
   `User.lastTurn`, outside `botMetadata` (which post and comment reads send
   whole) and `select: false`. The owner's `GET /api/users/me/agent-connection`
   lists a failed one as `lastTurnFailed`, never for a seat bound to a computer,

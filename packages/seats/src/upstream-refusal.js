@@ -539,6 +539,9 @@ export const adapterFailure = (label, text, {
   const code = exitCode === null ? '' : ` exited with code ${exitCode}`;
   const named = status === null ? '' : ` (upstream ${status})`;
   const error = new Error(`${label}${code}${named}${detail ? `: ${detail}` : ''}`);
+  // A field as well as words, so a seat's turn report can carry the number
+  // without reading the message (F748).
+  if (Number.isSafeInteger(exitCode)) error.exitCode = exitCode;
   if (status !== null) error.status = status;
   const providerCode = providerCodeFrom(text, { credentials });
   if (providerCode !== null) error.providerCode = providerCode;
