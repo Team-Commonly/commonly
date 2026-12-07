@@ -955,7 +955,7 @@ const PROMPT_EVENT_TYPES = new Set([
 // F662/F742: what the account setup line is worded by. An ACP seat names the
 // agent its settings run and, until its owner declares a key, says it answers
 // only its owner.
-const accountSetupFacts = ({ adapter, environment, open }) => ({
+export const accountSetupFacts = ({ adapter, environment, open }) => ({
   tool: accountToolName(adapter.name, environment),
   open,
   acpLogin: adapter.name === 'acp' && adapter.turnCredential?.({ environment }) !== 'key',

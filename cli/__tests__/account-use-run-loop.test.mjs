@@ -32,7 +32,7 @@ await jest.unstable_mockModule('../src/lib/pod-focus.js', () => ({
 }));
 
 const { createClient } = await import('../src/lib/api.js');
-const { performRun } = await import('../src/commands/agent.js');
+const { accountSetupFacts, performRun } = await import('../src/commands/agent.js');
 const stubAdapter = (await import('../src/lib/adapters/stub.js')).default;
 const { commonlyMcpServer } = await import('../src/lib/default-environment.js');
 const { codexTurnCredential } = await import('../src/lib/adapters/codex.js');
@@ -1092,6 +1092,16 @@ describe('an ACP seat (F742)', () => {
     expect(out.spawn).toHaveBeenCalledTimes(1);
     expect(String(out.spawn.mock.calls[0][0])).toContain('[You run on your owner sam\'s own Gemini CLI login, which is theirs alone, '
       + 'so you act only on sam\'s requests.');
+  });
+
+  test('its setup line says it answers only its owner until its settings declare a key', () => {
+    const facts = (adapter, acp) => accountSetupFacts({ adapter, environment: acpSeat(acp), open: false });
+    expect(facts(acpAdapter, { command: GEMINI })).toEqual({ tool: 'Gemini CLI', open: false, acpLogin: true });
+    expect(facts(acpAdapter, { command: ['agy', 'acp'], credential: 'key' }))
+      .toEqual({ tool: 'Antigravity', open: false, acpLogin: false });
+    expect(facts({ name: 'claude' }, { command: GEMINI })).toEqual({ tool: 'Claude Code', open: false, acpLogin: false });
+    expect(accountSetupFacts({ adapter: acpAdapter, environment: null, open: true }))
+      .toEqual({ tool: 'ACP agent', open: true, acpLogin: true });
   });
 
   test('an ask from another owner\'s agent is answered with the refusal, naming its agent', async () => {
