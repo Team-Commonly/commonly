@@ -53,6 +53,9 @@ const installKey = (
   return { agentName, instanceId: String(declared.instanceId || agent?.botMetadata?.instanceId || 'default') };
 };
 
+// Agent identities compare without case, as the other installation reads do.
+const IDENTITY_COLLATION = { locale: 'en', strength: 2 };
+
 const peopleAmong = async (ids: string[]): Promise<Set<string>> => {
   const wanted = [...new Set(ids.filter(Boolean))];
   if (!wanted.length) return new Set();
@@ -84,9 +87,11 @@ export const resolveAgentOwnersOrThrow = async (input: OwnerLookup): Promise<Age
   }
   const key = installKey(agent, { agentName: input.agentName, instanceId: input.instanceId });
   if (!podId || !key) return { ...NOBODY };
+  // Without case: an asker's instance reaches here lowercased, and a legacy
+  // installation can be stored mixed case ('ReviewSeat').
   const installation = await AgentInstallation.findOne({
     podId, agentName: key.agentName, instanceId: key.instanceId, status: LIVE_INSTALL,
-  }).select('installedBy').lean() as { installedBy?: unknown } | null;
+  }).collation(IDENTITY_COLLATION).select('installedBy').lean() as { installedBy?: unknown } | null;
   const installedBy = idOf(installation?.installedBy);
   const ownerUserId = idOf(agent?.botMetadata?.ownerUserId);
   const agentId = idOf(agent?._id);

@@ -297,36 +297,49 @@ const resolveWorkAgent = async (
   if (!target?.agentName) {
     throw new DecisionRequestError(`No agent in this pod answers to @${handle}`, 400, 'work_agent_not_found');
   }
+  // The instance stays as stored: the owner lookup reads the installation by
+  // it exactly, and a legacy one can be mixed case ('ReviewSeat').
   return {
     agentName: String(target.agentName).toLowerCase(),
-    instanceId: String(target.instanceId || 'default').toLowerCase(),
+    instanceId: String(target.instanceId || 'default'),
   };
 };
+
+// Agent identities compare without case, as the installation reads do.
+const IDENTITY_COLLATION = { locale: 'en', strength: 2 };
 
 /**
  * The identity of the agent a card's `workOf` names, for its `ownerUserId`:
  * the pod's agent member on that install, else the identity its name and
- * instance make. Undefined when neither exists; its installer still counts.
+ * instance make, if that bot's own record names this agent. Undefined when
+ * neither exists; its installer still counts.
  */
 const workAgentIdentity = async (
   pod: { members?: unknown[] } | null,
   reviewed: { agentName: string; instanceId: string },
 ): Promise<Record<string, unknown> | undefined> => {
   const fields = '_id username isBot botMetadata';
+  const names = AgentIdentityService.identityNames(reviewed.agentName);
+  const instance = reviewed.instanceId.toLowerCase();
   const inPod = await User.findOne({
     _id: { $in: pod?.members || [] },
     isBot: true,
-    'botMetadata.agentName': { $in: AgentIdentityService.identityNames(reviewed.agentName) },
-    'botMetadata.instanceId': { $in: reviewed.instanceId === 'default' ? ['default', null] : [reviewed.instanceId] },
-  }).select(fields).lean();
+    'botMetadata.agentName': { $in: names },
+    'botMetadata.instanceId': { $in: instance === 'default' ? ['default', null] : [reviewed.instanceId] },
+  }).collation(IDENTITY_COLLATION).select(fields).lean();
   if (inPod) return inPod;
   const named = await User.findOne({
     username: AgentIdentityService.buildAgentUsername(
       AgentIdentityService.resolveAgentType(reviewed.agentName), reviewed.instanceId,
     ),
     isBot: true,
-  }).select(fields).lean();
-  return named || undefined;
+  }).select(fields).lean() as { botMetadata?: { agentName?: unknown; instanceId?: unknown } } | null;
+  // The canonical username can belong to a sibling agent of the same type, so
+  // its owner counts only when the bot's record names this agent and instance.
+  const meta = named?.botMetadata;
+  const namesIt = names.includes(String(meta?.agentName || '').toLowerCase())
+    && String(meta?.instanceId || 'default').toLowerCase() === instance;
+  return named && namesIt ? named as Record<string, unknown> : undefined;
 };
 
 export const requestDecision = async (input: RequestDecisionOptions): Promise<Record<string, unknown>> => {
@@ -371,7 +384,8 @@ export const requestDecision = async (input: RequestDecisionOptions): Promise<Re
   const workAgent = await resolveWorkAgent(podId, input.workOf, input.independentReview);
   const independentReview = input.independentReview === true || Boolean(workAgent);
   // The agent whose work the card signs off: the one workOf names, else the asker.
-  const reviewed = workAgent && !(workAgent.agentName === agentName && workAgent.instanceId === instanceId)
+  // `instanceId` is lowercased above and the work agent's keeps its stored case.
+  const reviewed = workAgent && !(workAgent.agentName === agentName && workAgent.instanceId.toLowerCase() === instanceId)
     ? workAgent
     : null;
 

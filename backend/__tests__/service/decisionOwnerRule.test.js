@@ -41,6 +41,7 @@ const AttentionItem = require('../../models/AttentionItem');
 const AgentEvent = require('../../models/AgentEvent');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentMessageService = require('../../services/agentMessageService');
+const AgentIdentityService = require('../../services/agentIdentityService');
 const PGMessage = require('../../models/pg/Message');
 const PGPod = require('../../models/pg/Pod');
 const decisions = require('../../services/decisionRequestService');
@@ -90,18 +91,18 @@ describe('nobody approves their own agent\'s work (F655)', () => {
     return User.create({ username: `${name}-${seq}`, email: `${name}-${seq}@example.com`, password: 'unused' });
   };
   const jwtFor = (user) => jwt.sign({ id: String(user._id) }, process.env.JWT_SECRET);
-  const agent = async (name, { ownerUserId } = {}) => {
+  const agent = async (name, { ownerUserId, instanceId = 'default', username, metaName = name } = {}) => {
     seq += 1;
     const raw = `cm_agent_${String(seq).padStart(4, '0')}${'e'.repeat(60)}`;
     const bot = await User.create({
-      username: `bot${seq}${name}`, email: `bot${seq}${name}@agents.example.com`, password: 'unused', isBot: true,
-      botMetadata: { agentName: name, instanceId: 'default', ...(ownerUserId ? { ownerUserId: String(ownerUserId) } : {}) },
+      username: username || `bot${seq}${name}`, email: `bot${seq}${name}@agents.example.com`, password: 'unused', isBot: true,
+      botMetadata: { agentName: metaName, instanceId, ...(ownerUserId ? { ownerUserId: String(ownerUserId) } : {}) },
       agentRuntimeTokens: [{ tokenHash: hash(raw), label: 'test', createdAt: new Date() }],
     });
     return { bot, raw };
   };
-  const install = (name, pod, installedBy) => AgentInstallation.create({
-    agentName: name, instanceId: 'default', podId: pod._id, installedBy, version: '1.0.0', status: 'active',
+  const install = (name, pod, installedBy, instanceId = 'default') => AgentInstallation.create({
+    agentName: name, instanceId, podId: pod._id, installedBy, version: '1.0.0', status: 'active',
   });
 
   /** alice installed claude; bob and carol are teammates. */
@@ -365,9 +366,87 @@ describe('nobody approves their own agent\'s work (F655)', () => {
     const codexIn = async (pod, installedBy, opts = {}) => {
       const codex = await agent('codex', opts);
       await Pod.updateOne({ _id: pod._id }, { $push: { members: codex.bot._id } });
+      await install('codex', pod, installedBy, opts.instanceId);
+      return codex;
+    };
+    /** codex installed by `installedBy` but not among the pod's members, at its canonical username. */
+    const codexOutside = async (pod, installedBy, opts = {}) => {
+      const username = AgentIdentityService.buildAgentUsername(AgentIdentityService.resolveAgentType('codex'), 'default');
+      const codex = await agent('codex', { ...opts, username });
       await install('codex', pod, installedBy);
       return codex;
     };
+
+    test('a work agent on a legacy mixed-case instance: its installer and its owner are still refused', async () => {
+      const dave = await person('dave');
+      const { alice, bob, claude, pod } = await teamPod();
+      await Pod.updateOne({ _id: pod._id }, { $push: { members: dave._id } });
+      const codex = await codexIn(pod, bob._id, { instanceId: 'ReviewSeat' });
+      // Its own record spells the instance in lower case, and names its owner.
+      await User.updateOne({ _id: codex.bot._id }, {
+        $set: { 'botMetadata.instanceId': 'reviewseat', 'botMetadata.ownerUserId': String(dave._id) },
+      });
+      const asked = await ask(claude, pod, { workOf: '@codex-reviewseat' });
+      expect(asked.status).toBe(201);
+      const card = await DecisionRequest.findById(asked.body.decisionId).lean();
+      expect(card.owners).toMatchObject({ agentName: 'codex', instanceId: 'ReviewSeat' });
+      expect(String(card.owners.installedBy)).toBe(String(bob._id));
+      expect(String(card.owners.ownerUserId)).toBe(String(dave._id));
+      for (const owner of [bob, dave]) {
+        // eslint-disable-next-line no-await-in-loop
+        expect((await choose(owner, asked.body.decisionId)).body.code).toBe('owner_cannot_rule');
+      }
+      expect((await choose(alice, asked.body.decisionId)).status).toBe(200);
+    });
+
+    test('an asker on a mixed-case instance naming itself is the asker: its own installer is refused', async () => {
+      const alice = await person('alice');
+      const bob = await person('bob');
+      const claude = await agent('claude', { instanceId: 'MySeat' });
+      await User.updateOne({ _id: claude.bot._id }, { $set: { agentRuntimeTokens: [] } });
+      const pod = await Pod.create({
+        name: `Team ${seq}`, type: 'team', createdBy: alice._id, members: [alice._id, bob._id, claude.bot._id],
+      });
+      // A legacy mixed-case install signs in with its own installation token.
+      const raw = `cm_agent_${'f'.repeat(64)}`;
+      await AgentInstallation.create({
+        agentName: 'claude', instanceId: 'MySeat', podId: pod._id, installedBy: alice._id, version: '1.0.0',
+        status: 'active', runtimeTokens: [{ tokenHash: hash(raw), label: 'legacy', createdAt: new Date() }],
+      });
+      const asked = await ask({ raw }, pod, { workOf: '@claude-myseat' });
+      expect(asked.status).toBe(201);
+      const card = await DecisionRequest.findById(asked.body.decisionId).lean();
+      expect(String(card.owners.installedBy)).toBe(String(alice._id));
+      expect(card.owners.agentName).toBeUndefined();
+      expect((await choose(alice, asked.body.decisionId)).body.code).toBe('owner_cannot_rule');
+      expect((await choose(bob, asked.body.decisionId)).status).toBe(200);
+    });
+
+    test("a work agent outside the pod's members: its identity's owner gets no row and can't rule", async () => {
+      const dave = await person('dave');
+      const { alice, bob, carol, claude, pod } = await teamPod();
+      await Pod.updateOne({ _id: pod._id }, { $push: { members: dave._id } });
+      await codexOutside(pod, bob._id, { ownerUserId: dave._id });
+      const asked = await ask(claude, pod, { workOf: '@codex' });
+      expect(asked.status).toBe(201);
+      expect(await rowsFor(asked.body.decisionId)).toEqual(sorted(alice, carol));
+      expect((await choose(dave, asked.body.decisionId)).body.code).toBe('owner_cannot_rule');
+      expect((await choose(carol, asked.body.decisionId)).status).toBe(200);
+    });
+
+    test("the canonical username's bot counts only when its record names the work agent", async () => {
+      const erin = await person('erin');
+      const { bob, claude, pod } = await teamPod();
+      await Pod.updateOne({ _id: pod._id }, { $push: { members: erin._id } });
+      // A sibling's bot holds codex's canonical username: its owner isn't codex's.
+      await codexOutside(pod, bob._id, { ownerUserId: erin._id, metaName: 'sibling-agent' });
+      const asked = await ask(claude, pod, { workOf: '@codex' });
+      expect(asked.status).toBe(201);
+      const card = await DecisionRequest.findById(asked.body.decisionId).lean();
+      expect(card.owners.ownerUserId == null).toBe(true);
+      expect((await choose(bob, asked.body.decisionId)).body.code).toBe('owner_cannot_rule');
+      expect((await choose(erin, asked.body.decisionId)).status).toBe(200);
+    });
 
     test("refuses the owner of the agent whose work it is, and the asker's owner rules", async () => {
       const { alice, bob, carol, claude, pod } = await teamPod();
@@ -417,6 +496,10 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       const refused = await closeCard(alice, asked.body.decisionId);
       expect(refused.status).toBe(403);
       expect(refused.body.code).toBe('not_agent_owner');
+      // The refused close changed nothing: still pending, with no ruling.
+      const untouched = await DecisionRequest.findById(asked.body.decisionId).lean();
+      expect(untouched.status).toBe('pending');
+      expect(untouched.ruling).toBeUndefined();
       expect((await closeCard(bob, asked.body.decisionId)).status).toBe(200);
       expect((await DecisionRequest.findById(asked.body.decisionId).lean()).status).toBe('closed');
     });
