@@ -197,11 +197,17 @@ What happens to the terminal run depends on whether the daemon shares its
 - **Same `$HOME`** (one person on one Mac, the usual case). The seat reuses
   the terminal run's token record, `~/.commonly/tokens/<key>.json`, so there
   is no new key and no 401. Before F706 both processes polled with that one
-  key and split the agent's messages between them. Now the daemon writes
-  `~/.commonly/daemon/seats/<key>.started` (an ISO time) right after every
-  seat start, in `startChild`, so a start that fails writes none. A foreground `agent run` that began earlier checks it
-  every 5 seconds. When it finds a newer start, it prints one line and stops
-  after its current turn, the same way ctrl+c does.
+  key and split the agent's messages between them. Now the seat's own
+  `agent run` writes `~/.commonly/daemon/seats/<key>.started` once it is
+  listening: past every start check, with its poll loop up
+  (`armForegroundHandoff`). The mark is JSON naming the time, the server
+  URL, the agent and the instance. A seat that spawns and then exits at a
+  start check writes none, so the terminal run keeps serving. A foreground
+  `agent run` that began earlier checks the mark every 5 seconds. When it
+  finds a newer one for its own server, agent and instance, it prints one
+  line and stops after its current turn, the same way ctrl+c does. A mark
+  for another server under the same record name (a name reused after
+  `detach --force`) is ignored.
 - **Another `$HOME`.** The daemon has no record, so its mint rotates the key.
   The terminal run's polls get 401s, and it stops after three refusals.
 

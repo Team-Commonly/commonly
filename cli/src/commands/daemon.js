@@ -46,7 +46,6 @@ import {
 } from '../lib/daemon-service.js';
 
 import { daemonLogsDir, daemonSeatLogPath, readLogTail } from '../lib/daemon-logs.js';
-import { markSeatStarted } from '../lib/seat-handoff.js';
 import { watchWindowsLauncher } from '../lib/daemon-service-windows.js';
 import {
   DAEMON_LOCK_EXIT, acquireDaemonLock, daemonLockPath, daemonLockWaitMs,
@@ -878,7 +877,6 @@ Examples:
           },
           loadToken: loadAgentToken,
           saveToken: saveAgentToken,
-          markStarted: (recordKey) => markSeatStarted(recordKey),
           saveWorkSharing,
           clearWorkSharing,
           readListedWorkSharing: listedWorkSharing,

@@ -4,10 +4,15 @@
 // record, so nothing tells the foreground to stop, and the two split the
 // agent's messages between them.
 //
-// The daemon stamps a mark each time it starts a seat. A foreground run that
-// sees a mark newer than its own start stops after its current turn. A run
-// started after the seat is left alone, as before. The mark holds the time as
-// text, so it doesn't depend on a filesystem's mtime.
+// The daemon's seat stamps a mark once it is listening: its run has passed
+// every start check and its poll loop is up. A seat that spawns and then exits
+// at a check writes nothing, so a working foreground run is never stopped for a
+// seat that isn't serving (CodeRabbit on #4472). A foreground run that sees a
+// mark newer than its own start, for the same server and agent, stops after its
+// current turn. A run started after the seat is left alone, as before. The
+// mark holds its time as text, so it doesn't depend on a filesystem's mtime,
+// and names the server and agent, so a record name reused for an agent on
+// another server never stops this one.
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -20,19 +25,39 @@ export const seatMarkPath = (recordKey, home = homedir()) => {
   return join(seatMarksDir(home), `${safeKey}.started`);
 };
 
-/** The daemon, just before it starts the seat for `recordKey`. */
-export const markSeatStarted = (recordKey, { home = homedir(), now = Date.now() } = {}) => {
+// The server and agent a run serves, compared the way the record is: a URL
+// with or without its trailing slash, names in any case, no instance as
+// 'default'.
+const seatIdentity = (identity = {}) => ({
+  instanceUrl: String(identity.instanceUrl || '').trim().replace(/\/+$/, '').toLowerCase(),
+  agentName: String(identity.agentName || '').trim().toLowerCase(),
+  instanceId: String(identity.instanceId || '').trim().toLowerCase() || 'default',
+});
+
+/** A daemon seat for `recordKey`, once its run is listening for `identity`. */
+export const markSeatStarted = (recordKey, { identity, home = homedir(), now = Date.now() } = {}) => {
   mkdirSync(seatMarksDir(home), { recursive: true, mode: 0o700 });
   const path = seatMarkPath(recordKey, home);
-  writeFileSync(path, `${new Date(now).toISOString()}\n`, { encoding: 'utf8', mode: 0o600 });
+  const mark = { startedAt: new Date(now).toISOString(), ...seatIdentity(identity) };
+  writeFileSync(path, `${JSON.stringify(mark)}\n`, { encoding: 'utf8', mode: 0o600 });
   chmodSync(path, 0o600);
 };
 
-/** Whether the daemon started a seat for `recordKey` after `since` (ms). */
-export const seatStartedSince = (recordKey, since, { home = homedir() } = {}) => {
+/**
+ * Whether a daemon seat for `recordKey` started listening after `since` (ms),
+ * serving the same server and agent as `identity`. A mark that names nothing,
+ * or another server or agent, counts as none.
+ */
+export const seatStartedSince = (recordKey, since, { identity, home = homedir() } = {}) => {
   try {
-    const at = Date.parse(readFileSync(seatMarkPath(recordKey, home), 'utf8').trim());
-    return Number.isFinite(at) && at > since;
+    const mark = JSON.parse(readFileSync(seatMarkPath(recordKey, home), 'utf8'));
+    const at = Date.parse(mark?.startedAt);
+    if (!Number.isFinite(at) || at <= since) return false;
+    const want = seatIdentity(identity);
+    if (!want.instanceUrl || !want.agentName) return false;
+    const got = seatIdentity(mark);
+    return got.instanceUrl === want.instanceUrl && got.agentName === want.agentName
+      && got.instanceId === want.instanceId;
   } catch {
     return false;
   }
@@ -44,12 +69,12 @@ export const seatStartedSince = (recordKey, since, { home = homedir() } = {}) =>
  * function that stops the check. The timer never holds the process open.
  */
 export const watchForDaemonSeat = ({
-  recordKey, startedAt, onTaken, intervalMs = 5000, home = homedir(),
+  recordKey, identity, startedAt, onTaken, intervalMs = 5000, home = homedir(),
   setIntervalFn = setInterval, clearIntervalFn = clearInterval,
 }) => {
   let done = false;
   const timer = setIntervalFn(() => {
-    if (done || !seatStartedSince(recordKey, startedAt, { home })) return;
+    if (done || !seatStartedSince(recordKey, startedAt, { identity, home })) return;
     done = true;
     clearIntervalFn(timer);
     onTaken();
@@ -62,17 +87,28 @@ export const watchForDaemonSeat = ({
 };
 
 /**
- * What `agent run` arms once its loop is up. A seat the daemon started
- * (`COMMONLY_MANAGED_RUNNER=1`) never watches: it is the seat. A foreground
- * run prints one line and stops after its turn, as on ctrl+c. Returns the
- * watch's stop function, or null when nothing was armed.
+ * What `agent run` does once its loop is up, after every start check. A seat
+ * the daemon started (`COMMONLY_MANAGED_RUNNER=1`) is the replacement: it
+ * marks that it is listening, and never watches. A mark that can't be written
+ * is logged and the seat keeps running. A foreground run watches for that
+ * mark, then prints one line and stops after its turn, as on ctrl+c. Returns
+ * the watch's stop function, or null when nothing was armed.
  */
 export const armForegroundHandoff = ({
-  env = process.env, recordKey, startedAt, log, stop, watch = watchForDaemonSeat, ...rest
+  env = process.env, recordKey, identity, startedAt, log, stop,
+  watch = watchForDaemonSeat, mark = markSeatStarted, ...rest
 }) => {
-  if (env.COMMONLY_MANAGED_RUNNER === '1') return null;
+  if (env.COMMONLY_MANAGED_RUNNER === '1') {
+    try {
+      mark(recordKey, { identity, ...(rest.home ? { home: rest.home } : {}) });
+    } catch (error) {
+      log(`could not mark this seat as listening: ${error.message}`);
+    }
+    return null;
+  }
   return watch({
     recordKey,
+    identity,
     startedAt,
     onTaken: () => {
       log(takenByDaemonLine());

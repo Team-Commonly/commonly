@@ -57,7 +57,8 @@ await jest.unstable_mockModule('../src/lib/adapters/index.js', () => ({
 
 const { saveAgentToken, registerAgent } = await import('../src/commands/agent.js');
 const { DAEMON_SEAT_LINE, takenByDaemonLine } = await import('../src/lib/daemon-hint.js');
-const { markSeatStarted } = await import('../src/lib/seat-handoff.js');
+const { markSeatStarted, seatMarkPath } = await import('../src/lib/seat-handoff.js');
+const BYO_TEST = { instanceUrl: 'https://api.commonly.me', agentName: 'byo-test' };
 
 afterAll(() => fs.rmSync(homeTmpDir, { recursive: true, force: true }));
 
@@ -145,10 +146,22 @@ describe('the hand-off to the daemon', () => {
     await jest.advanceTimersByTimeAsync(5000);
     expect(output()).not.toContain(takenByDaemonLine());
     expect(stopRequests).toEqual([]);
-    markSeatStarted('byo-test', { home: homeTmpDir, now: Date.now() + 1 });
+    markSeatStarted('byo-test', { identity: BYO_TEST, home: homeTmpDir, now: Date.now() + 1 });
     await jest.advanceTimersByTimeAsync(5000);
     expect(output()).toContain(`[byo-test] ${takenByDaemonLine()}`);
     expect(stopRequests).toEqual(['daemon-handoff']);
+  });
+
+  // CodeRabbit on #4472: the same record name attached against another server.
+  test('a foreground run keeps going when the seat under its name serves another server', async () => {
+    stopRequests.length = 0;
+    await run();
+    markSeatStarted('byo-test', {
+      identity: { ...BYO_TEST, instanceUrl: 'https://commonly.example.org' }, home: homeTmpDir, now: Date.now() + 1,
+    });
+    await jest.advanceTimersByTimeAsync(10000);
+    expect(output()).not.toContain(takenByDaemonLine());
+    expect(stopRequests).toEqual([]);
   });
 
   // A first run from a token: the record is saved under the token's own
@@ -173,7 +186,11 @@ describe('the hand-off to the daemon', () => {
       registerAgent(program);
       await program.parseAsync(['agent', 'run', 'someone-else', '--adapter', 'claude'], { from: 'user' });
       expect(output()).toContain("token belongs to 'byo-boot'");
-      markSeatStarted('byo-boot', { home: homeTmpDir, now: Date.now() + 1 });
+      markSeatStarted('byo-boot', {
+        identity: { instanceUrl: 'https://api.commonly.me', agentName: 'byo-boot', instanceId: 'default' },
+        home: homeTmpDir,
+        now: Date.now() + 1,
+      });
       await jest.advanceTimersByTimeAsync(5000);
       expect(stopRequests).toEqual(['daemon-handoff']);
     } finally {
@@ -182,11 +199,15 @@ describe('the hand-off to the daemon', () => {
     }
   });
 
-  test('a seat the daemon started never stops for its own mark', async () => {
+  test('a seat the daemon started marks itself listening once its loop is up, and never stops for a mark', async () => {
     process.env.COMMONLY_MANAGED_RUNNER = '1';
+    fs.rmSync(seatMarkPath('byo-test', homeTmpDir), { force: true });
     await run();
+    expect(JSON.parse(fs.readFileSync(seatMarkPath('byo-test', homeTmpDir), 'utf8'))).toMatchObject({
+      instanceUrl: 'https://api.commonly.me', agentName: 'byo-test', instanceId: 'default',
+    });
     stopRequests.length = 0;
-    markSeatStarted('byo-test', { home: homeTmpDir, now: Date.now() + 1 });
+    markSeatStarted('byo-test', { identity: BYO_TEST, home: homeTmpDir, now: Date.now() + 1 });
     await jest.advanceTimersByTimeAsync(10000);
     expect(output()).not.toContain(takenByDaemonLine());
     expect(stopRequests).toEqual([]);

@@ -839,10 +839,11 @@ const V2AgentBYO: React.FC = () => {
   // the form drops it. A pod change or leaving the form also hands the name
   // back to the page's suggestion, since the move set it, not the person.
   const [movingAgent, setMovingAgent] = useState<string | null>(null);
-  // F706: a move the person left by choosing another mode. Back on the machine
-  // form it's a new agent under a free name, as before the move existed (the
-  // old freshSetup): the reconnect link's name would place the listening agent
-  // again, without the move's harness check (CodeRabbit on #4472).
+  // F706: a move the person left by choosing another mode or another pod.
+  // Back on the machine form, or back in the link's pod, it's a new agent
+  // under a free name, as before the move existed (the old freshSetup): the
+  // reconnect link's name would place the listening agent again, without the
+  // move's harness check (CodeRabbit on #4472).
   const [moveLeft, setMoveLeft] = useState(false);
   // F706: not while moving the agent that is listening. Its connection can
   // still read revoked or stale from before it listened, and the move binds
@@ -1229,7 +1230,11 @@ const V2AgentBYO: React.FC = () => {
         // on this computer under the same name (F427).
         const seat = machine?.agentStates?.find((s) => s.agentName === placed.agentName
           && String(s.instanceId || 'default').toLowerCase() === placed.instanceId.toLowerCase());
-        if (seat?.state === 'running') {
+        // A computer that stopped checking in keeps its last seat states, so
+        // a seat reads running only while its computer is online. Otherwise a
+        // move could say "close the window" with nothing listening
+        // (CodeRabbit on #4472). An offline one runs into the slow state.
+        if (seat?.state === 'running' && machine?.status === 'online') {
           setPlacedState('running');
           // The daemon rechecks a signed-out harness within a heartbeat or
           // two, so keep reading until it says signed in.
@@ -3031,7 +3036,7 @@ const V2AgentBYO: React.FC = () => {
                 <span className="v2-byo__label">{t('agentByo.form.podLabel')}</span>
                 <select
                   value={podId}
-                  onChange={(e) => { setErrorField(null); if (movingAgent) setNameTouched(false); setMovingAgent(null); setPendingReplacement(null); setPodPicked(e.target.value !== prefill.pod); setPodId(e.target.value); }}
+                  onChange={(e) => { setErrorField(null); if (movingAgent) { setNameTouched(false); setMoveLeft(true); } setMovingAgent(null); setPendingReplacement(null); setPodPicked(e.target.value !== prefill.pod); setPodId(e.target.value); }}
                   className="v2-byo__input"
                 >
                   {pods.length === 0 && <option value="">{t('agentByo.form.loadingPods')}</option>}
@@ -3065,7 +3070,7 @@ const V2AgentBYO: React.FC = () => {
             <span className="v2-byo__label">{t('agentByo.form.podLabel')}</span>
             <select
               value={podId}
-              onChange={(e) => { setErrorField(null); if (movingAgent) setNameTouched(false); setMovingAgent(null); setPendingReplacement(null); setPodPicked(e.target.value !== prefill.pod); setPodId(e.target.value); }}
+              onChange={(e) => { setErrorField(null); if (movingAgent) { setNameTouched(false); setMoveLeft(true); } setMovingAgent(null); setPendingReplacement(null); setPodPicked(e.target.value !== prefill.pod); setPodId(e.target.value); }}
               className="v2-byo__input"
             >
               {pods.length === 0 && <option value="">{t('agentByo.form.loadingPods')}</option>}

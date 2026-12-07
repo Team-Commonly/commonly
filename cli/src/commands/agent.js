@@ -7127,10 +7127,13 @@ Docs:
       // F706: "On my computer" places this same agent on this computer's
       // daemon. On the same HOME its seat shares this run's token, so nothing
       // else stops this run, and the two would split the agent's messages.
-      // A seat started after this run began takes over; this run finishes its
-      // turn and stops, as on ctrl+c. A run the daemon started never watches.
+      // Here, past every start check with its loop up, a run the daemon
+      // started marks that it is listening. A foreground run that began before
+      // that mark, for the same server and agent, finishes its turn and stops,
+      // as on ctrl+c.
       armForegroundHandoff({
         recordKey: handoffKey,
+        identity: { instanceUrl: record.instanceUrl, agentName: record.agentName, instanceId: record.instanceId },
         startedAt: runStartedAt,
         log: (line) => console.log(`\n${stamp()} [${name}] ${line}`),
         stop: () => seatStop.requestStop('daemon-handoff'),

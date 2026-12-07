@@ -1,10 +1,12 @@
 /**
  * F706: on the same HOME, the daemon's seat and a foreground run share one
- * token record. The daemon's mark tells a foreground run that started earlier
- * to stop; a run that started after the seat is left alone.
+ * token record. The seat marks that it is listening once its run is past its
+ * start checks, and that mark tells a foreground run of the same server and
+ * agent that started earlier to stop; a run that started after the seat is
+ * left alone.
  */
 import { jest } from '@jest/globals';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -18,32 +20,58 @@ let home;
 beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'seat-handoff-')); });
 afterEach(() => { rmSync(home, { recursive: true, force: true }); });
 
+const ID = { instanceUrl: 'https://api.commonly.me', agentName: 'scout', instanceId: 'default' };
+
 test('a seat started after the run counts; one started before it, or none, does not', () => {
-  expect(seatStartedSince('scout', 1_000, { home })).toBe(false);
-  markSeatStarted('scout', { home, now: 2_000 });
-  expect(seatStartedSince('scout', 1_000, { home })).toBe(true);
-  expect(seatStartedSince('scout', 2_000, { home })).toBe(false);
-  expect(seatStartedSince('scout', 3_000, { home })).toBe(false);
+  expect(seatStartedSince('scout', 1_000, { identity: ID, home })).toBe(false);
+  markSeatStarted('scout', { identity: ID, home, now: 2_000 });
+  expect(seatStartedSince('scout', 1_000, { identity: ID, home })).toBe(true);
+  expect(seatStartedSince('scout', 2_000, { identity: ID, home })).toBe(false);
+  expect(seatStartedSince('scout', 3_000, { identity: ID, home })).toBe(false);
   // Another agent's seat is not this one's.
-  expect(seatStartedSince('forge', 1_000, { home })).toBe(false);
+  expect(seatStartedSince('forge', 1_000, { identity: ID, home })).toBe(false);
 });
 
-test('each instance has its own mark, and the mark is private', () => {
-  markSeatStarted('scout@laptop', { home, now: 2_000 });
-  expect(seatStartedSince('scout@laptop', 1_000, { home })).toBe(true);
-  expect(seatStartedSince('scout', 1_000, { home })).toBe(false);
-  expect(readFileSync(seatMarkPath('scout@laptop', home), 'utf8').trim()).toBe(new Date(2_000).toISOString());
+test('each instance has its own mark, and the mark is private and names its server and agent', () => {
+  const laptop = { ...ID, instanceId: 'laptop' };
+  markSeatStarted('scout@laptop', { identity: laptop, home, now: 2_000 });
+  expect(seatStartedSince('scout@laptop', 1_000, { identity: laptop, home })).toBe(true);
+  expect(seatStartedSince('scout', 1_000, { identity: ID, home })).toBe(false);
+  expect(JSON.parse(readFileSync(seatMarkPath('scout@laptop', home), 'utf8'))).toEqual({
+    startedAt: new Date(2_000).toISOString(), instanceUrl: 'https://api.commonly.me', agentName: 'scout', instanceId: 'laptop',
+  });
   if (process.platform !== 'win32') expect(statSync(seatMarkPath('scout@laptop', home)).mode & 0o777).toBe(0o600);
+});
+
+// CodeRabbit on #4472: `detach scout --force` removes only local files, so a
+// run of scout against server A keeps going, and scout attached against server
+// B reuses the record name. B's seat must not stop A's run.
+test('a mark for another server, agent or instance under the same record name counts as none', () => {
+  markSeatStarted('scout', { identity: { ...ID, instanceUrl: 'https://commonly.example.org' }, home, now: 2_000 });
+  expect(seatStartedSince('scout', 1_000, { identity: ID, home })).toBe(false);
+  markSeatStarted('scout', { identity: { ...ID, agentName: 'scout-two' }, home, now: 2_000 });
+  expect(seatStartedSince('scout', 1_000, { identity: ID, home })).toBe(false);
+  markSeatStarted('scout', { identity: { ...ID, instanceId: 'laptop' }, home, now: 2_000 });
+  expect(seatStartedSince('scout', 1_000, { identity: ID, home })).toBe(false);
+  // The same server and agent, spelled as the record may spell them, count.
+  markSeatStarted('scout', {
+    identity: { instanceUrl: 'https://API.commonly.me/', agentName: 'Scout', instanceId: undefined }, home, now: 2_000,
+  });
+  expect(seatStartedSince('scout', 1_000, { identity: ID, home })).toBe(true);
+  // A run that can't name its own server and agent never stops for a mark.
+  expect(seatStartedSince('scout', 1_000, { identity: {}, home })).toBe(false);
 });
 
 test('a name with a path in it stays inside the marks folder', () => {
   expect(seatMarkPath('../../etc/x', home)).toBe(join(home, '.commonly', 'daemon', 'seats', '.._.._etc_x.started'));
 });
 
-test('a mark that is not a time counts as none', () => {
-  markSeatStarted('scout', { home, now: 2_000 });
+test('a mark that is not one, or names no server and agent, counts as none', () => {
+  markSeatStarted('scout', { identity: ID, home, now: 2_000 });
   writeFileSync(seatMarkPath('scout', home), 'not a time');
-  expect(seatStartedSince('scout', 1_000, { home })).toBe(false);
+  expect(seatStartedSince('scout', 1_000, { identity: ID, home })).toBe(false);
+  writeFileSync(seatMarkPath('scout', home), `${new Date(2_000).toISOString()}\n`);
+  expect(seatStartedSince('scout', 1_000, { identity: ID, home })).toBe(false);
 });
 
 test('the watch calls back once when the daemon takes the agent, then stops checking', () => {
@@ -51,13 +79,13 @@ test('the watch calls back once when the daemon takes the agent, then stops chec
   const cleared = [];
   const onTaken = jest.fn();
   watchForDaemonSeat({
-    recordKey: 'scout', startedAt: 1_000, onTaken, home,
+    recordKey: 'scout', identity: ID, startedAt: 1_000, onTaken, home,
     setIntervalFn: (fn) => { tick = fn; return { unref() {} }; },
     clearIntervalFn: (timer) => cleared.push(timer),
   });
   tick();
   expect(onTaken).not.toHaveBeenCalled();
-  markSeatStarted('scout', { home, now: 2_000 });
+  markSeatStarted('scout', { identity: ID, home, now: 2_000 });
   tick();
   tick();
   expect(onTaken).toHaveBeenCalledTimes(1);
@@ -68,19 +96,19 @@ test('a stopped watch never calls back', () => {
   let tick = () => {};
   const onTaken = jest.fn();
   const stop = watchForDaemonSeat({
-    recordKey: 'scout', startedAt: 1_000, onTaken, home,
+    recordKey: 'scout', identity: ID, startedAt: 1_000, onTaken, home,
     setIntervalFn: (fn) => { tick = fn; return {}; },
     clearIntervalFn: () => {},
   });
   stop();
-  markSeatStarted('scout', { home, now: 2_000 });
+  markSeatStarted('scout', { identity: ID, home, now: 2_000 });
   tick();
   expect(onTaken).not.toHaveBeenCalled();
 });
 
 // A seat with a saved record and nothing else to check, as the supervisor
 // tests set one up. Every side effect is injected.
-const supervisorFor = ({ markStarted, log = () => {}, timers = [], spawnThrows = false }) => {
+const supervisorFor = ({ log = () => {}, timers = [], spawnThrows = false }) => {
   const children = [];
   const order = [];
   const supervisor = createDaemonSupervisor({
@@ -99,7 +127,6 @@ const supervisorFor = ({ markStarted, log = () => {}, timers = [], spawnThrows =
       children.push(child);
       return child;
     }),
-    markStarted: (key) => { order.push(`mark ${key}`); markStarted(key); },
     loadToken: jest.fn((name) => ({ agentName: name, adapter: 'claude' })),
     saveToken: jest.fn(),
     resolveAdapter: jest.fn(),
@@ -110,41 +137,78 @@ const supervisorFor = ({ markStarted, log = () => {}, timers = [], spawnThrows =
   return { supervisor, children, order };
 };
 
-describe('the daemon marks each seat start', () => {
-  test('the mark is written once the seat has started, and again when it starts after an exit', async () => {
+// A foreground run of scout, armed as `agent run` arms it, with its watch
+// ticked by hand.
+const foregroundRun = () => {
+  let tick = () => {};
+  const stop = jest.fn();
+  const lines = [];
+  armForegroundHandoff({
+    env: {},
+    recordKey: 'scout',
+    identity: ID,
+    startedAt: Date.now() - 1,
+    log: (line) => lines.push(line),
+    stop,
+    home,
+    setIntervalFn: (fn) => { tick = fn; return {}; },
+    clearIntervalFn: () => {},
+  });
+  return { tick: () => tick(), stop, lines };
+};
+// The seat's own run reaching its loop: what `agent run` does under the daemon.
+const seatListens = () => armForegroundHandoff({
+  env: { COMMONLY_MANAGED_RUNNER: '1' }, recordKey: 'scout', identity: ID, startedAt: 0, log: () => {}, stop: () => {}, home,
+});
+
+describe('only a seat that is listening takes over (CodeRabbit on #4472)', () => {
+  test('a seat that spawns and then exits at a start check never stops the foreground run', async () => {
     const timers = [];
-    const { supervisor, children, order } = supervisorFor({ markStarted: () => {}, timers });
+    const fg = foregroundRun();
+    const { supervisor, children } = supervisorFor({ timers });
     await supervisor.tick();
-    expect(order).toEqual(['spawn scout']);
     children[0].emit('spawn');
-    expect(order).toEqual(['spawn scout', 'mark scout']);
+    fg.tick();
+    // It exits at a preflight check, before its loop: the foreground keeps serving.
     children[0].emit('exit', 1);
-    timers.at(-1).fn();
-    children[1].emit('spawn');
-    expect(order).toEqual(['spawn scout', 'mark scout', 'spawn scout', 'mark scout']);
+    fg.tick();
+    expect(fg.stop).not.toHaveBeenCalled();
+    expect(existsSync(seatMarkPath('scout', home))).toBe(false);
+  });
+
+  test('a foreground run of the same agent stops once the seat it handed to is listening', async () => {
+    const fg = foregroundRun();
+    const { supervisor, children } = supervisorFor({});
+    await supervisor.tick();
+    children[0].emit('spawn');
+    fg.tick();
+    expect(fg.stop).not.toHaveBeenCalled();
+    seatListens();
+    fg.tick();
+    expect(fg.stop).toHaveBeenCalledTimes(1);
+    expect(fg.lines).toEqual([takenByDaemonLine()]);
   });
 
   // Node reports a child that fails to spawn with 'error' and never 'exit'
   // (CodeRabbit on #4472).
-  test('a child that fails to spawn writes no mark, and is cleared and respawned like an exit', async () => {
+  test('a child that fails to spawn is cleared and respawned like an exit', async () => {
     const timers = [];
-    const { supervisor, children, order } = supervisorFor({ markStarted: () => {}, timers });
+    const { supervisor, children, order } = supervisorFor({ timers });
     await supervisor.tick();
     children[0].emit('error', Object.assign(new Error('spawn node EAGAIN'), { code: 'EAGAIN' }));
-    expect(order).toEqual(['spawn scout']);
     expect(supervisor.agentStates()[0]).toMatchObject({
       state: 'crashed', restarts: 1, lastError: 'child failed to start: spawn node EAGAIN',
     });
     timers.at(-1).fn();
     children[1].emit('spawn');
-    expect(order).toEqual(['spawn scout', 'spawn scout', 'mark scout']);
+    expect(order).toEqual(['spawn scout', 'spawn scout']);
     expect(supervisor.agentStates()[0].state).toBe('running');
   });
 
   test('an error after the child started is only logged; its exit still decides', async () => {
     const timers = [];
     const lines = [];
-    const { supervisor, children } = supervisorFor({ markStarted: () => {}, timers, log: (line) => lines.push(line) });
+    const { supervisor, children } = supervisorFor({ timers, log: (line) => lines.push(line) });
     await supervisor.tick();
     children[0].emit('spawn');
     const armed = timers.length;
@@ -155,76 +219,51 @@ describe('the daemon marks each seat start', () => {
     children[0].emit('exit', 1);
     expect(timers).toHaveLength(armed + 1);
   });
-
-  // A start that fails leaves nothing serving the agent, so it must not stop
-  // the terminal run that still is (CodeRabbit on #4472).
-  test('a seat that fails to start writes no mark', async () => {
-    const { supervisor, order } = supervisorFor({ markStarted: () => {}, spawnThrows: true });
-    await supervisor.tick().catch(() => {});
-    expect(order).toEqual([]);
-  });
-
-  test("a mark that can't be written is logged and the seat starts anyway", async () => {
-    const lines = [];
-    const { supervisor, children } = supervisorFor({
-      markStarted: () => { throw new Error('read-only folder'); },
-      log: (line) => lines.push(line),
-    });
-    await supervisor.tick();
-    children[0].emit('spawn');
-    expect(children).toHaveLength(1);
-    expect(lines.join('\n')).toContain("[scout] could not mark the seat's start: read-only folder");
-  });
-
-  test('a foreground run of the same agent stops when the daemon starts its seat', async () => {
-    let tick = () => {};
-    const stop = jest.fn();
-    const lines = [];
-    armForegroundHandoff({
-      env: {},
-      recordKey: 'scout',
-      startedAt: Date.now() - 1,
-      log: (line) => lines.push(line),
-      stop,
-      home,
-      setIntervalFn: (fn) => { tick = fn; return {}; },
-      clearIntervalFn: () => {},
-    });
-    tick();
-    expect(stop).not.toHaveBeenCalled();
-    const { supervisor, children } = supervisorFor({ markStarted: (key) => markSeatStarted(key, { home }) });
-    await supervisor.tick();
-    tick();
-    expect(stop).not.toHaveBeenCalled();
-    children[0].emit('spawn');
-    tick();
-    expect(stop).toHaveBeenCalledTimes(1);
-    expect(lines).toEqual([takenByDaemonLine()]);
-  });
 });
 
-describe('agent run arms the watch only in the foreground', () => {
-  test('a seat the daemon started never watches', () => {
+describe('agent run: the seat marks, the foreground watches', () => {
+  test('a seat the daemon started marks that it is listening, for its server and agent, and never watches', () => {
     const watch = jest.fn();
+    const mark = jest.fn();
     const armed = armForegroundHandoff({
-      env: { COMMONLY_MANAGED_RUNNER: '1' }, recordKey: 'scout', startedAt: 0, log: () => {}, stop: () => {}, watch,
+      env: { COMMONLY_MANAGED_RUNNER: '1' }, recordKey: 'scout', identity: ID, startedAt: 0, log: () => {}, stop: () => {}, watch, mark,
     });
     expect(armed).toBeNull();
     expect(watch).not.toHaveBeenCalled();
+    expect(mark).toHaveBeenCalledWith('scout', { identity: ID });
+  });
+
+  test("a mark that can't be written is logged and the seat keeps running", () => {
+    const lines = [];
+    const armed = armForegroundHandoff({
+      env: { COMMONLY_MANAGED_RUNNER: '1' },
+      recordKey: 'scout',
+      identity: ID,
+      startedAt: 0,
+      log: (line) => lines.push(line),
+      stop: () => { throw new Error('must not stop'); },
+      mark: () => { throw new Error('read-only folder'); },
+    });
+    expect(armed).toBeNull();
+    expect(lines).toEqual(['could not mark this seat as listening: read-only folder']);
   });
 
   test('a foreground run says why it stops, then stops', () => {
     const calls = [];
     let taken;
+    const mark = jest.fn();
     armForegroundHandoff({
       env: {},
       recordKey: 'scout@laptop',
+      identity: { ...ID, instanceId: 'laptop' },
       startedAt: 5,
       log: (line) => calls.push(`log ${line}`),
       stop: () => calls.push('stop'),
       watch: (opts) => { taken = opts; return () => {}; },
+      mark,
     });
-    expect(taken).toMatchObject({ recordKey: 'scout@laptop', startedAt: 5 });
+    expect(taken).toMatchObject({ recordKey: 'scout@laptop', identity: { instanceId: 'laptop' }, startedAt: 5 });
+    expect(mark).not.toHaveBeenCalled();
     taken.onTaken();
     expect(calls).toEqual([`log ${takenByDaemonLine()}`, 'stop']);
   });

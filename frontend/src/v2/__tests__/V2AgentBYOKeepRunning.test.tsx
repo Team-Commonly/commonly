@@ -508,6 +508,73 @@ describe('Keep an agent running on this computer', () => {
     }
   });
 
+  // A move left for another pod, then back to the link's pod, doesn't hand the
+  // link's name back either: the placement would bind the listening agent
+  // without the move's harness check (CodeRabbit on #4472).
+  test('on a reconnect link, a move left for another pod and back comes back as a new agent with a free name', async () => {
+    jest.useFakeTimers();
+    setUserAgent(MAC);
+    const listOk = axios.get.getMockImplementation();
+    axios.get.mockImplementation((url) => {
+      if (url === '/api/pods') {
+        return Promise.resolve({ data: [
+          { _id: 'a1', name: 'Workspace', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } },
+          { _id: 'b2', name: 'Launch', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } },
+        ] });
+      }
+      if (url === '/api/registry/pods/a1/agents') {
+        return Promise.resolve({ data: { agents: [{ name: 'sam-claude', instanceId: 'default', installedBy: 'u1',
+          runtime: { runtimeType: 'webhook' }, connection: { state: 'revoked', lastSeenAt: null } }] } });
+      }
+      if (url.startsWith('/api/registry/agents/next-free-name?')) {
+        const base = new URLSearchParams(url.split('?')[1]).get('base');
+        return Promise.resolve({ data: { name: `${base}-2` } });
+      }
+      return listOk(url);
+    });
+    axios.post.mockResolvedValue({ data: { token: 'cm_agent_test_token' } });
+    const path = '/v2/agents/byo?pod=a1&name=sam-claude&reconnect=1';
+    window.history.pushState({}, '', path);
+    try {
+      render(
+        <AuthContext.Provider value={authValue}>
+          <MemoryRouter initialEntries={[path]}><V2AgentBYO /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Reconnect' }, { timeout: 5000 }));
+      await screen.findByTestId('byo-listen');
+      await goGreen();
+      await act(async () => { fireEvent.click(within(screen.getByTestId('byo-keep-running')).getByRole('button', { name: 'Copy' })); });
+      await arrive([{ harness: 'claude', installed: true, version: '2.1', models: null, efforts: [], signedIn: true }]);
+      await act(async () => {
+        fireEvent.click(within(screen.getByTestId('byo-keep-running-added')).getByTestId('byo-result-on-my-computer'));
+      });
+      await waitFor(() => expect(screen.getByTestId('byo-machine-moving')).toBeInTheDocument());
+
+      const podPicker = screen.getAllByRole('combobox').find((el) => (el as HTMLSelectElement).value === 'a1');
+      await act(async () => { fireEvent.change(podPicker, { target: { value: 'b2' } }); });
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { fireEvent.change(podPicker, { target: { value: 'a1' } }); });
+      await act(async () => { jest.advanceTimersByTime(500); });
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.queryByTestId('byo-machine-moving')).toBeNull();
+      await waitFor(() => expect(screen.getByPlaceholderText('my-mcp-agent')).toHaveValue('sam-claude-2'));
+
+      axios.post.mockReset();
+      axios.post.mockResolvedValue({ data: {} });
+      await act(async () => { fireEvent.click(screen.getByText('Add to this computer')); });
+      await act(async () => { await Promise.resolve(); });
+      const install = axios.post.mock.calls.find(([url]) => url === '/api/registry/install');
+      expect(install?.[1]).toEqual(expect.objectContaining({ agentName: 'sam-claude-2', podId: 'a1' }));
+      const binding = axios.post.mock.calls.find(([url]) => url === '/api/agent-binding/request');
+      expect(binding?.[1]).toEqual(expect.objectContaining({ agentName: 'sam-claude-2' }));
+      expect(axios.post.mock.calls.filter(([, body]) => body?.agentName === 'sam-claude')).toEqual([]);
+    } finally {
+      window.history.pushState({}, '', '/');
+      axios.post.mockReset();
+    }
+  });
+
   // A reconnect link's name is the link's agent in the link's pod. In another
   // pod it is checked like any name (CodeRabbit on #4472).
   test('on a reconnect link, choosing another pod checks the name there, and coming back restores it', async () => {
@@ -611,6 +678,30 @@ describe('Keep an agent running on this computer', () => {
       expect(screen.getByTestId('byo-machine-running')).toHaveTextContent(
         'Running on Sam’s MacBook. Say hi in the pod, and close the window it listened in.',
       );
+    });
+
+    // CodeRabbit on #4472: a computer that stopped checking in keeps its last
+    // seat states, so a running seat there is no listener yet.
+    test('the running line waits for the computer to be online, not only for a running seat', async () => {
+      await toMoveForm();
+      axios.post.mockImplementation((url) => (url === '/api/registry/install'
+        ? Promise.reject({ response: { data: { error: 'Agent sam-claude is already installed in this pod' } } })
+        : Promise.resolve({ data: {} })));
+      await act(async () => { fireEvent.click(screen.getByText('Add to this computer')); });
+      await act(async () => { await Promise.resolve(); });
+      const running = {
+        id: 'm1', machineId: 'mach-a', name: 'Sam’s MacBook',
+        agentStates: [{ agentName: 'sam-claude', instanceId: 'default', state: 'running', adapter: 'claude' }],
+        runtimeInventory: [{ harness: 'claude', installed: true, version: '2.1', models: null, efforts: [], signedIn: true }],
+      };
+      machines = [{ ...running, status: 'offline' }];
+      await act(async () => { jest.advanceTimersByTime(8000); });
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.queryByTestId('byo-machine-running')).toBeNull();
+      machines = [{ ...running, status: 'online' }];
+      await act(async () => { jest.advanceTimersByTime(4000); });
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.getByTestId('byo-machine-running')).toHaveTextContent('close the window it listened in');
     });
 
     test('choosing another pod makes it a new agent again: the move note goes and the harness choice is back', async () => {
