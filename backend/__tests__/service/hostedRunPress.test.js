@@ -200,6 +200,32 @@ describe('a "Run it here" press leaves its outcome on the server', () => {
     ]);
   });
 
+  it('a preference read that fails keeps the press and drops the button', async () => {
+    // Opted in, where the button would be kept; only the press's own read of
+    // the preference fails, so the install itself is unaffected.
+    await User.updateOne({ _id: owner._id }, { $set: { 'preferences.usageEvents': true } });
+    const realFindById = User.findById.bind(User);
+    const spy = jest.spyOn(User, 'findById').mockImplementation((...args) => {
+      const query = realFindById(...args);
+      const realSelect = query.select.bind(query);
+      query.select = (fields, ...rest) => (fields === 'preferences'
+        ? { lean: () => Promise.reject(new Error('mongo is down')) }
+        : realSelect(fields, ...rest));
+      return query;
+    });
+    let res;
+    try {
+      res = await install(owner, { agentName: 'run-unread', displayName: 'run-unread', hostedRunFrom: 'form' }, { 'CF-IPCountry': 'US' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(res.status).toBe(200);
+    expect(shape(await rowsFor(owner, 2))).toEqual([
+      { step: 'hosted-run-pressed' },
+      { step: 'hosted-run-installed' },
+    ]);
+  });
+
   it('a request without a session leaves no row', async () => {
     const res = await request(app).post('/api/registry/install')
       .send({ agentName: 'run-anon', podId: String(pod._id), config: { runtime: { runtimeType: 'hosted' } } });
