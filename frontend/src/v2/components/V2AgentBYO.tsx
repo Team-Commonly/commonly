@@ -2966,7 +2966,7 @@ const V2AgentBYO: React.FC = () => {
                 <span className="v2-byo__label">{t('agentByo.form.podLabel')}</span>
                 <select
                   value={podId}
-                  onChange={(e) => { setErrorField(null); setPendingReplacement(null); setPodId(e.target.value); }}
+                  onChange={(e) => { setErrorField(null); setMovingAgent(null); setPendingReplacement(null); setPodId(e.target.value); }}
                   className="v2-byo__input"
                 >
                   {pods.length === 0 && <option value="">{t('agentByo.form.loadingPods')}</option>}
@@ -3000,7 +3000,7 @@ const V2AgentBYO: React.FC = () => {
             <span className="v2-byo__label">{t('agentByo.form.podLabel')}</span>
             <select
               value={podId}
-              onChange={(e) => { setErrorField(null); setPendingReplacement(null); setPodId(e.target.value); }}
+              onChange={(e) => { setErrorField(null); setMovingAgent(null); setPendingReplacement(null); setPodId(e.target.value); }}
               className="v2-byo__input"
             >
               {pods.length === 0 && <option value="">{t('agentByo.form.loadingPods')}</option>}

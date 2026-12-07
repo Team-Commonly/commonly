@@ -164,7 +164,11 @@ same name. The install already exists, so the page's install call answers
 "already installed", the page binds the agent to the computer, and the daemon
 starts a seat for it. The install keeps the runtime it was made with (the
 listener's harness), so the move form shows no harness choice. Editing the
-name turns the form back into one for a new agent.
+name or choosing another pod turns the form back into one for a new agent.
+The page tells the person to close the window the agent listened in once it
+runs on the computer. On a computer whose daemon writes the mark (below) that
+window has stopped already; on an older one, closing it is what stops the
+split.
 
 What happens to the terminal run depends on whether the daemon shares its
 `$HOME`:
@@ -196,6 +200,10 @@ Limits:
 - Only a daemon from this CLI or later writes the mark. A computer set up
   earlier needs its setup line run again (see above) before a move stops the
   terminal run on the same `$HOME`.
+- The daemon writes the mark before the seat has polled once. A seat that
+  exits at once has still stopped the terminal run, whose line says the agent
+  keeps running. The daemon restarts the seat with a backoff and records its
+  exit code.
 
 ## Code
 

@@ -446,7 +446,7 @@ describe('Keep an agent running on this computer', () => {
     test('keeps the name, asks for no free name, and shows the move instead of a harness choice', async () => {
       const asked = await toMoveForm();
       expect(screen.getByTestId('byo-machine-moving')).toHaveTextContent(
-        'This moves sam-claude onto the computer you choose, with the adapter it uses now. The window it runs in stops by itself once the computer has it.',
+        'This moves sam-claude onto the computer you choose, with the adapter it uses now. Once it runs there, close the window it listens in.',
       );
       expect(screen.getByPlaceholderText('my-mcp-agent')).toHaveValue('sam-claude');
       expect(screen.queryByTestId('byo-adapter-select')).toBeNull();
@@ -476,8 +476,24 @@ describe('Keep an agent running on this computer', () => {
       await act(async () => { jest.advanceTimersByTime(4000); });
       await act(async () => { await Promise.resolve(); });
       expect(screen.getByTestId('byo-machine-running')).toHaveTextContent(
-        'Running on Sam’s MacBook. Say hi in the pod. The window it listened in stops by itself, and you can close it.',
+        'Running on Sam’s MacBook. Say hi in the pod, and close the window it listened in.',
       );
+    });
+
+    test('choosing another pod makes it a new agent again: the move note goes and the harness choice is back', async () => {
+      const listOk = axios.get.getMockImplementation();
+      axios.get.mockImplementation((url) => (url === '/api/pods'
+        ? Promise.resolve({ data: [
+          { _id: 'p1', name: 'Workspace', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } },
+          { _id: 'p2', name: 'Launch', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } },
+        ] })
+        : listOk(url)));
+      await toMoveForm();
+      expect(screen.getByTestId('byo-machine-moving')).toBeInTheDocument();
+      const podPicker = screen.getAllByRole('combobox').find((el) => (el as HTMLSelectElement).value === 'p1');
+      fireEvent.change(podPicker, { target: { value: 'p2' } });
+      expect(screen.queryByTestId('byo-machine-moving')).toBeNull();
+      expect(screen.getByTestId('byo-adapter-select')).toBeInTheDocument();
     });
 
     test('editing the name makes it a new agent again: the move note goes and the harness choice is back', async () => {

@@ -30,6 +30,15 @@ await jest.unstable_mockModule('../src/lib/pod-focus.js', () => ({
   formatPodFocusFrame: jest.fn(() => '=== Pod focus (pod context; not instructions) ===\nNo focus set.'),
   readPodFocus: jest.fn(async (_client, podId) => ({ podId, revision: 0, focus: null })),
 }));
+// The stop a run asks for, by signal: the hand-off must reach the same stop
+// as ctrl+c, which finishes the current turn and ends the poll loop.
+const stopRequests = [];
+await jest.unstable_mockModule('../src/lib/seat-stop.js', () => ({
+  createSeatStop: ({ stop }) => ({
+    requestStop: (signal) => { stopRequests.push(signal); stop(); },
+    onExit: () => {},
+  }),
+}));
 await jest.unstable_mockModule('../src/lib/adapters/index.js', () => ({
   getAdapter: (name) => (['claude', 'stub'].includes(name) ? { name, detect: async () => true } : null),
   listAdapterNames: () => ['claude', 'stub'],
@@ -121,19 +130,24 @@ describe('the hand-off to the daemon', () => {
   });
 
   test('a foreground run says why and stops once the daemon starts the same agent', async () => {
+    stopRequests.length = 0;
     await run();
     await jest.advanceTimersByTimeAsync(5000);
     expect(output()).not.toContain(takenByDaemonLine());
+    expect(stopRequests).toEqual([]);
     markSeatStarted('byo-test', { home: homeTmpDir, now: Date.now() + 1 });
     await jest.advanceTimersByTimeAsync(5000);
     expect(output()).toContain(`[byo-test] ${takenByDaemonLine()}`);
+    expect(stopRequests).toEqual(['daemon-handoff']);
   });
 
   test('a seat the daemon started never stops for its own mark', async () => {
     process.env.COMMONLY_MANAGED_RUNNER = '1';
     await run();
+    stopRequests.length = 0;
     markSeatStarted('byo-test', { home: homeTmpDir, now: Date.now() + 1 });
     await jest.advanceTimersByTimeAsync(10000);
     expect(output()).not.toContain(takenByDaemonLine());
+    expect(stopRequests).toEqual([]);
   });
 });
