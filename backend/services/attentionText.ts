@@ -33,6 +33,9 @@ export type AttentionTextKey =
   | 'spendCapStopped'
   | 'stalledConnect'
   | 'hostedMcpDrift'
+  | 'ownershipOfferAgent'
+  | 'ownershipOfferPod'
+  | 'ownershipOfferPodOrphaned'
   // Row details
   | 'handBackOverdueReviewerPlan'
   | 'handBackOverdueReviewerResult'
@@ -44,6 +47,8 @@ export type AttentionTextKey =
   | 'stalledConnectDetail'
   | 'stalledConnectDetailConnectable'
   | 'hostedMcpDriftDetail'
+  | 'ownershipOfferAgentDetail'
+  | 'ownershipOfferPodDetail'
   // Words a param can carry
   | 'aHandBack'
   | 'durationHours'

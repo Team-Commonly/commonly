@@ -19,7 +19,8 @@ const backendUnion = (): string => (read('backend/services/attentionText.ts')
 const backendKeys = (): string[] => Array.from(backendUnion().matchAll(/'([A-Za-z]+)'/g), (match) => match[1]);
 
 const catalog = (locale: string): Record<string, string> => JSON.parse(read(`frontend/src/i18n/locales/${locale}.json`)).attentionText || {};
-const placeholders = (text: string): string[] => Array.from(new Set(Array.from(text.matchAll(/\{\{(\w+)\}\}/g), (match) => match[1]))).sort();
+// A formatter after the name (`{{name, gap}}`, used in zh) doesn't change which value it reads.
+const placeholders = (text: string): string[] => Array.from(new Set(Array.from(text.matchAll(/\{\{(\w+)(?:\s*,[^}]*)?\}\}/g), (match) => match[1]))).sort();
 
 describe('attention row keys have labels in every language (F704)', () => {
   const keys = backendKeys();

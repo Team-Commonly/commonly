@@ -548,6 +548,68 @@ describe('V2ActivityPage', () => {
     expect(mockPost).not.toHaveBeenCalledWith(expect.stringContaining('/api/activity/appr-1'), expect.anything(), expect.anything());
   });
 
+  // F659: a handover offered to this person rides the approval row, with its
+  // own words, and acts on the handover itself.
+  describe('a handover offered to you (F659)', () => {
+    const handoverQueue = {
+      items: [{
+        id: 'xfer-1', kind: 'approval', sourceType: 'ownership_transfer', title: 'Ana wants to hand you Scout',
+        detail: 'Accepting makes you its owner.',
+        i18n: { title: { key: 'ownershipOfferAgent', params: { name: 'Ana', agent: 'Scout' } }, detail: { key: 'ownershipOfferAgentDetail' } },
+        podId: 'pod-1', podName: 'Launch pod', createdAt: '2026-09-10T11:00:00.000Z',
+      }],
+      count: 1,
+      composePodId: 'pod-1',
+    };
+    const serve = () => mockGet.mockImplementation((url: string) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: handoverQueue });
+      return Promise.resolve({ data: { ...recap, needsYou: [] } });
+    });
+
+    test('Accept takes it, through the handover and not the Activity verbs', async () => {
+      serve();
+      mockPost.mockResolvedValue({ data: { transfer: { status: 'accepted' } } });
+      renderPage();
+      expect(await screen.findByText('Ana wants to hand you Scout')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+      await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/api/ownership-transfers/xfer-1/accept', {}, expect.anything()));
+      expect(mockPost).not.toHaveBeenCalledWith(expect.stringContaining('/api/activity/xfer-1'), expect.anything(), expect.anything());
+    });
+
+    test('Decline turns it down', async () => {
+      serve();
+      mockPost.mockResolvedValue({ data: { ended: 'declined' } });
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Decline' }));
+      await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/api/ownership-transfers/xfer-1/decline', {}, expect.anything()));
+    });
+
+    test('a refusal says what to do, or that the offer ended', async () => {
+      serve();
+      mockPost.mockRejectedValueOnce({ response: { status: 409, data: { error: 'recipient_not_in_every_pod' } } });
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Accept' }));
+      expect(await screen.findByText('Join every pod it\'s in first, then accept.')).toBeInTheDocument();
+      mockPost.mockRejectedValueOnce({ response: { status: 409, data: { error: 'transfer_closed' } } });
+      fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+      expect(await screen.findByText('This offer has ended.')).toBeInTheDocument();
+    });
+
+    test('in Chinese the row and its keys read in Chinese', async () => {
+      await act(async () => { await i18n.changeLanguage('zh-CN'); });
+      try {
+        serve();
+        renderPage();
+        expect(await screen.findByText('Ana 想把 Scout 转交给你')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '接受' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '拒绝' })).toBeInTheDocument();
+      } finally {
+        await act(async () => { await i18n.changeLanguage('en'); });
+      }
+    });
+  });
+
   describe('a parked tool call is reviewed on its card (F215)', () => {
     const toolQueue = (extra: Record<string, unknown>) => ({
       items: [{

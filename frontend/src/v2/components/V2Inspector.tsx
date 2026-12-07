@@ -15,6 +15,7 @@ import V2Segmented from './V2Segmented';
 import { useCloseAgentRoom } from '../agentRoomClose';
 import './V2CloseDm.css';
 import { ShellGlyph, ShellGlyphName } from '../icons/glyphs';
+import V2HandOverBody from './V2HandOver';
 import { getSignedAttachmentUrl } from '../../utils/signedAttachmentUrl';
 import { buildAgentUsername, rawAgentName } from '../utils/threadAgentIdentity';
 import { attentionRowText, attentionText, type AttentionTextRef } from '../utils/attentionText';
@@ -111,7 +112,7 @@ const isWorkingTask = (task: TaskItem): boolean => (
 // (TASK-691): the panel folds. Each group is one 44px row at rest and
 // opens on demand, except Needs you, which starts open. What a person opens or
 // closes stays that way for the session.
-type InspectorGroup = 'needs-you' | 'agents' | 'files' | 'conventions' | 'join';
+type InspectorGroup = 'needs-you' | 'agents' | 'files' | 'conventions' | 'join' | 'handover';
 export const INSPECTOR_OPEN_KEY = 'v2:inspector.openGroups';
 const DEFAULT_OPEN_GROUPS: InspectorGroup[] = ['needs-you'];
 const readOpenGroups = (): Set<InspectorGroup> => {
@@ -689,6 +690,11 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
             {joinPolicy === 'open' && <p className="v2-pods__join-policy-hint">{t('podsSidebar.create.teamDescription')}</p>}
             {policyError && <p className="v2-pod-join-settings__error" role="alert">{policyError}</p>}
           </div>
+        ))}
+
+        {/* F659: the owner hands the pod to another member, who accepts it from Activity. */}
+        {isOwner && !['agent-room', 'agent-dm', 'agent-admin'].includes(String(pod.type)) && pod._id && renderGroup('handover', 'person', t('handOver.podTitle'), null, (
+          openGroups.has('handover') ? <V2HandOverBody key={pod._id} target={{ kind: 'pod', podId: pod._id, label: pod.name || '' }} /> : null
         ))}
         </>)}
 

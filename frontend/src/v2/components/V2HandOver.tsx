@@ -1,0 +1,228 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import axios from '../../utils/axiosConfig';
+import { useV2Confirm } from '../hooks/useV2Confirm';
+import { appDateLocale } from '../utils/appLocale';
+
+// F659: the owner hands an agent or a pod to another person, who becomes the
+// owner once they accept (from their Needs-you row on Activity). Only the owner
+// can read the options (the server answers anyone else 403), so anyone else
+// sees nothing here. One offer waits at a time, with a way to take it back.
+
+export type HandOverTarget =
+  | { kind: 'agent'; agentName: string; instanceId: string; label: string }
+  | { kind: 'pod'; podId: string; label: string };
+
+interface Candidate { id: string; name: string; username?: string }
+interface Pending { id: string; to: { id: string; name: string }; expiresAt: string }
+interface Options { candidates: Candidate[]; blocked?: string; pending: Pending | null }
+
+const statusOf = (error: unknown): number | undefined => (error as { response?: { status?: number } })?.response?.status;
+const codeOf = (error: unknown): string | undefined => (error as { response?: { data?: { error?: string } } })?.response?.data?.error;
+
+const optionsFrom = (data: Partial<Options> | undefined): Options => ({
+  candidates: (Array.isArray(data?.candidates) ? data!.candidates : [])
+    .filter((c) => typeof c?.id === 'string' && c.id)
+    .map((c) => ({ id: String(c.id), name: String(c.name || c.username || ''), username: c.username })),
+  ...(typeof data?.blocked === 'string' ? { blocked: data.blocked } : {}),
+  pending: data?.pending && typeof data.pending.id === 'string'
+    ? { id: data.pending.id, to: { id: String(data.pending.to?.id || ''), name: String(data.pending.to?.name || '') }, expiresAt: String(data.pending.expiresAt || '') }
+    : null,
+});
+
+const dayOf = (value: string, language: string): string => {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString(appDateLocale(language), { month: 'short', day: 'numeric' });
+};
+
+const targetKey = (target: HandOverTarget): string => (
+  target.kind === 'agent' ? `agent:${target.agentName}:${target.instanceId}` : `pod:${target.podId}`
+);
+
+/**
+ * The body: who it can go to, the offer, or the offer waiting. `onOwner` is
+ * true once the server has answered the owner's read and false on any refusal
+ * or failure, so a frame that can't otherwise tell who owns it shows only when
+ * the server said so. Without `onOwner` (the inspector, which knows the pod's
+ * owner) a failed read offers a retry.
+ */
+export const V2HandOverBody: React.FC<{ target: HandOverTarget; onOwner?: (owner: boolean) => void }> = ({ target, onOwner }) => {
+  const { t, i18n } = useTranslation();
+  const key = targetKey(target);
+  const [options, setOptions] = useState<{ key: string; value: Options } | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [reload, setReload] = useState(0);
+  const [chosen, setChosen] = useState('');
+  const [busy, setBusy] = useState<'offer' | 'cancel' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const keyRef = useRef(key);
+  keyRef.current = key;
+  const { confirm, dialog } = useV2Confirm(key);
+  const onOwnerRef = useRef(onOwner);
+  onOwnerRef.current = onOwner;
+
+  useEffect(() => {
+    let live = true;
+    setLoadFailed(false);
+    const params = target.kind === 'agent'
+      ? { kind: 'agent', agentName: target.agentName, instanceId: target.instanceId }
+      : { kind: 'pod', podId: target.podId };
+    axios.get('/api/ownership-transfers/options', { params })
+      .then((res) => {
+        if (!live) return;
+        const value = optionsFrom(res.data);
+        setOptions({ key, value });
+        setChosen((current) => (value.candidates.some((c) => c.id === current) ? current : value.candidates[0]?.id || ''));
+        onOwnerRef.current?.(true);
+      })
+      .catch((requestError) => {
+        if (!live) return;
+        setOptions(null);
+        onOwnerRef.current?.(false);
+        if (statusOf(requestError) === 403 || statusOf(requestError) === 404) return;
+        setLoadFailed(true);
+      });
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, reload]);
+
+  const shown = options?.key === key ? options.value : null;
+
+  const offer = useCallback(async () => {
+    if (busy || !shown) return;
+    const person = shown.candidates.find((c) => c.id === chosen);
+    if (!person) return;
+    const asked = key;
+    const ok = await confirm({
+      message: target.kind === 'agent'
+        ? t('handOver.confirmAgent', { name: target.label, person: person.name })
+        : t('handOver.confirmPod', { pod: target.label, person: person.name }),
+      confirmLabel: t('handOver.offer'),
+    });
+    if (!ok || keyRef.current !== asked) return;
+    setBusy('offer');
+    setError(null);
+    try {
+      await axios.post('/api/ownership-transfers', target.kind === 'agent'
+        ? { kind: 'agent', agentName: target.agentName, instanceId: target.instanceId, toUserId: person.id }
+        : { kind: 'pod', podId: target.podId, toUserId: person.id });
+      setReload((n) => n + 1);
+    } catch (requestError) {
+      const code = codeOf(requestError);
+      setError(code === 'recipient_not_in_every_pod' ? t('handOver.recipientNotInEveryPod')
+        : code === 'another_installer' ? t('handOver.anotherInstaller')
+          : t('handOver.failed'));
+      if (code === 'transfer_pending') setReload((n) => n + 1);
+    } finally {
+      setBusy(null);
+    }
+  }, [busy, shown, chosen, key, confirm, target, t]);
+
+  const takeBack = useCallback(async () => {
+    if (busy || !shown?.pending) return;
+    setBusy('cancel');
+    setError(null);
+    try {
+      await axios.post(`/api/ownership-transfers/${encodeURIComponent(shown.pending.id)}/cancel`);
+    } catch (requestError) {
+      // One that already ended needs no taking back: the reread shows what's true.
+      if (codeOf(requestError) !== 'transfer_closed') setError(t('handOver.failed'));
+    } finally {
+      setBusy(null);
+      setReload((n) => n + 1);
+    }
+  }, [busy, shown, t]);
+
+  if (loadFailed) {
+    return (
+      <div className="v2-hand-over" data-testid="hand-over">
+        <p role="alert" className="v2-hand-over__error">{t('handOver.loadFailed')}</p>
+        <button type="button" className="v2p-b v2p-b-g v2p-b-sm" onClick={() => setReload((n) => n + 1)}>{t('handOver.retry')}</button>
+      </div>
+    );
+  }
+  if (!shown) return null;
+
+  let body: React.ReactNode;
+  if (shown.pending) {
+    body = (
+      <>
+        <p className="v2-hand-over__text" data-testid="hand-over-waiting">
+          {t('handOver.waiting', {
+            person: shown.pending.to.name,
+            date: dayOf(shown.pending.expiresAt, i18n.language),
+          })}
+        </p>
+        <button type="button" className="v2p-b v2p-b-g v2p-b-sm" disabled={busy !== null} onClick={() => { void takeBack(); }}>
+          {busy === 'cancel' ? t('handOver.takingBack') : t('handOver.takeBack')}
+        </button>
+      </>
+    );
+  } else if (shown.blocked) {
+    body = (
+      <p className="v2-hand-over__text" data-testid="hand-over-blocked">
+        {shown.blocked === 'another_installer' ? t('handOver.anotherInstaller')
+          : shown.blocked === 'agent_in_no_pod' ? t('handOver.notInPod')
+            : t('handOver.notTransferable')}
+      </p>
+    );
+  } else if (!shown.candidates.length) {
+    body = (
+      <p className="v2-hand-over__text" data-testid="hand-over-nobody">
+        {target.kind === 'agent' ? t('handOver.noCandidatesAgent') : t('handOver.noCandidatesPod')}
+      </p>
+    );
+  } else {
+    body = (
+      <>
+        <p className="v2-hand-over__text">{target.kind === 'agent' ? t('handOver.agentIntro') : t('handOver.podIntro')}</p>
+        <div className="v2-hand-over__row">
+          <select
+            className="v2-hand-over__select"
+            aria-label={t('handOver.recipient')}
+            value={chosen}
+            disabled={busy !== null}
+            onChange={(event) => setChosen(event.target.value)}
+          >
+            {shown.candidates.map((c) => (
+              <option key={c.id} value={c.id}>{c.name}</option>
+            ))}
+          </select>
+          <button type="button" className="v2p-b v2p-b-s v2p-b-sm" disabled={busy !== null || !chosen} onClick={() => { void offer(); }}>
+            {busy === 'offer' ? t('handOver.offering') : t('handOver.offer')}
+          </button>
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <div className="v2-hand-over" data-testid="hand-over">
+      {body}
+      {error && <p role="alert" className="v2-hand-over__error">{error}</p>}
+      {dialog}
+    </div>
+  );
+};
+
+/** The agent settings page's row: a fold like How it runs, shown to the owner only. */
+export const V2AgentHandOverRow: React.FC<{ agentName: string; instanceId: string; label: string; icon: React.ReactNode; chev: React.ReactNode }> = ({
+  agentName, instanceId, label, icon, chev,
+}) => {
+  const { t } = useTranslation();
+  const [owner, setOwner] = useState<boolean | null>(null);
+  return (
+    <details className="disc" data-testid="agent-hand-over" hidden={owner !== true}>
+      <summary>
+        <span className="lb">{icon}{t('handOver.agentTitle')}</span>
+        <span className="vl" />
+        {chev}
+      </summary>
+      <div className="dbody">
+        <V2HandOverBody target={{ kind: 'agent', agentName, instanceId, label }} onOwner={setOwner} />
+      </div>
+    </details>
+  );
+};
+
+export default V2HandOverBody;

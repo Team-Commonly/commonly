@@ -1185,7 +1185,15 @@ const V2ActivityPage: React.FC = () => {
     try {
       const token = localStorage.getItem('token');
       const headers = { 'x-auth-token': token ?? '' };
-      if (item.sourceType === 'approval_action') {
+      if (item.sourceType === 'ownership_transfer') {
+        // F659: a handover offered to this person. Accept or decline it; the
+        // row is resolved by the server either way.
+        await axios.post(
+          `/api/ownership-transfers/${encodeURIComponent(item.id)}/${action === 'approve' ? 'accept' : 'decline'}`,
+          {},
+          { headers },
+        );
+      } else if (item.sourceType === 'approval_action') {
         // A runtime action proposal: the approvals store decides it, and answers { ok }.
         const response = await axios.post<{ ok?: boolean }>(
           `/api/approvals/${encodeURIComponent(item.id)}/resolve`,
@@ -1206,7 +1214,16 @@ const V2ActivityPage: React.FC = () => {
     } catch (err) {
       const refused = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
       setActionErrorItemId(item.id);
-      setActionError(t(refused === 'approval_needs_review' ? 'activity.approval.needsReview' : 'activity.approval.actionFailed'));
+      if (item.sourceType === 'ownership_transfer') {
+        setActionError(t(refused === 'recipient_not_in_every_pod' ? 'activity.ownership.notInEveryPod'
+          : refused === 'transfer_closed' || refused === 'owner_changed' || refused === 'another_installer'
+            || refused === 'recipient_not_eligible' ? 'activity.ownership.ended'
+            : 'activity.ownership.failed'));
+        // The row stays with its line until the next read, which drops an
+        // offer that ended (the server resolved it).
+      } else {
+        setActionError(t(refused === 'approval_needs_review' ? 'activity.approval.needsReview' : 'activity.approval.actionFailed'));
+      }
       restoreActionFocus();
     } finally {
       setActingApprovalId(null);
@@ -1387,6 +1404,11 @@ const V2ActivityPage: React.FC = () => {
   );
   // A row's secondary acts: the hover cluster at desktop, the ⋯ menu on a phone (d215 activity).
   const secondaryActs = (item: NeedsYouItem): RowAct[] => {
+    if (item.kind === 'approval' && item.sourceType === 'ownership_transfer') {
+      return [{
+        key: 'deny', label: t('activity.ownership.decline'), glyph: <ActGlyph name="deny" />, onSelect: () => { void actOnApproval(item, 'reject'); }, disabled: actingApprovalId === item.id,
+      }, openAct(item)];
+    }
     if (item.kind === 'approval') {
       return [{
         key: 'deny', label: t('activity.approval.deny'), glyph: <ActGlyph name="deny" />, onSelect: () => { void actOnApproval(item, 'reject'); }, disabled: actingApprovalId === item.id,
@@ -1413,9 +1435,10 @@ const V2ActivityPage: React.FC = () => {
       );
     }
     if (item.kind === 'approval') {
+      const handover = item.sourceType === 'ownership_transfer';
       return (
         <button type="button" className="v2p-b v2p-b-s v2p-b-sm v2-activity__key" onClick={() => actOnApproval(item, 'approve')} disabled={actingApprovalId === item.id}>
-          {actingApprovalId === item.id ? t('activity.approval.working') : t('activity.approval.approve')}
+          {actingApprovalId === item.id ? t('activity.approval.working') : t(handover ? 'activity.ownership.accept' : 'activity.approval.approve')}
         </button>
       );
     }

@@ -1,0 +1,494 @@
+/**
+ * F659: handing an agent or a pod to another person.
+ *
+ * Real Mongo and the real routes: ownership-transfers, pods (leave and remove a
+ * member), agent-binding (/assigned, for the old owner's daemon). Only `auth`
+ * is replaced, by a header naming the caller, and the Postgres pod model, so
+ * the mirror write of a pod's new creator can be seen.
+ */
+jest.mock('../../middleware/auth', () => {
+  const mw = (req, res, next) => {
+    const id = req.headers['x-test-user'];
+    if (!id) return res.status(401).json({ message: 'no user' });
+    req.user = { id: String(id) };
+    req.userId = String(id);
+    return next();
+  };
+  mw.touchLastActive = () => {};
+  return mw;
+});
+jest.mock('../../models/pg/Pod', () => ({
+  updateCreator: jest.fn(async () => ({})),
+  removeMember: jest.fn(async () => ({})),
+  addMember: jest.fn(async () => ({})),
+  findById: jest.fn(async () => null),
+  create: jest.fn(async () => ({})),
+  update: jest.fn(async () => ({})),
+}));
+
+const express = require('express');
+const request = require('supertest');
+const mongoose = require('mongoose');
+const User = require('../../models/User');
+const Pod = require('../../models/Pod');
+const AgentCredential = require('../../models/AgentCredential');
+const Machine = require('../../models/Machine');
+const AgentMemory = require('../../models/AgentMemory');
+const AttentionItem = require('../../models/AttentionItem');
+const AuditLog = require('../../models/AuditLog');
+const RoomGrant = require('../../models/RoomGrant');
+const OwnershipTransfer = require('../../models/OwnershipTransfer');
+const PGPod = require('../../models/pg/Pod');
+const { AgentInstallation } = require('../../models/AgentRegistry');
+const AgentIdentityService = require('../../services/agentIdentityService');
+const { ownsRuntimeIdentity } = require('../../services/runtimeIdentityOwnership');
+const ownershipTransferService = require('../../services/ownershipTransferService');
+const { hash } = require('../../utils/secret');
+const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
+
+describe('handing an agent or a pod to another person (F659)', () => {
+  let app;
+  let seq = 0;
+
+  beforeAll(async () => {
+    await setupMongoDb();
+    await OwnershipTransfer.syncIndexes();
+    await RoomGrant.syncIndexes();
+    app = express();
+    app.use(express.json());
+    app.use('/api/ownership-transfers', require('../../routes/ownershipTransfers'));
+    app.use('/api/pods', require('../../routes/pods'));
+    app.use('/api/agent-binding', require('../../routes/agentBinding'));
+  });
+  afterAll(async () => { await closeMongoDb(); });
+  afterEach(async () => {
+    await clearMongoDb();
+    jest.clearAllMocks();
+  });
+
+  const person = async (name, extra = {}) => {
+    seq += 1;
+    return User.create({
+      username: `${name}-${seq}`, email: `${name}-${seq}@example.com`, password: 'unused', ...extra,
+    });
+  };
+  const as = (user) => ({ 'x-test-user': String(user._id) });
+  const post = (user, path, body = {}) => request(app).post(`/api/ownership-transfers${path}`).set(as(user)).send(body);
+
+  const teamPod = (creator, members, extra = {}) => Pod.create({
+    name: `Team ${seq += 1}`, type: 'team', createdBy: creator._id, members: members.map((m) => m._id),
+    publicRead: false, communityListed: false, joinPolicy: 'invite-only', ...extra,
+  });
+  const dmPod = (person1, bot) => Pod.create({
+    name: `DM ${seq += 1}`, type: 'agent-room', createdBy: person1._id, members: [person1._id, bot._id],
+  });
+
+  /** An agent owned by `owner`, bound to the owner's computer, with a runtime key. */
+  const agent = async (owner, name = 'claude', instanceId = 'default') => {
+    const username = AgentIdentityService.buildAgentUsername(AgentIdentityService.resolveAgentType(name), instanceId);
+    const bot = await User.create({
+      username, email: `${username}@agents.commonly.local`, password: 'unused', isBot: true,
+      botMetadata: {
+        agentName: name, instanceId, displayName: 'Scout', ownerUserId: owner._id,
+        machineId: `mach-${seq}`, requestedMachineId: null,
+      },
+    });
+    seq += 1;
+    const daemon = `cm_daemon_${String(seq).padStart(4, '0')}${'d'.repeat(28)}`;
+    await Machine.create({ ownerUserId: owner._id, machineId: bot.botMetadata.machineId, name: `Mac ${seq}` });
+    await AgentCredential.create({
+      tokenHash: hash(daemon), kind: 'daemon', ownerUserId: owner._id, machineId: bot.botMetadata.machineId,
+      scopes: ['machine:heartbeat', 'agents:adopt'],
+    });
+    const runtime = await AgentCredential.create({
+      tokenHash: hash(`cm_agent_${String(seq).padStart(40, '0')}`), kind: 'runtime',
+      ownerUserId: owner._id, agentUserId: bot._id, scopes: ['agent:runtime'],
+    });
+    await AgentMemory.create({ agentName: name, instanceId, content: 'what it learned' });
+    return { bot, name, instanceId, runtime, daemon };
+  };
+  const install = (seat, pod, installer, status = 'active') => AgentInstallation.create({
+    agentName: seat.name, instanceId: seat.instanceId, podId: pod._id, installedBy: installer._id,
+    version: '1.0.0', status, config: { runtime: { runtimeType: 'wrapper', adapter: 'claude' } },
+  });
+  const grant = (owner, seat, pod) => RoomGrant.create({
+    grantId: `grant_${new mongoose.Types.ObjectId().toString()}`,
+    connectionId: new mongoose.Types.ObjectId().toString(),
+    installationId: 'install-1',
+    target: { kind: 'pod', id: String(pod._id) },
+    tools: ['github.list_issues'],
+    writeMode: 'read',
+    audience: [String(seat.bot._id)],
+    expiresAt: new Date(Date.now() + 3_600_000),
+    brokerId: 'github-app',
+    ownerId: String(owner._id),
+  });
+
+  /** Ana owns Scout, installed in two team pods Ben is in, plus Ana's DM with it. */
+  const scene = async () => {
+    const ana = await person('ana');
+    const ben = await person('ben');
+    const cy = await person('cy');
+    const seat = await agent(ana);
+    const podA = await teamPod(ana, [ana, ben, cy, seat.bot]);
+    const podB = await teamPod(cy, [cy, ana, ben, seat.bot]);
+    const dm = await dmPod(ana, seat.bot);
+    const benDm = await dmPod(ben, seat.bot);
+    await install(seat, podA, ana);
+    await install(seat, podB, ana);
+    await install(seat, dm, ana);
+    await install(seat, benDm, ben);
+    return { ana, ben, cy, seat, podA, podB, dm, benDm };
+  };
+  const offerTo = async (from, seat, to) => {
+    const res = await post(from, '', { kind: 'agent', agentName: seat.name, instanceId: seat.instanceId, toUserId: String(to._id) });
+    expect(res.status).toBe(201);
+    return res.body.transfer;
+  };
+  const rowsOf = async (seat) => AgentInstallation.find({ agentName: seat.name, instanceId: seat.instanceId }).lean();
+
+  describe('an agent', () => {
+    test('the recipient is asked, and accepting moves the owner, the pod rows and nothing else', async () => {
+      const { ana, ben, cy, seat, podA, podB, dm, benDm } = await scene();
+      const anaGrant = await grant(ana, seat, podA);
+      const cyGrant = await grant(cy, seat, podB);
+
+      const assigned = async () => {
+        const res = await request(app).get('/api/agent-binding/assigned').set('Authorization', `Bearer ${seat.daemon}`);
+        expect(res.status).toBe(200);
+        return res.body.agents.map((row) => row.agentName);
+      };
+      expect(await assigned()).toContain('claude');
+
+      const offered = await offerTo(ana, seat, ben);
+      expect(offered).toMatchObject({
+        kind: 'agent', agentName: 'claude', instanceId: 'default', agentLabel: 'Scout', starter: 'owner',
+        from: { id: String(ana._id) }, to: { id: String(ben._id) },
+      });
+      // Nothing moved yet.
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
+      const row = await AttentionItem.findOne({ recipientUserId: ben._id, 'source.type': 'ownership_transfer' }).lean();
+      expect(row).toMatchObject({
+        kind: 'approval', status: 'open', source: { id: offered.id }, actorName: ana.username,
+        i18n: {
+          title: { key: 'ownershipOfferAgent', params: { name: ana.username, agent: 'Scout' } },
+          detail: { key: 'ownershipOfferAgentDetail' },
+        },
+      });
+      expect([String(podA._id), String(podB._id)]).toContain(String(row.podId));
+      const listed = await request(app).get('/api/ownership-transfers').set(as(ben));
+      expect(listed.body.incoming.map((t) => t.id)).toEqual([offered.id]);
+      expect((await request(app).get('/api/ownership-transfers').set(as(ana))).body.outgoing.map((t) => t.id))
+        .toEqual([offered.id]);
+
+      const accepted = await post(ben, `/${offered.id}/accept`);
+      expect(accepted.status).toBe(200);
+      expect(accepted.body).toMatchObject({
+        transfer: { status: 'accepted' }, rowsRewritten: 2, dmsPaused: 1, grantsEnded: 1, bindingReleased: true,
+      });
+
+      const bot = await User.findById(seat.bot._id).lean();
+      expect(String(bot.botMetadata.ownerUserId)).toBe(String(ben._id));
+      expect(bot.botMetadata.machineId).toBeNull();
+      expect(bot.username).toBe(seat.bot.username);
+      const rows = await rowsOf(seat);
+      const byPod = (pod) => rows.find((r) => String(r.podId) === String(pod._id));
+      expect(String(byPod(podA).installedBy)).toBe(String(ben._id));
+      expect(String(byPod(podB).installedBy)).toBe(String(ben._id));
+      // Ana's DM with it is paused and still names her; Ben's own DM is untouched.
+      expect(byPod(dm)).toMatchObject({ status: 'paused' });
+      expect(String(byPod(dm).installedBy)).toBe(String(ana._id));
+      expect(byPod(benDm)).toMatchObject({ status: 'active' });
+      expect(String(byPod(benDm).installedBy)).toBe(String(ben._id));
+      // The identity's memory stays where it was.
+      expect(await AgentMemory.countDocuments({ agentName: 'claude', instanceId: 'default' })).toBe(1);
+      // Ana's computer is no longer handed it, and its key is revoked: it is
+      // offline until Ben connects it from his own.
+      expect(await assigned()).not.toContain('claude');
+      expect((await AgentCredential.findById(seat.runtime._id).lean()).status).toBe('revoked');
+      // Ana's grant to it ends; Cy's stays.
+      expect(await RoomGrant.findById(anaGrant._id).lean()).toMatchObject({ revocationReason: 'ownership_transferred' });
+      expect((await RoomGrant.findById(cyGrant._id).lean()).revokedAt).toBeNull();
+      // Ben owns the runtime identity now, and Ana doesn't.
+      expect(await ownsRuntimeIdentity(ben._id, 'claude', 'default')).toEqual({ owned: true });
+      expect((await ownsRuntimeIdentity(ana._id, 'claude', 'default')).owned).toBe(false);
+      // The row is gone from Ben's queue; the audit has start and accept, ids and counts only.
+      expect((await AttentionItem.findById(row._id).lean()).status).toBe('resolved');
+      const audits = await AuditLog.find({ target: offered.id }).sort({ createdAt: 1 }).lean();
+      expect(audits.map((a) => a.action)).toEqual(['ownership.transfer.start', 'ownership.transfer.accept']);
+      expect(JSON.parse(audits[1].detail)).toMatchObject({
+        kind: 'agent', from: String(ana._id), to: String(ben._id), rowsRewritten: 2, grantsEnded: 1,
+      });
+      expect(audits[1].detail).not.toMatch(/cm_|token/i);
+
+      // A second accept is refused, and moves nothing.
+      const again = await post(ben, `/${offered.id}/accept`);
+      expect(again.status).toBe(409);
+      expect(again.body.error).toBe('transfer_closed');
+    });
+
+    test('an agent someone else installed too can\'t change hands, and nothing is written', async () => {
+      const { ana, ben, cy, seat, podB } = await scene();
+      await AgentInstallation.updateOne({ podId: podB._id, agentName: 'claude' }, { $set: { installedBy: cy._id } });
+      const res = await post(ana, '', { kind: 'agent', agentName: 'claude', toUserId: String(ben._id) });
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('another_installer');
+      expect(await OwnershipTransfer.countDocuments()).toBe(0);
+      const options = await request(app).get('/api/ownership-transfers/options')
+        .query({ kind: 'agent', agentName: 'claude' }).set(as(ana));
+      expect(options.body.blocked).toBe('another_installer');
+      void seat;
+    });
+
+    test('a recipient must be in every pod the agent is in', async () => {
+      const { ana, seat } = await scene();
+      const dee = await person('dee');
+      const podC = await teamPod(ana, [ana, seat.bot]);
+      await install(seat, podC, ana);
+      const options = await request(app).get('/api/ownership-transfers/options')
+        .query({ kind: 'agent', agentName: 'claude' }).set(as(ana));
+      // Ben is in A and B but not C; nobody is in all three.
+      expect(options.body.candidates).toEqual([]);
+      const ben = await User.findOne({ username: /^ben-/ }).lean();
+      const res = await post(ana, '', { kind: 'agent', agentName: 'claude', toUserId: String(ben._id) });
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ error: 'recipient_not_in_every_pod', pods: 1 });
+      const stranger = await post(ana, '', { kind: 'agent', agentName: 'claude', toUserId: String(dee._id) });
+      expect(stranger.body).toMatchObject({ error: 'recipient_not_in_every_pod', pods: 3 });
+    });
+
+    test('the candidates are the people in every pod, not the owner, not an agent', async () => {
+      const { ana, ben, cy } = await scene();
+      const options = await request(app).get('/api/ownership-transfers/options')
+        .query({ kind: 'agent', agentName: 'claude' }).set(as(ana));
+      expect(options.status).toBe(200);
+      expect(options.body.candidates.map((c) => c.id).sort()).toEqual([String(ben._id), String(cy._id)].sort());
+      expect(options.body.pending).toBeNull();
+      expect((await request(app).get('/api/ownership-transfers/options')
+        .query({ kind: 'agent', agentName: 'claude' }).set(as(ben))).status).toBe(403);
+    });
+
+    test('only the owner starts one; an admin only once the owner is gone', async () => {
+      const { ana, ben, cy } = await scene();
+      const admin = await person('admin', { role: 'admin' });
+      const byBen = await post(ben, '', { kind: 'agent', agentName: 'claude', toUserId: String(cy._id) });
+      expect(byBen.status).toBe(403);
+      expect(byBen.body.error).toBe('not_owner');
+      const early = await post(admin, '', { kind: 'agent', agentName: 'claude', toUserId: String(cy._id) });
+      expect(early.status).toBe(403);
+      await User.updateOne({ _id: ana._id }, { $set: { accountDeletionRequestedAt: new Date() } });
+      const late = await post(admin, '', { kind: 'agent', agentName: 'claude', toUserId: String(cy._id) });
+      expect(late.status).toBe(201);
+      expect(late.body.transfer).toMatchObject({ starter: 'admin', from: { id: String(ana._id) }, to: { id: String(cy._id) } });
+    });
+
+    test('one waits at a time; the recipient declines, the owner cancels, and others can\'t', async () => {
+      const { ana, ben, cy, seat } = await scene();
+      const first = await offerTo(ana, seat, ben);
+      const second = await post(ana, '', { kind: 'agent', agentName: 'claude', toUserId: String(cy._id) });
+      expect(second.status).toBe(409);
+      expect(second.body.error).toBe('transfer_pending');
+      expect((await post(cy, `/${first.id}/accept`)).body.error).toBe('not_recipient');
+      expect((await post(ben, `/${first.id}/cancel`)).body.error).toBe('not_owner');
+      expect((await post(ana, `/${first.id}/decline`)).body.error).toBe('not_recipient');
+      expect((await post(ben, `/${first.id}/decline`)).status).toBe(200);
+      expect((await OwnershipTransfer.findById(first.id).lean()).status).toBe('declined');
+      const next = await offerTo(ana, seat, cy);
+      expect((await post(ana, `/${next.id}/cancel`)).status).toBe(200);
+      expect((await OwnershipTransfer.findById(next.id).lean()).status).toBe('cancelled');
+      expect(await AttentionItem.countDocuments({ 'source.type': 'ownership_transfer', status: 'open' })).toBe(0);
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
+    });
+
+    test('one past its date can\'t be accepted, and the sweep ends it', async () => {
+      const { ana, ben, cy, seat } = await scene();
+      const late = await offerTo(ana, seat, ben);
+      await OwnershipTransfer.updateOne({ _id: late.id }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
+      const res = await post(ben, `/${late.id}/accept`);
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('transfer_closed');
+      expect((await OwnershipTransfer.findById(late.id).lean()).status).toBe('expired');
+      const swept = await offerTo(ana, seat, cy);
+      await OwnershipTransfer.updateOne({ _id: swept.id }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
+      expect(await ownershipTransferService.expireTransfers()).toBe(1);
+      expect((await OwnershipTransfer.findById(swept.id).lean()).status).toBe('expired');
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
+    });
+
+    test('an owner who changed since the offer stops the accept, and nothing moves', async () => {
+      const { ana, ben, cy, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      await User.updateOne({ _id: seat.bot._id }, { $set: { 'botMetadata.ownerUserId': cy._id } });
+      const res = await post(ben, `/${offered.id}/accept`);
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('owner_changed');
+      const rows = await rowsOf(seat);
+      expect(rows.filter((r) => String(r.installedBy) === String(ben._id))).toHaveLength(1); // only Ben's own DM
+      expect((await AgentCredential.findById(seat.runtime._id).lean()).status).toBe('active');
+      expect((await OwnershipTransfer.findById(offered.id).lean()).status).toBe('cancelled');
+    });
+
+    test('a recipient who left one of its pods since the offer can\'t accept, and nothing moves', async () => {
+      const { ana, ben, seat, podB } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      await Pod.updateOne({ _id: podB._id }, { $pull: { members: ben._id } });
+      const res = await post(ben, `/${offered.id}/accept`);
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ error: 'recipient_not_in_every_pod', pods: 1 });
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
+      expect((await AgentCredential.findById(seat.runtime._id).lean()).status).toBe('active');
+      expect((await OwnershipTransfer.findById(offered.id).lean()).status).toBe('cancelled');
+    });
+
+    test('two accepts that both read it pending move it once: the claim refuses the second', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      // The second accept's read lands before the first one's claim, as in a race.
+      const stale = await OwnershipTransfer.findById(offered.id);
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+      const read = jest.spyOn(OwnershipTransfer, 'findById').mockResolvedValueOnce(stale);
+      try {
+        const again = await post(ben, `/${offered.id}/accept`);
+        expect(again.status).toBe(409);
+        expect(again.body.error).toBe('transfer_closed');
+      } finally {
+        read.mockRestore();
+      }
+      expect((await OwnershipTransfer.findById(offered.id).lean()).status).toBe('accepted');
+      expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.accept' })).toBe(1);
+    });
+
+    test('a step that fails after the owner moved leaves it accepted, with the old credentials already ended', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      // Only the step that hands the pod rows to Ben fails; the credential
+      // revoke before it runs for real.
+      const realUpdateMany = AgentInstallation.updateMany.bind(AgentInstallation);
+      const failing = jest.spyOn(AgentInstallation, 'updateMany').mockImplementation((filter, update, ...rest) => (
+        update?.$set?.installedBy ? Promise.reject(new Error('db down')) : realUpdateMany(filter, update, ...rest)
+      ));
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const res = await post(ben, `/${offered.id}/accept`);
+        expect(res.status).toBe(500);
+      } finally {
+        failing.mockRestore();
+        console.error.mockRestore();
+      }
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ben._id));
+      expect((await AgentCredential.findById(seat.runtime._id).lean()).status).not.toBe('active');
+      expect((await OwnershipTransfer.findById(offered.id).lean()).status).toBe('accepted');
+      const audits = await AuditLog.find({ target: offered.id }).lean();
+      expect(audits.map((row) => row.action).sort()).toEqual(['ownership.transfer.accept', 'ownership.transfer.start']);
+      expect(JSON.parse(audits.find((row) => row.action === 'ownership.transfer.accept').detail).incomplete).toBe(true);
+      expect(await AttentionItem.countDocuments({ 'source.type': 'ownership_transfer', status: 'open' })).toBe(0);
+    });
+
+    test('an admin retires an agent whose owner is gone; it stops running and stays', async () => {
+      const { ana, seat } = await scene();
+      const admin = await person('admin', { role: 'admin' });
+      const early = await post(admin, '/retire-agent', { agentName: 'claude' });
+      expect(early.status).toBe(409);
+      expect(early.body.error).toBe('owner_present');
+      expect((await post(ana, '/retire-agent', { agentName: 'claude' })).status).toBe(403);
+      await User.updateOne({ _id: ana._id }, { $set: { accountDeletionRequestedAt: new Date() } });
+      const res = await post(admin, '/retire-agent', { agentName: 'claude' });
+      expect(res.status).toBe(200);
+      const bot = await User.findById(seat.bot._id).lean();
+      expect(bot.botMetadata.machineId).toBeNull();
+      expect((await AgentCredential.findById(seat.runtime._id).lean()).status).toBe('revoked');
+      expect(await AgentMemory.countDocuments({ agentName: 'claude' })).toBe(1);
+      expect(await AuditLog.countDocuments({ action: 'ownership.agent.retire', target: String(seat.bot._id) })).toBe(1);
+    });
+  });
+
+  describe('a pod', () => {
+    test('the creator hands it to a member, who then holds the creator\'s powers', async () => {
+      const ana = await person('ana');
+      const ben = await person('ben');
+      const cy = await person('cy');
+      const pod = await teamPod(ana, [ana, ben, cy]);
+      const res = await post(ana, '', { kind: 'pod', podId: String(pod._id), toUserId: String(ben._id) });
+      expect(res.status).toBe(201);
+      const row = await AttentionItem.findOne({ recipientUserId: ben._id, 'source.type': 'ownership_transfer' }).lean();
+      expect(row.i18n.title).toEqual({ key: 'ownershipOfferPod', params: { name: ana.username, pod: pod.name } });
+      // Ana can't leave while she owns it.
+      expect((await request(app).post(`/api/pods/${pod._id}/leave`).set(as(ana))).status).toBe(409);
+
+      // The mirror writes only where Postgres is configured.
+      process.env.PG_HOST = 'pg.test';
+      try {
+        expect((await post(ben, `/${res.body.transfer.id}/accept`)).status).toBe(200);
+      } finally {
+        delete process.env.PG_HOST;
+      }
+      expect(String((await Pod.findById(pod._id).lean()).createdBy)).toBe(String(ben._id));
+      expect(PGPod.updateCreator).toHaveBeenCalledWith(String(pod._id), String(ben._id));
+      // Ana now can't remove a member; Ben can; and Ana can leave.
+      expect((await request(app).delete(`/api/pods/${pod._id}/members/${cy._id}`).set(as(ana))).status).toBe(403);
+      expect((await request(app).post(`/api/pods/${pod._id}/leave`).set(as(ana))).status).toBe(200);
+      expect((await request(app).delete(`/api/pods/${pod._id}/members/${cy._id}`).set(as(ben))).status).toBe(200);
+    });
+
+    test('the recipient must be a member, and must still be one when they accept', async () => {
+      const ana = await person('ana');
+      const ben = await person('ben');
+      const dee = await person('dee');
+      const pod = await teamPod(ana, [ana, ben]);
+      const stranger = await post(ana, '', { kind: 'pod', podId: String(pod._id), toUserId: String(dee._id) });
+      expect(stranger.status).toBe(400);
+      expect(stranger.body.error).toBe('recipient_not_eligible');
+      const res = await post(ana, '', { kind: 'pod', podId: String(pod._id), toUserId: String(ben._id) });
+      await Pod.updateOne({ _id: pod._id }, { $pull: { members: ben._id } });
+      const accept = await post(ben, `/${res.body.transfer.id}/accept`);
+      expect(accept.status).toBe(409);
+      expect(accept.body.error).toBe('recipient_not_eligible');
+      expect(String((await Pod.findById(pod._id).lean()).createdBy)).toBe(String(ana._id));
+    });
+
+    test('a deleted creator\'s pod is offered to the earliest-joined person still in it, once', async () => {
+      const ana = await person('ana');
+      const ben = await person('ben');
+      const cy = await person('cy');
+      const gone = await person('gone', { accountDeletionRequestedAt: new Date() });
+      const bot = await person('bot', { isBot: true });
+      // Join order: ana, bot, gone, cy, ben. Ana is leaving; the bot and a
+      // deleting account are skipped, so Cy is offered it.
+      const pod = await teamPod(ana, [ana, bot, gone, cy, ben]);
+      const lonely = await teamPod(ana, [ana]);
+      expect(await ownershipTransferService.offerOrphanedPods(String(ana._id))).toBe(1);
+      expect(await ownershipTransferService.offerOrphanedPods(String(ana._id))).toBe(0);
+      const offers = await OwnershipTransfer.find({}).lean();
+      expect(offers).toHaveLength(1);
+      expect(offers[0]).toMatchObject({ kind: 'pod', starter: 'system', status: 'pending' });
+      expect(String(offers[0].podId)).toBe(String(pod._id));
+      expect(String(offers[0].toUserId)).toBe(String(cy._id));
+      const row = await AttentionItem.findOne({ recipientUserId: cy._id }).lean();
+      expect(row.i18n.title).toEqual({ key: 'ownershipOfferPodOrphaned', params: { pod: pod.name } });
+      expect(row.actorName).toBeUndefined();
+      void lonely;
+    });
+
+    test('an admin hands on a pod whose creator left; not before', async () => {
+      const ana = await person('ana');
+      const ben = await person('ben');
+      const admin = await person('admin', { role: 'admin' });
+      const pod = await teamPod(ana, [ana, ben]);
+      const early = await post(admin, '', { kind: 'pod', podId: String(pod._id), toUserId: String(ben._id) });
+      expect(early.status).toBe(403);
+      await Pod.updateOne({ _id: pod._id }, { $pull: { members: ana._id } });
+      const late = await post(admin, '', { kind: 'pod', podId: String(pod._id), toUserId: String(ben._id) });
+      expect(late.status).toBe(201);
+      expect(late.body.transfer.starter).toBe('admin');
+    });
+
+    test('a DM has no owner to hand over', async () => {
+      const ana = await person('ana');
+      const seat = await agent(ana);
+      const dm = await dmPod(ana, seat.bot);
+      const res = await post(ana, '', { kind: 'pod', podId: String(dm._id), toUserId: String(seat.bot._id) });
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('pod_not_transferable');
+    });
+  });
+});

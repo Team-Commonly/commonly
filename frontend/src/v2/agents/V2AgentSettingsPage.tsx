@@ -6,6 +6,7 @@ import V2Avatar from '../components/V2Avatar';
 import V2AgentRuntimeBody, { Runtime, V2AgentConnectorsRow, describeRuntime } from '../components/V2AgentRuntimeGrants';
 import { runtimeNotReady } from '../components/V2RuntimeControls';
 import { AgentControlLoader } from '../components/V2AgentControlSection';
+import { V2AgentHandOverRow } from '../components/V2HandOver';
 import { AgentConnection, connectionLabel } from '../utils/agentConnection';
 import { usePhone } from '../connectors/usePhone';
 import { useOpensOnDemand } from '../hooks/useOpensOnDemand';
@@ -608,6 +609,9 @@ const V2AgentSettingsPage: React.FC = () => {
                     installation={installation} update={update} scrollToEditor={editorLink} />
                 </div>
               </details>
+              {/* F659: the owner hands it to someone in every pod it's in; anyone else sees nothing. */}
+              <V2AgentHandOverRow key={`handover:${agentName}:${instanceId}`} agentName={agentName} instanceId={instanceId}
+                label={displayName} icon={<V2AgentSettingsIcon name="user" />} chev={<V2AgentSettingsIcon name="chev" className="chev" />} />
             </div>
           </section>
         </div>

@@ -571,6 +571,13 @@
         "description": "Slack or Telegram — the agent answers where your team already talks.",
         "cta": "Add a connector"
       }
+    },
+    "ownership": {
+      "accept": "Accept",
+      "decline": "Decline",
+      "notInEveryPod": "Join every pod it's in first, then accept.",
+      "ended": "This offer has ended.",
+      "failed": "That didn't go through. Try again."
     }
   },
   "attentionText": {
@@ -607,7 +614,12 @@
     "durationHours_one": "{{count}} hour",
     "durationHours_other": "{{count}} hours",
     "durationDays_one": "{{count}} day",
-    "durationDays_other": "{{count}} days"
+    "durationDays_other": "{{count}} days",
+    "ownershipOfferAgent": "{{name}} wants to hand you {{agent}}",
+    "ownershipOfferPod": "{{name}} wants to hand you {{pod}}",
+    "ownershipOfferPodOrphaned": "{{pod}} has no owner now. You can take it over",
+    "ownershipOfferAgentDetail": "Accepting makes you its owner. It goes offline until you connect it from your own computer, and it loses access to its last owner's connectors.",
+    "ownershipOfferPodDetail": "Accepting makes you the pod's owner: you can remove members, change its settings and delete it."
   },
   "auth": {
     "fields": {
@@ -4247,5 +4259,28 @@
       "body": "Nothing changed for your agents. Try again in a moment.",
       "retry": "Try again"
     }
+  },
+  "handOver": {
+    "agentTitle": "Hand it to someone",
+    "podTitle": "Hand this pod to someone",
+    "agentIntro": "Choose someone who's in every pod it's in. They become its owner once they accept.",
+    "podIntro": "Choose a member. They become the pod's owner once they accept, and you can leave it after that.",
+    "recipient": "Who gets it",
+    "offer": "Offer it",
+    "offering": "Offering…",
+    "confirmAgent": "Hand {{name}} to {{person}}? Once they accept, it goes offline until they connect it from their own computer, and it loses access to your connectors. Its memory goes with it.",
+    "confirmPod": "Hand {{pod}} to {{person}}? Once they accept, they can remove members, change its settings and delete it.",
+    "waiting": "Waiting for {{person}} to accept. The offer expires on {{date}}.",
+    "takeBack": "Take it back",
+    "takingBack": "Taking it back…",
+    "noCandidatesAgent": "Nobody else is in every pod it's in yet.",
+    "noCandidatesPod": "Nobody else is in this pod yet.",
+    "anotherInstaller": "Someone else added it to a pod too, so it can't change hands until they remove it.",
+    "notInPod": "It isn't in a pod yet.",
+    "notTransferable": "This can't change hands.",
+    "recipientNotInEveryPod": "They need to be in every pod it's in first.",
+    "loadFailed": "Couldn't load this.",
+    "retry": "Try again",
+    "failed": "That didn't go through. Try again."
   }
 }

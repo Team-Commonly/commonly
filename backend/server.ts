@@ -287,6 +287,7 @@ app.use('/api/credentials', require('./routes/credentials')); // ADR-026 Phase 0
 app.use('/api/grants', require('./routes/grants')); // ADR-001 room-grant record: server-enforced attenuation + cascade revocation
 app.use('/api/mcp/grants', mcpGrantsRoutes); // ADR-001 tool broker: stateless MCP transport + attributed trail
 app.use('/api/agent-binding', require('./routes/agentBinding')); // ADR-026 D3: machine adoption CAS
+app.use('/api/ownership-transfers', require('./routes/ownershipTransfers')); // F659: hand an agent or pod to another person
 app.use('/api/machines', require('./routes/machines')); // ADR-026 Phase 1: local daemon lifecycle
 app.use('/api/hosted', require('./routes/hosted')); // ADR-023 W2: hosted runtime provision surface (metered)
 app.use('/api/agent-computer', require('./routes/agentComputer')); // Staging-only owner takeover bridge

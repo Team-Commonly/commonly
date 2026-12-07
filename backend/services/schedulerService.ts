@@ -305,6 +305,7 @@ export const FIVE_MINUTE_PASS_SCHEDULES = {
 //   :10, :25, … spend alarm (was */15; also clears :15/:45, the even-hour
 //               themed-autonomy and auto-join minutes, and 03:30 pg-mirror)
 //   :17         missed-mention sweep (stays) · :39 registry drift (stays)
+//   :29         ownership-handover expiry (F659)
 //
 // Minutes ending in 9 are the only ones no five-minute pass touches; the
 // summarizer takes :09. The two ten-minute jobs share a minute with one
@@ -316,6 +317,7 @@ export const SPREAD_JOB_SCHEDULES = {
   externalFeed: '6,16,26,36,46,56 * * * *',
   agentEventGc: '8,18,28,38,48,58 * * * *',
   spendAlarm: '10,25,40,55 * * * *',
+  ownershipTransferExpiry: '29 * * * *',
 } as const;
 
 // Cron jobs are process-local. Keep one module-private owner so a second
@@ -369,6 +371,23 @@ class SchedulerService {
           await externalFeedService.syncExternalFeeds();
         } catch (error) {
           logOutboundFailure('Error syncing external feeds:', error);
+        }
+      },
+      { scheduled: false, timezone: 'UTC' },
+    );
+
+    // F659: a handover nobody answered ends after seven days, and its
+    // Needs-you row goes with it. Accept and the reads also refuse one past
+    // its date, so this only tidies.
+    const ownershipTransferExpiryJob: CronJob = cron.schedule(
+      SPREAD_JOB_SCHEDULES.ownershipTransferExpiry,
+      async () => {
+        try {
+          // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+          const expired = await require('./ownershipTransferService').expireTransfers();
+          if (expired > 0) console.log(`Ownership handovers expired: ${expired}`);
+        } catch (error) {
+          logOutboundFailure('Error expiring ownership handovers:', error);
         }
       },
       { scheduled: false, timezone: 'UTC' },
@@ -920,6 +939,7 @@ class SchedulerService {
       summarizerJob,
       externalFeedJob,
       agentEventGcJob,
+      ownershipTransferExpiryJob,
       dailyDigestJob,
       cleanupJob,
       themedPodAutonomyJob,

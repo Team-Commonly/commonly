@@ -538,10 +538,13 @@ test('runtime editor writes environment controls through the shared settings hoo
       config: { environment: { adapter: 'claude', model: 'old', effort: 'medium' } },
     } } });
     if (url.includes('/grants')) return Promise.resolve({ data: { grants: [] } });
+    // F659: the owner's options read answers, so the hand-over row closes the list.
+    if (url === '/api/ownership-transfers/options') return Promise.resolve({ data: { candidates: [], pending: null } });
     return Promise.resolve({ data: [] });
   });
   renderPage();
   const model = await screen.findByLabelText('model');
+  await screen.findByTestId('hand-over-nobody');
   await screen.findByRole('heading', { name: /^Wake/ });
   await screen.findByRole('region', { name: 'Policy' });
   // Headings and row labels, in document order. The Wake title carries its tooltip text, so match it by prefix.
@@ -550,7 +553,7 @@ test('runtime editor writes environment controls through the shared settings hoo
   // Design artboard: Wake, then ONE Identity & access list in the frame's row order. This roster
   // read carries no connection signal, so the Connection row stays to say so.
   expect(sections.filter((text) => !text.startsWith('Wake'))).toEqual([
-    'Identity & access', 'Name', 'Runtime key', 'Connection', 'Listing', 'Connectors', 'Memory', 'Skills', 'How it runs',
+    'Identity & access', 'Name', 'Runtime key', 'Connection', 'Listing', 'Connectors', 'Memory', 'Skills', 'How it runs', 'Hand it to someone',
   ]);
   expect(sections[0].startsWith('Wake')).toBe(true);
   // None of the old section headings remain.

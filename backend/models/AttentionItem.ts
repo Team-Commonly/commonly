@@ -3,7 +3,7 @@ import type { AttentionText } from '../services/attentionText';
 
 type AttentionKind = 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
 export type AttentionSourceType = 'message' | 'approval' | 'decision_request' | 'task' | 'initiative' | 'hosted_mcp'
-  | 'stalled_connect' | 'hand_back' | 'spend_cap';
+  | 'stalled_connect' | 'hand_back' | 'spend_cap' | 'ownership_transfer';
 
 interface IAttentionItem extends Document {
   recipientUserId: Types.ObjectId;
@@ -73,7 +73,7 @@ const attentionItemSchema = new Schema<IAttentionItem>({
   podId: { type: Schema.Types.ObjectId, ref: 'Pod', required: true },
   kind: { type: String, enum: ['mention', 'approval', 'decision', 'handoff', 'blocked'], required: true },
   source: {
-    type: { type: String, enum: ['message', 'approval', 'approval_action', 'decision_request', 'task', 'initiative', 'hosted_mcp', 'stalled_connect', 'hand_back', 'spend_cap'], required: true },
+    type: { type: String, enum: ['message', 'approval', 'approval_action', 'decision_request', 'task', 'initiative', 'hosted_mcp', 'stalled_connect', 'hand_back', 'spend_cap', 'ownership_transfer'], required: true },
     id: { type: String, required: true },
   },
   title: { type: String, required: true },

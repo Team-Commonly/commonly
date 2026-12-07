@@ -122,7 +122,17 @@ export const mirrorPodRenamed = (
   () => pgPod().update(podId, name, description || ''),
 );
 
+/**
+ * F659: a pod's creator changed hands in Mongo. Without this the nightly repair
+ * reads the old `created_by` as a new mismatch and pages SRE.
+ */
+export const mirrorPodOwnerChanged = (podId: string, createdBy: string): Promise<boolean> => attempt(
+  `owner pod=${podId}`,
+  () => pgPod().updateCreator(podId, createdBy),
+);
+
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 module.exports = {
-  mirrorMemberAdded, mirrorMemberRemoved, mirrorPodRenamed, mirrorPodCreated, mirrorUser, MIRROR_TIMEOUT_MS,
+  mirrorMemberAdded, mirrorMemberRemoved, mirrorPodRenamed, mirrorPodCreated, mirrorPodOwnerChanged, mirrorUser,
+  MIRROR_TIMEOUT_MS,
 };

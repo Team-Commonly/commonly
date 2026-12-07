@@ -97,6 +97,16 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
     // eslint-disable-next-line no-await-in-loop, global-require, @typescript-eslint/no-require-imports
     await require('./attentionItemService').recomputeDecisionRowsForPod(pod._id);
   }
+  // F659: each pod they created is offered to the earliest-joined person
+  // still in it, who must accept; a pod with nobody left waits for an admin.
+  // Never fails the deletion: a pending offer is kept, so the next sweep round
+  // retries only the pods still without one.
+  try {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    await require('./ownershipTransferService').offerOrphanedPods(userId);
+  } catch (error) {
+    console.error('[account-deletion] pod handover offer failed for user=%s:', userId, (error as Error)?.message);
+  }
   // Every grant they own ends, pod grants in every pod (DM rooms included: the
   // membership kept there is history, not a live share) and seat grants (F664).
   // Never throws; every sweep round runs this again, and use refuses any grant

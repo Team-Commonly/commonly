@@ -86,6 +86,19 @@ class Pod {
     return result.rows[0] as unknown as PodRow | undefined;
   }
 
+  /** F659: the pod's creator changed hands. Mongo's `createdBy` is the record; this mirrors it. */
+  static async updateCreator(id: string, createdBy: string): Promise<PodRow | undefined> {
+    const query = `
+      UPDATE pods
+      SET created_by = $1,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = $2
+      RETURNING *
+    `;
+    const result = await (pool as PgPool).query(query, [createdBy, id]);
+    return result.rows[0] as unknown as PodRow | undefined;
+  }
+
   static async delete(id: string): Promise<PodRow | undefined> {
     const query = `DELETE FROM pods WHERE id = $1 RETURNING *`;
     const result = await (pool as PgPool).query(query, [id]);
