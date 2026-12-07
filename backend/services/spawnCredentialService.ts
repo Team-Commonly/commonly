@@ -128,6 +128,29 @@ export const memoryWriteOwnerOnly = (row: { scopes?: string[] } | null | undefin
   Array.isArray(row?.scopes) && row!.scopes!.includes(PUBLIC_SEAT_SCOPE) && !row!.scopes!.includes(OWNER_WOKEN_SCOPE)
 );
 
+// F731: the events a stranger's turn may cite, kept on its child at the mint.
+// Ids that aren't event ids, or too many to be one batch, keep none, so a plan
+// on that turn can cite nothing and is refused.
+const OBJECT_ID = /^[a-f\d]{24}$/i;
+const MAX_TURN_EVENTS = 200;
+const turnEventIdsFrom = (eventIds: unknown): string[] => (
+  Array.isArray(eventIds) && eventIds.length <= MAX_TURN_EVENTS
+  && eventIds.every((id) => typeof id === 'string' && OBJECT_ID.test(id))
+    ? [...new Set(eventIds as string[])]
+    : []
+);
+
+/**
+ * The events that woke this credential's turn, when it is a public seat's
+ * child on a turn its owner didn't wake; null for every other caller. A child
+ * minted before F731 kept none, so it reads as an empty list.
+ */
+export const strangerTurnEventIds = (
+  row: { scopes?: string[]; turnEventIds?: string[] | null } | null | undefined,
+): string[] | null => (
+  memoryWriteOwnerOnly(row) ? (row!.turnEventIds || []).map(String) : null
+);
+
 /**
  * Find the credential row behind a presented seat token, backfilling one when
  * the token predates the substrate.
@@ -222,6 +245,7 @@ export async function mintSpawnCredential(
       ...(publicSeat ? [PUBLIC_SEAT_SCOPE] : []),
       ...(ownerWoken ? [OWNER_WOKEN_SCOPE] : []),
     ],
+    ...(publicSeat && !ownerWoken ? { turnEventIds: turnEventIdsFrom(input.eventIds) } : {}),
     expiresAt,
     maxExpiresAt,
   });

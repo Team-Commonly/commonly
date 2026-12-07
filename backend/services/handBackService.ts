@@ -181,9 +181,10 @@ interface Author {
   instanceId: string;
   displayName?: string;
   installationConfig?: Record<string, unknown> | null;
-  // F731: a public seat's turn that its owner didn't wake (F145's marker on
-  // the spawn credential). A stranger may have steered it.
-  publicTurn?: boolean;
+  // F731: on a public seat's turn that its owner didn't wake (F145's marker
+  // on the spawn credential), the events that woke it. A stranger may have
+  // steered that turn. Absent or null on every other caller.
+  strangerTurnEventIds?: string[] | null;
 }
 
 /** ADR-037 §4: both owner sources, each kept only when it names a person. */
@@ -222,6 +223,15 @@ const resolveRequester = async (input: {
   const unresolved = (): never => fail(
     "Commonly couldn't find the person this work is for", 422, 'requester_unresolved',
   );
+  // F731: on a stranger's public turn, who asked is someone whose message woke
+  // this turn. A plan with no source would fall back to the owner, and a task
+  // or an older message names someone the stranger picked, so either way the
+  // stranger could review their own plan.
+  const turnEventIds = author.strangerTurnEventIds;
+  if (turnEventIds && !sourceMessageId) {
+    fail('On a public seat a plan must cite the message that asked for this work: pass asked.sourceMessageId',
+      400, 'source_required');
+  }
   const personOrOwner = async (userId: string) => {
     const user = (await usersById([userId])).get(userId);
     if (!user) return unresolved();
@@ -240,7 +250,11 @@ const resolveRequester = async (input: {
       status: { $in: ['delivered', 'acked'] },
       deliveryMode: { $ne: 'digest' },
       $or: [{ 'payload.messageId': sourceMessageId }, { 'payload.coalesced.messageId': sourceMessageId }],
+      ...(turnEventIds ? { _id: { $in: turnEventIds } } : {}),
     }).select('payload').lean();
+    if (!event && turnEventIds) {
+      fail('On a public seat a plan can cite only a message that woke this turn', 400, 'source_not_in_turn');
+    }
     if (!event) {
       return fail('That message was not delivered to this agent, so it cannot name who asked',
         400, 'source_not_delivered');
@@ -366,14 +380,6 @@ export const sendPlan = async (input: {
     if (!task) fail('No task with that id in this pod', 400, 'task_not_found');
   }
   const requester = await resolveRequester({ author, podId, sourceMessageId, task, owners });
-  // F731: a plan that names nobody who asked falls back to the owner as its
-  // requester, which leaves every other person, the stranger who steered a
-  // public seat included, free to review it. On a public turn the owner didn't
-  // wake, the plan must name who asked: the message, or a person's task.
-  if (author.publicTurn && requester.provenance === 'owner') {
-    fail('On a public seat a plan must name who asked: pass asked.sourceMessageId, '
-      + 'the message that asked for this work', 400, 'source_required');
-  }
   let next: HandBackRecord['next'] = null;
   if (nextInput) {
     const installed = await AgentInstallation.findOne({

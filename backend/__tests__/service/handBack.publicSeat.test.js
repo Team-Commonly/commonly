@@ -129,13 +129,18 @@ describe("a public seat's hand-back reaches a reviewer who isn't the owner (F731
       .set('Authorization', `Bearer ${SEAT_TOKEN}`)
       .send({ spawnId: `claude:${messageId}`, publicSeat: true, eventIds: [String(event._id)] });
     expect(minted.status).toBe(201);
-    return minted.body;
+    return { ...minted.body, eventId: String(event._id) };
   };
-  /** carol (a stranger to claude) wakes it: the child is public-seat and not owner-woken. */
+  /**
+   * carol (a stranger to claude) wakes it: the child is public-seat and not
+   * owner-woken, and keeps the event that woke the turn.
+   */
   const strangerTurn = async (messageId) => {
     const minted = await publicTurn(messageId, carol);
     expect(minted.ownerWoken).toBe(false);
-    expect((await AgentCredential.findById(minted.credentialId).lean()).scopes).toEqual(['spawn', 'public-seat']);
+    const row = await AgentCredential.findById(minted.credentialId).lean();
+    expect(row.scopes).toEqual(['spawn', 'public-seat']);
+    expect(row.turnEventIds).toEqual([minted.eventId]);
     return minted.token;
   };
   const sendPlan = (token, messageId, reviewer) => request(app).post(`/api/agents/runtime/pods/${pod._id}/hand-backs`)
@@ -163,29 +168,69 @@ describe("a public seat's hand-back reaches a reviewer who isn't the owner (F731
   // Gate review on #4482: with no source, the owner becomes the requester, and
   // then only the owner is kept off the review, so the stranger could review
   // their own plan.
-  test("a stranger's turn must name who asked: no source, or only the agent's own task, is refused", async () => {
+  test("a stranger's turn must cite a message: no source, or a task alone, is refused", async () => {
     const token = await strangerTurn('9104');
     const noSource = await request(app).post(`/api/agents/runtime/pods/${pod._id}/hand-backs`)
       .set('Authorization', `Bearer ${token}`)
       .send({ reviewerUserId: String(carol._id), asked: { text: 'Fix the flaky login test' }, plan: 'Pin the clock.' });
     expect(noSource.status).toBe(400);
     expect(noSource.body.code).toBe('source_required');
+    // A task names whoever made it, which the stranger picks: bob's here.
     await Task.create({
-      podId: pod._id, taskNum: 1, taskId: 'TASK-1', title: 'Self-made', createdByUserId: String(claude._id),
+      podId: pod._id, taskNum: 1, taskId: 'TASK-1', title: "Bob's task", createdByUserId: String(bob._id),
     });
-    const ownTask = await request(app).post(`/api/agents/runtime/pods/${pod._id}/hand-backs`)
+    const taskOnly = await request(app).post(`/api/agents/runtime/pods/${pod._id}/hand-backs`)
       .set('Authorization', `Bearer ${token}`)
       .send({ reviewerUserId: String(carol._id), asked: { text: 'Fix it', taskId: 'TASK-1' }, plan: 'Pin the clock.' });
-    expect(ownTask.status).toBe(400);
-    expect(ownTask.body.code).toBe('source_required');
+    expect(taskOnly.status).toBe(400);
+    expect(taskOnly.body.code).toBe('source_required');
     expect(await DecisionRequest.countDocuments()).toBe(0);
     expect((await pool.query('SELECT id FROM hand_backs')).rows).toEqual([]);
     expect(AgentMessageService.postMessage).not.toHaveBeenCalled();
   });
 
+  // Gate review on #4482, round 2: any message delivered to the agent used to
+  // count, so a stranger's turn could cite bob's message from yesterday and
+  // then review the plan "bob asked for".
+  test("a stranger's turn cites only a message that woke it, not another person's earlier one", async () => {
+    await AgentEvent.create({
+      agentName: 'claude', instanceId: 'default', podId: pod._id, type: 'chat.mention', status: 'acked',
+      payload: {
+        messageId: '9106', userId: String(bob._id), username: bob.username, content: '@claude look at the flake',
+      },
+    });
+    const token = await strangerTurn('9107');
+    const citesBob = await sendPlan(token, '9106', carol);
+    expect(citesBob.status).toBe(400);
+    expect(citesBob.body.code).toBe('source_not_in_turn');
+    expect(await DecisionRequest.countDocuments()).toBe(0);
+    expect((await pool.query('SELECT id FROM hand_backs')).rows).toEqual([]);
+    expect(AgentMessageService.postMessage).not.toHaveBeenCalled();
+    // Its own message names carol, who then can't review it.
+    const citesOwn = await sendPlan(token, '9107', carol);
+    expect(citesOwn.status).toBe(400);
+    expect(citesOwn.body).toMatchObject({ code: 'reviewer_ineligible', reason: 'is_requester' });
+  });
+
+  test("a stranger's turn named with ids that aren't events keeps none, and can cite nothing", async () => {
+    await AgentEvent.create({
+      agentName: 'claude', instanceId: 'default', podId: pod._id, type: 'chat.mention', status: 'delivered',
+      payload: { messageId: '9108', userId: String(carol._id), username: carol.username, content: '@claude fix it' },
+    });
+    const minted = await request(app).post('/api/agents/runtime/spawn-credentials')
+      .set('Authorization', `Bearer ${SEAT_TOKEN}`)
+      .send({ spawnId: 'claude:9108', publicSeat: true, eventIds: ['not-an-event'] });
+    expect(minted.status).toBe(201);
+    expect((await AgentCredential.findById(minted.body.credentialId).lean()).turnEventIds).toEqual([]);
+    const sent = await sendPlan(minted.body.token, '9108', bob);
+    expect(sent.status).toBe(400);
+    expect(sent.body.code).toBe('source_not_in_turn');
+  });
+
   test('a turn its owner woke may still send a plan with no source, as the owner asking', async () => {
     const minted = await publicTurn('9105', alice);
     expect(minted.ownerWoken).toBe(true);
+    expect((await AgentCredential.findById(minted.credentialId).lean()).turnEventIds).toBeUndefined();
     const sent = await request(app).post(`/api/agents/runtime/pods/${pod._id}/hand-backs`)
       .set('Authorization', `Bearer ${minted.token}`)
       .send({ reviewerUserId: String(bob._id), asked: { text: 'Fix the flaky login test' }, plan: 'Pin the clock.' });
