@@ -189,6 +189,21 @@ describe('POST /api/registry/admin/agents/claude-code/session-token', () => {
     expect(installation.scopes).toContain('messages:write');
   });
 
+  test('a session label without a closing parenthetical is checked against the pod it attaches to (F730)', async () => {
+    // A name holding "(Claude Code)" is kept as given; this one does not end in a
+    // parenthetical, so the resolver runs, and only the pod puts the first session in view.
+    const attach = async (instanceId) => {
+      const res = await request(app)
+        .post('/api/registry/admin/agents/claude-code/session-token')
+        .send({ podId: testPod._id.toString(), instanceId, displayName: '(Claude Code) reviewer' });
+      expect(res.status).toBe(200);
+      const user = await User.findOne({ isBot: true, 'botMetadata.instanceId': instanceId }).lean();
+      return user.botMetadata.displayName;
+    };
+    expect(await attach('r1')).toBe('(Claude Code) reviewer');
+    expect(await attach('reviewer-two')).toBe('(Claude Code) reviewer (Reviewer-Two)');
+  });
+
   test('adds the claude-code agent user as a pod member', async () => {
     const res = await request(app)
       .post('/api/registry/admin/agents/claude-code/session-token')

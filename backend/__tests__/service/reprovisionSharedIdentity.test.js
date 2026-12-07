@@ -101,10 +101,15 @@ describe('reprovision of an in-process row and the seats its revoke reaches', ()
     const installation = await seedAs('commonly-bot', 'default', { runtimeType: 'internal' });
     await reprovisionInstallation({ installation, force: true });
     expect(revokeRuntimeTokensForAgent).toHaveBeenCalled();
-    // F730: the identity is labelled with the install's pod in view.
+  });
+
+  it('labels the identity with the install\'s pod in view (F730)', async () => {
+    // A community agent on a non-default instance, so no reserved label is in play.
+    const installation = await seedAs('helper', 'laptop', { runtimeType: 'internal' });
+    await reprovisionInstallation({ installation, force: true });
     expect(AgentIdentityService.getOrCreateAgentUser).toHaveBeenCalledWith(
-      'commonly-bot',
-      expect.objectContaining({ instanceId: 'default', podId: String(installation.podId) }),
+      'helper',
+      expect.objectContaining({ instanceId: 'laptop', podId: String(installation.podId) }),
     );
   });
 

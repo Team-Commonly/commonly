@@ -390,6 +390,7 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     const agentUser = await AgentIdentityService.getOrCreateAgentUser('claude-code', {
       instanceId,
       displayName: finalDisplayName,
+      podId: pod._id,
     });
 
     // Ensure pod membership — plain ObjectId array per Pod.members invariant.
