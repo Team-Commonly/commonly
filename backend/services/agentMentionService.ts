@@ -414,31 +414,40 @@ const podIdKey = (podId: unknown): string | null => {
 /**
  * The label each install's agent is shown with (its identity's), keyed by the
  * agent's username, for buildMentionMap (F740). One query by username, which
- * is unique. A failed read gives no labels: the map then slugs the install
- * labels alone, as it did before.
+ * is unique. A failed read gives no labels and says so (`read: false`), which
+ * an empty pod's read does not: the map then slugs the install labels alone,
+ * as it did before, and enqueueMentions records nothing for the message.
  */
-const loadIdentityLabels = async (
+const readIdentityLabels = async (
   installations: Array<Record<string, unknown>> = [],
-): Promise<Map<string, string>> => {
+): Promise<{ labels: Map<string, string>; read: boolean }> => {
   const usernames = [...new Set(installations
     .filter((install) => typeof install.agentName === 'string' && install.agentName)
     .map((install) => buildAgentUsername(
       install.agentName as string,
       (install.instanceId as string) || 'default',
     )))];
-  if (!usernames.length) return new Map();
+  if (!usernames.length) return { labels: new Map(), read: true };
   try {
     const users = await User.find({ username: { $in: usernames }, isBot: true })
       .select('username botMetadata.displayName')
       .lean() as Array<{ username?: string; botMetadata?: { displayName?: string } }>;
-    return new Map(users
-      .filter((user) => user.username && typeof user.botMetadata?.displayName === 'string')
-      .map((user) => [String(user.username), String(user.botMetadata?.displayName)]));
+    return {
+      labels: new Map(users
+        .filter((user) => user.username && typeof user.botMetadata?.displayName === 'string')
+        .map((user) => [String(user.username), String(user.botMetadata?.displayName)])),
+      read: true,
+    };
   } catch (error) {
     console.warn('[mention-map] identity label read failed:', (error as Error).message);
-    return new Map();
+    return { labels: new Map(), read: false };
   }
 };
+
+/** The labels alone, for a map builder that records nothing. */
+const loadIdentityLabels = async (
+  installations: Array<Record<string, unknown>> = [],
+): Promise<Map<string, string>> => (await readIdentityLabels(installations)).labels;
 
 /**
  * F740: keeps on the message the agent each of its @handles reached, so the
@@ -449,7 +458,11 @@ const loadIdentityLabels = async (
  * (a self-mention or a dampened loop still named that agent). A curated alias
  * that fans out to several installs, a handle that auto-joins an agent from
  * another pod, and a person's handle are not recorded: their chips resolve in
- * the pod as it is now, as every chip did before. Best-effort and not awaited:
+ * the pod as it is now, as every chip did before. Neither is a message whose
+ * identity labels could not be read: the map then picked among installs that
+ * share a label without knowing which one the pod shows with it, and the
+ * record is written once, so it would keep that pick after the labels came
+ * back. Best-effort and not awaited:
  * the mention already persisted and queues whether or not this lands, so it
  * never throws.
  */
@@ -2436,7 +2449,7 @@ const enqueueMentions = async ({
 
   // Routed messages only: an unrouted one returned above, so this read is
   // paid only by a message that names someone.
-  const identityLabels = await loadIdentityLabels(installations);
+  const { labels: identityLabels, read: labelsRead } = await readIdentityLabels(installations);
   const { map: mentionMap, byAgent } = buildMentionMap(installations, profiles, identityLabels);
   // Preserve established agent routing when a handle is an agent alias. Human
   // resolution owns only names no installed-agent path already claims; the
@@ -2446,7 +2459,10 @@ const enqueueMentions = async ({
     !mentionMap.has(handle) && !aliasMap.has(handle)
   ));
   // Not awaited: no delivery below reads it, so a slow write never holds a wake.
-  void recordMentionTargets(message?._id || message?.id, rawMentions, mentionMap, byAgent, identityLabels);
+  // Not written when the labels were unread (see recordMentionTargets).
+  if (labelsRead) {
+    void recordMentionTargets(message?._id || message?.id, rawMentions, mentionMap, byAgent, identityLabels);
+  }
   let pod: Record<string, unknown> | null = null;
 
   // Resolve pod type + membership once per enqueueMentions call. Type gives

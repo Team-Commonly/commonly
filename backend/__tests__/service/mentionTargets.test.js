@@ -257,12 +257,13 @@ describe('a hand-typed slug reaches the agent shown with that name, and a chip k
 
   // A failed identity read leaves the install labels, which both say "Claude
   // Code". The shared slug still reaches one install, by the label resolver's
-  // order (the one shown with that name), never both: a second wake would be
-  // an unasked turn on its owner's account. The record names the agent the
-  // message reached.
-  test('when the identity labels can\'t be read, a shared install label reaches one agent, by rank', async () => {
+  // order (the one it let keep the bare name), never both: a second wake would
+  // be a turn nobody asked for, on its owner's account. Nothing is recorded:
+  // the pick was made without the labels, and the record is written once.
+  test('identity labels unread: a shared install label reaches one agent, and nothing is recorded', async () => {
     await install('f740-cc-a');
     await install('f740-cc-b');
+    const write = jest.spyOn(PGMessage, 'setMentionTargets');
     const realFind = User.find.bind(User);
     const find = jest.spyOn(User, 'find').mockImplementation((filter, ...rest) => {
       if (filter?.isBot === true && filter?.username?.$in) {
@@ -275,11 +276,17 @@ describe('a hand-typed slug reaches the agent shown with that name, and a chip k
       expect(console.warn).toHaveBeenCalledWith('[mention-map] identity label read failed:', 'identity read failed');
       expect(await reached('f740-cc-a')).toEqual([String(row.id)]);
       expect(await reached('f740-cc-b')).toEqual([]);
-      expect(await targetsOf(row)).toEqual([{
+      expect(await targetsOf(row)).toBeNull();
+      expect(write).not.toHaveBeenCalled();
+      // CONTROL: once the labels read, the next message is recorded.
+      find.mockRestore();
+      const next = await say('@claude-code again');
+      expect(await targetsOf(next)).toEqual([{
         handle: 'claude-code', agentName: 'f740-cc-a', instanceId: 'default', label: 'Claude Code',
       }]);
     } finally {
       find.mockRestore();
+      write.mockRestore();
     }
   });
 });
