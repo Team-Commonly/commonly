@@ -167,8 +167,12 @@ describe('a content write into a pod being deleted is refused before it lands (F
     expect((await skill(owner, 'deploys', '# Deploys\nfirst')).status).toBe(201);
 
     await closing(pod);
+    // Refused before the upsert, not upserted and taken back.
+    const upsert = jest.spyOn(PodAsset, 'findOneAndUpdate');
     refused(await skill(other, 'reviews', '# Reviews'));
     refused(await skill(other, 'deploys', '# Deploys\nrewritten'));
+    expect(upsert).not.toHaveBeenCalled();
+    upsert.mockRestore();
 
     const assets = await PodAsset.find({ podId: pod._id, type: 'skill' }).lean();
     expect(assets).toHaveLength(1);

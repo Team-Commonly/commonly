@@ -17,7 +17,7 @@ import { DM_POD_TYPES_GUARD } from './agentIdentityService';
 import { deleteOpeningsFor } from '../repositories/recordChainRepository';
 import { deleteByoEventsFor } from './byoTelemetry';
 import { deleteUiEventsFor } from './usageEvents';
-import { candidatePodIdsOf, deleteSoloPod } from './soloPodService';
+import { candidatePodIdsOf, deleteSoloPod, soloPodSettle } from './soloPodService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { pool } = require('../config/db-pg');
@@ -143,16 +143,27 @@ const deleteSoloPods = async (userId: string): Promise<void> => {
     podIds = (await AccountDeletion.findById(userId).select('soloPodIds').lean())?.soloPodIds || [];
   }
   let failed = 0;
+  // The earliest a closed pod's wait ends, so the sweep comes back for it then.
+  let checkAt: number | null = null;
   for (const podId of podIds) {
     try {
       // eslint-disable-next-line no-await-in-loop
-      if (await deleteSoloPod(podId, userId) === 'waiting') continue; // eslint-disable-line no-continue
+      if (await deleteSoloPod(podId, userId) === 'waiting') {
+        // eslint-disable-next-line no-await-in-loop
+        const closed = await Pod.findById(podId).select('soloCheck.at').lean() as { soloCheck?: { at?: Date } } | null;
+        const at = closed?.soloCheck?.at instanceof Date ? closed.soloCheck.at.getTime() : Date.now();
+        checkAt = Math.min(checkAt ?? Infinity, at + soloPodSettle.ms);
+        continue; // eslint-disable-line no-continue
+      }
       // eslint-disable-next-line no-await-in-loop
       await AccountDeletion.updateOne({ _id: userId }, { $pull: { soloPodIds: podId } });
     } catch {
       failed += 1;
     }
   }
+  await AccountDeletion.updateOne({ _id: userId }, checkAt === null
+    ? { $unset: { soloPodsCheckAt: 1 } }
+    : { $set: { soloPodsCheckAt: new Date(checkAt) } });
   if (failed) throw new Error(`${failed} of their pods not deleted yet`);
   await AccountDeletion.updateOne({ _id: userId, soloPodIds: { $size: 0 } },
     { $set: { soloPodsDeletedAt: new Date() } });
@@ -279,8 +290,17 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         failedIds.push(String(user._id));
       }
     }
-    const receipts = await AccountDeletion.find().sort({ lastSweptAt: 1, _id: 1 })
-      .limit(ACCOUNT_DELETION_SWEEP_BATCH).select('_id').lean();
+    // Receipts with a closed pod whose wait is over go first. The rotation
+    // below reaches each receipt only every (receipts / batch) minutes, and a
+    // close not finished within half its lifetime starts over, so a close left
+    // to the rotation alone could start over on every visit and never finish.
+    const due = await AccountDeletion.find({ soloPodsCheckAt: { $lte: new Date() } })
+      .sort({ soloPodsCheckAt: 1, _id: 1 }).limit(ACCOUNT_DELETION_SWEEP_BATCH).select('_id').lean();
+    const rotation = due.length < ACCOUNT_DELETION_SWEEP_BATCH
+      ? await AccountDeletion.find({ _id: { $nin: due.map((receipt) => receipt._id) } })
+        .sort({ lastSweptAt: 1, _id: 1 }).limit(ACCOUNT_DELETION_SWEEP_BATCH - due.length).select('_id').lean()
+      : [];
+    const receipts = [...due, ...rotation];
     for (const receipt of receipts) {
       // Renew between receipts. If this worker lost its lease, stop starting
       // work; expiry recovers a crashed worker and deletes remain idempotent.

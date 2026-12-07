@@ -750,6 +750,39 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       expect(await leftoversIn(workspace)).toEqual([...LEFTOVERS.map(() => 0), 0]);
     });
 
+    // The sweep's rotation comes round to a receipt only every (receipts / 100)
+    // minutes: every 26 with 2,600. A close not finished within half its
+    // lifetime starts over, so one left to the rotation could start over on
+    // every visit. A receipt whose wait is over goes ahead of the rotation.
+    test('a receipt whose wait is over goes ahead of the sweep\'s rotation, and its pod is deleted', async () => {
+      const human = await person();
+      const scout = await agent();
+      const workspace = await pod(human, [human, scout]);
+      await adminDelete(human);
+      await sweepAccountDeletions();
+      const closed = (await Pod.findById(workspace._id).lean()).soloCheck;
+      expect(closed.closing).toBeInstanceOf(Date);
+      const { soloPodsCheckAt } = await AccountDeletion.findById(human._id).lean();
+      expect(soloPodsCheckAt.getTime()).toBe(closed.at.getTime() + SETTLE);
+      // A full batch the rotation reaches first.
+      await AccountDeletion.insertMany(Array.from({ length: 100 }, (_, i) => ({
+        _id: new mongoose.Types.ObjectId(), lastSweptAt: new Date(Date.now() - 60 * 60 * 1000 + i),
+      })));
+      // Sixteen minutes on: the wait is over, and the close is well inside its time.
+      const earlier = (date) => new Date(date.getTime() - 16 * 60 * 1000);
+      await Pod.updateOne({ _id: workspace._id },
+        { $set: { 'soloCheck.at': earlier(closed.at), 'soloCheck.closing': earlier(closed.closing) } },
+        { timestamps: false });
+      await AccountDeletion.updateOne({ _id: human._id }, { $set: { soloPodsCheckAt: earlier(soloPodsCheckAt) } });
+
+      await sweepAccountDeletions();
+
+      expect(await Pod.findById(workspace._id)).toBeNull();
+      const receipt = await AccountDeletion.findById(human._id).lean();
+      expect(receipt.soloPodIds).toEqual([]);
+      expect(receipt.soloPodsCheckAt).toBeUndefined();
+    });
+
     test('marking and closing a pod moves neither its version nor its place in anyone\'s list', async () => {
       const human = await person();
       const workspace = await pod(human, [human]);

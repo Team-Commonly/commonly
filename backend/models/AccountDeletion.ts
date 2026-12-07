@@ -18,6 +18,11 @@ interface IAccountDeletion extends Document {
   // When the list ran out. Later rounds skip the pass, so a pod someone else
   // used stays shared after they leave.
   soloPodsDeletedAt?: Date;
+  // When a closed pod on the list is next due its final scan. The sweep takes
+  // due receipts before its rotation, which comes round to a receipt only
+  // every (receipts / batch) minutes; a close left that long runs out of time
+  // and starts over.
+  soloPodsCheckAt?: Date;
 }
 const schema = new Schema<IAccountDeletion>({
   _id: { type: Schema.Types.ObjectId, required: true },
@@ -27,8 +32,10 @@ const schema = new Schema<IAccountDeletion>({
   // No default: an absent list means the pass hasn't looked yet.
   soloPodIds: { type: [String], default: undefined },
   soloPodsDeletedAt: { type: Date },
+  soloPodsCheckAt: { type: Date },
 });
 schema.index({ lastSweptAt: 1, _id: 1 });
+schema.index({ soloPodsCheckAt: 1, _id: 1 }, { sparse: true });
 export default mongoose.model<IAccountDeletion>('AccountDeletion', schema);
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 module.exports = exports.default; Object.assign(module.exports, exports);

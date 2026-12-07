@@ -14,6 +14,7 @@ const {
 } = require('./connectorRelayPolicy');
 import type { DecisionRelayCard } from './decisionCardRelay';
 import { resolveDecisionCardReply } from './decisionCardReply';
+import { PodClosedError } from './podWriteFence';
 import type { ChannelCardEntry } from './decisionCardReply';
 import {
   loadInboundAuthor,
@@ -175,6 +176,26 @@ const replyRoutedPodRefused = async (
     await deliveryFailures.noteBoundChatDeliveryFailure(integration, chatId, sent);
   } catch (error) {
     console.warn('[slack-bridge] could not send routed-pod refusal:', (error as Error).message);
+  }
+};
+
+// F718: a pod being deleted refuses the message before it's stored. Slack has
+// its ack by then, so the refusal goes to the chat, or the message is lost
+// without a word.
+const podClosedReply = (gone: boolean): string => (gone
+  ? 'This pod no longer exists, so your message wasn\'t posted.'
+  : 'This pod is being deleted, so your message wasn\'t posted.');
+
+const replyPodClosed = async (integration: SlackIntegrationDoc, gone: boolean): Promise<void> => {
+  const chatId = integration.config?.chatId;
+  const botTokenRef = integration.config?.botTokenRef;
+  if (!chatId || !botTokenRef) return;
+  try {
+    const token = await connectorSecrets.get(String(botTokenRef));
+    const sent = await new SlackApi(token).postMessage(String(chatId), podClosedReply(gone));
+    await deliveryFailures.noteBoundChatDeliveryFailure(integration, chatId, sent);
+  } catch (error) {
+    console.warn('[slack-bridge] could not send pod-closed reply:', (error as Error).message);
   }
 };
 
@@ -461,16 +482,24 @@ export const relaySlackMessageToPod = async (opts: {
     : `💬 (via Slack): ${routedText}`;
   // A post is durable. As in the Telegram bridge, the core does not turn a later
   // wake or socket failure into a Slack retry that writes the same message again.
-  await writeInboundAsLinkedUser({
-    podId,
-    podType: pod.type,
-    sender,
-    linkedUser,
-    content,
-    replyToMessageId,
-    lateReplyThreadRootId: cardReply.lateReply?.threadRootId,
-    logPrefix: '[slack-bridge]',
-  });
+  try {
+    await writeInboundAsLinkedUser({
+      podId,
+      podType: pod.type,
+      sender,
+      linkedUser,
+      content,
+      replyToMessageId,
+      lateReplyThreadRootId: cardReply.lateReply?.threadRootId,
+      logPrefix: '[slack-bridge]',
+    });
+  } catch (error) {
+    if (!(error instanceof PodClosedError)) throw error;
+    // Nothing was stored. The event finishes as handled, so a Slack retry of
+    // it is deduplicated and the chat hears this once.
+    await replyPodClosed(integration, error.code === 'pod_gone');
+    return { relayed: false };
+  }
   // Slack's notice is best effort. A slow Slack API must not hold the inbound
   // webhook after the pod message has been stored and delivered.
   if (plainMessage && !addressedLead) void replyNoLead(integration);

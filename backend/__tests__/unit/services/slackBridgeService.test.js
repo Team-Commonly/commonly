@@ -1,10 +1,16 @@
 jest.mock('../../../models/Integration', () => ({ findOne: jest.fn(), findByIdAndUpdate: jest.fn() }));
 // This suite mocks the pod model; the write fence's own cases run on real
 // stores in accountDeletionSoloPods.test.js.
-jest.mock('../../../services/podWriteFence', () => ({
-  refuseIfPodClosed: async () => {},
-  PodClosedError: class PodClosedError extends Error {},
-}));
+jest.mock('../../../services/podWriteFence', () => {
+  class PodClosedError extends Error {
+    constructor(gone) {
+      super(gone ? 'gone' : 'closing');
+      this.code = gone ? 'pod_gone' : 'pod_closing';
+      this.status = gone ? 404 : 409;
+    }
+  }
+  return { refuseIfPodClosed: jest.fn(async () => {}), PodClosedError };
+});
 jest.mock('../../../models/Pod', () => ({ findById: jest.fn() }));
 jest.mock('../../../models/User', () => ({ findById: jest.fn(), findOne: jest.fn() }));
 jest.mock('../../../models/pg/Message', () => ({ create: jest.fn(), findById: jest.fn() }));
@@ -244,6 +250,38 @@ describe('Slack installable bridge', () => {
     });
 
     expect(PGMessage.create.mock.calls[0][0]).toBe('pod-1');
+  });
+
+  // F718: the fence refuses before the write, and Slack already has its ack,
+  // so the refusal goes to the chat.
+  test.each([
+    [false, 'This pod is being deleted, so your message wasn\'t posted.'],
+    [true, 'This pod no longer exists, so your message wasn\'t posted.'],
+  ])('a message into a pod being deleted (gone: %s) is refused in the chat, and nothing is written', async (gone, said) => {
+    Pod.findById.mockReturnValue(podWithMembers('Alpha'));
+    User.findById.mockReturnValue({
+      select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue({ username: 'sam' }) }),
+    });
+    const api = { postMessage: jest.fn().mockResolvedValue({ ok: true }) };
+    SlackApi.mockImplementation(() => api);
+    // eslint-disable-next-line global-require
+    const fence = require('../../../services/podWriteFence');
+    fence.refuseIfPodClosed.mockRejectedValueOnce(new fence.PodClosedError(gone));
+
+    const result = await relaySlackMessageToPod({
+      integration: {
+        ...integration,
+        scope: 'user',
+        config: {
+          ...integration.config, linkedUserId: 'user-1', slackUserId: 'U1', gates: {},
+        },
+      },
+      event: { text: 'hello', user: 'U1' },
+    });
+
+    expect(result).toEqual({ relayed: false });
+    expect(PGMessage.create).not.toHaveBeenCalled();
+    expect(api.postMessage).toHaveBeenCalledWith('D1', said);
   });
 
   test('a plain DM from a Slack user other than the bound one writes nothing (F131 review)', async () => {

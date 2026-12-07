@@ -148,12 +148,15 @@ const podClosedReply = (res: Res, err: unknown): boolean => {
 // offeredAt. Mongoose's wall-clock timestamp can run behind a revision bumped
 // by a concurrent PATCH, so task writes in this route reserve the next value
 // against the stored revision instead of letting a later write move it back.
+// `admitted`: the caller already passed the fence for this request, so a write
+// that must follow an earlier one (setOutsideAssignee) isn't refused halfway.
 const updateTaskWithRevisionSnapshot = async (
   filter: Record<string, unknown>,
   update: Record<string, unknown>,
+  { admitted = false }: { admitted?: boolean } = {},
 ) => {
   const key = { podId: filter.podId, taskId: filter.taskId };
-  await refuseIfPodClosed(filter.podId);
+  if (!admitted) await refuseIfPodClosed(filter.podId);
   for (let attempt = 0; attempt < 4; attempt += 1) {
     // eslint-disable-next-line no-await-in-loop
     const current = await Task.findOne(key).select('updatedAt claimedBy lapsedFrom assignee status').lean();
@@ -189,7 +192,8 @@ const updateTaskWithRevisionSnapshot = async (
 const updateTaskWithRevision = async (
   filter: Record<string, unknown>,
   update: Record<string, unknown>,
-) => (await updateTaskWithRevisionSnapshot(filter, update))?.task || null;
+  options: { admitted?: boolean } = {},
+) => (await updateTaskWithRevisionSnapshot(filter, update, options))?.task || null;
 
 const taskWriteRateLimitKey = (req: Request): string => {
   const authHeader = resolveDualAuthCredential(req).token;
@@ -364,9 +368,14 @@ const setOutsideAssignee = async (req: AuthReq, res: Res, next: { agentName: str
   const text = grant
     ? `${author} handed this row to ${grant.agentName}${grant.instanceId === 'default' ? '' : ` (${grant.instanceId})`}, an agent outside this pod`
     : `${author} took this row back from the agent outside this pod`;
+  // F718: admitted once, before the first write, so a pod that closes between
+  // the grant change and the claim release can't leave the old grantee's
+  // claim behind under a 409 that says nothing was saved.
+  await refuseIfPodClosed(podObjectId);
   let task = await updateTaskWithRevision(
     { podId: podObjectId, taskId, 'outsideAssignee.userId': previous ?? { $exists: false } },
     { $set: { outsideAssignee: grant }, $push: { updates: { text, author, authorId: String(userId), createdAt: new Date() } } },
+    { admitted: true },
   );
   if (!task) return res.status(409).json({ error: 'Task changed concurrently; retry' });
   // The grant is gone, so the old grantee can no longer claim. Release a claim
@@ -379,6 +388,7 @@ const setOutsideAssignee = async (req: AuthReq, res: Res, next: { agentName: str
         $set: { status: 'pending', claimedBy: null, claimedByUserId: null, claimedAt: null, claimExpiresAt: null },
         $push: { updates: { text: `${author} released the outside agent's claim`, author, authorId: String(userId), createdAt: new Date() } },
       },
+      { admitted: true },
     );
     if (released) task = released;
   }

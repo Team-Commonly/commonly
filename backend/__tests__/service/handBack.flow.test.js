@@ -231,6 +231,24 @@ describeTier1('hand-back loop on real Mongo + PostgreSQL (ADR-037 Phase 1)', () 
     expect((await record(redo.body.handBack.id)).supersedes).toBe(id);
   });
 
+  // F718: a pod being deleted takes no new writes. A hand-back names a person,
+  // so it isn't stored once the pod is closing, and the plan stays accepted.
+  test('a pod being deleted refuses a hand-back, and the record stays plan_accepted', async () => {
+    const { id, decisionId } = (await sendPlan()).body.handBack;
+    await choose(bob, decisionId, { value: 'Accept', reason: 'go' }).expect(200);
+    const { __v: version } = await Pod.findById(pod._id).select('__v').lean();
+    await Pod.updateOne({ _id: pod._id }, {
+      $set: { soloCheck: { at: new Date(), version, closing: new Date(), closingToken: 'closing-now' } },
+    }, { timestamps: false });
+
+    const back = await handBack(id);
+
+    expect(back.status).toBe(409);
+    expect(back.body).toMatchObject({ code: 'pod_closing' });
+    expect(await record(id)).toMatchObject({ status: 'plan_accepted' });
+    expect((await record(id)).changed ?? null).toBeNull();
+  });
+
   // What a refused ruling must leave alone: the card (status, ruling, lock),
   // the record, the pod's messages and the agent events.
   const persisted = async (id, decisionId) => ({
