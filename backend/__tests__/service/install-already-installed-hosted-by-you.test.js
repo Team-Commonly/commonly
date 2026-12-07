@@ -105,37 +105,40 @@ describe('install: an agent already in the pod', () => {
 
   // The page reads the code to ask for another pod. These are the payloads it
   // gets, so its tests stub these, not another route's.
-  // A refusal writes nothing: no installation, no agent account, and the
-  // pod's members as they were.
-  const snapshot = async (podId) => ({
-    installations: await AgentInstallation.countDocuments({}),
-    users: await User.countDocuments({}),
-    members: podId ? ((await Pod.findById(podId).lean())?.members || []).map(String).sort() : null,
+  // A refusal writes nothing. The whole records are compared, not counts, so
+  // a refusal that updated a row, or made a pod, fails as one that added a row.
+  const all = (Model) => Model.find({}).sort({ _id: 1 }).lean();
+  const snapshot = async () => ({
+    installations: await all(AgentInstallation),
+    agents: await all(AgentRegistry),
+    users: await all(User),
+    pods: await all(Pod),
   });
 
   it('refuses a pod the caller has left with pod_membership_required', async () => {
     const left = await Pod.create({ name: 'Left', type: 'chat', createdBy: other._id, members: [other._id] });
-    const before = await snapshot(left._id);
+    const before = await snapshot();
     const res = await request(app).post('/api/registry/install')
       .set('Authorization', bearer(owner))
       .send({ agentName: NAME, podId: String(left._id), scopes: [], displayName: NAME, config: { runtime: { runtimeType: 'hosted' } } });
     expect(res.status).toBe(403);
     expect(res.body).toEqual({ error: 'You must be a member of this pod', code: 'pod_membership_required' });
-    expect(await snapshot(left._id)).toEqual(before);
-    expect(before.members).toEqual([String(other._id)]);
+    expect(await snapshot()).toEqual(before);
+    expect(before.pods.find((p) => String(p._id) === String(left._id)).members.map(String)).toEqual([String(other._id)]);
   });
 
   it('refuses a pod that is gone with pod_not_found', async () => {
     const gone = await Pod.create({ name: 'Gone', type: 'chat', createdBy: owner._id, members: [owner._id] });
     await Pod.deleteOne({ _id: gone._id });
-    const before = await snapshot(null);
+    const before = await snapshot();
     const res = await request(app).post('/api/registry/install')
       .set('Authorization', bearer(owner))
       .send({ agentName: NAME, podId: String(gone._id), scopes: [], displayName: NAME, config: { runtime: { runtimeType: 'hosted' } } });
     expect(res.status).toBe(404);
     expect(res.body).toEqual({ error: 'Pod not found', code: 'pod_not_found' });
-    expect(await snapshot(null)).toEqual(before);
-    // The pod stays gone: the refusal didn't make one.
-    expect(await Pod.exists({ _id: gone._id })).toBeNull();
+    // Every pod as it was, so no pod was made under any id, the gone one's
+    // included.
+    expect(await snapshot()).toEqual(before);
+    expect(before.pods.some((p) => String(p._id) === String(gone._id))).toBe(false);
   });
 });
