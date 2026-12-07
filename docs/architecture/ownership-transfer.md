@@ -143,3 +143,6 @@ memberships and history stay, so it can still change hands later.
   its own.
 - A DM that ends with a handover stays ended: its person keeps the history,
   and Talk to opens a new room with the agent.
+- The agent's memory goes to the new owner, including anything it kept from
+  the DMs that ended. The people in those DMs aren't told. The confirm tells
+  the giver that its memory goes with it.

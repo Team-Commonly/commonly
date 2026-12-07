@@ -583,6 +583,10 @@ const handOverDms = async (agentUserId: unknown, dmRows: AgentRow[], from: strin
     const lastOwners = kept.filter((row) => sameId(row.installedBy, from)).map((row) => row._id);
     if (lastOwners.length) await AgentInstallation.updateMany({ _id: { $in: lastOwners } }, { $set: { installedBy: to } });
   }
+  // Rows end before the agent leaves the pods. If leaving fails, a room is
+  // left that Talk to hands back and nothing answers in, but nobody's
+  // conversation is readable by the new owner's runtime. The other order
+  // would fail the other way.
   const dmsEnded = ended.length ? (await AgentInstallation.updateMany(
     { _id: { $in: ended.map((row) => row._id) } }, { $set: { status: 'uninstalled' }, $unset: OWNER_RUNTIME_SECRETS },
   )).modifiedCount : 0;
@@ -749,7 +753,7 @@ export const transferOptions = async (input: {
 };
 
 // ---------------------------------------------------------------------------
-// Admin: retire an orphaned agent (Cofounder ruling 1, 11-26)
+// Admin: retire an agent whose owner is gone, with nobody to hand it to
 
 /**
  * An agent whose owner is gone stops running: the binding is released and
