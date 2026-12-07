@@ -293,8 +293,9 @@ export type DeleteSoloPodOptions = {
    * final scan, right before the delete; and, for a pod already gone, before
    * its leftovers go. A caller copies the rows here (the F719 backfill's
    * backup), so the copy holds what the delete removes, not what the pod held
-   * when a plan was made. A throw stops the delete and leaves the pod closed,
-   * so the next pass deletes it without waiting again.
+   * when a plan was made. A throw stops the delete and leaves the pod closed.
+   * A pass that comes while the close is still its own (about 25 minutes)
+   * deletes without waiting again; a later one closes it again and waits.
    */
   beforeDelete?: () => Promise<void>;
 };

@@ -289,6 +289,7 @@ export const exportPod = async (planned: PlannedPod): Promise<Record<string, unk
 };
 
 const OWNER_ONLY = 0o600;
+const POD_ID = /^[0-9a-f]{24}$/i;
 
 /**
  * Copies one pod's rows, as they are now, to a new file in the backup
@@ -300,19 +301,42 @@ const OWNER_ONLY = 0o600;
 export const backupPod = async (
   planned: PlannedPod, backupDir: string, planCreatedAt: string, now: Date = new Date(),
 ): Promise<string | null> => {
+  // The id comes from the plan file and names the backup file, so it is
+  // checked here, not left to the pod lookups that run first.
+  if (!POD_ID.test(String(planned.podId))) throw new Error('the planned pod id is not a pod id');
   const copy = await exportPod(planned) as { mongo: Record<string, unknown[]>; pg: Record<string, unknown[]> };
   const rows = [...Object.values(copy.mongo), ...Object.values(copy.pg)].reduce((sum, list) => sum + list.length, 0);
   if (rows === 0) return null;
   const file = `${backupDir}/${planned.podId}-${now.getTime()}.json`;
-  const body = JSON.stringify({
+  const body = Buffer.from(JSON.stringify({
     kind: 'solo-pod-backfill-backup', planCreatedAt, takenAt: now.toISOString(), ...copy,
-  });
+  }));
   const fd = fs.openSync(file, 'wx', OWNER_ONLY);
+  let complete = false;
   try {
-    fs.writeSync(fd, body);
+    // One write can be short (a disk filling part-way returns a count, not an
+    // error), and a short copy must stop the delete: write until every byte
+    // is down, then check the size on disk.
+    let written = 0;
+    while (written < body.length) {
+      const count = fs.writeSync(fd, body, written, body.length - written);
+      if (count <= 0) throw new Error('the backup write made no progress');
+      written += count;
+    }
     fs.fsyncSync(fd);
+    if (fs.fstatSync(fd).size !== body.length) throw new Error('the backup file on disk is short');
+    complete = true;
   } finally {
     fs.closeSync(fd);
+    // A partial file is never left to be taken for a backup.
+    if (!complete) fs.rmSync(file, { force: true });
+  }
+  // The file's directory entry is made durable too, before the delete runs.
+  const dir = fs.openSync(backupDir, 'r');
+  try {
+    fs.fsyncSync(dir);
+  } finally {
+    fs.closeSync(dir);
   }
   return file;
 };

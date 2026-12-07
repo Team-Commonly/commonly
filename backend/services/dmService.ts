@@ -540,6 +540,9 @@ class DMService {
         podId: room._id, agentName, instanceId, requestingUserId, label: room.name, plan,
       });
     } catch (installErr) {
+      // Two opens can both find no row; the one that loses the race fails on
+      // the row the other just wrote, and the room is ready after all.
+      if (await AgentInstallation.rowInPod(agentName.toLowerCase(), room._id as Types.ObjectId, instanceId)) return;
       console.error(
         `[dm-service] AgentInstallation.install failed again for agent-room pod=${room._id}:`,
         (installErr as Error).message,
@@ -880,6 +883,10 @@ class DMService {
           displayName: member.displayName || member.agentName,
         });
       } catch (installErr) {
+        // A concurrent open may have written this row first.
+        if (await AgentInstallation.rowInPod(
+          member.agentName.toLowerCase(), dmPod._id as Types.ObjectId, member.instanceId || 'default',
+        ).catch(() => null)) continue;
         // Pass values as separate console args (not interpolated into the
         // format string) so user-controlled `member.agentName` can't be
         // used as a format spec — CodeQL flagged the previous shape.

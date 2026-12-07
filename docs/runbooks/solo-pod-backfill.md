@@ -70,11 +70,16 @@ until nothing is waiting.
 **The backup is taken at the delete.** Right before a pod's rows go, inside
 its close and after the final check, the run copies every one of them, from
 both stores, to a new file in the backup directory (`<podId>-<time>.json`,
-readable by its owner alone, written to disk before the delete starts). So
+readable by its owner alone, written in full and to disk before the delete
+starts; a short write fails the copy, and its partial file is removed). So
 the copy holds what the delete removes, including rows written since the plan:
 an agent's posts and events aren't closed off, and don't make a pod shared. A
-pod whose copy can't be written isn't deleted; it fails, and the next run
-copies and deletes it. A pod copied and then found changed is copied again on
+pod whose copy can't be written isn't deleted; it fails and stays closed. A
+run within about 25 minutes copies and deletes it; a later run closes it
+again and waits the 15 minutes first. A copy slow enough to outlast the
+close's window lets the pod open again undeleted: it counts as failed, its
+file is written and counted under `backups`, and a later run copies and
+deletes it. A pod copied and then found changed is copied again on
 its next delete, to a new file, so no copy is ever written over. A pod someone
 else already deleted has whatever it left behind copied before that is swept.
 The rows that land in the instant between a pod's copy and its delete aren't

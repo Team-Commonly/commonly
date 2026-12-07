@@ -82,6 +82,28 @@ describe('a DM whose agent row failed on the ledger is finished by the next open
       expect(await Pod.countDocuments({ type: 'agent-room' })).toBe(1);
     });
 
+    test('two opens racing to write the missing row: the one that loses still gets the room', async () => {
+      const person = await user();
+      const agent = await bot(NAME);
+      await installedElsewhere(NAME, person);
+      ledgerDown();
+      await expect(open(agent, person)).rejects.toMatchObject(INCOMPLETE);
+      const room = await roomOf(agent, person);
+      // The other open writes the row while this one is between its read and
+      // its install, so this install finds an active row and fails.
+      mockRecordInstaller.mockImplementationOnce(async () => {
+        await AgentInstallation.collection.insertOne({
+          agentName: NAME, instanceId: 'default', podId: room._id, installedBy: person._id, version: '1.0.0',
+          status: 'active', config: { runtime: { runtimeType: 'webhook' } }, createdAt: new Date(),
+        });
+      });
+
+      const reopened = await open(agent, person);
+
+      expect(String(reopened._id)).toBe(String(room._id));
+      expect(await AgentInstallation.countDocuments({ agentName: NAME, podId: room._id })).toBe(1);
+    });
+
     test('an open with the row in place writes nothing', async () => {
       const person = await user();
       const agent = await bot(NAME);

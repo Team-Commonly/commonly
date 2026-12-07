@@ -30,7 +30,7 @@ const AgentMemory = require('../../models/AgentMemory');
 const AccountDeletion = require('../../models/AccountDeletion');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const {
-  planBackfill, summarize, applyRefusal, runBackfill,
+  planBackfill, summarize, applyRefusal, runBackfill, backupPod,
 } = require('../../scripts/backfill-solo-pods');
 const { memoryVerdict } = require('../../services/agentMemoryRetention');
 const { soloPodSettle } = require('../../services/soloPodService');
@@ -578,6 +578,71 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
         .toMatchObject({ deleted: 1, failed: 0, backups: 1 });
       expect(await exists(workspace)).toBe(false);
       expect(copiesIn(backupDir)).toHaveLength(1);
+    });
+
+    // A disk filling part-way through a write returns a short count, not an
+    // error. Only the backup's own writes are cut short here.
+    const shortBackupWrites = (backupDir, afterShort) => {
+      const realWrite = fs.writeSync;
+      const backupFds = new Set();
+      const realOpen = fs.openSync;
+      jest.spyOn(fs, 'openSync').mockImplementation((file, ...rest) => {
+        const fd = realOpen(file, ...rest);
+        if (String(file).startsWith(`${backupDir}/`)) backupFds.add(fd);
+        return fd;
+      });
+      let cut = false;
+      jest.spyOn(fs, 'writeSync').mockImplementation((fd, buffer, offset, length, ...rest) => {
+        if (!backupFds.has(fd)) return realWrite(fd, buffer, offset, length, ...rest);
+        if (!cut) {
+          cut = true;
+          const start = offset || 0;
+          const all = length === undefined ? buffer.length - start : length;
+          return realWrite(fd, buffer, start, Math.floor(all / 2));
+        }
+        return afterShort(() => realWrite(fd, buffer, offset, length, ...rest));
+      });
+    };
+
+    test('a backup names its file only from a pod id', async () => {
+      const backupDir = backupDirIn();
+      await expect(backupPod({ podId: '../../escape', personId: '65a1b2c3d4e5f60718293a4b' }, backupDir, 'x'))
+        .rejects.toThrow(/not a pod id/);
+      expect(fs.readdirSync(path.dirname(backupDir)).filter((name) => name.includes('escape'))).toEqual([]);
+    });
+
+    test('a short write is finished before the delete: the copy on disk is whole', async () => {
+      const { planPath, backupDir, workspace } = await ready();
+      shortBackupWrites(backupDir, (write) => write());
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      expect(await runBackfill({ apply: true, planPath, backupDir }))
+        .toMatchObject({ deleted: 1, failed: 0, backups: 1 });
+
+      expect(await exists(workspace)).toBe(false);
+      const [copy] = copiesIn(backupDir);
+      expect(JSON.parse(copy.text).pg.messages.map((row) => row.content)).toEqual(['hello']);
+    });
+
+    test('a short write the disk can\'t finish leaves the pod and no partial copy, and the next run copies and deletes it', async () => {
+      const { planPath, backupDir, workspace } = await ready();
+      shortBackupWrites(backupDir, () => {
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      });
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      await expect(runBackfill({ apply: true, planPath, backupDir })).rejects.toThrow(/1 pod\(s\) failed/);
+
+      expect(log.mock.calls.flat().join('\n')).toContain(`${workspace._id} failed: ENOSPC`);
+      expect(await exists(workspace)).toBe(true);
+      expect(await pgCount('SELECT 1 FROM messages WHERE pod_id = $1', workspace)).toBe(1);
+      expect(copiesIn(backupDir)).toHaveLength(0);
+      jest.restoreAllMocks();
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+      expect(await runBackfill({ apply: true, planPath, backupDir }))
+        .toMatchObject({ deleted: 1, failed: 0, backups: 1 });
+      expect(await exists(workspace)).toBe(false);
+      expect(JSON.parse(copiesIn(backupDir)[0].text).pg.messages).toHaveLength(1);
     });
 
     test('a pod someone else wrote in since the dry run is kept; one already gone is counted as gone', async () => {

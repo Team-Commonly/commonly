@@ -12,10 +12,10 @@ const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 // first suite of the shard: an install writes the installer ledger (F722,
 // migration 0033) even when it is the shard's first suite.
 // It applies the defaults each suite's setup.js applies, first: setup.js runs
-// only after this returns, so a run that sets just INTEGRATION_TEST (or just
-// PG_HOST) would otherwise skip the migrations, or connect with pg's own
-// defaults, which a password-protected database refuses. The workers inherit
-// the values set here.
+// only after this returns, so an integration run with no PG_HOST would
+// otherwise skip the migrations, and one with only PG_HOST would connect with
+// pg's own defaults, which a password-protected database refuses. The workers
+// inherit the values set here.
 const migrateTier1Postgres = async (env = process.env) => {
   applyIntegrationDbDefaults(env);
   // eslint-disable-next-line global-require
