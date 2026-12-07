@@ -71,18 +71,24 @@ export const AGENT_ROOM_ONE_TO_ONE_SINCE = new Date('2026-05-10T00:00:00Z');
 
 type PodRow = {
   _id: unknown; type?: unknown; members?: unknown[]; createdBy?: unknown; createdAt?: unknown; __v?: unknown;
-  soloCheck?: { personId?: unknown; at?: unknown; version?: unknown; closing?: unknown } | null;
+  soloCheck?: {
+    personId?: unknown; at?: unknown; version?: unknown; closing?: unknown; closingToken?: unknown;
+  } | null;
 };
 
 /**
- * How long a pod found solo waits before it's checked again and deleted.
+ * How long a pod found solo stays closed before its final scan and delete.
  * A write is let in when its request starts and stored when it finishes, and
- * its author can leave the pod in between, so a check can miss a message that
- * was already on its way. Once this has passed since the first check, every
- * such write has landed and the second check sees it. Comfortably longer than
- * any request runs. An object, so a test can shorten it.
+ * its author can leave the pod in between, so the first check can miss a
+ * message that was already on its way. The close refuses new writes; this
+ * gives the ones already under way time to land, so the final scan sees them.
+ * Comfortably longer than any request runs, and well inside half of
+ * POD_CLOSING_TTL_MS. An object, so a test can shorten it.
  */
 export const soloPodSettle = { ms: 15 * 60 * 1000 };
+
+// Room for the app's and the database's clocks to disagree.
+const CLOSE_MARGIN_MS = 5 * 60 * 1000;
 
 /**
  * 'solo', 'shared' or 'unclear', and for the last two the kind of record that
@@ -284,24 +290,25 @@ export type SoloPodOutcome = 'deleted' | 'kept' | 'waiting';
  * later pass. Throws while work remains, so the caller keeps the pod on its
  * list and retries.
  *
- * - Two checks, at least soloPodSettle apart. The first that finds the pod
- *   solo marks it with the time and its version, and the pod waits. A check
- *   after the wait goes on to the delete if it's still solo and its version
- *   hasn't moved. The wait lets most writes already under way land first, so
- *   the pod is seen as shared before it's ever closed.
- * - Then the pod is closed to writes and scanned one last time
- *   (podWriteFence). A person's write that lands before that scan keeps the
- *   pod. One that lands after finds the pod closing or gone, withdraws itself
- *   and is refused. Nothing bounds how long a write takes, so this order is
- *   what protects it, not the wait. A close that's abandoned (the scan finds
- *   someone else, the pod changed, anything throws) opens the pod again.
- * - The pod record goes only if its members, its version and its mark are
+ * - The first check that finds the pod solo marks it with the time and its
+ *   version and closes it to writes, in one write (podWriteFence). The pod
+ *   then waits, closed, for soloPodSettle, so writes already under way can
+ *   land.
+ * - A check after the wait is the final scan. If it still finds the pod solo
+ *   at the marked version, the pod is deleted. A person's write that landed
+ *   before it keeps the pod. A pod that stays drops its mark, which opens it
+ *   again.
+ * - The pod record goes only if its members, its version and its close are
  *   still the ones checked. Every way into a pod (join, invite, an agent's
- *   install) adds to that list and bumps the version, so a join and this
- *   delete can't both succeed, even if the person joins, writes and leaves in
- *   between: a join before the mark leaves the pod shared, one after the mark
- *   starts the wait again, and one after the delete finds no pod (joinPod
- *   answers 404).
+ *   install) adds to that list and bumps the version. So a join during the
+ *   wait opens the pod to writes at once and stops this delete, even if the
+ *   person joins, writes and leaves in between: the next check starts over
+ *   and its final scan sees what they wrote. A join after the delete finds no
+ *   pod (joinPod answers 404).
+ * - A close this pass can't finish in time (half the flag's lifetime, by the
+ *   database's clock) is replaced by a fresh one and waits again, so the
+ *   flag never lapses under a delete. A delete that finds the pod changed
+ *   opens it again at once, and the next pass starts over.
  * - The rest is keyed to the pod's id and runs after, every part required. A
  *   part that fails throws, and the retry finds the record gone and runs the
  *   rest again. So does a pod someone else deleted; every step is idempotent.
@@ -312,52 +319,60 @@ export const deleteSoloPod = async (podId: string, personId: string): Promise<So
     const version = typeof pod.__v === 'number' ? pod.__v : null;
     const atVersion = { __v: version ?? { $exists: false } };
     const mark = pod.soloCheck;
-    const markedAt = mark?.at instanceof Date ? mark.at : null;
     if ((await soloVerdict(pod, personId)).verdict !== 'solo') {
-      // A pod that stays drops its mark, so a later check starts the wait again.
+      // A pod that stays drops its mark: it's open again, and a later check starts over.
       if (mark) await Pod.updateOne({ _id: podId }, { $unset: { soloCheck: 1 } }, { timestamps: false });
       return 'kept';
     }
-    let since = markedAt && String(mark?.personId) === String(personId) && (mark?.version ?? null) === version
-      ? markedAt : null;
-    if (!since) {
+    const markedAt = mark?.at instanceof Date ? mark.at : null;
+    const closingToken = typeof mark?.closingToken === 'string' ? mark.closingToken : null;
+    // This person's close, at this version, still up and young enough to finish in time.
+    const closedForThis = markedAt && closingToken && mark?.closing instanceof Date
+      && String(mark.personId) === String(personId) && (mark.version ?? null) === version
+      && Date.now() - markedAt.getTime() < POD_CLOSING_TTL_MS / 2 - CLOSE_MARGIN_MS;
+    let since = closedForThis ? markedAt : null;
+    let token = closedForThis ? closingToken : null;
+    if (!since || !token) {
       since = new Date();
-      // Not a version bump, and not activity: the pod's lists don't move.
-      const marked = await Pod.updateOne({ _id: podId, ...atVersion },
-        { $set: { soloCheck: { personId: String(personId), at: since, version } } }, { timestamps: false });
-      if (marked.matchedCount !== 1) throw new SoloPodChangedError();
+      token = new mongoose.Types.ObjectId().toString();
+      // Marked and closed in one write, by the database's clock, which is the
+      // one the write fence reads. Not a version bump, and not activity: the
+      // pod's lists don't move.
+      const closed = await Pod.updateOne({ _id: podId, ...atVersion }, {
+        // Field by field: a whole-object $set beside soloCheck.closing would conflict.
+        $set: {
+          'soloCheck.personId': String(personId),
+          'soloCheck.at': since,
+          'soloCheck.version': version,
+          'soloCheck.closingToken': token,
+        },
+        $currentDate: { 'soloCheck.closing': true },
+      }, { timestamps: false });
+      if (closed.matchedCount !== 1) throw new SoloPodChangedError();
     }
     if (Date.now() - since.getTime() < soloPodSettle.ms) return 'waiting';
-    // Closed by the database's clock, which is the one the write fence reads.
-    const closingToken = new mongoose.Types.ObjectId().toString();
-    const closed = await Pod.updateOne({ _id: podId, ...atVersion, 'soloCheck.at': since },
-      { $set: { 'soloCheck.closingToken': closingToken }, $currentDate: { 'soloCheck.closing': true } },
-      { timestamps: false });
-    if (closed.matchedCount !== 1) throw new SoloPodChangedError();
-    let removed = false;
-    try {
-      if ((await soloVerdict(pod, personId)).verdict !== 'solo') {
-        await Pod.updateOne({ _id: podId }, { $unset: { soloCheck: 1 } }, { timestamps: false });
-        return 'kept';
-      }
-      const result = await Pod.deleteOne({
-        _id: podId,
-        members: Array.isArray(pod.members) ? pod.members : { $exists: false },
-        ...atVersion,
-        'soloCheck.closingToken': closingToken,
-        // Only while the flag still holds with time to spare: the fence stops
-        // honouring it after POD_CLOSING_TTL_MS.
-        $expr: { $gt: ['$soloCheck.closing', { $subtract: ['$$NOW', POD_CLOSING_TTL_MS / 2] }] },
-      });
-      if (result.deletedCount !== 1) throw new SoloPodChangedError();
-      removed = true;
-    } finally {
-      // An abandoned close opens the pod again now, not when the flag expires.
-      if (!removed) {
-        await Pod.updateOne({ _id: podId, 'soloCheck.closingToken': closingToken },
-          { $unset: { 'soloCheck.closing': 1, 'soloCheck.closingToken': 1 } }, { timestamps: false })
-          .catch((err: Error) => console.warn('[soloPodService] closing flag left to expire:', err.message));
-      }
+    // The final scan runs after the close and the wait. The check above did,
+    // unless this pass made the close (a wait of zero, as in tests).
+    if (!closedForThis && (await soloVerdict(pod, personId)).verdict !== 'solo') {
+      await Pod.updateOne({ _id: podId, 'soloCheck.closingToken': token }, { $unset: { soloCheck: 1 } },
+        { timestamps: false });
+      return 'kept';
+    }
+    const result = await Pod.deleteOne({
+      _id: podId,
+      members: Array.isArray(pod.members) ? pod.members : { $exists: false },
+      ...atVersion,
+      'soloCheck.closingToken': token,
+      // Only while the flag still holds with time to spare: the fence stops
+      // honouring it after POD_CLOSING_TTL_MS.
+      $expr: { $gt: ['$soloCheck.closing', { $subtract: ['$$NOW', POD_CLOSING_TTL_MS / 2] }] },
+    });
+    if (result.deletedCount !== 1) {
+      // The pod changed, or this close ran out of time. It opens again now; the
+      // next pass checks it afresh and, if it's still solo, closes it and waits.
+      await Pod.updateOne({ _id: podId, 'soloCheck.closingToken': token },
+        { $unset: { 'soloCheck.closing': 1, 'soloCheck.closingToken': 1 } }, { timestamps: false });
+      throw new SoloPodChangedError();
     }
   }
   await deletePodLeftovers(podId);

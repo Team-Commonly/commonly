@@ -1,11 +1,11 @@
 /**
- * F718: every path that writes a person's content into a pod withdraws that
- * write when it lands while the pod is being deleted (services/podWriteFence).
- * Each test writes once into an open pod, which lands, then once into the same
- * pod while it is closing, which is refused with 409 `pod_closing` and leaves
- * nothing behind. A write that changed something already there puts the
- * earlier version back. The ordering against the delete's final scan is
- * proved for messages and posts in accountDeletionSoloPods.test.js.
+ * F718: every path that writes a person's content into a pod refuses the
+ * write before it lands while the pod is being deleted
+ * (services/podWriteFence). Each test writes once into an open pod, which
+ * lands, then once into the same pod while it is closing, which is refused
+ * with 409 `pod_closing` and leaves nothing behind, not even for a moment.
+ * The ordering against the delete's final scan, and a join opening the pod
+ * again, are proved for messages and posts in accountDeletionSoloPods.test.js.
  */
 process.env.PG_HOST = '';
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'pod-write-fence-content-paths';
@@ -31,6 +31,7 @@ const Announcement = require('../../models/Announcement');
 const ExternalLink = require('../../models/ExternalLink');
 const { getObjectStore } = require('../../services/objectStore');
 const { persistExternalPosts } = require('../../services/externalFeedService');
+const { refuseIfPodClosed, POD_CLOSING_TTL_MS } = require('../../services/podWriteFence');
 
 const app = express();
 app.use(express.json());
@@ -56,9 +57,17 @@ const teamPod = async () => {
   });
   return { owner, pod };
 };
-// The delete has flagged the pod and is about to scan it one last time.
-const closing = (pod) => Pod.updateOne({ _id: pod._id },
-  { $set: { soloCheck: { closing: new Date(), closingToken: 'closing-now' } } }, { timestamps: false });
+// The delete found the pod solo and closed it, at the version it read.
+const closing = async (pod, ago = 0) => {
+  const { __v: version } = await Pod.findById(pod._id).select('__v').lean();
+  await Pod.updateOne({ _id: pod._id }, {
+    $set: {
+      soloCheck: {
+        personId: 'deleting', at: new Date(), version, closing: new Date(Date.now() - ago), closingToken: 'closing-now',
+      },
+    },
+  }, { timestamps: false });
+};
 const refused = (res) => {
   expect(res.status).toBe(409);
   expect(res.body.code).toBe('pod_closing');
@@ -71,7 +80,44 @@ afterEach(async () => {
   await clearMongoDb();
 });
 
-describe('a content write into a pod being deleted is withdrawn (F718)', () => {
+describe('a content write into a pod being deleted is refused before it lands (F718)', () => {
+  // Only a real id reaches the fence's query: an operator object would match
+  // the open pod below and let the write in.
+  test.each([
+    ['an operator object', { $ne: null }],
+    ['an object holding an id', 'wrapped'],
+    ['a string that is not an id', 'not-a-pod-id'],
+    ['nothing', null],
+  ])('a pod id that is %s is refused as gone', async (_, given) => {
+    const { pod } = await teamPod();
+    const podId = given === 'wrapped' ? { _id: pod._id } : given;
+    const exists = jest.spyOn(Pod, 'exists');
+
+    await expect(refuseIfPodClosed(podId)).rejects.toMatchObject({ status: 404, code: 'pod_gone' });
+    expect(exists).not.toHaveBeenCalled();
+    await expect(refuseIfPodClosed(pod._id)).resolves.toBeUndefined();
+    await expect(refuseIfPodClosed(String(pod._id))).resolves.toBeUndefined();
+  });
+
+  test('a closed pod opens again when its version moves on or its flag outlives its time', async () => {
+    const { pod } = await teamPod();
+    const closed = { status: 409, code: 'pod_closing' };
+    await closing(pod);
+    await expect(refuseIfPodClosed(pod._id)).rejects.toMatchObject(closed);
+
+    // Every way into a pod bumps its version, so a join opens it in the same write.
+    await Pod.updateOne({ _id: pod._id }, { $inc: { __v: 1 } });
+    await expect(refuseIfPodClosed(pod._id)).resolves.toBeUndefined();
+
+    await closing(pod, POD_CLOSING_TTL_MS - 60_000);
+    await expect(refuseIfPodClosed(pod._id)).rejects.toMatchObject(closed);
+    await closing(pod, POD_CLOSING_TTL_MS + 60_000);
+    await expect(refuseIfPodClosed(pod._id)).resolves.toBeUndefined();
+
+    await Pod.deleteOne({ _id: pod._id });
+    await expect(refuseIfPodClosed(pod._id)).rejects.toMatchObject({ status: 404, code: 'pod_gone' });
+  });
+
   test('a post', async () => {
     const { owner, pod } = await teamPod();
     const post = (content) => request(app).post('/api/posts').set(as(owner)).send({ content, podId: String(pod._id) });
@@ -99,7 +145,6 @@ describe('a content write into a pod being deleted is withdrawn (F718)', () => {
     const { owner, pod } = await teamPod();
     const store = getObjectStore();
     const put = jest.spyOn(store, 'put');
-    const removed = jest.spyOn(store, 'delete');
     const upload = (name) => request(app).post('/api/uploads').set(as(owner))
       .field('podId', String(pod._id)).attach('image', Buffer.from(name), `${name}.png`);
     expect((await upload('open')).status).toBe(200);
@@ -109,9 +154,8 @@ describe('a content write into a pod being deleted is withdrawn (F718)', () => {
 
     const files = await File.find({ podId: pod._id }).lean();
     expect(files.map((f) => f.originalName)).toEqual(['open.png']);
-    const stored = put.mock.calls.map(([key]) => key);
-    expect(stored).toHaveLength(2);
-    expect(removed.mock.calls.map(([key]) => key)).toEqual([stored[1]]);
+    // The refused one never stored its bytes.
+    expect(put).toHaveBeenCalledTimes(1);
   });
 
   test('a skill import, new or over one already there', async () => {
@@ -188,73 +232,6 @@ describe('a content write into a pod being deleted is withdrawn (F718)', () => {
     expect((await Post.find({ podId: pod._id }).lean()).map((p) => p.content)).toEqual(['post 1']);
   });
 
-  // The refused write's withdraw runs after its check. If the close was
-  // abandoned in between and another write landed on the same asset, the
-  // withdraw leaves that write alone.
-  describe('a refused write never undoes a write that landed after it', () => {
-    /** Runs `between` when the fence finds the pod closed, before its withdraw. */
-    const betweenCheckAndWithdraw = (between) => {
-      const realExists = Pod.exists.bind(Pod);
-      let calls = 0;
-      jest.spyOn(Pod, 'exists').mockImplementation((...args) => {
-        const query = realExists(...args);
-        calls += 1;
-        // The fence's second read (gone or closing) comes just before its withdraw.
-        if (calls !== 2) return query;
-        const exec = query.exec.bind(query);
-        query.exec = async (...rest) => {
-          const result = await exec(...rest);
-          await between();
-          return result;
-        };
-        return query;
-      });
-    };
-    const reopenAndWrite = (pod, write) => async () => {
-      await Pod.updateOne({ _id: pod._id }, { $unset: { soloCheck: 1 } }, { timestamps: false });
-      await write();
-    };
-
-    test('pod memory', async () => {
-      const { owner, pod } = await teamPod();
-      const write = (content) => request(app).post(`/api/v1/memory/${pod._id}`).set(as(owner))
-        .send({ target: 'memory', content });
-      await write('first');
-      await closing(pod);
-      betweenCheckAndWithdraw(reopenAndWrite(pod, () => PodAsset.updateOne(
-        { podId: pod._id, type: 'memory' }, { $set: { content: 'landed after' } },
-      )));
-
-      refused(await write('refused'));
-
-      expect((await PodAsset.findOne({ podId: pod._id, type: 'memory' }).lean()).content).toBe('landed after');
-    });
-
-    test('a skill import, over one already there and new', async () => {
-      const { owner, pod } = await teamPod();
-      const skill = (name, content) => request(app).post('/api/skills/import').set(as(owner))
-        .send({ podId: String(pod._id), name, content });
-      await skill('deploys', 'first');
-      await closing(pod);
-      const landed = (name) => reopenAndWrite(pod, () => PodAsset.updateOne(
-        { podId: pod._id, title: `Skill: ${name}` }, { $set: { content: `${name} landed after` } },
-      ));
-      betweenCheckAndWithdraw(landed('deploys'));
-      refused(await skill('deploys', 'refused'));
-      jest.restoreAllMocks();
-      await closing(pod);
-      betweenCheckAndWithdraw(landed('reviews'));
-      refused(await skill('reviews', 'refused'));
-
-      const contents = (await PodAsset.find({ podId: pod._id, type: 'skill' }).sort({ title: 1 }).lean())
-        .map((a) => [a.title, a.content]);
-      expect(contents).toEqual([
-        ['Skill: deploys', 'deploys landed after'],
-        ['Skill: reviews', 'reviews landed after'],
-      ]);
-    });
-  });
-
   describe('a task', () => {
     const api = (pod, rest = '') => `/api/v1/tasks/${pod._id}${rest}`;
     const authored = async (pod, user) => (await Task.find({ podId: pod._id }).lean())
@@ -271,13 +248,15 @@ describe('a content write into a pod being deleted is withdrawn (F718)', () => {
       expect((await Task.find({ podId: pod._id }).lean()).map((t) => t.title)).toEqual(['open']);
     });
 
-    test('a note, a claim, a change and a completion each take their entry back', async () => {
+    test('a note, a claim, a change and a completion are each refused, and the row stays as it was', async () => {
       const { owner, pod } = await teamPod();
       const { body } = await request(app).post(api(pod)).set(as(owner)).send({ title: 'ship it' });
       const row = (rest) => api(pod, `/${body.task.taskId}${rest}`);
       expect((await request(app).post(row('/updates')).set(as(owner)).send({ text: 'open note' })).status)
         .toBe(200);
       const before = await authored(pod, owner);
+      const stored = () => Task.findOne({ podId: pod._id }).select('-__v').lean();
+      const rowBefore = await stored();
 
       await closing(pod);
       refused(await request(app).post(row('/updates')).set(as(owner)).send({ text: 'closing note' }));
@@ -287,6 +266,7 @@ describe('a content write into a pod being deleted is withdrawn (F718)', () => {
       refused(await request(app).post(row('/complete')).set(as(owner)).send({}));
 
       expect(await authored(pod, owner)).toEqual(before);
+      expect(await stored()).toEqual(rowBefore);
     });
   });
 });

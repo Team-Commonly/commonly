@@ -43,7 +43,7 @@ const { isRecordEnabled, isRecordReader, requestActor } = require('../services/r
 // eslint-disable-next-line global-require
 const { recordTaskTransition } = require('../services/taskRecordService');
 // eslint-disable-next-line global-require
-const { keepWriteIfPodOpen, PodClosedError } = require('../services/podWriteFence');
+const { refuseIfPodClosed, PodClosedError } = require('../services/podWriteFence');
 
 /**
  * Who made this board change, for the agent fan-out.
@@ -135,26 +135,7 @@ interface Res {
 
 const router: ReturnType<typeof express.Router> = express.Router();
 
-// A pending unassigned row is offered again only when updatedAt advances past
-// offeredAt. Mongoose's wall-clock timestamp can run behind a revision bumped
-// by a concurrent PATCH, so task writes in this route reserve the next value
-// against the stored revision instead of letting a later write move it back.
-// F718: an update entry that names its author and lands as the pod is deleted
-// is pulled again and refused (services/podWriteFence.ts). The entry takes its
-// id here, before the write, so the pull takes only it. The rest of the write
-// (a claim, a status) stays: it is no one's words, and the pod is going.
-const authoredEntry = (update: Record<string, unknown>): { _id?: unknown } | null => {
-  const entry = (update.$push as { updates?: Record<string, unknown> } | undefined)?.updates;
-  if (!entry || typeof entry !== 'object' || '$each' in entry || !entry.authorId) return null;
-  if (!entry._id) entry._id = new mongoose.Types.ObjectId();
-  return entry;
-};
-const keepEntryIfPodOpen = async (task: { _id: unknown; podId: unknown }, entry: { _id?: unknown } | null) => {
-  if (!entry) return;
-  await keepWriteIfPodOpen(task.podId, () => Task.updateOne(
-    { _id: task._id }, { $pull: { updates: { _id: entry._id } } }, { timestamps: false },
-  ));
-};
+// F718: a pod being deleted takes no new task writes (services/podWriteFence.ts).
 // A refused write answers with the fence's own status and code.
 const podClosedReply = (res: Res, err: unknown): boolean => {
   if (!(err instanceof PodClosedError)) return false;
@@ -163,12 +144,16 @@ const podClosedReply = (res: Res, err: unknown): boolean => {
   return true;
 };
 
+// A pending unassigned row is offered again only when updatedAt advances past
+// offeredAt. Mongoose's wall-clock timestamp can run behind a revision bumped
+// by a concurrent PATCH, so task writes in this route reserve the next value
+// against the stored revision instead of letting a later write move it back.
 const updateTaskWithRevisionSnapshot = async (
   filter: Record<string, unknown>,
   update: Record<string, unknown>,
 ) => {
   const key = { podId: filter.podId, taskId: filter.taskId };
-  const entry = authoredEntry(update);
+  await refuseIfPodClosed(filter.podId);
   for (let attempt = 0; attempt < 4; attempt += 1) {
     // eslint-disable-next-line no-await-in-loop
     const current = await Task.findOne(key).select('updatedAt claimedBy lapsedFrom assignee status').lean();
@@ -188,11 +173,7 @@ const updateTaskWithRevisionSnapshot = async (
       { new: true, timestamps: false },
     );
     // The revision and ownership predicates bind this snapshot to the write.
-    if (task) {
-      // eslint-disable-next-line no-await-in-loop
-      await keepEntryIfPodOpen(task, entry);
-      return { task, previous: current };
-    }
+    if (task) return { task, previous: current };
     // Retry a changed revision, owner, or status; otherwise a caller predicate
     // (such as a live lease) refused the write.
     // eslint-disable-next-line no-await-in-loop
@@ -547,6 +528,7 @@ router.post('/:podId', rateLimit({
     if (!title) return res.status(400).json({ error: 'title is required' });
     const access = await requirePodMember(podId || '', userId, { write: true });
     if (access.error) return res.status(access.status || 500).json({ error: access.error });
+    await refuseIfPodClosed(podId);
     // Resolved only for a member: an agent named by any of its names is stored by its board name.
     const assignee = (await canonicalAssignee(podId || '', typedAssignee)) ?? undefined;
     if (sourceRef) {
@@ -681,8 +663,6 @@ router.post('/:podId', rateLimit({
       if (!existing) throw createErr;
       return res.json({ task: existing.toObject(), alreadyExists: true });
     }
-    // F718: a row created as the pod is deleted is removed again and refused.
-    await keepWriteIfPodOpen(task.podId, () => Task.deleteOne({ _id: task._id }));
     emitTaskUpdated(podId, task, 'created');
     notifyAgents(req, podId, task, 'created');
     return res.status(201).json({ task });
@@ -1591,7 +1571,8 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
     };
     let task = null;
     let racedRevision = false;
-    const patchEntry = authoredEntry(update);
+    // The other branch refuses inside updateTaskWithRevision.
+    if (needsPriorOwner) await refuseIfPodClosed(podId);
     // The pre-image names the exact prior owner. Also keep updatedAt strictly
     // increasing if a second writer commits while this request waits for Mongo.
     for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -1624,8 +1605,6 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
       }
       return res.status(404).json({ error: 'Task not found' });
     }
-    // The other branch's write went through updateTaskWithRevision, which checks.
-    if (needsPriorOwner) await keepEntryIfPodOpen(task, patchEntry);
     // For ownership/status writes, the atomic update returns its pre-image.
     // A separate read can race a second writer and wake a stale owner. Capture
     // the pre-image before projecting this successful write onto the response.

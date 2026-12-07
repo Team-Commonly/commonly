@@ -94,47 +94,56 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     list is saved. A failed read leaves no receipt and revokes nothing: the
     request fails, and the sweep's stranded recovery tries again with every
     membership still in place.
-  - **Two checks, a wait apart.** `deleteSoloPod` checks each listed pod when
-    it's about to be deleted, not when it was listed. A write is let in when
-    its request starts and stored when it finishes, and its author can leave
-    the pod in between, so one check can miss a message already on its way.
-    The first check that finds the pod solo marks it (`Pod.soloCheck`: the
-    person, the time and the version) without moving its version or
-    `updatedAt`, and the pod stays on the list. A check on a pass at least
-    `soloPodSettle` (15 minutes) later goes on to the delete if it's still solo
-    and its version hasn't moved. The wait lets almost every write already
-    under way land first, so the pod shows as shared before it's ever closed.
-    The sweep runs every minute over a batch of receipts, so a solo pod goes 15
-    minutes or more after the request: on its receipt's first turn after the
+  - **Closed at the first check.** `deleteSoloPod` checks each listed pod
+    when it's about to be deleted, not when it was listed. The first check
+    that finds the pod solo marks it (`Pod.soloCheck`: the person, the time,
+    the version and a token for this run) and closes it to writes in the same
+    update (`soloCheck.closing`, by the database's clock). Neither its version
+    nor `updatedAt` moves, and the pod stays on the list. From then on every
+    path that writes a person's content into the pod refuses the write before
+    storing anything (`podWriteFence.refuseIfPodClosed`) and answers 409
+    `pod_closing`, or 404 `pod_gone` once the pod is gone. That covers both
+    message routes, the Mongo-only fallback, chat bridges, decision-ruling
+    replies and reactions, and the paths listed under *Remaining bounds*. The
+    composer keeps the draft and shows the error, and a bridge fails the line
+    as it would a failed write. Nothing was stored, so nothing is taken back.
+    The check is new work on every send and reaction: one indexed read of the
+    pod from the primary.
+  - **A wait, then one last look.** A write is let in when its request starts
+    and stored when it finishes, and its author can leave the pod in between,
+    so the first check can miss a message already on its way. The pod stays
+    closed for `soloPodSettle` (15 minutes), which gives such a write time to
+    land. A check on a pass after the wait is the final scan: if it still
+    finds the pod solo at the marked version, the pod is deleted. A write that
+    landed before the scan is in it and keeps the pod, and a pod that stays
+    drops its mark, which opens it again. **The guarantee is bounded by the
+    wait.** A write let in before the close that takes longer than 15 minutes
+    to land can land after the final scan: it goes with the pod, or, if it
+    lands after the delete, is left behind in a pod that no longer exists. The
+    sweep runs every minute over a batch of receipts, so a solo pod goes 15
+    minutes or more after the request, on its receipt's first turn after the
     wait.
-  - **Closed, then one last look.** Nothing bounds how long a write takes, so
-    the wait alone can't protect one. Before its final scan the delete flags
-    the pod closing (`soloCheck.closing`, by the database's clock, with a token
-    for this run). Every path that writes a person's content into a pod checks
-    the pod right after its write (`podWriteFence.keepWriteIfPodOpen`). That
-    covers both message routes, the Mongo-only fallback, chat bridges,
-    decision-ruling replies and reactions. A write that landed before the scan
-    is in it and keeps the pod. A write that lands after finds the pod closing
-    or gone, removes itself, and answers 409 `pod_closing` or 404 `pod_gone`.
-    The composer keeps the draft and shows the error, and a bridge fails the
-    line as it would a failed write. An abandoned close (the scan finds
-    someone else, the pod changed, anything throws) clears the flag at once. A
-    flag left by a process that died stops counting after
-    `POD_CLOSING_TTL_MS` (10 minutes), and the delete runs only while its own
-    flag, by its token, is under half that age. So the fence and the delete
-    never disagree about whether the flag holds, as long as the database
-    nodes' clocks (a failover moves `$$NOW` to another node) stay within 5
-    minutes of each other and none jumps backwards. The check after a write
-    is new work on every send and reaction: one indexed read of the pod, and
-    if that read fails, the write is withdrawn and the send fails, so a
-    failed send is never a stored one.
+  - **Opening again.** A close ends when the pass keeps the pod, or when the
+    pod's version moves past the marked one. Every member add bumps the
+    version, so a join opens the pod to writes in the same write that adds the
+    member, and no route has to clear the flag. A flag left by a sweep that
+    stopped running stops counting after `POD_CLOSING_TTL_MS` (60 minutes) by
+    the database's clock. The delete runs only while its own flag, by its
+    token, is under half that age, and a pass whose close is older than that
+    (less 5 minutes for the app's clock) closes the pod afresh and waits
+    again. So the fence and the delete never disagree about whether the flag
+    holds, as long as the database nodes' clocks (a failover moves `$$NOW` to
+    another node) stay within 30 minutes of each other and none jumps
+    backwards. A delete that finds the pod changed opens it at once, and the
+    next pass starts over.
   - **The delete.** The pod record goes only if its members, its version
-    (`__v`) and its closing flag are still the ones checked. Every member add bumps the
-    version, so a join and the delete can't both succeed, even when the person
-    joins, writes and leaves in between: a join before the mark leaves the pod
-    shared, one after the mark starts the wait again, one after the flag stops
-    the delete and opens the pod, and one after the delete finds no pod, and
-    `joinPod` answers 404 without writing the PG mirror.
+    (`__v`) and its close are still the ones checked. So a join and the delete
+    can't both succeed, even when the person joins, writes and leaves in
+    between. A join before the mark leaves the pod shared. One during the wait
+    opens the pod, and the next check starts over and its scans see what they
+    wrote. One between the final scan and the delete stops the delete and
+    opens the pod. One after the delete finds no pod, and `joinPod` answers
+    404 without writing the PG mirror.
   - **Every part, or it stays listed.** The rest is keyed to the pod's id and
     runs after the record goes, with `deletePodCascade(podId, { requireAll:
     true })`: a part that fails throws once every part has been tried. The pod
@@ -273,23 +282,21 @@ that owner is deleted. No ownership transfer or administrator recovery is introd
 The write fence covers every path that writes a person's content into a pod:
 chat messages (Postgres and the Mongo fallback, the older route and chat
 bridges), reactions, decision replies, posts and comments, posts mirrored from
-an external feed (they carry the integration owner's id), uploads (bytes and
-record), skill imports and pod memory writes (a new asset goes, one it changed
-gets its earlier fields back), announcements, links, and tasks (a new row goes;
-a note, claim, change or completion pulls its own entry). A withdraw that puts
-an asset back, or removes a new one, does so only while the row still holds
-that write, so a write that landed after it (once an abandoned close cleared)
-is never undone. A task write's other
-fields (a claim, a status) stay, since they are no one's words and the pod is
-going; if the delete is abandoned, the row keeps them without the entry.
-Hand-backs aren't fenced: an agent writes them, the person they name asked in
-a message or task already in the pod, which the scan finds, and their rulings
-are copied from decision rulings whose replies are fenced. The final scan
-reads every Mongo collection from the primary.
+an external feed (they carry the integration owner's id), uploads, skill
+imports and pod memory writes, announcements, links, and task writes (a new
+row, a note, a claim, a change, a completion, an outside assignee). Each one refuses
+before it writes, so a refused write leaves nothing to undo. While a pod is
+closed, its agents' writes through these paths are refused too; the pod is
+about to go. Hand-backs aren't fenced: an agent writes them, the person they
+name asked in a message or task already in the pod, which the scan finds, and
+their rulings are copied from decision rulings whose replies are fenced. The
+final scan reads every Mongo collection from the primary. The one write the
+delete can miss is one let in before the close that takes longer than the
+wait to land (see *A wait, then one last look*).
 
 The solo check reads a pod asset's creator, so a person's later edit of an
 asset an agent created (pod memory, say) doesn't count as theirs. That is a
-gap in the check itself, not in the fence, and is left for a follow-up.
+gap in the check itself, not in the fence, and F724 tracks it.
 
 Receipts deliberately retain the opaque id after cleanup because not every late
 producer is fenced. With N retained receipts, a healthy 100-per-minute sweep can

@@ -136,7 +136,7 @@ const ensureAgentSkillEditor = async (podId: string, agentName: string, instance
 const skillWriteStatus = (error: PodError): number => {
   if (error.code === 'INSTALLER_ONLY' || error.code === 'POD_ACCESS_DENIED') return 403;
   if (error.code === 'AGENT_NOT_FOUND' || error.code === 'POD_NOT_FOUND') return 404;
-  // F718: the pod is being deleted (409) or is gone (404); the import was withdrawn.
+  // F718: the pod is being deleted (409) or is gone (404); the import was refused.
   if (error.code === 'pod_closing') return 409;
   if (error.code === 'pod_gone') return 404;
   return 500;

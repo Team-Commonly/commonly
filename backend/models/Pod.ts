@@ -128,10 +128,10 @@ export interface IPod extends Document {
   conventions?: { text: string; updatedAt: Date; updatedBy: Types.ObjectId } | null;
   conventionsRevision?: number;
   // F718: set when account deletion first finds the pod is one person's
-  // alone. It's deleted on a later pass, once a fresh check still agrees
-  // (soloPodService.deleteSoloPod). `closing` is set, by the database's
-  // clock, while that pass makes its final scan; writes that land then are
-  // withdrawn (podWriteFence).
+  // alone. It's deleted on a later pass, once a final scan still agrees
+  // (soloPodService.deleteSoloPod). `closing` is set in the same write, by the
+  // database's clock, and the pod refuses new writes until it's deleted or
+  // opened again (podWriteFence).
   soloCheck?: {
     personId: string; at: Date; version: number | null; closing?: Date | null; closingToken?: string | null;
   } | null;

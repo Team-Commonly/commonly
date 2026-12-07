@@ -6,7 +6,7 @@ import path from 'path';
 import fs from 'fs';
 import { createHash, randomBytes } from 'crypto';
 import { getObjectStore } from '../services/objectStore';
-import { keepWriteIfPodOpen, PodClosedError } from '../services/podWriteFence';
+import { refuseIfPodClosed, PodClosedError } from '../services/podWriteFence';
 import rateLimit from 'express-rate-limit';
 import { SharedRateLimitStore } from '../middleware/sharedRateLimitStore';
 // eslint-disable-next-line global-require
@@ -223,10 +223,10 @@ router.post('/announcement', auth, async (req: AuthReq, res: Res) => {
     const pod = await Pod.findById(podId) as { createdBy?: { toString: () => string }; announcements?: unknown[]; save: () => Promise<void> } | null;
     if (!pod) return res.status(404).json({ message: 'Pod not found' });
     if (pod.createdBy?.toString() !== req.user?.id) return res.status(403).json({ message: 'Only pod owner can create announcements' });
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    await refuseIfPodClosed(podId);
     const announcement = new Announcement({ podId, title, content, createdBy: req.user?.id });
     await announcement.save();
-    // F718: one that lands as the pod is deleted is withdrawn and refused.
-    await keepWriteIfPodOpen(podId, () => Announcement.deleteOne({ _id: announcement._id }));
     pod.announcements?.push(announcement._id);
     await pod.save();
     return res.status(201).json(announcement);
@@ -351,6 +351,8 @@ router.post('/external-link', externalLinkCreateRateLimit, auth, qrCodeUpload, r
     const isOwner = pod.createdBy?.toString() === userId;
     const isMember = pod.members?.some((m) => m.toString() === userId);
     if (!isOwner && !isMember) return res.status(403).json({ message: 'Only pod members can add links' });
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    await refuseIfPodClosed(podId);
     const externalLink = new ExternalLink({ podId, name, type, createdBy: userId });
     let storedKey: string | null = null;
     if (type === 'wechat' && req.file) {
@@ -366,11 +368,6 @@ router.post('/external-link', externalLinkCreateRateLimit, auth, qrCodeUpload, r
       if (storedKey) await getObjectStore().delete(storedKey).catch(() => {});
       throw err;
     }
-    // F718: one that lands as the pod is deleted is withdrawn, QR code too.
-    await keepWriteIfPodOpen(podId, async () => {
-      await ExternalLink.deleteOne({ _id: externalLink._id });
-      if (storedKey) await getObjectStore().delete(storedKey).catch(() => {});
-    });
     pod.externalLinks?.push(externalLink._id);
     await pod.save();
     return res.status(201).json(externalLink);

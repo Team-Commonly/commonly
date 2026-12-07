@@ -2,7 +2,8 @@
 const PodAsset = require('../models/PodAsset');
 // eslint-disable-next-line global-require
 const mongoose = require('mongoose');
-const { keepWriteIfPodOpen } = require('./podWriteFence');
+// eslint-disable-next-line global-require
+const { refuseIfPodClosed } = require('./podWriteFence');
 
 const STOP_WORDS = new Set([
   'about', 'after', 'again', 'against', 'almost', 'also', 'among', 'and',
@@ -369,19 +370,16 @@ class PodAssetService {
       skillName: name,
     };
 
-    const key = { podId: podObjectId, type: 'skill', 'metadata.skillKey': skillKey };
-    const content = truncate(markdown || '', 8000);
-    // Stamped by this write alone, so its withdraw can tell the row still holds it.
-    const writtenAt = new Date();
-    const written = await PodAsset.findOneAndUpdate(
-      key,
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    await refuseIfPodClosed(podObjectId);
+    const asset = await PodAsset.findOneAndUpdate(
+      { podId: podObjectId, type: 'skill', 'metadata.skillKey': skillKey },
       {
         $set: {
           podId: podObjectId,
           type: 'skill',
           title,
-          content,
-          updatedAt: writtenAt,
+          content: truncate(markdown || '', 8000),
           tags: normalizedTags,
           sourceType: 'imported-skill',
           metadata: nextMetadata,
@@ -389,32 +387,15 @@ class PodAssetService {
           createdByType: createdBy ? 'user' : 'system',
           status: 'active',
         },
-        // Timestamps are off for this write (its updatedAt is its own stamp).
-        $setOnInsert: { createdAt: writtenAt },
       },
       {
-        new: false,
+        new: true,
         upsert: true,
         setDefaultsOnInsert: true,
-        includeResultMetadata: true,
-        timestamps: false,
       },
-    ) as unknown as {
-      value: { toObject: () => Record<string, unknown> } | null;
-      lastErrorObject?: { upserted?: unknown };
-    };
-    // The row as it was, when the import overwrote one; null when it made one.
-    const previous = written?.value ? written.value.toObject() : null;
-    const assetId = previous ? previous._id : written?.lastErrorObject?.upserted;
-    // F718: an import that lands in a pod as it is deleted is withdrawn: a new
-    // skill is removed, and one it overwrote gets its earlier fields back. Only
-    // while the row still holds this write, so a later write is never undone.
-    const stillThis = { _id: assetId, updatedAt: writtenAt, content };
-    await keepWriteIfPodOpen(podObjectId, () => (previous
-      ? PodAsset.replaceOne(stillThis, previous, { timestamps: false })
-      : PodAsset.deleteOne(stillThis)));
+    );
 
-    return PodAsset.findById(assetId);
+    return asset;
   }
 }
 

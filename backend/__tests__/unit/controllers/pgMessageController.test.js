@@ -11,7 +11,7 @@ jest.mock('../../../models/pg/Message');
 // This suite mocks the pod model; the write fence's own cases run on real
 // stores in accountDeletionSoloPods.test.js.
 jest.mock('../../../services/podWriteFence', () => ({
-  keepWriteIfPodOpen: async () => {},
+  refuseIfPodClosed: async () => {},
   PodClosedError: class PodClosedError extends Error {},
 }));
 jest.mock('../../../models/Pod');

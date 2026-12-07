@@ -8,7 +8,7 @@ const Activity = require('../models/Activity');
 const AgentMentionService = require('../services/agentMentionService');
 const DMService = require('../services/dmService');
 const { callerHasPodWriteAccess } = require('../services/podWriteAccessService');
-const { keepWriteIfPodOpen, PodClosedError } = require('../services/podWriteFence');
+const { refuseIfPodClosed, PodClosedError } = require('../services/podWriteFence');
 
 // The podId filter for listing surfaces (the feed with no podId, search with no
 // podId, followed threads): global posts plus `DMService.listPodIdsForListing`,
@@ -61,6 +61,8 @@ exports.createPost = async (req: any, res: any) => {
         provider: 'internal',
       };
 
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    if (resolvedPodId) await refuseIfPodClosed(resolvedPodId);
     const post = new Post({
       userId: req.userId,
       content,
@@ -71,9 +73,6 @@ exports.createPost = async (req: any, res: any) => {
       source: resolvedSource,
     });
     await post.save();
-    // A pod post written as the pod is deleted is withdrawn, never kept and
-    // then deleted with it (docs/api/account-deletion.md).
-    if (resolvedPodId) await keepWriteIfPodOpen(resolvedPodId, () => Post.deleteOne({ _id: post._id }));
     res.status(201).json(post);
   } catch (err: any) {
     if (err instanceof PodClosedError) return res.status(err.status).json({ error: err.message, code: err.code });
@@ -311,16 +310,14 @@ exports.addComment = async (req: any, res: any) => {
       createdAt: new Date(),
     };
 
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    if (post.podId) await refuseIfPodClosed(post.podId);
+
     // Add the comment to the post's comments array
     post.comments.push(comment);
 
     // Save the updated post
     await post.save();
-    if (post.podId) {
-      await keepWriteIfPodOpen(post.podId, () => Post.updateOne(
-        { _id: post._id }, { $pull: { comments: { _id: commentId } } },
-      ));
-    }
 
     // Populate the user information for the new comment and return it
     const updatedPost = await Post.findById(post._id)

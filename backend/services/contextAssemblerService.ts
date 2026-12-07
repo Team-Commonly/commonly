@@ -14,7 +14,7 @@ const Pod = require('../models/Pod');
 // eslint-disable-next-line global-require
 const PodAssetService = require('./podAssetService');
 // eslint-disable-next-line global-require
-const { keepWriteIfPodOpen } = require('./podWriteFence');
+const { refuseIfPodClosed } = require('./podWriteFence');
 
 // Lazy load vector search (optional dependency)
 let vectorSearchService: Record<string, unknown> | null = null;
@@ -593,21 +593,8 @@ class ContextAssemblerService {
       }
     };
 
-    // F718: a write that lands in a pod as it is deleted is withdrawn: a new
-    // asset is removed, and one it changed gets its earlier fields back.
-    type Earlier = { content: unknown; tags: unknown; metadata: unknown } | null;
-    type Written = { isNew?: boolean; content?: unknown; tags?: unknown[]; metadata?: unknown };
-    const keepEarlier = (asset: Written): Earlier => (asset.isNew
-      ? null
-      : { content: asset.content, tags: [...(asset.tags || [])], metadata: asset.metadata ?? null });
-    // Only while the row still holds this write: a write that landed after
-    // it (once an abandoned close cleared) is never undone by this one.
-    const withdrawIfPodClosed = (asset: { _id: unknown; updatedAt?: unknown; content?: unknown }, earlier: Earlier) => {
-      const stillThis = { _id: asset._id, updatedAt: asset.updatedAt, content: asset.content };
-      return keepWriteIfPodOpen(podId, () => (earlier
-        ? PodAsset.updateOne(stillThis, { $set: earlier }, { timestamps: false })
-        : PodAsset.deleteOne(stillThis)));
-    };
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    await refuseIfPodClosed(podId);
 
     if (target === 'daily') {
       const today = new Date().toISOString().split('T')[0];
@@ -631,13 +618,11 @@ class ContextAssemblerService {
         });
       }
 
-      const earlier = keepEarlier(asset);
       const entry = `**${timestamp}** ${source.agent ? `(${source.agent})` : ''}\n${content}\n\n`;
       asset.content += entry;
       asset.tags = [...new Set([...asset.tags, ...tags])];
       asset.metadata = { ...(asset.metadata || {}), ...metadata };
       await asset.save();
-      await withdrawIfPodClosed(asset, earlier);
       await indexAsset(asset);
 
       return { success: true, assetId: String(asset._id) };
@@ -662,12 +647,10 @@ class ContextAssemblerService {
         });
       }
 
-      const earlier = keepEarlier(asset);
       asset.content = content;
       asset.tags = [...new Set([...asset.tags, ...tags])];
       asset.metadata = { ...(asset.metadata || {}), ...metadata };
       await asset.save();
-      await withdrawIfPodClosed(asset, earlier);
       await indexAsset(asset);
 
       return { success: true, assetId: String(asset._id) };
@@ -683,7 +666,6 @@ class ContextAssemblerService {
         sourceRef: source,
       });
       await asset.save();
-      await withdrawIfPodClosed(asset, null);
       await indexAsset(asset);
 
       return { success: true, assetId: String(asset._id) };

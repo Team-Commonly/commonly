@@ -59,6 +59,7 @@ const adminRoutes = require('../../routes/admin/users');
 const messageRoutes = require('../../routes/messages');
 const pgMessageRoutes = require('../../routes/pg-messages');
 const postRoutes = require('../../routes/posts');
+const podRoutes = require('../../routes/pods');
 const { proveInboundSender, writeInboundAsLinkedUser } = require('../../services/chatRelay/chatRelayCore');
 const PGMessage = require('../../models/pg/Message');
 const { POD_CLOSING_TTL_MS } = require('../../services/podWriteFence');
@@ -72,8 +73,8 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
 
   const SETTLE = soloPodSettle.ms;
   beforeAll(async () => {
-    // Every case but the last block checks and deletes in one pass; that block
-    // runs with the real wait between the two checks.
+    // Every case but the last two blocks checks and deletes in one pass;
+    // those run with the real wait between the close and the final scan.
     soloPodSettle.ms = 0;
     process.env.JWT_SECRET = 'account-deletion-solo-pods-test';
     await setupMongoDb();
@@ -103,6 +104,7 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
     app.use('/api/messages', messageRoutes);
     app.use('/api/pg/messages', pgMessageRoutes);
     app.use('/api/posts', postRoutes);
+    app.use('/api/pods', podRoutes);
     app = app.listen(0);
   });
   afterEach(async () => {
@@ -442,6 +444,25 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
     expect(receipt.soloPodsDeletedAt).toBeInstanceOf(Date);
   });
 
+  // With no wait (as in these cases), one pass closes and deletes, and its
+  // final scan still runs after the close.
+  test('with no wait, a message that lands just after the close is in the final scan', async () => {
+    const human = await person();
+    const other = await person();
+    const visited = await pod(human, [human]);
+    const realUpdateOne = Pod.updateOne.bind(Pod);
+    jest.spyOn(Pod, 'updateOne').mockImplementation(async (filter, update, ...rest) => {
+      const result = await realUpdateOne(filter, update, ...rest);
+      if (update?.$currentDate?.['soloCheck.closing']) await say(visited, other, 'sent as I left');
+      return result;
+    });
+
+    expect(await deleteSoloPod(String(visited._id), String(human._id))).toBe('kept');
+
+    expect(await Pod.findById(visited._id)).not.toBeNull();
+    expect((await Pod.findById(visited._id).lean()).soloCheck).toBeUndefined();
+  });
+
   // The check and the delete can't both lose to a join: the record goes only
   // if its members are still the ones checked.
   test('a person who joins while the pod is checked keeps it', async () => {
@@ -677,7 +698,7 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
   // A write is let in when its request starts and stored when it finishes, and
   // its author can leave the pod in between. A pod found solo is checked again
   // after a wait longer than any request, and deleted only if it still is.
-  describe('a pod found solo waits for a second check', () => {
+  describe('a pod found solo is closed, and waits for its final scan', () => {
     beforeEach(() => { soloPodSettle.ms = SETTLE; });
     afterEach(() => { soloPodSettle.ms = 0; });
     const check = (where, human) => deleteSoloPod(String(where._id), String(human._id));
@@ -729,7 +750,7 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       expect(await leftoversIn(workspace)).toEqual([...LEFTOVERS.map(() => 0), 0]);
     });
 
-    test('marking a pod moves neither its version nor its place in anyone\'s list', async () => {
+    test('marking and closing a pod moves neither its version nor its place in anyone\'s list', async () => {
       const human = await person();
       const workspace = await pod(human, [human]);
       const before = await Pod.findById(workspace._id).lean();
@@ -740,6 +761,7 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       expect(after.__v).toBe(before.__v);
       expect(after.updatedAt.getTime()).toBe(before.updatedAt.getTime());
       expect(after.soloCheck).toEqual(expect.objectContaining({ personId: String(human._id), version: before.__v }));
+      expect(after.soloCheck.closing).toBeInstanceOf(Date);
     });
 
     test('a join after the mark starts the wait again, even if they left', async () => {
@@ -798,12 +820,16 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       expect(receipt.soloPodsDeletedAt).toBeInstanceOf(Date);
     });
   });
-  // A write let in before the delete can land at any moment: nothing bounds
-  // how long it takes. The pod is flagged closing before its final scan, and
-  // each write path checks the pod after its write, so a write is either in
-  // that scan or finds the pod closing or gone and withdraws itself.
-  describe('a write that lands while the pod is deleted', () => {
+  // The first check that finds a pod solo closes it to writes, and the final
+  // scan runs once the wait is over. A write let in before the close has the
+  // wait to land, and the scan sees it. A write sent after the close is
+  // refused before anything is stored. A join opens the pod again at once.
+  describe('a pod being deleted is closed to writes from its first check', () => {
+    beforeEach(() => { soloPodSettle.ms = SETTLE; });
+    afterEach(() => { soloPodSettle.ms = 0; });
     const check = (where, human) => deleteSoloPod(String(where._id), String(human._id));
+    const waitOut = (where) => Pod.updateOne({ _id: where._id },
+      { $set: { 'soloCheck.at': new Date(Date.now() - SETTLE - 1000) } }, { timestamps: false });
     const leave = async (where, who) => {
       await Pod.updateOne({ _id: where._id }, { $pull: { members: who._id } });
       await mockPg.query('DELETE FROM pod_members WHERE pod_id = $1 AND user_id = $2',
@@ -815,7 +841,7 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       .then((res) => res);
     // pg-mem can't run the real INSERT (its casts fail on this shared schema),
     // so a plain insert stands in for the store. The route, its membership
-    // check and the write fence after the insert are the real ones.
+    // check and the write fence before the insert are the real ones.
     let hold = null;
     beforeEach(() => {
       jest.spyOn(PGMessage, 'create').mockImplementation(async (podId, userId, content) => {
@@ -840,45 +866,6 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       hold = { started, gate };
       return { begun, release };
     };
-    /** Runs `before` just ahead of the first Pod write matching `which`, then the write. */
-    const beforePodWrite = (method, which, before) => {
-      const real = Pod[method].bind(Pod);
-      let done = false;
-      jest.spyOn(Pod, method).mockImplementation(async (...args) => {
-        if (!done && which(...args)) {
-          done = true;
-          await before();
-        }
-        return real(...args);
-      });
-    };
-    const closingWrite = (_filter, update) => Boolean(update?.$currentDate?.['soloCheck.closing']);
-    const contents = async (where) => (await pgRows('SELECT content FROM messages WHERE pod_id = $1', where))
-      .map((row) => row.content);
-
-    test('a message held past the final scan is refused, and the pod still goes', async () => {
-      const human = await person();
-      const other = await person();
-      const visited = await pod(human, [human, other]);
-      const insert = holdNextInsert();
-      const sending = send(visited, other, 'sent as I left');
-      await insert.begun;
-      await leave(visited, other);
-      // It lands after the last scan, right before the pod record goes.
-      let response;
-      beforePodWrite('deleteOne', () => true, async () => {
-        insert.release();
-        response = await sending;
-      });
-
-      expect(await check(visited, human)).toBe('deleted');
-
-      expect(response.status).toBe(409);
-      expect(response.body.code).toBe('pod_closing');
-      expect(await contents(visited)).toEqual([]);
-      expect(await Pod.findById(visited._id)).toBeNull();
-    });
-
     /** Holds the next call of `method` on `target` until release(), then runs it. */
     const holdNext = (target, method) => {
       const real = target[method];
@@ -897,8 +884,50 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       });
       return { begun, release };
     };
+    /** Runs `before` just ahead of the first Pod write matching `which`, then the write. */
+    const beforePodWrite = (method, which, before) => {
+      const real = Pod[method].bind(Pod);
+      let done = false;
+      jest.spyOn(Pod, method).mockImplementation(async (...args) => {
+        if (!done && which(...args)) {
+          done = true;
+          await before();
+        }
+        return real(...args);
+      });
+    };
+    const contents = async (where) => (await pgRows('SELECT content FROM messages WHERE pod_id = $1', where))
+      .map((row) => row.content);
+    const refusedAsClosing = (response) => {
+      expect(response.status).toBe(409);
+      expect(response.body.code).toBe('pod_closing');
+    };
 
-    test('a post held past the final scan is refused, and the pod still goes', async () => {
+    test('a message let in before the close, and stored during the wait, keeps the pod', async () => {
+      const human = await person();
+      const other = await person();
+      const visited = await pod(human, [human, other]);
+      const insert = holdNextInsert();
+      const sending = send(visited, other, 'sent as I left');
+      await insert.begun;
+      await leave(visited, other);
+      expect(await check(visited, human)).toBe('waiting');
+      expect((await Pod.findById(visited._id).lean()).soloCheck.closing).toBeInstanceOf(Date);
+
+      insert.release();
+      // It was let in before the close, so it lands, and nothing takes it back.
+      expect((await sending).status).toBe(200);
+      await waitOut(visited);
+      expect(await check(visited, human)).toBe('kept');
+
+      expect(await contents(visited)).toEqual(['sent as I left']);
+      expect(await Pod.findById(visited._id)).not.toBeNull();
+      // A pod that stays drops its mark, so the next send goes through.
+      expect((await Pod.findById(visited._id).lean()).soloCheck).toBeUndefined();
+      expect((await send(visited, human, 'still here')).status).toBe(200);
+    });
+
+    test('a post let in before the close, and stored during the wait, keeps the pod', async () => {
       const human = await person();
       const other = await person();
       const visited = await pod(human, [human, other]);
@@ -909,21 +938,18 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
         .then((res) => res);
       await save.begun;
       await leave(visited, other);
-      let response;
-      beforePodWrite('deleteOne', () => true, async () => {
-        save.release();
-        response = await posting;
-      });
+      expect(await check(visited, human)).toBe('waiting');
 
-      expect(await check(visited, human)).toBe('deleted');
+      save.release();
+      expect((await posting).status).toBe(201);
+      await waitOut(visited);
+      expect(await check(visited, human)).toBe('kept');
 
-      expect(response.status).toBe(409);
-      expect(response.body.code).toBe('pod_closing');
-      expect(await Post.countDocuments({ podId: visited._id })).toBe(0);
-      expect(await Pod.findById(visited._id)).toBeNull();
+      expect(await Post.countDocuments({ podId: visited._id })).toBe(1);
+      expect(await Pod.findById(visited._id)).not.toBeNull();
     });
 
-    test('with no Postgres, a message held past the final scan is refused, and the pod still goes', async () => {
+    test('with no Postgres, a message let in before the close keeps the pod', async () => {
       const human = await person();
       const other = await person();
       const visited = await pod(human, [human, other]);
@@ -938,47 +964,74 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
         process.env.PG_HOST = pgHost;
       }
       await leave(visited, other);
-      let response;
-      beforePodWrite('deleteOne', () => true, async () => {
-        insert.release();
-        response = await sending;
-      });
+      expect(await check(visited, human)).toBe('waiting');
 
+      insert.release();
+      expect((await sending).status).toBe(200);
+      await waitOut(visited);
+      expect(await check(visited, human)).toBe('kept');
+
+      expect(await Message.countDocuments({ podId: visited._id })).toBe(1);
+      expect(await Pod.findById(visited._id)).not.toBeNull();
+    });
+
+    test('a message sent after the close is refused before it is stored, and the pod still goes', async () => {
+      const human = await person();
+      const visited = await pod(human, [human]);
+      expect(await check(visited, human)).toBe('waiting');
+
+      refusedAsClosing(await send(visited, human, 'while closing'));
+      expect(PGMessage.create).not.toHaveBeenCalled();
+
+      await waitOut(visited);
       expect(await check(visited, human)).toBe('deleted');
-
-      expect(response.status).toBe(409);
-      expect(response.body.code).toBe('pod_closing');
-      expect(await Message.countDocuments({ podId: visited._id })).toBe(0);
       expect(await Pod.findById(visited._id)).toBeNull();
     });
 
-    test('a message that lands just before the pod is closed is in the final scan, and keeps the pod', async () => {
+    // A join bumps the pod's version, which opens it to writes in the same
+    // write and stops a delete that read the old version.
+    test('a person who joins during the wait can write at once, and keeps the pod', async () => {
       const human = await person();
       const other = await person();
-      const visited = await pod(human, [human, other]);
-      const insert = holdNextInsert();
-      const sending = send(visited, other, 'sent as I left');
-      await insert.begun;
-      await leave(visited, other);
-      let response;
-      beforePodWrite('updateOne', closingWrite, async () => {
-        insert.release();
-        response = await sending;
-      });
+      const visited = await pod(human, [human]);
+      await Pod.updateOne({ _id: visited._id }, { $set: { publicRead: true, communityListed: true } });
+      expect(await check(visited, human)).toBe('waiting');
+      refusedAsClosing(await send(visited, human, 'before the join'));
+
+      await request(app).post(`/api/pods/${visited._id}/join`)
+        .set('Authorization', `Bearer ${issueSessionToken(other)}`).expect(200);
+      expect((await send(visited, other, 'joined during the wait')).status).toBe(200);
+      await waitOut(visited);
 
       expect(await check(visited, human)).toBe('kept');
-
-      expect(response.status).toBe(200);
-      expect(await contents(visited)).toEqual(['sent as I left']);
       expect(await Pod.findById(visited._id)).not.toBeNull();
-      // The abandoned close leaves nothing behind, so the next send goes through.
+      expect(await contents(visited)).toEqual(['joined during the wait']);
       expect((await Pod.findById(visited._id).lean()).soloCheck).toBeUndefined();
     });
 
-    test('a pod that changes after it was closed opens again at once', async () => {
+    test('a person who joins, writes and leaves during the wait still keeps the pod', async () => {
+      const human = await person();
+      const other = await person();
+      const visited = await pod(human, [human]);
+      await Pod.updateOne({ _id: visited._id }, { $set: { publicRead: true, communityListed: true } });
+      expect(await check(visited, human)).toBe('waiting');
+
+      await request(app).post(`/api/pods/${visited._id}/join`)
+        .set('Authorization', `Bearer ${issueSessionToken(other)}`).expect(200);
+      expect((await send(visited, other, 'just passing')).status).toBe(200);
+      await leave(visited, other);
+      await waitOut(visited);
+
+      // The version moved, so this check starts over, and its scans see what they wrote.
+      expect(await check(visited, human)).toBe('kept');
+      expect(await Pod.findById(visited._id)).not.toBeNull();
+    });
+
+    test('a join between the final scan and the delete stops it, and the pod opens again', async () => {
       const human = await person();
       const visited = await pod(human, [human]);
-      // Someone joins between the final scan and the delete.
+      expect(await check(visited, human)).toBe('waiting');
+      await waitOut(visited);
       beforePodWrite('deleteOne', () => true, () => Pod.updateOne({ _id: visited._id }, { $inc: { __v: 1 } }));
 
       await expect(check(visited, human)).rejects.toBeInstanceOf(SoloPodChangedError);
@@ -989,9 +1042,28 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       expect((await send(visited, human, 'still here')).status).toBe(200);
     });
 
+    test('a close that has run too long to finish in time is replaced, and the pod stays closed', async () => {
+      const human = await person();
+      const visited = await pod(human, [human]);
+      expect(await check(visited, human)).toBe('waiting');
+      const first = (await Pod.findById(visited._id).lean()).soloCheck;
+      await Pod.updateOne({ _id: visited._id },
+        { $set: { 'soloCheck.at': new Date(Date.now() - POD_CLOSING_TTL_MS / 2) } }, { timestamps: false });
+
+      expect(await check(visited, human)).toBe('waiting');
+
+      const next = (await Pod.findById(visited._id).lean()).soloCheck;
+      expect(next.closingToken).not.toBe(first.closingToken);
+      expect(next.at.getTime()).toBeGreaterThan(Date.now() - 60_000);
+      expect(await Pod.findById(visited._id)).not.toBeNull();
+      refusedAsClosing(await send(visited, human, 'while closing'));
+    });
+
     test('a delete that reaches its last step after half the flag\'s life stops, and opens the pod', async () => {
       const human = await person();
       const visited = await pod(human, [human]);
+      expect(await check(visited, human)).toBe('waiting');
+      await waitOut(visited);
       beforePodWrite('deleteOne', () => true, () => Pod.updateOne({ _id: visited._id },
         { $set: { 'soloCheck.closing': new Date(Date.now() - POD_CLOSING_TTL_MS / 2 - 1000) } },
         { timestamps: false }));
@@ -1000,11 +1072,16 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
 
       expect(await Pod.findById(visited._id)).not.toBeNull();
       expect((await Pod.findById(visited._id).lean()).soloCheck.closing).toBeUndefined();
+      // The next pass closes it again and waits.
+      expect(await check(visited, human)).toBe('waiting');
+      expect((await Pod.findById(visited._id).lean()).soloCheck.closing).toBeInstanceOf(Date);
     });
 
     test('a run whose flag another run replaced doesn\'t delete under it', async () => {
       const human = await person();
       const visited = await pod(human, [human]);
+      expect(await check(visited, human)).toBe('waiting');
+      await waitOut(visited);
       // Between this run's final scan and its delete, another run reopened the
       // pod and closed it again; writes may have landed in between.
       beforePodWrite('deleteOne', () => true, () => Pod.updateOne({ _id: visited._id },
@@ -1018,66 +1095,39 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       expect((await Pod.findById(visited._id).lean()).soloCheck.closingToken).toBe('another-run');
     });
 
-    test('a flag left by a delete that died stops counting after its time', async () => {
+    test('a flag left by a delete that stopped running stops counting after its time', async () => {
       const human = await person();
       const visited = await pod(human, [human]);
-      const flag = (ago) => Pod.updateOne({ _id: visited._id },
-        { $set: { soloCheck: { closing: new Date(Date.now() - ago), closingToken: 'gone-process' } } },
-        { timestamps: false });
+      expect(await check(visited, human)).toBe('waiting');
+      refusedAsClosing(await send(visited, human, 'while closing'));
 
-      await flag(1000);
-      const refused = await send(visited, human, 'while closing');
-      expect(refused.status).toBe(409);
-      expect(await contents(visited)).toEqual([]);
-
-      await flag(POD_CLOSING_TTL_MS + 1000);
+      await Pod.updateOne({ _id: visited._id },
+        { $set: { 'soloCheck.closing': new Date(Date.now() - POD_CLOSING_TTL_MS - 1000) } }, { timestamps: false });
       expect((await send(visited, human, 'after it expired')).status).toBe(200);
       expect(await contents(visited)).toEqual(['after it expired']);
     });
 
-    test('a message that lands after the pod record went is refused as gone', async () => {
-      const human = await person();
-      const other = await person();
-      const visited = await pod(human, [human, other]);
-      const insert = holdNextInsert();
-      const sending = send(visited, other, 'too late');
-      await insert.begun;
-      // The record goes; its Postgres rows haven't yet.
-      await Pod.collection.deleteOne({ _id: visited._id });
-      insert.release();
-
-      const response = await sending;
-
-      expect(response.status).toBe(404);
-      expect(response.body.code).toBe('pod_gone');
-      expect(await contents(visited)).toEqual([]);
-    });
-
-    const closeNow = (where) => Pod.updateOne({ _id: where._id },
-      { $set: { soloCheck: { closing: new Date(), closingToken: 'closing-now' } } }, { timestamps: false });
-
-    test('the older message route withdraws a message that lands while the pod is closing', async () => {
+    test('the older message route refuses a message while the pod is closing', async () => {
       const human = await person();
       const visited = await pod(human, [human]);
-      await closeNow(visited);
+      expect(await check(visited, human)).toBe('waiting');
       // pg-mem can't run this route's pod lookup; the pod is in Postgres anyway.
       // eslint-disable-next-line global-require
       const PGPod = require('../../models/pg/Pod');
       jest.spyOn(PGPod, 'findById').mockResolvedValue({ id: String(visited._id), type: 'chat' });
 
-      const response = await request(app).post(`/api/pg/messages/${visited._id}`)
+      refusedAsClosing(await request(app).post(`/api/pg/messages/${visited._id}`)
         .set('Authorization', `Bearer ${issueSessionToken(human)}`)
-        .send({ content: 'while closing' });
+        .send({ content: 'while closing' }));
 
-      expect(response.status).toBe(409);
-      expect(response.body.code).toBe('pod_closing');
-      expect(await contents(visited)).toEqual([]);
+      expect(PGMessage.create).not.toHaveBeenCalled();
     });
 
-    test('with no Postgres, a message stored in Mongo is withdrawn the same way', async () => {
+    test('with no Postgres, a message is refused before Mongo stores it', async () => {
       const human = await person();
       const visited = await pod(human, [human]);
-      await closeNow(visited);
+      expect(await check(visited, human)).toBe('waiting');
+      const create = jest.spyOn(Message, 'create');
       const pgHost = process.env.PG_HOST;
       delete process.env.PG_HOST;
       let response;
@@ -1087,14 +1137,14 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
         process.env.PG_HOST = pgHost;
       }
 
-      expect(response.status).toBe(409);
-      expect(await Message.countDocuments({ podId: visited._id })).toBe(0);
+      refusedAsClosing(response);
+      expect(create).not.toHaveBeenCalled();
     });
 
-    test('a line relayed from a chat bridge is withdrawn the same way', async () => {
+    test('a line relayed from a chat bridge is refused the same way', async () => {
       const human = await person();
       const visited = await pod(human, [human]);
-      await closeNow(visited);
+      expect(await check(visited, human)).toBe('waiting');
       const sender = proveInboundSender(
         { provider: 'test', senderIsLinkedUser: () => true },
         { config: { linkedUserId: String(human._id) } },
@@ -1111,21 +1161,21 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
         logPrefix: '[test-bridge]',
       })).rejects.toMatchObject({ status: 409, code: 'pod_closing' });
 
-      expect(await contents(visited)).toEqual([]);
+      expect(PGMessage.create).not.toHaveBeenCalled();
     });
 
-    test('a reaction that lands while the pod is closing is withdrawn too', async () => {
+    test('a reaction is refused while the pod is closing', async () => {
       const human = await person();
       const visited = await pod(human, [human]);
       await say(visited, human, 'mine');
       const [{ id }] = await pgRows('SELECT id FROM messages WHERE pod_id = $1', visited);
-      await closeNow(visited);
+      expect(await check(visited, human)).toBe('waiting');
 
       const response = await request(app).post(`/api/messages/${id}/reactions`)
         .set('Authorization', `Bearer ${issueSessionToken(human)}`)
         .send({ emoji: '👍' });
 
-      expect(response.status).toBe(409);
+      refusedAsClosing(response);
       expect(await pgRows(`SELECT r.id FROM message_reactions r JOIN messages m ON m.id::text = r.message_id::text
         WHERE m.pod_id = $1`, visited)).toEqual([]);
     });

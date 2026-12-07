@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express';
 import { listPodMessages } from '../repositories/messageRepository';
 import { platformAuthoredKind } from '../services/platformAuthoredMessage';
-import { keepWriteIfPodOpen, PodClosedError } from '../services/podWriteFence';
+import { refuseIfPodClosed, PodClosedError } from '../services/podWriteFence';
 
 // eslint-disable-next-line global-require
 const Pod = require('../models/Pod');
@@ -294,6 +294,9 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
       throw err;
     }
 
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    await refuseIfPodClosed(podId);
+
     if (!process.env.PG_HOST) {
       // No PostgreSQL configured: MongoDB is this instance's only message
       // store, as on the socket and agent paths and in the readers. Mongo
@@ -311,8 +314,6 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
         content: messageContent || '',
         messageType: 'text',
       });
-      // F718: a pod being deleted keeps no write that lands after its final check.
-      await keepWriteIfPodOpen(podId, () => MongoMessage.deleteOne({ _id: mongoMsg._id }));
       const populated = await MongoMessage.findById(mongoMsg._id)
         .populate('userId', 'username profilePicture');
       message = normalizeMongo(populated || mongoMsg);
@@ -338,8 +339,6 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
             null,
             resolvedThreadRootId,
           );
-        // F718: a pod being deleted keeps no write that lands after its final check.
-        await keepWriteIfPodOpen(podId, async () => { if (created?.id) await PGMessage.delete(String(created.id)); });
         // create() returns the raw INSERT row with no users JOIN, so the
         // response would lack username/profile_picture and the v2 chat would
         // render the author as "Unknown" until a refresh pulled the joined
@@ -355,10 +354,6 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
         }
         message = (populated || created) as NormalizedMessage;
       } catch (pgErr) {
-        if (pgErr instanceof PodClosedError) {
-          res.status(pgErr.status).json({ error: pgErr.message, code: pgErr.code });
-          return;
-        }
         // PostgreSQL is the only message store (TASK-503). A failed write is
         // a failed send the client can retry, never a silent MongoDB row that
         // pod chat (which reads PG) cannot show.

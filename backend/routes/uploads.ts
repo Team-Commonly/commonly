@@ -48,7 +48,7 @@ const { refuseDollarKeys } = require('../middleware/refuseDollarKeys');
 // eslint-disable-next-line global-require
 const agentRuntimeAuth = require('../middleware/agentRuntimeAuth');
 import { getObjectStore } from '../services/objectStore';
-import { keepWriteIfPodOpen, PodClosedError } from '../services/podWriteFence';
+import { refuseIfPodClosed, PodClosedError } from '../services/podWriteFence';
 import { loadSessionAccount, sessionRefusal } from '../services/sessionAccountService';
 import { requirePodMember } from '../services/podMembershipService';
 
@@ -286,6 +286,8 @@ const handleUpload = async (
     const kind = kindFromName(req.file.originalname);
     const podId = req.body?.podId?.toString().trim() || null;
 
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    if (podId) await refuseIfPodClosed(podId);
     await store.put(fileName, req.file.buffer, req.file.mimetype);
 
     // Metadata-only File record. Bytes live in the ObjectStore driver;
@@ -310,15 +312,6 @@ const handleUpload = async (
       await File.deleteOne({ _id: newFile._id });
       res.status(403).json({ msg: 'Account deletion is in progress. Upload discarded.' });
       return;
-    }
-    // F718: a file uploaded into a pod as the pod is deleted is withdrawn, bytes
-    // and record, never kept and then deleted with it.
-    if (newFile.podId) {
-      // The record first: if the bytes then fail to go, nothing points at them.
-      await keepWriteIfPodOpen(newFile.podId, async () => {
-        await File.deleteOne({ _id: newFile._id });
-        await store.delete(fileName).catch(() => {});
-      });
     }
 
     // Stored upload references must survive hostname changes. Callers can

@@ -1,7 +1,7 @@
 // F718: the pod write fence reads the real pod model, which this suite mocks;
 // its own cases run on real stores (podWriteFence.contentPaths.test.js).
 jest.mock('../../../services/podWriteFence', () => ({
-  keepWriteIfPodOpen: jest.fn(async () => {}),
+  refuseIfPodClosed: jest.fn(async () => {}),
   PodClosedError: class PodClosedError extends Error {},
 }));
 jest.mock('../../../models/Integration', () => ({
@@ -49,7 +49,7 @@ const registry = require('../../../integrations');
 const AgentEventService = require('../../../services/agentEventService');
 const externalFeedService = require('../../../services/externalFeedService');
 const { storeFeedTokens } = require('../../../services/feedCredentials');
-const { keepWriteIfPodOpen, PodClosedError } = require('../../../services/podWriteFence');
+const { refuseIfPodClosed, PodClosedError } = require('../../../services/podWriteFence');
 
 describe('externalFeedService', () => {
   // The real shape: the service reads the pod with `.lean()`, so members and a
@@ -243,11 +243,13 @@ describe('externalFeedService', () => {
         }],
       }),
     });
-    keepWriteIfPodOpen.mockRejectedValueOnce(new PodClosedError('closing'));
+    refuseIfPodClosed.mockRejectedValueOnce(new PodClosedError('closing'));
 
     const results = await externalFeedService.syncExternalFeeds();
 
     expect(results[0]).toEqual(expect.objectContaining({ success: false, messageCount: 0 }));
+    // Refused before the insert: nothing to take back.
+    expect(Post.insertMany).not.toHaveBeenCalled();
     // No error status (which would stop the feed), no buffer append, no seen-state move.
     expect(Integration.findByIdAndUpdate).not.toHaveBeenCalled();
     expect(AgentEventService.enqueue).not.toHaveBeenCalled();

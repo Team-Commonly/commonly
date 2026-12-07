@@ -8,7 +8,7 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const MessageReaction = require('../models/pg/MessageReaction').default;
-import { keepWriteIfPodOpen, PodClosedError } from '../services/podWriteFence';
+import { refuseIfPodClosed, PodClosedError } from '../services/podWriteFence';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { decorateReactionSummaries } = require('../services/reactionAttributionService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -263,9 +263,9 @@ export async function addReaction(req: AuthedReq, res: AuthedRes): Promise<void>
       res.status(403).json({ msg: 'Not a member of this pod' });
       return;
     }
+    // F718: a pod being deleted takes no new writes (podWriteFence).
+    await refuseIfPodClosed(podId);
     const added = await MessageReaction.add(message.pgId, userId, emoji);
-    // F718: a pod being deleted keeps no write that lands after its final check.
-    if (added) await keepWriteIfPodOpen(podId, () => MessageReaction.remove(message.pgId, userId, emoji));
     const rawSummaries = await MessageReaction.listForMessage(message.pgId, userId);
     const reactions = await decorateReactionSummaries(rawSummaries);
     void emitReactionChange(messageId, podId, reactions);

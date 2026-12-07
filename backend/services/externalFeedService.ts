@@ -17,7 +17,7 @@ const AgentEventService = require('./agentEventService');
 // eslint-disable-next-line global-require
 const { storeFeedTokens } = require('./feedCredentials');
 // eslint-disable-next-line global-require
-const { keepWriteIfPodOpen, PodClosedError } = require('./podWriteFence');
+const { refuseIfPodClosed, PodClosedError } = require('./podWriteFence');
 
 const FEED_TYPES = ['x', 'instagram'];
 const DEFAULT_CATEGORY = 'Social';
@@ -192,14 +192,12 @@ async function persistExternalPosts({
     });
 
   if (!creations.length) return { created: 0 };
+  // F718: a pod being deleted takes no new writes (podWriteFence). These carry
+  // the integration owner's id, which the solo check counts as theirs. The
+  // refusal fails this sync, so the feed's seen state doesn't move and a pod
+  // whose close is abandoned gets them on the next one.
+  if (integration.podId) await refuseIfPodClosed(integration.podId);
   await Post.insertMany(creations);
-  // F718: posts mirrored into a pod as it is deleted are removed again; they
-  // carry the integration owner's id, which the solo check counts as theirs.
-  // The refusal fails this sync, so the feed's seen state doesn't move and a
-  // pod whose close is abandoned gets them on the next one.
-  if (integration.podId) {
-    await keepWriteIfPodOpen(integration.podId, () => Post.deleteMany({ _id: { $in: creations.map((p) => p._id) } }));
-  }
   return { created: creations.length };
 }
 
@@ -485,7 +483,7 @@ async function syncExternalFeeds(): Promise<FeedSyncResult[]> {
           content: syncResult.content || 'Synced external feed',
         };
       } catch (error) {
-        // The pod is being deleted: this batch was withdrawn and nothing moved.
+        // The pod is being deleted: this batch was refused and nothing moved.
         // The feed stays connected, so a close that's abandoned catches up on
         // the next sync.
         if (error instanceof PodClosedError) {
