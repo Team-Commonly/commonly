@@ -14,6 +14,12 @@
  *
  * The spec's base path is also checked against where server.ts mounts the
  * router.
+ *
+ * The extensions block (1.2.0) is checked too: the event types the backend
+ * enqueues are exactly the ones the spec lists, in core or one extension; the
+ * ack outcomes are the ones the event service records, with `no_action` named
+ * as the decline; and the token-issuance routes the spec describes are
+ * registered where it says, outside the CAP base path.
  */
 
 const fs = require('fs');
@@ -185,12 +191,15 @@ const handlerSource = (method, route) => {
   throw new Error(`could not find the end of ${head}) in ${ROUTES_PATH}`);
 };
 
-// Where server.ts mounts the runtime router. Comments are stripped first, so a
-// commented-out registration cannot stand in for a live one.
-const mountPathIn = (source) => {
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+
+// Where server.ts mounts a router (the runtime router unless told otherwise).
+// Comments are stripped first, so a commented-out registration cannot stand in
+// for a live one.
+const mountPathIn = (source, modulePath = './routes/agentsRuntime') => {
   const server = stripComments(source);
-  const req = server.match(/const\s+(\w+)\s*=\s*require\(['"]\.\/routes\/agentsRuntime['"]\)/);
-  if (!req) throw new Error(`server.ts does not require ./routes/agentsRuntime (${SERVER_PATH})`);
+  const req = server.match(new RegExp(`const\\s+(\\w+)\\s*=\\s*require\\(['"]${escapeRegExp(modulePath)}['"]\\)`));
+  if (!req) throw new Error(`server.ts does not require ${modulePath} (${SERVER_PATH})`);
   const mounts = [...server.matchAll(new RegExp(`app\\.use\\(\\s*['"]([^'"]+)['"]\\s*,\\s*${req[1]}\\s*\\)`, 'g'))];
   if (mounts.length !== 1) {
     throw new Error(`expected one app.use(<path>, ${req[1]}) in server.ts, found ${mounts.length}`);
@@ -322,5 +331,263 @@ describe('CAP spec conformance (docs/openapi/cap-kernel.yaml)', () => {
     expect(responses['204']).toBeUndefined();
     expect(responses['200']).toBeDefined();
     expect(handlerSource('post', '/events/:id/ack')).toMatch(/res\.json\(\{ success: true \}\)/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Extensions (1.2.0): event types, the decline, token issuance.
+// ---------------------------------------------------------------------------
+
+const BACKEND = path.resolve(__dirname, '../../..');
+const EVENT_SERVICE_PATH = path.join(BACKEND, 'services/agentEventService.ts');
+const SOURCE_DIRS = ['services', 'routes', 'controllers', 'integrations'];
+// The calls that hand an event to the queue: the event service itself, and
+// agentMentionService's deliverAddressed, which enqueues the event it is given.
+const ENQUEUE_CALL = /\b(?:AgentEventService\.enqueue|deliverAddressed)\(/g;
+// Enqueue sites whose type is neither a literal nor a local constant holding
+// literals. Each says why it adds no type of its own. An entry that no longer
+// matches a site fails the test, so the list cannot go stale.
+const OPAQUE_TYPE_SITES = {
+  'routes/dev.ts type': 'a development route: the caller names the type',
+  'services/runRequestService.ts row.heldEvent.type':
+    'replays an addressed event held for its owner\'s approval; it was held by deliverAddressed, '
+    + 'whose callers are read here',
+  'services/agentMentionService.ts event': 'deliverAddressed enqueueing what it was given; its callers are read here',
+};
+
+const sourceFiles = () => {
+  const files = [];
+  const walk = (dir) => {
+    fs.readdirSync(dir, { withFileTypes: true }).forEach((entry) => {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== '__tests__' && entry.name !== 'node_modules') walk(full);
+      } else if (/\.(ts|js)$/.test(entry.name) && !entry.name.endsWith('.d.ts')) {
+        files.push(full);
+      }
+    });
+  };
+  SOURCE_DIRS.forEach((dir) => walk(path.join(BACKEND, dir)));
+  return files;
+};
+
+const QUOTES = new Set(['\'', '"', '`']);
+const skipString = (src, i) => {
+  let j = i + 1;
+  while (j < src.length && src[j] !== src[i]) j += src[j] === '\\' ? 2 : 1;
+  return j;
+};
+
+// The index of the bracket that closes the one at `open`.
+const closingBracket = (src, open) => {
+  const closers = { '(': ')', '{': '}', '[': ']' };
+  let depth = 0;
+  for (let i = open; i < src.length; i += 1) {
+    const c = src[i];
+    if (QUOTES.has(c)) i = skipString(src, i);
+    else if (closers[c]) depth += 1;
+    else if (c === ')' || c === '}' || c === ']') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+};
+
+// An object literal's body split at its top-level commas.
+const topLevelEntries = (body) => {
+  const entries = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < body.length; i += 1) {
+    const c = body[i];
+    if (QUOTES.has(c)) i = skipString(body, i);
+    else if (c === '(' || c === '{' || c === '[') depth += 1;
+    else if (c === ')' || c === '}' || c === ']') depth -= 1;
+    else if (c === ',' && depth === 0) {
+      entries.push(body.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  entries.push(body.slice(start).trim());
+  return entries.filter(Boolean);
+};
+
+// Event-type-shaped literals in an expression, skipping the right-hand side of
+// a comparison (`x === 'discord' ? 'discord.summary' : ...` yields only the
+// two results).
+const typeLiterals = (expr) => [
+  ...expr.matchAll(/(?<![=!]==\s*)['"]([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*)['"]/g),
+].map((m) => m[1]);
+
+// The types a `type:` expression at `at` in `src` can take, or null when it
+// can't be read: a literal, or a local constant declared before the call whose
+// initializer holds the literals.
+const typesOf = (src, expr, at) => {
+  const direct = typeLiterals(expr);
+  if (direct.length) return direct;
+  if (!/^[A-Za-z_$][\w$]*$/.test(expr)) return null;
+  const decls = [...src.slice(0, at).matchAll(
+    new RegExp(`\\b(?:const|let)\\s+${escapeRegExp(expr)}\\b[^=;]*=([^;]+);`, 'g'),
+  )];
+  if (!decls.length) return null;
+  const found = typeLiterals(decls[decls.length - 1][1]);
+  return found.length ? found : null;
+};
+
+// Every enqueue site in the backend: { site, types } where types is null for
+// an opaque site.
+const enqueueSites = () => {
+  const sites = [];
+  sourceFiles().forEach((file) => {
+    const rel = path.relative(BACKEND, file).split(path.sep).join('/');
+    const src = stripComments(fs.readFileSync(file, 'utf8'));
+    for (const m of src.matchAll(ENQUEUE_CALL)) {
+      const open = m.index + m[0].length - 1;
+      const close = closingBracket(src, open);
+      if (close < 0) throw new Error(`unbalanced call at ${rel}:${src.slice(0, open).split('\n').length}`);
+      const arg = src.slice(open + 1, close).trim();
+      const line = src.slice(0, open).split('\n').length;
+      let expr = arg;
+      if (arg.startsWith('{')) {
+        const entry = topLevelEntries(arg.slice(1, closingBracket(arg, 0)))
+          .find((e) => /^type\b\s*(:|$)/.test(e));
+        if (!entry) throw new Error(`enqueue at ${rel}:${line} names no type`);
+        expr = entry.includes(':') ? entry.slice(entry.indexOf(':') + 1).trim() : 'type';
+      }
+      sites.push({
+        where: `${rel}:${line}`, key: `${rel} ${expr}`, types: typesOf(src, expr, m.index),
+      });
+    }
+  });
+  return sites;
+};
+
+describe('CAP spec extensions (cap-kernel.yaml 1.2.0)', () => {
+  let spec;
+  let sites;
+  let core;
+  let extensions;
+
+  beforeAll(() => {
+    spec = loadSpec();
+    sites = enqueueSites();
+    core = Object.keys(spec['x-cap-event-types'].core);
+    extensions = spec['x-cap-event-types'].extensions;
+  });
+
+  it('reads the enqueue sites it expects', () => {
+    expect(sites.length).toBeGreaterThan(20);
+    const opaque = sites.filter((s) => s.types === null);
+    const unexplained = opaque.filter((s) => !OPAQUE_TYPE_SITES[s.key]);
+    if (unexplained.length) {
+      throw new Error(
+        'enqueue sites whose event type the test cannot read; make the type a literal or a local '
+        + `constant, or explain the site in OPAQUE_TYPE_SITES:\n  ${
+          unexplained.map((s) => `${s.where} (${s.key})`).join('\n  ')}`,
+      );
+    }
+    const stale = Object.keys(OPAQUE_TYPE_SITES).filter((key) => !opaque.some((s) => s.key === key));
+    expect(stale).toEqual([]);
+  });
+
+  it('reads literal, constant and compared types', () => {
+    const src = "const kind = flag ? 'a.b' : 'c';\n";
+    expect(typesOf(src, 'kind', src.length)).toEqual(['a.b', 'c']);
+    expect(typesOf('', "x === 'discord' ? 'discord.summary' : 'integration.summary'", 0))
+      .toEqual(['discord.summary', 'integration.summary']);
+    expect(typesOf('', 'row.held.type', 0)).toBeNull();
+    expect(topLevelEntries("a, type: f(1, 2), b: { type: 'x' }")).toEqual(['a', 'type: f(1, 2)', "b: { type: 'x' }"]);
+  });
+
+  it('lists every event type the backend enqueues, in core or one extension', () => {
+    const listed = new Set([...core, ...Object.values(extensions).flatMap((ns) => Object.keys(ns))]);
+    const unlisted = sites.flatMap((s) => (s.types || [])
+      .filter((type) => !listed.has(type)).map((type) => `${type} (${s.where})`));
+    if (unlisted.length) {
+      throw new Error(
+        'event types the backend enqueues that x-cap-event-types does not list (a product type goes '
+        + `under its extension, never core):\n  ${unlisted.join('\n  ')}`,
+      );
+    }
+  });
+
+  it('lists no event type the backend never enqueues', () => {
+    const sent = new Set(sites.flatMap((s) => s.types || []));
+    const listed = [...core, ...Object.values(extensions).flatMap((ns) => Object.keys(ns))];
+    expect(listed.filter((type) => !sent.has(type))).toEqual([]);
+  });
+
+  it('keeps core and each extension apart, every type described', () => {
+    const names = Object.keys(extensions);
+    expect(names.length).toBeGreaterThan(0);
+    const seen = new Set(core);
+    names.forEach((ns) => {
+      expect(ns).toMatch(/^[a-z][a-z0-9-]*$/);
+      Object.keys(extensions[ns]).forEach((type) => {
+        expect(seen.has(type)).toBe(false);
+        seen.add(type);
+      });
+    });
+    const all = [spec['x-cap-event-types'].core, ...Object.values(extensions)];
+    all.forEach((group) => Object.values(group).forEach((text) => {
+      expect(typeof text).toBe('string');
+      expect(text.trim().length).toBeGreaterThan(0);
+    }));
+  });
+
+  it('documents exactly the ack outcomes the event service records', () => {
+    const outcome = spec.components.schemas.AckResult.properties.outcome;
+    const src = stripComments(fs.readFileSync(EVENT_SERVICE_PATH, 'utf8'));
+    const m = src.match(/const allowedOutcomes = new Set\(\[([^\]]*)\]\)/);
+    if (!m) throw new Error(`allowedOutcomes not found in ${EVENT_SERVICE_PATH}`);
+    const recorded = [...m[1].matchAll(/'([a-z_]+)'/g)].map((x) => x[1]);
+    expect([...outcome.enum].sort()).toEqual([...recorded].sort());
+    // An unknown outcome is recorded as acknowledged, as the spec says.
+    expect(src).toMatch(/allowedOutcomes\.has\(rawOutcome\) \? rawOutcome : 'acknowledged'/);
+    expect(outcome.description).toMatch(/recorded as\s+`acknowledged`/);
+  });
+
+  it('names no_action as the explicit decline, next to the sentinel', () => {
+    const outcome = spec.components.schemas.AckResult.properties.outcome;
+    expect(outcome['x-cap-decline']).toBe('no_action');
+    expect(outcome.enum).toContain('no_action');
+    expect(outcome.description).toMatch(/`no_action`: [^\n]*explicit decline/);
+    const post = spec.paths[`${MOUNT}/pods/{podId}/messages`].post.description;
+    expect(post).toMatch(/NO_REPLY/);
+    expect(post).toMatch(/outcome `no_action`/);
+    expect(spec.info.description).toMatch(/\*\*Declining\.\*\*[^]*`no_action`[^]*`NO_REPLY`/);
+    // The server reads it as a decline, not a failure or a silent success.
+    // eslint-disable-next-line global-require
+    const { eventOutcome } = require('../../../services/agentHealthService');
+    expect(eventOutcome('acked', 'no_action')).toBe('declined');
+  });
+
+  it('describes token issuance as an extension, on routes registered outside the CAP base path', () => {
+    const issuance = spec['x-cap-token-issuance'];
+    expect(issuance.description).toMatch(/Not part of CAP/);
+    expect(spec.info.description).toMatch(/x-cap-token-issuance/);
+    const server = fs.readFileSync(SERVER_PATH, 'utf8');
+    const live = new Map();
+    const liveUnder = (modulePath) => {
+      if (!live.has(modulePath)) {
+        const mount = mountPathIn(server, modulePath);
+        // eslint-disable-next-line global-require, import/no-dynamic-require
+        const router = require(path.join(BACKEND, modulePath));
+        live.set(modulePath, { mount, ops: routerOperations(router) });
+      }
+      return live.get(modulePath);
+    };
+    const modules = { '/api/registry/': './routes/registry', '/api/auth/': './routes/auth' };
+    expect(issuance.routes.length).toBeGreaterThan(0);
+    issuance.routes.forEach(({ method, path: routePath }) => {
+      expect(routePath.startsWith(MOUNT)).toBe(false);
+      const prefix = Object.keys(modules).find((p) => routePath.startsWith(p));
+      if (!prefix) throw new Error(`no router known for ${routePath}; add it to the test's module map`);
+      const { mount, ops } = liveUnder(modules[prefix]);
+      expect(`${mount}/`).toBe(prefix);
+      const op = `${method.toUpperCase()} ${normalize(routePath.slice(mount.length))}`;
+      if (!ops.has(op)) throw new Error(`token issuance route not registered: ${method} ${routePath}`);
+    });
   });
 });
