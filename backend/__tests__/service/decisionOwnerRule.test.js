@@ -357,6 +357,118 @@ describe('nobody approves their own agent\'s work (F655)', () => {
     });
   });
 
+  // F732: the F643 walk's card asked a person to sign off another agent's
+  // review plan, and the rule excluded only the asker's owner, so it went to
+  // the owner of the agent whose work it was.
+  describe("signing off another agent's work (workOf)", () => {
+    /** codex joins the pod, installed by `installedBy`. */
+    const codexIn = async (pod, installedBy, opts = {}) => {
+      const codex = await agent('codex', opts);
+      await Pod.updateOne({ _id: pod._id }, { $push: { members: codex.bot._id } });
+      await install('codex', pod, installedBy);
+      return codex;
+    };
+
+    test("refuses the owner of the agent whose work it is, and the asker's owner rules", async () => {
+      const { alice, bob, carol, claude, pod } = await teamPod();
+      await codexIn(pod, bob._id);
+      const asked = await ask(claude, pod, { workOf: '@codex' });
+      expect(asked.status).toBe(201);
+      const card = await DecisionRequest.findById(asked.body.decisionId).lean();
+      expect(card.independentReview).toBe(true);
+      expect(String(card.owners.installedBy)).toBe(String(bob._id));
+      expect(card.owners).toMatchObject({ agentName: 'codex', instanceId: 'default' });
+      // codex's owner holds no row and can't rule; claude's owner can.
+      expect(await rowsFor(asked.body.decisionId)).toEqual(sorted(alice, carol));
+      const refused = await choose(bob, asked.body.decisionId);
+      expect(refused.status).toBe(403);
+      expect(refused.body.code).toBe('owner_cannot_rule');
+      expect((await choose(alice, asked.body.decisionId)).status).toBe(200);
+    });
+
+    test("the work agent's ownerUserId is refused too, read from its identity in the pod", async () => {
+      const dave = await person('dave');
+      const { alice, bob, claude, pod } = await teamPod();
+      await Pod.updateOne({ _id: pod._id }, { $push: { members: dave._id } });
+      await codexIn(pod, bob._id, { ownerUserId: dave._id });
+      const asked = await ask(claude, pod, { workOf: 'codex' });
+      expect(asked.status).toBe(201);
+      for (const owner of [bob, dave]) {
+        // eslint-disable-next-line no-await-in-loop
+        expect((await choose(owner, asked.body.decisionId)).body.code).toBe('owner_cannot_rule');
+      }
+      expect((await choose(alice, asked.body.decisionId)).status).toBe(200);
+    });
+
+    test("naming the work agent's owner as decider is refused; the asker's owner may be named", async () => {
+      const { alice, bob, claude, pod } = await teamPod();
+      await codexIn(pod, bob._id);
+      const refused = await ask(claude, pod, { workOf: '@codex', deciderUserIds: [String(bob._id)] });
+      expect(refused.status).toBe(400);
+      expect(refused.body.code).toBe('decider_is_owner');
+      expect(await DecisionRequest.countDocuments()).toBe(0);
+      expect((await ask(claude, pod, { workOf: '@codex', deciderUserIds: [String(alice._id)] })).status).toBe(201);
+    });
+
+    test("the work agent's owner may close it, as F655's owner close; the asker's owner rules instead", async () => {
+      const { alice, bob, claude, pod } = await teamPod();
+      await codexIn(pod, bob._id);
+      const asked = await ask(claude, pod, { workOf: '@codex' });
+      const refused = await closeCard(alice, asked.body.decisionId);
+      expect(refused.status).toBe(403);
+      expect(refused.body.code).toBe('not_agent_owner');
+      expect((await closeCard(bob, asked.body.decisionId)).status).toBe(200);
+      expect((await DecisionRequest.findById(asked.body.decisionId).lean()).status).toBe('closed');
+    });
+
+    test('naming the asker itself works as independentReview', async () => {
+      const { alice, bob, claude, pod } = await teamPod();
+      const asked = await ask(claude, pod, { workOf: '@claude' });
+      expect(asked.status).toBe(201);
+      const card = await DecisionRequest.findById(asked.body.decisionId).lean();
+      expect(String(card.owners.installedBy)).toBe(String(alice._id));
+      expect(card.owners.agentName).toBeUndefined();
+      expect((await choose(alice, asked.body.decisionId)).body.code).toBe('owner_cannot_rule');
+      expect((await choose(bob, asked.body.decisionId)).status).toBe(200);
+    });
+
+    test('in a pod where the work agent\'s owner is the only person, they still may rule', async () => {
+      const { alice, claude, pod } = await soloPod();
+      await codexIn(pod, alice._id);
+      const asked = await ask(claude, pod, { workOf: '@codex' });
+      expect(asked.status).toBe(201);
+      expect((await DecisionRequest.findById(asked.body.decisionId).lean()).owners.soloAtAsk).toBe(true);
+      expect((await choose(alice, asked.body.decisionId)).status).toBe(200);
+    });
+
+    test.each([
+      ['a handle no agent in the pod answers to', { workOf: '@nobody' }, 'work_agent_not_found'],
+      ['a handle that is not a string', { workOf: 42 }, 'invalid_workOf'],
+      ['an empty handle', { workOf: '@' }, 'invalid_workOf'],
+      ['independentReview turned off beside it', { workOf: '@codex', independentReview: false }, 'invalid_workOf'],
+    ])('refuses %s and creates nothing', async (_case, body, code) => {
+      const { bob, claude, pod } = await teamPod();
+      await codexIn(pod, bob._id);
+      const res = await ask(claude, pod, body);
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe(code);
+      expect(await DecisionRequest.countDocuments()).toBe(0);
+      expect(AgentMessageService.postMessage).not.toHaveBeenCalled();
+    });
+
+    test('a failed read of who the handle reaches answers 503 and creates nothing', async () => {
+      const { bob, claude, pod } = await teamPod();
+      await codexIn(pod, bob._id);
+      // eslint-disable-next-line global-require
+      const mentions = require('../../services/agentMentionService');
+      jest.spyOn(mentions, 'loadPodMentionMap').mockRejectedValueOnce(new Error('mongo timeout'));
+      const res = await ask(claude, pod, { workOf: '@codex' });
+      expect(res.status).toBe(503);
+      expect(res.body.code).toBe('owner_lookup_failed');
+      expect(await DecisionRequest.countDocuments()).toBe(0);
+    });
+  });
+
   describe('naming deciders', () => {
     test('independentReview must be true or false: null is refused and nothing is posted', async () => {
       const { claude, pod } = await teamPod();

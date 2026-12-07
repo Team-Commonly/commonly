@@ -428,7 +428,22 @@ describe('commonly_request_decision', () => {
     expect(tool.description).toContain('close such a card without a ruling');
     expect(tool.description).toContain('a closed card sends no `decision.ruled` event');
     expect(tool.description).toContain('in a pod where every person is one of your owners, they still may');
-    expect(tool.description).toContain('An older Commonly server refuses `independentReview` with 400 `unsupported_decision_fields`');
+    expect(tool.description).toContain('An older Commonly server refuses `independentReview` or `workOf` with 400 `unsupported_decision_fields`');
+  });
+
+  // F732: a sign-off of another agent's work names that agent, so its owner can't rule.
+  it('passes workOf through and says whose owner then cannot rule', async () => {
+    const fetchSpy = installFetch(async () => okResponse({ decisionId: 'd4', status: 'pending' }));
+    await byName.commonly_request_decision.call({
+      podId: 'POD', decisionClass: 'implementation', title: 'Sign off?', question: "Accept Codex's plan?",
+      options: [{ label: 'Accept' }, { label: 'Refuse' }], workOf: '@codex',
+    });
+    expect(JSON.parse(fetchSpy.mock.calls[0][1].body)).toMatchObject({ workOf: '@codex' });
+    const tool = byName.commonly_request_decision;
+    expect(tool.inputSchema.properties.workOf).toEqual({ type: 'string' });
+    expect(tool.inputSchema.required).not.toContain('workOf');
+    expect(tool.description).toContain("that agent's owner cannot rule it, and yours can");
+    expect(tool.description).toContain('work_agent_not_found');
   });
 
   it('declares deciderUserIds as 1 to 5 member ids read from commonly_get_context', () => {
