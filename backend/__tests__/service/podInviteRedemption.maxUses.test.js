@@ -334,15 +334,15 @@ describe('redeemPodInvite members and vanished pods', () => {
       return doc;
     });
     const claim = jest.spyOn(PodInvite, 'updateOne');
-    let result;
     try {
-      result = await redeemPodInvite(invite.token, a._id);
+      const result = await redeemPodInvite(invite.token, a._id);
+      expect(result).toEqual({ ok: false, status: 404, body: { msg: 'Pod no longer exists' } });
+      // Before the restore, which clears the spy's calls.
+      expect(claim).not.toHaveBeenCalled();
     } finally {
       lookup.mockRestore();
       claim.mockRestore();
     }
-    expect(result).toEqual({ ok: false, status: 404, body: { msg: 'Pod no longer exists' } });
-    expect(claim).not.toHaveBeenCalled();
     expect(await uses(invite)).toBe(0);
   });
 

@@ -135,7 +135,9 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     rotation always has the other 50 slots, so receipts that keep failing
     can't keep the rest from being swept. A receipt whose pass threw keeps its
     deadline, moved 5 minutes on if it had expired, so it queues behind the
-    ones that came due since. With more than 50 due at once the rest wait for
+    ones that came due since. When one pod failed and another is still
+    waiting, the pass writes the waiting pod's deadline before it throws, so
+    the receipt comes back at that deadline rather than 5 minutes on. With more than 50 due at once the rest wait for
     later sweeps, and a close not finished within half its lifetime (less 5
     minutes) starts over and waits again.
   - **Opening again.** A close ends when this person's pass keeps the pod, or
@@ -326,9 +328,11 @@ imports and skill archives. So a person's edit of an asset an agent created
 in it, and that is a stated bound: such an edit goes unseen only if its writer
 is a former member, because a current member already makes the pod not solo
 and the memory and skill routes are open only to members. A former member
-can't read the pod. While the pod is closing it makes no new invites and
-redeems none, old links included (409 `pod_closing`), so what goes is content
-its writer already can't reach. A join opens a closing pod again, and three
+can't read the pod. While the pod is closing it makes no new invites, and a
+redemption that reaches the closed-pod check after the close is refused, old
+links included (409 `pod_closing`), so what goes is content its writer already
+can't reach. A redemption that passed the check just before the close can
+still finish its claim and join. A join opens a closing pod again, and four
 edges remain where a former member could rejoin:
 
 - an open-join pod;
@@ -341,9 +345,15 @@ edges remain where a former member could rejoin:
   because the delete pass stopped for longer than a close lasts
   (`POD_CLOSING_TTL_MS`). Deleting an account doesn't revoke the links its
   owner made, and an agent left in the pod is still a member who can make one
-  while the pod isn't closed. The backfill for
-earlier deletions (F719) must still count the solo pods holding an agent-made
-asset that changed after it was created, before it deletes anything.
+  while the pod isn't closed;
+- an invite link redeemed after something other than a join moved the pod's
+  version, such as an agent attached to it. That opens the pod (see Opening
+  again) until the next pass closes it again, and a redemption in between goes
+  through.
+
+The backfill for earlier deletions (F719) must still count the solo pods
+holding an agent-made asset that changed after it was created, before it
+deletes anything.
 
 Receipts deliberately retain the opaque id after cleanup because not every late
 producer is fenced. With N retained receipts, a healthy 100-per-minute sweep can
