@@ -188,6 +188,48 @@ describe('an uninstall that a reinstall overtakes (F725)', () => {
     expect(warn.mock.calls.some(([line]) => String(line).includes('put a reinstalled agent back'))).toBe(true);
   });
 
+  // CodeRabbit on #4469: a cleanup whose first read rejects fails the
+  // request after the row is uninstalled, and the retry used to answer done
+  // without cleaning up, leaving the agent a member.
+  test('a retry after a cleanup that failed partway finishes it', async () => {
+    jest.spyOn(AgentInstallation, 'rowInPod').mockRejectedValueOnce(new Error('read failed'));
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect((await uninstallAsAdmin()).status).toBe(500);
+    expect((await row()).status).toBe('uninstalled');
+    expect(await profile()).toBeTruthy();
+    expect(await isMember()).toBe(true);
+    error.mockRestore();
+
+    const retry = await uninstallAsAdmin();
+    expect(retry.status).toBe(200);
+    expect(retry.body).toEqual({ success: true, alreadyUninstalled: true });
+    expect(await profile()).toBeNull();
+    expect(await isMember()).toBe(false);
+  });
+
+  test('that retry leaves a reinstall that is active by then alone', async () => {
+    const installation = await row();
+    jest.spyOn(AgentInstallation, 'rowInPod').mockRejectedValueOnce(new Error('read failed'));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    expect((await uninstallAsAdmin()).status).toBe(500);
+    // The retry reads the row uninstalled; a reinstall turns it active before
+    // the pod step reads it.
+    const original = AgentInstallation.rowInPod.bind(AgentInstallation);
+    jest.spyOn(AgentInstallation, 'rowInPod').mockImplementationOnce(async (...args) => {
+      expect((await install()).status).toBe(200);
+      return original(...args);
+    });
+
+    const retry = await request(app)
+      .delete(`/api/registry/admin/installations/${installation._id}`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(retry.status).toBe(200);
+    expect((await row()).status).toBe('active');
+    expect(await profile()).toBeTruthy();
+    expect(await isMember()).toBe(true);
+  });
+
   test('a reinstall just before the membership removal is put back in the pod', async () => {
     const ran = reinstallAround(AgentIdentityService, 'removeAgentFromPod', 'before');
 

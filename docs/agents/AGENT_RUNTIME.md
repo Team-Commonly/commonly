@@ -266,6 +266,13 @@ row, the profile and the pod, so each step is fenced on its own:
   once its row is active, so whichever lands last, an active install keeps
   its membership.
 
+A cleanup that fails partway (a read that rejects) answers 500 with the row
+already uninstalled. Retrying it is safe on both routes. The admin route's
+already-uninstalled branch runs the pod step again, fenced the same way. It
+doesn't rerun the DM and hosted-room retire steps, which on an old row could
+end DM rows opened since. The pod route's no-installation branch takes out
+what is left.
+
 Bounds: a 1:1 DM pod refuses a new member, so in a DM the agent can't be put
 back, and a reinstall racing the cleanup there can still lose the membership.
 A put-back, or the install route's second add, that a further uninstall

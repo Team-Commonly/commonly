@@ -202,6 +202,43 @@ describe('admin agent installations', () => {
     );
   });
 
+  // CodeRabbit on #4469: a retry of an uninstall whose cleanup failed partway
+  // finishes the pod step, fenced on the current row.
+  it('a row already uninstalled runs the fenced pod step again, then answers already uninstalled', async () => {
+    AgentInstallation.findById.mockResolvedValue({
+      _id: 'install-9', agentName: 'openclaw', instanceId: 'default', podId: 'pod-1', status: 'uninstalled', installGeneration: 5,
+    });
+    AgentInstallation.rowInPod.mockResolvedValue({ _id: 'install-9', status: 'uninstalled', installGeneration: 5 });
+    AgentProfile.deleteOne.mockResolvedValue(true);
+    AgentIdentityService.removeAgentFromPod.mockResolvedValue(true);
+
+    const res = await request(app).delete('/api/registry/admin/installations/install-9');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true, alreadyUninstalled: true });
+    expect(AgentInstallation.updateOne).not.toHaveBeenCalled();
+    expect(mockRevokeAfterLastUninstall).toHaveBeenCalledWith('openclaw', 'default');
+    expect(AgentProfile.deleteOne).toHaveBeenCalledWith({
+      agentId: 'openclaw:default',
+      podId: 'pod-1',
+      $or: [{ installGeneration: { $not: { $gt: 5 } } }, { installationId: { $ne: 'install-9' } }],
+    });
+    expect(AgentIdentityService.removeAgentFromPod).toHaveBeenCalledWith('openclaw', 'pod-1');
+  });
+
+  it('a row already uninstalled whose pod row is active again takes nothing out', async () => {
+    AgentInstallation.findById.mockResolvedValue({
+      _id: 'install-9', agentName: 'openclaw', instanceId: 'default', podId: 'pod-1', status: 'uninstalled',
+    });
+    AgentInstallation.rowInPod.mockResolvedValue({ _id: 'install-9', status: 'active', installGeneration: 6 });
+
+    const res = await request(app).delete('/api/registry/admin/installations/install-9');
+
+    expect(res.body).toEqual({ success: true, alreadyUninstalled: true });
+    expect(AgentProfile.deleteOne).not.toHaveBeenCalled();
+    expect(AgentIdentityService.removeAgentFromPod).not.toHaveBeenCalled();
+  });
+
   it('a write that misses because the row was uninstalled meanwhile answers already uninstalled', async () => {
     AgentInstallation.findById
       .mockReturnValueOnce(Promise.resolve({

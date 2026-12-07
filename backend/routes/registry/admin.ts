@@ -288,6 +288,12 @@ adminRouter.delete('/admin/installations/:installationId', auth, adminAuth, asyn
 
     if (installation.status === 'uninstalled') {
       await revokeRuntimeTokensAfterLastUninstall(installation.agentName, installation.instanceId);
+      // A cleanup that failed partway (a read that rejected) leaves the row
+      // uninstalled with the profile or membership still in the pod, and its
+      // retry lands here. The pod step reads the current row first, so a
+      // reinstall that is active by now keeps both. The retire steps don't
+      // run again: on an old row they could end DM rows opened since.
+      await takeAgentOutOfPod(installation.agentName, installation.instanceId || 'default', installation.podId);
       return res.json({ success: true, alreadyUninstalled: true });
     }
 
