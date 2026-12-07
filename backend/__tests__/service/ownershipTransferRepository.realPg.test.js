@@ -67,22 +67,58 @@ real('handover records on real PostgreSQL (F659)', () => {
 
   it('a claim that waits behind a lock that changes nothing reads the deadline after the wait', async () => {
     const record = await offer(repo, 'cy');
-    await database.pool.query("UPDATE ownership_transfers SET expires_at = clock_timestamp() + interval '1 second' WHERE id = $1", [record.id]);
+    await database.pool.query("UPDATE ownership_transfers SET expires_at = clock_timestamp() + interval '3 seconds' WHERE id = $1", [record.id]);
+    const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+    // Polls until `done` holds for the rows, so the test waits on what Postgres
+    // reports, not on the scheduler.
+    const until = async (sql, values, done) => {
+      for (let i = 0; i < 200; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const { rows } = await database.pool.query(sql, values);
+        if (done(rows)) return rows;
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(50);
+      }
+      throw new Error(`never held: ${sql}`);
+    };
+    const deadline = (id) => database.pool.query(
+      'SELECT expires_at > clock_timestamp() AS ahead FROM ownership_transfers WHERE id = $1', [id],
+    ).then(({ rows }) => rows[0].ahead);
     // Another transaction locks the row and changes nothing, so Postgres
     // re-checks nothing when it lets go.
     const holder = await database.pool.connect();
+    let claim;
+    let committed = false;
     try {
       await holder.query('BEGIN');
+      const { rows: [{ pid: holderPid }] } = await holder.query('SELECT pg_backend_pid() AS pid');
       await holder.query('SELECT id FROM ownership_transfers WHERE id = $1 FOR UPDATE', [record.id]);
-      const claim = repo.claimAccepting(record.id);
-      await new Promise((resolve) => { setTimeout(resolve, 2000); });
+      claim = repo.claimAccepting(record.id);
+      // Postgres reports the claim waiting on the holder's lock while the
+      // deadline is still ahead, so the claim reached the row in time.
+      const [{ pid: claimPid }] = await until(
+        "SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))",
+        [holderPid], (rows) => rows.length === 1,
+      );
+      expect(await deadline(record.id)).toBe(true);
+      // The deadline passes with the claim still blocked; only then the lock goes.
+      await until('SELECT expires_at < clock_timestamp() AS past FROM ownership_transfers WHERE id = $1',
+        [record.id], (rows) => rows[0].past);
+      const stillBlocked = await database.pool.query(
+        "SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock' AND $2 = ANY(pg_blocking_pids(pid))",
+        [claimPid, holderPid],
+      );
+      expect(stillBlocked.rowCount).toBe(1);
       await holder.query('COMMIT');
+      committed = true;
       expect(await claim).toBeNull();
     } finally {
+      if (!committed) await holder.query('ROLLBACK').catch(() => undefined);
       holder.release();
+      if (claim) await claim.catch(() => undefined);
     }
     expect((await repo.findById(record.id)).status).toBe('pending');
-  });
+  }, 20000);
 
   it('finds who declined a system offer of the target', async () => {
     const first = await offer(repo, 'cy');
