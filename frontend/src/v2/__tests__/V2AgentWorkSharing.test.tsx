@@ -610,6 +610,32 @@ describe('where the agent is working, shared per pod', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  // Retry after a failed read for an added pod reads the list the same way,
+  // so a save on the way meanwhile keeps its answer: the retry's read was
+  // served before the save landed and arrives after it.
+  it('a retry with rows on screen never undoes a save that landed while it was on the way', async () => {
+    client.get.mockResolvedValue({ data: { pods: [{ ...POD, version: '1.4' }, PUBLIC_POD] } });
+    const { rerender } = renderSharing();
+    await rowFor('Launch');
+    client.get.mockRejectedValueOnce(refusal(500));
+    rerender(<MemoryRouter><V2AgentWorkSharing agentName="codex" instanceId="laptop" refreshKey={1} /></MemoryRouter>);
+    await screen.findByRole('button', { name: i18n.t('agentSettings.workSharing.retry') });
+
+    let finishSave: (value: unknown) => void = () => {};
+    let finishRead: (value: unknown) => void = () => {};
+    client.put.mockImplementationOnce(() => new Promise((resolve) => { finishSave = resolve; }));
+    await turnOnBranch(await rowFor('Launch'));
+    await waitFor(() => expect(client.put).toHaveBeenCalledTimes(1));
+    client.get.mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('agentSettings.workSharing.retry') }));
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(3));
+
+    await act(async () => { finishSave({ data: { ...POD, mode: 'branch', eligible: true, version: '1.5' } }); });
+    await act(async () => { finishRead({ data: { pods: [{ ...POD, version: '1.4' }, PUBLIC_POD] } }); });
+    expect(choice(await rowFor('Launch'), 'Branch only')).toBeChecked();
+    expect(screen.queryByRole('button', { name: i18n.t('agentSettings.workSharing.retry') })).not.toBeInTheDocument();
+  });
+
   // The first list was still on the way when the read for the added pod
   // failed: the first list predates the pod, so it says it may be missing.
   it('a failed read for an added pod still says so when the first list lands after it', async () => {

@@ -53,6 +53,9 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
   // section says so and offers a retry instead of disappearing.
   const [pods, setPods] = useState<{ identity: string; rows: SharedPod[]; failed?: boolean } | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  // Retry with rows on screen reads the list the way a read for an added pod
+  // does, so a save on the way keeps its answer. With none, it starts over.
+  const [rereadKey, setRereadKey] = useState(0);
   // One save per pod at a time; other pods stay usable while one saves. The ref
   // stops a double click that lands before the state does.
   const [busyPods, setBusyPods] = useState<string[]>([]);
@@ -111,10 +114,11 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
   // same version: the save may still land. If the first list hasn't come back
   // yet, this newer read is the list. A failed read keeps the rows and says
   // the list may be missing a pod, with a retry.
-  const refreshSeen = useRef(refreshKey);
+  const refreshSeen = useRef(`${refreshKey}:0`);
   useEffect(() => {
-    if (refreshKey === refreshSeen.current) return undefined;
-    refreshSeen.current = refreshKey;
+    const asked = `${refreshKey}:${rereadKey}`;
+    if (asked === refreshSeen.current) return undefined;
+    refreshSeen.current = asked;
     let active = true;
     const sentAt = saveCount.current;
     readCount.current += 1;
@@ -146,7 +150,7 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
         setPods((current) => (current && current.identity === identity ? { ...current, failed: true } : current));
       });
     return () => { active = false; };
-  }, [refreshKey, base, identity, instanceId]);
+  }, [refreshKey, rereadKey, base, identity, instanceId]);
 
   const updateRows = (requested: string, change: (rows: SharedPod[]) => SharedPod[]) => setPods((current) => (
     current && current.identity === requested ? { ...current, rows: change(current.rows) } : current));
@@ -277,7 +281,8 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
       {pods.failed && (
         <p className="v2-agent-work-sharing__error" role="alert">
           {t('agentSettings.workSharing.loadFailed')}{' '}
-          <button type="button" className="v2-agent-work-sharing__retry" onClick={() => setReloadKey((key) => key + 1)}>
+          <button type="button" className="v2-agent-work-sharing__retry"
+            onClick={() => (pods.rows.length ? setRereadKey((key) => key + 1) : setReloadKey((key) => key + 1))}>
             {t('agentSettings.workSharing.retry')}
           </button>
         </p>
