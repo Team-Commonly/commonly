@@ -63,6 +63,7 @@ import type {
   OwnershipTransferRecord, OwnershipTransferStarter,
 } from '../repositories/ownershipTransferRepository';
 import { textRef } from './attentionText';
+import { installationIdentityFilter } from './agentInstallationIdentity';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const transfers = require('../repositories/ownershipTransferRepository');
@@ -175,11 +176,15 @@ const loadAgent = async (agentName: string, instanceId: string) => {
   return User.findOne({ username, isBot: true }).select('_id username botMetadata').lean();
 };
 
-/** The identity's rows that aren't uninstalled, each with its pod's type. */
+/**
+ * The identity's rows that aren't uninstalled, each with its pod's type. The
+ * shared identity match: a legacy row with no instanceId is the default
+ * identity too, as the runtime reads it.
+ */
 const agentRows = async (agentName: string, instanceId: string): Promise<AgentRow[]> => {
   const rows = await AgentInstallation.find({
+    ...installationIdentityFilter(agentName, instanceId),
     agentName: { $in: AgentIdentityService.identityNames(agentName) },
-    instanceId,
     status: { $ne: 'uninstalled' },
   }).collation(IDENTITY_COLLATION).select('_id podId installedBy status').lean() as AgentRow[];
   const pods = await Pod.find({ _id: { $in: rows.map((row) => row.podId) } }).select('_id type').lean();
@@ -576,8 +581,16 @@ const loadPending = async (id: string): Promise<Transfer> => {
  * whoever made it (a rerun can end one the recipient made between runs; they
  * make another). A key whose check ran before the rows moved and whose write
  * lands after this step is taken back by the issuer's own second look.
+ *
+ * Only while this run still holds the record, and the user token only by the
+ * digest read before that check. A run that reads after another run finished
+ * fails the check; one that read before and stalls after it can end only the
+ * token stored then, never one the recipient made after the handover ended.
+ * Returns false when this run no longer holds the record.
  */
-const endLateKeys = async (botId: unknown, from: string): Promise<void> => {
+const endLateKeys = async (transfer: Transfer, botId: unknown, from: string): Promise<boolean> => {
+  const stored = await User.findById(botId).select('+apiTokenHash').lean();
+  if (!(await transfers.holdsAccepting(transfer.id, transfer.acceptLease))) return false;
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const tokens = require('../routes/registry/tokens');
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
@@ -588,7 +601,8 @@ const endLateKeys = async (botId: unknown, from: string): Promise<void> => {
     // eslint-disable-next-line no-await-in-loop
     await tokens.revokeRuntimeTokenEverywhere(credential.tokenHash);
   }
-  await tokens.revokeAgentUserToken(botId);
+  if (stored?.apiTokenHash) await tokens.revokeAgentUserToken(botId, { tokenHash: stored.apiTokenHash });
+  return true;
 };
 
 /**
@@ -698,10 +712,9 @@ const acceptAgent = async (transfer: Transfer) => {
   // The late keys end only while this run still holds the record: a run that
   // outlived its lease would otherwise end a user token the recipient made
   // after another run finished.
-  if (!(await transfers.holdsAccepting(transfer.id, transfer.acceptLease))) {
+  if (!(await endLateKeys(transfer, bot._id, from))) {
     return fail(409, 'accept_in_progress', 'This handover is still being finished');
   }
-  await endLateKeys(bot._id, from);
   return { rowsRewritten: rewritten, ...fenced, ...(resumed ? { resumed: true } : {}) };
 };
 
@@ -803,6 +816,18 @@ const acceptPod = async (transfer: Transfer) => {
 };
 
 /**
+ * A run that no longer holds the record answers with what the record says
+ * now: done by the run that took it over (no second audit, and Activity was
+ * that run's to close), still being finished, or ended.
+ */
+const answerAfterLostLease = async (transfer: Transfer) => {
+  const now = await transfers.findById(transfer.id);
+  if (now?.status === 'accepted') return { transfer: (await viewsOf([now]))[0] };
+  if (now?.status === 'accepting') return fail(409, 'accept_in_progress', 'This handover is still being finished');
+  return fail(409, 'transfer_closed', 'This handover has already ended');
+};
+
+/**
  * Runs an accepting record to the end. A refusal (the owner changed, someone
  * else installed it, the recipient left a pod, the pod is gone) ends the
  * handover. Any other failure leaves it accepting, lets go of the lease, and
@@ -820,6 +845,9 @@ const carryOut = async (transfer: Transfer, actorId: unknown) => {
       if (ended) {
         await resolveOfferRow(transfer);
         await audit('cancel', transfer, actorId, { reason: error.code });
+      } else if (error.code === 'accept_in_progress') {
+        // This run lost its lease partway: another run may have finished it.
+        return answerAfterLostLease(transfer);
       }
       throw error;
     }
@@ -838,13 +866,12 @@ const carryOut = async (transfer: Transfer, actorId: unknown) => {
     throw error;
   }
   const done = await transfers.finishAccepting(transfer.id, transfer.acceptLease, 'accepted');
-  // A run that finds it already accepted (another run finished first) adds no
-  // second accept audit, and leaves the Activity row to that run.
-  if (done) {
-    await resolveOfferRow(transfer);
-    await audit('accept', transfer, actorId, result);
-  }
-  return { transfer: (await viewsOf([done || transfer]))[0], ...result };
+  // A run that took every step but lost its lease before this write leaves
+  // the record, its audit and the Activity row to the run that holds it.
+  if (!done) return answerAfterLostLease(transfer);
+  await resolveOfferRow(transfer);
+  await audit('accept', transfer, actorId, result);
+  return { transfer: (await viewsOf([done]))[0], ...result };
 };
 
 export const acceptTransfer = async (input: { actorId: string; id: string }) => {

@@ -4,6 +4,7 @@ const request = require('supertest');
 const express = require('express');
 
 const mockFindOne = jest.fn();
+const mockInstallationExists = jest.fn();
 const mockFind = jest.fn();
 const mockUserFindOne = jest.fn();
 const mockIssueToken = jest.fn();
@@ -55,6 +56,7 @@ const mockUpdateOne = jest.fn(async (filter, update) => {
 jest.mock('../../../models/AgentRegistry', () => ({
   AgentInstallation: {
     findOne: (...args) => mockFindOne(...args),
+    exists: (...args) => mockInstallationExists(...args),
     find: (...args) => mockFind(...args),
     updateOne: (...args) => mockUpdateOne(...args),
     // Every held row of the identity, as the route's filter asks for.
@@ -437,6 +439,31 @@ describe('/api/hosted', () => {
     // The worker's first use of its token completes the onboarding card, as a
     // BYO agent's does; provision does not claim it is listening yet.
     expect(mockCompleteConnectAgent).not.toHaveBeenCalled();
+  });
+
+  it('keeps the key only while the row it was made for still names the caller as its active installer', async () => {
+    const installation = makeInstallation();
+    mockFindOne.mockResolvedValue(installation);
+    expect((await request(app).post('/api/hosted/provision').send({ agentName: 'scout' })).status).toBe(200);
+    const { stillAuthorized } = mockIssueToken.mock.calls[0][3];
+    mockInstallationExists.mockResolvedValueOnce({ _id: installation._id });
+    expect(await stillAuthorized()).toBe(true);
+    mockInstallationExists.mockResolvedValueOnce(null);
+    expect(await stillAuthorized()).toBe(false);
+    expect(mockInstallationExists).toHaveBeenCalledWith({ _id: installation._id, status: 'active', installedBy: 'owner-1' });
+  });
+
+  it('says so when the agent changed hands during the mint, and provisions and records nothing', async () => {
+    const installation = makeInstallation();
+    mockFindOne.mockResolvedValue(installation);
+    mockIssueToken.mockRejectedValueOnce(Object.assign(new Error('Agent ownership changed while the key was made'), {
+      code: 'mint_authority_lost', status: 409,
+    }));
+    const res = await request(app).post('/api/hosted/provision').send({ agentName: 'scout' });
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ code: 'mint_authority_lost', message: 'Agent ownership changed while the key was made' });
+    expect(mockHosted.provisionAgent).not.toHaveBeenCalled();
+    expect(installation.config.get('hosted')).toBeUndefined();
   });
 
   it('rotates: revokes the old credential rows, clears the stored hashes, mints fresh', async () => {

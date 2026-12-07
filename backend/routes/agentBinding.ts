@@ -492,7 +492,17 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
         code: 'token_exists',
       });
     }
+    // F659: still the owner's, and still bound to this computer. Read again
+    // just before a rotation revokes (a handover and the new owner's mint may
+    // land after the check above, and the revoke would end their key) and
+    // once the new key is stored. A handover releases the binding before it
+    // revokes keys.
+    const stillAuthorized = async () => (await ownsAgent(machine.ownerUserId, agentName, instanceId)).owned === true
+      && Boolean(await User.exists({ _id: agentUser._id, 'botMetadata.machineId': machine.machineId }));
     if (hasToken) {
+      if (!(await stillAuthorized())) {
+        return res.status(409).json({ code: 'mint_authority_lost', message: 'Agent ownership changed during token rotation' });
+      }
       await revokeRuntimeTokensForAgent({ agentUser, agentName, instanceId });
     }
 
@@ -512,10 +522,7 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
       ownerUserId: machine.ownerUserId,
       parentId: daemonCredential._id,
       machineId: machine.machineId,
-      // F659: still the owner's, and still bound to this computer, once the
-      // key is stored; a handover releases the binding before it revokes keys.
-      stillAuthorized: async () => (await ownsAgent(machine.ownerUserId, agentName, instanceId)).owned === true
-        && Boolean(await User.exists({ _id: agentUser._id, 'botMetadata.machineId': machine.machineId })),
+      stillAuthorized,
     });
     const issuerStillActive = await AgentCredential.exists({
       _id: daemonCredential._id, status: 'active',

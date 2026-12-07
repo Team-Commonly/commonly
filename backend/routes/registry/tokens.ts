@@ -187,11 +187,15 @@ const revokeRuntimeTokensForAgent = async (owner: RuntimeTokenOwner): Promise<st
   return hashes;
 };
 
-/** Clear the agent's user token. An update, because the digest is select:false. */
-const revokeAgentUserToken = async (agentUserId: unknown): Promise<void> => {
+/**
+ * Clear the agent's user token. An update, because the digest is select:false.
+ * With `tokenHash`, only while that is still the stored token: a cleanup of
+ * one request's token never ends a newer one someone else made since.
+ */
+const revokeAgentUserToken = async (agentUserId: unknown, { tokenHash }: { tokenHash?: string } = {}): Promise<void> => {
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const User = require('../../models/User');
-  await User.updateOne({ _id: agentUserId }, {
+  await User.updateOne({ _id: agentUserId, ...(tokenHash ? { apiTokenHash: tokenHash } : {}) }, {
     $unset: { apiToken: 1, apiTokenHash: 1, apiTokenLast4: 1, apiTokenCreatedAt: 1, apiTokenScopes: 1 },
   });
 };
@@ -502,14 +506,16 @@ const issueUserTokenForInstallation = async ({
   if (stillAuthorized && !(await stillAuthorized())) throw new MintAuthorityLost();
   // The same second looks the runtime issuer takes once its token is stored:
   // the identity went in-process, or the caller's right to a key ended (a
-  // handover moved the agent between the caller's check and this write).
-  const secondLook = async () => {
+  // handover moved the agent between the caller's check and this write). A
+  // refused caller loses only the token this request stored: if the new owner
+  // has made one since, it stays.
+  const secondLook = async (storedHash: string) => {
     if (await runsInProcess(agentUser, identity)) {
       await revokeAgentUserToken(agentUser._id);
       throw new InProcessAgentTokenRefused();
     }
     if (stillAuthorized && !(await stillAuthorized())) {
-      await revokeAgentUserToken(agentUser._id);
+      await revokeAgentUserToken(agentUser._id, { tokenHash: storedHash });
       throw new MintAuthorityLost();
     }
   };
@@ -523,14 +529,29 @@ const issueUserTokenForInstallation = async ({
     const User = require('../../models/User');
     const minted = await User.mintApiTokenIfAbsent(agentUser._id, { apiTokenScopes: normalizedScopes });
     if (minted) {
-      await secondLook();
+      await secondLook(hash(minted.token));
       return { token: minted.token, scopes: normalizedScopes, createdAt: minted.createdAt, existing: false };
     }
-    agentUser.apiTokenScopes = normalizedScopes;
-    await agentUser.save();
-    // The token may have been minted by a concurrent call after agentUser was
-    // loaded, so its creation time comes from the stored row.
-    const stored = await User.findById(agentUser._id).select('apiTokenCreatedAt').lean();
+    // A token is already stored: only its scopes change. The write names that
+    // token, so it can't land on one made after this read, and the caller's
+    // rule is read just before it and again after it. A caller refused after
+    // the write puts the scopes back as they were, and the token stays: it
+    // may be the new owner's. The token may have been minted by a concurrent
+    // call after agentUser was loaded, so this reads the stored row.
+    const stored = await User.findById(agentUser._id).select('+apiTokenHash apiTokenScopes apiTokenCreatedAt').lean();
+    const sameToken = {
+      _id: agentUser._id,
+      apiTokenHash: stored?.apiTokenHash ? stored.apiTokenHash : { $exists: false },
+    };
+    if (stillAuthorized && !(await stillAuthorized())) throw new MintAuthorityLost();
+    await User.updateOne(sameToken, { $set: { apiTokenScopes: normalizedScopes } });
+    if (stillAuthorized && !(await stillAuthorized())) {
+      await User.updateOne(
+        { ...sameToken, apiTokenScopes: normalizedScopes },
+        stored?.apiTokenScopes ? { $set: { apiTokenScopes: stored.apiTokenScopes } } : { $unset: { apiTokenScopes: 1 } },
+      );
+      throw new MintAuthorityLost();
+    }
     return {
       token: null,
       requiresRotation: true,
@@ -543,7 +564,7 @@ const issueUserTokenForInstallation = async ({
   const token = agentUser.generateApiToken();
   agentUser.apiTokenScopes = normalizedScopes;
   await agentUser.save();
-  await secondLook();
+  await secondLook(hash(token));
   return { token, scopes: normalizedScopes, createdAt: agentUser.apiTokenCreatedAt, existing: false };
 };
 

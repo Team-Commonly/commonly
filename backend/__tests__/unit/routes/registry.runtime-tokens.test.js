@@ -524,14 +524,27 @@ describe('agent runtime tokens', () => {
     };
     AgentIdentityService.getOrCreateAgentUser.mockResolvedValue(agentUser);
     AgentIdentityService.ensureAgentInPod.mockResolvedValue(true);
-    const existing = await request(server).post('/api/registry/pods/6a00000000000000000000a1/agents/clawd-bot/user-token').send({});
-    expect(existing.body).toMatchObject({ existing: true, token: null, requiresRotation: true });
-    expect(agentUser.generateApiToken).not.toHaveBeenCalled();
-    expect(agentUser.save).toHaveBeenCalledTimes(1);
-    const rotated = await request(server).post('/api/registry/pods/6a00000000000000000000a1/agents/clawd-bot/user-token').send({ force: true });
-    expect(rotated.body).toMatchObject({ existing: false, token: 'cm_new' });
-    expect(agentUser.generateApiToken).toHaveBeenCalledTimes(1);
-    expect(agentUser.save).toHaveBeenCalledTimes(2);
+    // The stored row holds the digest; the issuer reads it (and the caller's
+    // role is read through the same mock).
+    const readRow = User.findById.getMockImplementation();
+    User.findById.mockImplementation(() => ({ select: () => ({ lean: () => Promise.resolve({ role: 'user', apiTokenHash: 'a'.repeat(64) }) }) }));
+    try {
+      const existing = await request(server).post('/api/registry/pods/6a00000000000000000000a1/agents/clawd-bot/user-token').send({});
+      expect(existing.body).toMatchObject({ existing: true, token: null, requiresRotation: true });
+      expect(agentUser.generateApiToken).not.toHaveBeenCalled();
+      // Only the scopes change, on the token whose digest was read (F659).
+      expect(User.updateOne).toHaveBeenCalledWith(
+        { _id: 'agent-1', apiTokenHash: 'a'.repeat(64) },
+        { $set: { apiTokenScopes: existing.body.scopes } },
+      );
+      expect(agentUser.save).not.toHaveBeenCalled();
+      const rotated = await request(server).post('/api/registry/pods/6a00000000000000000000a1/agents/clawd-bot/user-token').send({ force: true });
+      expect(rotated.body).toMatchObject({ existing: false, token: 'cm_new' });
+      expect(agentUser.generateApiToken).toHaveBeenCalledTimes(1);
+      expect(agentUser.save).toHaveBeenCalledTimes(1);
+    } finally {
+      User.findById.mockImplementation(readRow);
+    }
   });
 
   it('returns user token metadata when present', async () => {

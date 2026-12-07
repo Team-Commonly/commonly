@@ -83,9 +83,12 @@ accept is running ends up where leaving a moment after it would put them.
 
 The candidate list is the people in every one of those pods, so the owner
 must be able to see each of them (`DMService.canViewPod`). An owner who has
-left one gets no candidates (`blocked: 'owner_not_in_every_pod'`), and an offer
-from them is refused with the same code: the list, and the answer to an offer,
-would otherwise say who is in a pod they left. The agent's runtime may still
+left one, of an agent nobody else installed, gets no candidates
+(`blocked: 'owner_not_in_every_pod'`), and an offer from them is refused with
+the same code: the list, and the answer to an offer, would otherwise say who
+is in a pod they left. When someone else installed it too, `another_installer`
+comes first, for the list and for an offer, even if the owner has also left a
+pod. The candidate list is empty either way. The agent's runtime may still
 read that pod, but a person's view shouldn't widen through it. Such an agent
 changes hands once the owner is back in that pod or the agent is out of it, or
 through an admin when the owner is in none of its pods. A pod's candidate list
@@ -160,24 +163,35 @@ left the pod is refused with `not_member`.
    new owner: the pod rows, and the DMs that carry on (a hosted room names the
    agent's owner). A hosted agent's turns and caps then count against the new
    owner. The rewrite is a compare-and-set on who installed each row, so a
-   late run never hands back a row that changed since it read them. The next
-   step runs only while the run still holds the record: a run that outlived
-   its lease stops with `accept_in_progress`, so it can't end a user token the
-   new owner made after another run finished.
-6. The keys the old owner made during the handover end, on every run. Until
-   step 5, the old owner still passes the key routes' installer check, so they
-   can make a key after the revoke in step 3. Every runtime credential the old
-   owner holds for the agent is revoked; a credential names who made it, so
-   the new owner's stay. The agent's user token names nobody, so it is revoked
-   whoever made it. A key whose check ran before step 5 and whose write lands
+   late run never hands back a row that changed since it read them.
+6. The keys the old owner made during the handover end, on every run that
+   still holds the record. Until step 5, the old owner still passes the key
+   routes' installer check, so they can make a key after the revoke in step 3.
+   Every runtime credential the old owner holds for the agent is revoked; a
+   credential names who made it, so the new owner's stay. The agent's user
+   token names nobody, so the step reads its digest first, then checks that
+   the run still holds the record, and revokes that digest only. A run that
+   outlived its lease stops with `accept_in_progress` at the check. One that
+   read the digest before another run finished, and stalls after its check,
+   can end only the token stored then, never one the new owner made after the
+   handover ended.
+   A key whose check ran before step 5 and whose write lands
    after this step is taken back by its issuer: `issueRuntimeTokenForAgent`
    and `issueUserTokenForInstallation` read the caller's rule again once the
-   key is stored (`stillAuthorized`) and refuse with `mint_authority_lost`.
-   A rotation or scope rewrite reads it once more before it writes anything,
-   so a request whose check ran before the handover doesn't replace or revoke
-   the new owner's keys. The daemon, browser key, user-token, provision and
-   hosted routes pass their rule.
-7. The record moves to `accepted`, and the Activity row closes.
+   key is stored (`stillAuthorized`) and refuse with `mint_authority_lost`,
+   taking back only the token that request stored. A rotation or scope
+   rewrite reads the rule once more before it writes anything (the daemon's
+   rotation just before it revokes), and a scope rewrite names the token it
+   read and puts the scopes back if the caller is refused once it has
+   written. That narrows the race; it doesn't close it (see Limits). The
+   daemon, browser key, user-token, provision and hosted routes pass their
+   rule. A global admin's provision passes none, so it skips the second look,
+   as reprovision-all does.
+7. The record moves to `accepted`, and the Activity row closes. Only the run
+   that holds the record writes this. A run that lost its lease answers with
+   what the record says now: `accepted` (another run finished it, and wrote
+   the one audit row) as a success, `accept_in_progress` while another run is
+   still on it, and `transfer_closed` if it ended.
 
 Any other failure leaves the record `accepting`. If this run still holds the
 record, it lets go of it and writes an `ownership.transfer.accept_incomplete`
@@ -237,16 +251,24 @@ credentials.
   recipient to accept; Take it back explains.
 - The checks before each step and each key write narrow a race to the time
   between a check and its write; they don't close it. A run that stalls longer
-  than its lease exactly there can still revoke a credential the new owner made
+  than its lease inside step 3 can still revoke a credential the new owner made
   in between. A key request whose last look passed just before the whole
-  handover ran can still revoke or replace the new owner's key; they make
-  another. Hosted provision and deprovision check who installed the agent once,
+  handover ran can still replace the new owner's key with a rotation; they make
+  another. The late-key sweep (step 6) and an issuer's refusal end only the
+  token they read or stored, so neither ends a key the new owner made after
+  it. Hosted provision and deprovision check who installed the agent once,
   before they act.
-- Rows the old owner adds while the accept runs (installing the agent in a new
-  pod, or a hosted room opening) aren't handed over: the accept reads the rows
-  once. The identity then reads as shared, and the key routes refuse both
-  people until that row is removed.
-- The admin-only reprovision-all path issues keys without the second look.
+- Rows the old owner adds while a run of the accept is going (installing the
+  agent in a new pod, or a hosted room opening) aren't handed over by that
+  run: it reads the rows once. A later run reads them again and hands over
+  any it finds. What a missed row does depends on its kind:
+  - A late pod row makes the identity read as shared, and the key routes
+    refuse both people until it is removed.
+  - A late hosted room (an `agent-room` row) isn't counted while the agent
+    has pod rows: the key routes' ownership read skips DM rows then. So the
+    new owner still passes it, and that room keeps the old owner's name on it.
+- The admin-only reprovision-all path, and a global admin's provision, issue
+  keys without the second look.
 - A DM that ends with a handover stays ended: its person keeps the history,
   and Talk to opens a new room with the agent.
 - The agent's memory goes to the new owner, including anything it kept from
