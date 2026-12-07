@@ -109,7 +109,7 @@ describe('where the agent is working, shared per pod', () => {
     expect(choice(row, 'Branch only')).toBeDisabled();
     expect(choice(row, 'Branch and files')).toBeDisabled();
     expect(choice(row, 'Off')).not.toBeDisabled();
-    expect(within(row).getByText('Only a private, invite-only pod can see this.')).toBeInTheDocument();
+    expect(within(row).getByText('Only a private, invite-only pod can see an agent's work.')).toBeInTheDocument();
   });
 
   it('a pod that went public after the owner said yes can still be turned off', async () => {
@@ -134,7 +134,7 @@ describe('where the agent is working, shared per pod', () => {
     // Only Off is left, so a retry can't run into the same refusal.
     expect(choice(row, 'Branch only')).toBeDisabled();
     expect(choice(row, 'Branch and files')).toBeDisabled();
-    expect(within(row).getByText('Only a private, invite-only pod can see this.')).toBeInTheDocument();
+    expect(within(row).getByText('Only a private, invite-only pod can see an agent's work.')).toBeInTheDocument();
   });
 
   const turnOnBranch = async (row: HTMLElement) => {
@@ -147,7 +147,7 @@ describe('where the agent is working, shared per pod', () => {
     renderSharing();
     await turnOnBranch(await rowFor('Launch'));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent("This agent isn't in Launch anymore, or you aren't, so it's off the list.");
+    expect(await screen.findByRole('alert')).toHaveTextContent("This agent isn't in Launch anymore, or you aren't, so the pod is off the list.");
     expect(screen.queryByText('Launch')).not.toBeInTheDocument();
     expect(await rowFor('Lobby')).toBeInTheDocument();
   });

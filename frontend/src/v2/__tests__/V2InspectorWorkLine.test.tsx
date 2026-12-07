@@ -106,7 +106,7 @@ describe('where an agent is working, in the pod inspector', () => {
     const shared = item('src/auth.ts');
     expect(shared).toHaveAttribute('data-shared', 'true');
     expect(shared).not.toHaveAttribute('title');
-    expect(shared).toHaveTextContent('src/auth.ts (another agent here changed this too)');
+    expect(shared).toHaveTextContent('src/auth.ts (another agent in this pod changed this too)');
     expect(shared).not.toHaveTextContent('Kai');
   });
 
