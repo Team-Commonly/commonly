@@ -14,7 +14,12 @@ import {
   recordKeyFor,
   reconnectDelayMs,
   MAX_CONCURRENT_AGENT_STARTS,
+  sharesMore,
 } from '../src/lib/daemon-supervisor.js';
+import {
+  WORK_SHARING_LEASE_MS, listedWorkSharing, loadWorkSharing as loadRealWorkSharing,
+  saveWorkSharing as saveRealWorkSharing,
+} from '../src/lib/work-state.js';
 import { assertSandboxSupported } from '../src/lib/adapters/pi.js';
 import { parseRunInstanceId, runInstanceRefusal, seatKey } from '../src/commands/agent.js';
 import claude from '../src/lib/adapters/claude.js';
@@ -43,7 +48,10 @@ const boundRow = (over = {}) => ({
   ...over,
 });
 
-const makeHarness = ({ rows, tokens = {}, mintResponses = [], resolveAdapter = async () => 'claude', persistState = jest.fn(), log = () => {}, machineReport } = {}) => {
+const makeHarness = ({
+  rows, tokens = {}, mintResponses = [], resolveAdapter = async () => 'claude', persistState = jest.fn(), log = () => {}, machineReport,
+  saveWorkSharing, clearWorkSharing, readListedWorkSharing, now,
+} = {}) => {
   const children = [];
   const timers = [];
   const client = {
@@ -72,6 +80,10 @@ const makeHarness = ({ rows, tokens = {}, mintResponses = [], resolveAdapter = a
     persistState,
     log,
     ...(machineReport ? { machineReport } : {}),
+    ...(saveWorkSharing ? { saveWorkSharing } : {}),
+    ...(clearWorkSharing ? { clearWorkSharing } : {}),
+    ...(readListedWorkSharing ? { readListedWorkSharing } : {}),
+    ...(now ? { now } : {}),
     setTimeoutFn: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimeoutFn: jest.fn(),
   });
@@ -1207,6 +1219,537 @@ describe('tick', () => {
 // verbatim, and the seat spawned with no OS-level confinement — the socket
 // `sandbox.mode` defaults to is 'none'. The default here is the same one the
 // c4 smoke room was hand-confined with.
+// ADR-038: the pods a seat may report its workspace for reach it beside its
+// record, never in it, so a consent change neither rewrites the credential
+// record nor restarts the seat.
+describe('the work-sharing list', () => {
+  const POD = '665f1f77bcf86cd799439011';
+  // Saved on every tick, changed or not: the seat trusts the list only while
+  // the daemon keeps confirming it (work-state.js WORK_SHARING_LEASE_MS).
+  test('is confirmed for each bound seat on every tick, and a change restarts nothing', async () => {
+    const tokens = { 'wren-test': { agentName: 'wren-test', runtimeToken: 'cm_agent_x', adapter: 'claude' } };
+    let workSharing = { [POD]: 'files' };
+    const saveWorkSharing = jest.fn();
+    const { supervisor, children, saveToken } = makeHarness({
+      rows: () => [boundRow({ workSharing })], tokens, saveWorkSharing,
+    });
+    await supervisor.tick();
+    expect(saveWorkSharing).toHaveBeenCalledWith('wren-test', { [POD]: 'files' });
+    expect(children).toHaveLength(1);
+    const recordWrites = saveToken.mock.calls.length;
+
+    await supervisor.tick();
+    expect(saveWorkSharing).toHaveBeenCalledTimes(2);
+    expect(saveWorkSharing).toHaveBeenLastCalledWith('wren-test', { [POD]: 'files' });
+
+    workSharing = { [POD]: 'branch' };
+    await supervisor.tick();
+    expect(saveWorkSharing).toHaveBeenLastCalledWith('wren-test', { [POD]: 'branch' });
+    workSharing = undefined;
+    await supervisor.tick();
+    expect(saveWorkSharing).toHaveBeenLastCalledWith('wren-test', {});
+    expect(saveWorkSharing).toHaveBeenCalledTimes(4);
+    expect(children[0].child.kill).not.toHaveBeenCalled();
+    expect(saveToken.mock.calls.length).toBe(recordWrites);
+  });
+
+  // A save that fails can't leave an old grant readable: the list is taken
+  // away at once, and if that fails too, the lease runs out on its own.
+  test('a failed save takes the old list away, is logged once, and the seat still starts', async () => {
+    const log = jest.fn();
+    const saveWorkSharing = jest.fn(() => { throw new Error('disk full'); });
+    const clearWorkSharing = jest.fn();
+    const { supervisor, children } = makeHarness({
+      rows: () => [boundRow({ workSharing: { [POD]: 'branch' } })],
+      tokens: { 'wren-test': { agentName: 'wren-test', runtimeToken: 'cm_agent_x', adapter: 'claude' } },
+      saveWorkSharing, clearWorkSharing, log,
+    });
+    await supervisor.tick();
+    expect(children).toHaveLength(1);
+    expect(clearWorkSharing).toHaveBeenCalledWith('wren-test');
+    await supervisor.tick();
+    expect(clearWorkSharing).toHaveBeenCalledTimes(2);
+    expect(log.mock.calls.filter(([line]) => String(line).includes('disk full'))).toHaveLength(1);
+
+    // Saved again: the next failure is news, so it's logged again.
+    saveWorkSharing.mockImplementationOnce(() => {});
+    await supervisor.tick();
+    await supervisor.tick();
+    expect(log.mock.calls.filter(([line]) => String(line).includes('disk full'))).toHaveLength(2);
+  });
+
+  // Neither a save nor a clear works, so the old list can still be read. The
+  // hold follows what that file names, whatever its date: a seat whose list
+  // names a wider grant than the owner now allows is stopped (a stopping seat
+  // reads and posts no work, see run-loop.test.mjs), and starts again once a
+  // write works or the list names nothing wider.
+  describe('when the list can be neither saved nor removed', () => {
+    const seatTokens = () => ({ 'wren-test': { agentName: 'wren-test', runtimeToken: 'cm_agent_x', adapter: 'claude' } });
+    const readOnly = () => { throw new Error('read-only file system'); };
+    const setUp = (first, extra = {}) => {
+      const state = { workSharing: first, listed: first };
+      const saveWorkSharing = jest.fn();
+      const clearWorkSharing = jest.fn();
+      const log = jest.fn();
+      const readListedWorkSharing = jest.fn(() => state.listed);
+      const harness = makeHarness({
+        rows: () => [boundRow({ workSharing: state.workSharing })], tokens: seatTokens(),
+        saveWorkSharing, clearWorkSharing, log, readListedWorkSharing,
+        ...extra,
+      });
+      const breakDisk = () => { saveWorkSharing.mockImplementation(readOnly); clearWorkSharing.mockImplementation(readOnly); };
+      return {
+        ...harness, state, saveWorkSharing, clearWorkSharing, readListedWorkSharing, log, breakDisk,
+      };
+    };
+
+    test('a narrowed grant stops the seat, and it stays stopped until a save works', async () => {
+      const { supervisor, children, timers, state, saveWorkSharing, log, breakDisk } = setUp({ [POD]: 'files' });
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+
+      state.workSharing = { [POD]: 'branch' };
+      breakDisk();
+      await supervisor.tick();
+      expect(children[0].child.kill).toHaveBeenCalledWith('SIGTERM');
+      const timersBefore = timers.length;
+      children[0].child.emit('exit', 0);
+      expect(timers).toHaveLength(timersBefore);
+      expect(supervisor.agentStates()[0]).toEqual(expect.objectContaining({
+        state: 'stopped', lastError: expect.stringMatching(/shares work/),
+      }));
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+      expect(log.mock.calls.filter(([line]) => /shares more than its owner now allows/.test(line))).toHaveLength(1);
+
+      saveWorkSharing.mockImplementation(() => {});
+      await supervisor.tick();
+      expect(children).toHaveLength(2);
+    });
+
+    test.each([
+      ['turned off', undefined],
+      // A second pod still on, so a comparison that weighed only the widest
+      // mode, not each pod, would miss the drop.
+      ['the pod dropped from the list', { otherpod1: 'files' }],
+    ])('a grant %s stops the seat too', async (_label, next) => {
+      const { supervisor, children, state, breakDisk } = setUp({ [POD]: 'branch' });
+      await supervisor.tick();
+      state.workSharing = next;
+      breakDisk();
+      await supervisor.tick();
+      expect(children[0].child.kill).toHaveBeenCalledWith('SIGTERM');
+    });
+
+    test('the seat starts again once its list names nothing wider, even while saves keep failing', async () => {
+      const { supervisor, children, state, breakDisk } = setUp({ [POD]: 'files' });
+      await supervisor.tick();
+      state.workSharing = {};
+      breakDisk();
+      await supervisor.tick();
+      children[0].child.emit('exit', 0);
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+      state.listed = {};
+      await supervisor.tick();
+      expect(children).toHaveLength(2);
+    });
+
+    test.each([
+      ['unchanged', { [POD]: 'files' }, { [POD]: 'files' }],
+      ['widened', { [POD]: 'branch' }, { [POD]: 'files' }],
+    ])('an %s grant leaves the seat running', async (_label, first, next) => {
+      const { supervisor, children, state, breakDisk } = setUp(first);
+      await supervisor.tick();
+      state.workSharing = next;
+      breakDisk();
+      await expect(supervisor.tick()).resolves.not.toThrow();
+      expect(children).toHaveLength(1);
+      expect(children[0].child.kill).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['a list that can\'t be read', () => null],
+      ['a reader that throws', () => { throw new Error('EIO'); }],
+    ])('%s could hold anything, so the seat waits', async (_label, reader) => {
+      const { supervisor, children, breakDisk } = setUp({ [POD]: 'branch' }, { readListedWorkSharing: jest.fn(reader) });
+      breakDisk();
+      await supervisor.tick();
+      expect(children).toHaveLength(0);
+    });
+
+    test('a clear that works leaves nothing to hold for, and the file is never read', async () => {
+      const { supervisor, children, state, saveWorkSharing, readListedWorkSharing } = setUp({ [POD]: 'files' });
+      await supervisor.tick();
+      state.workSharing = { [POD]: 'branch' };
+      saveWorkSharing.mockImplementation(readOnly);
+      await supervisor.tick();
+      expect(children[0].child.kill).not.toHaveBeenCalled();
+      expect(readListedWorkSharing).not.toHaveBeenCalled();
+    });
+
+    // A tick that gets no work list still looks at a held seat, so it starts
+    // once its list names no more than the owner allowed, without a save:
+    // nothing is confirmed without a work list.
+    test.each([
+      ['a failed fetch', (error) => error],
+      ['a rate-limit cooldown', (error) => Object.assign(error, { status: 429, retryAfterMs: 600_000 })],
+    ])('a held seat starts again on a tick with no work list (%s)', async (_label, shape) => {
+      const clock = { at: 1_000_000 };
+      const {
+        supervisor, client, children, state, saveWorkSharing, breakDisk,
+      } = setUp({ [POD]: 'files' }, { now: () => clock.at });
+      await supervisor.tick();
+      state.workSharing = { [POD]: 'branch' };
+      breakDisk();
+      await supervisor.tick();
+      children[0].child.emit('exit', 0);
+      client.get.mockImplementation(async () => { throw shape(new Error('no work list')); });
+      const saves = saveWorkSharing.mock.calls.length;
+      await supervisor.tick();
+      clock.at += 1_000;
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+      // No wider than what the owner allowed at the last work list.
+      state.listed = { [POD]: 'branch' };
+      clock.at += 1_000;
+      await supervisor.tick();
+      expect(children).toHaveLength(2);
+      expect(saveWorkSharing.mock.calls.length).toBe(saves);
+    });
+
+    // The owner asked for an adapter this machine doesn't have, so the token
+    // check refused the change and a normal tick wouldn't start the seat. A
+    // recovery between work lists mustn't start it either; the next work list
+    // that passes the check does.
+    test('a held seat whose last token check refused stays down on a tick with no work list', async () => {
+      const runtime = { adapter: 'codex' };
+      const clock = { at: 1_000_000 };
+      const {
+        supervisor, client, children, state, clearWorkSharing, breakDisk,
+      } = setUp({ [POD]: 'files' }, {
+        rows: () => [boundRow({ workSharing: state.workSharing, runtime: { runtimeType: 'wrapper', ...runtime } })],
+        // This machine has only claude, whatever is asked for.
+        resolveAdapter: async () => 'claude',
+        now: () => clock.at,
+      });
+      runtime.adapter = 'claude';
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+
+      runtime.adapter = 'codex';
+      state.workSharing = { [POD]: 'branch' };
+      breakDisk();
+      await supervisor.tick();
+      expect(children[0].child.kill).toHaveBeenCalledWith('SIGTERM');
+      children[0].child.emit('exit', 0);
+
+      client.get.mockImplementation(async () => { throw new Error('no work list'); });
+      clearWorkSharing.mockImplementation(() => {});
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+
+      // Past the reconnect wait, a work list asking for claude again passes
+      // the check, and that tick starts the seat.
+      runtime.adapter = 'claude';
+      client.get.mockImplementation(async () => ({
+        agents: [boundRow({ workSharing: state.workSharing, runtime: { runtimeType: 'wrapper', ...runtime } })],
+      }));
+      clock.at += 3_600_000;
+      await supervisor.tick();
+      expect(children).toHaveLength(2);
+    });
+
+    // The other order: the hold lifts while the stopped child is still exiting.
+    // Its exit mustn't arm a respawn for a seat whose last check refused, any
+    // more than the review may start it.
+    test('a refused seat whose hold lifts before its child exits isn\'t respawned', async () => {
+      const runtime = { adapter: 'claude' };
+      const {
+        supervisor, client, children, timers, state, clearWorkSharing, breakDisk,
+      } = setUp({ [POD]: 'files' }, {
+        rows: () => [boundRow({ workSharing: state.workSharing, runtime: { runtimeType: 'wrapper', ...runtime } })],
+        resolveAdapter: async () => 'claude',
+      });
+      await supervisor.tick();
+      runtime.adapter = 'codex';
+      state.workSharing = { [POD]: 'branch' };
+      breakDisk();
+      await supervisor.tick();
+      expect(children[0].child.kill).toHaveBeenCalledWith('SIGTERM');
+
+      client.get.mockImplementation(async () => { throw new Error('no work list'); });
+      clearWorkSharing.mockImplementation(() => {});
+      await supervisor.tick();
+      const before = timers.length;
+      children[0].child.emit('exit', 0);
+      expect(timers.length).toBe(before);
+      expect(children).toHaveLength(1);
+    });
+
+    // A respawn armed while the check passed, then a work list whose check
+    // refuses before it fires: startChild itself refuses the start.
+    test('a respawn armed before a refused check doesn\'t start the seat', async () => {
+      const runtime = { adapter: 'claude' };
+      const { supervisor, children, timers } = makeHarness({
+        rows: () => [boundRow({ runtime: { runtimeType: 'wrapper', ...runtime } })],
+        tokens: seatTokens(),
+        resolveAdapter: async () => 'claude',
+      });
+      await supervisor.tick();
+      const before = timers.length;
+      children[0].child.emit('exit', 1);
+      const respawn = timers.slice(before);
+      expect(respawn).toHaveLength(1);
+      runtime.adapter = 'codex';
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+      respawn[0].fn();
+      expect(children).toHaveLength(1);
+      runtime.adapter = 'claude';
+      await supervisor.tick();
+      expect(children).toHaveLength(2);
+    });
+
+    // The same rule outside a hold: a seat keeps running through a refused
+    // change, but once its child exits it isn't respawned until a work list
+    // passes the check, as a tick wouldn't start it either.
+    test('a running seat whose change was refused isn\'t respawned after it exits', async () => {
+      const runtime = { adapter: 'claude' };
+      const { supervisor, children, timers } = makeHarness({
+        rows: () => [boundRow({ runtime: { runtimeType: 'wrapper', ...runtime } })],
+        tokens: seatTokens(),
+        resolveAdapter: async () => 'claude',
+      });
+      await supervisor.tick();
+      runtime.adapter = 'codex';
+      await supervisor.tick();
+      expect(children[0].child.kill).not.toHaveBeenCalled();
+      const before = timers.length;
+      children[0].child.emit('exit', 1);
+      // No respawn is armed or promised; the seat says what it waits for.
+      expect(timers.length).toBe(before);
+      expect(supervisor.agentStates()[0]).toEqual(expect.objectContaining({
+        state: 'crashed', restarts: 0, lastError: 'waiting for a work list whose token check passes',
+      }));
+      expect(children).toHaveLength(1);
+      runtime.adapter = 'claude';
+      await supervisor.tick();
+      expect(children).toHaveLength(2);
+    });
+
+    test('a token check that throws counts as not ready for a recovery start', async () => {
+      let fail = false;
+      const {
+        supervisor, client, children, state, clearWorkSharing, breakDisk,
+      } = setUp({ [POD]: 'files' }, {
+        rows: () => [boundRow({ workSharing: state.workSharing, runtime: { runtimeType: 'wrapper', adapter: 'claude' } })],
+        resolveAdapter: async () => { if (fail) throw new Error('adapter probe failed'); return 'claude'; },
+      });
+      await supervisor.tick();
+      state.workSharing = { [POD]: 'branch' };
+      breakDisk();
+      fail = true;
+      await expect(supervisor.tick()).rejects.toThrow('adapter probe failed');
+      children[0].child.emit('exit', 0);
+      client.get.mockImplementation(async () => { throw new Error('no work list'); });
+      clearWorkSharing.mockImplementation(() => {});
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+    });
+
+    // The tick clears the seat's token check before it runs. A child that
+    // exits while the check is still out is kept for it: a pass respawns it
+    // with the restart count and the backoff it would have had at the exit,
+    // and a refusal or a throw keeps it down.
+    const checkHeldAt = () => {
+      let gate = null;
+      const runtime = { adapter: 'claude' };
+      // The clock moves a minute a read, so the start-rate window never
+      // delays a respawn here.
+      let clock = 0;
+      const harness = makeHarness({
+        rows: () => [boundRow({ runtime: { runtimeType: 'wrapper', ...runtime } })],
+        tokens: seatTokens(),
+        now: () => { clock += 60_000; return clock; },
+        resolveAdapter: async () => {
+          if (!gate) return 'claude';
+          gate.reached();
+          return gate.answer;
+        },
+      });
+      const hold = () => {
+        let reached;
+        let settle;
+        let fail;
+        const reachedAt = new Promise((resolve) => { reached = resolve; });
+        const answer = new Promise((resolve, reject) => { settle = resolve; fail = reject; });
+        gate = { reached, answer };
+        return {
+          reachedAt,
+          pass: () => { gate = null; settle('claude'); },
+          refuse: () => { gate = null; settle('codex'); },
+          throws: () => { gate = null; fail(new Error('adapter probe failed')); },
+        };
+      };
+      return { ...harness, hold };
+    };
+    const crashAndRespawn = (children, timers) => {
+      const before = timers.length;
+      children[children.length - 1].child.emit('exit', 1);
+      timers[before].fn();
+    };
+
+    test('a child that exits during a check that passes respawns after its backoff, not at once', async () => {
+      const { supervisor, children, timers, hold } = checkHeldAt();
+      await supervisor.tick();
+      for (let i = 0; i < 4; i += 1) crashAndRespawn(children, timers);
+      expect(children).toHaveLength(5);
+      expect(supervisor.agentStates()[0].restarts).toBe(4);
+
+      const check = hold();
+      const ticking = supervisor.tick();
+      await check.reachedAt;
+      const before = timers.length;
+      children[4].child.emit('exit', 1);
+      expect(timers.length).toBe(before);
+      check.pass();
+      await ticking;
+
+      expect(children).toHaveLength(5);
+      const respawn = timers.slice(before);
+      expect(respawn).toEqual([expect.objectContaining({ ms: backoffMs(4) })]);
+      expect(supervisor.agentStates()[0].restarts).toBe(5);
+      respawn[0].fn();
+      expect(children).toHaveLength(6);
+    });
+
+    test.each(['refuse', 'throws'])('a child that exits during a check that %s stays down', async (how) => {
+      const { supervisor, children, timers, hold } = checkHeldAt();
+      await supervisor.tick();
+      const check = hold();
+      const ticking = supervisor.tick();
+      await check.reachedAt;
+      const before = timers.length;
+      children[0].child.emit('exit', 1);
+      check[how]();
+      if (how === 'throws') await expect(ticking).rejects.toThrow('adapter probe failed');
+      else await ticking;
+
+      expect(timers.length).toBe(before);
+      expect(children).toHaveLength(1);
+      expect(supervisor.agentStates()[0]).toEqual(expect.objectContaining({
+        state: 'crashed', restarts: 0, lastError: 'waiting for a work list whose token check passes',
+      }));
+      await supervisor.tick();
+      expect(children).toHaveLength(2);
+    });
+
+    test('a child that exits during a check, with the daemon stopped before it passes, gets no respawn', async () => {
+      const { supervisor, children, timers, hold } = checkHeldAt();
+      await supervisor.tick();
+      const check = hold();
+      const ticking = supervisor.tick();
+      await check.reachedAt;
+      const before = timers.length;
+      children[0].child.emit('exit', 1);
+      supervisor.stop();
+      check.pass();
+      await ticking;
+
+      expect(timers.slice(before)).toEqual([]);
+      expect(children).toHaveLength(1);
+      expect(supervisor.agentStates()[0]).toEqual(expect.objectContaining({ state: 'stopped', restarts: 0 }));
+    });
+
+    // The poll timer doesn't wait for a tick, so one can be called while the
+    // last is still checking its token. It shares that run: no second work
+    // list is fetched, and no older check can pass after a newer one refused.
+    test('a tick called while one is still running shares it', async () => {
+      const { supervisor, client, children, hold } = checkHeldAt();
+      await supervisor.tick();
+      const fetches = () => client.get.mock.calls
+        .filter(([path]) => String(path).includes('/api/agent-binding/assigned')).length;
+      expect(fetches()).toBe(1);
+
+      const check = hold();
+      const first = supervisor.tick();
+      await check.reachedAt;
+      const second = supervisor.tick();
+      expect(second).toBe(first);
+      expect(fetches()).toBe(2);
+      check.pass();
+      await Promise.all([first, second]);
+      expect(children).toHaveLength(1);
+
+      await supervisor.tick();
+      expect(fetches()).toBe(3);
+    });
+
+    test('with no record, a held seat waits for a work list before it starts', async () => {
+      const { supervisor, client, children, state, tokens, breakDisk } = setUp({ [POD]: 'files' });
+      await supervisor.tick();
+      state.workSharing = { [POD]: 'branch' };
+      breakDisk();
+      await supervisor.tick();
+      children[0].child.emit('exit', 0);
+      client.get.mockImplementation(async () => { throw new Error('no work list'); });
+      delete tokens['wren-test'];
+      state.listed = {};
+      await supervisor.tick();
+      expect(children).toHaveLength(1);
+    });
+
+    // The list's date plays no part in the hold. The seat's own answers
+    // below show why: a clock that moves back can make a list current again
+    // for the seat, before it starts or after, so a list the daemon can't
+    // replace keeps the seat held while it names more than the owner allows,
+    // past its lease and through any clock. Real files; a list dated long ago,
+    // so a hold that looked at the lease would let the seat go.
+    test('a list that can\'t be replaced keeps the seat held whatever the clock does, until a write works', async () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'commonly-rollback-'));
+      try {
+        const start = 1_000_000_000;
+        saveRealWorkSharing('wren-test', { [POD]: 'files' }, { home, now: () => start + 60_000 });
+        expect(loadRealWorkSharing('wren-test', { home, now: () => start })).toEqual({});
+        expect(loadRealWorkSharing('wren-test', { home, now: () => start + 60_000 })).toEqual({ [POD]: 'files' });
+        expect(loadRealWorkSharing('wren-test', { home, now: () => start + 60_001 + WORK_SHARING_LEASE_MS })).toEqual({});
+        expect(loadRealWorkSharing('wren-test', { home, now: () => start + 150_000 })).toEqual({ [POD]: 'files' });
+
+        const { supervisor, children, saveWorkSharing, breakDisk } = setUp({ [POD]: 'branch' }, {
+          readListedWorkSharing: (key) => listedWorkSharing(key, { home }),
+        });
+        breakDisk();
+        for (let tick = 0; tick < 3; tick += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          await supervisor.tick();
+          expect(children).toHaveLength(0);
+        }
+        saveWorkSharing.mockImplementation(() => {});
+        await supervisor.tick();
+        expect(children).toHaveLength(1);
+      } finally {
+        fs.rmSync(home, { recursive: true, force: true });
+      }
+    });
+  });
+});
+
+describe('sharesMore', () => {
+  test.each([
+    ['nothing on disk', {}, {}, false],
+    ['a list that couldn\'t be read', null, { p: 'files' }, true],
+    ['files narrowed to branch', { p: 'files' }, { p: 'branch' }, true],
+    ['branch turned off', { p: 'branch' }, { p: 'off' }, true],
+    ['a pod dropped', { p: 'branch' }, {}, true],
+    ['a pod dropped while another is on wider', { p: 'branch' }, { q: 'files' }, true],
+    ['the same', { p: 'branch' }, { p: 'branch' }, false],
+    ['widened', { p: 'branch' }, { p: 'files' }, false],
+  ])('%s', (_label, listed, next, expected) => {
+    expect(sharesMore(listed, next)).toBe(expected);
+  });
+});
+
 describe('the baseline a seat nobody authored gets', () => {
   const DEFAULT_SANDBOX = { trust: 'public' };
   const shippedCommonly = {

@@ -270,6 +270,170 @@ describe('performRun', () => {
     expect(turnReports).toEqual([]);
   });
 
+  // ADR-038: after a turn, a daemon seat whose owner turned on work sharing for
+  // the turn's pod reads its workspace and reports it through the machine's
+  // own client, without waiting on the read.
+  describe('the work report after a turn', () => {
+    const runWith = ({ workSharing, read, spawnImpl, readWorkSharing } = {}) => {
+      const mockPost = jest.fn().mockResolvedValue({});
+      createClient.mockReturnValue(withPrivatePods({ get: jest.fn().mockResolvedValue({ events: [makeEvent()] }), post: mockPost }));
+      const observe = jest.fn().mockResolvedValue({});
+      const spawn = jest.fn(spawnImpl || (async (_prompt, ctx) => {
+        await ctx.onSpawn?.({ model: 'm', effort: null });
+        return { text: 'done' };
+      }));
+      const run = performRun({ instanceUrl: 'http://localhost:5000', token: 'cm_agent_test',
+        agentName: 'my-stub', instanceId: 'default', reportRuntime: true, runtimeReportClient: { post: observe },
+        ...(readWorkSharing ? { readWorkSharing } : {}),
+        ...(workSharing !== undefined && !readWorkSharing ? { readWorkSharing: () => workSharing } : {}),
+        readWorkStateImpl: read,
+        adapter: { name: 'claude', turnCredential: () => 'key', detect: stubAdapter.detect, spawn },
+        environment: { model: 'm' }, setTimeoutImpl: noopTimeout });
+      return { ...run, observe, mockPost, spawn };
+    };
+    const workPosts = (observe) => observe.mock.calls.filter(([url, body]) => url === '/api/agents/runtime/observation' && body.event === 'work');
+
+    test('posts the read for the turn\'s pod after the settled report', async () => {
+      const read = jest.fn(async () => ({ work: { repo: 'github.com/team/app', branch: 'main' } }));
+      const { stop, observe } = runWith({ workSharing: { 'pod-abc': 'files' }, read });
+      await drainMicrotasks(); stop();
+      expect(read).toHaveBeenCalledWith(expect.objectContaining({ mode: 'files', confined: false, root: expect.any(String) }));
+      expect(workPosts(observe)).toEqual([['/api/agents/runtime/observation', {
+        event: 'work', podId: 'pod-abc', work: { repo: 'github.com/team/app', branch: 'main' },
+      }]]);
+      const events = observe.mock.calls.map(([, body]) => body.event);
+      expect(events.indexOf('work')).toBeGreaterThan(events.indexOf('settled'));
+    });
+
+    test('a failed turn still reports, since it may have changed files', async () => {
+      const read = jest.fn(async () => ({ work: null }));
+      const { stop, observe } = runWith({
+        workSharing: { 'pod-abc': 'branch' },
+        read,
+        spawnImpl: async (_prompt, ctx) => {
+          await ctx.onSpawn?.({ model: 'm', effort: null });
+          throw new Error('claude exited with code 1: something nobody has seen');
+        },
+      });
+      await drainMicrotasks(); stop();
+      expect(read).toHaveBeenCalledWith(expect.objectContaining({ mode: 'branch' }));
+      expect(workPosts(observe)).toHaveLength(1);
+    });
+
+    test.each([
+      ['sharing off in the pod', { 'pod-abc': 'off' }],
+      ['sharing on only elsewhere', { 'pod-other': 'files' }],
+      ['no list from the daemon', undefined],
+    ])('%s runs no read', async (_label, workSharing) => {
+      const read = jest.fn();
+      const { stop, observe } = runWith({ workSharing, read });
+      await drainMicrotasks(); stop();
+      expect(read).not.toHaveBeenCalled();
+      expect(workPosts(observe)).toEqual([]);
+    });
+
+    // The list is read again after every turn and again before each post, so
+    // an owner's change reaches a running seat without a restart.
+    test('a sharing change between two turns of one running seat is honoured on the next turn', async () => {
+      let sharing = { 'pod-abc': 'files' };
+      const readWorkSharing = jest.fn(() => sharing);
+      const read = jest.fn(async () => ({ work: { repo: 'github.com/team/app', paths: ['a.ts'], pathsTruncated: false } }));
+      let polls = 0;
+      const mockPost = jest.fn().mockResolvedValue({});
+      const get = jest.fn(async (url) => {
+        if (!String(url).includes('/events')) return { events: [] };
+        polls += 1;
+        return { events: polls <= 2 ? [makeEvent({ _id: `evt-${polls}` })] : [] };
+      });
+      createClient.mockReturnValue(withPrivatePods({ get, post: mockPost }));
+      const observe = jest.fn().mockResolvedValue({});
+      const spawn = jest.fn(async (_prompt, ctx) => {
+        await ctx.onSpawn?.({ model: 'm', effort: null });
+        return { text: 'done' };
+      });
+      const timers = [];
+      const { stop } = performRun({ instanceUrl: 'http://localhost:5000', token: 'cm_agent_test',
+        agentName: 'my-stub', instanceId: 'default', reportRuntime: true, runtimeReportClient: { post: observe },
+        readWorkSharing, readWorkStateImpl: read,
+        adapter: { name: 'claude', turnCredential: () => 'key', detect: stubAdapter.detect, spawn },
+        environment: { model: 'm' }, setTimeoutImpl: (fn) => { timers.push(fn); return timers.length; } });
+      await drainMicrotasks();
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'files' }));
+      sharing = { 'pod-abc': 'branch' };
+      while (spawn.mock.calls.length < 2 && timers.length) {
+        timers.shift()();
+        // eslint-disable-next-line no-await-in-loop
+        await drainMicrotasks();
+      }
+      stop();
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'branch' }));
+      const posts = workPosts(observe);
+      expect(posts).toHaveLength(2);
+      expect(posts[1][1].work.paths).toEqual([]);
+    });
+
+    test('sharing turned off while the read runs sends nothing', async () => {
+      let sharing = { 'pod-abc': 'files' };
+      const read = jest.fn(async () => {
+        sharing = {};
+        return { work: { repo: 'github.com/team/app', paths: ['a.ts'], pathsTruncated: false } };
+      });
+      const { stop, observe } = runWith({ readWorkSharing: () => sharing, read });
+      await drainMicrotasks(); stop();
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(workPosts(observe)).toEqual([]);
+    });
+
+    // The daemon stops a seat whose list on disk shares more than the owner
+    // allows. SIGTERM lets the turn finish, so the stop itself has to close
+    // sharing: no read starts after it, and a read already running posts
+    // nothing.
+    test('a seat told to stop starts no read after its turn', async () => {
+      let finishTurn;
+      const turnDone = new Promise((resolve) => { finishTurn = resolve; });
+      const read = jest.fn(async () => ({ work: { repo: 'github.com/team/app', paths: ['a.ts'], pathsTruncated: false } }));
+      const { stop, observe, spawn } = runWith({
+        workSharing: { 'pod-abc': 'files' }, read,
+        spawnImpl: async (_prompt, ctx) => {
+          await ctx.onSpawn?.({ model: 'm', effort: null });
+          await turnDone;
+          return { text: 'done' };
+        },
+      });
+      await drainMicrotasks();
+      expect(spawn).toHaveBeenCalledTimes(1);
+      stop();
+      finishTurn();
+      await drainMicrotasks();
+      expect(read).not.toHaveBeenCalled();
+      expect(workPosts(observe)).toEqual([]);
+    });
+
+    test('a seat told to stop while its read runs posts nothing', async () => {
+      let finishRead;
+      const read = jest.fn(() => new Promise((resolve) => { finishRead = resolve; }));
+      const { stop, observe } = runWith({ workSharing: { 'pod-abc': 'files' }, read });
+      await drainMicrotasks();
+      expect(read).toHaveBeenCalledTimes(1);
+      stop();
+      finishRead({ work: { repo: 'github.com/team/app', paths: ['a.ts'], pathsTruncated: false } });
+      await drainMicrotasks();
+      expect(workPosts(observe)).toEqual([]);
+    });
+
+    test('a read that never finishes holds neither the reply nor the ack', async () => {
+      const read = jest.fn(() => new Promise(() => {}));
+      const { stop, mockPost } = runWith({ workSharing: { 'pod-abc': 'files' }, read });
+      await drainMicrotasks(); stop();
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(replyPosts(mockPost)).toHaveLength(1);
+      expect(ackPosts(mockPost)).toHaveLength(1);
+    });
+  });
+
   // F336's path: the adapter returns the failure instead of throwing it, after
   // tool-only output and with no post of its own. It settles with its code too.
   test('a failure the adapter returns settles with its reason code', async () => {

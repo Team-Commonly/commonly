@@ -9,7 +9,7 @@ import {
 } from '@jest/globals';
 import { execFile } from 'child_process';
 import {
-  chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync,
+  chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync,
 } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -320,6 +320,22 @@ describe('read-only git keeps .npmrc, .yarnrc, .commonly and .codex out of reach
 // was committed at. Ids show up in diff headers and can be computed from a
 // guessed content, so `show` takes a blob only as <rev>:<path>.
 describe('read-only git shows a blob only through a path it can check', () => {
+  // `wrap` confines every git call a caller makes, the blob check included.
+  // The wrapper returns a different command, one that records each call
+  // and then runs git, so the record shows what actually ran: a caller that
+  // asked the wrapper and then ran git as it was leaves nothing.
+  test('the blob check for show runs inside the caller\'s wrapper too', async () => {
+    const record = join(mkdtempSync(join(tmpdir(), 'commonly-wrap-')), 'ran');
+    const wrap = (argv) => ['/bin/sh', '-c', 'printf "%s\\n" "$*" >> "$0"; exec "$@"', record, ...argv];
+    const result = await runReadonlyGit({
+      subcommand: 'show', args: ['HEAD'], root: repo, git: GIT, baseEnv: testGitEnv, wrap,
+    });
+    expect(result.ok).toBe(true);
+    const ran = readFileSync(record, 'utf8').split('\n').filter(Boolean);
+    expect(ran.some((line) => line.includes(' cat-file '))).toBe(true);
+    expect(ran.some((line) => / show /.test(line))).toBe(true);
+  });
+
   const SECRET = 'BLOB_BY_ID_SECRET';
   const run = (args) => runReadonlyGit({
     subcommand: 'show', args, root: repo, git: GIT,
