@@ -67,7 +67,7 @@ clause it rests on. Quotes and dates follow under the table.
 | Google (Gemini CLI) | Personal Google account (free tier, Google AI Pro or Ultra) | **Unclear** ([G1][g-cli-terms]) | **Unclear** ([G2][g-cli-terms]) | **Unclear** ([G3][g-terms]) |
 | Google (Gemini CLI) | Gemini Code Assist Standard or Enterprise | **Unclear** ([G4][g-cli-terms], [G2][g-cli-terms]) | **Unclear** ([G2][g-cli-terms]) | **Unclear** ([G5][g-cloud]) |
 | Google (Gemini CLI) | Gemini API key | **Allowed** ([G6][g-api]) | **Allowed** ([G6][g-api]) | **Allowed** ([G6][g-api], [G7][g-api]) |
-| Google (Antigravity CLI) | Personal Google account | **Allowed** ([G8][g-agy]) | **Allowed** ([G8][g-agy]) | **Not allowed** ([G9][g-agy]) |
+| Google (Antigravity CLI) | Personal Google account | **Allowed** ([G8][g-agy]) | **Allowed**, our reading ([G8][g-agy]) | **Not allowed**, our reading ([G9][g-agy]) |
 | Google (Antigravity CLI) | Through Gemini for business, Google Cloud or Workspace | **Unclear** ([G11][g-agy]) | **Unclear** ([G11][g-agy]) | **Unclear** ([G11][g-agy], [G5][g-cloud]) |
 
 Gemini CLI and Antigravity CLI have no adapter of their own. Commonly's ACP
@@ -257,8 +257,8 @@ adapter (the full contract is in [byo-account-use.md](./byo-account-use.md)):
 - **An ACP seat** (Antigravity CLI, Gemini CLI or another agent run through
   the ACP adapter): Commonly can't tell which login the agent's own CLI signs
   in with, so the seat counts as on a login. It takes requests only from you,
-  in every pod, which is what Antigravity's terms ask of a personal account
-  (G9). If its agent runs on an API key (a Gemini API key, say), set
+  in every pod, which is how we read Antigravity's terms for a personal
+  account (G9). If its agent runs on an API key (a Gemini API key, say), set
   `"credential": "key"` in the seat's `acp` settings, and the API-key rules
   above apply. A key passed in the seat's environment doesn't count by itself,
   since the agent's own settings may still sign it in with the login. Its

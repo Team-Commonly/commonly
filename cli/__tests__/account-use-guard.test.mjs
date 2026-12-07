@@ -398,6 +398,16 @@ describe('an ACP seat (F742)', () => {
     [['node', '/srv/agent/index.js'], 'ACP agent'],
     [['npx', 'some-agent'], 'ACP agent'],
     [['we<ird>', 'acp'], 'ACP agent'],
+    // Only the program names it, or a launcher's first plain argument: a
+    // flag's value or a later argument never does.
+    [['opencode', 'acp', '--model', 'gemini'], 'opencode'],
+    [['mytool', '--config=/x/agy'], 'mytool'],
+    [['npx', '-y', '@google/gemini-cli', '--experimental-acp'], 'Gemini CLI'],
+    [['env', 'GEMINI_CLI_NO_RELAUNCH=1', 'gemini', '--experimental-acp'], 'Gemini CLI'],
+    [['npx', 'some-agent', 'gemini'], 'ACP agent'],
+    [[null], 'ACP agent'],
+    [[123, 'gemini'], 'ACP agent'],
+    [['npx', null, 'gemini'], 'ACP agent'],
   ])('%p is named %p', (command, name) => {
     expect(accountToolName('acp', env(command))).toBe(name);
   });

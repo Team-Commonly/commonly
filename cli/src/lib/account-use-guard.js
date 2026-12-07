@@ -42,16 +42,23 @@ const ACP_LAUNCHERS = new Set(['node', 'npx', 'bunx', 'bun', 'deno', 'pnpm', 'pn
 // The last path segment, without a Windows extension, lowercased.
 const argvName = (part) => String(part).split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|js|mjs|cjs)$/i, '').toLowerCase();
 
-// The name an ACP seat's lines use for its agent. The seat's own argv is
-// host-local text, so only a plain program name is ever repeated.
+// A launcher's flag (`-y`) or an `env` assignment (`NAME=value`), skipped to
+// reach the program it starts.
+const LAUNCHER_SKIP = /^(?:-|[A-Za-z_][A-Za-z0-9_]*=)/;
+
+// The name an ACP seat's lines use for its agent: from its program, or, for a
+// launcher, from the first argument that isn't a flag or an assignment. Any
+// later argument (a flag's value, a model name) never names it. The seat's
+// argv is host-local text, so only a plain program name is ever repeated.
 const acpToolName = (command) => {
-  if (!Array.isArray(command) || command.length === 0) return ACP_FALLBACK_NAME;
-  for (const part of command) {
-    const known = ACP_AGENT_NAMES.get(argvName(part));
-    if (known) return known;
-  }
+  if (!Array.isArray(command) || typeof command[0] !== 'string') return ACP_FALLBACK_NAME;
   const program = argvName(command[0]);
-  return !ACP_LAUNCHERS.has(program) && /^[a-z0-9][a-z0-9._-]{0,39}$/.test(program) ? program : ACP_FALLBACK_NAME;
+  if (ACP_LAUNCHERS.has(program)) {
+    const target = command.slice(1).find((part) => typeof part !== 'string' || !LAUNCHER_SKIP.test(part));
+    return (typeof target === 'string' && ACP_AGENT_NAMES.get(argvName(target))) || ACP_FALLBACK_NAME;
+  }
+  return ACP_AGENT_NAMES.get(program)
+    || (/^[a-z0-9][a-z0-9._-]{0,39}$/.test(program) ? program : ACP_FALLBACK_NAME);
 };
 
 /** The tool a seat's lines name: for an ACP seat, read from its `environment.acp.command`. */
