@@ -168,10 +168,14 @@ describePosix('a seat whose daemon is gone (F738)', () => {
     expect(seatLog()).toMatch(GONE_LINE);
   }, 60_000);
 
-  test('a daemon SIGKILLed while the seat is still starting: the seat stops once it is up', async () => {
+  test('a daemon SIGKILLed while the seat is still starting: the seat stops as soon as it is up', async () => {
     await startDaemon({ DIE_AFTER_MS: '150' });
     expect(await waitFor(() => !isRunning(seatPid), 25_000)).toBe(true);
     expect(seatLog()).toMatch(GONE_LINE);
+    // Found by the check made when the watch arms, right as the loop starts,
+    // not by an interval tick 5 s later.
+    const stampOf = (pattern) => Date.parse(seatLog().split('\n').find((line) => pattern.test(line)).split(' ')[0]);
+    expect(stampOf(GONE_LINE) - stampOf(/polling .* for events/)).toBeLessThan(2_000);
   }, 60_000);
 
   test("the daemon's own way out, mid-turn: the seat finishes the turn and doesn't also report the daemon gone", async () => {
