@@ -459,6 +459,11 @@ export const createEventsHub = ({
   // Events on their way to webhooks and not yet accepted by one, by event id.
   // Each is acked when a callback answers 2xx, or handed back when none does.
   const dispatches = new Map();
+  // Claims a poll took whose answer never reached the client (its write
+  // failed, or the poll was cancelled), by event id. They're not counted as
+  // delivered: the replay buffer still has them, a later poll that returns one
+  // settles it, and a kernel re-offer of one goes through as a new claim.
+  const unsettled = new Map();
   const deliveredOnceSettled = async (id) => {
     if (!delivered.has(id)) return false;
     await writing.get(id);
@@ -565,7 +570,7 @@ export const createEventsHub = ({
   const writeInOrder = async (occurrence, id, event) => {
     // Chosen once it is this write's turn: the streams and webhooks live now.
     const targets = [...streams].filter((stream) => matches(stream, occurrence));
-    const hookTargets = hooksFor(occurrence.name);
+    let hookTargets = hooksFor(occurrence.name);
     const entry = { seq: seq + 1, occurrence };
     let written = 0;
     try {
@@ -580,6 +585,12 @@ export const createEventsHub = ({
         }
       }
     } finally {
+      // A webhook that ended while a stream write was pending takes nothing:
+      // after a stop, an unsubscribe or expiry, a dispatch to it would never
+      // settle the claim, so a failed write takes the release path instead.
+      // One suspended meanwhile gets it on resume, from missedFrom.
+      hookTargets = hookTargets.filter((sub) => running && sub.active
+        && !sub.abort.signal.aborted && sub.expiresAt > now());
       if (written || hookTargets.length) {
         // Only an event written or sent on takes a cursor position and enters
         // the replay buffer.
@@ -642,10 +653,46 @@ export const createEventsHub = ({
     }
   };
 
+  /** Has this subscription's grant run out? It then ends, as liveHooks() ends it. */
+  const expired = (sub) => {
+    if (sub.expiresAt > now()) return false;
+    liveHooks();
+    return true;
+  };
+
+  /**
+   * While a subscription is suspended, its deliveries wait for the refresh
+   * that resumes it (SEP-3415, Suspension: the server resumes retrying
+   * pending events). Each keeps its webhook-id and the attempts it has left,
+   * and time suspended doesn't count against them. Resolves false if the
+   * subscription ends first: unsubscribed, expired, or the server stopped.
+   */
+  const whileSuspended = async (sub, signal) => {
+    while (!sub.active) {
+      if (signal.aborted || expired(sub)) return false;
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        let handle = null;
+        const done = () => {
+          clearTimer(handle);
+          signal.removeEventListener('abort', done);
+          sub.resumers.delete(done);
+          resolve();
+        };
+        // Woken by a resume, an abort, or the grant running out.
+        handle = setTimer(done, Math.max(0, sub.expiresAt - now()));
+        signal.addEventListener('abort', done, { once: true });
+        sub.resumers.add(done);
+      });
+    }
+    return !signal.aborted;
+  };
+
   /**
    * POST one event to one subscription's callback, retrying a failure after
    * each of webhookRetryMs. Returns accepted (2xx), declined (410: don't
-   * retry), failed (413: don't retry), abandoned, or stopped.
+   * retry), failed (413: don't retry), abandoned (out of attempts), or
+   * stopped (the subscription or the server ended first).
    */
   const deliverToHook = async (sub, entry) => {
     const { occurrence } = entry;
@@ -655,7 +702,12 @@ export const createEventsHub = ({
       // eslint-disable-next-line no-await-in-loop
       if (attempt) await pause(webhookRetryMs[attempt - 1], signal);
       if (signal.aborted) return 'stopped';
-      if (!sub.active) return 'abandoned';
+      // eslint-disable-next-line no-await-in-loop
+      if (!(await whileSuspended(sub, signal))) return 'stopped';
+      // Checked at each attempt, not only when a write looks at the hooks: with
+      // a stream open nothing else may notice the grant ran out. A refresh in
+      // time moved expiresAt, and the retry goes ahead.
+      if (expired(sub)) return 'stopped';
       // Each attempt keeps the webhook-id and signs afresh.
       const body = JSON.stringify({
         eventId: occurrence.eventId,
@@ -743,6 +795,9 @@ export const createEventsHub = ({
       await ack(event, { outcome: 'no_action', reason: `events mode: ${event?.type || 'untyped'} is not offered as an MCP event` });
       return;
     }
+    // A poll took it but its answer never arrived: this newer claim replaces
+    // that one and goes on like any other.
+    unsettled.delete(occurrence.eventId);
     // Still on its way to a webhook: this newer claim is the one to settle.
     if (dispatches.has(occurrence.eventId)) {
       dispatches.get(occurrence.eventId).event = event;
@@ -774,6 +829,12 @@ export const createEventsHub = ({
       await release([event]);
       return;
     }
+    // Stopped while this waited its turn: stop() already handed back what it
+    // held, and this claim was not among them.
+    if (!running) {
+      await release([event]);
+      return;
+    }
     held.set(occurrence.eventId, event);
     say(`holding ${occurrence.name} ${occurrence.eventId} until a stream for it opens (${held.size} held)`);
   };
@@ -782,6 +843,8 @@ export const createEventsHub = ({
   const drainHeld = async () => {
     for (const [id, event] of [...held]) {
       if (!running) return;
+      // Another drain took this id while an earlier await was pending.
+      if (!held.has(id)) continue;
       const occurrence = occurrenceFor(event);
       // eslint-disable-next-line no-await-in-loop
       if (occurrence && await deliveredOnceSettled(id)) {
@@ -790,6 +853,8 @@ export const createEventsHub = ({
         || hooksFor(occurrence.name).length)) {
         // eslint-disable-next-line no-await-in-loop
         const { targets, written, hooked } = await writeToStreams(occurrence, event);
+        // stop() handed back everything held, this one included.
+        if (!running) return;
         if (hooked && !written) {
           held.delete(id);
         } else if (written) {
@@ -824,8 +889,9 @@ export const createEventsHub = ({
       } catch { /* the stream is gone either way */ }
       stream.close(true);
     }
-    // Each webhook gets the signed termination envelope, once.
-    const subs = [...hooks.values()];
+    // Each live webhook gets the signed termination envelope, once. One whose
+    // grant already ran out is ended without it.
+    const subs = [...liveHooks().values()];
     hooks.clear();
     for (const sub of subs) {
       sub.abort.abort();
@@ -1052,7 +1118,37 @@ export const createEventsHub = ({
    * response comes from the replay buffer, so a client that polls again from
    * an older cursor (after a crash, say) gets those events again.
    */
-  const poll = async (params) => {
+  /**
+   * Run once the response to a request has been written (`sent` true), or
+   * when it never will be: the write failed, or the request was cancelled and
+   * the SDK dropped its result (`sent` false). Wired by responseWritten(),
+   * which server.js calls from its transport.
+   */
+  const afterResponse = new Map();
+  let trackResponses = false;
+  const whenResponded = (extra, settle) => {
+    const id = extra?.requestId;
+    if (extra?.signal?.aborted) {
+      settle(false);
+      return;
+    }
+    if (id === undefined || !trackResponses) {
+      settle(true);
+      return;
+    }
+    const done = (sent) => {
+      if (afterResponse.get(id) !== done) return;
+      afterResponse.delete(id);
+      extra.signal?.removeEventListener('abort', cancelled);
+      settle(sent);
+    };
+    const cancelled = () => done(false);
+    afterResponse.set(id, done);
+    extra.signal?.addEventListener('abort', cancelled, { once: true });
+  };
+  const responseWritten = (id, sent) => afterResponse.get(id)?.(sent);
+
+  const poll = async (params, extra) => {
     const type = BY_NAME.get(params?.name);
     if (!type) throw new McpError(NOT_FOUND, 'NotFound', { kind: 'event' });
     if (refused) throw new McpError(FORBIDDEN, 'Forbidden', { reason: refused });
@@ -1061,6 +1157,7 @@ export const createEventsHub = ({
     pollLeases.set(type.name, now() + pollLeaseMs);
     ensurePolling();
     const answered = [];
+    let returned = [];
     const result = await inOrder(async () => {
       // The cursor is read before anything held is added, so what this poll
       // adds always lands after it.
@@ -1078,11 +1175,21 @@ export const createEventsHub = ({
       const ready = after.filter(fresh);
       // Entries the maxAgeMs floor skips: the answer says truncated.
       let skipped = after.length - ready.length;
-      // Held events of this name join the buffer, as many as this answer has room for.
+      // A held event this poll can take: of its name, not one a write or a
+      // webhook already has, and new enough for its floor. One older than the
+      // floor stays held, unacked, for a listener without one; the answer says
+      // truncated.
+      const takeable = (id, occurrence) => occurrence?.name === type.name
+        && !delivered.has(id) && !writing.has(id) && !dispatches.has(id);
       for (const [id, event] of [...held]) {
-        if (ready.length >= limit) break;
         const occurrence = occurrenceFor(event);
-        if (occurrence?.name !== type.name || delivered.has(id) || writing.has(id) || dispatches.has(id)) continue;
+        if (!takeable(id, occurrence)) continue;
+        if (!fresh({ occurrence })) {
+          skipped += 1;
+          continue;
+        }
+        if (ready.length >= limit) continue;
+        // Held events of this name join the buffer, as many as this answer has room for.
         held.delete(id);
         remember(id);
         seq += 1;
@@ -1090,14 +1197,14 @@ export const createEventsHub = ({
         buffer.push(entry);
         if (buffer.length > BUFFER_SIZE) buffer.shift();
         noteMissed(entry);
-        answered.push(event);
-        if (fresh(entry)) ready.push(entry);
-        else skipped += 1;
+        answered.push([id, event]);
+        ready.push(entry);
       }
-      // Still held for this name: what didn't fit, not one a write already has.
-      const moreHeld = [...held].some(([id, event]) => occurrenceFor(event)?.name === type.name
-        && !delivered.has(id) && !writing.has(id));
+      // Still held for this name: what didn't fit, not one the floor skips.
+      const moreHeld = [...held].some(([id, event]) => takeable(id, occurrenceFor(event))
+        && fresh({ occurrence: occurrenceFor(event) }));
       const page = ready.slice(0, limit);
+      returned = page.map(({ occurrence }) => occurrence.eventId);
       const hasMore = ready.length > limit || moreHeld;
       return {
         resultType: 'complete',
@@ -1112,11 +1219,46 @@ export const createEventsHub = ({
         nextPollMs,
       };
     });
-    for (const event of answered) {
-      // eslint-disable-next-line no-await-in-loop
-      await ack(event, { outcome: 'acknowledged', reason: 'delivered as an MCP event (poll)' });
-    }
-    if (answered.length) say(`delivered ${answered.length} ${type.name} event(s) by poll`);
+    // Settled only once the answer is written. A cancelled poll, or one whose
+    // write failed, acks nothing: what it took stays in the replay buffer for
+    // a poll from the same cursor, and the kernel offers it again when its
+    // lease runs out.
+    whenResponded(extra, async (sent) => {
+      if (!sent) {
+        // Nobody received these: not delivered, and kept for the poll that
+        // returns them again (or the stop that hands them back).
+        for (const [id, event] of answered) {
+          delivered.delete(id);
+          unsettled.set(id, event);
+        }
+        if (answered.length) say(`a poll answer with ${answered.length} event(s) was not written; nothing acked`);
+        return;
+      }
+      for (const id of returned) {
+        // Taken by an earlier poll whose answer never arrived: this one
+        // delivered it.
+        if (unsettled.has(id)) {
+          answered.push([id, unsettled.get(id)]);
+          unsettled.delete(id);
+          remember(id);
+          continue;
+        }
+        // Returned from the buffer while a webhook still owes its ack: this
+        // poll delivered it, so the poll settles it, and the webhook's
+        // retries, if they run out, no longer hand it back.
+        const job = dispatches.get(id);
+        if (!job?.owesAck) continue;
+        job.owesAck = false;
+        dispatches.delete(id);
+        remember(id);
+        answered.push([id, job.event]);
+      }
+      for (const [, event] of answered) {
+        // eslint-disable-next-line no-await-in-loop
+        await ack(event, { outcome: 'acknowledged', reason: 'delivered as an MCP event (poll)' });
+      }
+      if (answered.length) say(`delivered ${answered.length} ${type.name} event(s) by poll`);
+    });
     return result;
   };
 
@@ -1204,6 +1346,10 @@ export const createEventsHub = ({
     // does, so no event lands between a replay and the registration, and two
     // subscribes for one key settle on one subscription.
     const { result, opened } = await inOrder(async () => {
+      // A 401 or a stop while the challenge ran ended every subscription it
+      // could see; this one would outlive it, unseen.
+      if (refused) throw new McpError(FORBIDDEN, 'Forbidden', { reason: refused });
+      if (!running) throw new McpError(ErrorCode.ConnectionClosed, 'the events server stopped');
       const existing = liveHooks().get(id);
       if (existing) {
         const deliveryStatus = {
@@ -1220,6 +1366,9 @@ export const createEventsHub = ({
         if (!existing.active) {
           existing.active = true;
           existing.failedAttempts = 0;
+          existing.failedSince = null;
+          // The deliveries it paused go on from where they stopped.
+          for (const resume of [...existing.resumers]) resume();
           if (existing.missedFrom !== undefined) {
             // What passed while it was suspended, from the replay buffer; what
             // the buffer no longer holds makes the answer truncated.
@@ -1253,6 +1402,8 @@ export const createEventsHub = ({
         failedSince: null,
         failedAttempts: 0,
         inflight: new Set(),
+        // Deliveries waiting for a refresh to resume it (whileSuspended).
+        resumers: new Set(),
         abort: new AbortController(),
       };
       const { from, truncated } = parseCursor(params.cursor);
@@ -1303,7 +1454,7 @@ export const createEventsHub = ({
       case 'events/stream':
         return openStream(request.params || {}, extra);
       case 'events/poll':
-        return poll(request.params || {});
+        return poll(request.params || {}, extra);
       case 'events/subscribe':
         return subscribe(request.params || {});
       case 'events/unsubscribe':
@@ -1328,9 +1479,12 @@ export const createEventsHub = ({
     hooks.clear();
     // Hand back what is held or still on its way to a webhook, so the next
     // listener gets it without waiting for the kernel's lease.
-    const holding = [...held.values(), ...[...dispatches.values()].map((job) => job.event)];
+    const holding = [
+      ...held.values(), ...[...dispatches.values()].map((job) => job.event), ...unsettled.values(),
+    ];
     held.clear();
     dispatches.clear();
+    unsettled.clear();
     releasing = release(holding);
   };
 
@@ -1339,6 +1493,13 @@ export const createEventsHub = ({
     stop,
     /** Resolves once the poll loop has ended (now, if it isn't running). */
     done: async () => { await loop; await releasing; },
+    /**
+     * The transport calls this for each response it writes (`sent` true) or
+     * fails to write (false). Until trackResponses() is called, a poll acks
+     * once its handler returns, as there's no write to wait for.
+     */
+    responseWritten,
+    trackResponses: () => { trackResponses = true; },
     get heldCount() { return held.size; },
     get streamCount() { return streams.size; },
     get webhookCount() { return liveHooks().size; },

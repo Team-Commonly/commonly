@@ -1133,10 +1133,49 @@ describe('events by poll', () => {
       api.queue.push(mention('e1'));
       expect(await waitFor(() => api.queue.length === 0)).toBe(true);
       await sleep(20);
-      // e1 is ten minutes old; a five-minute floor skips it, and says so.
+      // e1 is ten minutes old; a five-minute floor skips it, and says so. It
+      // stays held and unacked, for a poll without that floor.
       const floored = await poll(peer, foreign.cursor, { maxAgeMs: 300_000 });
-      expect(floored).toMatchObject({ events: [], truncated: true });
+      expect(floored).toMatchObject({ events: [], truncated: true, hasMore: false });
+      await sleep(20);
+      expect(acks(api)).toHaveLength(0);
       expect((await poll(peer, foreign.cursor)).events.map((e) => e.eventId)).toEqual(['e1']);
+      expect(await waitFor(() => acks(api).length === 1)).toBe(true);
+    } finally {
+      await peer.close();
+    }
+  });
+
+  it('acks only once the answer is written: a failed write or a cancelled poll acks nothing, and the same cursor gets the events again', async () => {
+    const api = queuedApi();
+    let failNext = false;
+    const peer = await rawPeer(on(api), {
+      intercept: (message, pass) => {
+        if (failNext && message.id !== undefined && message.result?.events?.length) {
+          failNext = false;
+          return Promise.reject(new Error('EPIPE: broken pipe'));
+        }
+        return pass();
+      },
+    });
+    try {
+      const start = await poll(peer, null);
+      api.queue.push(mention('e1'));
+      expect(await waitFor(() => api.queue.length === 0)).toBe(true);
+      await sleep(20);
+      failNext = true;
+      const lost = peer.send('events/poll', { name: MENTION_EVENT, cursor: start.cursor });
+      expect(await waitFor(() => !failNext)).toBe(true);
+      await sleep(30);
+      expect(acks(api)).toHaveLength(0);
+      // A poll cancelled before its answer is sent acks nothing either.
+      const cancelled = peer.send('events/poll', { name: MENTION_EVENT, cursor: start.cursor });
+      peer.cancel(cancelled.id);
+      await sleep(30);
+      expect(peer.seen.some((m) => m.id === lost.id || m.id === cancelled.id)).toBe(false);
+      expect(acks(api)).toHaveLength(0);
+      expect((await poll(peer, start.cursor)).events.map((e) => e.eventId)).toEqual(['e1']);
+      expect(await waitFor(() => acks(api).length === 1)).toBe(true);
     } finally {
       await peer.close();
     }
@@ -1485,7 +1524,7 @@ describe('events by webhook', () => {
     }
   });
 
-  it('suspends after sustained failure, holds new events, and a refresh says so and resumes', async () => {
+  it('suspends after sustained failure, holds new events, and a refresh says so and resumes the pending retry', async () => {
     let failing = true;
     const api = queuedApi();
     const hook = endpoint(() => (failing ? 500 : 200));
@@ -1493,9 +1532,12 @@ describe('events by webhook', () => {
     try {
       await subscribe(peer);
       api.queue.push(mention('e1'));
-      expect(await waitFor(() => releases(api).length === 1)).toBe(true);
-      // Suspended after the second failed attempt: the third never went out.
+      expect(await waitFor(() => hook.events().length === 2)).toBe(true);
+      // Suspended after the second failed attempt: the third waits for a
+      // refresh, and e1 is neither acked nor handed back meanwhile.
+      await sleep(30);
       expect(hook.events()).toHaveLength(2);
+      expect(releases(api)).toHaveLength(0);
       api.queue.push(mention('e2'));
       expect(await waitFor(() => api.queue.length === 0)).toBe(true);
       await sleep(30);
@@ -1503,8 +1545,13 @@ describe('events by webhook', () => {
       failing = false;
       const { deliveryStatus } = (await subscribe(peer)).result;
       expect(deliveryStatus).toMatchObject({ active: false, lastError: 'http_5xx' });
-      expect(await waitFor(() => acks(api).length === 1)).toBe(true);
-      expect(acks(api)[0].path).toBe(`${EVENTS_PATH}/e2/ack`);
+      expect(await waitFor(() => acks(api).length === 2)).toBe(true);
+      expect(acks(api).map((c) => c.path).sort()).toEqual([`${EVENTS_PATH}/e1/ack`, `${EVENTS_PATH}/e2/ack`]);
+      // e1's third attempt, after the refresh, kept its webhook-id.
+      const e1Posts = hook.events().filter((post) => post.body.eventId === 'e1');
+      expect(e1Posts).toHaveLength(3);
+      expect(new Set(e1Posts.map((post) => post.headers['webhook-id'])).size).toBe(1);
+      expect(releases(api)).toHaveLength(0);
       expect((await subscribe(peer)).result.deliveryStatus).toMatchObject({ active: true, lastError: null });
     } finally {
       await peer.close();
@@ -1520,8 +1567,9 @@ describe('events by webhook', () => {
     try {
       await subscribe(peer);
       api.queue.push(mention('e1'));
-      expect(await waitFor(() => releases(api).length === 1)).toBe(true);
-      // Suspended. A poll for the same name takes e2 and gives it a cursor position.
+      expect(await waitFor(() => hook.events().length === 2)).toBe(true);
+      // Suspended, with e1's last attempt waiting for a refresh. A poll for
+      // the same name takes e2 and gives it a cursor position.
       const start = await poll(null);
       api.queue.push(mention('e2'));
       expect(await waitFor(() => api.queue.length === 0)).toBe(true);
@@ -1532,20 +1580,23 @@ describe('events by webhook', () => {
       failing = false;
       const resumed = (await subscribe(peer)).result;
       expect(resumed).toMatchObject({ truncated: false, deliveryStatus: { active: false } });
-      // The watermark stays before e2 until the webhook has it.
-      expect(resumed.cursor).toBe(start.cursor);
+      // The watermark stays before e1, still on its way to the webhook.
+      expect(resumed.cursor).toBe('ep1:0');
       expect(await waitFor(() => hook.events().some((post) => post.body.eventId === 'e2'))).toBe(true);
+      expect(await waitFor(() => acks(api).length === 2)).toBe(true);
       await sleep(30);
-      // The poll already settled e2 with the kernel.
-      expect(acks(api)).toHaveLength(1);
+      // The poll already settled e2 with the kernel; the webhook settled e1.
+      expect(acks(api).map((c) => c.path).sort()).toEqual([`${EVENTS_PATH}/e1/ack`, `${EVENTS_PATH}/e2/ack`]);
       // Replayed once: suspended and resumed again, it has nothing more to send.
       failing = true;
       api.queue.push(mention('e3'));
-      expect(await waitFor(() => releases(api).length === 2)).toBe(true);
+      expect(await waitFor(() => hook.events().filter((post) => post.body.eventId === 'e3').length === 2)).toBe(true);
       failing = false;
       expect((await subscribe(peer)).result.deliveryStatus.active).toBe(false);
+      expect(await waitFor(() => acks(api).length === 3)).toBe(true);
       await sleep(30);
       expect(hook.events().filter((post) => post.body.eventId === 'e2')).toHaveLength(1);
+      expect(releases(api)).toHaveLength(0);
     } finally {
       await peer.close();
     }
@@ -1695,6 +1746,209 @@ describe('events by webhook', () => {
     await server.events.done();
     expect(releases(api).map((c) => c.body.events)).toEqual([[{ eventId: 'e1', deliveryId: 'd-e1' }]]);
     expect(acks(api)).toHaveLength(0);
+  });
+
+  it('a stream write that fails after the server stopped hands the event back, with nothing sent to the webhook', async () => {
+    const api = queuedApi();
+    const hook = endpoint();
+    const server = on(api, hook);
+    const gate = deferred();
+    let held = false;
+    let live;
+    const peer = await rawPeer(server, {
+      intercept: (message, pass) => {
+        if (live && isEvent(message, live.id, 'e1')) {
+          held = true;
+          return gate.promise.then(() => { throw new Error('EPIPE: broken pipe'); });
+        }
+        return pass();
+      },
+    });
+    try {
+      await subscribe(peer);
+      live = peer.send('events/stream', { name: MENTION_EVENT });
+      await waitFor(() => server.events.streamCount === 1);
+      api.queue.push(mention('e1'));
+      expect(await waitFor(() => held)).toBe(true);
+      // The server stops while the stream write is pending, then the write fails.
+      const stopping = server.events.stop();
+      gate.resolve();
+      await stopping;
+      await server.events.done();
+      expect(await waitFor(() => releases(api).length === 1)).toBe(true);
+      expect(releases(api)[0].body).toEqual({ events: [{ eventId: 'e1', deliveryId: 'd-e1' }] });
+      expect(hook.events()).toHaveLength(0);
+      expect(acks(api)).toHaveLength(0);
+    } finally {
+      await peer.close();
+    }
+  });
+
+  it('a retry is not sent once the grant has run out, even with a stream open', async () => {
+    let clock = Date.parse('2026-12-07T12:00:00.000Z');
+    const api = queuedApi();
+    // The first attempt fails, and the grant runs out before the retry.
+    const hook = endpoint(() => { clock += 61_000; return 500; });
+    const server = on(api, hook, { now: () => clock });
+    const peer = await rawPeer(server);
+    try {
+      await subscribe(peer, { ttlMs: 60_000 });
+      peer.send('events/stream', { name: MENTION_EVENT });
+      await waitFor(() => server.events.streamCount === 1);
+      api.queue.push(mention('e1'));
+      expect(await waitFor(() => hook.events().length === 1)).toBe(true);
+      await sleep(40);
+      expect(hook.events()).toHaveLength(1);
+      expect(server.events.webhookCount).toBe(0);
+    } finally {
+      await peer.close();
+    }
+  });
+
+  it('a refresh in time keeps the retry going past the first grant', async () => {
+    let clock = Date.parse('2026-12-07T12:00:00.000Z');
+    const api = queuedApi();
+    let refreshed = false;
+    const hook = endpoint(() => { if (!refreshed) clock += 59_000; return refreshed ? 200 : 500; });
+    const server = on(api, hook, { now: () => clock, webhookRetryMs: [80, 80] });
+    const peer = await rawPeer(server);
+    try {
+      await subscribe(peer, { ttlMs: 60_000 });
+      peer.send('events/stream', { name: MENTION_EVENT });
+      await waitFor(() => server.events.streamCount === 1);
+      api.queue.push(mention('e1'));
+      expect(await waitFor(() => hook.events().length === 1)).toBe(true);
+      // Refreshed before the grant ran out; the retry then runs past the first one.
+      await subscribe(peer, { ttlMs: 60_000 });
+      refreshed = true;
+      clock += 30_000;
+      expect(await waitFor(() => hook.events().length === 2)).toBe(true);
+      const [first, second] = hook.events();
+      expect(second.headers['webhook-id']).toBe(first.headers['webhook-id']);
+    } finally {
+      await peer.close();
+    }
+  });
+
+  it('a webhook whose grant ran out gets no terminated envelope', async () => {
+    let clock = Date.parse('2026-12-07T12:00:00.000Z');
+    let refuse = false;
+    const api = {
+      calls: [],
+      requestImpl: async (config, { method, path }) => {
+        api.calls.push({ method, path });
+        if (refuse) { const err = new Error('unauthorized'); err.status = 401; throw err; }
+        return path === EVENTS_PATH ? { events: [] } : { success: true };
+      },
+    };
+    const hook = endpoint();
+    const server = on(api, hook, { now: () => clock });
+    const peer = await rawPeer(server);
+    try {
+      await subscribe(peer, { ttlMs: 60_000 });
+      // A stream keeps the loop from looking at the webhooks between polls.
+      peer.send('events/stream', { name: MENTION_EVENT });
+      await waitFor(() => server.events.streamCount === 1);
+      clock += 61_000;
+      refuse = true;
+      expect(await waitFor(() => server.events.streamCount === 0)).toBe(true);
+      await sleep(30);
+      expect(hook.control('terminated')).toHaveLength(0);
+    } finally {
+      await peer.close();
+    }
+  });
+
+  it('a delivery suspended while a stream took the event resumes on refresh, with its webhook-id', async () => {
+    let failing = true;
+    const api = queuedApi();
+    const hook = endpoint(() => (failing ? 500 : 200));
+    const server = on(api, hook, { suspendAfterAttempts: 2, suspendAfterMs: 0 });
+    const peer = await rawPeer(server);
+    try {
+      await subscribe(peer);
+      const live = peer.send('events/stream', { name: MENTION_EVENT });
+      await waitFor(() => server.events.streamCount === 1);
+      api.queue.push(mention('e1'));
+      // The stream took it, so the kernel has its ack already.
+      expect(await waitFor(() => peer.seen.some((m) => isEvent(m, live.id, 'e1')))).toBe(true);
+      expect(await waitFor(() => acks(api).length === 1)).toBe(true);
+      expect(await waitFor(() => hook.events().length === 2)).toBe(true);
+      await sleep(30);
+      expect(hook.events()).toHaveLength(2);
+      failing = false;
+      expect((await subscribe(peer)).result.deliveryStatus).toMatchObject({ active: false });
+      expect(await waitFor(() => hook.events().length === 3)).toBe(true);
+      expect(new Set(hook.events().map((post) => post.headers['webhook-id'])).size).toBe(1);
+      await sleep(30);
+      expect(acks(api)).toHaveLength(1);
+    } finally {
+      await peer.close();
+    }
+  });
+
+  it('a poll that returns an event a webhook still owes settles it, and the webhook running out hands nothing back', async () => {
+    const api = queuedApi();
+    const first = deferred();
+    let attempt = 0;
+    const hook = endpoint(() => { attempt += 1; return attempt === 1 ? first.promise : 500; });
+    const server = on(api, hook);
+    const peer = await rawPeer(server);
+    const poll = async (cursor) => (await peer.send('events/poll', { name: MENTION_EVENT, cursor }).answered).result;
+    try {
+      await subscribe(peer);
+      const start = await poll(null);
+      api.queue.push(mention('e1'));
+      expect(await waitFor(() => hook.events().length === 1)).toBe(true);
+      // The webhook's first POST is still out when a poll returns e1.
+      expect((await poll(start.cursor)).events.map((e) => e.eventId)).toEqual(['e1']);
+      expect(await waitFor(() => acks(api).length === 1)).toBe(true);
+      expect(acks(api)[0].body.result.reason).toBe('delivered as an MCP event (poll)');
+      first.resolve(500);
+      expect(await waitFor(() => hook.events().length === 3)).toBe(true);
+      await sleep(30);
+      expect(releases(api)).toHaveLength(0);
+      expect(acks(api)).toHaveLength(1);
+    } finally {
+      await peer.close();
+    }
+  });
+
+  it('a 401 while a callback verifies refuses that subscribe, and registers nothing', async () => {
+    let refuse = false;
+    const api = {
+      calls: [],
+      requestImpl: async (config, { method, path }) => {
+        api.calls.push({ method, path });
+        if (refuse) { const err = new Error('unauthorized'); err.status = 401; throw err; }
+        return path === EVENTS_PATH ? { events: [] } : { success: true };
+      },
+    };
+    const hook = endpoint();
+    const challenge = deferred();
+    let verifying = false;
+    const postImpl = async (post) => {
+      if (post.url === URL2 && JSON.parse(post.body).type === 'verification') {
+        verifying = true;
+        await challenge.promise;
+      }
+      return hook.postImpl(post);
+    };
+    const server = on(api, { postImpl });
+    const peer = await rawPeer(server);
+    try {
+      // A first subscription keeps the inbox loop running.
+      await subscribe(peer);
+      const second = subscribe(peer, { delivery: { mode: 'webhook', url: URL2, secret: SECRET2 } });
+      expect(await waitFor(() => verifying)).toBe(true);
+      refuse = true;
+      expect(await waitFor(() => hook.control('terminated').length === 1)).toBe(true);
+      challenge.resolve();
+      expect((await second).error.code).toBe(-32024);
+      expect(server.events.webhookCount).toBe(0);
+    } finally {
+      await peer.close();
+    }
   });
 
   it('allows private callbacks only when asked', () => {

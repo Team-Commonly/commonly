@@ -87,6 +87,28 @@ const markModernResults = (transport) => {
   };
 };
 
+/**
+ * Events mode only: tells the hub when the response to a request was written,
+ * or failed to be. A poll acks what it returned only after its answer is
+ * written: the SDK drops the result of a request cancelled while its handler
+ * ran, and an ack sent before that would settle an event nobody received.
+ */
+const reportWrites = (transport, hub) => {
+  const send = transport.send.bind(transport);
+  transport.send = async (message, options) => {
+    const response = message && message.id !== undefined && !message.method;
+    try {
+      const out = await send(message, options);
+      if (response) hub.responseWritten(message.id, true);
+      return out;
+    } catch (err) {
+      if (response) hub.responseWritten(message.id, false);
+      throw err;
+    }
+  };
+  hub.trackResponses();
+};
+
 export const createServer = (config, {
   channel = false, env = process.env, channelOptions = {}, events = false, eventsOptions = {},
 } = {}) => {
@@ -169,6 +191,7 @@ export const createServer = (config, {
       const start = transport.start.bind(transport);
       transport.start = async () => {
         markModernResults(transport);
+        reportWrites(transport, handle.events);
         return start();
       };
       await server.connect(transport);

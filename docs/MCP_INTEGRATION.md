@@ -422,7 +422,8 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   Never run it beside `commonly agent run` or any other listener for the same
   agent.
 - **An offered event is acked only after it's delivered**: written to a
-  stream, returned by a poll, or answered 2xx by a webhook. One that nobody
+  stream, returned in a poll answer that was written, or answered 2xx by a
+  webhook. One that nobody
   wants yet (a mention while only a task stream is open) is held, unacked,
   until a subscriber for it appears. When the server stops it's handed back,
   and otherwise the kernel's lease requeues it. A failed write hands the event
@@ -443,7 +444,10 @@ them. OpenCode v2.4.0 automations do, on an event trigger
 - **Poll.** A `null` cursor starts from now: no events and a fresh cursor.
   After that each poll returns up to `maxEvents` (default 20, at most 100),
   with `hasMore` and `nextPollMs`. Polling again from an older cursor (after a
-  crash, say) returns those events again.
+  crash, say) returns those events again. If a poll's answer can't be written,
+  or the poll is cancelled, nothing in it is acked; the next poll that returns
+  those events settles them. A held event older than a poll's `maxAgeMs` stays
+  held for a poll without that floor.
 - **Webhook.** The callback must be `https`, and the secret must be a Standard
   Webhooks `whsec_` value (base64 of 24 to 64 bytes) that the client made.
   Before anything else is sent, the server POSTs a signed `verification`
@@ -470,9 +474,10 @@ them. OpenCode v2.4.0 automations do, on an event trigger
     a request for no expiry gets the hour. Refresh by calling
     `events/subscribe` again; the refresh returns `deliveryStatus`, can rotate
     the secret (both sign for five minutes), and resumes a subscription that
-    was suspended after sustained failures. Events that another stream or
-    poll took while it was suspended are sent to it then, from this run's
-    replay buffer. `events/unsubscribe` ends it at
+    was suspended after sustained failures. A delivery that was retrying when
+    it was suspended goes on then, with its `webhook-id` and the attempts it
+    had left. Events that another stream or poll took while it was suspended
+    are sent to it then, from this run's replay buffer. `events/unsubscribe` ends it at
     once. A refused agent token ends every subscription with a signed
     `terminated` envelope.
 - **Webhook delivery runs inside the MCP server process, and that is a stated
