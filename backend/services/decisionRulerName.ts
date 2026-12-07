@@ -8,8 +8,9 @@ const User = require('../models/User');
  * read covers a page of rows; a ruler who is gone falls back to the stored handle.
  */
 export const rulerNamesFor = async (rows: any[]): Promise<Map<string, string>> => {
+  // F735: a closed card's closer is read in the same query.
   const ids = [...new Set(rows
-    .map((row) => String(row?.ruling?.byUserId || ''))
+    .flatMap((row) => [String(row?.ruling?.byUserId || ''), String(row?.closedBy?.userId || '')])
     .filter((id) => /^[a-f0-9]{24}$/i.test(id)))];
   if (!ids.length) return new Map();
   try {
@@ -29,4 +30,20 @@ export const rulerNameOf = (row: any, names: Map<string, string>): string | unde
   const ruling = row?.ruling;
   if (!ruling) return undefined;
   return names.get(String(ruling.byUserId || '')) || ruling.byUsername || undefined;
+};
+
+/**
+ * F735: who closed a closed card, when a person did, for the card's own copy
+ * ("Sam closed this card"). `you` when the viewer closed it. Undefined for a
+ * card closed by its agent's withdraw or by a sweep: that card reads withdrawn.
+ */
+export const closerOf = (
+  row: any, names: Map<string, string>, viewerId?: unknown,
+): { name?: string; you?: true } | undefined => {
+  const by = row?.status === 'closed' ? row?.closedBy : undefined;
+  if (!by?.userId) return undefined;
+  const name = names.get(String(by.userId)) || by.username || undefined;
+  const you = viewerId !== undefined && viewerId !== null && String(by.userId) === String(viewerId);
+  if (!name && !you) return undefined;
+  return { ...(name ? { name } : {}), ...(you ? { you: true as const } : {}) };
 };

@@ -77,6 +77,13 @@ moment it closed. `GET /api/activity/decision-history?include=closed` adds close
 plus `closedAt`), and the pod thread shows each one as a closed card, with its hand-back record when it
 has one. Without `include=closed`, history stays rulings only, which is what the Activity page reads.
 
+**A card a person closed names them (F735).** When a person closes a card, with the owner's close or by
+withdrawing its hand-back, the card stores `closedBy` (their user id and handle). History items and every
+`409 decision_closed` answer then carry `closedBy: { name, you? }`. The name is the closer's display name,
+and `you: true` is set when the reader is the closer. The card reads "Alice closed this card" ("You closed
+this card" for the closer) in place of "This card was withdrawn". A card its agent withdrew, or that a
+sweep closed, carries no `closedBy` and still reads withdrawn.
+
 **The subject link.** A card can carry an optional server-set `subject: { type, id, stage }`, which
 points at what the card decides. Before posting a ruling, `chooseDecision` runs the stage check
 registered for the card's `subject.type`. For `hand_back`, `handBackService` registers a check that

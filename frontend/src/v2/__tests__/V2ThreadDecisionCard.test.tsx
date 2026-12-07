@@ -1006,6 +1006,28 @@ describe('V2Thread decision cards', () => {
     expect(screen.queryByTestId('decision-ruling-row')).not.toBeInTheDocument();
   });
 
+  // F735: a card a person closed names them after a reload, not "withdrawn".
+  test('a card its owner closed names them after a reload', async () => {
+    const closed = {
+      id: 'decision-43', kind: 'decision', podId: 'pod-1', messageId: '42',
+      title: 'Approve the cutover', options: [{ label: 'Approve' }, { label: 'Hold' }],
+      status: 'closed', ruling: null, closedAt: '2026-12-01T13:00:00.000Z', closedBy: { name: 'Alice Chen' },
+    };
+    mockGet.mockImplementation((url) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items: [closed] } });
+      return Promise.resolve({ data: {} });
+    });
+    render(
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={detail} /></MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    const card = await screen.findByTestId('decision-card');
+    expect(within(card).getByText('Alice Chen closed this card. Nothing to rule.')).toBeInTheDocument();
+    expect(within(card).queryByText('This card was withdrawn. Nothing to rule.')).not.toBeInTheDocument();
+  });
+
   test('an open card wins over a closed row for the same message', async () => {
     const closed = {
       id: 'decision-41', kind: 'decision', podId: 'pod-1', messageId: '42',

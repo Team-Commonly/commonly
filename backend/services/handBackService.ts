@@ -1036,7 +1036,11 @@ export const withdraw = async (input: {
     }
     if (openCard && lockToken) {
       try {
-        await decisions.closeDecision(openCard, { lockToken });
+        // F735: a person's withdraw closes the card as theirs, so the card says
+        // who closed it. An agent withdrawing its own work leaves it withdrawn.
+        await decisions.closeDecision(openCard, {
+          lockToken, ...(caller.kind === 'human' ? { closedBy: { userId: caller.userId } } : {}),
+        });
       } catch (error) {
         console.warn('[hand-back] closing the withdrawn card failed; the sweep retries:', (error as Error).message);
       }

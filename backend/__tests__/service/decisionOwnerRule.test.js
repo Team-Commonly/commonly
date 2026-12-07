@@ -685,6 +685,67 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       expect((await choose(bob, asked.body.decisionId)).body.code).toBe('decision_closed');
     });
 
+    // F735: B read "This card was withdrawn" on a card A had closed.
+    const closedHistory = (user, pod) => request(app)
+      .get('/api/activity/decision-history')
+      .query({ podId: String(pod._id), include: 'closed' })
+      .set('Authorization', `Bearer ${jwtFor(user)}`);
+
+    test('a card its owner closed names them to the pod, and reads as theirs to the owner (F735)', async () => {
+      const { alice, bob, claude, pod } = await teamPod();
+      await User.updateOne({ _id: alice._id }, { $set: { displayName: 'Alice Chen' } });
+      const asked = await ask(claude, pod, { independentReview: true });
+      expect((await closeCard(alice, asked.body.decisionId)).status).toBe(200);
+      const row = await DecisionRequest.findById(asked.body.decisionId).lean();
+      expect(String(row.closedBy.userId)).toBe(String(alice._id));
+
+      const refused = await choose(bob, asked.body.decisionId);
+      expect(refused.status).toBe(409);
+      expect(refused.body.code).toBe('decision_closed');
+      expect(refused.body.decision.closedBy).toEqual({ name: 'Alice Chen' });
+
+      const forBob = await closedHistory(bob, pod);
+      expect(forBob.body.items).toEqual([
+        expect.objectContaining({ status: 'closed', closedBy: { name: 'Alice Chen' } }),
+      ]);
+      const forAlice = await closedHistory(alice, pod);
+      expect(forAlice.body.items).toEqual([expect.objectContaining({ closedBy: { name: 'Alice Chen', you: true } })]);
+    });
+
+    const sendHandBack = (claude, pod, reviewer) => request(app)
+      .post(`/api/agents/runtime/pods/${pod._id}/hand-backs`)
+      .set('Authorization', `Bearer ${claude.raw}`)
+      .send({ reviewerUserId: String(reviewer._id), asked: { text: 'Fix it' }, plan: 'Pin the clock.' });
+
+    test('a hand-back card names the person who withdrew it (F735)', async () => {
+      const { alice, bob, claude, pod } = await teamPod();
+      await sendHandBack(claude, pod, bob);
+      const card = await DecisionRequest.findOne({ 'subject.type': 'hand_back' }).lean();
+      expect((await closeCard(alice, card._id)).status).toBe(200);
+      const row = await DecisionRequest.findById(card._id).lean();
+      expect(row.status).toBe('closed');
+      expect(String(row.closedBy.userId)).toBe(String(alice._id));
+      const forBob = await closedHistory(bob, pod);
+      expect(forBob.body.items[0].closedBy).toEqual({ name: alice.username });
+    });
+
+    test('a hand-back its agent withdrew reads withdrawn, with no closer (F735)', async () => {
+      const { bob, claude, pod } = await teamPod();
+      const sent = await sendHandBack(claude, pod, bob);
+      const withdrawn = await request(app).post(`/api/hand-backs/${sent.body.handBack.id}/withdraw`)
+        .set('Authorization', `Bearer ${claude.raw}`).send({ reason: 'Not needed after all' });
+      expect(withdrawn.status).toBe(200);
+      const row = await DecisionRequest.findOne({ 'subject.type': 'hand_back' }).lean();
+      expect(row.status).toBe('closed');
+      expect(row.closedBy).toBeUndefined();
+      const forBob = await closedHistory(bob, pod);
+      expect(forBob.body.items).toHaveLength(1);
+      expect(forBob.body.items[0]).not.toHaveProperty('closedBy');
+      const refused = await choose(bob, row._id, { value: 'Accept' });
+      expect(refused.body.code).toBe('decision_closed');
+      expect(refused.body.decision).not.toHaveProperty('closedBy');
+    });
+
     test('a teammate, an advisory card, and an already-ruled card are refused', async () => {
       const { alice, bob, claude, pod } = await teamPod();
       const approval = await ask(claude, pod, { independentReview: true });

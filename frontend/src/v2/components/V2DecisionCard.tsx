@@ -58,6 +58,22 @@ export interface V2HandBackView {
   history?: V2HandBackAttempt[];
 }
 
+/** F735: who closed a card, when a person did. `you`: the viewer did. */
+export interface V2DecisionClosedBy {
+  name?: string;
+  you?: boolean;
+}
+
+/**
+ * F735: a card a person closed says who did, and one its agent withdrew or a
+ * sweep closed reads withdrawn. The Activity row shares it.
+ */
+export const decisionClosedCopy = (t: TFunction, by?: V2DecisionClosedBy | null): string => {
+  if (by?.you) return t('activity.decision.closedByYou');
+  if (by?.name) return t('activity.decision.closedBy', { name: by.name });
+  return t('activity.decision.closed');
+};
+
 export interface V2DecisionCardData {
   id: string;
   title: string;
@@ -71,6 +87,8 @@ export interface V2DecisionCardData {
   ruling?: V2DecisionRuling | null;
   /** F711: `closed` is a card withdrawn before anyone ruled (ADR-037 §2), read back from history. */
   status?: 'pending' | 'ruled' | 'closed';
+  /** F735: the person who closed it, when a person did (read back from history). */
+  closedBy?: V2DecisionClosedBy;
   /**
    * F655: false when this viewer may not rule the card. `owner`: it approves
    * the viewer's own agent's work, so a teammate decides it.
@@ -412,6 +430,8 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled, mess
     && decision.readStartedAt > ownerRefusedAt
   );
   const [closedHere, setClosed] = useState(false);
+  // F735: who closed it, learned here: the viewer, or the closer a refusal named.
+  const [closedByHere, setClosedByHere] = useState<V2DecisionClosedBy | undefined>(undefined);
   // F711: a card the server already closed reads closed, so a reload reads the
   // same as the moment it was withdrawn.
   const closed = closedHere || decision.status === 'closed';
@@ -478,7 +498,10 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled, mess
       notifyAttentionChanged();
     } catch (caught) {
       const response = (caught as {
-        response?: { status?: number; data?: { code?: string; decision?: { ruling?: V2DecisionRuling } } };
+        response?: {
+        status?: number;
+        data?: { code?: string; decision?: { ruling?: V2DecisionRuling; closedBy?: V2DecisionClosedBy } };
+      };
       }).response;
       const code = response?.data?.code;
       const standing = response?.data?.decision?.ruling;
@@ -497,7 +520,7 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled, mess
       } else if (code === 'owner_cannot_rule') {
         setOwnerRefusedAt(Date.now());
       } else if (code === 'decision_closed') {
-        setError(t('activity.decision.closed'));
+        setError(decisionClosedCopy(t, response?.data?.decision?.closedBy));
       } else if (code === 'subject_stage_mismatch' || code === 'subject_check_missing') {
         setError(t('activity.decision.movedOn'));
       } else if (code === 'reason_required') {
@@ -528,17 +551,24 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled, mess
       // Only a card the server says closed reads closed. A withdrawn hand-back
       // whose card close failed answers pending, and the sweep closes it.
       if (result?.decision?.status === 'pending') setClosePending(true);
-      else setClosed(true);
+      else {
+        setClosedByHere({ you: true });
+        setClosed(true);
+      }
       notifyAttentionChanged();
     } catch (caught) {
       const response = (caught as {
-        response?: { status?: number; data?: { code?: string; decision?: { ruling?: V2DecisionRuling } } };
+        response?: {
+          status?: number;
+          data?: { code?: string; decision?: { ruling?: V2DecisionRuling; closedBy?: V2DecisionClosedBy } };
+        };
       }).response;
       const standing = response?.data?.decision?.ruling;
       if (response?.status === 409 && standing?.value) {
         setRuling(standing);
         onRuled?.(decision.id, standing);
       } else if (response?.data?.code === 'decision_closed') {
+        setClosedByHere(response.data.decision?.closedBy);
         setClosed(true);
       } else {
         setError(t('activity.decision.actionFailed'));
@@ -603,7 +633,11 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled, mess
             : t('activity.decision.ruled', { by: ruling.byName || ruling.by || '', value: ruling.value })}
         </p>
       )}
-      {!ruling && closed && <p className="v2-decision-card__settled" role="status">{t('activity.decision.closed')}</p>}
+      {!ruling && closed && (
+        <p className="v2-decision-card__settled" role="status">
+          {decisionClosedCopy(t, closedByHere ?? decision.closedBy)}
+        </p>
+      )}
       {!ruling && !closed && closePending && (
         <p className="v2-decision-card__settled" role="status">{t('activity.decision.withdrawnClosing')}</p>
       )}

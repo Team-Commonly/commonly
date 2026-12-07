@@ -452,6 +452,8 @@
       "valueNotAllowed": "这张卡片不接受这个选项。",
       "ruledWithReason": "{{by, gap(side: end)}}已裁定：{{value}}。{{reason}}",
       "closed": "这张卡片已撤回，无需裁定。",
+      "closedBy": "{{name, gap(side: end)}}关闭了这张卡片，无需裁定。",
+      "closedByYou": "你关闭了这张卡片，无需裁定。",
       "waitingOn": "等待{{names, gap}}裁定。",
       "notDecided": "还没有人裁定。",
       "movedOn": "这张卡片的状态已变，刷新后查看最新进度。",

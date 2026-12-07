@@ -9,6 +9,7 @@ import V2Segmented from './V2Segmented';
 import { usePhone } from '../connectors/usePhone';
 import { compactAge, compactNow } from '../utils/compactTime';
 import { attentionRowText, type AttentionText } from '../utils/attentionText';
+import { decisionClosedCopy, type V2DecisionClosedBy } from './V2DecisionCard';
 import './V2ActivityPage.css';
 
 type ActivityWindow = 'today' | '7d';
@@ -1277,9 +1278,13 @@ const V2ActivityPage: React.FC = () => {
         setOwnerWaitingIds((current) => new Map(current).set(item.id, Date.now()));
       } else {
         setActionErrorItemId(item.id);
-        setActionError(t(decisionRefusalKey(
-          (error as { response?: { data?: { code?: string } } })?.response?.data?.code,
-        )));
+        const refused = (error as {
+          response?: { data?: { code?: string; decision?: { closedBy?: V2DecisionClosedBy } } };
+        })?.response?.data;
+        // F735: a card a person closed names them.
+        setActionError(refused?.code === 'decision_closed'
+          ? decisionClosedCopy(t, refused.decision?.closedBy)
+          : t(decisionRefusalKey(refused?.code)));
         restoreActionFocus();
       }
     } finally {
