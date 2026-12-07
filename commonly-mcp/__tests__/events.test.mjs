@@ -1181,6 +1181,131 @@ describe('events by poll', () => {
     }
   });
 
+  // A poll's answer can sit in the transport. While it does, nothing it
+  // carries is acked, by the poll or by a re-offer of the same event.
+  const heldAnswers = () => {
+    const writes = [];
+    let hold = false;
+    const intercept = (message, pass) => {
+      if (!hold || message.id === undefined || !message.result?.events?.length) return pass();
+      hold = false;
+      const write = deferred();
+      writes.push(write);
+      return write.promise.then((land) => (land ? pass() : Promise.reject(new Error('EPIPE: broken pipe'))));
+    };
+    return { writes, intercept, holdNext: () => { hold = true; } };
+  };
+  const reoffer = (id) => mention(id, { deliveryId: `d-${id}-again` });
+  const releasesOf = (api) => api.calls.filter((c) => c.path === `${EVENTS_PATH}/release`);
+
+  it('a re-offer while the answer is being written is never acked on its own; the poll settles the newest claim, or leaves it', async () => {
+    const api = queuedApi();
+    const answers = heldAnswers();
+    const peer = await rawPeer(on(api), { intercept: answers.intercept });
+    try {
+      const start = await poll(peer, null);
+      api.queue.push(mention('e1'));
+      expect(await waitFor(() => api.queue.length === 0)).toBe(true);
+      await sleep(20);
+      // The answer carrying e1 is held in the transport, and the kernel offers e1 again.
+      answers.holdNext();
+      const lost = peer.send('events/poll', { name: MENTION_EVENT, cursor: start.cursor });
+      expect(await waitFor(() => answers.writes.length === 1)).toBe(true);
+      api.queue.push(reoffer('e1'));
+      expect(await waitFor(() => api.queue.length === 0)).toBe(true);
+      await sleep(30);
+      expect(acks(api)).toHaveLength(0);
+      // The write fails: still nothing acked, and nothing handed back.
+      answers.writes[0].resolve(false);
+      await sleep(30);
+      expect(peer.seen.some((m) => m.id === lost.id)).toBe(false);
+      expect(acks(api)).toHaveLength(0);
+      expect(releasesOf(api)).toHaveLength(0);
+      // Offered once more after the failed write: a new claim, not one to ack
+      // as if the lost answer had arrived.
+      api.queue.push(mention('e1', { deliveryId: 'd-e1-third' }));
+      expect(await waitFor(() => api.queue.length === 0)).toBe(true);
+      await sleep(30);
+      expect(acks(api)).toHaveLength(0);
+      // A later poll from the same cursor delivers it once, and settles the newest claim.
+      expect((await poll(peer, start.cursor)).events.map((e) => e.eventId)).toEqual(['e1']);
+      expect(await waitFor(() => acks(api).length === 1)).toBe(true);
+      await sleep(30);
+      expect(acks(api)).toHaveLength(1);
+      expect(acks(api)[0].body.deliveryId).toBe('d-e1-third');
+
+      // The same race where the write lands: one ack, for the newest claim.
+      const next = await poll(peer, null);
+      api.queue.push(mention('e2'));
+      expect(await waitFor(() => api.queue.length === 0)).toBe(true);
+      await sleep(20);
+      answers.holdNext();
+      const landed = peer.send('events/poll', { name: MENTION_EVENT, cursor: next.cursor });
+      expect(await waitFor(() => answers.writes.length === 2)).toBe(true);
+      api.queue.push(reoffer('e2'));
+      expect(await waitFor(() => api.queue.length === 0)).toBe(true);
+      await sleep(30);
+      expect(acks(api)).toHaveLength(1);
+      answers.writes[1].resolve(true);
+      expect((await landed.answered).result.events.map((e) => e.eventId)).toEqual(['e2']);
+      expect(await waitFor(() => acks(api).length === 2)).toBe(true);
+      await sleep(30);
+      expect(acks(api)).toHaveLength(2);
+      expect(acks(api)[1].path).toBe(`${EVENTS_PATH}/e2/ack`);
+      expect(acks(api)[1].body.deliveryId).toBe('d-e2-again');
+    } finally {
+      await peer.close();
+    }
+  });
+
+  it('stopping hands back a claim whose answer failed, and those whose answers are still being written, once', async () => {
+    const api = queuedApi();
+    const answers = heldAnswers();
+    const server = on(api);
+    const peer = await rawPeer(server, { intercept: answers.intercept });
+    try {
+      const start = await poll(peer, null);
+      api.queue.push(mention('e1'));
+      expect(await waitFor(() => api.queue.length === 0)).toBe(true);
+      await sleep(20);
+      // e1's answer fails, so its claim is unsettled.
+      answers.holdNext();
+      peer.send('events/poll', { name: MENTION_EVENT, cursor: start.cursor });
+      expect(await waitFor(() => answers.writes.length === 1)).toBe(true);
+      answers.writes[0].resolve(false);
+      await sleep(20);
+      // e2's and e3's answers are still in the transport when the server stops.
+      const pendingAnswer = async (id) => {
+        const from = await poll(peer, null);
+        api.queue.push(mention(id));
+        expect(await waitFor(() => api.queue.length === 0)).toBe(true);
+        await sleep(20);
+        answers.holdNext();
+        const count = answers.writes.length;
+        peer.send('events/poll', { name: MENTION_EVENT, cursor: from.cursor });
+        expect(await waitFor(() => answers.writes.length === count + 1)).toBe(true);
+      };
+      await pendingAnswer('e2');
+      await pendingAnswer('e3');
+      await server.events.stop();
+      await server.events.done();
+      expect(await waitFor(() => releasesOf(api).length === 1)).toBe(true);
+      expect(releasesOf(api)[0].body.events).toEqual(expect.arrayContaining([
+        { eventId: 'e1', deliveryId: 'd-e1' }, { eventId: 'e2', deliveryId: 'd-e2' }, { eventId: 'e3', deliveryId: 'd-e3' },
+      ]));
+      expect(releasesOf(api)[0].body.events).toHaveLength(3);
+      // After the stop, one pending write fails and one lands: nothing more is
+      // sent to the kernel, since the stop already handed both back.
+      answers.writes[1].resolve(false);
+      answers.writes[2].resolve(true);
+      await sleep(30);
+      expect(releasesOf(api)).toHaveLength(1);
+      expect(acks(api)).toHaveLength(0);
+    } finally {
+      await peer.close();
+    }
+  });
+
   it('stops claiming once the client stops polling, and a refused token answers the next poll with Forbidden', async () => {
     let clock = 1_000_000;
     const api = queuedApi();
@@ -1908,6 +2033,70 @@ describe('events by webhook', () => {
       expect(await waitFor(() => hook.events().length === 3)).toBe(true);
       await sleep(30);
       expect(releases(api)).toHaveLength(0);
+      expect(acks(api)).toHaveLength(1);
+    } finally {
+      await peer.close();
+    }
+  });
+
+  it('a webhook that runs out while a poll answer carrying the event is written leaves it to that answer', async () => {
+    const api = queuedApi();
+    const firsts = [deferred(), deferred()];
+    const attempts = new Map();
+    const hook = endpoint((post) => {
+      const n = (attempts.get(post.body.eventId) || 0) + 1;
+      attempts.set(post.body.eventId, n);
+      return n === 1 ? firsts[post.body.eventId === 'e1' ? 0 : 1].promise : 500;
+    });
+    const writes = [];
+    let hold = false;
+    const server = on(api, hook);
+    const peer = await rawPeer(server, {
+      intercept: (message, pass) => {
+        if (!hold || message.id === undefined || !message.result?.events?.length) return pass();
+        hold = false;
+        const write = deferred();
+        writes.push(write);
+        return write.promise.then((land) => (land ? pass() : Promise.reject(new Error('EPIPE: broken pipe'))));
+      },
+    });
+    const poll = (cursor) => peer.send('events/poll', { name: MENTION_EVENT, cursor });
+    try {
+      await subscribe(peer);
+      const start = (await poll(null).answered).result;
+      api.queue.push(mention('e1'));
+      expect(await waitFor(() => hook.events().length === 1)).toBe(true);
+      // A poll returns e1 while the webhook still owes it, and its answer is held.
+      hold = true;
+      const landing = poll(start.cursor);
+      expect(await waitFor(() => writes.length === 1)).toBe(true);
+      // The webhook runs out meanwhile: nothing is handed back or acked yet.
+      firsts[0].resolve(500);
+      expect(await waitFor(() => hook.events().length === 3)).toBe(true);
+      await sleep(30);
+      expect(releases(api)).toHaveLength(0);
+      expect(acks(api)).toHaveLength(0);
+      // The answer lands: the poll delivered it, so one ack and no release.
+      writes[0].resolve(true);
+      expect((await landing.answered).result.events.map((e) => e.eventId)).toEqual(['e1']);
+      expect(await waitFor(() => acks(api).length === 1)).toBe(true);
+      expect(acks(api)[0].body.result.reason).toBe('delivered as an MCP event (poll)');
+
+      // The same order where the answer never arrives: handed back once, never acked.
+      const next = (await poll(null).answered).result;
+      api.queue.push(mention('e2'));
+      expect(await waitFor(() => hook.events().length === 4)).toBe(true);
+      hold = true;
+      poll(next.cursor);
+      expect(await waitFor(() => writes.length === 2)).toBe(true);
+      firsts[1].resolve(500);
+      expect(await waitFor(() => hook.events().length === 6)).toBe(true);
+      await sleep(30);
+      expect(releases(api)).toHaveLength(0);
+      writes[1].resolve(false);
+      expect(await waitFor(() => releases(api).length === 1)).toBe(true);
+      expect(releases(api)[0].body).toEqual({ events: [{ eventId: 'e2', deliveryId: 'd-e2' }] });
+      await sleep(30);
       expect(acks(api)).toHaveLength(1);
     } finally {
       await peer.close();

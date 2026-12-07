@@ -464,6 +464,13 @@ export const createEventsHub = ({
   // delivered: the replay buffer still has them, a later poll that returns one
   // settles it, and a kernel re-offer of one goes through as a new claim.
   const unsettled = new Map();
+  // Claims a poll is answering with, by event id, until its answer is written:
+  // a held event it took, or one an earlier unwritten answer left unsettled.
+  // `polls` counts the answers carrying it. A kernel re-offer meanwhile
+  // replaces the claim here and is never acked on its own: the poll settles
+  // the newest claim once its write lands, or leaves it unsettled if the
+  // write fails, so nothing is acked before a client has it.
+  const pollPending = new Map();
   const deliveredOnceSettled = async (id) => {
     if (!delivered.has(id)) return false;
     await writing.get(id);
@@ -754,7 +761,7 @@ export const createEventsHub = ({
   const dispatch = (event, entry, subs, { owesAck }) => {
     const id = entry.occurrence.eventId;
     const job = {
-      event, open: subs.length, accepted: false, declined: 0, owesAck,
+      event, open: subs.length, total: subs.length, accepted: false, declined: 0, owesAck, finished: false, pollsPending: 0,
     };
     if (owesAck) dispatches.set(id, job);
     for (const sub of subs) {
@@ -776,15 +783,24 @@ export const createEventsHub = ({
           if (outcome !== 'accepted' && outcome !== 'stopped') say(`webhook ${sub.id}: ${id} ${outcome}`);
           job.open -= 1;
           if (job.open > 0 || job.accepted) return;
-          if (dispatches.get(id) === job) dispatches.delete(id);
-          // stop() hands back what is in flight; a replay owes nothing.
-          if (!job.owesAck || !running) return;
-          if (job.declined === subs.length) {
-            await ack(job.event, { outcome: 'no_action', reason: 'the webhook receiver declined it (410)' });
-          } else {
-            await release([job.event]);
-          }
+          job.finished = true;
+          // A poll whose answer carries it is still being written: that poll
+          // settles it, delivered if the write lands, handed back if not.
+          if (job.pollsPending > 0 && job.owesAck && running) return;
+          await finishDispatch(id, job);
         });
+    }
+  };
+
+  /** No webhook accepted it and no poll delivered it: ack no_action if every receiver declined, else hand it back. */
+  const finishDispatch = async (id, job) => {
+    if (dispatches.get(id) === job) dispatches.delete(id);
+    // stop() hands back what is in flight; a replay owes nothing.
+    if (!job.owesAck || !running) return;
+    if (job.declined === job.total) {
+      await ack(job.event, { outcome: 'no_action', reason: 'the webhook receiver declined it (410)' });
+    } else {
+      await release([job.event]);
     }
   };
 
@@ -793,6 +809,14 @@ export const createEventsHub = ({
     if (!occurrence) {
       say(`acked ${event?.type || 'untyped'} ${event?._id} without an event (not offered)`);
       await ack(event, { outcome: 'no_action', reason: `events mode: ${event?.type || 'untyped'} is not offered as an MCP event` });
+      return;
+    }
+    // A poll's answer carrying it is still being written: this newer claim
+    // replaces the one it holds, and the poll settles it.
+    const pending = pollPending.get(occurrence.eventId);
+    if (pending) {
+      pending.event = event;
+      held.delete(occurrence.eventId);
       return;
     }
     // A poll took it but its answer never arrived: this newer claim replaces
@@ -1156,7 +1180,8 @@ export const createEventsHub = ({
     const limit = pollLimit(params.maxEvents);
     pollLeases.set(type.name, now() + pollLeaseMs);
     ensurePolling();
-    const answered = [];
+    const carried = [];
+    const owed = [];
     let returned = [];
     const result = await inOrder(async () => {
       // The cursor is read before anything held is added, so what this poll
@@ -1180,7 +1205,7 @@ export const createEventsHub = ({
       // floor stays held, unacked, for a listener without one; the answer says
       // truncated.
       const takeable = (id, occurrence) => occurrence?.name === type.name
-        && !delivered.has(id) && !writing.has(id) && !dispatches.has(id);
+        && !delivered.has(id) && !writing.has(id) && !dispatches.has(id) && !pollPending.has(id);
       for (const [id, event] of [...held]) {
         const occurrence = occurrenceFor(event);
         if (!takeable(id, occurrence)) continue;
@@ -1188,16 +1213,27 @@ export const createEventsHub = ({
           skipped += 1;
           continue;
         }
+        // Already in the buffer after this cursor (a re-offer of one whose
+        // answer was lost): this claim rides on that entry rather than adding
+        // the event twice, if the entry is in this answer.
+        const inAnswer = ready.findIndex((entry) => entry.occurrence.eventId === id);
+        if (inAnswer !== -1) {
+          if (inAnswer < limit) {
+            held.delete(id);
+            pollPending.set(id, { event, polls: 0 });
+          }
+          continue;
+        }
         if (ready.length >= limit) continue;
-        // Held events of this name join the buffer, as many as this answer has room for.
+        // Held events of this name join the buffer, as many as this answer has
+        // room for. They're delivered once the answer is written, not before.
         held.delete(id);
-        remember(id);
+        pollPending.set(id, { event, polls: 0 });
         seq += 1;
         const entry = { seq, occurrence };
         buffer.push(entry);
         if (buffer.length > BUFFER_SIZE) buffer.shift();
         noteMissed(entry);
-        answered.push([id, event]);
         ready.push(entry);
       }
       // Still held for this name: what didn't fit, not one the floor skips.
@@ -1205,6 +1241,26 @@ export const createEventsHub = ({
         && fresh({ occurrence: occurrenceFor(event) }));
       const page = ready.slice(0, limit);
       returned = page.map(({ occurrence }) => occurrence.eventId);
+      // What this answer carries that is still owed an ack, noted before the
+      // answer leaves, so a re-offer or a webhook giving up while it is being
+      // written waits for it.
+      for (const id of returned) {
+        if (unsettled.has(id)) {
+          pollPending.set(id, { event: unsettled.get(id), polls: 0 });
+          unsettled.delete(id);
+        }
+        const pending = pollPending.get(id);
+        if (pending) {
+          pending.polls += 1;
+          carried.push([id, pending]);
+          continue;
+        }
+        const job = dispatches.get(id);
+        if (job?.owesAck) {
+          job.pollsPending += 1;
+          owed.push([id, job]);
+        }
+      }
       const hasMore = ready.length > limit || moreHeld;
       return {
         resultType: 'complete',
@@ -1224,40 +1280,48 @@ export const createEventsHub = ({
     // a poll from the same cursor, and the kernel offers it again when its
     // lease runs out.
     whenResponded(extra, async (sent) => {
-      if (!sent) {
-        // Nobody received these: not delivered, and kept for the poll that
-        // returns them again (or the stop that hands them back).
-        for (const [id, event] of answered) {
-          delivered.delete(id);
-          unsettled.set(id, event);
+      const settled = [];
+      for (const [id, pending] of carried) {
+        pending.polls -= 1;
+        // stop() handed it back already, or another answer carrying it landed.
+        if (pollPending.get(id) !== pending) continue;
+        if (sent) {
+          pollPending.delete(id);
+          remember(id);
+          settled.push(pending.event);
+        } else if (pending.polls === 0) {
+          // Nobody received it: kept for the poll that returns it again, a
+          // kernel re-offer, or the stop that hands it back.
+          pollPending.delete(id);
+          unsettled.set(id, pending.event);
         }
-        if (answered.length) say(`a poll answer with ${answered.length} event(s) was not written; nothing acked`);
+      }
+      for (const [id, job] of owed) {
+        job.pollsPending -= 1;
+        if (dispatches.get(id) !== job) continue;
+        if (sent && job.owesAck) {
+          // This poll delivered it, so the poll settles it, and the webhook's
+          // retries, if they run out, no longer hand it back.
+          job.owesAck = false;
+          dispatches.delete(id);
+          remember(id);
+          settled.push(job.event);
+        } else if (job.finished && job.pollsPending === 0) {
+          // The webhook gave up while this answer was being written, and the
+          // answer never arrived: settle it as the webhook would have.
+          // eslint-disable-next-line no-await-in-loop
+          await finishDispatch(id, job);
+        }
+      }
+      if (!sent) {
+        if (carried.length || owed.length) say(`a poll answer with ${carried.length + owed.length} event(s) was not written; nothing acked`);
         return;
       }
-      for (const id of returned) {
-        // Taken by an earlier poll whose answer never arrived: this one
-        // delivered it.
-        if (unsettled.has(id)) {
-          answered.push([id, unsettled.get(id)]);
-          unsettled.delete(id);
-          remember(id);
-          continue;
-        }
-        // Returned from the buffer while a webhook still owes its ack: this
-        // poll delivered it, so the poll settles it, and the webhook's
-        // retries, if they run out, no longer hand it back.
-        const job = dispatches.get(id);
-        if (!job?.owesAck) continue;
-        job.owesAck = false;
-        dispatches.delete(id);
-        remember(id);
-        answered.push([id, job.event]);
-      }
-      for (const [, event] of answered) {
+      for (const event of settled) {
         // eslint-disable-next-line no-await-in-loop
         await ack(event, { outcome: 'acknowledged', reason: 'delivered as an MCP event (poll)' });
       }
-      if (answered.length) say(`delivered ${answered.length} ${type.name} event(s) by poll`);
+      if (settled.length) say(`delivered ${settled.length} ${type.name} event(s) by poll`);
     });
     return result;
   };
@@ -1481,10 +1545,12 @@ export const createEventsHub = ({
     // listener gets it without waiting for the kernel's lease.
     const holding = [
       ...held.values(), ...[...dispatches.values()].map((job) => job.event), ...unsettled.values(),
+      ...[...pollPending.values()].map((pending) => pending.event),
     ];
     held.clear();
     dispatches.clear();
     unsettled.clear();
+    pollPending.clear();
     releasing = release(holding);
   };
 
