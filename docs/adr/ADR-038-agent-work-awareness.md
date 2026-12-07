@@ -266,9 +266,11 @@ the installation's next `workSharingRevision`, by `$inc` in the write itself, so
 order the writes landed in and no clock orders anything. An uninstall leaves the revision, so it
 never goes back. After the write, it unsets the records in that pod from withdrawn grants, in one
 step that can't reach a grant written after it: the grant it replaced (which the write hands back
-from the row as it was), any record under a lower revision, and any record from another
-installation row (one that was removed, since a pod holds one row per agent). A grant written after
-this one has a higher revision, so its records stay, and its own write clears this one's.
+from the row as it was), and that row's records under a lower revision. A grant written after this
+one has a higher revision, so its records stay, and its own write clears this one's. Another row's
+record is never its to remove, even one from a row since deleted: a row made after this write (the
+ownership rollback deletes a row, and a later install makes a new one) may already have written it.
+The read hides such a record, and the next report replaces it.
 Nothing waits for a report; after narrowing, the branch shows again with the agent's next report. The read also checks the current mode, so a
 record shows no paths under `branch` even with the same grant.
 
@@ -409,6 +411,12 @@ What the code settles that the sections above leave to it:
     clears nothing in that case. The same consent always replaces: the later report wins. So does a
     report for another pod: consents in different pods aren't ordered, and the latest report wins
     (§7).
+  - A stored record for the same pod from another installation row is replaced only once that row's
+    consent no longer stands (the row is gone, uninstalled, or under another grant). That is for
+    good, since a grant never comes back, and a pod holds one row per agent. While it stands, that
+    row is the one installed now, so this report's row was replaced and the report is refused. The
+    write itself keeps any other row's record except the one found not standing, so a record that
+    lands in between is looked at again.
 - **The normalizer** also holds `branch` to what `git check-ref-format` allows (no whitespace, no
   `..`, no `@{`, no leading `-`, and no `/` component that starts with `.` or ends in `.lock`), so a
   forged report can't put a sentence in front of the pod. It accepts a SHA-256 `headSha` as well as a SHA-1 one.

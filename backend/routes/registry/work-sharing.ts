@@ -139,11 +139,13 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     // write itself, so revisions follow the order the writes landed in and no
     // clock decides anything. Records from withdrawn grants go after the
     // write, in one step that can't reach a grant written after it: the grant
-    // this write replaced (from the row as it was), any record under a lower
-    // revision, and any record from another installation row (one that was
-    // removed; a pod holds one row per agent). A grant written after this one
-    // has a higher revision, so its records stay, and its own write clears
-    // this one's. A report that read the replaced grant and lands
+    // this write replaced (from the row as it was), and this row's records
+    // under a lower revision. A grant written after this one has a higher
+    // revision, so its records stay, and its own write clears this one's.
+    // Another row's record is never this write's to remove, even one from a
+    // row since deleted: a row created after this write may already have
+    // written it. The pod read hides such a record, and the next report
+    // replaces it (recordWorkReport). A report that read the replaced grant and lands
     // after this removes its own record (recordWorkReport). The pod read checks
     // the grant as well, so a failure here never shows a withdrawn record.
     const generation = installation.installGeneration;
@@ -191,9 +193,9 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     const withdrawn: Record<string, unknown>[] = [{
       'work.grantId': { $ne: grant },
       $or: [
-        { 'work.revision': { $lt: revision } },
-        { 'work.revision': null },
-        { 'work.installationId': { $ne: installation._id } },
+        { 'work.installationId': { $eq: installation._id }, 'work.revision': { $lt: revision } },
+        // From before records named their row.
+        { 'work.installationId': null },
       ],
     }];
     if (replaced && String(replaced) !== String(grant)) withdrawn.push({ 'work.grantId': { $eq: replaced } });

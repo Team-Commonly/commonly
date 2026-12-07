@@ -102,7 +102,14 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
   const connected = (seat) => request(app)
     .post('/api/agents/runtime/observation').set('Authorization', `Bearer ${seat.daemon}`)
     .send({ agentName: seat.name, instanceId: 'default', event: 'connected' });
-  const states = (user, pod) => request(app).get(`/api/pods/${pod._id}/agent-states`).set(as(user));
+  // The read is limited per address; each reader gets its own, so the suite's
+  // reads add up per test, not across the file.
+  const addressOf = (user) => {
+    const hex = String(user._id).slice(-6);
+    return `10.${parseInt(hex.slice(0, 2), 16)}.${parseInt(hex.slice(2, 4), 16)}.${parseInt(hex.slice(4), 16)}`;
+  };
+  const states = (user, pod) => request(app).get(`/api/pods/${pod._id}/agent-states`)
+    .set(as(user)).set('cf-connecting-ip', addressOf(user));
   const workOf = async (user, pod, seat) => {
     const res = await states(user, pod);
     expect(res.status).toBe(200);
@@ -574,9 +581,10 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       },
     );
 
-    // A pod holds one installation row per agent, so a record from another
-    // row is from one that was removed: whatever its revision, the next
-    // consent clears it and a report replaces it.
+    // A pod holds one installation row per agent, so a record from a row
+    // whose consent no longer stands is from one that was removed: whatever
+    // its revision, it never shows, and the next report replaces it. The
+    // consent write leaves it: another row's record is never its to remove.
     test('a record from a removed installation row never holds back the new row', async () => {
       const { alice, bob, claude, pod } = await team();
       await share(alice, claude, pod, 'files');
@@ -590,16 +598,129 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       });
 
       expect((await share(alice, claude, pod, 'branch')).status).toBe(200);
-      expect(await stored(claude)).toBeUndefined();
+      expect((await stored(claude)).revision).toBe(99);
+      expect(await workOf(bob, pod, claude)).toBeUndefined();
 
-      await Observation.updateOne({ agentUserId: claude.bot._id }, {
-        $set: { work: { ...tree(), podId: pod._id, machineId: claude.bot.botMetadata.machineId,
-          receivedAt: new Date(), grantId: new mongoose.Types.ObjectId(),
-          installationId: new mongoose.Types.ObjectId(), revision: 99 } },
-      });
       const res = await report(claude, pod, tree(['src/new.ts'], { branch: 'feature/new' }));
       expect(res.body).toEqual({ recorded: true });
       expect((await workOf(bob, pod, claude)).branch).toBe('feature/new');
+    });
+
+    // The row is deleted and a new one made for the same agent and pod (the
+    // ownership rollback does this), while the old row's cleanup or report is
+    // still on its way. Neither reaches the new row's record.
+    const replaceRow = async ({ alice, claude, pod }) => {
+      await AgentInstallation.deleteOne({ podId: pod._id });
+      await install(claude, pod);
+      expect((await share(alice, claude, pod, 'files')).status).toBe(200);
+      expect((await report(claude, pod, tree(['src/new-row.ts'], { branch: 'feature/new-row' }))).body)
+        .toEqual({ recorded: true });
+    };
+
+    test('a delayed cleanup from a deleted row leaves the record of the row made after it', async () => {
+      const crew = await team();
+      const { alice, bob, claude, pod } = crew;
+      await share(alice, claude, pod, 'files');
+      await report(claude, pod, tree());
+      const realUpdateMany = Observation.updateMany.bind(Observation);
+      let held = false;
+      jest.spyOn(Observation, 'updateMany').mockImplementation((filter, ...rest) => {
+        const query = realUpdateMany(filter, ...rest);
+        if (held || !filter?.['work.podId']) return query;
+        held = true;
+        const exec = query.exec.bind(query);
+        query.exec = async (...args) => {
+          await replaceRow(crew);
+          return exec(...args);
+        };
+        return query;
+      });
+      try {
+        // Several consents, so the old row's revision is past the new row's.
+        expect((await share(alice, claude, pod, 'branch')).status).toBe(200);
+        expect((await share(alice, claude, pod, 'files')).status).toBe(200);
+      } finally {
+        jest.restoreAllMocks();
+      }
+
+      expect(held).toBe(true);
+      expect((await workOf(bob, pod, claude)).paths).toEqual(['src/new-row.ts']);
+    });
+
+    // The new row's record lands after the old row's report looked at the
+    // stored record and before its write: the write itself keeps it.
+    test('a report from a deleted row that looked before the new row\'s record landed still leaves it', async () => {
+      const crew = await team();
+      const { alice, bob, claude, pod } = crew;
+      await share(alice, claude, pod, 'files');
+      const realWrite = Observation.findOneAndUpdate.bind(Observation);
+      let armed = true;
+      jest.spyOn(Observation, 'findOneAndUpdate').mockImplementation((filter, update, ...rest) => {
+        const query = realWrite(filter, update, ...rest);
+        if (!armed || !Array.isArray(update)) return query;
+        armed = false;
+        const exec = query.exec.bind(query);
+        query.exec = async (...args) => {
+          await replaceRow(crew);
+          return exec(...args);
+        };
+        return query;
+      });
+      let res;
+      try {
+        res = await report(claude, pod, tree(['src/old-row.ts']));
+      } finally {
+        jest.restoreAllMocks();
+      }
+
+      expect(armed).toBe(false);
+      expect(res.body).toEqual({ recorded: false });
+      expect((await workOf(bob, pod, claude)).paths).toEqual(['src/new-row.ts']);
+    });
+
+    test('a delayed report from a deleted row never replaces the record of the row made after it', async () => {
+      const crew = await team();
+      const { alice, bob, claude, pod } = crew;
+      // The old row's revision is past the new row's.
+      await share(alice, claude, pod, 'branch');
+      await share(alice, claude, pod, 'files');
+      const real = agentWorkState.workSharingForReport;
+      let calls = 0;
+      jest.spyOn(agentWorkState, 'workSharingForReport').mockImplementation(async (...args) => {
+        calls += 1;
+        const read = await real(...args);
+        if (calls === 1) await replaceRow(crew);
+        return read;
+      });
+      let res;
+      try {
+        res = await report(claude, pod, tree(['src/old-row.ts']));
+      } finally {
+        jest.restoreAllMocks();
+      }
+
+      expect(res.body).toEqual({ recorded: false });
+      expect((await workOf(bob, pod, claude)).paths).toEqual(['src/new-row.ts']);
+      // A no-repo report from the old row clears nothing either.
+      calls = 0;
+      jest.spyOn(agentWorkState, 'workSharingForReport').mockImplementation(async (...args) => {
+        calls += 1;
+        const read = await real(...args);
+        if (calls === 1) {
+          const { _id } = await AgentInstallation.findOne({ podId: pod._id }).lean();
+          await AgentInstallation.deleteOne({ _id });
+          await install(claude, pod);
+          await share(alice, claude, pod, 'files');
+          await report(claude, pod, tree(['src/third-row.ts']));
+        }
+        return read;
+      });
+      try {
+        await report(claude, pod, null);
+      } finally {
+        jest.restoreAllMocks();
+      }
+      expect((await workOf(bob, pod, claude)).paths).toEqual(['src/third-row.ts']);
     });
 
     test('an off cleanup removes the record written under the consent it replaced', async () => {

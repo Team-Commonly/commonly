@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import AgentRuntimeObservation, { SPAWN_FAILURE_REASONS } from '../models/AgentRuntimeObservation';
 import { machineRunnerContext } from './agentProviderKey';
 import { normalizeWorkReport, workSharingForReport } from './agentWorkState';
+import { AgentInstallation } from '../models/AgentRegistry';
 
 import { WALKED_HARNESSES } from './runtimeInventory';
 const scalar = (value: unknown, max = 256): value is string => typeof value === 'string'
@@ -73,6 +74,12 @@ export const recordRuntimeObservation = async (req: Request, res: Response): Pro
  * consent write takes by $inc, so no clock decides it), and that report
  * answers `recorded: false`. The same consent always replaces: the later
  * report wins, and so does a report for another pod.
+ *
+ * A stored record for this pod from another installation row is replaced only
+ * once that row's consent no longer stands. That is for good: a grant never
+ * comes back, and a pod holds one row per agent. While it stands, that row is
+ * the one now installed, so this report's row was replaced and the report is
+ * refused.
  */
 const recordWorkReport = async (
   res: Response, agentUserId: unknown, machineId: unknown, body: Record<string, any>, now: Date,
@@ -86,37 +93,79 @@ const recordWorkReport = async (
   const podId = new mongoose.Types.ObjectId(String(body.podId));
   const installationId = new mongoose.Types.ObjectId(consent.installationId);
   const { revision } = consent;
-  // The stored record is from this installation (so this pod), under another
-  // consent with a higher revision than the one this report read. Evaluated
-  // inside the write, so nothing lands in between. A record for another pod,
-  // or from before revisions, is always replaced (the latest report wins,
-  // ADR-038 §7).
-  const newerStored = {
-    $and: [
-      { $eq: ['$work.installationId', installationId] },
-      { $ne: [{ $ifNull: ['$work.grantId', null] }, grantId] },
-      { $gt: [{ $ifNull: ['$work.revision', 0] }, revision] },
-    ],
+  type Work = {
+    podId?: unknown; installationId?: unknown; grantId?: unknown; revision?: unknown; writeId?: unknown;
   };
-  type Stored = { work?: { installationId?: unknown; grantId?: unknown; revision?: unknown } } | null;
-  const keptNewer = (before: Stored) => Boolean(before?.work)
-    && String(before!.work!.installationId) === String(installationId)
-    && String(before!.work!.grantId ?? '') !== String(grantId ?? '')
-    && (Number(before!.work!.revision) || 0) > revision;
+  type Stored = { work?: Work } | null;
+  // The stored record is from this installation (so this pod), under another
+  // consent with a higher revision than the one this report read. A record
+  // for another pod, or from before revisions, is replaced (the latest report
+  // wins, ADR-038 §7).
+  const sameRowNewer = (work: Work) => String(work.installationId) === String(installationId)
+    && String(work.grantId ?? '') !== String(grantId ?? '')
+    && (Number(work.revision) || 0) > revision;
+  const otherRow = (work: Work) => String(work.podId) === String(podId)
+    && Boolean(work.installationId) && String(work.installationId) !== String(installationId);
   // A pipeline update stores its values as given, so every value from the
   // report goes in through $literal and a string can't be read as a field.
-  const write = (work: unknown) => AgentRuntimeObservation.findOneAndUpdate(filter, [{
+  const write = (work: unknown, replaceable: unknown) => AgentRuntimeObservation.findOneAndUpdate(filter, [{
     $set: {
       machineId: { $literal: machineId },
       lastSeenAt: now,
       connectedAt: { $ifNull: ['$connectedAt', now] },
       // A pipeline write applies no schema defaults or createdAt on insert.
       createdAt: { $ifNull: ['$createdAt', now] },
-      work: { $cond: [newerStored, '$work', work] },
+      // Evaluated inside the write, so nothing lands in between: it keeps a
+      // newer record of this row, and any record of another row in this pod
+      // except the one found below to be from a consent that no longer stands.
+      work: {
+        $cond: [{
+          $or: [
+            {
+              $and: [
+                { $eq: ['$work.installationId', installationId] },
+                { $ne: [{ $ifNull: ['$work.grantId', null] }, grantId] },
+                { $gt: [{ $ifNull: ['$work.revision', 0] }, revision] },
+              ],
+            },
+            {
+              $and: [
+                { $eq: ['$work.podId', podId] },
+                { $ne: [{ $ifNull: ['$work.installationId', null] }, null] },
+                { $ne: ['$work.installationId', installationId] },
+                { $ne: [{ $ifNull: ['$work.writeId', null] }, { $literal: replaceable }] },
+              ],
+            },
+          ],
+        }, '$work', work],
+      },
     },
   }], { upsert: true, new: false, projection: { work: 1 } }).lean() as Promise<Stored>;
+  // True when the write landed. A record of another row in this pod that
+  // landed after the look below is looked at again.
+  const land = async (work: unknown): Promise<boolean> => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const stored = (await AgentRuntimeObservation.findOne(filter).select('work').lean() as Stored)?.work;
+      let replaceable: unknown = null;
+      if (stored && otherRow(stored)) {
+        // eslint-disable-next-line no-await-in-loop
+        const stands = await AgentInstallation.exists({
+          _id: stored.installationId, status: 'active', 'workSharing.grantId': stored.grantId ?? null,
+        });
+        if (stands) return false;
+        replaceable = stored.writeId ?? null;
+      }
+      // eslint-disable-next-line no-await-in-loop
+      const kept = (await write(work, replaceable))?.work;
+      if (!kept) return true;
+      if (sameRowNewer(kept)) return false;
+      if (!otherRow(kept) || String(kept.writeId ?? '') === String(replaceable ?? '')) return true;
+    }
+    return false;
+  };
   if (!report) {
-    await write('$$REMOVE');
+    await land('$$REMOVE');
     return body.work === null ? res.json({ recorded: true }) : res.status(400).json({ code: 'invalid_work_report' });
   }
   const { paths, pathsTruncated, ...rest } = report;
@@ -132,7 +181,7 @@ const recordWorkReport = async (
     revision,
     writeId,
   }).filter(([, value]) => value !== undefined));
-  if (keptNewer(await write({ $literal: record }))) return res.json({ recorded: false });
+  if (!await land({ $literal: record })) return res.json({ recorded: false });
   const after = await workSharingForReport(body.agentName, instanceId, body.podId);
   if (!after || after.grantId !== consent.grantId) {
     // Only this write's record: a newer report's may have replaced it since.
