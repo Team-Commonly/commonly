@@ -2702,7 +2702,7 @@ describe('performRun', () => {
     expect(prompt).toContain('- "PR contents": "did not open the PRs"');
     expect(prompt).toContain('"Three lines, nothing invented."');
     expect(prompt).toContain('commonly_get_messages');
-    // A public seat isn't offered commonly_get_hand_back (public-withheld-tools.js).
+    // The frame carries the record's fields, so it sends the agent to no read.
     expect(prompt).not.toContain('commonly_get_hand_back');
     expect(onError).not.toHaveBeenCalledWith(expect.objectContaining({ code: 'agent_event_skipped_no_prompt' }));
     expect(mockPost).toHaveBeenCalledWith(

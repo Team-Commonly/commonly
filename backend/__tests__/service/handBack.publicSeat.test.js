@@ -1,0 +1,193 @@
+/**
+ * F731: public seats are offered the hand-back tools (ADR-037), with the
+ * server's reviewer rule as the guard. This runs the loop on the credential a
+ * public seat's turn really carries: a child minted with `publicSeat: true`
+ * for a turn a stranger woke (scopes spawn + public-seat, not owner-woken).
+ *
+ * alice installed claude; carol (a stranger to claude) asked it; bob is the
+ * other person in the pod. The plan and the result reach bob, and never alice:
+ * she can't be named, gets no Needs-you row or email, and can't rule.
+ *
+ * Real Mongo, the real runtime, spawn-credential, hand-back and activity
+ * routes and middleware; the hand_backs table is the shipped migration on
+ * pg-mem, and only the message store's edges are stubbed.
+ */
+jest.mock('../../config/db-pg', () => {
+  // eslint-disable-next-line global-require
+  const { newDb } = require('pg-mem');
+  const { Pool } = newDb().adapters.createPg();
+  return { pool: new Pool() };
+});
+// Plain functions, not jest.fn(): the config's restoreMocks resets mocks before each test.
+const mockEmails = [];
+jest.mock('../../services/needsYouEmailService', () => ({
+  sendNeedsYouEmail: async (item) => { mockEmails.push(String(item.recipientUserId)); },
+}));
+jest.mock('../../services/messageAgentDeliveryService', () => ({
+  deliverMessageToAgents: async () => ({}),
+}));
+jest.mock('../../config/socket', () => ({ getIO: () => null }));
+
+const fs = require('fs');
+const path = require('path');
+const express = require('express');
+const request = require('supertest');
+const jwt = require('jsonwebtoken');
+const { pool } = require('../../config/db-pg');
+const User = require('../../models/User');
+const Pod = require('../../models/Pod');
+const DecisionRequest = require('../../models/DecisionRequest');
+const AttentionItem = require('../../models/AttentionItem');
+const AgentEvent = require('../../models/AgentEvent');
+const AgentCredential = require('../../models/AgentCredential').default || require('../../models/AgentCredential');
+const { AgentInstallation } = require('../../models/AgentRegistry');
+const AgentMessageService = require('../../services/agentMessageService');
+const PGMessage = require('../../models/pg/Message');
+const PGPod = require('../../models/pg/Pod');
+const repo = require('../../repositories/handBackRepository');
+const { hash } = require('../../utils/secret');
+const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
+
+const MIGRATION = fs.readFileSync(path.join(__dirname, '../../config/migrations/0029_hand_backs.sql'), 'utf8');
+const SEAT_TOKEN = `cm_agent_f731seat${'f'.repeat(50)}`;
+
+describe("a public seat's hand-back reaches a reviewer who isn't the owner (F731)", () => {
+  let app;
+  let messageSeq = 8000;
+  let alice;
+  let bob;
+  let carol;
+  let claude;
+  let pod;
+
+  beforeAll(async () => {
+    await setupMongoDb();
+    await pool.query(MIGRATION);
+    app = express();
+    app.use(express.json());
+    app.use('/api/agents/runtime/spawn-credentials', require('../../routes/spawnCredentials'));
+    app.use('/api/agents/runtime', require('../../routes/agentsRuntime'));
+    app.use('/api/activity', require('../../routes/activity'));
+    app.use('/api/pods', require('../../routes/handBacks').podHandBacksRouter);
+    app.use('/api/hand-backs', require('../../routes/handBacks'));
+    require('../../services/handBackService').registerHandBackSubject();
+  });
+  afterAll(async () => { await closeMongoDb(); });
+  beforeEach(async () => {
+    mockEmails.length = 0;
+    jest.spyOn(AgentMessageService, 'postMessage').mockImplementation(async () => {
+      messageSeq += 1;
+      return { success: true, message: { _id: String(messageSeq) } };
+    });
+    jest.spyOn(PGPod, 'findById').mockImplementation(async (id) => ({ id }));
+    jest.spyOn(PGMessage, 'create').mockImplementation(async (podId, userId, content) => {
+      messageSeq += 1;
+      return { id: messageSeq, content };
+    });
+    jest.spyOn(PGMessage, 'findById').mockImplementation(async (id) => ({ id, content: 'ruling' }));
+
+    const person = (name) => User.create({ username: `f731-${name}`, email: `${name}@f731.test`, password: 'unused' });
+    alice = await person('alice');
+    bob = await person('bob');
+    carol = await person('carol');
+    claude = await User.create({
+      username: 'f731-claude', email: 'claude@f731.test', password: 'unused', isBot: true,
+      botMetadata: { agentName: 'claude', instanceId: 'default', ownerUserId: String(alice._id) },
+      agentRuntimeTokens: [{ tokenHash: hash(SEAT_TOKEN), label: 'seat', createdAt: new Date() }],
+    });
+    pod = await Pod.create({
+      name: 'Public seat team', type: 'team', createdBy: alice._id,
+      members: [alice._id, bob._id, carol._id, claude._id],
+    });
+    await AgentInstallation.create({
+      agentName: 'claude', instanceId: 'default', podId: pod._id, installedBy: alice._id,
+      version: '1.0.0', status: 'active',
+    });
+  });
+  afterEach(async () => {
+    await clearMongoDb();
+    await pool.query('DELETE FROM hand_backs');
+  });
+
+  const jwtFor = (user) => jwt.sign({ id: String(user._id) }, process.env.JWT_SECRET);
+  const choose = (user, decisionId, body) => request(app).post(`/api/activity/decisions/${decisionId}/choose`)
+    .set('Authorization', `Bearer ${jwtFor(user)}`).send(body);
+  const rowsFor = async (decisionId) => (await AttentionItem.find({
+    'source.type': 'decision_request', 'source.id': String(decisionId),
+  }).lean()).map((row) => String(row.recipientUserId));
+
+  /** carol's message wakes claude, and the wrapper mints the turn's child as a public seat. */
+  const strangerTurn = async (messageId) => {
+    const event = await AgentEvent.create({
+      agentName: 'claude', instanceId: 'default', podId: pod._id, type: 'chat.mention', status: 'delivered',
+      payload: {
+        messageId, userId: String(carol._id), username: carol.username, content: '@claude fix the login flake',
+      },
+    });
+    const minted = await request(app).post('/api/agents/runtime/spawn-credentials')
+      .set('Authorization', `Bearer ${SEAT_TOKEN}`)
+      .send({ spawnId: `claude:${messageId}`, publicSeat: true, eventIds: [String(event._id)] });
+    expect(minted.status).toBe(201);
+    expect(minted.body.ownerWoken).toBe(false);
+    expect((await AgentCredential.findById(minted.body.credentialId).lean()).scopes).toEqual(['spawn', 'public-seat']);
+    return minted.body.token;
+  };
+  const sendPlan = (token, messageId, reviewer) => request(app).post(`/api/agents/runtime/pods/${pod._id}/hand-backs`)
+    .set('Authorization', `Bearer ${token}`)
+    .send({
+      reviewerUserId: String(reviewer._id),
+      asked: { text: 'Fix the flaky login test', sourceMessageId: messageId },
+      plan: 'Pin the clock in the login spec.',
+    });
+
+  test('the owner and the stranger who asked are refused as reviewer, and nothing is posted', async () => {
+    const token = await strangerTurn('9101');
+    const asOwner = await sendPlan(token, '9101', alice);
+    expect(asOwner.status).toBe(400);
+    expect(asOwner.body).toMatchObject({ code: 'reviewer_ineligible', reason: 'is_owner' });
+    const asAsker = await sendPlan(token, '9101', carol);
+    expect(asAsker.status).toBe(400);
+    expect(asAsker.body).toMatchObject({ code: 'reviewer_ineligible', reason: 'is_requester' });
+
+    expect(await DecisionRequest.countDocuments()).toBe(0);
+    expect((await pool.query('SELECT id FROM hand_backs')).rows).toEqual([]);
+    expect(AgentMessageService.postMessage).not.toHaveBeenCalled();
+  });
+
+  test('plan and result go to bob only: alice gets no row, no email and no ruling', async () => {
+    const token = await strangerTurn('9102');
+    const sent = await sendPlan(token, '9102', bob);
+    expect(sent.status).toBe(201);
+    const { id, decisionId: planCard } = sent.body.handBack;
+    expect(await repo.findById(id)).toMatchObject({
+      reviewerUserId: String(bob._id), asked: { requesterUserId: String(carol._id), provenance: 'message' },
+    });
+    expect((await DecisionRequest.findById(planCard).lean()).deciders.map((d) => String(d.userId)))
+      .toEqual([String(bob._id)]);
+    expect(await rowsFor(planCard)).toEqual([String(bob._id)]);
+    expect(mockEmails).not.toContain(String(alice._id));
+
+    const ownerRules = await choose(alice, planCard, { value: 'Accept', reason: 'looks fine' });
+    expect(ownerRules.status).toBe(403);
+    expect((await DecisionRequest.findById(planCard).lean()).status).toBe('pending');
+    expect((await choose(bob, planCard, { value: 'Accept', reason: 'pinning the clock is right' })).status).toBe(200);
+
+    // A later public turn, on its own child, hands the result back.
+    const later = await strangerTurn('9103');
+    const handed = await request(app).post(`/api/agents/runtime/hand-backs/${id}/hand-back`)
+      .set('Authorization', `Bearer ${later}`)
+      .send({
+        changed: [{ kind: 'pr', ref: 'https://example.com/pr/1', note: 'clock pinned' }],
+        checked: [{ what: 'login spec', how: 'ran it 50 times' }],
+        unverified: [],
+      });
+    expect(handed.status).toBe(200);
+    const resultCard = await DecisionRequest.findOne({ 'subject.id': id, 'subject.stage': 'result' }).lean();
+    expect(resultCard.deciders.map((d) => String(d.userId))).toEqual([String(bob._id)]);
+    expect(await rowsFor(resultCard._id)).toEqual([String(bob._id)]);
+    expect((await choose(alice, resultCard._id, { value: 'Accept', reason: 'ship it' })).status).toBe(403);
+    expect((await choose(bob, resultCard._id, { value: 'Accept', reason: 'checked the spec' })).status).toBe(200);
+    expect((await repo.findById(id)).status).toBe('accepted');
+    expect(mockEmails).not.toContain(String(alice._id));
+  });
+});

@@ -2310,8 +2310,8 @@ const extractPrompt = (event) => {
         ...(reasonCut ? ['(The reason was cut short; it ends in …)'] : []),
       ] : []),
       '',
-      // No commonly_get_hand_back here: a public seat isn't offered it, and
-      // the frame already carries the record's five fields.
+      // No commonly_get_hand_back cue here: the frame already carries the
+      // record's five fields.
       'Read what it changed before you act: a message ref is a message in this pod (commonly_get_messages). '
         + 'Do your part of the work and post the result in the pod. If nothing is needed from you, return NO_REPLY.',
     ].join('\n');

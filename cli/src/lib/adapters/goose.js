@@ -80,6 +80,9 @@ export const PUBLIC_GOOSE_TOOLS = Object.freeze([
   'commonly_list_pods', 'commonly_read_agent_memory',
   'commonly_dm_agent', 'commonly_ask_agent', 'commonly_request_decision',
   'commonly_respond_to_ask', 'commonly_react_to_message',
+  // F731: the hand-back flow (ADR-037), guarded by the server's reviewer rule.
+  'commonly_send_plan', 'commonly_hand_back', 'commonly_get_hand_back',
+  'commonly_withdraw_hand_back',
 ]);
 
 const publicGooseTools = (ctx) => (ctx?.ownerWoken === true
