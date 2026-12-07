@@ -3,6 +3,12 @@
 // credential's machineId AND the owner's installation set, and the runtime
 // mint requires the D3 binding, carries daemon lineage, and rotates totally
 // (ledger + both legacy stores) or not at all.
+const { execFile } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { promisify } = require('util');
+const { pathToFileURL } = require('url');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const mongoose = require('mongoose');
 const request = require('supertest');
@@ -440,6 +446,86 @@ describe('a move that keeps its adapter (F706)', () => {
     expect((await requestMove('codex', null)).status).toBe(200);
     expect(await directive()).toBeNull();
   });
+
+  // The whole move, end to end: the real binding request, the real /assigned
+  // body, then that body through the daemon's own supervisor and adapter
+  // resolver (CLI code, run in a child node). Faked: the machine's installed
+  // CLIs (claude only), the seat's process, and the daemon's own adopt and
+  // mint calls, which go through routes the tests above cover.
+  const startSeatsFrom = async (body) => {
+    const cli = path.resolve(__dirname, '../../../../cli/src');
+    const url = (file) => JSON.stringify(pathToFileURL(path.join(cli, file)).href);
+    const script = `
+      import { EventEmitter } from 'node:events';
+      import { createDaemonSupervisor } from ${url('lib/daemon-supervisor.js')};
+      import { resolveAdapterForRuntime } from ${url('commands/daemon.js')};
+      const body = JSON.parse(process.env.TEST_ASSIGNED);
+      const claudeOnly = { detect: async () => ({ path: '/claude' }) };
+      const onlyClaude = { getAdapter: (name) => (name === 'claude' ? claudeOnly : null) };
+      const tokens = {}; const saved = []; const spawned = []; const posts = []; const logs = [];
+      const supervisor = createDaemonSupervisor({
+        record: { machineDbId: '507f1f77bcf86cd799439011', machineId: 'machine-a', machineName: 'Mac A',
+          instanceUrl: 'http://127.0.0.1:9', daemonToken: 'cm_daemon_test' },
+        client: {
+          get: async () => body,
+          post: async (route) => {
+            posts.push(route);
+            return route.endsWith('/runtime-token') ? { token: 'cm_agent_test' } : { ok: true };
+          },
+        },
+        spawnChild: (name) => {
+          spawned.push(name);
+          const child = new EventEmitter();
+          child.kill = () => {};
+          return child;
+        },
+        loadToken: (name) => tokens[name] || null,
+        saveToken: (name, rec) => { tokens[name] = rec; saved.push({ name, adapter: rec.adapter }); },
+        resolveAdapter: (runtime) => resolveAdapterForRuntime(runtime, onlyClaude),
+        persistState: () => {},
+        log: (line) => logs.push(String(line).replace(/cm_[A-Za-z0-9_]+/g, '<r>')),
+        setTimeoutFn: () => 0,
+        clearTimeoutFn: () => {},
+      });
+      await supervisor.tick();
+      const states = supervisor.agentStates().map(({ adapter, state }) => ({ adapter, state }));
+      console.log(JSON.stringify({ saved, spawned, posts, states, logs }));`;
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'f706-daemon-'));
+    try {
+      const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script], {
+        env: { ...process.env, HOME: home, TEST_ASSIGNED: JSON.stringify(body) }, timeout: 60000,
+      });
+      return JSON.parse(stdout.trim().split('\n').pop());
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  };
+
+  it('a seat saved as claude-code, moved here, starts on claude: binding request to spawn', async () => {
+    // The shared install's environment is built for the projection tests
+    // above, and the daemon refuses its two-transport MCP entry. A BYO Claude
+    // seat saves a model and an effort.
+    await AgentInstallation.updateOne(
+      { agentName: 'wren-test', podId: pod._id },
+      { $set: { 'config.environment': { version: 1, model: 'sonnet', effort: 'high' } } },
+    );
+    await setRuntime({ runtimeType: 'wrapper', adapter: 'claude-code' });
+    expect((await requestMove('claude')).status).toBe(200);
+    const served = await assigned(DAEMON_A);
+    expect(served.status).toBe(200);
+    expect(served.body.agents).toEqual([expect.objectContaining({
+      agentName: 'wren-test', state: 'requested', runtime: expect.objectContaining({ adapter: 'claude-code' }),
+    })]);
+
+    const started = await startSeatsFrom(served.body);
+    expect(started.posts).toEqual(
+      expect.arrayContaining(['/api/agent-binding/adopt', '/api/agent-binding/runtime-token']),
+    );
+    expect(started.saved).toEqual([{ name: 'wren-test', adapter: 'claude' }]);
+    expect(started.spawned).toEqual(['wren-test']);
+    expect(started.states).toEqual([{ adapter: 'claude', state: 'running' }]);
+    expect(started.logs.join('\n')).not.toMatch(/refus/i);
+  }, 90000);
 });
 
 describe('owner-requested reconnect', () => {
