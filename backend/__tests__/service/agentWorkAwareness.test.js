@@ -1378,6 +1378,62 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect([gate?.installationId, gate?.mode]).toEqual([String(legacyId), 'files']);
       expect([...(await projectWorkSharing(alice._id)).values()]).toEqual([{ [String(pod._id)]: 'files' }]);
     });
+
+    // The pod's read follows the same row: a record written under a newer
+    // duplicate's grant stops showing once an older row without consent is
+    // active, since the owner then sees Off (CodeRabbit on #4468).
+    test('a record written under a newer duplicate\'s grant shows only while that row decides', async () => {
+      const { alice, bob, claude, pod } = await team();
+      const legacyId = mongoose.Types.ObjectId.createFromTime(Math.floor(Date.now() / 1000) - 3600);
+      await AgentInstallation.collection.insertOne({
+        _id: legacyId, agentName: claude.name, instanceId: 'Default', podId: pod._id, installedBy: alice._id,
+        version: '1.0.0', status: 'paused', config: { runtime: { runtimeType: 'wrapper', adapter: 'claude' } },
+      });
+      expect((await share(alice, claude, pod, 'files')).status).toBe(200);
+      expect((await report(claude, pod, tree())).status).toBe(200);
+      expect(await workOf(bob, pod, claude)).toMatchObject({ paths: ['src/auth.ts', 'src/login.ts'] });
+
+      await AgentInstallation.collection.updateOne({ _id: legacyId }, { $set: { status: 'active' } });
+      const shown = (await sharing(alice, claude)).body.pods.find((row) => row.podId === String(pod._id));
+      expect(shown.mode).toBe('off');
+      const res = await states(bob, pod);
+      expect(res.status).toBe(200);
+      const rows = res.body.agents.filter((row) => row.agentName === claude.name);
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.map((row) => row.work)).toEqual(rows.map(() => undefined));
+      expect(JSON.stringify(res.body)).not.toContain('src/auth.ts');
+    });
+
+    // The pod's agents are read before the records, so an older row that
+    // turns active between the two is caught only by the second read.
+    test('an older row that turns active after the pod\'s agents were read still decides', async () => {
+      const { alice, bob, claude, pod } = await team();
+      const legacyId = mongoose.Types.ObjectId.createFromTime(Math.floor(Date.now() / 1000) - 3600);
+      await AgentInstallation.collection.insertOne({
+        _id: legacyId, agentName: claude.name, instanceId: 'Default', podId: pod._id, installedBy: alice._id,
+        version: '1.0.0', status: 'paused', config: { runtime: { runtimeType: 'wrapper', adapter: 'claude' } },
+      });
+      expect((await share(alice, claude, pod, 'files')).status).toBe(200);
+      expect((await report(claude, pod, tree())).status).toBe(200);
+      const readEarlier = await AgentInstallation.find({ podId: pod._id, status: 'active' }).lean();
+      expect(readEarlier.map(({ _id }) => String(_id))).not.toContain(String(legacyId));
+      const bot = await User.findById(claude.bot._id).lean();
+      const podRow = await Pod.findById(pod._id).lean();
+      const attach = async () => {
+        const rows = readEarlier.map(() => ({}));
+        await agentWorkState.attachWorkRecords({
+          pod: podRow,
+          podId: String(pod._id),
+          callerId: String(bob._id),
+          candidates: readEarlier.map((installation, index) => ({ installation, row: rows[index], bot })),
+        });
+        return rows.map((row) => row.work);
+      };
+      expect((await attach())[0]).toMatchObject({ paths: ['src/auth.ts', 'src/login.ts'] });
+
+      await AgentInstallation.collection.updateOne({ _id: legacyId }, { $set: { status: 'active' } });
+      expect(await attach()).toEqual([undefined]);
+    });
   });
 
   // The agent can be installed in a pod its owner isn't in: someone else's

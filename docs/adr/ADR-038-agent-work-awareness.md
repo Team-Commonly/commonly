@@ -280,6 +280,13 @@ The read hides such a record, and the next report replaces it.
 Nothing waits for a report; after narrowing, the branch shows again with the agent's next report. The read also checks the current mode, so a
 record shows no paths under `branch` even with the same grant.
 
+**One row decides.** Older data can hold two active rows for one agent in a pod (an instance id that
+differs only in case). The oldest active row (`OLDEST_FIRST`) holds the agent's consent there, and
+every surface reads that row: the owner's list and save, the report gate, the modes the daemon reads,
+and the pod's read of records. A newer duplicate's mode is listed as not in force and never counts:
+the read takes its second consent read from the deciding row, so a record written under a newer
+row's grant stops showing once an older row is active again.
+
 **Read.** `agent-states` includes `work` only when all of these hold:
 - the pod is the record's `podId`;
 - the mode is on now, and the pod is still confirmed private and not a DM;

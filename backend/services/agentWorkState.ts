@@ -215,6 +215,35 @@ export const workSharingForReport = async (
   };
 };
 
+type IdentityRow = { _id?: unknown; agentName?: unknown; instanceId?: unknown; podId?: unknown };
+type DecidingRow = { _id: unknown; agentName: string; instanceId?: string; podId: unknown; workSharing?: ConsentRow };
+
+// One agent in one pod: its name, its instance (a missing one is `default`),
+// and the pod.
+const decidingKey = (row: IdentityRow, podId: unknown = row.podId): string => (
+  `${seatEnvironmentKey(row.agentName, row.instanceId)}\0${String(podId)}`
+);
+
+/**
+ * The oldest active row for each of these agents in each of these pods, by
+ * decidingKey. Its consent is the agent's in that pod (OLDEST_FIRST): the
+ * owner's list and save, the report gate, the mode list the daemon reads and
+ * the pod's read of work records all follow it, so a mode left on a newer
+ * duplicate never counts.
+ */
+const decidingRows = async (rows: IdentityRow[], podIds: unknown[]): Promise<Map<string, DecidingRow>> => {
+  const decides = new Map<string, DecidingRow>();
+  if (!rows.length || !podIds.length) return decides;
+  (await AgentInstallation.find({
+    agentName: { $in: [...new Set(rows.map(({ agentName }) => String(agentName || '')))] },
+    podId: { $in: podIds },
+    status: 'active',
+  }).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST).select('agentName instanceId podId workSharing')
+    .lean() as DecidingRow[])
+    .forEach((row) => { if (!decides.has(decidingKey(row))) decides.set(decidingKey(row), row); });
+  return decides;
+};
+
 type ShownRecord = Record<string, unknown> & { repo: string | null; paths?: string[] };
 type WorkCandidate = {
   installation: {
@@ -242,6 +271,11 @@ type WorkCandidate = {
  * the caller's installation read and the record read may not have cleaned up
  * yet, so a record shows only when the consent it was written under is still
  * the one standing at the second read.
+ *
+ * The second read takes the consent of the row that decides the agent's
+ * consent in the pod: its oldest active row (decidingRows), not the row the
+ * caller listed. A newer duplicate's grant shows nothing, as the owner's list
+ * shows that duplicate's mode as not in force.
  */
 export const attachWorkRecords = async ({ pod, podId, callerId, candidates }: {
   pod: PodPrivacy & { members?: unknown[] };
@@ -250,6 +284,7 @@ export const attachWorkRecords = async ({ pod, podId, callerId, candidates }: {
   candidates: WorkCandidate[];
 }): Promise<void> => {
   if (!podCarriesWork(pod) || !(pod.members || []).some((member) => String(member) === callerId)) return;
+  if (!mongoose.Types.ObjectId.isValid(String(podId))) return;
   const consenting = candidates.filter(({ installation, bot }) => (
     consentStands(installation.workSharing, pod) && bot?._id
   ));
@@ -265,14 +300,10 @@ export const attachWorkRecords = async ({ pod, podId, callerId, candidates }: {
   const observations = await AgentRuntimeObservation.find({ agentUserId: { $in: sharing.map(({ bot }) => bot!._id) } })
     .select('agentUserId machineId work').lean() as Array<{ agentUserId: unknown; machineId?: string; work?: any }>;
   const byAgent = new Map(observations.map((observation) => [String(observation.agentUserId), observation]));
-  const fresh = new Map((await AgentInstallation.find({
-    _id: { $in: sharing.map(({ installation }) => installation._id).filter(Boolean) }, status: 'active',
-  }).select('workSharing').lean() as Array<{ _id: unknown; workSharing?: ConsentRow }>)
-    .map((row) => [String(row._id), row.workSharing]));
+  const decidesNow = await decidingRows(sharing.map(({ installation }) => installation), [String(podId)]);
   // Read again after the reads above, since any of these can change while
   // they run: the viewer or the giver can leave, the pod can open up, and
   // someone else can install the agent (which pauses its consent).
-  if (!mongoose.Types.ObjectId.isValid(String(podId))) return;
   const finalMemo = new Map<string, Promise<boolean>>();
   const [podNow, ownedNow] = await Promise.all([
     Pod.findById(new mongoose.Types.ObjectId(String(podId)))
@@ -293,8 +324,11 @@ export const attachWorkRecords = async ({ pod, podId, callerId, candidates }: {
     const work = observation?.work;
     if (!work || String(work.podId) !== String(podId)) return;
     // The grant names the mode and its giver, so the same grant at both reads
-    // means the ownership check above still holds.
-    const standing = fresh.get(String(candidate.installation._id));
+    // means the ownership check above still holds. The second read is the
+    // consent of the row that decides now, so a grant on a newer duplicate,
+    // or on a row an older one has overtaken since the first read, never
+    // matches it.
+    const standing = decidesNow.get(decidingKey(candidate.installation, podId))?.workSharing;
     const grantNow = standing?.grantId;
     if (!consentStands(standing, podNow) || !grantNow
       || String(grantNow) !== String(candidate.installation.workSharing?.grantId)) return;
@@ -379,18 +413,8 @@ export const projectWorkSharing = async (
   // A report is held to the oldest active row for the agent in the pod
   // (workSharingForReport), so a mode left on a newer duplicate is not passed
   // on: the daemon would run git for a pod whose owner sees it off.
-  const rowKey = (row: { agentName: unknown; instanceId?: unknown; podId: unknown }) => (
-    `${seatEnvironmentKey(row.agentName, row.instanceId)}\0${String(row.podId)}`
-  );
-  const decides = new Map<string, string>();
-  (await AgentInstallation.find({
-    agentName: { $in: [...new Set(installations.map(({ agentName }) => agentName))] },
-    podId: { $in: installations.map(({ podId }) => podId) },
-    status: 'active',
-  }).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST).select('agentName instanceId podId')
-    .lean() as Array<{ _id: unknown; agentName: string; instanceId?: string; podId: unknown }>)
-    .forEach((row) => { if (!decides.has(rowKey(row))) decides.set(rowKey(row), String(row._id)); });
-  const deciding = installations.filter((row) => decides.get(rowKey(row)) === String(row._id));
+  const decides = await decidingRows(installations, installations.map(({ podId }) => podId));
+  const deciding = installations.filter((row) => String(decides.get(decidingKey(row))?._id) === String(row._id));
   if (!deciding.length) return projected;
   const pods = await Pod.find({ _id: { $in: deciding.map(({ podId }) => podId) } })
     .select('type publicRead communityListed joinPolicy members').lean();
