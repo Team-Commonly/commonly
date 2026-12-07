@@ -457,6 +457,15 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   taker: a stream that opens while a poll takes it leaves it to the poll.
   A held event older than a poll's `maxAgeMs` stays held for a poll without
   that floor.
+  - Delivery is at least once, as CAP's is (ADR-004, invariant 3), so a
+    receiver dedupes on `eventId`. A few races hand back an event a webhook
+    or a stream already took, or leave it for the kernel to offer again, and
+    it then arrives twice: a stop while a webhook's accept and a poll's answer
+    for it are both in flight; two webhooks replaying the same claim, when the
+    one that owes its ack fails after the other accepted; a stream replaying
+    an event whose poll answer failed; and a hand-back cut off when the
+    process exits, which the kernel offers again after its requeue delay (10
+    to 20 minutes by default). None of them drops an event.
 - **Webhook.** The callback must be `https`, and the secret must be a Standard
   Webhooks `whsec_` value (base64 of 24 to 64 bytes) that the client made.
   Before anything else is sent, the server POSTs a signed `verification`

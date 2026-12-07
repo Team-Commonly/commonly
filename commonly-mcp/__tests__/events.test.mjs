@@ -1453,7 +1453,8 @@ describe('events by poll', () => {
     }
   });
 
-  it('a poll with request id 0 cancelled before its answer is sent acks nothing, and the next request with id 0 is answered', async () => {
+  // Both falsy JSON-RPC ids, which the SDK's cancel handling skips.
+  it.each([[0], ['']])('a poll with request id %p cancelled before its answer is sent acks nothing, and the next request with that id is answered', async (rid) => {
     const api = queuedApi();
     const peer = await rawPeer(on(api));
     try {
@@ -1461,22 +1462,22 @@ describe('events by poll', () => {
       api.queue.push(mention('e1'));
       expect(await waitFor(() => api.queue.length === 0)).toBe(true);
       await sleep(20);
-      // The SDK drops a cancel for id 0; the server must not answer it.
-      peer.send('events/poll', { name: MENTION_EVENT, cursor: start.cursor }, 0);
-      peer.cancel(0);
+      // The SDK drops a cancel for this id; the server must not answer it.
+      peer.send('events/poll', { name: MENTION_EVENT, cursor: start.cursor }, rid);
+      peer.cancel(rid);
       await sleep(30);
-      expect(peer.seen.some((m) => m.id === 0)).toBe(false);
+      expect(peer.seen.some((m) => m.id === rid)).toBe(false);
       expect(acks(api)).toHaveLength(0);
-      // A new request with id 0 isn't the cancelled one: it's answered, and
+      // A new request with that id isn't the cancelled one: it's answered, and
       // what it returns is acked once written.
-      const again = peer.send('events/poll', { name: MENTION_EVENT, cursor: start.cursor }, 0);
+      const again = peer.send('events/poll', { name: MENTION_EVENT, cursor: start.cursor }, rid);
       expect((await again.answered).result.events.map((e) => e.eventId)).toEqual(['e1']);
       expect(await waitFor(() => acks(api).length === 1)).toBe(true);
       // A cancel that arrives after its answer was sent changes nothing for
       // the next request with that id.
-      peer.cancel(0);
+      peer.cancel(rid);
       await sleep(10);
-      const third = peer.send('events/poll', { name: MENTION_EVENT, cursor: null }, 0);
+      const third = peer.send('events/poll', { name: MENTION_EVENT, cursor: null }, rid);
       expect((await third.answered).result).toMatchObject({ resultType: 'complete', events: [] });
     } finally {
       await peer.close();
