@@ -195,8 +195,9 @@ stops on its own after its current turn once the seat serves, and its line
 says to close the window. A seat that never serves leaves it running. On an
 older computer with the same `$HOME`, nothing stops it, and the two split the
 agent's messages until the person stops it. Under another `$HOME` the daemon
-rotates the key before the seat starts, so the run stops after three 401s
-whether or not the seat ever serves.
+usually rotates the key before the seat starts, so the run stops after three
+401s whether or not the seat ever serves. The bullet below says when it
+doesn't.
 
 The move binds the instance the page issued the key for. The page offers it
 only after the server has seen the listener check in as that name and
@@ -222,10 +223,16 @@ What happens to the terminal run depends on whether the daemon shares its
   line and stops after its current turn, the same way ctrl+c does. A mark
   for another server under the same record name (a name reused after
   `detach --force`) is ignored.
-- **Another `$HOME`.** The daemon has no record, so its mint rotates the key
-  before the seat starts. The terminal run's polls get 401s, and it stops
-  after three refusals, whether or not the seat ever serves. The person
-  doesn't need to stop it.
+- **Another `$HOME`.** When the daemon has no record for the agent and
+  instance there, its mint rotates the key before the seat starts. The
+  terminal run's polls get 401s, and it stops after three refusals, whether
+  or not the seat ever serves. The person doesn't need to stop it. Nothing
+  rotates in two cases, and the terminal run keeps its key and runs until the
+  person stops it:
+  - the daemon doesn't detect the requested harness on that computer, so it
+    mints nothing and starts no seat (`skipping token mint` in its log);
+  - that `$HOME` already holds a token record for the agent and instance, so
+    the daemon reuses it rather than minting.
 
 A seat the daemon started prints `run by the daemon on this computer, so it
 keeps running without a terminal` where a foreground run prints its

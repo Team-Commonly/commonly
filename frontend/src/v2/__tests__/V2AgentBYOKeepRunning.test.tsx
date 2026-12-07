@@ -576,6 +576,52 @@ describe('Keep an agent running on this computer', () => {
     }
   });
 
+  // The move button itself counts only computers that can take the key's
+  // instance (Opus gate on #4472): a persona's key with only an older computer
+  // on file offers no move, rather than a move whose picker comes up empty.
+  test('on a persona\'s reconnect link, an older computer alone brings no move', async () => {
+    jest.useFakeTimers();
+    setUserAgent(MAC);
+    const listOk = axios.get.getMockImplementation();
+    axios.get.mockImplementation((url) => {
+      if (url === '/api/pods') {
+        return Promise.resolve({ data: [{ _id: 'a1', name: 'Workspace', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } }] });
+      }
+      if (url === '/api/registry/pods/a1/agents') {
+        return Promise.resolve({ data: { agents: [{ name: 'sam-claude', instanceId: 'scout', installedBy: 'u1',
+          runtime: { runtimeType: 'webhook' }, connection: { state: 'revoked', lastSeenAt: null } }] } });
+      }
+      if (url === '/api/users/me/agent-connection' && connected) {
+        return Promise.resolve({ data: {
+          issued: true, connected: true, lastUsedAt: new Date(Date.now() + 1000).toISOString(),
+          connectedAgent: { agentName: 'sam-claude', instanceId: 'scout', podId: 'a1' },
+        } });
+      }
+      return listOk(url);
+    });
+    axios.post.mockResolvedValue({ data: { token: 'cm_agent_test_token' } });
+    const path = '/v2/agents/byo?pod=a1&name=sam-claude&persona=scout&instanceId=scout&reconnect=1';
+    window.history.pushState({}, '', path);
+    try {
+      render(
+        <AuthContext.Provider value={authValue}>
+          <MemoryRouter initialEntries={[path]}><V2AgentBYO /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Reconnect' }, { timeout: 5000 }));
+      await screen.findByTestId('byo-listen');
+      await goGreen();
+      await act(async () => { fireEvent.click(within(screen.getByTestId('byo-keep-running')).getByRole('button', { name: 'Copy' })); });
+      await arrive([{ harness: 'claude', installed: true, version: '2.1', models: null, efforts: [], signedIn: true }],
+        { cliVersion: '0.1.300' });
+      expect(screen.queryByTestId('byo-keep-running')).toBeNull();
+      expect(screen.queryByTestId('byo-keep-running-added')).toBeNull();
+    } finally {
+      window.history.pushState({}, '', '/');
+      axios.post.mockReset();
+    }
+  });
+
   // A move left for another mode doesn't hand the link's name back: on the
   // machine form again it's a new agent under a free name, so the placement
   // can't bind the listening agent without the move's harness check

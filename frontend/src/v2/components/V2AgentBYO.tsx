@@ -789,11 +789,14 @@ const V2AgentBYO: React.FC = () => {
   // A move places the instance its key was issued for, which for a persona
   // (`scout`) isn't the default though `secondInstance` is null (CodeRabbit on
   // #4472). movingInstance is set in the same handler as movingAgent.
+  // A move always places, so the wrapper exemption never covers one, even
+  // when the roster reads its seat as a stale or revoked wrapper.
   const placedInstance = movingAgent ? movingInstance.current : secondInstance;
   const placesOtherInstance = Boolean(placedInstance) && placedInstance !== 'default';
+  const placesNothing = wrapperReconnect && !movingAgent;
   const placeableMachines = useMemo(
-    () => (placesOtherInstance && !wrapperReconnect ? machines.filter((m) => keepsInstanceKeys(m.cliVersion)) : machines),
-    [machines, placesOtherInstance, wrapperReconnect],
+    () => (placesOtherInstance && !placesNothing ? machines.filter((m) => keepsInstanceKeys(m.cliVersion)) : machines),
+    [machines, placesOtherInstance, placesNothing],
   );
   // Computers on file, none of which can take this instance yet: the page says
   // how to update one, in place of the line that adds a computer.
@@ -809,7 +812,7 @@ const V2AgentBYO: React.FC = () => {
   // waits on none, as before. A wrapper Reconnect places nothing, so it keeps
   // its machine mode.
   const modeUnavailable = (chosenMode === 'hosted' && !hostedOffered)
-    || (chosenMode === 'machine' && !wrapperReconnect && !machineOffered
+    || (chosenMode === 'machine' && !placesNothing && !machineOffered
       && (Boolean(secondInstance) || choicesKnown));
   const mode = modeUnavailable
     ? (choosingMode ? null : 'byo')
@@ -2243,7 +2246,13 @@ const V2AgentBYO: React.FC = () => {
   const [keepRunningSeen, setKeepRunningSeen] = useState(false);
   useEffect(() => { if (showKeepRunning) setKeepRunningSeen(true); }, [showKeepRunning]);
   useEffect(() => { if (!issued) setKeepRunningSeen(false); }, [issued]);
-  const placeAfterKeepRunning = keepRunningSeen && !showKeepRunning && machineOffered;
+  // The move places the issued key's instance, so it's offered only when a
+  // computer can take that instance: for one that isn't the default, a computer
+  // whose daemon keeps a key per instance. Read from the key, not the form,
+  // which hasn't been told about the move yet.
+  const moveInstance = issued?.instanceId || 'default';
+  const moveOffered = moveInstance === 'default' ? machines.length > 0 : machines.some((m) => keepsInstanceKeys(m.cliVersion));
+  const placeAfterKeepRunning = keepRunningSeen && !showKeepRunning && moveOffered;
   // F641: a computer revoked with a reason gets ITS line (its OS, its sandbox
   // choice), not this browser's; with no OS on record, the browser's.
   const revokedSetup = hasDaemonRevokedReasonText(selectedMachine?.revokedReason)
