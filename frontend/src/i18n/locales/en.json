@@ -1892,6 +1892,7 @@
         "comparedListed": "Only the listed files were compared, so there may be more overlap.",
         "alsoChanged": "{{agents}} changed this too",
         "alsoChangedQuiet": "another agent in this pod changed this too",
+        "overlapAloud": "Another agent in this pod changed some of these files too.",
         "markAloud": " ({{text}})",
         "listPair": "{{first}} and {{last}}",
         "listPairPhrase": "{{first}} and {{last}}",

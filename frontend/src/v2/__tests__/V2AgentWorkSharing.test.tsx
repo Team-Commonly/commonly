@@ -55,6 +55,7 @@ describe('where the agent is working, shared per pod', () => {
   it('turning it on asks first, naming the pod, its members and both warnings, then saves', async () => {
     renderSharing();
     const row = await rowFor('Launch');
+    expect(within(row).getByRole('radiogroup', { name: "What Launch sees of this agent's work" })).toBeInTheDocument();
     fireEvent.click(choice(row, 'Branch only'));
 
     const dialog = await screen.findByRole('alertdialog');

@@ -100,6 +100,9 @@ describe('where an agent is working, in the pod inspector', () => {
     unmount();
 
     renderLine(work);
+    // The folded line says it aloud too, before anyone opens it.
+    expect(screen.getByRole('button', { name: 'Where Wren is working' }))
+      .toHaveAccessibleDescription(/Another agent in this pod changed some of these files too\./);
     open();
     expect(screen.queryByText(/both changed/)).not.toBeInTheDocument();
     // Everyone else gets the quiet mark: no agent named, on hover or aloud.

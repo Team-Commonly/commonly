@@ -96,6 +96,8 @@ const V2InspectorWorkLine: React.FC<Props> = ({ work, agentLabel, labelFor, owns
               <span className="v2-workspace-inspector__work-part" data-part={kind}>{text}</span>
             </React.Fragment>
           ))}
+          {/* The folded line's mark, in words, so a screen reader hears it before opening. */}
+          {overlap && <span className="v2-workspace-inspector__work-hidden">{t('inspector.workspace.work.overlapAloud')}</span>}
         </span>
       </button>
       {open && (

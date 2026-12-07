@@ -1877,6 +1877,7 @@
         "comparedListed": "只对比了列出的文件，实际可能不止这些。",
         "alsoChanged": "{{agents}} 也改了这个文件",
         "alsoChangedQuiet": "这个 Pod 里另一个智能体也改了这个文件",
+        "overlapAloud": "这个 Pod 里另一个智能体也改了其中一些文件。",
         "markAloud": "（{{text}}）",
         "listPair": "{{first}} 和 {{last}}",
         "listPairPhrase": "{{first}} 和{{last}}",
