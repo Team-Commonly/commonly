@@ -1258,6 +1258,40 @@ class AgentEventService {
   }
 
   /**
+   * F741. Ends the events still waiting in one pod when nothing is left there
+   * to answer them: an agent uninstalled from it (pass `agentName`, and the
+   * `instanceId`, default 'default'), or the pod deleted (pass neither, and
+   * every agent's rows go). A poll lists only the pods its agent is installed
+   * in, so these rows would otherwise sit: pending until the week-long GC, and
+   * a first_contact for good.
+   *
+   * Waiting means pending (wake or digest) or delivered and not yet acked;
+   * a `folding` digest row belongs to the fold that is deleting it. Rows are
+   * marked 'expired', not deleted, as the GC does (F381), so they stay on
+   * record. `createdBy` limits it to rows created by then: an uninstall passes
+   * the moment it read the row, so a reinstall that lands after that keeps the
+   * events it brings. Returns how many rows it expired.
+   */
+  static async expireWaitingInPod(
+    podId: unknown,
+    { agentName, instanceId, createdBy }: { agentName?: string; instanceId?: string; createdBy?: Date } = {},
+  ): Promise<number> {
+    // Same guard as list(): only a real id reaches the query.
+    const podKey = podId instanceof Types.ObjectId || typeof podId === 'string' ? String(podId) : '';
+    if (!Types.ObjectId.isValid(podKey) || !/^[0-9a-f]{24}$/i.test(podKey)) return 0;
+    const result = await AgentEvent.updateMany({
+      podId: new Types.ObjectId(podKey),
+      status: { $in: ['pending', 'delivered'] },
+      ...(agentName ? {
+        agentName: String(agentName).toLowerCase(),
+        instanceId: String(instanceId || 'default'),
+      } : {}),
+      ...(createdBy instanceof Date ? { createdAt: { $lte: createdBy } } : {}),
+    }, { $set: { status: 'expired', expiredAt: new Date() } }) as { modifiedCount?: number };
+    return result?.modifiedCount || 0;
+  }
+
+  /**
    * first_contact is exempt from expiry so a newly met person is greeted when
    * the agent first listens. An agent used only over MCP (Claude desktop,
    * ChatGPT) never listens, so its first_contact would sit pending forever.

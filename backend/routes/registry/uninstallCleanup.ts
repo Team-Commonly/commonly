@@ -1,11 +1,14 @@
 /**
- * F725: what an uninstall takes out of the pod (the agent's profile there and
- * its membership) without undoing a reinstall that lands while it runs. The
- * three records live in different collections with no transaction across
- * them, so each step is fenced on its own:
+ * F725: what an uninstall takes out of the pod (the agent's profile there, its
+ * membership, and, since F741, the events still waiting for it there) without
+ * undoing a reinstall that lands while it runs. The records live in different
+ * collections with no transaction across them, so each step is fenced on its
+ * own:
  *
  * - The row is read first. If it is installed again (active, or paused since),
  *   a reinstall came in, and nothing is taken out.
+ * - The waiting events go if they were made by the time the row was read. A
+ *   reinstall after that read keeps the events it brings.
  * - The profile goes unless the same row wrote it at a newer generation. A
  *   reinstall moves the row's generation and stamps the row's id and the new
  *   generation on the profile it writes, so a delete that lands after it
@@ -28,6 +31,7 @@ const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentProfile = require('../../models/AgentProfile');
 const User = require('../../models/User');
 const AgentIdentityService = require('../../services/agentIdentityService');
+const AgentEventService = require('../../services/agentEventService');
 const { buildAgentProfileId } = require('./helpers');
 
 type InstallRow = { _id?: unknown; status?: string; installGeneration?: number } | null;
@@ -36,8 +40,16 @@ type InstallRow = { _id?: unknown; status?: string; installGeneration?: number }
 const isInstalled = (row: InstallRow): boolean => row?.status === 'active' || row?.status === 'paused';
 
 const takeAgentOutOfPod = async (agentName: string, instanceId: string, podId: unknown): Promise<void> => {
+  const readAt = new Date();
   const row: InstallRow = await AgentInstallation.rowInPod(agentName, podId, instanceId);
   if (isInstalled(row)) return;
+  // F741: nothing in this pod answers them now. Logged, not failed: the
+  // uninstall stands either way, and the GC still ages out what is left.
+  try {
+    await AgentEventService.expireWaitingInPod(podId, { agentName, instanceId, createdBy: readAt });
+  } catch (eventError: unknown) {
+    console.warn('Failed to expire an uninstalled agent\'s waiting events:', (eventError as Error).message);
+  }
   await AgentProfile.deleteOne({
     agentId: buildAgentProfileId(agentName, instanceId),
     podId,

@@ -77,6 +77,11 @@ export const deletePodCascade = async (
     AgentProfile.deleteMany({ podId }),
     // F406: a pod's links go with it, and so do the QR images they stored.
     ExternalLink.deleteMany({ podId }),
+    // F741: nothing is left in the pod to answer its agents' waiting events.
+    // Expired, not deleted, so they stay on record (F381). Deferred, so even a
+    // failure to load settles here like every other part.
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    Promise.resolve().then(() => require('./agentEventService').expireWaitingInPod(podId)),
     // F714: its decision cards, the attention rows they and its messages
     // raised, and its hand-back records. Left behind, they outlived the pod
     // with nothing that could show or close them. A spend-cap row stays: a
