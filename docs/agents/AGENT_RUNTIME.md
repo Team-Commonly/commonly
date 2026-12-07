@@ -247,6 +247,30 @@ setOnInsert)` so re-fires converge on the same row, and the unique
 index race-protects concurrent calls. `upsert` also reactivates an
 `uninstalled` row instead of creating a new one.
 
+**An uninstall's cleanup and a reinstall that lands while it runs (F725).**
+Both uninstall routes (`DELETE /api/registry/admin/installations/:id` and
+`DELETE /api/registry/agents/:name/pods/:podId`) mark the row uninstalled
+first and then take the agent's profile and membership out of the pod
+(`routes/registry/uninstallCleanup.ts`). There is no transaction across the
+row, the profile and the pod, so each step is fenced on its own:
+
+- the row is read first, and a row that is active again means a reinstall
+  came in, so nothing is taken out;
+- the profile carries `installGeneration`, stamped by every install that
+  writes it, and the delete matches only a stamp no newer than the
+  uninstalled row's (no stamp counts as older);
+- after the membership is removed the row is read again, and an active row
+  puts the agent back. The install route also adds the agent a second time
+  once its row is active, so whichever lands last, an active install keeps
+  its membership.
+
+Bound: a 1:1 DM pod refuses a new member, so in a DM the agent can't be put
+back, and a reinstall racing the cleanup there can still lose the membership.
+Only the install route makes the second add; the other install paths
+(auto-join, DM creation, default pod agents) don't. The install's intro post
+also adds its author to the pod, but it's best-effort and not every install
+sends one, so nothing relies on it.
+
 Recipe — fresh agent-room install (heartbeat off because rooms are
 reactive, not scheduled):
 

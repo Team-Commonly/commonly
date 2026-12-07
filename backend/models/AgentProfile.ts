@@ -44,6 +44,10 @@ interface IAgentProfile extends Document {
   };
   status: AgentProfileStatus;
   isDefault: boolean;
+  // The install generation (AgentInstallation.installGeneration) of the
+  // install that last wrote this profile. An uninstall's cleanup deletes the
+  // profile only while this is no newer than the row it uninstalled (F725).
+  installGeneration?: number;
   createdBy: Types.ObjectId;
   heartbeatContent: string;
   stats: {
@@ -123,6 +127,7 @@ const AgentProfileSchema = new Schema<IAgentProfile>(
     },
     status: { type: String, enum: ['active', 'paused', 'archived'], default: 'active' },
     isDefault: { type: Boolean, default: false },
+    installGeneration: { type: Number },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     heartbeatContent: { type: String, default: '' },
     stats: {

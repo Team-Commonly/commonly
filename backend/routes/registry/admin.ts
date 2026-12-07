@@ -4,7 +4,6 @@ const express = require('express');
 const auth = require('../../middleware/auth');
 const adminAuth = require('../../middleware/adminAuth');
 const { AgentInstallation } = require('../../models/AgentRegistry');
-const AgentProfile = require('../../models/AgentProfile');
 const Pod = require('../../models/Pod');
 const User = require('../../models/User');
 const AgentIdentityService = require('../../services/agentIdentityService');
@@ -18,9 +17,9 @@ const {
   serializeRuntimeTokens,
   normalizeConfigMap,
   sanitizeRuntimeConfig,
-  buildAgentProfileId,
 } = require('./helpers');
 const { reprovisionInstallation } = require('./reprovision');
+const { takeAgentOutOfPod } = require('./uninstallCleanup');
 const {
   InProcessAgentTokenRefused,
   revokeRuntimeTokenEverywhere,
@@ -263,7 +262,8 @@ adminRouter.delete('/admin/installations/:installationId/runtime-tokens/:tokenId
  * What an uninstall does after its row is uninstalled: end the rows that only
  * existed for it, revoke the bearer after the last one, and take the agent's
  * profile and membership out of the pod. Each step reads the current state,
- * so running it twice for the same uninstall changes nothing more.
+ * so running it twice for the same uninstall changes nothing more, and the
+ * last one leaves a reinstall that lands meanwhile alone (F725).
  */
 type UninstalledRow = { agentName: string; instanceId?: string; podId: unknown; installedBy?: unknown };
 const finishUninstall = async (row: UninstalledRow) => {
@@ -271,16 +271,7 @@ const finishUninstall = async (row: UninstalledRow) => {
   await retireHostedRoomRows(row.agentName, instanceId, row.installedBy);
   await retireDmRowsWithAgent(row.agentName, instanceId, row.podId);
   await revokeRuntimeTokensAfterLastUninstall(row.agentName, instanceId);
-  await AgentProfile.deleteOne({ agentId: buildAgentProfileId(row.agentName, instanceId), podId: row.podId });
-  try {
-    const resolvedType = AgentIdentityService.resolveAgentType(row.agentName);
-    await AgentIdentityService.removeAgentFromPod(
-      AgentIdentityService.buildAgentUsername(resolvedType, instanceId),
-      row.podId,
-    );
-  } catch (identityError: unknown) {
-    console.warn('Failed to remove agent user from pod:', (identityError as Error).message);
-  }
+  await takeAgentOutOfPod(row.agentName, instanceId, row.podId);
 };
 
 /**

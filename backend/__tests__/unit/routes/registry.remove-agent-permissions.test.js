@@ -10,11 +10,13 @@ jest.mock('../../../models/AgentRegistry', () => ({
     findOne: jest.fn(),
     uninstall: jest.fn(),
     find: jest.fn(),
+    rowInPod: jest.fn(),
   },
 }));
 
 jest.mock('../../../models/User', () => ({
   findById: jest.fn(),
+  findOne: jest.fn(),
 }));
 
 jest.mock('../../../models/AgentProfile', () => ({
@@ -27,6 +29,7 @@ jest.mock('../../../services/agentIdentityService', () => ({
     instanceId === 'default' ? agentName : `${agentName}-${instanceId}`
   )),
   removeAgentFromPod: jest.fn(),
+  ensureAgentInPod: jest.fn(),
 }));
 const mockRevokeAfterLastUninstall = jest.fn().mockResolvedValue(undefined);
 jest.mock('../../../routes/registry/tokens', () => ({
@@ -86,6 +89,7 @@ describe('registry remove agent permissions', () => {
     });
 
     AgentInstallation.uninstall.mockResolvedValue(true);
+    AgentInstallation.rowInPod.mockResolvedValue({ status: 'uninstalled', installGeneration: 1 });
     AgentProfile.deleteOne.mockResolvedValue(true);
     AgentIdentityService.removeAgentFromPod.mockResolvedValue(true);
   });
