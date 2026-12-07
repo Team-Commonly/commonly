@@ -24,8 +24,8 @@ import { kernelLineText } from '../utils/kernelLineText';
 import { ShellGlyph } from '../icons/glyphs';
 
 import CardRenderBoundary from '../cards/CardRenderBoundary';
-import { MentionLabelsContext, renderWithMentions, useMentionLabels } from './V2MentionChip';
-import { pinnedMentionLabels } from '../utils/mentionLabels';
+import { MentionPinsContext, renderWithMentions, useMentionLabels } from './V2MentionChip';
+import { mentionPinsFor } from '../utils/mentionLabels';
 
 const V2UICard = lazy(() => import('../cards/V2UICard'));
 
@@ -1209,16 +1209,18 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
 };
 
 // F740: this message's chips name the agents its handles reached when it was
-// sent (`mention_targets`), not whoever holds the handle in the pod now. Rows
-// are siblings, never nested, so one message's pins reach only its own row.
+// sent (`mention_targets`), not whoever holds the handle in the pod now. Only
+// chips read the pins: the author line and every other lookup in the row keep
+// the pod's labels. Rows are siblings, never nested, so one message's pins
+// reach only its own row.
 const V2MessageRowWithPins: React.FC<V2MessageRowProps> = (props) => {
   const podLabels = useMentionLabels();
   const targets = props.message.mention_targets;
-  const labels = useMemo(() => pinnedMentionLabels(podLabels, targets), [podLabels, targets]);
+  const pins = useMemo(() => mentionPinsFor(podLabels, targets), [podLabels, targets]);
   return (
-    <MentionLabelsContext.Provider value={labels}>
+    <MentionPinsContext.Provider value={pins}>
       <V2MessageRow {...props} />
-    </MentionLabelsContext.Provider>
+    </MentionPinsContext.Provider>
   );
 };
 

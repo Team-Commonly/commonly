@@ -158,7 +158,18 @@ describe('a hand-typed slug reaches the agent shown with that name, and a chip k
       ...(event.payload?.coalesced || []).map((entry) => entry.messageId),
     ]).map(String).sort();
   };
-  const targetsOf = async (row) => (await PGMessage.findById(String(row.id))).mention_targets;
+  // The record is written after enqueueMentions returns (not awaited, so it
+  // never holds a wake): read until it lands, or until it plainly won't.
+  const targetsOf = async (row) => {
+    let stored = null;
+    for (let attempt = 0; attempt < 40 && stored === null; attempt += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      stored = (await PGMessage.findById(String(row.id))).mention_targets;
+      // eslint-disable-next-line no-await-in-loop
+      if (stored === null) await new Promise((resolve) => { setTimeout(resolve, 25); });
+    }
+    return stored;
+  };
 
   test('the walk: the first keeps @claude-code, the suffixed name reaches the second, chip 1 stays', async () => {
     const a = await install('f740-cc-a');
@@ -194,5 +205,22 @@ describe('a hand-typed slug reaches the agent shown with that name, and a chip k
     await install('f740-cc-a');
     const row = await say('@asker can you check this?');
     expect(await targetsOf(row)).toBeNull();
+  });
+
+  // The agent path keeps a handle a person also answers to (humanMentionHandles):
+  // that held for install slugs, and now holds for the slug of the label an
+  // agent is shown with. The record makes the chip agree with the route.
+  test('a person named like an agent\'s shown label: the agent gets the mention, and the record says so', async () => {
+    await install('f740-cc-a');
+    await install('f740-cc-b');
+    const namesake = await User.create({
+      username: 'claude-code-default', email: 'namesake@example.test', password: 'x'.repeat(12),
+    });
+    await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: namesake._id } });
+    const row = await say('@claude-code-default can you look?');
+    expect(await reached('f740-cc-b')).toEqual([String(row.id)]);
+    expect(await targetsOf(row)).toEqual([{
+      handle: 'claude-code-default', agentName: 'f740-cc-b', instanceId: 'default', label: 'Claude Code (Default)',
+    }]);
   });
 });

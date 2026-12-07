@@ -449,8 +449,9 @@ const loadIdentityLabels = async (
  * (a self-mention or a dampened loop still named that agent). A curated alias
  * that fans out to several installs, a handle that auto-joins an agent from
  * another pod, and a person's handle are not recorded: their chips resolve in
- * the pod as it is now, as every chip did before. Best-effort: the mention
- * already persisted and still queues if this write fails.
+ * the pod as it is now, as every chip did before. Best-effort and not awaited:
+ * the mention already persisted and queues whether or not this lands, so it
+ * never throws.
  */
 const recordMentionTargets = async (
   messageId: unknown,
@@ -459,23 +460,23 @@ const recordMentionTargets = async (
   byAgent: Map<string, MentionMapEntry[]>,
   identityLabels: Map<string, string>,
 ): Promise<void> => {
-  if (messageId === undefined || messageId === null || messageId === '') return;
-  const targets = [...new Set(rawMentions.map((raw) => raw.toLowerCase()))]
-    .map((handle) => ({ handle, target: mentionMap.get(handle) }))
-    .filter((entry): entry is { handle: string; target: MentionTarget } => !!entry.target)
-    .map(({ handle, target }) => {
-      const instanceId = target.instanceId || 'default';
-      const install = (byAgent.get(target.agentName) || []).find((entry) => entry.instanceId === instanceId);
-      return {
-        handle,
-        agentName: target.agentName,
-        instanceId,
-        label: identityLabels.get(buildAgentUsername(target.agentName, instanceId))
-          || install?.displayName || target.agentName,
-      };
-    });
-  if (!targets.length) return;
   try {
+    if (messageId === undefined || messageId === null || messageId === '') return;
+    const targets = [...new Set(rawMentions.map((raw) => raw.toLowerCase()))]
+      .map((handle) => ({ handle, target: mentionMap.get(handle) }))
+      .filter((entry): entry is { handle: string; target: MentionTarget } => !!entry.target)
+      .map(({ handle, target }) => {
+        const instanceId = target.instanceId || 'default';
+        const install = (byAgent.get(target.agentName) || []).find((entry) => entry.instanceId === instanceId);
+        return {
+          handle,
+          agentName: target.agentName,
+          instanceId,
+          label: identityLabels.get(buildAgentUsername(target.agentName, instanceId))
+            || install?.displayName || target.agentName,
+        };
+      });
+    if (!targets.length) return;
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     const PGMessage = require('../models/pg/Message') as {
       setMentionTargets: (id: string, targets: Array<Record<string, string>>) => Promise<boolean>;
@@ -2444,7 +2445,8 @@ const enqueueMentions = async ({
   const humanMentionHandles = rawMentions.filter((handle) => (
     !mentionMap.has(handle) && !aliasMap.has(handle)
   ));
-  await recordMentionTargets(message?._id || message?.id, rawMentions, mentionMap, byAgent, identityLabels);
+  // Not awaited: no delivery below reads it, so a slow write never holds a wake.
+  void recordMentionTargets(message?._id || message?.id, rawMentions, mentionMap, byAgent, identityLabels);
   let pod: Record<string, unknown> | null = null;
 
   // Resolve pod type + membership once per enqueueMentions call. Type gives

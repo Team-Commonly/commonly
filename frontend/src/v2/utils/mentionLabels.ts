@@ -217,17 +217,20 @@ export interface MessageMentionTarget {
   label?: string;
 }
 
+const NO_PINS: MentionLabels = new Map();
+
 /**
- * F740. The labels one message's chips read: the pod's, with each handle the
- * message recorded pinned to the agent it reached when it was sent. A handle's
- * owner can change later (a same-named agent joins, an agent leaves), and a
- * chip that resolved it in the pod as it is now named an agent the message
- * never reached. A pinned handle reads as that agent's name in the pod now, or
- * the name it had when the message was sent if it is no longer here. A handle
- * the message did not record, and every message from before, reads as before.
- * Returns the pod map itself when there is nothing to pin.
+ * F740. One message's pinned chips: each handle the message recorded, mapped
+ * to the agent it reached when it was sent. A handle's owner can change later
+ * (a same-named agent joins, an agent leaves), and a chip that resolved it in
+ * the pod as it is now named an agent the message never reached. A pinned
+ * handle reads as that agent's name in the pod now (`labels`, by its
+ * username), or the name it had when the message was sent once it is no longer
+ * here. Handles the message did not record, and every message from before, are
+ * absent, so their chips read the pod's labels as before. The same empty map
+ * comes back whenever there is nothing to pin.
  */
-export const pinnedMentionLabels = (
+export const mentionPinsFor = (
   labels: MentionLabels,
   targets: ReadonlyArray<MessageMentionTarget | null | undefined> | null | undefined,
 ): MentionLabels => {
@@ -236,14 +239,14 @@ export const pinnedMentionLabels = (
     && typeof target.handle === 'string' && target.handle.trim() !== ''
     && typeof target.agentName === 'string' && target.agentName.trim() !== ''
   ));
-  if (!pinned.length) return labels;
-  const next: MentionLabels = new Map(labels);
+  if (!pinned.length) return NO_PINS;
+  const pins: MentionLabels = new Map();
   pinned.forEach((target) => {
     const username = buildAgentUsername(target.agentName.toLowerCase(), target.instanceId);
     const label = labels.get(username) || target.label?.trim() || username;
-    next.set(target.handle.trim().toLowerCase(), label);
+    pins.set(target.handle.trim().toLowerCase(), label);
   });
-  return next;
+  return pins;
 };
 
 // Only the fields the label map reads, so an equal pod read gives an equal key.

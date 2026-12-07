@@ -10,7 +10,7 @@ import { render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import V2MessageRow from '../components/V2MessageRow';
 import { MentionLabelsContext } from '../components/V2MentionChip';
-import { buildMentionLabels, pinnedMentionLabels } from '../utils/mentionLabels';
+import { buildMentionLabels, mentionPinsFor } from '../utils/mentionLabels';
 import i18n, { i18nReady } from '../../i18n';
 
 Object.assign(global, { TextEncoder });
@@ -56,7 +56,33 @@ const chipsOf = (message, labels = POD_AFTER) => {
   return chips;
 };
 
+const authorOf = (message, labels = POD_AFTER) => {
+  const { container, unmount } = render(
+    <MemoryRouter>
+      <MentionLabelsContext.Provider value={labels}>
+        <V2MessageRow message={{
+          id: 'm-2', pod_id: 'pod-1', user_id: 'bot-1', message_type: 'text',
+          created_at: '2026-12-07T12:06:00.000Z', ...message,
+        }} />
+      </MentionLabelsContext.Provider>
+    </MemoryRouter>,
+  );
+  const author = container.querySelector('.v2-msg__author')?.textContent;
+  unmount();
+  return author;
+};
+
 describe('a chip names the agent its handle reached (F740)', () => {
+  // Only chips read the pins. A message whose author's username is one of the
+  // handles it pinned still signs with the pod's label for that author.
+  it('the author line keeps the pod\'s label for its author', () => {
+    expect(authorOf({
+      user: { username: 'claude-code', isBot: true },
+      content: '@claude-code over to you',
+      mention_targets: PINNED_TO_A,
+    })).toBe('Second Claude');
+  });
+
   it('CONTROL: without targets the handle resolves in the pod as it is now', () => {
     expect(chipsOf({ content: '@claude-code are you there?' })).toEqual([
       { text: '@Second Claude', title: '@claude-code' },
@@ -92,27 +118,24 @@ describe('a chip names the agent its handle reached (F740)', () => {
   });
 });
 
-describe('pinnedMentionLabels', () => {
-  it('returns the pod map itself when there is nothing to pin', () => {
-    expect(pinnedMentionLabels(POD_AFTER, undefined)).toBe(POD_AFTER);
-    expect(pinnedMentionLabels(POD_AFTER, null)).toBe(POD_AFTER);
-    expect(pinnedMentionLabels(POD_AFTER, [])).toBe(POD_AFTER);
+describe('mentionPinsFor', () => {
+  it('returns one shared empty map when there is nothing to pin', () => {
+    const none = mentionPinsFor(POD_AFTER, undefined);
+    expect(none.size).toBe(0);
+    expect(mentionPinsFor(POD_AFTER, null)).toBe(none);
+    expect(mentionPinsFor(POD_AFTER, [])).toBe(none);
   });
 
-  it('ignores a malformed target and never changes the pod map', () => {
+  it('holds only the recorded handles, and never changes the pod map', () => {
     const before = new Map(POD_AFTER);
-    const pinned = pinnedMentionLabels(POD_AFTER, [
-      { handle: '', agentName: 'f730-cc-a' },
-      { handle: 'claude-code' },
-      null,
-      'claude-code',
-    ]);
-    expect(pinned.get('claude-code')).toBe('Second Claude');
+    const pins = mentionPinsFor(POD_AFTER, [...PINNED_TO_A, { handle: '', agentName: 'f730-cc-a' },
+      { handle: 'f730-cc-b' }, null, 'claude-code']);
+    expect([...pins]).toEqual([['claude-code', 'First Claude']]);
     expect(new Map(POD_AFTER)).toEqual(before);
   });
 
   it('matches a handle in any case', () => {
-    const pinned = pinnedMentionLabels(POD_AFTER, [{ ...PINNED_TO_A[0], handle: 'Claude-Code' }]);
-    expect(pinned.get('claude-code')).toBe('First Claude');
+    const pins = mentionPinsFor(POD_AFTER, [{ ...PINNED_TO_A[0], handle: 'Claude-Code' }]);
+    expect(pins.get('claude-code')).toBe('First Claude');
   });
 });
