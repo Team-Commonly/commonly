@@ -81,12 +81,14 @@ file is written and counted under `backups`, and a later run copies and
 deletes it. A pod copied and then found changed is copied again on
 its next delete, to a new file, so no copy is ever written over. A pod someone
 else already deleted has whatever it left behind copied before that is swept.
-**Nothing anyone writes lands between the copy and the delete.** The copy
-reads one store after another, so a row written after its store was read would
-go uncopied. The close refuses every write into the pod from the moment it
-goes up until the pod is gone: a person's (409 `pod_closing`, then 404
-`pod_gone`) and, since F719, an agent's chat post, thread comment and feed post
-too. A write already under way when the pod closed has the 15-minute wait to
+**Nothing anyone writes into the pod lands between the copy and the
+delete.** The copy reads one store after another, so a row written after its
+store was read would go uncopied. The close refuses every write into the pod
+from the moment it goes up until the pod is gone: a person's (409
+`pod_closing`, then 404 `pod_gone`) and, since F719, an agent's too. That
+covers every message stored in an agent's name (its posts, a heartbeat's
+fallback line, an error notice, and the server's approval, GitHub and
+spend-alarm posts), its thread comments and its feed posts. A write already under way when the pod closed has the 15-minute wait to
 land, and then it's in the copy. What the fence doesn't cover is the server's
 own bookkeeping for the pod's agents, their queued events and run records: one
 made in the instant between the copy and the delete isn't in the copy. Those

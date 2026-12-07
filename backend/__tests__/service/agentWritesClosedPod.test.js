@@ -4,7 +4,9 @@
  * them; the copy reads one store after another, so an agent row written after
  * its store was read would go with the pod uncopied. The agent's chat post,
  * thread comment and feed post now pass the same fence as a person's, so none
- * is written while the pod closes. Real Mongo through the real CAP routes.
+ * is written while the pod closes, and so do the heartbeat fallback and the
+ * services that post an agent's message straight through _postToTarget. Real
+ * Mongo through the real CAP routes.
  */
 const request = require('supertest');
 const express = require('express');
@@ -16,6 +18,7 @@ const Pod = require('../../models/Pod');
 const Post = require('../../models/Post');
 const Message = require('../../models/Message');
 const { AgentInstallation } = require('../../models/AgentRegistry');
+const AgentMessageService = require('../../services/agentMessageService');
 
 jest.mock('../../config/socket', () => ({ getIO: () => ({ to: () => ({ emit: jest.fn() }) }) }));
 
@@ -97,6 +100,36 @@ describe('an agent writing into a pod that is being deleted (F719)', () => {
     expect(await Message.countDocuments({ podId: seat.pod._id })).toBe(0);
     expect((await Post.findById(seat.thread._id).lean()).comments).toHaveLength(0);
     expect(await Post.countDocuments({ podId: seat.pod._id })).toBe(1);
+  });
+
+  test('a heartbeat that would post its fallback line, and a service posting straight through, are refused too', async () => {
+    const seat = await seatInPod();
+    const agentUser = await User.findById(seat.bot._id);
+    // Each posts into the pod when it is open, so each is a write the fence must stop.
+    const heartbeat = () => AgentMessageService.postMessage({
+      agentName: seat.bot.botMetadata.agentName,
+      podId: String(seat.pod._id),
+      content: 'No meaningful new signals detected.',
+      metadata: { sourceEventType: 'heartbeat', sourceEventId: 'hb-1' },
+    });
+    const direct = () => AgentMessageService._postToTarget({
+      agentName: seat.bot.botMetadata.agentName,
+      podId: String(seat.pod._id),
+      content: 'a spend alarm',
+      agentUser,
+    });
+
+    await close(seat.pod);
+    await expect(heartbeat()).rejects.toMatchObject({ code: 'pod_closing', status: 409 });
+    await expect(direct()).rejects.toMatchObject({ code: 'pod_closing', status: 409 });
+    expect(await Message.countDocuments({ podId: seat.pod._id })).toBe(0);
+
+    // The same two calls, once the pod is open again, store their rows.
+    await Pod.collection.updateOne({ _id: seat.pod._id }, { $unset: { soloCheck: '' } });
+    const fallback = await heartbeat();
+    expect(fallback.message).toBeTruthy();
+    await direct();
+    expect(await Message.countDocuments({ podId: seat.pod._id })).toBe(2);
   });
 
   test('the same writes go through in an open pod', async () => {

@@ -1713,6 +1713,16 @@ class AgentMessageService {
       throw err;
     }
 
+    // F718/F719: a pod being deleted takes no new writes, an agent's included
+    // (podWriteFence), so a deleted pod's backup holds every message the
+    // delete removes. Refused here, before the heartbeat fallback, the error
+    // notice and the duplicate check read or write the pod; _postToTarget
+    // checks again for the services that post through it directly. Above, an
+    // agent's join moves the pod's version, which opens it and stops the delete.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    const { refuseIfPodClosed } = require('./podWriteFence');
+    await refuseIfPodClosed(podId);
+
     const isHeartbeatEvent = AgentMessageService.isHeartbeatEvent(metadata);
     const isHeartbeatHousekeeping = AgentMessageService.isHeartbeatHousekeepingContent(sanitizedContent);
     const isHeartbeatDiagnostic = AgentMessageService.isHeartbeatDiagnosticContent(sanitizedContent);
@@ -1869,16 +1879,6 @@ class AgentMessageService {
         console.warn('DM routing failed, posting error in original pod:', err.message);
       }
     }
-
-    // F718/F719: a pod being deleted takes no new writes, an agent's included
-    // (podWriteFence). Every post into this pod passes here, before its
-    // duplicate check reads anything. Above, the error routes write only to
-    // the owner's admin DM, and an agent's join moves the pod's version, which
-    // opens it and stops the delete. So a deleted pod's backup holds every
-    // message the delete removes.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-    const { refuseIfPodClosed } = require('./podWriteFence');
-    await refuseIfPodClosed(podId);
 
     const dedupePod = sourcePod || (await Pod.findById(podId).select('type').lean() as { type?: string } | null);
     const isAgentAdminPod = dedupePod?.type === 'agent-admin';
@@ -2161,6 +2161,13 @@ class AgentMessageService {
     // sibling pod's label cannot leak into this room through the shared User.
     const senderDisplayName = displayName || agentUser?.botMetadata?.displayName || agentUser?.username;
     let message: MessageNormalized | null = null;
+
+    // F718/F719: every agent message into a pod is stored below, whoever
+    // calls (postMessage, its heartbeat fallback and error notice, approvals,
+    // GitHub gigs, spend alarms), so the fence is checked here too: a pod
+    // being deleted takes no new row, and its backup holds every one it loses.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    await require('./podWriteFence').refuseIfPodClosed(podId);
 
     // Resolve the explicit thread target BEFORE the PG try, and let a
     // ThreadRootError propagate: inside the try it would be swallowed into
