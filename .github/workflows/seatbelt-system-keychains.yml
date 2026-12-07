@@ -8,6 +8,7 @@ on:
       - 'cli/__tests__/adapters.opencode.seatbelt.smoke.test.mjs'
       - 'cli/__tests__/seatbelt.system-keychains.smoke.test.mjs'
       - 'cli/__tests__/seatbelt.claude-keychain-read.smoke.test.mjs'
+      - 'cli/__tests__/seatbelt.claude-keychain-save.smoke.test.mjs'
       - '.github/workflows/seatbelt-system-keychains.yml'
 
 permissions:
@@ -38,6 +39,7 @@ jobs:
           node --experimental-vm-modules node_modules/.bin/jest \
             __tests__/seatbelt.system-keychains.smoke.test.mjs \
             __tests__/seatbelt.claude-keychain-read.smoke.test.mjs \
+            __tests__/seatbelt.claude-keychain-save.smoke.test.mjs \
             __tests__/adapters.opencode.seatbelt.smoke.test.mjs \
             __tests__/adapters.qwen.seatbelt.smoke.test.mjs \
             __tests__/seatbelt.claude-runtime.smoke.test.mjs \

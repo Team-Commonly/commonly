@@ -1,4 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, {
+  useEffect, useMemo, useRef, useState,
+} from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import V2Avatar from './V2Avatar';
@@ -6,6 +8,7 @@ import { UseV2PodDetailResult, V2Agent } from '../hooks/useV2PodDetail';
 import { useV2Api } from '../hooks/useV2Api';
 import V2PodConventions from './V2PodConventions';
 import { V2AttentionItem } from '../hooks/useV2PodAttention';
+import type { V2PodMember } from '../hooks/useV2Pods';
 import V2Lightbox from './V2Lightbox';
 import { compactAge, compactNow } from '../utils/compactTime';
 import V2Segmented from './V2Segmented';
@@ -14,7 +17,12 @@ import './V2CloseDm.css';
 import { ShellGlyph, ShellGlyphName } from '../icons/glyphs';
 import { getSignedAttachmentUrl } from '../../utils/signedAttachmentUrl';
 import { buildAgentUsername, rawAgentName } from '../utils/threadAgentIdentity';
+import { attentionRowText, attentionText, type AttentionTextRef } from '../utils/attentionText';
 import V2Fold from './V2Fold';
+import V2InspectorWorkLine from './V2InspectorWorkLine';
+import {
+  AgentWorkRecord, WORK_RECORD_TTL_MS, agentKey, readWork,
+} from '../utils/agentWork';
 
 interface V2InspectorProps {
   detail: UseV2PodDetailResult;
@@ -24,6 +32,13 @@ interface V2InspectorProps {
   attentionCount?: number | null;
   onClose?: () => void;
   onOpenInvite?: () => void;
+  /** ADR-038 (F657): the thread's latest agent-states rows for this pod; a row may carry `work`. */
+  agentStates?: unknown[];
+  /**
+   * When this browser first showed each work report. The layout keeps it, so
+   * it outlives the inspector being hidden and opened again.
+   */
+  workFirstSeen?: React.MutableRefObject<Map<string, number>>;
 }
 
 interface ArtifactRow { id: string; fileName: string; name: string; kind: 'image' | 'page' | 'doc'; createdAt: string | null }
@@ -139,20 +154,33 @@ const matchesAgent = (agent: V2Agent, value?: string): boolean => {
     || candidate === (agent.instanceId || '').toLowerCase();
 };
 
-// An attention actor is an agentName. Match it the way agentState does, then
-// name that agent. An unmatched actor gets the generic label, never its raw name.
-const labelForAttentionActor = (agents: V2Agent[], actorName: string, fallback: string): string => {
+// An attention actor is an agent or a person. An agent is matched the way
+// agentState matches it, then named. F713: a person in the pod is named the
+// way the pod names people, by the name they chose, else their handle. A row
+// that carries its author's id matches by that id only, so someone who shares
+// a handle with an author who left is never named for them; a row without one
+// matches by handle. An actor that matches neither gets the generic label,
+// never its raw name.
+const labelForAttentionActor = (
+  agents: V2Agent[], members: V2PodMember[], item: Pick<V2AttentionItem, 'actorName' | 'actorUserId'>, fallback: string,
+): string => {
+  const actorName = item.actorName || '';
   const agent = agents.find((candidate) => matchesAgent(candidate, actorName));
-  return agent ? labelForAgent(agent, fallback) : fallback;
+  if (agent) return labelForAgent(agent, fallback);
+  const handle = actorName.trim().toLowerCase();
+  const person = members.find((member) => !member.isBot && (item.actorUserId
+    ? String(member._id || '') === item.actorUserId
+    : Boolean(handle) && (member.username || '').toLowerCase() === handle));
+  return person?.displayName || person?.username || fallback;
 };
 
 const agentState = (
   agent: V2Agent,
   attention: V2AttentionItem[],
   tasks: TaskItem[],
-): { kind: 'needs-you' | 'working' | 'not-connected' | 'idle'; title?: string } => {
+): { kind: 'needs-you' | 'working' | 'not-connected' | 'idle'; title?: string; titleText?: AttentionTextRef } => {
   const request = attention.find((item) => matchesAgent(agent, item.actorName));
-  if (request) return { kind: 'needs-you', title: request.title };
+  if (request) return { kind: 'needs-you', title: request.title, titleText: request.i18n?.title };
 
   if (agent.connection?.state === 'never') return { kind: 'not-connected' };
 
@@ -163,7 +191,7 @@ const agentState = (
   return { kind: 'idle' };
 };
 
-const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodChanged, attentionItems = [], attentionCount = null, onClose, onOpenInvite }) => {
+const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodChanged, attentionItems = [], attentionCount = null, onClose, onOpenInvite, agentStates, workFirstSeen }) => {
   const { pod, agents } = detail;
   const api = useV2Api();
   const navigate = useNavigate();
@@ -181,6 +209,61 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
   const [view, setView] = useState<InspectorView>('pod');
   useEffect(() => { setView('pod'); }, [pod?._id]);
   const threads = useMemo(() => threadRowsFrom(detail.messages || []), [detail.messages]);
+  // ADR-038 (F657): where each agent is working, by agent, when its owner
+  // shares it with this pod. The server sends it only to members who are people.
+  // The server stops sending a record 20 minutes after it was reported. If no
+  // read comes to replace it, the minute clock drops it 20 minutes after this
+  // browser first saw it: never sooner than the server would, and the
+  // browser's own clock can be off by any amount, so the record's time isn't
+  // compared with it. The layout keeps the times, so hiding the inspector and
+  // opening it again never starts a report's 20 minutes over.
+  const ownFirstSeen = useRef(new Map<string, number>());
+  const firstSeen = workFirstSeen || ownFirstSeen;
+  const [workClock, setWorkClock] = useState(() => Date.now());
+  const hasWork = (agentStates || []).some((row) => Boolean(row && typeof row === 'object' && (row as { work?: unknown }).work));
+  useEffect(() => {
+    if (!hasWork) return undefined;
+    setWorkClock(Date.now());
+    const timer = setInterval(() => setWorkClock(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [hasWork]);
+  const workByAgent = useMemo(() => {
+    const map = new Map<string, AgentWorkRecord>();
+    const now = Math.max(workClock, Date.now());
+    // A stamp off screen is kept while its 20 minutes run: a pod change swaps
+    // the rows, and going back must not start a report's time over. One past
+    // its time and off screen is gone, so the map stays small.
+    const seen = new Map<string, number>();
+    firstSeen.current.forEach((first, stamp) => {
+      if (now - first <= WORK_RECORD_TTL_MS) seen.set(stamp, first);
+    });
+    (agentStates || []).forEach((row) => {
+      const { agentName, instanceId, work } = (row || {}) as { agentName?: unknown; instanceId?: unknown; work?: unknown };
+      if (typeof agentName !== 'string' || !agentName) return;
+      const record = readWork(work);
+      if (!record) return;
+      const key = agentKey(agentName, typeof instanceId === 'string' ? instanceId : undefined);
+      // A new report has a new time, so it starts its own 20 minutes.
+      const stamp = `${key}\n${record.receivedAt || ''}`;
+      const first = firstSeen.current.get(stamp) ?? now;
+      seen.set(stamp, first);
+      if (now - first <= WORK_RECORD_TTL_MS) map.set(key, record);
+    });
+    // A stamp on screen is remembered however old it is, so a record past its
+    // time stays dropped while the server still sends it.
+    firstSeen.current = seen;
+    // ADR-038 §5: an overlap needs both records shown. A peer whose record
+    // dropped here leaves it, with the paths only it shared.
+    const pathsOf = (peer: { agentName: string; instanceId: string }) => map.get(agentKey(peer.agentName, peer.instanceId))?.paths || [];
+    map.forEach((record, key) => {
+      if (!record.overlap) return;
+      const { paths, with: peers } = record.overlap;
+      const live = peers.filter((peer) => paths.some((path) => pathsOf(peer).includes(path)));
+      const still = paths.filter((path) => live.some((peer) => pathsOf(peer).includes(path)));
+      map.set(key, { ...record, overlap: live.length && still.length ? { paths: still, with: live } : null });
+    });
+    return map;
+  }, [agentStates, workClock]);
   const toggleGroup = (group: InspectorGroup) => {
     setOpenGroups((current) => {
       const next = new Set(current);
@@ -265,7 +348,9 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
   };
 
   const agentStatus = (state: ReturnType<typeof agentState>): string => {
-    if (state.kind === 'needs-you') return t('inspector.workspace.agentStatus.needsYou', { title: state.title });
+    if (state.kind === 'needs-you') {
+      return t('inspector.workspace.agentStatus.needsYou', { title: attentionText(t, state.titleText, state.title || '') });
+    }
     if (state.kind === 'working' && state.title) return t('inspector.workspace.agentStatus.workingTask', { title: state.title });
     if (state.kind === 'working') return t('inspector.workspace.agentStatus.working');
     if (state.kind === 'not-connected') return t('agentConnection.never');
@@ -418,28 +503,32 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
                 {t('activity.needsYou.countLabel', { count: attentionCount })}
               </button>
             )}
-            {attention.map((item) => (
+            {attention.map((item) => {
+              // F704: server-written text in the viewer's language.
+              const text = attentionRowText(t, item);
+              return (
               <button
                 key={`${item.kind}:${item.id}`}
                 type="button"
                 className="v2-workspace-inspector__attention v2-workspace-inspector__attention--item"
-                title={item.detail ? `${item.title}: ${item.detail}` : undefined}
+                title={text.detail ? `${text.title}: ${text.detail}` : undefined}
                 onClick={() => openAttention(item)}
               >
                 <ShellGlyph name="inbox" size={16} />
                 {/* Two requests from one person share a title; the detail, on the
                     same 32px line, is what tells them apart (F372). */}
                 <span className="v2-workspace-inspector__attention-title">
-                  {item.title}
-                  {item.detail && <span className="v2-workspace-inspector__attention-detail"> · {item.detail}</span>}
+                  {text.title}
+                  {text.detail && <span className="v2-workspace-inspector__attention-detail"> · {text.detail}</span>}
                 </span>
                 {item.actorName && (
                   <span className="v2-workspace-inspector__actor">
-                    {labelForAttentionActor(agents, item.actorName, t('common.agent'))}
+                    {labelForAttentionActor(agents, detail.members || [], item, t('common.agent'))}
                   </span>
                 )}
               </button>
-            ))}
+              );
+            })}
           </div>
         ))}
 
@@ -452,9 +541,11 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
               const member = detail.members.find((row) => row.username?.toLowerCase() === username);
               const state = agentState(agent, attention, tasks);
               const status = agentStatus(state);
+              const work = workByAgent.get(agentKey(rawAgentName(agent), agent.instanceId))
+                || workByAgent.get(agentKey(agent.agentName, agent.instanceId)) || null;
               return (
+                <React.Fragment key={`${agent.agentName}:${agent.instanceId || 'default'}`}>
                 <button
-                  key={`${agent.agentName}:${agent.instanceId || 'default'}`}
                   type="button"
                   className="v2-workspace-inspector__agent"
                   onClick={() => agent.agentName && navigate(`/v2/agent/${encodeURIComponent(agent.agentName)}/${encodeURIComponent(agent.instanceId || 'default')}`)}
@@ -474,6 +565,21 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
                   </span>
                   <span className={`v2-workspace-inspector__state v2-workspace-inspector__state--${state.kind}`} aria-label={state.kind} />
                 </button>
+                {work && (
+                  <V2InspectorWorkLine
+                    work={work}
+                    agentLabel={name}
+                    labelFor={(peerName, peerInstance) => {
+                      const peer = agents.find((candidate) => (
+                        agentKey(rawAgentName(candidate), candidate.instanceId) === agentKey(peerName, peerInstance)
+                        || agentKey(candidate.agentName, candidate.instanceId) === agentKey(peerName, peerInstance)
+                      ));
+                      return peer ? labelForAgent(peer, t('common.agent')) : t('common.agent');
+                    }}
+                    ownsAgent={(peerName, peerInstance) => workByAgent.get(agentKey(peerName, peerInstance))?.viewerOwns === true}
+                  />
+                )}
+                </React.Fragment>
               );
             })}
             {/* F370 #5: the pod is where a person notices an agent is missing,

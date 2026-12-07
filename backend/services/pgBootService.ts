@@ -112,7 +112,7 @@ export const requirePgConfigured = (env: NodeJS.ProcessEnv): void => {
   if (String(env.PG_HOST || '').trim()) return;
   throw new Error('PostgreSQL is required: set PG_HOST (with PG_PORT, PG_DATABASE, PG_USER and PG_PASSWORD).'
     + ' Chat is stored only in PostgreSQL. An instance that ran chat on MongoDB copies that history with'
-    + ' `npm run backfill:local-messages` after its first start with PostgreSQL.');
+    + ' `node dist/scripts/backfill-local-messages-to-pg.js` after its first start with PostgreSQL.');
 };
 
 /**

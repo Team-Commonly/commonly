@@ -42,6 +42,8 @@ const { boardNameOf, canonicalAssignee } = require('../services/taskAssigneeServ
 const { isRecordEnabled, isRecordReader, requestActor } = require('../services/recordService');
 // eslint-disable-next-line global-require
 const { recordTaskTransition } = require('../services/taskRecordService');
+// eslint-disable-next-line global-require
+const { refuseIfPodClosed, PodClosedError } = require('../services/podWriteFence');
 
 /**
  * Who made this board change, for the agent fan-out.
@@ -133,15 +135,28 @@ interface Res {
 
 const router: ReturnType<typeof express.Router> = express.Router();
 
+// F718: a pod being deleted takes no new task writes (services/podWriteFence.ts).
+// A refused write answers with the fence's own status and code.
+const podClosedReply = (res: Res, err: unknown): boolean => {
+  if (!(err instanceof PodClosedError)) return false;
+  const closed = err as { status: number; message: string; code: string };
+  res.status(closed.status).json({ error: closed.message, code: closed.code });
+  return true;
+};
+
 // A pending unassigned row is offered again only when updatedAt advances past
 // offeredAt. Mongoose's wall-clock timestamp can run behind a revision bumped
 // by a concurrent PATCH, so task writes in this route reserve the next value
 // against the stored revision instead of letting a later write move it back.
+// `admitted`: the caller already passed the fence for this request, so a write
+// that must follow an earlier one (setOutsideAssignee) isn't refused halfway.
 const updateTaskWithRevisionSnapshot = async (
   filter: Record<string, unknown>,
   update: Record<string, unknown>,
+  { admitted = false }: { admitted?: boolean } = {},
 ) => {
   const key = { podId: filter.podId, taskId: filter.taskId };
+  if (!admitted) await refuseIfPodClosed(filter.podId);
   for (let attempt = 0; attempt < 4; attempt += 1) {
     // eslint-disable-next-line no-await-in-loop
     const current = await Task.findOne(key).select('updatedAt claimedBy lapsedFrom assignee status').lean();
@@ -177,7 +192,8 @@ const updateTaskWithRevisionSnapshot = async (
 const updateTaskWithRevision = async (
   filter: Record<string, unknown>,
   update: Record<string, unknown>,
-) => (await updateTaskWithRevisionSnapshot(filter, update))?.task || null;
+  options: { admitted?: boolean } = {},
+) => (await updateTaskWithRevisionSnapshot(filter, update, options))?.task || null;
 
 const taskWriteRateLimitKey = (req: Request): string => {
   const authHeader = resolveDualAuthCredential(req).token;
@@ -352,9 +368,14 @@ const setOutsideAssignee = async (req: AuthReq, res: Res, next: { agentName: str
   const text = grant
     ? `${author} handed this row to ${grant.agentName}${grant.instanceId === 'default' ? '' : ` (${grant.instanceId})`}, an agent outside this pod`
     : `${author} took this row back from the agent outside this pod`;
+  // F718: admitted once, before the first write, so a pod that closes between
+  // the grant change and the claim release can't leave the old grantee's
+  // claim behind under a 409 that says nothing was saved.
+  await refuseIfPodClosed(podObjectId);
   let task = await updateTaskWithRevision(
     { podId: podObjectId, taskId, 'outsideAssignee.userId': previous ?? { $exists: false } },
     { $set: { outsideAssignee: grant }, $push: { updates: { text, author, authorId: String(userId), createdAt: new Date() } } },
+    { admitted: true },
   );
   if (!task) return res.status(409).json({ error: 'Task changed concurrently; retry' });
   // The grant is gone, so the old grantee can no longer claim. Release a claim
@@ -367,6 +388,7 @@ const setOutsideAssignee = async (req: AuthReq, res: Res, next: { agentName: str
         $set: { status: 'pending', claimedBy: null, claimedByUserId: null, claimedAt: null, claimExpiresAt: null },
         $push: { updates: { text: `${author} released the outside agent's claim`, author, authorId: String(userId), createdAt: new Date() } },
       },
+      { admitted: true },
     );
     if (released) task = released;
   }
@@ -387,6 +409,7 @@ router.put('/:podId/:taskId/outside-assignee', taskWriteRateLimit(30), auth, asy
     }
     return await setOutsideAssignee(req, res, { agentName: name, instanceId: instance });
   } catch (err) {
+    if (podClosedReply(res, err)) return undefined;
     console.error('PUT /tasks/outside-assignee error:', err);
     return res.status(500).json({ error: 'Failed to hand the row on' });
   }
@@ -396,6 +419,7 @@ router.delete('/:podId/:taskId/outside-assignee', taskWriteRateLimit(30), auth, 
   try {
     return await setOutsideAssignee(req, res, null);
   } catch (err) {
+    if (podClosedReply(res, err)) return undefined;
     console.error('DELETE /tasks/outside-assignee error:', err);
     return res.status(500).json({ error: 'Failed to take the row back' });
   }
@@ -514,6 +538,7 @@ router.post('/:podId', rateLimit({
     if (!title) return res.status(400).json({ error: 'title is required' });
     const access = await requirePodMember(podId || '', userId, { write: true });
     if (access.error) return res.status(access.status || 500).json({ error: access.error });
+    await refuseIfPodClosed(podId);
     // Resolved only for a member: an agent named by any of its names is stored by its board name.
     const assignee = (await canonicalAssignee(podId || '', typedAssignee)) ?? undefined;
     if (sourceRef) {
@@ -628,9 +653,9 @@ router.post('/:podId', rateLimit({
           || duplicate.message?.includes('podId_1_sourceRef_1_title_1_partial')
         );
       if (legacySourceRefIndex) {
-        console.error('POST /tasks: tasks index is still podId_1_sourceRef_1_partial — run `npm run migrate:task-source-ref-identity`');
+        console.error('POST /tasks: tasks index is still podId_1_sourceRef_1_partial — run `node dist/scripts/migrate-task-source-ref-identity.js`');
         return res.status(503).json({
-          error: 'task sourceRef index migration pending: run `npm run migrate:task-source-ref-identity`',
+          error: 'task sourceRef index migration pending: run `node dist/scripts/migrate-task-source-ref-identity.js`',
           code: 'task_source_ref_index_migration_pending',
         });
       }
@@ -652,6 +677,7 @@ router.post('/:podId', rateLimit({
     notifyAgents(req, podId, task, 'created');
     return res.status(201).json({ task });
   } catch (err) {
+    if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks error:', err);
     return res.status(500).json({ error: 'Failed to create task' });
   }
@@ -1087,6 +1113,7 @@ router.post('/:podId/:taskId/claim', rateLimit({
     if ('body' in result) return res.status(result.status).json(result.body);
     return res.json({ task: result.task });
   } catch (err) {
+    if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks/claim error:', err);
     return res.status(500).json({ error: 'Failed to claim task' });
   }
@@ -1171,6 +1198,7 @@ router.post('/:podId/:taskId/complete', taskWriteRateLimit(30), auth, async (req
     notifyAgents(req, podId, task, 'updated', { status: 'claimed' });
     return res.json({ task });
   } catch (err) {
+    if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks/complete error:', err);
     return res.status(500).json({ error: 'Failed to complete task' });
   }
@@ -1410,6 +1438,7 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
     // indistinguishable from one that did — that silence is the whole bug.
     return res.json({ task, leaseRenewed });
   } catch (err) {
+    if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks/updates error:', err);
     return res.status(500).json({ error: 'Failed to add update' });
   }
@@ -1552,6 +1581,8 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
     };
     let task = null;
     let racedRevision = false;
+    // The other branch refuses inside updateTaskWithRevision.
+    if (needsPriorOwner) await refuseIfPodClosed(podId);
     // The pre-image names the exact prior owner. Also keep updatedAt strictly
     // increasing if a second writer commits while this request waits for Mongo.
     for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -1623,6 +1654,7 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
     notifyAgents(req, podId, task, 'updated', previousTask);
     return res.json({ task });
   } catch (err) {
+    if (podClosedReply(res, err)) return undefined;
     console.error('PATCH /tasks error:', err);
     return res.status(500).json({ error: 'Failed to update task' });
   }

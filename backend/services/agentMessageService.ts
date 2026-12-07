@@ -277,8 +277,9 @@ interface PostMessageOptions {
   // so a plain post may be filed in the thread its turn answers
   // (agentAnswerService.threadOfRunningTurn). The route clears it on mainChannel.
   inferAnswerThread?: boolean;
-  // Server-set, never model-set: only install intros and stalled-connect
-  // nudges speak beside an agent seat as Commonly. Ordinary agent posts stay
+  // Server-set, never model-set: install intros speak beside an agent seat as
+  // Commonly (stalled-connect nudges did until F666; that is now a private
+  // Needs-you row, never a post). Ordinary agent posts stay
   // unmarked even if their metadata happens to contain a similar label.
   authorKind?: 'kernel' | null;
   // Server-set, never model-set and never read from metadata: the fixed line a
@@ -2224,11 +2225,27 @@ class AgentMessageService {
             authorKind?: 'kernel' | null,
             contract?: { summary: string | null; kind: string | null; receipt?: ByoReceipt | null } | null,
             topLevelAnswer?: boolean, greetedUserId?: string | null,
+            actor?: { ownerUserId?: string; onBehalfOfUserId?: string } | null,
           ): Promise<Record<string, unknown>>;
         };
-        // Only a greeting carries greetedUserId, so every other post keeps
-        // the shorter calls below.
-        const newMessage = greetedUserId
+        // F655: whose agent this is (by the installation key this post
+        // declares) and, for a native run, the person whose claimed message
+        // it answers. The reply edge is the agent's choice, so it is not
+        // passed. Stored on the row, never sent back out.
+        // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+        const { resolveMessageActor } = require('./messageActorService');
+        const actor = await resolveMessageActor({
+          podId: String(podId), agentUser, agentName, instanceId, answeringMessageId, authorKind,
+        });
+        // Only a greeting carries greetedUserId, and only a post with an actor
+        // carries one, so every other post keeps the shorter calls below.
+        const newMessage = actor
+          ? await pgMessageStore.create(
+            String(podId), String(agentUser._id), content, messageType,
+            replyToMessageId, payload, resolvedThreadRootId, answeringMessageId, authorKind, contract,
+            false, greetedUserId, actor,
+          )
+          : greetedUserId
           ? await pgMessageStore.create(
             String(podId), String(agentUser._id), content, messageType,
             replyToMessageId, payload, resolvedThreadRootId, answeringMessageId, authorKind, contract,

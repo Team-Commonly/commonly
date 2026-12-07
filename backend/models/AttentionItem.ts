@@ -1,7 +1,9 @@
 import mongoose, { Document, Model, Schema, Types } from 'mongoose';
+import type { AttentionText } from '../services/attentionText';
 
 type AttentionKind = 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
-export type AttentionSourceType = 'message' | 'approval' | 'decision_request' | 'task' | 'initiative' | 'hosted_mcp';
+export type AttentionSourceType = 'message' | 'approval' | 'decision_request' | 'task' | 'initiative' | 'hosted_mcp'
+  | 'stalled_connect' | 'hand_back' | 'spend_cap';
 
 interface IAttentionItem extends Document {
   recipientUserId: Types.ObjectId;
@@ -10,6 +12,12 @@ interface IAttentionItem extends Document {
   source: { type: AttentionSourceType; id: string };
   title: string;
   detail?: string;
+  /**
+   * F704: the server-written title and detail as keys, so the viewer's shell
+   * renders them in their language. `title` and `detail` stay the English
+   * text for the email and older clients. Agent and person text has no key.
+   */
+  i18n?: AttentionText;
   podName?: string;
   actorName?: string;
   /**
@@ -27,17 +35,27 @@ interface IAttentionItem extends Document {
   // only attention that predates that reply, instead of treating any message
   // in the pod as an acknowledgement.
   sourceCreatedAt?: Date;
+  /** A stalled-connect row: the episode that last wrote it, which alone may close it (F666). */
+  stalledConnectEpisodeId?: string;
+  /** A stalled-connect row: the issue time of the token whose episode wrote it. Rows
+   * follow token order, never claim order, so a pass that read a replaced token can't take it. */
+  stalledConnectTokenIssuedAt?: Date;
   status: 'open' | 'resolved';
   resolvedAt?: Date;
   // Mention rows may resolve when their recipient replies; mention and handoff
   // rows also support an explicit recipient acknowledgement. `actioned` means the
   // recipient did what the row asked, outside the thread (today: started the
-  // agent a stalled-connect nudge asked them to start). An agent's mention
+  // agent a stalled-connect row asked them to start). An agent's mention
   // nobody answered in its thread for a week leaves the queue as `missed`:
-  // resolved, never counted as acted on. Decision and approval actions have
+  // resolved, never counted as acted on. An agent's [BLOCKED] post nobody
+  // answered for a week leaves the same way (F648). Decision and approval actions have
   // source-specific writers and never become dismissible through this field.
+  // A decision row whose recipient can no longer rule the card after a
+  // membership change (F675: a teammate joined, so the owner of the agent that
+  // did the work no longer may) leaves as `membership`: resolved, never acted
+  // on, and reopened if a later change gives the right back.
   // Growth's NEEDSYOU metric allowlists what counts as acted on; tell it when a value is added or a new kind starts writing one.
-  resolvedBy?: 'replied' | 'acknowledged' | 'actioned' | 'missed';
+  resolvedBy?: 'replied' | 'acknowledged' | 'actioned' | 'missed' | 'membership';
   mentionEmailCheckedAt?: Date;
   mentionEmailLeaseAt?: Date;
   createdAt: Date;
@@ -55,11 +73,12 @@ const attentionItemSchema = new Schema<IAttentionItem>({
   podId: { type: Schema.Types.ObjectId, ref: 'Pod', required: true },
   kind: { type: String, enum: ['mention', 'approval', 'decision', 'handoff', 'blocked'], required: true },
   source: {
-    type: { type: String, enum: ['message', 'approval', 'approval_action', 'decision_request', 'task', 'initiative', 'hosted_mcp'], required: true },
+    type: { type: String, enum: ['message', 'approval', 'approval_action', 'decision_request', 'task', 'initiative', 'hosted_mcp', 'stalled_connect', 'hand_back', 'spend_cap'], required: true },
     id: { type: String, required: true },
   },
   title: { type: String, required: true },
   detail: { type: String },
+  i18n: { type: Schema.Types.Mixed },
   podName: { type: String },
   actorName: { type: String },
   actorUserId: { type: Schema.Types.ObjectId, ref: 'User' },
@@ -70,9 +89,11 @@ const attentionItemSchema = new Schema<IAttentionItem>({
   reviewOnCard: { type: Boolean },
   options: [optionSchema],
   sourceCreatedAt: { type: Date },
+  stalledConnectEpisodeId: { type: String },
+  stalledConnectTokenIssuedAt: { type: Date },
   status: { type: String, enum: ['open', 'resolved'], default: 'open', required: true },
   resolvedAt: { type: Date },
-  resolvedBy: { type: String, enum: ['replied', 'acknowledged', 'actioned', 'missed'] },
+  resolvedBy: { type: String, enum: ['replied', 'acknowledged', 'actioned', 'missed', 'membership'] },
   // F512: the mention-email pass has decided this row (sent or not). Cleared
   // again only when a send fails, so the next pass can retry it.
   mentionEmailCheckedAt: { type: Date },

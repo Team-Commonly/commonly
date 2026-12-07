@@ -18,6 +18,7 @@ import V2AgentListingRow from './V2AgentListingRow';
 import V2AgentSettingsIcon from './V2AgentSettingsIcon';
 import V2AgentHostedRun from './V2AgentHostedRun';
 import V2AgentWakePods from './V2AgentWakePods';
+import V2AgentWorkSharing from './V2AgentWorkSharing';
 import V2AgentPolicy, { AGENT_MEMORY_EDITOR_ID } from './V2AgentPolicy';
 import V2AgentSkills from '../components/V2AgentSkills';
 import './v2-agent-settings.css';
@@ -52,6 +53,11 @@ const V2AgentSettingsPage: React.FC = () => {
   const [keys, setKeys] = useState<RuntimeKey[]>([]);
   const [keysReadyFor, setKeysReadyFor] = useState<string | null>(null);
   const quietRefresh = useRef(false);
+  // Bumped when this page adds the agent to a pod, so the work-sharing list
+  // reads its pods again (ADR-038, F657). An add refreshes quietly, keeping the
+  // section mounted. A remove needs no bump: its full refresh remounts the
+  // section, which reads the list again.
+  const [podsVersion, setPodsVersion] = useState(0);
   const [keysForbidden, setKeysForbidden] = useState(false);
   // The list couldn't be read. Only the key row depends on it, so the page stays up.
   const [keysFailed, setKeysFailed] = useState(false);
@@ -458,8 +464,10 @@ const V2AgentSettingsPage: React.FC = () => {
               void refresh().catch((requestError) => {
                 quietRefresh.current = false;
                 setError(errorLabel(requestError, t('agentSettings.unavailable')));
-              }).finally(() => setAddedPod(added));
+              }).finally(() => { setAddedPod(added); setPodsVersion((version) => version + 1); });
             }} />
+          {/* ADR-038 (F657): only the agent's owner gets this list; anyone else sees nothing. */}
+          <V2AgentWorkSharing agentName={agentName} instanceId={instanceId} refreshKey={podsVersion} />
           <section className="v2-agent-settings-page__group" aria-labelledby="agent-identity-access">
             <h2 id="agent-identity-access" className="gtitle"><V2AgentSettingsIcon name="id" />{t('agentSettings.identityAccess')}</h2>
             <div className="list">

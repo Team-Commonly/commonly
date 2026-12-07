@@ -27,6 +27,7 @@ const SchedulerLease = require('../../models/SchedulerHeartbeatLease');
 const { issueRuntimeTokenForAgent } = require('../../routes/registry/tokens');
 const agentRuntimeAuth = require('../../middleware/agentRuntimeAuth');
 const { sweepAccountDeletions } = require('../../services/accountDeletionService');
+const { soloPodSettle } = require('../../services/soloPodService');
 const AccountDeletion = require('../../models/AccountDeletion');
 const { issueSessionToken } = require('../../services/sessionTokenService');
 const { getObjectStore } = require('../../services/objectStore');
@@ -63,12 +64,30 @@ describe('Self-serve account deletion', () => {
   };
   const openingsOf = async (subject) => (await mockPg.query('SELECT 1 FROM record_openings WHERE subject = $1', [subject])).rows.length;
   beforeAll(async () => {
+    // One pass checks and deletes a solo pod here; the wait between its two
+    // checks is covered in accountDeletionSoloPods.test.js.
+    soloPodSettle.ms = 0;
     process.env.JWT_SECRET = 'account-deletion-service-test';
     await setupMongoDb();
     mockPg = await setupPgDb();
     await mockPg.query(`CREATE TABLE IF NOT EXISTS users (_id VARCHAR(24) PRIMARY KEY,
       username VARCHAR(100), profile_picture TEXT, is_bot BOOLEAN DEFAULT false,
       created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW())`);
+    // A deleted pod's claims go with it (F718).
+    await mockPg.query(`CREATE TABLE IF NOT EXISTS message_claims (message_id TEXT PRIMARY KEY,
+      pod_id TEXT NOT NULL, claimed_by TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL)`);
+    // The solo-pod check reads reactions (F718).
+    await mockPg.query(`CREATE TABLE IF NOT EXISTS message_reactions (id SERIAL PRIMARY KEY,
+      message_id TEXT NOT NULL, user_id VARCHAR(24) NOT NULL, emoji VARCHAR(32) NOT NULL)`);
+    // A solo pod's cascade must finish every part (requireAll), and since F714
+    // one part deletes its hand-back records, so pg-mem needs that table too.
+    if (process.env.INTEGRATION_TEST !== 'true') {
+      // eslint-disable-next-line global-require
+      const { readFileSync } = require('fs');
+      // eslint-disable-next-line global-require
+      const { join } = require('path');
+      await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0029_hand_backs.sql'), 'utf8'));
+    }
     app = express(); app.use(express.json());
     app.use('/api/users', routes); app.use('/api/uploads', uploads);
     app.use('/api/admin/users', adminRoutes);
@@ -85,7 +104,7 @@ describe('Self-serve account deletion', () => {
     app = app.listen(0);
   });
   afterEach(async () => {
-    await clearMongoDb(); await clearPgDb();
+    await clearMongoDb(); await mockPg.query('DELETE FROM message_reactions'); await clearPgDb();
     await mockPg.query('DELETE FROM record_openings');
     await mockPg.query("DELETE FROM record_chains WHERE run_id = 'run'");
     await mockPg.query('DELETE FROM users');
@@ -277,56 +296,66 @@ describe('Self-serve account deletion', () => {
     await request(app).get('/api/uploads/other.png').expect(200);
   });
 
-  it.each(['agent-room', 'agent-dm'])('keeps the two historical members of a deleted human’s %s', async (type) => {
+  // F718: a DM between them and an agent is a pod only they used, so it goes
+  // with them. The agent's User row and memory stay; only the membership goes.
+  const goesWithThem = 'a deleted human’s %s with an agent goes with them, and the agent stays';
+  it.each(['agent-room', 'agent-dm'])(goesWithThem, async (type) => {
     const human = await makeUser();
     const agent = await makeUser({ isBot: true });
-    const pod = await Pod.create({ name: 'Historical DM', type, createdBy: agent._id,
+    const pod = await Pod.create({ name: 'Private DM', type, createdBy: agent._id,
       members: [human._id, agent._id], joinPolicy: 'invite-only' });
+    const memory = await AgentMemory.create({ agentName: 'dm-agent', instanceId: 'default',
+      sections: { long_term: { content: 'Remember this', visibility: 'private', byteSize: 13 } } });
+    await AgentInstallation.create({ agentName: 'dm-agent', podId: pod._id, version: '1.0.0', installedBy: human._id });
+    await deletion(app, issueSessionToken(human)).expect(204);
+    expect(await Pod.findById(pod._id)).toBeNull();
+    expect(await AgentInstallation.countDocuments({ podId: pod._id })).toBe(0);
+    expect(await User.findById(agent._id)).not.toBeNull();
+    expect((await AgentMemory.findById(memory._id)).sections.long_term.content).toBe('Remember this');
+  });
+
+  // A DM whose other member is a person isn't theirs alone. Membership there
+  // is history, so both sides stay, in Mongo and in the Postgres mirror.
+  it('keeps both historical members of a DM whose other member is a person', async () => {
+    const human = await makeUser();
+    const other = await makeUser();
+    const pod = await Pod.create({ name: 'Historical DM', type: 'agent-dm', createdBy: other._id,
+      members: [human._id, other._id], joinPolicy: 'invite-only' });
     await mockPg.query('INSERT INTO pods (id,name,type,created_by) VALUES ($1,$2,$3,$4)',
-      [String(pod._id), 'Historical DM', type, String(agent._id)]);
-    for (const member of [human, agent]) {
+      [String(pod._id), 'Historical DM', 'agent-dm', String(other._id)]);
+    for (const member of [human, other]) {
       await mockPg.query('INSERT INTO pod_members (pod_id,user_id) VALUES ($1,$2)',
         [String(pod._id), String(member._id)]);
     }
-    const otherOwner = await makeUser();
-    const otherInstallation = await AgentInstallation.create({ agentName: 'other-owner-dm-agent',
-      podId: pod._id, version: '1.0.0', installedBy: otherOwner._id });
     const installation = await AgentInstallation.create({ agentName: 'historical-dm-agent',
       podId: pod._id, version: '1.0.0', installedBy: human._id });
+    const thirdOwner = await makeUser();
+    const otherInstallation = await AgentInstallation.create({ agentName: 'other-owner-dm-agent',
+      podId: pod._id, version: '1.0.0', installedBy: thirdOwner._id });
     await deletion(app, issueSessionToken(human)).expect(204);
+    await sweepAccountDeletions();
     expect((await AgentInstallation.findById(installation._id)).status).toBe('paused');
     expect((await AgentInstallation.findById(otherInstallation._id)).status).toBe('active');
-    const expected = [String(human._id), String(agent._id)].sort();
+    const expected = [String(human._id), String(other._id)].sort();
     const mongoMembers = (await Pod.findById(pod._id)).members.map(String).sort();
     const rows = (await mockPg.query('SELECT user_id FROM pod_members WHERE pod_id = $1', [String(pod._id)])).rows;
     expect({ mongoMembers, pgMembers: rows.map((row) => row.user_id).sort() })
       .toEqual({ mongoMembers: expected, pgMembers: expected });
-    await sweepAccountDeletions();
-    expect((await Pod.findById(pod._id)).members.map(String).sort()).toEqual(expected);
     expect(await User.findById(human._id)).toBeNull();
-    expect(await User.findById(agent._id)).not.toBeNull();
+    // The other member still reads it, with the deleted member as Deleted user,
+    // and the §3.7 fan-out still lets someone who shares a pod with them read it.
     const DMService = require('../../services/dmService');
     const podController = require('../../controllers/podController');
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
-    await podController.getPodById({ params: { id: String(pod._id), type }, userId: String(agent._id) }, res);
+    await podController.getPodById(
+      { params: { id: String(pod._id), type: 'agent-dm' }, userId: String(other._id) }, res,
+    );
     expect(res.status).not.toHaveBeenCalled();
     const readPod = res.json.mock.calls[0][0];
-    const historicalMember = readPod.members.find((member) => String(member._id) === String(human._id));
-    expect(historicalMember.username).toBe('Deleted user');
-    expect(await DMService.canViewPod(String(agent._id), readPod)).toBe(true);
-    if (type === 'agent-dm') {
-      await Pod.create({ name: 'Observer shared pod', createdBy: otherOwner._id,
-        members: [otherOwner._id, agent._id] });
-      expect(await DMService.canViewPod(String(otherOwner._id), readPod)).toBe(true);
-      expect(await DMService.listPodIdsForListing(String(otherOwner._id))).toContain(String(pod._id));
-    } else {
-      expect(await DMService.canViewPod(String(otherOwner._id), readPod)).toBe(false);
-    }
-    const PodContextService = require('../../services/podContextService');
-    const context = await PodContextService.getPodContext({ podId: String(pod._id), userId: String(agent._id), skillMode: 'none' });
-    expect(context.members).toEqual(expect.arrayContaining([{
-      name: 'Deleted user', mention: '', isAgent: false, self: false,
-    }]));
+    expect(readPod.members.find((member) => String(member._id) === String(human._id)).username).toBe('Deleted user');
+    expect(await DMService.canViewPod(String(other._id), readPod)).toBe(true);
+    await Pod.create({ name: 'Observer shared pod', createdBy: thirdOwner._id, members: [thirdOwner._id, other._id] });
+    expect(await DMService.canViewPod(String(thirdOwner._id), readPod)).toBe(true);
   });
 
   it('requires explicit confirmation, the right password and a browser session', async () => {

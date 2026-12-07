@@ -61,7 +61,9 @@ import {
 import { installedCliVersion, startUpdateNotice, UPDATE_CHECK_OPT_OUT_ENV } from '../lib/update-check.js';
 import { machineHostReport } from '../lib/machine-host.js';
 import { npxInstallRefusal, orchestrateDaemonSetup } from '../lib/stable-install.js';
+import { createSetupReporter } from '../lib/setup-report.js';
 import { CLI } from '../lib/cli-hint.js';
+import { clearWorkSharing, listedWorkSharing, saveWorkSharing } from '../lib/work-state.js';
 
 // Set on the steps `daemon setup` runs, so a step can leave a line to setup.
 const SETUP_CHILD_ENV = 'COMMONLY_DAEMON_SETUP_STEP';
@@ -280,10 +282,22 @@ export const getDaemonMachineStatus = async ({ client, record }) => {
   return machine;
 };
 
-const isRevokedDaemonKey = (error) => error?.status === 401 && [
+// Keys on body.message, never error.message: a server that explains a revoke
+// (F641) puts its text in body.error, which api.js prefers for error.message.
+export const isRevokedDaemonKey = (error) => error?.status === 401 && [
   'Daemon token revoked or unknown',
   'Machine access revoked',
 ].includes(error?.body?.message);
+
+// F641: what the server says the person should do about a revoked key, as one
+// printable line, or '' when it says nothing. Control characters are dropped
+// so a response can never drive the terminal.
+const REVOKED_REASON_MAX = 500;
+export const revokedDaemonReasonText = (error) => {
+  if (!isRevokedDaemonKey(error) || typeof error?.body?.error !== 'string') return '';
+  // eslint-disable-next-line no-control-regex
+  return error.body.error.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, REVOKED_REASON_MAX);
+};
 
 const isMissingDaemonMachine = (error) => error?.status === 404
   && error?.body?.message === 'Machine not found';
@@ -299,8 +313,30 @@ const storedDaemonState = async (client, record) => {
   }
 };
 
+// The daemon's stop when the server refuses its key for good: save the stop
+// marker, say why, end supervision and exit 77. A server reason (F641) prints
+// first; the stop line stays as it was, for anyone reading logs for it.
+export const createTerminalAuthStop = ({
+  record, stampLog, stopSupervision, saveStop = saveDaemonStop, platform = process.platform,
+}) => (error) => {
+  let saved = false;
+  try {
+    saveStop(record, 77);
+    saved = true;
+  } catch (saveError) {
+    stampLog(`could not save revoked-machine stop marker: ${saveError.message}`);
+  }
+  const reason = revokedDaemonReasonText(error);
+  if (reason) stampLog(reason);
+  stampLog(`machine key revoked; stopping supervised agents. Run: ${CLI} daemon register`);
+  stopSupervision();
+  // Without the marker launchd would restart forever. A successful
+  // exit parks it on macOS; systemd honors 77 directly.
+  process.exitCode = saved || platform !== 'darwin' ? 77 : 0;
+};
+
 export const daemonStatusErrorMessage = (error) => (isRevokedDaemonKey(error)
-  ? `This computer's old key was revoked. Run: ${CLI} daemon register`
+  ? [revokedDaemonReasonText(error), `This computer's old key was revoked. Run: ${CLI} daemon register`].filter(Boolean).join('\n')
   : isMissingDaemonMachine(error)
     ? `This computer is no longer registered. Run: ${CLI} daemon register`
   : `Daemon status failed: ${error.message}`);
@@ -356,12 +392,16 @@ export const unregisterDaemonMachine = async ({
 // know (same reasoning as `agent run`'s env bootstrap). A server-declared
 // preference is honored when that CLI is installed; otherwise probe only the
 // established fallbacks. OpenCode must be named explicitly in runtime.adapter.
-export const resolveAdapterForRuntime = async (runtime, registry = { getAdapter }) => {
+// An adapter whose program is named by the seat's own host-local environment
+// (acp's `acp.command`) says so with `detectNeedsEnvironment` and is detected
+// against that environment; every other detect() takes no argument (claude's
+// and codex's read one as test seams).
+export const resolveAdapterForRuntime = async (runtime, registry = { getAdapter }, { environment = null } = {}) => {
   const candidates = [runtime?.adapter, 'claude', 'codex'].filter(Boolean);
   for (const name of candidates) {
     const adapter = registry.getAdapter(name);
     // eslint-disable-next-line no-await-in-loop
-    if (adapter && await adapter.detect()) return name;
+    if (adapter && await (adapter.detectNeedsEnvironment ? adapter.detect(environment) : adapter.detect())) return name;
   }
   return null;
 };
@@ -432,10 +472,14 @@ Examples:
     .option('--instance <url-or-key>', 'Target Commonly instance')
     .option(UNSANDBOXED_FLAG, `Native Windows only: the agents this daemon runs have no sandbox (see \`${CLI} daemon install\`). Forwarded to the install step.`)
     .option(REPLACE_FLAG, REPLACE_HELP)
+    .option('--code <code>', 'The code in the line the web app gave you: setup tells that page how far it got, before it has signed in (fixed stages only; DO_NOT_TRACK turns it off)')
     .action(async (opts) => {
+      let report = Object.assign(() => {}, { flush: async () => {} });
       try {
         const instanceUrl = resolveInstanceUrl(opts.instance);
+        report = createSetupReporter({ instanceUrl, code: opts.code });
         await orchestrateDaemonSetup({
+          report,
           version: installedCliVersion(),
           instanceUrl,
           unsandboxed: Boolean(opts.unsandboxed),
@@ -465,6 +509,9 @@ Examples:
       } catch (error) {
         console.error(`Daemon setup failed: ${error.message}`);
         process.exitCode = 1;
+      } finally {
+        // The last stage reaches the page before the process exits.
+        await report.flush();
       }
     });
 
@@ -790,24 +837,19 @@ Examples:
         let terminalEnded = false;
         const terminalAuth = (error) => isRevokedDaemonKey(error)
           || isMissingDaemonMachine(error);
-        const onTerminalAuthError = () => {
-          terminalEnded = true;
-          let saved = false;
-          try {
-            saveDaemonStop(record, 77);
-            saved = true;
-          } catch (error) {
-            stampLog(`could not save revoked-machine stop marker: ${error.message}`);
-          }
-          stampLog(`machine key revoked; stopping supervised agents. Run: ${CLI} daemon register`);
-          clearInterval(pollTimer);
-          clearInterval(heartbeatTimer);
-          supervisor.stop();
-          releaseLock();
-          // Without the marker launchd would restart forever. A successful
-          // exit parks it on macOS; systemd honors 77 directly.
-          process.exitCode = saved || process.platform !== 'darwin' ? 77 : 0;
-        };
+        // F637's order holds: marker, log lines, then timers, supervisor and the
+        // one-daemon lock, then the exit code (createTerminalAuthStop).
+        const onTerminalAuthError = createTerminalAuthStop({
+          record,
+          stampLog,
+          stopSupervision: () => {
+            terminalEnded = true;
+            clearInterval(pollTimer);
+            clearInterval(heartbeatTimer);
+            supervisor.stop();
+            releaseLock();
+          },
+        });
         const runtimeInventory = createInventoryCache((harnesses) => collectRuntimeInventory(getAdapter, undefined, harnesses, { loginState }));
         supervisor = createDaemonSupervisor({
           record,
@@ -833,9 +875,12 @@ Examples:
           },
           loadToken: loadAgentToken,
           saveToken: saveAgentToken,
+          saveWorkSharing,
+          clearWorkSharing,
+          readListedWorkSharing: listedWorkSharing,
           machineReport: daemonMachineReport,
           runtimeInventory,
-          resolveAdapter: (runtime) => resolveAdapterForRuntime(runtime),
+          resolveAdapter: (runtime, environment) => resolveAdapterForRuntime(runtime, undefined, { environment }),
           log: stampLog,
           persistState: (seats) => saveDaemonState({
             machineName: record.machineName,

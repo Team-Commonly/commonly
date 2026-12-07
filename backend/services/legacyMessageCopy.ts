@@ -149,7 +149,7 @@ export async function logMongoOnlyMessages(): Promise<number | null> {
     const count = await MongoMessage.countDocuments({ reconciledAt: { $exists: false } });
     if (count > 0) {
       console.log(`[pg-boot] ${count} chat messages are only in MongoDB and do not show in chat.`
-        + ' `npm run backfill:local-messages` reports on them and copies them with --apply.');
+        + ' `node dist/scripts/backfill-local-messages-to-pg.js` reports on them and copies them with --apply.');
     }
     return count;
   } catch (error) {

@@ -64,7 +64,7 @@ import {
   unlink,
   writeFile,
 } from 'fs/promises';
-import { homedir, tmpdir } from 'os';
+import { homedir, tmpdir, userInfo } from 'os';
 import { createRequire } from 'module';
 import {
   basename,
@@ -99,12 +99,14 @@ import {
 } from '../sandbox/guest-home.js';
 import {
   GUEST_CODEX, GUEST_HOME, GUEST_PATH, GUEST_WORKSPACE, buildMicrovmRunArgs, checkMicrovmAttach,
-  ensureNoSeatVm, guestProxyBaseUrl, microvmSeatHome, microvmSeatLabel, msbHostEnv, prepareMicrovmHost,
+  ensureNoSeatVm, guestProxyBaseUrl, microvmFlagOn, microvmSeatHome, microvmSeatLabel, msbHostEnv, prepareMicrovmHost,
   refuseMicrovmMcpDeclarations,
   probeWhp, startMicrovmTurn, stopOrphanSeatMsb, withSeatLock, writeMicrovmTurn,
 } from '../sandbox/microsandbox.js';
 import { MCP_BRIDGE_SECRET_ENV } from '../sandbox/microsandbox-mcp-bridge.js';
-import { adapterFailure, spawnCredentials } from '../upstream-refusal.js';
+import {
+  adapterFailure, redactKnownCredentials, redactKnownCredentialsCapped, spawnCredentials,
+} from '../upstream-refusal.js';
 import { publicSeatWithheldTools } from '../public-withheld-tools.js';
 import { startProviderProxy } from '../provider-proxy.js';
 import { resolveLaunch, resolveMcpCommand, resolveWindowsCommandWithReason } from '../windows-command.js';
@@ -452,9 +454,14 @@ const privatePublicHomesDeny = (ctx) => {
   }
 };
 
-const operatorCodexHome = (ctx) => ctx.env?.CODEX_HOME
-  || process.env.CODEX_HOME
-  || join(homedir(), '.codex');
+// A relative CODEX_HOME is resolved against the turn's folder, as
+// privateSourceCodexHome and the account guard (codexTurnCredential) resolve
+// it, so a public home's login link is absolute and names the file the guard
+// read, never a relative link that dangles from inside the public home.
+const operatorCodexHome = (ctx) => pathResolve(
+  ctx.cwd || process.cwd(),
+  ctx.env?.CODEX_HOME || process.env.CODEX_HOME || join(homedir(), '.codex'),
+);
 
 // F445: on Linux a private seat runs with a Codex home of its own, beside the
 // public ones, so the folder its shell can see holds no other session's logs,
@@ -504,16 +511,59 @@ export const privateCodexHomePath = (ctx) => {
 // path and leaves no auth.json, so a seat in a home of its own can't reach it.
 // Said once per process per home, at the first turn.
 const keyringLoginNoted = new Set();
-const KEYRING_STORE = /^\s*cli_auth_credentials_store\s*=\s*["'](keyring|auto)["']/m;
-// Only the keys above the first table header are the top level.
-const topLevelToml = (text) => text.split(/^\s*\[/m)[0];
+// The login store config.toml names at its top level: null when it names none
+// (Codex's file default), the name when the value is one of TOML's four string
+// forms on one line ("x", 'x', """x""", '''x'''), and 'unrecognized' for
+// anything else, such as a value written with an escape, which can't be shown
+// to be the file store. TOML lets the key be quoted too
+// ("cli_auth_credentials_store" = "keyring").
+//
+// The file is read line by line, not parsed, so the top level is the lines
+// above the first one that starts with "[". Anything that can give a line
+// another role makes the store 'unrecognized': a multi-line string anywhere
+// but the store's own value (its text can look like a store line or a table
+// header), a top-level value left open over lines (an array or inline
+// table, whose lines can start with "["), or a top-level key quoted with an
+// escape in it, which Codex's parser decodes and could spell the store's key.
+const STORE_KEY = /^\s*(["']?)cli_auth_credentials_store\1\s*=\s*(?<value>.*)$/;
+const ESCAPED_KEY = /^\s*"[^"]*\\/;
+const STORE_VALUE = /^(?<quote>"""|'''|"|')(?<store>[A-Za-z]+)\k<quote>\s*(?:#.*)?$/;
+const MULTILINE_STRING = /"""|'''/;
+const leavesValueOpen = (line) => {
+  const bare = line.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""').replace(/#.*$/, '');
+  const count = (pattern) => (bare.match(pattern) || []).length;
+  return count(/\[/g) > count(/\]/g) || count(/\{/g) > count(/\}/g);
+};
+const readStore = (config) => {
+  const lines = config.split(/\r?\n/);
+  const header = lines.findIndex((line) => /^\s*\[/.test(line));
+  const top = header === -1 ? lines : lines.slice(0, header);
+  const at = top.findIndex((line) => STORE_KEY.test(line));
+  const named = at === -1 ? null
+    : top[at].match(STORE_KEY).groups.value.trim().match(STORE_VALUE)?.groups?.store || 'unrecognized';
+  const unsure = MULTILINE_STRING.test(lines.filter((_, i) => i !== at).join('\n'))
+    || top.some((line, i) => i !== at && (leavesValueOpen(line) || ESCAPED_KEY.test(line)));
+  return { named, unsure };
+};
+// For the account guard: unsure reads as 'unrecognized', which keeps the warning.
+const credentialsStore = (config) => {
+  const { named, unsure } = readStore(config);
+  return unsure ? 'unrecognized' : named;
+};
+// Codex reads the keyring first under any store but the file one.
+const keyringCanWin = (config) => {
+  const store = credentialsStore(config);
+  return store !== null && store !== 'file';
+};
 const noteKeyringLogin = async (source, home) => {
   if (keyringLoginNoted.has(home)) return;
   keyringLoginNoted.add(home);
   if (await statOrNull(join(source, 'auth.json'))) return;
   const config = await readFile(join(source, 'config.toml'), 'utf8').catch(() => '');
-  const store = topLevelToml(config).match(KEYRING_STORE)?.[1];
-  if (!store) return;
+  // The store line as written, even where other lines leave the guard unsure:
+  // this only explains, and a recognized keyring line is worth explaining.
+  const store = readStore(config).named;
+  if (store !== 'keyring' && store !== 'auto') return;
   process.stderr.write(`[codex] this agent runs from a Codex home of its own (${home}). Your config.toml `
     + `sets cli_auth_credentials_store = "${store}" and there is no auth.json to link, so a login kept in `
     + 'the keyring can\'t reach it. '
@@ -1197,13 +1247,15 @@ const CHATGPT_ROUTE_IGNORED = 'OPENAI_BASE_URL is ignored while Codex is signed 
 
 const envSet = (source, name) => typeof source[name] === 'string' && source[name].trim() !== '';
 
-export const codexAuthKind = async (operatorHome, source = {}) => {
+// `unreadable` is what a read that fails other than as absence gives: a login
+// for the spawn's route choice, `unknown` for the account guard's reader.
+export const codexAuthKind = async (operatorHome, source = {}, { unreadable = 'login' } = {}) => {
   if (envSet(source, 'CODEX_ACCESS_TOKEN')) return 'login';
   let text = null;
   try {
     text = await readFile(join(operatorHome, 'auth.json'), 'utf8');
   } catch (err) {
-    if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') return 'login';
+    if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') return unreadable;
   }
   if (text === null) {
     return envSet(source, 'OPENAI_API_KEY') ? 'apikey' : 'none';
@@ -1211,6 +1263,281 @@ export const codexAuthKind = async (operatorHome, source = {}) => {
   let mode = null;
   try { mode = JSON.parse(text)?.auth_mode ?? null; } catch { /* unreadable: a login */ }
   return mode === 'apikey' ? 'apikey' : 'login';
+};
+
+// F662: what this seat's turns run on, for the account guard, which keeps its
+// warning off a seat on an API key. 'key' only when codexAuthKind says
+// 'apikey' and no keyring login can win over it: with a keyring or auto
+// store codex reads the keyring first, and a login kept there leaves no
+// auth.json (or leaves an older one beside it), so that store reads as a
+// login whatever auth.json says.
+//
+// Each file is read where the seat's Codex will read it. A Linux private seat
+// runs from a home of its own (F445, the spawn's `ownPrivateHome`): a file its
+// Codex wrote there is kept, and every link there is pointed back at the
+// shared home before the turn (preparePrivateCodexHome). So its own file wins,
+// and a link or no entry means the shared home's file.
+//
+// A public seat with CODEX_API_KEY set takes the proxy route (spawn's
+// publicProviderRoute): its public home links no auth.json, every Codex auth
+// name is removed from its environment, and Codex reaches only the host
+// proxy, which holds the key. Its turns run on that key whatever auth.json
+// says, so it is a key before any file is read. The route is public-only;
+// any other seat with the same env keeps the key in its Codex's own
+// environment, where `codex exec` sends it ahead of any stored login unless
+// a policy forbids API login (codexEnvKeyWins, F703); failing that it is
+// read from its files as below.
+//
+// Anything that can't be settled is `unknown`: a read that fails for any
+// reason but absence, and a private seat whose home can't be placed. The
+// guard counts it as a login, which takes only its owner's requests (F700),
+// so a key read as one refuses a teammate it could have answered, and a
+// login read as a key runs a teammate's turn on the owner's own account,
+// the case the guard is for. The owner-only cue instead keeps the key the
+// guard admitted a teammate on (F701), which a plain login would overrule.
+const ABSENT = new Set(['ENOENT', 'ENOTDIR']);
+
+// F703: a seat that isn't public keeps CODEX_API_KEY in its Codex's
+// environment (the spawn removes it only on the proxy route), and
+// `codex exec` sends that key ahead of a stored login, the keyring and
+// CODEX_ACCESS_TOKEN unless API login isn't allowed (codex-rs
+// rust-v0.162.1: exec/src/lib.rs sets enable_codex_api_key_env, and
+// login/src/auth/manager.rs load_auth reads that key first). What can
+// forbid it:
+// - `forced_login_method` set to anything but "api" in any config layer:
+//   the home's, the system's, or a project's `.codex/config.toml` from the
+//   turn's folder up (the project denylist doesn't cover this key, so a
+//   file in the workspace can set it);
+// - managed requirements: a system requirements.toml or the legacy
+//   managed_config.toml, macOS managed preferences, or a cloud bundle for
+//   a workspace ChatGPT plan. Codex caches the bundle in its home, but it
+//   fetches it with the stored login before the first cache exists
+//   (cloud-config/src/service.rs), so with no cache the stored login must
+//   be one that can't fetch one: none, an API key, or a ChatGPT login on a
+//   personal plan (storedLoginMayFetchBundle).
+// The key counts only when no config on that path forces another method
+// and no managed source is there. Anything this can't settle, a read
+// that fails or no turn folder, leaves the seat to its files, as before.
+const FORCED_LOGIN_METHOD = /^\s*(["']?)forced_login_method\1\s*=\s*(?<value>[^#]*?)\s*(?:#.*)?$/;
+const API_LOGIN = /^(["'])api\1$/;
+// A key quoted with an escape (`"forced\u005flogin_method"`) can spell it
+// without its literal text, so any such key counts, top-level or in an inline
+// table (keyringCanWin's ESCAPED_KEY looks at top-level keys only).
+const ESCAPED_KEY_ANYWHERE = /"[^"\n]*\\[^\n]*"\s*=/;
+// A line that names the key in any other shape (an inline table, a
+// dotted key) counts as forcing another method.
+const forcesOtherLogin = (text) => text.split(/\r?\n/).some((line) => {
+  if (/^\s*#/.test(line)) return false;
+  if (ESCAPED_KEY_ANYWHERE.test(line)) return true;
+  if (!line.includes('forced_login_method')) return false;
+  const value = FORCED_LOGIN_METHOD.exec(line)?.groups?.value;
+  return !value || !API_LOGIN.test(value);
+});
+
+// Where Codex reads policy outside the seat's home (codex-rs
+// config/src/loader, rust-v0.162.1).
+const codexSystemPolicy = (platform, source) => {
+  if (platform === 'win32') {
+    const dir = join(source.ProgramData || 'C:\\ProgramData', 'OpenAI', 'Codex');
+    return { configs: [join(dir, 'config.toml')], managed: [join(dir, 'requirements.toml')] };
+  }
+  const managed = ['/etc/codex/requirements.toml', '/etc/codex/managed_config.toml'];
+  if (platform === 'darwin') {
+    managed.push('/Library/Managed Preferences/com.openai.codex.plist');
+    let user = null;
+    try { user = userInfo().username; } catch { /* no per-user path */ }
+    if (user) managed.push(join('/Library/Managed Preferences', user, 'com.openai.codex.plist'));
+  }
+  return { configs: ['/etc/codex/config.toml'], managed };
+};
+
+const readConfigText = (path) => readFile(path, 'utf8').catch((error) => {
+  if (ABSENT.has(error?.code)) return '';
+  throw error;
+});
+
+// The plans codex fetches no cloud bundle for (codex-rs
+// protocol/src/auth.rs KnownPlan; cloud_config_eligible_auth takes only the
+// workspace and education ones). Any other plan, or none read, may.
+const PERSONAL_PLANS = new Set(['free', 'go', 'plus', 'pro', 'prolite', 'promax']);
+
+// Only the plan claim is read from the id token; nothing else from the
+// file is kept or logged.
+const planOfIdToken = (jwt) => {
+  const payload = typeof jwt === 'string' ? jwt.split('.')[1] : null;
+  if (!payload) return null;
+  try {
+    const plan = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+      ?.['https://api.openai.com/auth']?.chatgpt_plan_type;
+    return typeof plan === 'string' ? plan : null;
+  } catch {
+    return null;
+  }
+};
+
+// The configs codex merges besides the home's: the system's, then each
+// .codex/config.toml from the turn folder up (a superset of the project
+// layers codex loads). Any of them can force a login method or name the
+// credential store. The spawned Codex finds its project from its own
+// working folder, which is the physical path, so a turn folder reached
+// through a link is walked up both ways. `ctx._codexSystemPolicy` is a
+// test seam only.
+const codexOtherConfigPaths = async (ctx, platform, source) => {
+  const system = ctx._codexSystemPolicy || codexSystemPolicy(platform, source);
+  const paths = [...system.configs];
+  if (!ctx.cwd) return paths;
+  const logical = pathResolve(ctx.cwd);
+  const physical = await realpath(logical).catch((error) => {
+    if (ABSENT.has(error?.code)) return logical;
+    throw error;
+  });
+  for (const start of new Set([logical, physical])) {
+    for (let dir = start; ; dir = dirname(dir)) {
+      const path = join(dir, '.codex', 'config.toml');
+      if (!paths.includes(path)) paths.push(path);
+      if (dirname(dir) === dir) break;
+    }
+  }
+  return paths;
+};
+
+// A managed source: the system's requirements or managed config, or a
+// cached cloud bundle in any home. Each outranks every config layer and a
+// `-c` override, and can force a login or set the credential store. A read
+// that fails other than as absence throws.
+const codexManagedSourcePresent = async (ctx, { platform, source, homes }) => {
+  const system = ctx._codexSystemPolicy || codexSystemPolicy(platform, source);
+  const managed = [
+    ...system.managed,
+    ...homes.map((home) => join(home, 'cloud-config-bundle-cache.json')),
+  ];
+  for (const path of managed) {
+    // eslint-disable-next-line no-await-in-loop
+    if (await lstat(path).then(() => true, (error) => {
+      if (ABSENT.has(error?.code)) return false;
+      throw error;
+    })) return true;
+  }
+  return false;
+};
+
+// Whether the identity codex would fetch a cloud bundle with could get one:
+// CODEX_ACCESS_TOKEN, or a keyring login under a store any config layer
+// names (unless the spawn puts the store on file), may; an API key or no
+// auth.json can't; and a ChatGPT auth.json may unless its plan is a
+// personal one. An empty auth.json is read as unparseable, not as absent.
+const storedLoginMayFetchBundle = async ({
+  authHome, layers, source, fileStore,
+}) => {
+  if (envSet(source, 'CODEX_ACCESS_TOKEN') || (!fileStore && layers.some(keyringCanWin))) return true;
+  const text = await readFile(join(authHome, 'auth.json'), 'utf8').catch((error) => {
+    if (ABSENT.has(error?.code)) return null;
+    throw error;
+  });
+  if (text === null) return false;
+  let auth = null;
+  try { auth = JSON.parse(text); } catch { return true; }
+  if (auth?.auth_mode === 'apikey') return false;
+  return !PERSONAL_PLANS.has(planOfIdToken(auth?.tokens?.id_token));
+};
+
+// `ctx._codexSystemPolicy` is a test seam only.
+const codexEnvKeyWins = async (ctx, {
+  platform, source, homes, homeConfig, authHome, fileStore,
+}) => {
+  if (!ctx.cwd) return false;
+  try {
+    if (await codexManagedSourcePresent(ctx, { platform, source, homes })) return false;
+    const layers = [await readConfigText(homeConfig)];
+    for (const path of await codexOtherConfigPaths(ctx, platform, source)) {
+      // eslint-disable-next-line no-await-in-loop
+      layers.push(await readConfigText(path));
+    }
+    if (layers.some(forcesOtherLogin)) return false;
+    // No cache: the bundle would be fetched on the turn, with this login.
+    return !await storedLoginMayFetchBundle({
+      authHome, layers, source, fileStore,
+    });
+  } catch {
+    return false;
+  }
+};
+export const codexTurnCredential = async (ctx = {}) => {
+  const source = ctx.env || process.env;
+  const platform = ctx.platform || ctx._platform || process.platform;
+  // As the spawn reads it: a relative CODEX_HOME is the turn's folder's, where
+  // the spawned Codex resolves it, not this process's.
+  const shared = privateSourceCodexHome(ctx, source);
+  const trust = normalizeSandboxTrust(ctx.environment?.sandbox)?.trust;
+  // A `workspace` seat's turn is placed public, on the shared home's login,
+  // whenever one of its pods isn't confirmed private (workspaceTurnPlacement),
+  // and Codex refuses any other turn of it at spawn. Attach refuses that trust
+  // for Codex, but `agent config --env` can still set it, so which home a turn
+  // reads is decided per turn, after this: the warning stays.
+  if (trust === 'workspace') return 'login';
+  if (trust === 'public') {
+    // A Windows public seat with the microVM flag runs every turn in the VM,
+    // which reaches the model only through the host proxy on CODEX_API_KEY or
+    // OPENAI_API_KEY and carries no login in (runMicrovmTurn). With neither
+    // key the spawn refuses it, so no turn runs on anything.
+    if (resolveCodexSandboxMode({ trust }, platform, source) === 'microvm') {
+      return microvmProviderKey(source) ? 'key' : 'login';
+    }
+    // publicProviderRoute's own test; its URL check is left to the spawn,
+    // which refuses a bad one before any turn runs.
+    if (envSet(source, 'CODEX_API_KEY')) return 'key';
+  }
+  let own = null;
+  if (platform === 'linux' && trust !== 'public'
+    && !codexTrustedPerimeter(source) && ctx.hostUnconfined !== true) {
+    try {
+      own = privateCodexHomePath({ ...ctx, _platform: platform });
+    } catch {
+      return 'unknown';
+    }
+  }
+  try {
+    const homeOf = async (name) => {
+      if (!own) return shared;
+      const stat = await statOrNull(join(own, name));
+      return stat && !stat.isSymbolicLink() ? own : shared;
+    };
+    const homes = [shared, own].filter(Boolean);
+    // A seat with a home of its own runs on the file store: its spawn passes
+    // `-c cli_auth_credentials_store="file"` (loginFileStore), which every
+    // config layer yields to and only a managed source outranks. While none
+    // is present, no layer's keyring or auto store counts for it. A managed
+    // path that can't be checked can't be ruled out: the shortcut is off and
+    // the checks below run as for any seat, so a readable auth.json still
+    // decides rather than the turn failing as unknown.
+    const fileStore = Boolean(own) && await codexManagedSourcePresent(ctx, { platform, source, homes })
+      .then((present) => !present, () => false);
+    if (envSet(source, 'CODEX_API_KEY') && await codexEnvKeyWins(ctx, {
+      platform,
+      source,
+      homes,
+      homeConfig: join(await homeOf('config.toml'), 'config.toml'),
+      authHome: await homeOf('auth.json'),
+      fileStore,
+    })) return 'key';
+    const kind = await codexAuthKind(await homeOf('auth.json'), source, { unreadable: 'unknown' });
+    if (kind !== 'apikey') return kind === 'unknown' ? 'unknown' : 'login';
+    if (fileStore) return 'key';
+    const config = await readFile(join(await homeOf('config.toml'), 'config.toml'), 'utf8').catch((error) => {
+      if (ABSENT.has(error?.code)) return '';
+      throw error;
+    });
+    if (keyringCanWin(config)) return 'login';
+    // Codex takes the store from its merged config, so the system's or a
+    // project's can put the keyring first too.
+    for (const path of await codexOtherConfigPaths(ctx, platform, source)) {
+      // eslint-disable-next-line no-await-in-loop
+      if (keyringCanWin(await readConfigText(path))) return 'login';
+    }
+    return 'key';
+  } catch {
+    return 'unknown';
+  }
 };
 
 // The F188 route leaves the key in codex's own environment. With
@@ -1681,14 +2008,20 @@ export const prepareMicrovmCodexHome = async (home, ctx) => {
 // folder on the way checked again (the guest could write them during the turn).
 // `beforeStep(step)` runs before each host step and throws once the seat
 // lock's deadline has passed, so no step starts after it.
-const readMicrovmReply = async (home, name, beforeStep = () => {}) => {
+// The reply is scrubbed of the values the turn was handed as it is cut to
+// the cap (F717): the read runs past the cap by the longest credential, so
+// any key that starts before the cap is whole in it, and nothing from the
+// cap on is kept (redactKnownCredentialsCapped).
+const readMicrovmReply = async (home, name, beforeStep = () => {}, credentials = []) => {
   beforeStep('checking the replies folder');
   const replies = await ensureGuestDir(home, [GUEST_REPLIES_NAME]);
   beforeStep('reading the reply');
-  const read = await readGuestFile(replies, name, { maxBytes: MICROVM_REPLY_MAX_BYTES });
+  const overlap = Math.max(0, ...credentials.map((value) => Buffer.byteLength(String(value))));
+  const read = await readGuestFile(replies, name, { maxBytes: MICROVM_REPLY_MAX_BYTES + overlap });
   if (!read) return '';
-  const text = read.text.trim();
-  return read.truncated ? `${text}\n\n[reply truncated at ${MICROVM_REPLY_MAX_BYTES / 1024} KB]` : text;
+  const { text, cut } = redactKnownCredentialsCapped(Buffer.from(read.text), credentials, { maxBytes: MICROVM_REPLY_MAX_BYTES });
+  const reply = text.trim();
+  return cut || read.truncated ? `${reply}\n\n[reply truncated at ${MICROVM_REPLY_MAX_BYTES / 1024} KB]` : reply;
 };
 
 // After the turn: the reply and this turn's config.toml (it names the turn's
@@ -1925,6 +2258,9 @@ const runMicrovmTurn = async ({
         throw ctx.signal.reason || new Error('codex spawn cancelled before the process started');
       }
       let ran;
+      const turnCredentials = [
+        ...spawnCredentials(ctx, CODEX_PROVIDER_KEY_ENVS), key, providerProxy.token, ...bridgeSecrets(turn.mcpConfig),
+      ].filter(Boolean);
       stopIfPastDeadline('booting the VM');
       try {
         ran = await runCodex({
@@ -1935,9 +2271,7 @@ const runMicrovmTurn = async ({
           cwd: ctx.cwd,
           env: msbHostEnv(source),
           timeoutMs: ctx.timeoutMs || DEFAULT_TIMEOUT_MS,
-          credentials: [
-            ...spawnCredentials(ctx, CODEX_PROVIDER_KEY_ENVS), key, providerProxy.token, ...bridgeSecrets(turn.mcpConfig),
-          ].filter(Boolean),
+          credentials: turnCredentials,
           spawnImpl: ctx._spawnImpl || childSpawn,
           onSpawn: ctx.onSpawn,
           controls: codexControls(guestArgs),
@@ -1964,7 +2298,10 @@ const runMicrovmTurn = async ({
       // The check above can take minutes (msb's stop), so the deadline again.
       stopIfPastDeadline('reading the reply');
       vmGone = true;
-      const text = await readMicrovmReply(home, replyName, stopIfPastDeadline);
+      // A reply that echoes a value this turn was handed posts with it
+      // redacted, as claude.js does (F717); readMicrovmReply scrubs before
+      // it cuts the reply to its cap.
+      const text = await readMicrovmReply(home, replyName, stopIfPastDeadline, turnCredentials);
       if (!ran.turnCompleted && !text) throw adapterFailure('codex', 'the turn stopped before it finished');
       const newSessionId = ran.threadId || sessionId || null;
       const effort = ctx.environment?.effort;
@@ -2080,6 +2417,8 @@ export default {
   // attached Codex agent and a cloud-hosted Codex agent share the same
   // `runtimeType` and differ only on `host`.
   runtimeType: 'codex',
+  // F662: 'key' or 'login', for the account guard's warning.
+  turnCredential: codexTurnCredential,
 
   inventory: codexRuntimeInventory,
 
@@ -2090,6 +2429,28 @@ export default {
   // exactly as spawn does. A Codex that can't be launched gives no notice here;
   // the run's detect() has already refused that. The probe is cached, so the
   // first turn doesn't ask again. `opts` carries spawn's version test seams.
+  // F689: the version a first run's preflight stops on: one it read, below the
+  // floor, for a seat the turn would refuse. Null for a tested version, for no
+  // Codex at all (detect() refuses that run), and for a version it couldn't
+  // read, which is left to the turn: a Codex that prints its version some new
+  // way must not stop every first run before it starts. A Windows computer with
+  // the microVM on runs a public seat on the guest's own Codex, and the first
+  // run doesn't know yet whether its pod is public, so it isn't floored there.
+  async versionShortfall({
+    env = process.env, unconfined = false, platform = process.platform, ...opts
+  } = {}) {
+    if (unconfined || codexTrustedPerimeter(env)) return null;
+    if (platform === 'win32' && microvmFlagOn(env)) return null;
+    let version;
+    try {
+      version = await readCodexVersion(opts, env);
+    } catch {
+      return null;
+    }
+    if (!version || meetsMinimumVersion(version, PUBLIC_CODEX_MIN_VERSION)) return null;
+    return { found: version, required: PUBLIC_CODEX_MIN_VERSION };
+  },
+
   async startNotice({ env = process.env, unconfined = false, ...opts } = {}) {
     if (unconfined || codexTrustedPerimeter(env)) return null;
     let version;
@@ -2443,18 +2804,20 @@ export default {
         // the turn before Codex starts.
         if (credentialRelease.error) throw credentialRelease.error;
       }
+      const turnCredentials = [
+        ...spawnCredentials(ctx, CODEX_PROVIDER_KEY_ENVS), route?.key, providerProxy?.token,
+      ].filter(Boolean);
       const ran = await runCodex({
         args,
         cwd: ctx.cwd,
         env: childEnv,
         timeoutMs: ctx.timeoutMs || DEFAULT_TIMEOUT_MS,
         // The values this spawn was handed, for the failure tail's exact-match
-        // check: the seat credential and the provider key the route
-        // authenticates with. Snapshot HERE — `withholdRuntimeCredential` above
-        // already removed the token from the child copy, and after that there is
-        // nothing left to compare a tail against.
+        // check and the reply's: the seat credential and the provider key the
+        // route authenticates with. Taken from ctx, not the child copy, which
+        // `withholdRuntimeCredential` above already emptied of the token.
         // The per-turn proxy token is one too: codex was handed it in place of the key.
-        credentials: [...spawnCredentials(ctx, CODEX_PROVIDER_KEY_ENVS), route?.key, providerProxy?.token].filter(Boolean),
+        credentials: turnCredentials,
         spawnImpl, onSpawn: ctx.onSpawn, controls: codexControls(args), // test seam only — do not use in production
         ownGroup: wantsOwnProcessGroup(ctx),
         turnReap: ctx._turnReap,
@@ -2469,7 +2832,9 @@ export default {
 
       let text = '';
       try {
-        text = (await readFile(outputFile, 'utf8')).trim();
+        // A reply that echoes a value this turn was handed posts with it
+        // redacted, as claude.js does (F717).
+        text = redactKnownCredentials((await readFile(outputFile, 'utf8')).trim(), turnCredentials);
       } catch {
         // No file: a finished turn with no final message.
         // The run loop treats empty text as a silent turn and acknowledges it.

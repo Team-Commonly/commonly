@@ -14,7 +14,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import codex from '../src/lib/adapters/codex.js';
 import {
-  codeRunningGitSetup, codeRunningKey, refuseCodeRunningGitSetup,
+  codeRunningGitSetup, codeRunningGitSetupAsync, codeRunningKey, refuseCodeRunningGitSetup,
 } from '../src/lib/sandbox/workspace-git-config.js';
 
 const ENV = {
@@ -248,6 +248,96 @@ describe('the repository git would open', () => {
     const dir = join(root, 'plain');
     mkdirSync(dir);
     expect(codeRunningGitSetup(dir)).toEqual([]);
+  });
+});
+
+// ADR-038's work-state read runs the same check without blocking the seat's
+// event loop. It is the same steps with an awaited runner, so it must find
+// exactly what the synchronous one finds.
+describe('the same check, run without blocking', () => {
+  const both = async (dir) => {
+    const sync = codeRunningGitSetup(dir, { env: ENV });
+    expect(await codeRunningGitSetupAsync(dir, { env: ENV })).toEqual(sync);
+    return sync;
+  };
+
+  test('finds what the synchronous check finds: config, hooks, submodules, nothing', async () => {
+    const clean = repo('clean');
+    expect(await both(clean)).toEqual([]);
+    const filtered = repo('filtered');
+    git(filtered, 'config', 'filter.probe.clean', 'sh -c x');
+    expect((await both(filtered)).map((f) => f.key)).toEqual(['filter.probe.clean']);
+    const hooked = repo('hooked');
+    writeFileSync(join(hooked, '.git/hooks/pre-commit'), '#!/bin/sh\n');
+    expect((await both(hooked)).map((f) => f.hook)).toEqual(['pre-commit']);
+    const top = repo('top');
+    const sub = embed(top);
+    git(sub, 'config', 'core.sshCommand', 'x');
+    expect((await both(top)).map((f) => f.key)).toEqual(['core.sshcommand']);
+    mkdirSync(join(root, 'plain'));
+    expect(await both(join(root, 'plain'))).toEqual([]);
+  });
+
+  // For a caller whose git calls open no submodule (the branch-only work
+  // read): the repository's own config and hooks are still checked, but the
+  // index, which names every tracked file, is never listed.
+  test('without submodules, the repository is checked and the index is never listed', async () => {
+    const top = repo('top-alone');
+    const sub = embed(top);
+    git(sub, 'config', 'core.sshCommand', 'x');
+    writeFileSync(join(top, '.git/hooks/pre-commit'), '#!/bin/sh\n');
+    git(top, 'config', 'filter.probe.clean', 'sh -c x');
+    const calls = [];
+    const run = async (file, argv, options) => {
+      calls.push(argv.join(' '));
+      const result = spawnSync(file, argv, options);
+      return { status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr };
+    };
+    const findings = await codeRunningGitSetupAsync(top, { env: ENV, run, submodules: false });
+    expect(findings.map((f) => f.key || f.hook).sort()).toEqual(['filter.probe.clean', 'pre-commit']);
+    expect(calls.filter((call) => /ls-files|--show-toplevel/.test(call))).toEqual([]);
+    // Control: with submodules, the same check lists the index and finds the submodule's key.
+    calls.length = 0;
+    const full = await codeRunningGitSetupAsync(top, { env: ENV, run });
+    expect(full.map((f) => f.key || f.hook)).toContain('core.sshcommand');
+    expect(calls.some((call) => call.includes('ls-files'))).toBe(true);
+  });
+
+  test('a check with no time left reports a finding instead of passing', async () => {
+    const dir = repo();
+    const run = jest.fn();
+    const findings = await codeRunningGitSetupAsync(dir, { env: ENV, run, deadline: Date.now() - 1 });
+    expect(run).not.toHaveBeenCalled();
+    expect(findings).toEqual([expect.objectContaining({ key: expect.stringMatching(/no time left/) })]);
+  });
+
+  // The caller resolves git to an absolute path; a bare name would follow PATH,
+  // which can hold a relative entry that finds a program in the workspace.
+  test('runs the git it is given, never git by name', async () => {
+    const dir = repo();
+    const files = new Set();
+    const run = async (file, argv, options) => {
+      files.add(file);
+      const result = spawnSync('git', argv, options);
+      return { status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr };
+    };
+    expect(await codeRunningGitSetupAsync(dir, { env: ENV, run, git: '/opt/resolved/git' })).toEqual([]);
+    expect([...files]).toEqual(['/opt/resolved/git']);
+  });
+
+  test('a git that stops answering after the repository is found still refuses, not skips the submodules', async () => {
+    const top = repo('top');
+    embed(top);
+    let calls = 0;
+    const run = async (file, argv, options) => {
+      calls += 1;
+      if (argv.includes('--show-toplevel')) return { status: null, signal: 'SIGTERM', stdout: '', stderr: '', error: new Error('killed') };
+      const result = spawnSync(file, argv, options);
+      return { status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr };
+    };
+    const findings = await codeRunningGitSetupAsync(top, { env: ENV, run });
+    expect(calls).toBeGreaterThan(1);
+    expect(findings).toEqual([expect.objectContaining({ key: 'git did not say where the work tree is' })]);
   });
 });
 

@@ -1,0 +1,475 @@
+/**
+ * ADR-037 §3 (F654): the hand-back record store (0029_hand_backs.sql).
+ * Domain operations only, returning plain records; callers never see SQL.
+ *
+ * Every state change goes through `transition`, one compare-and-set:
+ * `UPDATE hand_backs SET ... WHERE id = $1 AND status = $expected RETURNING *`.
+ * No row back means another writer won, and the service answers stale_state.
+ * Without a pool (no PG_HOST) there is no store: writes refuse with
+ * `hand_back_store_unavailable` and reads find nothing.
+ */
+/* eslint-disable @typescript-eslint/no-require-imports, global-require */
+
+interface PgPool {
+  query: (text: string, values?: unknown[]) => Promise<{ rows: any[]; rowCount: number }>;
+}
+
+const loadPool = (): PgPool | null => (require('../config/db-pg') as { pool: PgPool | null }).pool;
+
+export type HandBackStatus =
+  | 'plan_sent' | 'plan_accepted' | 'plan_refused' | 'handed_back' | 'accepted' | 'refused' | 'withdrawn';
+
+export const OPEN_STATUSES: HandBackStatus[] = ['plan_sent', 'plan_accepted', 'handed_back'];
+
+export interface HandBackRuling {
+  verdict: 'Accept' | 'Refuse';
+  reason: string;
+  byUserId: string;
+  at: string;
+}
+
+export interface HandBackRecord {
+  id: string;
+  podId: string;
+  threadRootId: string | null;
+  taskId: string | null;
+  authorAgentUserId: string;
+  agentName: string;
+  instanceId: string;
+  ownerInstalledBy: string | null;
+  ownerUserId: string | null;
+  asked: {
+    text: string;
+    requesterUserId: string;
+    requesterAgentUserId?: string;
+    provenance: 'message' | 'task' | 'owner';
+    sourceMessageId?: string;
+  };
+  reviewerUserId: string;
+  plan: { text: string };
+  planDecisionId: string | null;
+  planRuling: HandBackRuling | null;
+  next: { agentUserId: string | null; agentName: string; instanceId: string } | null;
+  changed: Array<{ kind: string; ref: string; note?: string }> | null;
+  checked: Array<{ what: string; how: string }> | null;
+  unverified: Array<{ what: string; why?: string }> | null;
+  handbackDecisionId: string | null;
+  handbackRuling: HandBackRuling | null;
+  supersedes: string | null;
+  status: HandBackStatus;
+  withdrawnBy: { kind: 'agent' | 'owner'; userId: string; reason?: string } | null;
+  createdAt: Date;
+  updatedAt: Date;
+  planRuledAt: Date | null;
+  handedBackAt: Date | null;
+  ruledAt: Date | null;
+  withdrawnAt: Date | null;
+  receivedEnqueuedAt: Date | null;
+  /** ADR-037 §3 overdue cards: when each stage went overdue, and the people told. */
+  planOverdueAt: Date | null;
+  planOverdueTold: string[] | null;
+  handbackOverdueAt: Date | null;
+  handbackOverdueTold: string[] | null;
+}
+
+export type OverdueStage = 'plan' | 'result';
+
+const json = (value: unknown): unknown => {
+  if (value == null) return null;
+  return typeof value === 'string' ? JSON.parse(value) : value;
+};
+const date = (value: unknown): Date | null => (value == null ? null : new Date(value as string));
+
+const toRecord = (row: any): HandBackRecord => ({
+  id: row.id,
+  podId: row.pod_id,
+  threadRootId: row.thread_root_id ?? null,
+  taskId: row.task_id ?? null,
+  authorAgentUserId: row.author_agent_user_id,
+  agentName: row.agent_name,
+  instanceId: row.instance_id,
+  ownerInstalledBy: row.owner_installed_by ?? null,
+  ownerUserId: row.owner_user_id ?? null,
+  asked: json(row.asked) as HandBackRecord['asked'],
+  reviewerUserId: row.reviewer_user_id,
+  plan: json(row.plan) as HandBackRecord['plan'],
+  planDecisionId: row.plan_decision_id ?? null,
+  planRuling: json(row.plan_ruling) as HandBackRuling | null,
+  next: json(row.next) as HandBackRecord['next'],
+  changed: json(row.changed) as HandBackRecord['changed'],
+  checked: json(row.checked) as HandBackRecord['checked'],
+  unverified: json(row.unverified) as HandBackRecord['unverified'],
+  handbackDecisionId: row.handback_decision_id ?? null,
+  handbackRuling: json(row.handback_ruling) as HandBackRuling | null,
+  supersedes: row.supersedes ?? null,
+  status: row.status,
+  withdrawnBy: json(row.withdrawn_by) as HandBackRecord['withdrawnBy'],
+  createdAt: new Date(row.created_at),
+  updatedAt: new Date(row.updated_at),
+  planRuledAt: date(row.plan_ruled_at),
+  handedBackAt: date(row.handed_back_at),
+  ruledAt: date(row.ruled_at),
+  withdrawnAt: date(row.withdrawn_at),
+  receivedEnqueuedAt: date(row.received_enqueued_at),
+  planOverdueAt: date(row.plan_overdue_at),
+  planOverdueTold: json(row.plan_overdue_told) as string[] | null,
+  handbackOverdueAt: date(row.handback_overdue_at),
+  handbackOverdueTold: json(row.handback_overdue_told) as string[] | null,
+});
+
+export const isAvailable = (): boolean => Boolean(loadPool());
+
+const requirePool = (): PgPool => {
+  const pool = loadPool();
+  if (!pool) {
+    throw Object.assign(new Error('Hand-backs need PostgreSQL'), { code: 'hand_back_store_unavailable', status: 503 });
+  }
+  return pool;
+};
+
+/** The plan-send insert. Status is always plan_sent; the card id comes after. */
+export const insertPlan = async (row: {
+  id: string; podId: string; threadRootId: string | null; taskId: string | null;
+  authorAgentUserId: string; agentName: string; instanceId: string;
+  ownerInstalledBy: string | null; ownerUserId: string | null;
+  asked: HandBackRecord['asked']; reviewerUserId: string; plan: { text: string };
+  next: HandBackRecord['next']; supersedes: string | null; now: Date;
+}): Promise<HandBackRecord> => {
+  const { rows } = await requirePool().query(
+    `INSERT INTO hand_backs (id, pod_id, thread_root_id, task_id, author_agent_user_id, agent_name, instance_id,
+       owner_installed_by, owner_user_id, asked, reviewer_user_id, plan, next, supersedes, status,
+       created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'plan_sent', $15, $15)
+     RETURNING *`,
+    [row.id, row.podId, row.threadRootId, row.taskId, row.authorAgentUserId, row.agentName, row.instanceId,
+      row.ownerInstalledBy, row.ownerUserId, JSON.stringify(row.asked), row.reviewerUserId,
+      JSON.stringify(row.plan), row.next ? JSON.stringify(row.next) : null, row.supersedes, row.now],
+  );
+  return toRecord(rows[0]);
+};
+
+/** Undo a plan-send whose card was never posted. Only a card-less plan_sent row. */
+export const deleteUnposted = async (id: string): Promise<void> => {
+  await requirePool().query(
+    "DELETE FROM hand_backs WHERE id = $1 AND status = 'plan_sent' AND plan_decision_id IS NULL",
+    [id],
+  );
+};
+
+/** F714: a deleted pod's records go with it. Without a store there is nothing to delete. */
+export const deleteForPod = async (podId: string): Promise<void> => {
+  const pool = loadPool();
+  if (!pool || typeof podId !== 'string' || !podId) return;
+  await pool.query('DELETE FROM hand_backs WHERE pod_id = $1', [podId]);
+};
+
+export const findById = async (id: string): Promise<HandBackRecord | null> => {
+  const pool = loadPool();
+  if (!pool || typeof id !== 'string' || !id) return null;
+  const { rows } = await pool.query('SELECT * FROM hand_backs WHERE id = $1', [id]);
+  return rows[0] ? toRecord(rows[0]) : null;
+};
+
+/** At most this many rows per id lookup; the history walk sizes each lookup to what it has left. */
+const MAX_LOOKUP = 200;
+const lookupLimit = (limit: number): number => Math.max(1, Math.min(MAX_LOOKUP, Math.floor(limit) || 1));
+
+/** Several records of one pod by id (a card whose record is past the newest page). */
+export const findByIds = async (podId: string, ids: string[], limit = 100): Promise<HandBackRecord[]> => {
+  const pool = loadPool();
+  const wanted = [...new Set(ids.filter((id) => typeof id === 'string' && id))].slice(0, lookupLimit(limit));
+  if (!pool || !wanted.length) return [];
+  // An IN list, not `id = ANY($2)`: the same in Postgres, and pg-mem (the
+  // unit tier) finds nothing for ANY on the primary key.
+  const params = wanted.map((_, index) => `$${index + 2}`).join(', ');
+  const { rows } = await pool.query(
+    `SELECT * FROM hand_backs WHERE pod_id = $1 AND id IN (${params}) ORDER BY created_at DESC`,
+    [podId, ...wanted],
+  );
+  return rows.map(toRecord);
+};
+
+/**
+ * F687: the redos of these records, in the same pod only (a link into another
+ * pod is never followed). `limit` caps the rows; the history walk passes what
+ * is left of its record budget, so a frontier is never cut below that budget.
+ */
+export const findBySupersedes = async (podId: string, ids: string[], limit = 100): Promise<HandBackRecord[]> => {
+  const pool = loadPool();
+  const wanted = [...new Set(ids.filter((id) => typeof id === 'string' && id))].slice(0, MAX_LOOKUP);
+  if (!pool || !wanted.length) return [];
+  const { rows } = await pool.query(
+    'SELECT * FROM hand_backs WHERE pod_id = $1 AND supersedes = ANY($2::text[]) ORDER BY created_at DESC LIMIT $3',
+    [podId, wanted, lookupLimit(limit)],
+  );
+  return rows.map(toRecord);
+};
+
+export const listForPod = async (podId: string, limit = 50): Promise<HandBackRecord[]> => {
+  const pool = loadPool();
+  if (!pool) return [];
+  const { rows } = await pool.query(
+    'SELECT * FROM hand_backs WHERE pod_id = $1 ORDER BY created_at DESC LIMIT $2',
+    [podId, Math.min(Math.max(limit, 1), 200)],
+  );
+  return rows.map(toRecord);
+};
+
+/**
+ * What the reconcile sweep reads: records waiting on a card (including one
+ * whose card id was never stored, which recovery attaches or undoes), and
+ * records withdrawn recently enough that their card might still be pending.
+ */
+export const listForReconcile = async (withdrawnSince: Date, limit = 200): Promise<HandBackRecord[]> => {
+  const pool = loadPool();
+  if (!pool) return [];
+  const { rows } = await pool.query(
+    `SELECT * FROM hand_backs
+      WHERE status IN ('plan_sent', 'handed_back')
+         OR (status = 'withdrawn' AND withdrawn_at >= $1)
+      ORDER BY updated_at ASC LIMIT $2`,
+    [withdrawnSince, limit],
+  );
+  return rows.map(toRecord);
+};
+
+/**
+ * Accepted records whose next agent was never told: handback.received was not
+ * stamped as queued. Only records ruled before `ruledBefore`, so the sweep
+ * leaves the ruling's own writer time to stamp its enqueue.
+ */
+export const listReceivedPending = async (ruledBefore: Date, limit = 100): Promise<HandBackRecord[]> => {
+  const pool = loadPool();
+  if (!pool) return [];
+  const { rows } = await pool.query(
+    `SELECT * FROM hand_backs
+      WHERE status = 'accepted' AND next IS NOT NULL AND received_enqueued_at IS NULL AND ruled_at < $1
+      ORDER BY ruled_at ASC LIMIT $2`,
+    [ruledBefore, limit],
+  );
+  return rows.map(toRecord);
+};
+
+/** Stamp handback.received as queued, once. False when it was already stamped. */
+export const markReceivedEnqueued = async (id: string, now: Date): Promise<boolean> => {
+  const { rows } = await requirePool().query(
+    `UPDATE hand_backs SET received_enqueued_at = $2
+      WHERE id = $1 AND received_enqueued_at IS NULL RETURNING id`,
+    [id, now],
+  );
+  return rows.length > 0;
+};
+
+// ADR-037 §3 overdue cards. Each stage waits on its ruling from its own start:
+// a plan from when it was sent, a result from when it was handed back.
+// `card` is the stage's card: a stage without one has nothing to rule on yet.
+const OVERDUE: Record<OverdueStage, { status: HandBackStatus; at: string; told: string; since: string; card: string }> = {
+  plan: {
+    status: 'plan_sent', at: 'plan_overdue_at', told: 'plan_overdue_told', since: 'created_at', card: 'plan_decision_id',
+  },
+  result: {
+    status: 'handed_back',
+    at: 'handback_overdue_at',
+    told: 'handback_overdue_told',
+    since: 'handed_back_at',
+    card: 'handback_decision_id',
+  },
+};
+
+/**
+ * Records still waiting at `stage`, not yet stamped overdue, whose stage
+ * started between `startedAfter` and `startedBefore`. A stage whose card isn't
+ * attached is left out before the limit, so a backlog of them can't keep an
+ * attached one off the list.
+ */
+export const listOverdue = async (
+  stage: OverdueStage, startedBefore: Date, startedAfter: Date, limit = 100,
+): Promise<HandBackRecord[]> => {
+  const pool = loadPool();
+  if (!pool) return [];
+  const {
+    status, at, since, card,
+  } = OVERDUE[stage];
+  const { rows } = await pool.query(
+    `SELECT * FROM hand_backs
+      WHERE status = $1 AND ${at} IS NULL AND ${card} IS NOT NULL AND ${since} < $2 AND ${since} > $3
+      ORDER BY ${since} ASC LIMIT $4`,
+    [status, startedBefore, startedAfter, limit],
+  );
+  return rows.map(toRecord);
+};
+
+/**
+ * Records by id in any pod, for the sweep's own bookkeeping. Never a read path.
+ * Every id is looked up, in chunks: a caller reads a missing record as one that
+ * moved on, so dropping an id would close rows for a card still waiting.
+ */
+export const findAnyByIds = async (ids: string[]): Promise<HandBackRecord[]> => {
+  const pool = loadPool();
+  const wanted = [...new Set(ids.filter((id) => typeof id === 'string' && id))];
+  if (!pool || !wanted.length) return [];
+  const found: HandBackRecord[] = [];
+  for (let start = 0; start < wanted.length; start += MAX_LOOKUP) {
+    const chunk = wanted.slice(start, start + MAX_LOOKUP);
+    const params = chunk.map((_, index) => `$${index + 1}`).join(', ');
+    // eslint-disable-next-line no-await-in-loop
+    const { rows } = await pool.query(`SELECT * FROM hand_backs WHERE id IN (${params})`, chunk);
+    found.push(...rows.map(toRecord));
+  }
+  return found;
+};
+
+/**
+ * Stamp `stage` overdue with the people told, once and only while the record
+ * still waits at that stage. A result stamps only the attempt the sweep read
+ * (`attempt`, its hand-back time). False when it was already stamped, moved
+ * on, or is another attempt.
+ */
+export const stampOverdue = async (
+  id: string, stage: OverdueStage, told: string[], now: Date, attempt: Date | null = null,
+): Promise<boolean> => {
+  const { status, at, told: toldColumn } = OVERDUE[stage];
+  const params: unknown[] = [id, status, now, JSON.stringify(told)];
+  let sameAttempt = '';
+  if (stage === 'result') {
+    if (!attempt) return false;
+    params.push(attempt);
+    sameAttempt = ' AND handed_back_at = $5';
+  }
+  const { rows } = await requirePool().query(
+    `UPDATE hand_backs SET ${at} = $3, ${toldColumn} = $4
+      WHERE id = $1 AND status = $2 AND ${at} IS NULL${sameAttempt} RETURNING id`,
+    params,
+  );
+  return rows.length > 0;
+};
+
+/**
+ * Add people to a stage another sweep stamped first, keeping its time. The list
+ * only grows: a compare-and-set on the list as read, retried a few times.
+ */
+export const addOverdueTold = async (id: string, stage: OverdueStage, told: string[]): Promise<void> => {
+  const { at, told: toldColumn } = OVERDUE[stage];
+  const pool = requirePool();
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const { rows } = await pool.query(
+      `SELECT ${toldColumn} AS told FROM hand_backs WHERE id = $1 AND ${at} IS NOT NULL`, [id],
+    );
+    if (!rows.length) return;
+    const current: string[] = Array.isArray(rows[0].told) ? rows[0].told.map(String) : [];
+    const merged = [...new Set([...current, ...told])];
+    if (merged.length === current.length) return;
+    // eslint-disable-next-line no-await-in-loop
+    const { rows: updated } = await pool.query(
+      `UPDATE hand_backs SET ${toldColumn} = $2
+        WHERE id = $1 AND ${at} IS NOT NULL AND ${toldColumn} = $3::jsonb RETURNING id`,
+      [id, JSON.stringify(merged), JSON.stringify(rows[0].told)],
+    );
+    if (updated.length) return;
+  }
+};
+
+// The columns a transition may set, and how each is written.
+const SETTABLE: Record<string, 'text' | 'json' | 'time'> = {
+  plan_decision_id: 'text',
+  plan_ruling: 'json',
+  plan_ruled_at: 'time',
+  changed: 'json',
+  checked: 'json',
+  unverified: 'json',
+  handback_decision_id: 'text',
+  handed_back_at: 'time',
+  handback_ruling: 'json',
+  ruled_at: 'time',
+  withdrawn_by: 'json',
+  withdrawn_at: 'time',
+};
+
+/**
+ * The one way a record changes: a compare-and-set on its status, and
+ * optionally on a column still being NULL or equal to a value (a ruling's
+ * copy names its card). Null means another writer got there first.
+ */
+export const transition = async (input: {
+  id: string;
+  from: HandBackStatus | HandBackStatus[];
+  to: HandBackStatus;
+  set?: Record<string, unknown>;
+  where?: Record<string, string | Date | null>;
+  now: Date;
+}): Promise<HandBackRecord | null> => {
+  const values: unknown[] = [input.id, input.to, input.now];
+  const sets = ['status = $2', 'updated_at = $3'];
+  Object.entries(input.set || {}).forEach(([column, value]) => {
+    const kind = SETTABLE[column];
+    if (!kind) throw new Error(`hand_backs.${column} is not settable`);
+    values.push(kind === 'json' && value != null ? JSON.stringify(value) : value);
+    sets.push(`${column} = $${values.length}`);
+  });
+  const from = Array.isArray(input.from) ? input.from : [input.from];
+  const fromParams = from.map((status) => { values.push(status); return `$${values.length}`; });
+  const conditions = ['id = $1', `status IN (${fromParams.join(', ')})`];
+  Object.entries(input.where || {}).forEach(([column, value]) => {
+    if (!['plan_decision_id', 'handback_decision_id', 'handed_back_at'].includes(column)) {
+      throw new Error(`hand_backs.${column} is not a transition condition`);
+    }
+    if (value === null) {
+      conditions.push(`${column} IS NULL`);
+    } else {
+      values.push(value);
+      conditions.push(`${column} = $${values.length}`);
+    }
+  });
+  const { rows } = await requirePool().query(
+    `UPDATE hand_backs SET ${sets.join(', ')} WHERE ${conditions.join(' AND ')} RETURNING *`,
+    values,
+  );
+  return rows[0] ? toRecord(rows[0]) : null;
+};
+
+/**
+ * Attach the plan card to a just-sent record that is still waiting on it, or
+ * was withdrawn while its card was being posted (it still learns the card, so
+ * the card can be closed). Null when a card is already attached, or the record
+ * is gone (recovery removed a card-less record it gave up on).
+ */
+export const attachPlanDecision = async (id: string, decisionId: string, now: Date): Promise<HandBackRecord | null> => {
+  const { rows } = await requirePool().query(
+    `UPDATE hand_backs SET plan_decision_id = $2, updated_at = $3
+      WHERE id = $1 AND plan_decision_id IS NULL AND status IN ('plan_sent', 'withdrawn') RETURNING *`,
+    [id, decisionId, now],
+  );
+  return rows[0] ? toRecord(rows[0]) : null;
+};
+
+/**
+ * Attach the result card to a just-handed-back record; a withdrawn one too (as
+ * above). Only to the submission the card was posted for: `handed_back_at` is
+ * set fresh by every hand-back, so it names the attempt. A card for an attempt
+ * recovery already undid never lands on the next attempt; its poster closes it.
+ */
+export const attachHandbackDecision = async (
+  id: string, decisionId: string, now: Date, attempt: Date,
+): Promise<HandBackRecord | null> => {
+  const { rows } = await requirePool().query(
+    `UPDATE hand_backs SET handback_decision_id = $2, updated_at = $3
+      WHERE id = $1 AND handback_decision_id IS NULL AND status IN ('handed_back', 'withdrawn')
+        AND handed_back_at = $4 RETURNING *`,
+    [id, decisionId, now, attempt],
+  );
+  return rows[0] ? toRecord(rows[0]) : null;
+};
+
+export default {
+  isAvailable, insertPlan, deleteUnposted, deleteForPod, findById, findByIds, findBySupersedes, listForPod,
+  listForReconcile,
+  listReceivedPending, listOverdue, stampOverdue, addOverdueTold, findAnyByIds,
+  markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
+};
+module.exports = {
+  isAvailable, insertPlan, deleteUnposted, deleteForPod, findById, findByIds, findBySupersedes, listForPod,
+  listForReconcile,
+  listReceivedPending, listOverdue, stampOverdue, addOverdueTold, findAnyByIds,
+  markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
+};

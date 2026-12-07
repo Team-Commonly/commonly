@@ -281,7 +281,7 @@ describe('POST /api/v1/tasks/:podId sourceRef idempotency', () => {
     }).expect(503);
 
     expect(response.body.code).toBe('task_source_ref_index_migration_pending');
-    expect(response.body.error).toContain('migrate:task-source-ref-identity');
+    expect(response.body.error).toContain('node dist/scripts/migrate-task-source-ref-identity.js');
     expect(await Task.countDocuments({ podId: pod._id, sourceRef: 'external:ticket:697' })).toBe(1);
   });
 

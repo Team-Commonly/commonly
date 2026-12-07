@@ -25,6 +25,7 @@ pg.public.none(`CREATE TABLE messages (
   content TEXT, message_type VARCHAR(50) DEFAULT 'text', author_kind VARCHAR(20), summary TEXT, kind VARCHAR(20),
   -- pg-mem types the model's payload parameter as text, so the column is TEXT here.
   receipt JSONB, payload TEXT, reply_to_message_id INTEGER, thread_root_id INTEGER, top_level_answer BOOLEAN,
+  owner_user_id VARCHAR(24), on_behalf_of_user_id VARCHAR(24),
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 )`);
 pg.public.none(`CREATE TABLE message_claims (
@@ -135,6 +136,35 @@ test("the first-contact run's greeting opens no row for the person it greets, an
   await greet(`@${lee.username} hi! What should we start on this week? @${quinn.username} you're welcome to join in.`);
 
   expect(await posted('start on this week')).toHaveLength(1);
+  expect(await rowsFor(lee)).toHaveLength(0);
+  expect(await rowsFor(quinn)).toHaveLength(1);
+});
+
+// F606: a model that writes its greeting as plain text, with no tool call, is
+// posted by the runtime's fallback path. That post carries the greeted person
+// too, so it opens no row for them, and still opens one for anyone else named.
+test('a plain-text greeting opens no row for the person it greets, and one for anyone else it names', async () => {
+  axios.post.mockResolvedValueOnce({
+    status: 200,
+    headers: {},
+    data: {
+      choices: [{
+        message: {
+          role: 'assistant',
+          content: `@${lee.username} hi! What should we plan first? @${quinn.username} come along too.`,
+        },
+      }],
+      usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
+    },
+  });
+  await runAgent(installation.toObject(), {
+    type: 'first_contact',
+    eventId: new mongoose.Types.ObjectId().toString(),
+    payload: { content: 'A person just started you in this pod.', userId: String(lee._id), kind: 'first-contact' },
+  });
+
+  expect(axios.post).toHaveBeenCalledTimes(1);
+  expect(await posted('plan first')).toHaveLength(1);
   expect(await rowsFor(lee)).toHaveLength(0);
   expect(await rowsFor(quinn)).toHaveLength(1);
 });

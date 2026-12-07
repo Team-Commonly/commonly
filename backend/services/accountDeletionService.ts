@@ -17,6 +17,7 @@ import { DM_POD_TYPES_GUARD } from './agentIdentityService';
 import { deleteOpeningsFor } from '../repositories/recordChainRepository';
 import { deleteByoEventsFor } from './byoTelemetry';
 import { deleteUiEventsFor } from './usageEvents';
+import { candidatePodIdsOf, deleteSoloPod, soloPodSettle } from './soloPodService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { pool } = require('../config/db-pg');
@@ -84,8 +85,18 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
   await Machine.deleteMany({ ownerUserId: userId });
   // DM membership is historical: removing one side would break strict 1:1.
   // The deleted account cannot authenticate; its owned runtimes pause below.
+  const leftPods = await Pod.find({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] } }).select('_id').lean();
   await Pod.updateMany({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] } },
     { $pull: { members: userId } });
+  // F675: as on a leave, a pending card that waited on them now waits on
+  // someone else, who gets a Needs-you row. Never throws, emails nobody.
+  // Only the pods read above are re-asked: one they joined between that read
+  // and the pull, or a run that stops before this loop, leaves its cards
+  // until the pod's next membership change re-asks them.
+  for (const pod of leftPods) {
+    // eslint-disable-next-line no-await-in-loop, global-require, @typescript-eslint/no-require-imports
+    await require('./attentionItemService').recomputeDecisionRowsForPod(pod._id);
+  }
   // Every grant they own ends, pod grants in every pod (DM rooms included: the
   // membership kept there is history, not a live share) and seat grants (F664).
   // Never throws; every sweep round runs this again, and use refuses any grant
@@ -98,6 +109,82 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
   await DeviceAuthorization.deleteMany({ userId });
   await OAuthLoginState.deleteMany({ userId });
 
+};
+
+/**
+ * F718: the pods nobody else used go with them (soloPodService: no other
+ * person is a member or ever used it; agents don't count; when in doubt the
+ * pod stays). Each goes through the same cascade as a pod delete, so their
+ * agents' User rows and memory stay and only the membership goes. A shared pod
+ * keeps their messages under the anonymous author (anonymizeChatAuthor).
+ *
+ * Only a receipt written since F718 (soloPodsDue) runs it; earlier deletions
+ * saw a screen that promised nothing about their pods, and their pods are a
+ * separate, gated backfill. Every pod they created or are in is written into
+ * the receipt in the same write that creates it (establishCleanupReceipt and
+ * the admin delete), so the list exists before revokeOwnedAccess takes them
+ * out of their pods. A retry, or a sweep running beside the request, works
+ * from that list. deleteSoloPod deletes a pod only if nobody else used it; a
+ * shared or unclear pod just comes off the list. A solo pod waits for a second
+ * check on a later round (soloPodSettle) and stays on the list meanwhile. One
+ * pod that fails doesn't stop the rest; it stays on the list for the next
+ * round, and the pass is marked done only when the list is empty.
+ */
+const deleteSoloPods = async (userId: string): Promise<void> => {
+  const receipt = await AccountDeletion.findById(userId)
+    .select('soloPodsDue soloPodIds soloPodsDeletedAt soloPodsCheckAt').lean();
+  if (!receipt?.soloPodsDue) return;
+  if (receipt.soloPodsDeletedAt) {
+    // Two passes racing past a wait can leave a schedule on a finished list;
+    // left alone, it would take a due slot on every sweep.
+    if (receipt.soloPodsCheckAt) await AccountDeletion.updateOne({ _id: userId }, { $unset: { soloPodsCheckAt: 1 } });
+    return;
+  }
+  let podIds = receipt.soloPodIds;
+  // Both writers put the list in the receipt; this only fills one that lacks
+  // it, as a backstop.
+  if (!Array.isArray(podIds)) {
+    const found = await candidatePodIdsOf(userId);
+    // The first list written wins, so a request and a sweep agree on it.
+    await AccountDeletion.updateOne({ _id: userId, soloPodIds: { $exists: false } }, { $set: { soloPodIds: found } });
+    podIds = (await AccountDeletion.findById(userId).select('soloPodIds').lean())?.soloPodIds || [];
+  }
+  let failed = 0;
+  // The earliest a closed pod's wait ends, so the sweep comes back for it then.
+  let checkAt: number | null = null;
+  for (const podId of podIds) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      if (await deleteSoloPod(podId, userId) === 'waiting') {
+        // eslint-disable-next-line no-await-in-loop
+        const closed = await Pod.findById(podId).select('soloCheck.at').lean() as { soloCheck?: { at?: Date } } | null;
+        const at = closed?.soloCheck?.at instanceof Date ? closed.soloCheck.at.getTime() : Date.now();
+        checkAt = Math.min(checkAt ?? Infinity, at + soloPodSettle.ms);
+        continue; // eslint-disable-line no-continue
+      }
+      // eslint-disable-next-line no-await-in-loop
+      await AccountDeletion.updateOne({ _id: userId }, { $pull: { soloPodIds: podId } });
+    } catch {
+      failed += 1;
+    }
+  }
+  // A request and a sweep can run this beside each other. A deadline always
+  // lands: one gone stale costs one early visit, which clears it. Clearing
+  // lands only on the deadline this pass read, so a pass that ends with no pod
+  // waiting can't clear a deadline another pass saved meanwhile, which would
+  // leave that pod to the rotation. A pass where a pod threw clears nothing:
+  // that pod may still be waiting, and the deadline may be its own. The sweep
+  // moves an expired one on (SOLO_POD_RETRY_BACKOFF_MS) so it can't hold a
+  // due slot every round.
+  if (checkAt !== null) {
+    await AccountDeletion.updateOne({ _id: userId }, { $set: { soloPodsCheckAt: new Date(checkAt) } });
+  } else if (receipt.soloPodsCheckAt && !failed) {
+    await AccountDeletion.updateOne({ _id: userId, soloPodsCheckAt: { $eq: receipt.soloPodsCheckAt } },
+      { $unset: { soloPodsCheckAt: 1 } });
+  }
+  if (failed) throw new Error(`${failed} of their pods not deleted yet`);
+  await AccountDeletion.updateOne({ _id: userId, soloPodIds: { $size: 0 } },
+    { $set: { soloPodsDeletedAt: new Date() } });
 };
 
 const anonymizeChatAuthor = async (userId: string): Promise<void> => {
@@ -160,11 +247,25 @@ const establishCleanupReceipt = async (user: IUser, releaseOnBillingFailure = tr
       }
       throw error;
     }
-    await AccountDeletion.updateOne({ _id: userId }, { $setOnInsert: { createdAt: new Date() } }, { upsert: true });
+    // F718: the pods to check go in with the receipt, in one write, so a
+    // receipt never exists without them. A failed read leaves no receipt, and
+    // nothing has been revoked yet: the request fails, and the stranded
+    // recovery in the sweep tries again with every membership still in place.
+    const soloPodIds = await candidatePodIdsOf(userId);
+    await AccountDeletion.updateOne({ _id: userId },
+      { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, soloPodIds } }, { upsert: true });
   }
 };
 
 const ACCOUNT_DELETION_SWEEP_BATCH = 100;
+// Receipts whose wait is over take at most half a round, so the rotation
+// always has the other half: receipts that keep failing can't hold every slot
+// and keep the rest (their uploads, their User row) from ever being swept.
+const ACCOUNT_DELETION_DUE_SLOTS = ACCOUNT_DELETION_SWEEP_BATCH / 2;
+// A receipt whose solo-pod pass threw keeps its deadline, since a pod may
+// still be waiting, but an expired one moves this far on. It then queues
+// behind deadlines that came due since, instead of at the head every round.
+export const SOLO_POD_RETRY_BACKOFF_MS = 5 * 60 * 1000;
 const SWEEP_LEASE_ID = 'account-deletion-sweep';
 const SWEEP_LEASE_MS = 120_000;
 
@@ -215,8 +316,16 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         failedIds.push(String(user._id));
       }
     }
-    const receipts = await AccountDeletion.find().sort({ lastSweptAt: 1, _id: 1 })
-      .limit(ACCOUNT_DELETION_SWEEP_BATCH).select('_id').lean();
+    // Receipts with a closed pod whose wait is over go first. The rotation
+    // below reaches each receipt only every (receipts / batch) minutes, and a
+    // close not finished within half its lifetime starts over, so a close left
+    // to the rotation alone could start over on every visit and never finish.
+    // They take at most half the round (ACCOUNT_DELETION_DUE_SLOTS).
+    const due = await AccountDeletion.find({ soloPodsCheckAt: { $lte: new Date() } })
+      .sort({ soloPodsCheckAt: 1, _id: 1 }).limit(ACCOUNT_DELETION_DUE_SLOTS).select('_id').lean();
+    const rotation = await AccountDeletion.find({ _id: { $nin: due.map((receipt) => receipt._id) } })
+      .sort({ lastSweptAt: 1, _id: 1 }).limit(ACCOUNT_DELETION_SWEEP_BATCH - due.length).select('_id').lean();
+    const receipts = [...due, ...rotation];
     for (const receipt of receipts) {
       // Renew between receipts. If this worker lost its lease, stop starting
       // work; expiry recovers a crashed worker and deletes remain idempotent.
@@ -227,7 +336,10 @@ export const sweepAccountDeletions = async (): Promise<void> => {
       // one that keeps failing (a store that's down, a vendor that refuses)
       // must not hold back the rest, two of which remove credentials. Any
       // failure marks the receipt failed, and every later round retries it.
+      const soloPodsStep = () => deleteSoloPods(userId);
       const steps: Array<() => Promise<unknown>> = [
+        // Before revokeOwnedAccess removes their memberships (deleteSoloPods).
+        soloPodsStep,
         () => revokeOwnedAccess(userId),
         () => anonymizeChatAuthor(userId),
         // Receipts stay, so this round also catches a late line: an agent that
@@ -253,6 +365,7 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         () => removeOwnedConnections(userId),
       ];
       let failed = false;
+      let soloPodsFailed = false;
       for (const step of steps) {
         try {
           // eslint-disable-next-line no-await-in-loop
@@ -260,6 +373,18 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         } catch (error) {
           errors.push(error);
           failed = true;
+          if (step === soloPodsStep) soloPodsFailed = true;
+        }
+      }
+      if (soloPodsFailed) {
+        // Only a deadline still expired moves. One a pass saved meanwhile for
+        // a waiting pod is in the future, and stays as it is.
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          await AccountDeletion.updateOne({ _id: receipt._id, soloPodsCheckAt: { $lte: new Date() } },
+            { $set: { soloPodsCheckAt: new Date(Date.now() + SOLO_POD_RETRY_BACKOFF_MS) } });
+        } catch (error) {
+          errors.push(error);
         }
       }
       if (failed) failedIds.push(userId);
@@ -313,6 +438,13 @@ export const deleteOwnAccount = async (
   }
 
   await establishCleanupReceipt(user);
+  // Before revokeOwnedAccess removes their memberships. A failure here doesn't
+  // hold back the revocation; the sweep's next round tries again.
+  try {
+    await deleteSoloPods(userId);
+  } catch (error) {
+    console.warn('[account-deletion] solo pods not deleted yet:', (error as Error)?.name || 'Error');
+  }
   await revokeOwnedAccess(userId);
 
   await deleteOwnedUploads(userId);

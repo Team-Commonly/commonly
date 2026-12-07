@@ -24,6 +24,51 @@ Windows has no sandbox; the daemon's seats run unconfined — the person opts in
 exactly as `agent run` makes them). A too-old Node (< 22) is named up front
 instead of failing later with a cryptic error.
 
+The daemon answers mentions while you're away, often from other people. For which login to give its agents, see [which-login-can-my-agent-use.md](../agents/which-login-can-my-agent-use.md).
+
+## What the page does around the line (F692)
+
+Setup that stops before `login` never reaches the server: no device-auth row,
+no access-log line, nothing the page could read. Most people who copied the
+line never registered a computer, and the page had only told them to reload. So
+the page works on what it can see:
+
+- **Before the copy** it names what setup needs: Node 22 or newer (check with
+  `node --version`), an install under the home folder, then a sign-in link
+  the terminal prints (`o` opens it) to approve in the browser.
+- **After the copy** (the Copy button, or a hand copy of the line when the
+  clipboard is refused) it reads `/api/machines` every 5 s, one read at a time.
+  A computer that wasn't in the list at the copy is the new one. The page shows
+  it and stops once it reports online, with no reload, as the copy promises. If
+  the page never managed to read the list, the watch's first read is the
+  "before", so a computer already there isn't taken for the new one.
+- **After 4 quiet minutes** it names the two stops that come before login, which
+  are `npx: command not found` (no Node) and "needs Node 22 or newer", and
+  points to Discord for anything else. It stops reading after 20 minutes. Both
+  times are measured from the copy on the clock, not by counting reads, because
+  a background tab's timers can pause.
+- **Updating a computer** (the block's "Update your computer" form, for a
+  second instance on a daemon too old to keep a key per instance) re-runs setup
+  on a registered computer, which skips login and register, so no new computer
+  comes. There the watch ends only when a listed computer checks in on a CLI
+  that keeps a key per instance (a new computer on the old version doesn't end
+  it), the sign-in line is hidden, and the quiet line says
+  the computer hasn't checked in with the new version.
+
+Once the line carries a setup code (below), the page also says how far setup
+got. While it watches, it reads the code's reports every 5 s, one read at a
+time, and words the newest: the stage, or why setup stopped. The reports
+already there at the copy are the baseline (or the first read that succeeds,
+if that one fails), so an earlier run's stages from the same day stay hidden.
+A stage it doesn't know keeps the waiting line, a stop reason it doesn't know
+reads as `unknown`, and a report wins over the four-minute quiet line.
+
+The page mints the code only when the line comes into view, once the
+computers are read: the line shows for a first computer, for an update, and
+for a computer whose key was revoked. A browser without IntersectionObserver, a mint
+that fails, or a code not in the server's shape (16 base64url characters) keeps
+the plain line, so nothing else reaches the shell the line is pasted into.
+
 ## Why the stable install exists (the trap)
 
 `commonly daemon install` pins the service to the EXACT interpreter + CLI entry
@@ -66,11 +111,59 @@ to the npx cache, which npm can evict. If an install step fails, setup prints
 the exact stable-copy command to finish with (with a leading `&` on Windows, so
 PowerShell runs it as pasted).
 
+## Telling the page how far setup got (F693)
+
+`daemon setup --code <code>` reports each stage it reaches to the page that
+minted the code, before it has any key. The page mints it for the signed-in
+person (`POST /api/machines/setup-code`, one code per person for a day, the row
+gone after a week) and reads the reports back as their owner (`GET
+/api/machines/setup-code/:code`, 404 for anyone else, and for a code past its
+week). Two mints for one person at once get the same code: the second waits on
+the person's advisory lock, then reads the first one's.
+
+The CLI posts to `POST /api/machines/setup-report` with no auth. Only fixed
+values are kept:
+
+- `stage`: `started`, `signing-in`, `registering`, `installing`, `done` or
+  `stopped`. An update of a registered computer goes started, installing, done.
+- `reason`, only with `stopped`: `node-too-old`, `foreign-daemon`,
+  `cli-install-failed`, `login-failed`, `register-failed`,
+  `daemon-install-failed`, or `unknown` for anything else.
+- `platform` (`darwin`, `linux`, `win32`) and Node's major version.
+
+The route answers 204 before the write, so neither the answer nor its timing
+says whether a code exists, and it's IP-limited to 30 a minute. Anyone holding
+a code can write its reports, but only those values, which the page words
+itself. The last 20 reports are kept, ordered by when each request arrived:
+the 204 goes out before the write, so a later report can be stored first. Two
+that arrive in the same millisecond are ordered by row id, which can differ
+from the order they were stored in.
+Reports go one at a time, in order, each gives up after 3 s (the CLI cancels
+each answer's body, so a reply that stalls can't hold the connection), and
+none can fail setup. `started` goes out as soon as setup begins, before its
+checks, so a stop for an old Node or another account's daemon sends `started`
+and then `stopped` with that reason. A failure after that with no reason of
+its own, such as the registration read refusing a credential file, reports
+`stopped` with `unknown`, once. A failure before setup begins sends nothing.
+For example, a CLI config file that parses but holds no `instances` fails
+while the instance is read, before there is anywhere to send a report. Any `DO_NOT_TRACK` value except
+`0` or `false`, or `COMMONLY_TELEMETRY=0`, turns them off.
+
+A stop before the CLI runs at all (no Node, so `npx` is not found) still sends
+nothing; the page reads no `started` as that.
+
+Ship order: an older CLI refuses an unknown `--code`, and the CLI reaches npm
+only when its change merges. So the page puts the code in the line only after
+a CLI that takes it is on npm.
+
 ## Code
 
+- `cli/src/lib/setup-report.js` — `createSetupReporter`, the `--code` reports; `backend/services/daemonSetupCode.ts` and `backend/repositories/daemonSetupCodeRepository.ts` — the code and its reports, in the Postgres tables `daemon_setup_codes` and `daemon_setup_reports` (migration `0031`; a new code sweeps both past the week, and without Postgres a mint answers 503 `setup_code_store_unavailable` so the page keeps the plain line); tests in `cli/__tests__/setup-report.test.mjs`, `backend/__tests__/service/daemonSetupCode.test.js` (pg-mem) and `backend/__tests__/service/daemonSetupCode.realPg.test.js` (real Postgres: the queries and the mint lock).
 - `cli/src/lib/stable-install.js` — `ensureStableCliInstall` (idempotent install
   under `$HOME`), `nodeTooOld`, `orchestrateDaemonSetup` (the login → register →
   install sequence, side effects injected for tests).
 - `cli/src/commands/daemon.js` — the `setup` subcommand wiring.
 - `cli/__tests__/stable-install.test.mjs` and `daemon-setup-registration.test.mjs` — unit tests, no npm or network.
-- `frontend/src/v2/utils/daemonSetupCommand.ts` — the one line the page renders.
+- `frontend/src/v2/utils/daemonSetupCommand.ts` — the one line the page renders, and `withSetupCode`, which appends the code only in the server's shape.
+- `frontend/src/v2/__tests__/V2AgentBYOSetupReports.test.tsx` — the code in the line and the report lines; `cli/scripts/daemon-setup-line-smoke.mjs` runs the page's line, code included, against the published CLI and requires every stage.
+- `frontend/src/v2/components/V2AgentBYO.tsx` (`SETUP_WATCH_*`) and `frontend/src/v2/__tests__/V2AgentBYOSetupWatch.test.tsx` — the watch after the copy.

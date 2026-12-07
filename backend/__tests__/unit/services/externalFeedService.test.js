@@ -1,3 +1,9 @@
+// F718: the pod write fence reads the real pod model, which this suite mocks;
+// its own cases run on real stores (podWriteFence.contentPaths.test.js).
+jest.mock('../../../services/podWriteFence', () => ({
+  refuseIfPodClosed: jest.fn(async () => {}),
+  PodClosedError: class PodClosedError extends Error {},
+}));
 jest.mock('../../../models/Integration', () => ({
   find: jest.fn(),
   findByIdAndUpdate: jest.fn(),
@@ -43,6 +49,7 @@ const registry = require('../../../integrations');
 const AgentEventService = require('../../../services/agentEventService');
 const externalFeedService = require('../../../services/externalFeedService');
 const { storeFeedTokens } = require('../../../services/feedCredentials');
+const { refuseIfPodClosed, PodClosedError } = require('../../../services/podWriteFence');
 
 describe('externalFeedService', () => {
   // The real shape: the service reads the pod with `.lean()`, so members and a
@@ -209,6 +216,43 @@ describe('externalFeedService', () => {
       createdPosts: 1,
       curatorEventsEnqueued: 0,
     }));
+  });
+
+  test('a batch refused because its pod is being deleted leaves the feed connected and its place unmoved', async () => {
+    process.env.EXTERNAL_FEED_PERSIST_POSTS = '1';
+    Integration.find.mockReturnValue({
+      lean: jest.fn().mockResolvedValue([
+        {
+          _id: 'int-closing',
+          type: 'x',
+          podId: 'pod-1',
+          status: 'connected',
+          isActive: true,
+          createdBy: OWNER_ID,
+          config: { messageBuffer: [], maxBufferSize: 1000 },
+        },
+      ]),
+    });
+    Post.find.mockImplementation(() => mockFindChain([]));
+    Post.insertMany.mockResolvedValue([]);
+    AgentInstallation.find.mockReturnValue(mockFindChain([]));
+    registry.get.mockReturnValue({
+      syncRecent: jest.fn().mockResolvedValue({
+        messages: [{
+          externalId: 'x-closing', content: 'post', timestamp: new Date().toISOString(), attachments: [], metadata: {},
+        }],
+      }),
+    });
+    refuseIfPodClosed.mockRejectedValueOnce(new PodClosedError('closing'));
+
+    const results = await externalFeedService.syncExternalFeeds();
+
+    expect(results[0]).toEqual(expect.objectContaining({ success: false, messageCount: 0 }));
+    // Refused before the insert: nothing to take back.
+    expect(Post.insertMany).not.toHaveBeenCalled();
+    // No error status (which would stop the feed), no buffer append, no seen-state move.
+    expect(Integration.findByIdAndUpdate).not.toHaveBeenCalled();
+    expect(AgentEventService.enqueue).not.toHaveBeenCalled();
   });
 
   test('persists refreshed OAuth tokens even when no new external posts are returned', async () => {

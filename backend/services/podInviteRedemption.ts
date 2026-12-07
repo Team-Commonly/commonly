@@ -10,6 +10,7 @@
 // Unusable tokens (revoked, expired, used up) and personal DM pods refuse.
 import User from '../models/User';
 import { assertInstalledAgentMayJoinPod } from './outsiderGrantAgentJoinPolicy';
+import { refuseIfPodClosed, PodClosedError } from './podWriteFence';
 
 const Pod = require('../models/Pod');
 const { PodInvite } = require('../models/PodInvite');
@@ -99,6 +100,21 @@ export const redeemPodInvite = async (token: unknown, userId: unknown): Promise<
       throw joinError;
     }
   }
+  // F718: a pod being deleted takes no new member through an invite, whether
+  // the link was made before its owner's account went or since. Checked before
+  // the use is counted, so a refused redemption spends nothing.
+  try {
+    await refuseIfPodClosed(pod._id);
+  } catch (closedError) {
+    if (!(closedError instanceof PodClosedError)) throw closedError;
+    return closedError.code === 'pod_gone'
+      ? { ok: false, status: 404, body: { msg: 'Pod no longer exists' } }
+      : {
+        ok: false,
+        status: 409,
+        body: { code: closedError.code, msg: 'This pod is being deleted, so it takes no new members.' },
+      };
+  }
   // F603: count the use before granting membership, as one conditional update
   // on a still-usable invite. Two redemptions at once can both pass the
   // isUsable() read above; only as many as maxUses has room for match here,
@@ -143,6 +159,10 @@ export const redeemPodInvite = async (token: unknown, userId: unknown): Promise<
     // F183: best-effort PG mirror write; never fails the redemption.
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
     await require('./pgMirrorWrite').mirrorMemberAdded(String(pod._id), String(userId));
+    // F675: open cards that fall back to any member now wait on them too.
+    // Never throws, emails nobody.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    await require('./attentionItemService').recomputeDecisionRowsForPod(pod._id, { joinedUserId: userId });
     // A token use by its author, an existing member, a bot or an internal
     // account is not the outside team's second-person conversion.
     if (String(invite.createdBy) !== String(userId)) {
@@ -172,5 +192,13 @@ export const isPodInviteRedeemable = async (token: unknown): Promise<boolean> =>
   if (!pod) return false;
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { DM_POD_TYPES_GUARD } = require('./agentIdentityService');
-  return !DM_POD_TYPES_GUARD.has(String(pod.type));
+  if (DM_POD_TYPES_GUARD.has(String(pod.type))) return false;
+  // The redemption refuses a pod being deleted (F718), so this does too.
+  try {
+    await refuseIfPodClosed(pod._id);
+  } catch (closedError) {
+    if (closedError instanceof PodClosedError) return false;
+    throw closedError;
+  }
+  return true;
 };

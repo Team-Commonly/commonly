@@ -14,6 +14,7 @@ import { SharedRateLimitStore } from '../middleware/sharedRateLimitStore';
 import { cloudflareIpRateLimitKeyGenerator } from '../middleware/ipRateLimit';
 import User from '../models/User';
 import { redeemPodInvite } from '../services/podInviteRedemption';
+import { refuseIfPodClosed, PodClosedError } from '../services/podWriteFence';
 const router = express.Router();
 const auth = require('../middleware/auth');
 const Pod = require('../models/Pod');
@@ -68,6 +69,18 @@ router.post('/pods/:podId/invites', inviteWriteRateLimit, auth, async (req: any,
     if (!pod) return res.status(404).json({ msg: 'Pod not found' });
     if (!isListedPodMember(pod, userId)) {
       return res.status(403).json({ msg: 'Only pod members can create invites' });
+    }
+    // F718: a pod being deleted makes no new invites. Once its owner's account
+    // is gone, an agent left in it is still a listed member.
+    try {
+      await refuseIfPodClosed(pod._id);
+    } catch (closedError) {
+      if (!(closedError instanceof PodClosedError)) throw closedError;
+      return closedError.code === 'pod_gone'
+        ? res.status(404).json({ msg: 'Pod not found' })
+        : res.status(409).json({
+          code: closedError.code, msg: 'This pod is being deleted, so it makes no new invites.',
+        });
     }
     const { expiresInHours, maxUses } = req.body || {};
     // Attribution is optional telemetry. Old clients still mint the same link.

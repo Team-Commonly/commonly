@@ -120,7 +120,8 @@ const runTicks = async ({ arrivals, ticks = 2, spawn, runOptions = {} }) => {
   });
   createClient.mockReturnValue({ get: mockGet, post: mockPost });
 
-  const adapter = { name: 'codex', detect: stubAdapter.detect, spawn };
+  // A seat on an API key: a turn someone other than its owner starts runs (F700).
+  const adapter = { name: 'codex', turnCredential: () => 'key', detect: stubAdapter.detect, spawn };
   let fired = 0;
   const setTimeoutImpl = (fn, delay) => {
     delays.push(delay);

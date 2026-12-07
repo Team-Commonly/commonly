@@ -100,6 +100,30 @@ describe('Synthetic purge DM preservation', () => {
         name: 'Deleted user', mention: '', isAgent: false, self: false,
       }]));
     });
+  // F675: a purged account leaves its pods the way a person leaving does, so a
+  // card that named it as decider falls back to the people still there.
+  it('re-asks a shared pod\'s pending card that named the purged account', async () => {
+    const human = await insertUser({
+      username: 'eng-smoke-journey-1015124709', email: 'journey@ops.commonly.invalid', isBot: false,
+    });
+    const other = await insertUser({ username: 'other', isBot: false });
+    const shared = {
+      _id: id(), name: 'Shared', type: 'standard', createdBy: other._id, members: [human._id, other._id],
+    };
+    await Pod.collection.insertOne(shared);
+    const card = {
+      _id: id(), podId: shared._id, status: 'pending', title: 'Ship it?', question: 'Ready?', agentName: 'claude',
+      options: [{ label: 'Ship' }], deciders: [{ userId: human._id, username: human.username }], createdAt: NOW,
+    };
+    await require('../../models/DecisionRequest').collection.insertOne(card);
+    await purgeSyntheticAccounts({ apply: true, now: NOW, pool });
+    expect((await Pod.findById(shared._id)).members.map(String)).toEqual([String(other._id)]);
+    const rows = await require('../../models/AttentionItem').find({
+      'source.type': 'decision_request', 'source.id': String(card._id), status: 'open',
+    }).lean();
+    expect(rows.map((row) => String(row.recipientUserId))).toEqual([String(other._id)]);
+  });
+
   it('refuses to delete a disposable Scout that another DM depends on', async () => {
     const human = await insertUser({ username: 'eng-smoke-journey-1015124709', email: 'journey@ops.commonly.invalid', isBot: false });
     const instance = require('../../services/personaHireService').perUserInstanceId(String(human._id));

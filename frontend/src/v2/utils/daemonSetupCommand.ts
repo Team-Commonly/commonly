@@ -19,10 +19,26 @@ type DaemonSetupOs = 'unix' | 'windows';
 // the install step: agents run without a sandbox there, as `agent run` does.
 // Every surface that shows the line takes it from here (F467), and CI runs this
 // exact text on Windows and macOS (cli/scripts/daemon-setup-line-smoke.mjs).
-export const daemonSetupCommandFor = (os: DaemonSetupOs, apiUrl: string = getApiBaseUrl()): string => (
-  os === 'windows'
-    ? `${daemonSetupCommand(apiUrl).replace(/^npx /, 'npx.cmd ')} --unsandboxed`
-    : daemonSetupCommand(apiUrl)
+// `unsandboxed: false` drops the flag, for a known Windows computer whose owner
+// never opted in (F641): setup would otherwise turn the opt-in on for them.
+export const daemonSetupCommandFor = (
+  os: DaemonSetupOs,
+  apiUrl: string = getApiBaseUrl(),
+  { unsandboxed = true }: { unsandboxed?: boolean } = {},
+): string => {
+  if (os !== 'windows') return daemonSetupCommand(apiUrl);
+  const line = daemonSetupCommand(apiUrl).replace(/^npx /, 'npx.cmd ');
+  return unsandboxed ? `${line} --unsandboxed` : line;
+};
+
+// F693: the code setup reports its stages against, minted by the server for
+// the signed-in person. It goes into a line the person pastes into a shell, so
+// only the server's own shape is accepted (backend SETUP_CODE_PATTERN: 16
+// base64url characters); anything else leaves the line as it was.
+export const SETUP_CODE_PATTERN = /^[A-Za-z0-9_-]{16}$/;
+
+export const withSetupCode = (line: string, code: string | null | undefined): string => (
+  typeof code === 'string' && SETUP_CODE_PATTERN.test(code) ? `${line} --code ${code}` : line
 );
 
 // navigator.platform reads "Win32" on every Windows browser, 64-bit included.

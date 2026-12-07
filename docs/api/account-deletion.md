@@ -42,9 +42,151 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   independent agent `User` identities, memory and pod memberships survive
   (ADR-001). Installations made by other humans remain active. Legacy agent
   tokens that carry no human ownership are not reclassified as the human's token.
+- **Pods with nothing from anyone else are deleted (F718)**, usually their
+  private workspace and their DMs with agents. What's protected is another
+  person's content that still exists, not the fact that they once used the
+  pod. A pod is solo (`soloPodService.soloVerdict`) when its current human
+  members (`Pod.members` and the PG `pod_members` mirror) are only the deleting
+  person, nobody else created it, and nothing still stored in it was made by
+  another person: a chat message other than a system line (PG, or the Mongo
+  fallback), a reaction, a post or a comment, a file, a pod asset (memory,
+  notes) or an edit of one, a task or a task note, an announcement, a link, a
+  decision ruling, or a hand-back's request or ruling. Each is checked by its
+  author id; a pod asset also by everyone who wrote to it (`PodAsset.writers`). A former
+  member whose messages expired (PG chat is deleted after 30 days) leaves
+  nothing behind, so marks such as first-message records and read points don't
+  count, and there is no date cutoff.
+  - **Who counts.** Only an id that resolves to an agent `User` (`isBot`) is
+    set aside. An unknown, deleted or non-ObjectId id counts as a person, and
+    the pod is `shared`.
+  - **Can't tell.** A person-made record that names no maker is the one case
+    where we can't tell: a pod asset marked user-made with no `createdBy`, a
+    human-source task with no `createdByUserId` (from before tasks stamped
+    one), a task note with no `authorId`, or a hand-back with no requester. The
+    pod is `unclear` and stays, and the verdict names the kind of record
+    (`because`), which the backfill's dry-run counts by.
+  - **Not content.** Settings (integrations, agent installs and profiles,
+    invites, pod links), agent plumbing (events, runs, claims, marks, read
+    points, attention rows) and the summarizer's summaries don't count.
+  - **Agent rooms.** An `agent-room` is 1:1 by the DM guard, which covered every
+    join path from #277 (merged 2026-05-03). One created on or after
+    `AGENT_ROOM_ONE_TO_ONE_SINCE` (2026-05-10) is solo by type once its members
+    are the person and agents; an older one takes the content check.
+  - **What goes.** Each pod first loses the rows keyed to it that its cascade
+    doesn't remove: tasks, announcements, agent events (a mention's payload holds
+    message text), agent runs, approvals, first-message and silence marks, and PG
+    message claims. The synthetic-account purge removes the same list beside the
+    cascade, less announcements.
+    Then `deletePodCascade` removes the pod, its messages in both stores, its
+    installations, posts, assets and summaries. Its decision cards, attention rows
+    and hand-back records go with the cascade since F714. Agent `User` rows and
+    memory stay; only their membership goes with the pod. An installation in a
+    deleted pod is removed, not paused, and an agent's runtime token is revoked
+    when that was its last active installation.
+  - **Which deletions.** Only a receipt written since this change carries
+    `soloPodsDue` (both receipt writers set it on insert: the delete request and
+    the admin delete). A receipt from an earlier deletion never runs the pass.
+    Those accounts saw a screen that promised nothing about their pods, and their
+    pods are a separate, gated backfill.
+  - **Listed with the receipt.** `soloPodService.candidatePodIdsOf` lists every
+    pod they created or are in, from Mongo, and both receipt writers put that
+    list (`soloPodIds`) into the receipt in the same write that creates it. So
+    no receipt exists without its list, and no membership is removed before the
+    list is saved. A failed read leaves no receipt and revokes nothing: the
+    request fails, and the sweep's stranded recovery tries again with every
+    membership still in place.
+  - **Closed at the first check.** `deleteSoloPod` checks each listed pod
+    when it's about to be deleted, not when it was listed. The first check
+    that finds the pod solo marks it (`Pod.soloCheck`: the person, the time,
+    the version and a token for this run) and closes it to writes in the same
+    update (`soloCheck.closing`, by the database's clock). Neither its version
+    nor `updatedAt` moves, and the pod stays on the list. From then on every
+    path that writes a person's content into the pod refuses the write before
+    storing anything (`podWriteFence.refuseIfPodClosed`) and answers 409
+    `pod_closing`, or 404 `pod_gone` once the pod is gone. That covers both
+    message routes, the Mongo-only fallback, chat bridges, decision-ruling
+    replies and reactions, and the paths listed under *Remaining bounds*. A
+    decision ruling whose reply is refused answers 503 `ruling_not_posted`,
+    as for any reply that couldn't be posted, and its card stays open. The
+    composer keeps the draft and shows the error. A bridge fails the line as
+    it would a failed write. The Slack bridge has acknowledged the event by
+    then, so it tries to say in the chat that the message wasn't posted. That
+    reply is best effort: if Slack refuses it, or the chat is no longer bound,
+    the failure is logged and the sender gets no notice. Nothing was stored,
+    so nothing is taken back.
+    The check is new work on every send and reaction: one indexed read of the
+    pod from the primary.
+  - **A wait, then one last look.** A write is let in when its request starts
+    and stored when it finishes, and its author can leave the pod in between,
+    so the first check can miss a message already on its way. The pod stays
+    closed for `soloPodSettle` (15 minutes), which gives such a write time to
+    land. A check on a pass after the wait is the final scan: if it still
+    finds the pod solo at the marked version, the pod is deleted. Another
+    person's content that landed before the scan is in it and keeps the pod,
+    by the rules above (the deleting person's own writes and any agent's
+    don't), and a pod that stays drops its mark, which opens it again. **The guarantee is bounded by the
+    wait.** A write let in before the close that takes longer than 15 minutes
+    to land can land after the final scan: it goes with the pod, or, if it
+    lands after the delete, is left behind in a pod that no longer exists.
+    A solo pod goes 15 minutes or more after the request. A receipt with a
+    closed pod records when its wait ends (`soloPodsCheckAt`), and each
+    minute's sweep takes the receipts that are due before its rotation, up to
+    50 of them, so the pod usually goes on the first sweep after the wait. The
+    rotation always has the other 50 slots, so receipts that keep failing
+    can't keep the rest from being swept. A receipt whose pass threw keeps its
+    deadline, moved 5 minutes on if it had expired, so it queues behind the
+    ones that came due since. When one pod failed and another is still
+    waiting, the pass writes the waiting pod's deadline before it throws, so
+    the receipt comes back at that deadline rather than 5 minutes on. If that
+    deadline has already passed when the sweep handles the failure (the wait
+    ended while the pass worked on the other pods), it moves 5 minutes on like
+    any expired one. With more than 50 due at once the rest wait for
+    later sweeps, and a close not finished within half its lifetime (less 5
+    minutes) starts over and waits again.
+  - **Opening again.** A close ends when this person's pass keeps the pod, or
+    when the pod's version moves past the marked one. Every member add the app
+    makes bumps the version, so a join opens the pod to writes in the same
+    write that adds the member, and no route has to clear the flag. (A one-off
+    script that adds members without the bump leaves the person refused until
+    the next pass, a minute later, finds them and keeps the pod.) Other array
+    changes saved on the pod bump it too, and reopen it; the next pass closes
+    it again and waits again, so a pod whose version moved every few minutes
+    would never finish a close. A flag left by a sweep that
+    stopped running stops counting after `POD_CLOSING_TTL_MS` (60 minutes) by
+    the database's clock. The delete runs only while its own flag, by its
+    token, is under half that age, and a pass whose close is older than that
+    (less 5 minutes for the app's clock) closes the pod afresh and waits
+    again. So the fence and the delete never disagree about whether the flag
+    holds, as long as the database nodes' clocks (a failover moves `$$NOW` to
+    another node) stay within 30 minutes of each other and none jumps
+    backwards. A delete that finds the pod changed opens it at once, and the
+    next pass starts over.
+  - **The delete.** The pod record goes only if its members, its version
+    (`__v`) and its close are still the ones checked. So a join and the delete
+    can't both succeed, even when the person joins, writes and leaves in
+    between. A join before the mark leaves the pod shared. One during the wait
+    opens the pod, and the next check starts over and its scans see what they
+    wrote. One between the final scan and the delete stops the delete and
+    opens the pod. One after the delete finds no pod, and `joinPod` answers
+    404 without writing the PG mirror.
+  - **Every part, or it stays listed.** The rest is keyed to the pod's id and
+    runs after the record goes, with `deletePodCascade(podId, { requireAll:
+    true })`: a part that fails throws once every part has been tried. The pod
+    stays on the list, and the retry finds the record gone and runs the rest
+    again. So does a pod someone else deleted; every step is idempotent.
+  - **One pod at a time.** A pod comes off the list once it's deleted, shared or
+    unclear. A pod that fails stays on the list for the next round without
+    stopping the others, and a failure in the request doesn't hold back revoking
+    access. A pod still on the list after a failure is checked again on the
+    retry, so if the other person left it in between with nothing of theirs
+    still in it, the retry deletes it. Once the list is empty the receipt is stamped
+    `soloPodsDeletedAt` and the pass never runs again, so a pod that becomes solo
+    after that is never deleted by it.
 - The deleted human is removed from ordinary pods' `Pod.members` and PG
-  `pod_members` mirror. Strict 1:1 `agent-room` and `agent-dm` pods retain both
-  historical member IDs in both stores; removing one would corrupt their shape.
+  `pod_members` mirror. A strict 1:1 `agent-room` or `agent-dm` pod whose other
+  member is an agent is deleted with the account (above). One whose other member
+  is a person retains both historical member IDs in both stores; removing one
+  would corrupt its shape.
   The deleted account cannot authenticate, its PG author is anonymized, and its
   owned runtime installations are paused. This preserves conversation history,
   not an active human account. Pods have no separate archive lifecycle field.
@@ -134,6 +276,14 @@ identity/memory continuity, token revocation, failed-cleanup retries and an
 upload that crosses deletion, including storage cleanup failure and a failed
 metadata save after the human row is gone. The positive OAuth case consumes a real one-time
 exchange code rather than constructing the accepted JWT claim in the fixture.
+`backend/__tests__/service/accountDeletionSoloPods.test.js` covers the pods
+with nothing from anyone else: what is deleted and what stays, each content
+type and who counts as another person, each record that leaves a pod unclear,
+an old pod, agent rooms either side of the guard, the list written with the
+receipt, a join during the check and a join, write and leave during it, a
+cascade part that fails, the sweep's pass for an admin delete, and a failed pass
+that the sweep finishes. `podController.pgMirror.test.js` covers the 404 for a
+join whose pod went first.
 
 ## Request quotas
 
@@ -153,6 +303,62 @@ Self-serve re-attachment requires the original owner, so it is unavailable after
 that owner is deleted. No ownership transfer or administrator recovery is introduced.
 
 ## Remaining bounds
+
+The write fence covers every path that writes a person's content into a pod:
+chat messages (Postgres and the Mongo fallback, the older route and chat
+bridges), reactions, decision replies, posts and comments, posts mirrored from
+an external feed (they carry the integration owner's id), uploads, skill
+imports and pod memory writes, announcements, links, and task writes (a new
+row, a note, a claim, a change, a completion, an outside assignee), and an
+agent's hand-back plan and hand-back. Each one refuses before it writes, so a
+refused write leaves nothing to undo. A change of outside assignee is let in
+once, before the first of its two writes, so a pod that closes between them
+still gets the claim release. While a pod is closed, its agents' writes
+through these paths are refused too; the pod is about to go. A hand-back
+names whoever asked, from a message or task in the pod, or the agent's owner
+when it names neither. Outside an agent-room that is solo by type (one created
+since `AGENT_ROOM_ONE_TO_ONE_SINCE`, see *Agent rooms*), the scan counts that
+person. An older agent-room gets the content check like any other pod, its
+hand-back requesters included. The final scan
+reads every Mongo collection from the primary. The one write the delete can
+miss is one let in before the close that takes longer than the wait to land
+(see *A wait, then one last look*).
+
+A pod asset records everyone who wrote to it through a person's route
+(`PodAsset.writers`, since F724): pod memory, daily and skill writes, skill
+imports and skill archives. So a person's edit of an asset an agent created
+(pod memory, say) counts as theirs. Edits made before the list existed aren't
+in it, and that is a stated bound: such an edit goes unseen only if its writer
+is a former member, because a current member already makes the pod not solo
+and the memory and skill routes are open only to members. A former member
+can't read the pod. While the pod is closing it makes no new invites. The
+invite route checks once, before it creates the link, so a request that passed
+that check just before the close can still create a link just after it.
+Redeeming any link reaches the fence: a redemption that reaches the closed-pod
+check after the close is refused, new and old links alike (409 `pod_closing`),
+so what goes is content its writer already can't reach. A redemption that passed the check just before the close can
+still finish its claim and join. A join opens a closing pod again, and four
+edges remain where a former member could rejoin:
+
+- an open-join pod;
+- a former member with the global admin role, since joining skips an
+  invite-only pod's policy for them;
+- an invite link that is still usable (not revoked, expired or used up),
+  redeemed while the pod isn't closed. That is before its first check closes
+  it, which happens during the request for a person deleting their own account
+  but waits for the sweep after an admin delete, or after a close lapsed
+  because the delete pass stopped for longer than a close lasts
+  (`POD_CLOSING_TTL_MS`). Deleting an account doesn't revoke the links its
+  owner made, and an agent left in the pod is still a member who can make one
+  while the pod isn't closed;
+- an invite link redeemed after something other than a join moved the pod's
+  version, such as an agent attached to it. That opens the pod (see Opening
+  again) until the next pass closes it again, and a redemption in between goes
+  through.
+
+The backfill for earlier deletions (F719) must still count the solo pods
+holding an agent-made asset that changed after it was created, before it
+deletes anything.
 
 Receipts deliberately retain the opaque id after cleanup because not every late
 producer is fenced. With N retained receipts, a healthy 100-per-minute sweep can

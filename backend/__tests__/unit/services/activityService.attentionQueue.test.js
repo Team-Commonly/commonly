@@ -48,6 +48,31 @@ describe('ActivityService.getDecisionQueue', () => {
     expect(mockGetOpenQueue).toHaveBeenCalledWith('507f191e810c19729de860ea');
   });
 
+  // ADR-037 §2: the shell shows only a card's allowed values, and a reason box.
+  it('adds a decision card\'s allowed values and subject from the card itself', async () => {
+    const decisionId = '6a1f00000000000000000d01';
+    const queue = {
+      items: [
+        { id: decisionId, kind: 'decision', sourceType: 'decision_request', options: [{ label: 'Accept' }, { label: 'Refuse' }] },
+        { id: '42', kind: 'mention', sourceType: 'message' },
+      ],
+      count: 2,
+    };
+    mockGetOpenQueue.mockResolvedValue(queue);
+    mockDecisionFind.mockReturnValue(chain([{
+      _id: decisionId,
+      allowedValues: [{ value: 'Accept', reasonRequired: true }, { value: 'Refuse', reasonRequired: true }],
+      subject: { type: 'hand_back', id: 'r1', stage: 'plan' },
+    }]));
+    const result = await ActivityService.getDecisionQueue('507f191e810c19729de860ea');
+    expect(mockDecisionFind).toHaveBeenCalledWith({ _id: { $in: [decisionId] } });
+    expect(result.items[0]).toMatchObject({
+      allowedValues: [{ value: 'Accept', reasonRequired: true }, { value: 'Refuse', reasonRequired: true }],
+      subject: { type: 'hand_back', id: 'r1', stage: 'plan' },
+    });
+    expect(result.items[1].allowedValues).toBeUndefined();
+  });
+
   it('forwards scoped pagination to the queue projection', async () => {
     const queue = { items: [], count: 9, countsByPod: { 'pod-1': 9 }, remaining: 0 };
     mockGetOpenQueue.mockResolvedValue(queue);
@@ -119,6 +144,43 @@ describe('ActivityService.getDecisionQueue', () => {
     expect(mockDecisionCountDocuments).toHaveBeenCalledWith({
       podId: { $in: ['pod-1'] }, status: 'ruled', messageId: { $exists: true },
     });
+  });
+
+  // F711: a card withdrawn before anyone ruled (status `closed`, ADR-037 §2)
+  // read as withdrawn live and vanished on reload, because history was
+  // ruled-only. The thread asks for closed cards too; every other reader still
+  // gets ruled cards only.
+  it('adds closed cards only when asked, with no ruling and the time each closed', async () => {
+    mockPodFind.mockReturnValue(chain([{ _id: 'pod-1', name: 'Current', members: ['member-1'] }]));
+    mockDecisionCountDocuments.mockResolvedValue(1);
+    const closedAt = new Date('2026-12-06T10:00:00Z');
+    const sort = jest.fn();
+    mockDecisionFind.mockImplementation(() => ({ sort: (...args) => { sort(...args); return decisionChain(rows).sort(); } }));
+    const rows = [{
+      _id: 'decision-2', podId: 'pod-1', status: 'closed', messageId: '44', threadRootId: '44',
+      agentName: 'scout', title: 'Review the plan', question: 'Accept the plan?',
+      options: [{ label: 'Accept' }, { label: 'Refuse' }],
+      subject: { type: 'hand_back', id: 'hb-1', stage: 'plan' },
+      closedAt, createdAt: new Date('2026-12-06T09:00:00Z'), updatedAt: closedAt,
+    }];
+
+    const history = await ActivityService.getDecisionHistory('member-1', { podId: 'pod-1', includeClosed: true });
+    // Pages are stable: `_id` breaks ties between rows that share an updatedAt.
+    expect(sort).toHaveBeenCalledWith({ updatedAt: -1, _id: -1 });
+    const asked = { podId: { $in: ['pod-1'] }, status: { $in: ['ruled', 'closed'] }, messageId: { $exists: true } };
+    expect(mockDecisionFind).toHaveBeenCalledWith(asked);
+    expect(mockDecisionCountDocuments).toHaveBeenCalledWith(asked);
+    expect(history.items).toEqual([expect.objectContaining({
+      id: 'decision-2', status: 'closed', messageId: '44', ruling: null, closedAt,
+      subject: { type: 'hand_back', id: 'hb-1', stage: 'plan' },
+    })]);
+
+    jest.clearAllMocks();
+    mockPodFind.mockReturnValue(chain([{ _id: 'pod-1', name: 'Current', members: ['member-1'] }]));
+    mockDecisionCountDocuments.mockResolvedValue(0);
+    mockDecisionFind.mockReturnValue(decisionChain([]));
+    await ActivityService.getDecisionHistory('member-1', { podId: 'pod-1', includeClosed: 'yes' });
+    expect(mockDecisionFind).toHaveBeenCalledWith(expect.objectContaining({ status: 'ruled' }));
   });
 
   // TASK-166. `createdBy` is who made the pod, not a standing membership, and

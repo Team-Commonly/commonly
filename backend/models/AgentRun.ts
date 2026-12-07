@@ -37,6 +37,10 @@ type AgentRunErrorKind =
   | 'llm_error'
   | 'guardrail_blocked'
   | 'config'
+  // F695 (ADR-023 A4): stopped before a model call that would pass the
+  // install's daily spend cap.
+  | 'spend_cap'
+  | 'spend_cap_check_failed'
   | 'unknown';
 
 export interface IAgentRunTurnToolCall {
@@ -65,6 +69,9 @@ export interface IAgentRunTurn {
   llmResponseText?: string;
   elapsedMs: number;
   liteLLMCallId?: string;
+  // When the model call returned (F695). A run that crosses midnight UTC counts
+  // its later calls toward the new day's spend cap. Absent on older turns.
+  returnedAt?: Date;
   // The model group that answered, when it can differ from `model`, the group
   // requested (TASK-028). Absent on turns recorded before it was kept, and on a
   // turn whose response named no model.
@@ -147,6 +154,9 @@ const AgentRunTurnToolCallSchema = new Schema<IAgentRunTurnToolCall>(
   { _id: false },
 );
 
+// A new turn field must also be copied in boundAgentRun
+// (services/agentRunLimits.ts): the pre-validate hook rebuilds every turn from
+// its list, so a field missing there is dropped on save without an error.
 const AgentRunTurnSchema = new Schema<IAgentRunTurn>(
   {
     turnIndex: { type: Number, required: true },
@@ -158,6 +168,7 @@ const AgentRunTurnSchema = new Schema<IAgentRunTurn>(
     llmResponseText: { type: String },
     elapsedMs: { type: Number, default: 0 },
     liteLLMCallId: { type: String },
+    returnedAt: { type: Date },
     servedModel: { type: String },
     fallbacks: { type: Number },
   },
@@ -199,7 +210,8 @@ const AgentRunSchema = new Schema<IAgentRun>(
     completedAt: { type: Date },
     errorKind: {
       type: String,
-      enum: ['turn_cap', 'token_cap', 'timeout', 'tool_error', 'llm_error', 'guardrail_blocked', 'config', 'unknown'],
+      enum: ['turn_cap', 'token_cap', 'timeout', 'tool_error', 'llm_error', 'guardrail_blocked', 'config', 'spend_cap',
+        'spend_cap_check_failed', 'unknown'],
     },
     errorMessage: { type: String },
     // Set when the content window unset this run's text and tool args/results

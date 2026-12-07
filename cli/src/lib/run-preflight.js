@@ -14,14 +14,14 @@ import { readFileSync } from 'fs';
 
 import { checkNode, FAIL } from './doctor.js';
 import { loginState } from './adapter-login.js';
-import { missingHarnessHint } from './missing-harness.js';
-import { withClaudePath } from './adapters/claude.js';
+import { harnessUpdateCommand, missingHarnessHint } from './missing-harness.js';
+import { claudeLoginProbeLaunch, withClaudePath } from './adapters/claude.js';
 import { resolveWindowsCommandWithReason } from './windows-command.js';
 
 // The reason codes the instance accepts (POST /api/agents/runtime/listen-blocked).
 // A code, never text: nothing from this computer but the code is sent.
 export const LISTEN_BLOCKED_REASONS = [
-  'node-too-old', 'harness-signed-out', 'sandbox-unavailable', 'unsandboxed-refused',
+  'node-too-old', 'harness-signed-out', 'sandbox-unavailable', 'unsandboxed-refused', 'harness-too-old',
 ];
 
 // F571: the two sandbox stops `agent run` makes once it has read the record,
@@ -66,48 +66,82 @@ export const nodeFinding = ({ nodeVersion = process.versions.node, enginesRange 
  * on Windows a name cmd can't find exits 1, which is the signed-out code, and
  * would stop a run that is signed in. null when the command can't be resolved
  * or the probe can't run or times out (no verdict).
+ *
+ * F647: given the seat's `environment` and name, a Claude seat confined by
+ * Seatbelt is probed inside its own sandbox (the turn's profile, HOME and
+ * environment), so a login the jail can't read is not reported signed in. A
+ * sandboxed probe that can't be prepared is no verdict, as any other.
  */
-export const runHarnessLoginStatus = (name, args, {
+const plainProbeLaunch = (name, args, { env, platform, resolve }) => {
+  const childEnv = name === 'claude' ? withClaudePath(env) : env;
+  const located = resolve(name, { env: childEnv, platform });
+  if (!located?.command) return null;
+  return { command: located.command, args: [...(located.args || []), ...args], env: childEnv };
+};
+
+export const runHarnessLoginStatus = async (name, args, {
   env = process.env,
   platform = process.platform,
   resolve = resolveWindowsCommandWithReason,
   spawnFn = spawn,
   timeoutMs = 10_000,
-} = {}) => new Promise((done) => {
-  const childEnv = name === 'claude' ? withClaudePath(env) : env;
-  const located = resolve(name, { env: childEnv, platform });
-  if (!located?.command) {
-    done(null);
-    return;
-  }
-  let child;
+  environment = null,
+  agentName = null,
+  _prepareClaudeState,
+} = {}) => {
+  let launch = null;
   try {
-    child = spawnFn(located.command, [...(located.args || []), ...args], {
-      stdio: 'ignore', windowsHide: true, env: childEnv, shell: false,
-    });
+    if (name === 'claude' && environment) {
+      launch = await claudeLoginProbeLaunch(args, {
+        environment, agentName, env, platform,
+        ...(_prepareClaudeState ? { _prepareState: _prepareClaudeState } : {}),
+      });
+    }
   } catch {
-    done(null);
-    return;
+    return null;
   }
-  const timer = setTimeout(() => { child.kill(); done(null); }, timeoutMs);
-  child.on('error', () => { clearTimeout(timer); done(null); });
-  child.on('exit', (code) => { clearTimeout(timer); done(typeof code === 'number' ? code : null); });
-});
+  launch = launch || plainProbeLaunch(name, args, { env, platform, resolve });
+  if (!launch) return null;
+  return new Promise((done) => {
+    let child;
+    try {
+      child = spawnFn(launch.command, launch.args, {
+        stdio: 'ignore', windowsHide: true, env: launch.env, shell: false, ...(launch.cwd ? { cwd: launch.cwd } : {}),
+      });
+    } catch {
+      done(null);
+      return;
+    }
+    const timer = setTimeout(() => { child.kill(); done(null); }, timeoutMs);
+    child.on('error', () => { clearTimeout(timer); done(null); });
+    child.on('exit', (code) => { clearTimeout(timer); done(typeof code === 'number' ? code : null); });
+  });
+};
 
 /**
- * The harness findings for one adapter: not installed, or installed and not
- * signed in. `checkInstalled` is false where the caller has already looked (a
- * first run's bootstrap does, and reports it on its own route). A seat that
- * runs on its own provider block needs no harness login, and a key in the
- * environment is skipped by loginState itself.
+ * The harness findings for one adapter: not installed, below the version its
+ * turns need, or installed and not signed in. `checkInstalled` is false where
+ * the caller has already looked (a first run's bootstrap does, and reports it
+ * on its own route). A seat that runs on its own provider block needs no
+ * harness login, and a key in the environment is skipped by loginState itself.
+ *
+ * F689: a version floor binds every seat the turn would refuse, provider block
+ * or not, so it is read first. `unconfined` is a run typed --unsandboxed, which
+ * the adapter may not floor; it decides, and a probe that throws is no verdict.
+ * `checkVersion` is false for a seat with a saved record, whose adapter already
+ * warns at start (startNotice), so the warning isn't printed twice.
  */
 export const harnessFindings = async ({
   adapterName,
   adapter,
   environment = null,
+  // The seat's name, which keys its sandbox state folder (F647).
+  agentName = null,
   checkInstalled = true,
   env = process.env,
-  runStatus = (name, args) => runHarnessLoginStatus(name, args, { env }),
+  unconfined = false,
+  checkVersion = true,
+  runStatus = (name, args) => runHarnessLoginStatus(name, args, { env, environment, agentName }),
 }) => {
   if (!adapter || !adapterName) return [];
   if (checkInstalled) {
@@ -121,10 +155,29 @@ export const harnessFindings = async ({
       }];
     }
   }
-  if (environment?.provider !== undefined || !LABEL[adapterName]) return [];
+  const findings = [];
+  let shortfall = null;
+  try {
+    shortfall = checkVersion && typeof adapter.versionShortfall === 'function'
+      ? await adapter.versionShortfall({ env, unconfined })
+      : null;
+  } catch {
+    shortfall = null;
+  }
+  if (shortfall?.found && shortfall?.required) {
+    const label = LABEL[adapterName] || adapterName;
+    const update = harnessUpdateCommand(adapterName);
+    findings.push({
+      reason: 'harness-too-old',
+      harness: adapterName,
+      line: `This computer has ${label} ${shortfall.found}, and this agent needs ${label} ${shortfall.required} or later. `
+        + `Update it${update ? ` (${update})` : ''}, then run this line again.`,
+    });
+  }
+  if (environment?.provider !== undefined || !LABEL[adapterName]) return findings;
   const signedIn = await loginState(adapterName, { runStatus, env });
-  if (signedIn !== false) return [];
-  return [{
+  if (signedIn !== false) return findings;
+  return [...findings, {
     reason: 'harness-signed-out',
     harness: adapterName,
     line: `${LABEL[adapterName]} is installed but not signed in on this computer. `

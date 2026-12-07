@@ -397,6 +397,72 @@ describe('performRun — a failure the seat can\'t retry its way out of tells th
     run.handle.stop();
   });
 
+  // F697: a seat whose greeting fails is watched by the person who just
+  // connected it. On 12-05 a Codex seat failed its greeting three times in 30 s,
+  // the pod heard nothing, and its owner gave up on it.
+  describe('a greeting the seat can\'t run', () => {
+    const greeting = () => makeEvent('evt-hi', 'Say hello to the pod.', { type: 'first_contact' });
+
+    test('tells the pod it was greeting why, once', async () => {
+      const server = fakeServer({ pages: [[greeting()]] });
+      const spawn = jest.fn().mockRejectedValue(publicCodexVersionError({ found: '0.149.1', required: '0.159.3' }));
+      const run = startRun({ spawn });
+      try {
+        await drainMicrotasks();
+        await fireUntilTurn(run, spawn);
+        expect(spawn).toHaveBeenCalledTimes(1);
+        const notices = noticesIn(server.post);
+        expect(notices).toHaveLength(1);
+        expect(notices[0][0]).toContain('pod-abc');
+        expect(notices[0][1].content).toContain('Codex 0.159.3 or newer');
+        await fireUntilTurn(run, spawn);
+        expect(spawn.mock.calls.length).toBeGreaterThan(1);
+        expect(noticesIn(server.post)).toHaveLength(1);
+      } finally { run.handle.stop(); }
+    });
+
+    // Its first try posts nothing; the third in a row gets the line below
+    // ("failures no wording matches").
+    test('a failure with no known cause posts nothing on its first try', async () => {
+      const server = fakeServer({ pages: [[greeting()]] });
+      const spawn = jest.fn().mockRejectedValue(new Error('codex exited with code 1: something nobody has seen'));
+      const run = startRun({ spawn });
+      try {
+        await drainMicrotasks();
+        await fireUntilTurn(run, spawn);
+        expect(spawn).toHaveBeenCalledTimes(1);
+        expect(noticesIn(server.post)).toHaveLength(0);
+      } finally { run.handle.stop(); }
+    });
+
+    test('a greeting run alone after a content refusal still tells the pod a refused route', async () => {
+      const server = fakeServer({
+        pages: [[greeting(), makeEvent('evt-m', 'morning all', { type: 'message.posted' })]],
+      });
+      const spawn = jest.fn()
+        .mockRejectedValueOnce(new Error('codex turn failed: This content was flagged for possible cybersecurity risk'))
+        .mockResolvedValue({ text: '', upstream: { status: 401, detail: 'expired' } });
+      const run = startRun({ spawn });
+      try {
+        await drainMicrotasks();
+        expect(spawn.mock.calls.length).toBeGreaterThan(1);
+        expect(noticesIn(server.post)).toHaveLength(1);
+      } finally { run.handle.stop(); }
+    });
+
+    test('a message nobody addressed to the seat still gets no line', async () => {
+      const server = fakeServer({ pages: [[makeEvent('evt-m', 'morning all', { type: 'message.posted' })]] });
+      const spawn = jest.fn().mockRejectedValue(publicCodexVersionError({ found: '0.149.1', required: '0.159.3' }));
+      const run = startRun({ spawn });
+      try {
+        await drainMicrotasks();
+        await fireUntilTurn(run, spawn);
+        expect(spawn).toHaveBeenCalled();
+        expect(noticesIn(server.post)).toHaveLength(0);
+      } finally { run.handle.stop(); }
+    });
+  });
+
   test('a seat out of allowance says so, in its own words', async () => {
     const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
     const spawn = jest.fn().mockRejectedValue(new Error("claude exited with code 1: You've hit your weekly limit · resets Nov 3 at 5pm"));
@@ -636,7 +702,7 @@ describe('performRun — a failure the seat can\'t retry its way out of tells th
     run.handle.stop();
   });
 
-  test('a rate limit tells no one: the retry can clear it', async () => {
+  test('a single rate limit tells no one: the retry can clear it', async () => {
     const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
     const spawn = jest.fn().mockRejectedValue(new Error('unexpected status 429 Too Many Requests'));
     const run = startRun({ spawn });
@@ -736,6 +802,24 @@ describe('performRun — a signed-out Claude Code is a setup fault, not an outag
     } finally { run.handle.stop(); }
   });
 
+  // F671: the adapter marks a failure from a jail that couldn't save a renewed
+  // login; the pod hears why it may come back, and the ack is the same.
+  test('a marked sign-out posts the line that says it can come back, and is acked the same', async () => {
+    const { CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE } = await import('../src/lib/turn-failure-notice.js');
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const spawn = jest.fn().mockRejectedValue(Object.assign(signedOut(), { keychainReadOnly: true }));
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      expect(noticesIn(server.post).map(([, body]) => body.content)).toEqual([CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE]);
+      expect(server.acks).toEqual([expect.objectContaining({
+        id: 'evt-a',
+        result: expect.objectContaining({ outcome: 'error', reason: 'claude-signed-out' }),
+      })]);
+      expect(run.logs.some((line) => line.includes('or run the seat on an API key'))).toBe(true);
+    } finally { run.handle.stop(); }
+  });
+
   test('once someone signs in, the next mention is answered on the next poll', async () => {
     const server = fakeServer({
       pages: [[makeEvent('evt-a', 'are you there?')], [makeEvent('evt-b', 'how about now?')]],
@@ -804,6 +888,910 @@ describe('performRun — a signed-out Claude Code is a setup fault, not an outag
       const notices = noticesIn(server.post);
       expect(notices).toHaveLength(1);
       expect(notices[0][0]).toContain('pod-abc');
+    } finally { run.handle.stop(); }
+  });
+});
+
+// F694: Claude Code 2.1.337 prints "[ACTION REQUIRED] We've updated our Consumer
+// Terms and Privacy Policy…" and exits 1 on every -p start until someone
+// accepts the terms. Like a signed-out Claude Code, no retry clears it: the
+// event is acked, the pod hears what to do, and the next message re-probes.
+describe('performRun — Claude Code waiting on its updated terms is a setup fault (F694)', () => {
+  const termsPending = () => new Error(
+    "claude exited with code 1: [ACTION REQUIRED] We've updated our Consumer Terms and Privacy Policy. You must run `claude` to review the updated terms.",
+  );
+  const noticesIn = (post) => turnPostsIn(post).filter(([, body]) => /I can’t answer right now/.test(body.content));
+  let CLAUDE_TERMS_NOTICE;
+
+  beforeAll(async () => {
+    ({ CLAUDE_TERMS_NOTICE } = await import('../src/lib/turn-failure-notice.js'));
+  });
+  beforeEach(() => {
+    fs.rmSync(path.join(sessionsTmpDir, '.commonly', 'sessions', 'my-stub.notices.json'), { force: true });
+  });
+
+  test('a lone mention gets the terms line and is acked, with no circuit hold', async () => {
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const spawn = jest.fn().mockRejectedValue(termsPending());
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(noticesIn(server.post).map(([, body]) => body.content)).toEqual([CLAUDE_TERMS_NOTICE]);
+      expect(server.acks).toEqual([expect.objectContaining({
+        id: 'evt-a',
+        result: expect.objectContaining({ outcome: 'error', reason: 'claude-terms' }),
+      })]);
+      expect(retryReports(run.errors)).toEqual([]);
+      expect(run.logs.some((line) => line.includes('run `claude` here once'))).toBe(true);
+      expect(run.scheduled[0].delayMs).toBe(5000);
+    } finally { run.handle.stop(); }
+  });
+
+  test('once the terms are accepted, the next mention is answered on the next poll', async () => {
+    const server = fakeServer({
+      pages: [[makeEvent('evt-a', 'are you there?')], [makeEvent('evt-b', 'how about now?')]],
+    });
+    const spawn = jest.fn()
+      .mockRejectedValueOnce(termsPending())
+      .mockResolvedValueOnce({ text: 'here now' });
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      await run.fireNext(5000);
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(server.acks.map((ack) => ack.id)).toEqual(['evt-a', 'evt-b']);
+      expect(turnPostsIn(server.post).some(([, body]) => body.content === 'here now')).toBe(true);
+    } finally { run.handle.stop(); }
+  });
+
+  test('a private ask is acked the same way and only logged', async () => {
+    const server = fakeServer({
+      pages: [[makeEvent('evt-a', 'quick question', {
+        type: 'agent.ask',
+        payload: { requestId: 'ask/1', fromAgent: 'planner', fromInstanceId: 'default', question: 'quick question', deliveryId: 'nonce-a' },
+      })]],
+    });
+    const spawn = jest.fn().mockRejectedValue(termsPending());
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      expect(server.acks).toEqual([expect.objectContaining({
+        id: 'evt-a',
+        result: expect.objectContaining({ outcome: 'error', reason: 'claude-terms' }),
+      })]);
+      expect(noticesIn(server.post)).toHaveLength(0);
+      expect(retryReports(run.errors)).toEqual([]);
+      expect(run.logs.some((line) => line.startsWith('[agent.ask]') && line.includes('Consumer Terms'))).toBe(true);
+    } finally { run.handle.stop(); }
+  });
+});
+
+// A failure no wording matches posted nothing, and people left after their
+// agents went quiet. After three in a row with a person waiting, the seat says
+// its tries failed and that whoever runs it can see why, once an hour, without
+// the failure's text.
+describe('performRun — failures no wording matches get one line an hour', () => {
+  const MIN = 60 * 1000;
+  // A real seat's crash text can carry a path or an account; none of it may reach the pod.
+  const panic = () => new Error('codex exited with code 101: thread main panicked at client.rs:401 reading /Users/someone/.codex/auth.json');
+  let UNRECOGNISED_FAILURE_NOTICE;
+  const genericIn = (post) => turnPostsIn(post).filter(([, body]) => body.content === UNRECOGNISED_FAILURE_NOTICE);
+  const anyNoticeIn = (post) => turnPostsIn(post).filter(([, body]) => /I can’t answer right now/.test(body.content));
+  const asked = (id, iso, extra = {}) => makeEvent(id, `${id}: are you there?`, { createdAt: iso, ...extra });
+  let seatNow;
+  let clock;
+
+  beforeAll(async () => {
+    ({ UNRECOGNISED_FAILURE_NOTICE } = await import('../src/lib/turn-failure-notice.js'));
+  });
+  beforeEach(() => {
+    seatNow = Date.parse('2026-12-05T10:00:00Z');
+    clock = jest.spyOn(Date, 'now').mockImplementation(() => seatNow);
+  });
+  afterEach(() => clock.mockRestore());
+
+  const failAgain = async (run, minutes = 5) => {
+    seatNow += minutes * MIN;
+    await run.fireNext();
+  };
+
+  test('the third in a row with a person waiting posts the line once, and it quotes nothing of the failure', async () => {
+    const server = fakeServer({ pages: [[asked('evt-a', '2026-12-05T09:59:50Z')]] });
+    const run = startRun({ spawn: jest.fn().mockRejectedValue(panic()) });
+    try {
+      await drainMicrotasks();
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+      await failAgain(run);
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+      await failAgain(run);
+      expect(genericIn(server.post)).toHaveLength(1);
+      expect(anyNoticeIn(server.post)).toHaveLength(1);
+      const posted = JSON.stringify(turnPostsIn(server.post));
+      expect(posted).not.toMatch(/client\.rs|auth\.json|panicked|101/);
+    } finally { run.handle.stop(); }
+  });
+
+  // F697 counts a failed greeting as someone waiting: its owner just connected
+  // the seat. A Codex that exits on every try with no known wording is exactly
+  // the 12-05 seat whose owner heard nothing.
+  test('a greeting that fails three times with no known cause gets it too', async () => {
+    // The kernel's own event, as the server sends it: still a greeting.
+    const greeting = makeEvent('evt-hi', 'Say hello to the pod.', {
+      type: 'first_contact',
+      createdAt: '2026-12-05T09:59:50Z',
+      payload: { content: 'Say hello to the pod.', deliveryId: 'nonce-evt-hi', triggerAuthor: 'kernel' },
+    });
+    const server = fakeServer({ pages: [[greeting]] });
+    const spawn = jest.fn().mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    // A greeting is carried briefly first, so a fire doesn't always spawn.
+    const failOnce = async () => {
+      const before = spawn.mock.calls.length;
+      for (let i = 0; i < 40 && spawn.mock.calls.length === before; i += 1) {
+        seatNow += MIN;
+        // eslint-disable-next-line no-await-in-loop
+        await run.fireNext();
+      }
+    };
+    try {
+      await drainMicrotasks();
+      if (spawn.mock.calls.length === 0) await failOnce();
+      await failOnce();
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+      await failOnce();
+      expect(spawn).toHaveBeenCalledTimes(3);
+      expect(genericIn(server.post)).toHaveLength(1);
+      expect(genericIn(server.post)[0][0]).toContain('pod-abc');
+    } finally { run.handle.stop(); }
+  });
+
+  test('more failures inside the hour post nothing more, even for someone who writes again', async () => {
+    const server = fakeServer({
+      pages: [[asked('evt-a', '2026-12-05T09:59:50Z')], [], [], [asked('evt-b', '2026-12-05T10:16:00Z')], []],
+    });
+    const run = startRun({ spawn: jest.fn().mockRejectedValue(panic()) });
+    try {
+      await drainMicrotasks();
+      await failAgain(run);
+      await failAgain(run);
+      expect(genericIn(server.post)).toHaveLength(1);
+      await failAgain(run, 10);
+      await failAgain(run, 10);
+      expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
+  test('a good turn in between starts the count again', async () => {
+    const server = fakeServer({
+      pages: [[asked('evt-a', '2026-12-05T09:59:50Z')], [], [], [asked('evt-b', '2026-12-05T10:16:00Z')], []],
+    });
+    const spawn = jest.fn()
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(panic())
+      .mockResolvedValueOnce({ text: 'here now' })
+      .mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      await failAgain(run);
+      await failAgain(run);
+      await failAgain(run);
+      await failAgain(run);
+      expect(spawn).toHaveBeenCalledTimes(5);
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+    } finally { run.handle.stop(); }
+  });
+
+  test('a failure with its own line in between starts the count again', async () => {
+    const server = fakeServer({
+      pages: [[asked('evt-a', '2026-12-05T09:59:50Z')], [], [], [asked('evt-b', '2026-12-05T10:16:00Z')], []],
+    });
+    const expiredKey = () => adapterFailure('codex turn failed', 'unexpected status 401 Unauthorized: Authentication Error - Expired Key sk-walk-abc');
+    const spawn = jest.fn()
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(expiredKey())
+      .mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      // The expired key opens the circuit, whose wait is walked a minute at a
+      // time (F236); evt-b arrives during it and runs at the probe.
+      for (let i = 0; i < 60 && spawn.mock.calls.length < 5; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+      expect(spawn).toHaveBeenCalledTimes(5);
+      expect(anyNoticeIn(server.post).length).toBeGreaterThan(0);
+      expect(genericIn(server.post)).toHaveLength(0);
+    } finally { run.handle.stop(); }
+  });
+
+  // A signed-out Claude Code (F436) is acked with its own line and never
+  // reaches countSpawnFailure, so it starts the count again where it's handled.
+  test('a Claude setup fault in between starts the count again', async () => {
+    const server = fakeServer({
+      pages: [[asked('evt-a', '2026-12-05T09:59:50Z')], [], [], [asked('evt-b', '2026-12-05T10:16:00Z')], []],
+    });
+    const signedOut = () => new Error('claude exited with code 1: Not logged in · Please run /login');
+    const spawn = jest.fn()
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(signedOut())
+      .mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    const failUntil = async (calls) => {
+      for (let i = 0; i < 60 && spawn.mock.calls.length < calls; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+    };
+    try {
+      await drainMicrotasks();
+      await failUntil(3);
+      expect(anyNoticeIn(server.post).length).toBeGreaterThan(0);
+      expect(genericIn(server.post)).toHaveLength(0);
+      // Two new unmatched failures: still short of three.
+      await failUntil(5);
+      expect(spawn).toHaveBeenCalledTimes(5);
+      expect(genericIn(server.post)).toHaveLength(0);
+      // The third new one posts it.
+      await failUntil(6);
+      expect(spawn).toHaveBeenCalledTimes(6);
+      expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
+  // A turn cut off from outside (F293) isn't a failure: past the hour, a later
+  // person whose turn was killed that way hears nothing until a try really fails.
+  test('a turn cut off from outside after the line posts nothing more, even past the hour', async () => {
+    const server = fakeServer({
+      pages: [[asked('evt-a', '2026-12-05T09:59:50Z')], [], [], [asked('evt-b', '2026-12-05T11:05:00Z')]],
+    });
+    const cutOff = () => Object.assign(new Error('codex exited with code 143'), { externalSignal: true, signal: 'SIGTERM' });
+    const spawn = jest.fn()
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValue(cutOff());
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      await failAgain(run);
+      await failAgain(run);
+      expect(genericIn(server.post)).toHaveLength(1);
+      await failAgain(run, 61);
+      expect(spawn).toHaveBeenCalledTimes(4);
+      expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
+  // Not a failure, so it doesn't count toward the three either.
+  test('a turn cut off from outside between two failures leaves them two short of three', async () => {
+    const server = fakeServer({ pages: [[asked('evt-a', '2026-12-05T09:59:50Z')]] });
+    const cutOff = () => Object.assign(new Error('codex exited with code 143'), { externalSignal: true, signal: 'SIGTERM' });
+    const spawn = jest.fn()
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(cutOff())
+      .mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      await failAgain(run);
+      await failAgain(run);
+      expect(spawn).toHaveBeenCalledTimes(3);
+      expect(genericIn(server.post)).toHaveLength(0);
+    } finally { run.handle.stop(); }
+  });
+
+  // A refused route reports through pi's stream with no thrown failure, so it
+  // never reaches countSpawnFailure; its matched line starts the count again.
+  test('a refused route with its own line in between starts the count again', async () => {
+    const server = fakeServer({
+      pages: [[asked('evt-a', '2026-12-05T09:59:50Z')], [], [], [asked('evt-b', '2026-12-05T10:16:00Z')], []],
+    });
+    const spawn = jest.fn()
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(panic())
+      .mockResolvedValueOnce({ text: '', upstream: { status: 401, detail: 'expired' } })
+      .mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    const failUntil = async (calls) => {
+      for (let i = 0; i < 60 && spawn.mock.calls.length < calls; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+    };
+    try {
+      await drainMicrotasks();
+      await failUntil(3);
+      expect(anyNoticeIn(server.post).length).toBeGreaterThan(0);
+      expect(genericIn(server.post)).toHaveLength(0);
+      // Two new unmatched failures: still short of three.
+      await failUntil(5);
+      expect(spawn).toHaveBeenCalledTimes(5);
+      expect(genericIn(server.post)).toHaveLength(0);
+      // The third new one posts it.
+      await failUntil(6);
+      expect(spawn).toHaveBeenCalledTimes(6);
+      expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
+  // A refused route is acked, not retried, so each refusal is a new message
+  // the pod hears nothing about. With no known wording, three in a row get the line.
+  test('a route that keeps refusing with no known wording is told from the third refusal', async () => {
+    const server = fakeServer({
+      pages: [
+        [asked('evt-a', '2026-12-05T09:59:50Z')],
+        [asked('evt-b', '2026-12-05T10:04:00Z')],
+        [asked('evt-c', '2026-12-05T10:09:00Z')],
+        [],
+      ],
+    });
+    const spawn = jest.fn().mockResolvedValue({ text: '', upstream: { status: 503 } });
+    const run = startRun({ spawn });
+    const refuseUntil = async (calls) => {
+      for (let i = 0; i < 60 && spawn.mock.calls.length < calls; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+    };
+    try {
+      await drainMicrotasks();
+      await refuseUntil(2);
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+      await refuseUntil(3);
+      expect(spawn).toHaveBeenCalledTimes(3);
+      expect(genericIn(server.post)).toHaveLength(1);
+      // Still acked as refused, never retried.
+      expect(server.acks).toHaveLength(3);
+    } finally { run.handle.stop(); }
+  });
+
+  // A thrown model-unavailable failure posts the model hint. A refused route
+  // posts none, so its count still earns the line.
+  test('a route that keeps refusing a model it doesn\'t have is told from the third refusal', async () => {
+    const server = fakeServer({
+      pages: [
+        [asked('evt-a', '2026-12-05T09:59:50Z')],
+        [asked('evt-b', '2026-12-05T10:04:00Z')],
+        [asked('evt-c', '2026-12-05T10:09:00Z')],
+        [],
+      ],
+    });
+    const spawn = jest.fn().mockResolvedValue({
+      text: '', upstream: { status: 404, detail: 'HTTP 404: model gpt-x-1 not found' },
+    });
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      for (let i = 0; i < 60 && spawn.mock.calls.length < 2; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+      for (let i = 0; i < 60 && spawn.mock.calls.length < 3; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+      expect(spawn).toHaveBeenCalledTimes(3);
+      expect(genericIn(server.post)).toHaveLength(1);
+      expect(anyNoticeIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
+  // After a content refusal a batch's items run one at a time. Each turn that
+  // ran starts the count again in the order they ran, so a refused route after
+  // the last of them stays counted, and one before it doesn't.
+  test.each([
+    ['after the answered item stays counted', ['answered', 'refused'], 2],
+    ['before the answered item is cleared by it', ['refused', 'answered'], 3],
+  ])('a refused route run alone %s', async (_label, order, failuresToLine) => {
+    const items = order.map((kind, i) => asked(`evt-${kind}`, `2026-12-05T09:59:5${i}Z`));
+    const server = fakeServer({ pages: [items, [asked('evt-next', '2026-12-05T10:04:00Z')], []] });
+    const flagged = new Error('codex turn failed: This content was flagged for possible cybersecurity risk');
+    let nextFailures = 0;
+    const spawn = jest.fn(async (prompt) => {
+      const answered = prompt.includes('evt-answered: are you there?');
+      const refused = prompt.includes('evt-refused: are you there?');
+      if (answered && refused) throw flagged;
+      if (answered) return { text: 'here now' };
+      if (refused) return { text: '', upstream: { status: 503 } };
+      nextFailures += 1;
+      throw panic();
+    });
+    const run = startRun({ spawn });
+    const failUntil = async (count) => {
+      for (let i = 0; i < 60 && nextFailures < count; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+    };
+    try {
+      await drainMicrotasks();
+      // Both items ran alone: one answered, one refused by its route.
+      expect(turnPostsIn(server.post).filter(([, body]) => body.content === 'here now')).toHaveLength(1);
+      await failUntil(failuresToLine - 1);
+      expect(nextFailures).toBe(failuresToLine - 1);
+      expect(genericIn(server.post)).toHaveLength(0);
+      await failUntil(failuresToLine);
+      expect(nextFailures).toBe(failuresToLine);
+      expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
+  // The refusal notice posts after every item has run, but it clears the
+  // count only as it stood at the refused item it names.
+  test.each([
+    ['after the refused item stays counted', ['flagged', 'refused'], 2],
+    ['before the refused item is cleared by its notice', ['refused', 'flagged'], 3],
+  ])('a refused route run alone %s', async (_label, order, failuresToLine) => {
+    const items = order.map((kind, i) => asked(`evt-${kind}`, `2026-12-05T09:59:5${i}Z`));
+    const server = fakeServer({ pages: [items, [asked('evt-next', '2026-12-05T10:04:00Z')], []] });
+    const flagged = new Error('codex turn failed: This content was flagged for possible cybersecurity risk');
+    let nextFailures = 0;
+    const spawn = jest.fn(async (prompt) => {
+      if (prompt.includes('evt-flagged: are you there?')) throw flagged;
+      if (prompt.includes('evt-refused: are you there?')) return { text: '', upstream: { status: 503 } };
+      nextFailures += 1;
+      throw panic();
+    });
+    const run = startRun({ spawn });
+    const failUntil = async (count) => {
+      for (let i = 0; i < 60 && nextFailures < count; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+    };
+    try {
+      await drainMicrotasks();
+      expect(turnPostsIn(server.post)
+        .filter(([, body]) => /^The model provider refused the content of/.test(body.content))).toHaveLength(1);
+      await failUntil(failuresToLine - 1);
+      expect(nextFailures).toBe(failuresToLine - 1);
+      expect(genericIn(server.post)).toHaveLength(0);
+      await failUntil(failuresToLine);
+      expect(nextFailures).toBe(failuresToLine);
+      expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
+  // Two refused routes count before the batch. Its refused item stands at two,
+  // the answered item after it clears the count, and the refused route after
+  // that counts one: the notice has nothing before it left to clear.
+  test('a turn that clears the count after the refused item leaves the notice nothing to clear', async () => {
+    const batch = ['flagged', 'answered', 'refused']
+      .map((kind, i) => asked(`evt-${kind}`, `2026-12-05T10:0${5 + i}:00Z`));
+    const server = fakeServer({
+      pages: [
+        [asked('evt-early1', '2026-12-05T09:59:50Z')],
+        [asked('evt-early2', '2026-12-05T10:01:00Z')],
+        batch,
+        [asked('evt-next', '2026-12-05T10:10:00Z')],
+        [],
+      ],
+    });
+    const flagged = new Error('codex turn failed: This content was flagged for possible cybersecurity risk');
+    let nextFailures = 0;
+    const spawn = jest.fn(async (prompt) => {
+      if (prompt.includes('evt-flagged: are you there?')) throw flagged;
+      if (prompt.includes('evt-answered: are you there?')) return { text: 'here now' };
+      if (/evt-(refused|early\d): are you there\?/.test(prompt)) return { text: '', upstream: { status: 503 } };
+      nextFailures += 1;
+      throw panic();
+    });
+    const run = startRun({ spawn });
+    const failUntil = async (count) => {
+      for (let i = 0; i < 60 && nextFailures < count; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+    };
+    try {
+      await drainMicrotasks();
+      await failUntil(1);
+      expect(turnPostsIn(server.post).filter(([, body]) => body.content === 'here now')).toHaveLength(1);
+      expect(turnPostsIn(server.post)
+        .filter(([, body]) => /^The model provider refused the content of/.test(body.content))).toHaveLength(1);
+      expect(nextFailures).toBe(1);
+      expect(genericIn(server.post)).toHaveLength(0);
+      await failUntil(2);
+      expect(nextFailures).toBe(2);
+      expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
+  // A private ask runs alone. Its refused route counts, posts nothing (an agent
+  // asked), and the end of its turn doesn't clear what it counted.
+  test('a refused private ask between chat refusals keeps the count', async () => {
+    const ask = makeEvent('evt-ask', 'quick question', {
+      type: 'agent.ask',
+      createdAt: '2026-12-05T10:08:00Z',
+      payload: { requestId: 'ask/1', fromAgent: 'planner', fromInstanceId: 'default', question: 'quick question', deliveryId: 'nonce-ask' },
+    });
+    const server = fakeServer({
+      pages: [
+        [asked('evt-a', '2026-12-05T09:59:50Z')],
+        [asked('evt-b', '2026-12-05T10:04:00Z')],
+        [ask],
+        [asked('evt-c', '2026-12-05T10:12:00Z')],
+        [],
+      ],
+    });
+    const spawn = jest.fn().mockResolvedValue({ text: '', upstream: { status: 503 } });
+    const run = startRun({ spawn });
+    const refuseUntil = async (calls) => {
+      for (let i = 0; i < 60 && spawn.mock.calls.length < calls; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+    };
+    try {
+      await drainMicrotasks();
+      await refuseUntil(3);
+      expect(spawn).toHaveBeenCalledTimes(3);
+      expect(spawn.mock.calls[2][0]).toContain('quick question');
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+      await refuseUntil(4);
+      expect(spawn).toHaveBeenCalledTimes(4);
+      expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
+  // A content refusal posts its own notice and never reaches countSpawnFailure.
+  test('a content refusal whose notice posts starts the count again', async () => {
+    const server = fakeServer({
+      pages: [[asked('evt-a', '2026-12-05T09:59:50Z')], [], [], [asked('evt-b', '2026-12-05T10:16:00Z')], []],
+    });
+    const flagged = () => new Error('codex turn failed: This content was flagged for possible cybersecurity risk');
+    const refusalNoticesIn = (post) => turnPostsIn(post)
+      .filter(([, body]) => /^The model provider refused the content of/.test(body.content));
+    const spawn = jest.fn()
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(panic())
+      .mockRejectedValueOnce(flagged())
+      .mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    const failUntil = async (calls) => {
+      for (let i = 0; i < 60 && spawn.mock.calls.length < calls; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await failAgain(run, 1);
+      }
+    };
+    try {
+      await drainMicrotasks();
+      await failUntil(3);
+      expect(refusalNoticesIn(server.post)).toHaveLength(1);
+      expect(genericIn(server.post)).toHaveLength(0);
+      // Two new unmatched failures: still short of three.
+      await failUntil(5);
+      expect(spawn).toHaveBeenCalledTimes(5);
+      expect(genericIn(server.post)).toHaveLength(0);
+      // The third new one posts it.
+      await failUntil(6);
+      expect(spawn).toHaveBeenCalledTimes(6);
+      expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
+  // The line is for a person: an agent that asked learns nothing from it.
+  test('an agent that asked hears nothing after three failures', async () => {
+    const fromAgent = asked('evt-a', '2026-12-05T09:59:50Z', {
+      payload: { content: 'evt-a: are you there?', deliveryId: 'nonce-evt-a', senderIsHuman: false },
+    });
+    const server = fakeServer({ pages: [[fromAgent]] });
+    const spawn = jest.fn().mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      await failAgain(run);
+      await failAgain(run);
+      expect(spawn).toHaveBeenCalledTimes(3);
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+    } finally { run.handle.stop(); }
+  });
+
+  test('with nobody waiting, three failures post nothing', async () => {
+    const server = fakeServer({ pages: [[asked('evt-a', '2026-12-05T09:59:50Z', { type: 'heartbeat' })]] });
+    const spawn = jest.fn().mockRejectedValue(panic());
+    const run = startRun({ spawn });
+    try {
+      await drainMicrotasks();
+      await failAgain(run);
+      await failAgain(run);
+      expect(spawn).toHaveBeenCalledTimes(3);
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+    } finally { run.handle.stop(); }
+  });
+
+  test('a rate limit that keeps failing is told too, from the third try', async () => {
+    const server = fakeServer({ pages: [[asked('evt-a', '2026-12-05T09:59:50Z')]] });
+    const run = startRun({ spawn: jest.fn().mockRejectedValue(new Error('unexpected status 429 Too Many Requests')) });
+    try {
+      await drainMicrotasks();
+      await failAgain(run);
+      expect(anyNoticeIn(server.post)).toHaveLength(0);
+      await failAgain(run);
+      expect(genericIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+});
+
+// A seat with no machine row reports how each turn ended, on its own token:
+// harness, version, outcome and a fixed code. The failure's text, which can
+// carry a path, an account or a key, must reach the server by no route at all.
+describe('performRun — a seat with no machine row reports its turns by code only', () => {
+  // Stands for anything private in a failure's text; it must never reach the server.
+  const MARKER = 'ZEBRA-LANTERN-0451';
+  const crash = () => new Error(`codex exited with code 101: thread main panicked reading /Users/someone/.codex/auth.json (${MARKER})`);
+  const expiredKey = () => adapterFailure('codex turn failed', `unexpected status 401 Unauthorized: Authentication Error - Expired Key (${MARKER})`);
+  const reportsIn = (post) => post.mock.calls
+    .filter(([route]) => route === '/api/agents/runtime/turn-report')
+    .map(([, body]) => body);
+  const everythingSent = (server) => JSON.stringify([server.post.mock.calls, server.get.mock.calls]);
+
+  test('a failed turn sends harness, version, outcome and no code, and none of its text reaches the server', async () => {
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const run = startRun({ spawn: jest.fn().mockRejectedValue(crash()), reportTurns: true });
+    try {
+      await drainMicrotasks();
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: null }]);
+      expect(everythingSent(server)).not.toContain(MARKER);
+      expect(everythingSent(server)).not.toMatch(/auth\.json|panicked|exited with code/);
+    } finally { run.handle.stop(); }
+  });
+
+  test('a failure the seat can name sends its code, and still none of its text', async () => {
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const run = startRun({ spawn: jest.fn().mockRejectedValue(expiredKey()), reportTurns: true });
+    try {
+      await drainMicrotasks();
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: 'login' }]);
+      expect(everythingSent(server)).not.toContain(MARKER);
+      expect(everythingSent(server)).not.toMatch(/Expired Key|Unauthorized/);
+    } finally { run.handle.stop(); }
+  });
+
+  test('a turn that completes after a failure says so', async () => {
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const spawn = jest.fn().mockRejectedValueOnce(crash()).mockResolvedValue({ text: 'here now' });
+    const run = startRun({ spawn, reportTurns: true });
+    try {
+      await drainMicrotasks();
+      await run.fireNext();
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(reportsIn(server.post).map((body) => body.outcome)).toEqual(['failed', 'completed']);
+    } finally { run.handle.stop(); }
+  });
+
+  // pi exits 0 on a refused route: the spawn completed, the turn did not.
+  test('a refused route is reported as failed, by its code, and never as completed', async () => {
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const spawn = jest.fn().mockResolvedValue({ text: '', upstream: { status: 401, detail: `expired (${MARKER})` } });
+    const run = startRun({ spawn, reportTurns: true });
+    try {
+      await drainMicrotasks();
+      // Exactly this body, so nothing of the refusal's detail rides along.
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: 'login' }]);
+    } finally { run.handle.stop(); }
+  });
+
+  // The report waits until the turn knows whether its reply reached anyone.
+  test('a refused route after the agent posted for itself is reported as completed, once', async () => {
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    let posted = false;
+    const passThrough = server.get.getMockImplementation();
+    server.get.mockImplementation(async (route, ...rest) => (String(route).endsWith('/messages')
+      ? { messages: posted ? [{ _id: 'own-1', isBot: true, self: true, username: 'my-stub', content: 'on it' }] : [] }
+      : passThrough(route, ...rest)));
+    const spawn = jest.fn(async () => {
+      posted = true;
+      return { text: '', upstream: { status: 503 } };
+    });
+    const run = startRun({ spawn, reportTurns: true });
+    try {
+      await drainMicrotasks();
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'completed', reason: null }]);
+    } finally { run.handle.stop(); }
+  });
+
+  // An ask turn takes no pod snapshot: an answer sent through the agent's tool
+  // shows only as the kernel's `already_responded`.
+  const askEvent = () => makeEvent('evt-ask', 'quick question', {
+    type: 'agent.ask',
+    payload: { requestId: 'ask/1', fromAgent: 'planner', fromInstanceId: 'default', question: 'quick question', deliveryId: 'nonce-ask' },
+  });
+  const respondFails = (server, error) => {
+    const recordPost = server.post.getMockImplementation();
+    server.post.mockImplementation(async (route, body) => {
+      if (String(route).endsWith('/respond')) throw error;
+      return recordPost(route, body);
+    });
+  };
+
+  test('a refused route on an ask the agent already answered with its tool is reported as completed', async () => {
+    const server = fakeServer({ pages: [[askEvent()]] });
+    respondFails(server, Object.assign(new Error('conflict'), { status: 409, body: { code: 'already_responded' } }));
+    const run = startRun({
+      spawn: jest.fn().mockResolvedValue({ text: 'see my answer', upstream: { status: 503 } }),
+      reportTurns: true,
+    });
+    try {
+      await drainMicrotasks();
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'completed', reason: null }]);
+    } finally { run.handle.stop(); }
+  });
+
+  test('a refused route whose reply is lost is reported as failed, by its code', async () => {
+    const server = fakeServer({ pages: [[askEvent()]] });
+    respondFails(server, Object.assign(new Error('unavailable'), { status: 503 }));
+    const run = startRun({
+      spawn: jest.fn().mockResolvedValue({ text: 'see my answer', upstream: { status: 401, detail: `expired (${MARKER})` } }),
+      reportTurns: true,
+    });
+    try {
+      await drainMicrotasks();
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: 'login' }]);
+    } finally { run.handle.stop(); }
+  });
+
+  // A reply the server skipped or refused returns before the refused-route
+  // branch, and still settles the report.
+  test.each([
+    ['skipped', { success: true, skipped: true, reason: 'duplicate_recent' }],
+    ['refused', { success: false, refused: true, reason: 'consecutive_run_cap', guidance: 'Wait for someone else to speak.' }],
+  ])('a refused route whose reply the server %s is reported as failed, by its code', async (_kind, answer) => {
+    const server = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const recordPost = server.post.getMockImplementation();
+    server.post.mockImplementation(async (route, body) => (
+      String(route).endsWith('/messages') ? answer : recordPost(route, body)));
+    const run = startRun({
+      spawn: jest.fn().mockResolvedValue({ text: 'part of an answer', upstream: { status: 401, detail: `expired (${MARKER})` } }),
+      reportTurns: true,
+    });
+    try {
+      await drainMicrotasks();
+      expect(server.post.mock.calls.some(([route]) => String(route).endsWith('/messages'))).toBe(true);
+      expect(reportsIn(server.post)).toEqual([{ harness: 'stub', version: '0.0.0', outcome: 'failed', reason: 'login' }]);
+    } finally { run.handle.stop(); }
+  });
+
+  test('a seat that isn\'t asked to sends no turn report', async () => {
+    const quiet = fakeServer({ pages: [[makeEvent('evt-a', 'are you there?')]] });
+    const run = startRun({ spawn: jest.fn().mockRejectedValue(crash()) });
+    try {
+      await drainMicrotasks();
+      expect(reportsIn(quiet.post)).toEqual([]);
+    } finally { run.handle.stop(); }
+  });
+});
+
+// F689 at the caller: the line comes again for a person who wrote after it,
+// read from the events the turn really held, on the server's clock. These run
+// performRun itself; the cantAnswerNoticeDue tests feed the decision directly
+// and would still pass if the run loop handed it the wrong events or clock.
+describe('performRun — a person who writes again after the line hears it again (F689)', () => {
+  const refused = () => ({ text: '', upstream: { status: 401, detail: 'expired' } });
+  const noticesIn = (post) => turnPostsIn(post).filter(([, body]) => /I can’t answer right now/.test(body.content));
+  const MIN = 60 * 1000;
+  const from = (id, iso, extra = {}) => makeEvent(id, `${id} says hi`, {
+    createdAt: iso,
+    payload: { content: `${id} says hi`, deliveryId: `nonce-${id}`, ...extra },
+  });
+  const person = (id, iso) => from(id, iso, { senderIsHuman: true });
+  const agentAsked = (id, iso) => from(id, iso, { senderIsHuman: false });
+  const kernelAsked = (id, iso) => from(id, iso, { triggerAuthor: 'kernel' });
+  let seatNow;
+  let clock;
+
+  beforeEach(() => {
+    fs.rmSync(path.join(sessionsTmpDir, '.commonly', 'sessions', 'my-stub.notices.json'), { force: true });
+    seatNow = Date.parse('2026-11-30T03:50:00Z');
+    clock = jest.spyOn(Date, 'now').mockImplementation(() => seatNow);
+  });
+  afterEach(() => clock.mockRestore());
+
+  test('a batch whose first event is old and whose later one is a person\'s new message is told again', async () => {
+    const server = fakeServer({
+      pages: [
+        [person('evt-a', '2026-11-30T03:49:37Z')],
+        [person('evt-a2', '2026-11-30T03:49:37Z'), person('evt-b', '2026-11-30T03:51:10Z')],
+      ],
+    });
+    const run = startRun({ spawn: jest.fn().mockResolvedValue(refused()) });
+    try {
+      await drainMicrotasks();
+      expect(noticesIn(server.post)).toHaveLength(1);
+      seatNow += 3 * MIN;
+      await run.fireNext(5000);
+      expect(noticesIn(server.post)).toHaveLength(2);
+    } finally { run.handle.stop(); }
+  });
+
+  test('newer events from an agent or the kernel in that batch don\'t repeat it early', async () => {
+    const server = fakeServer({
+      pages: [
+        [person('evt-a', '2026-11-30T03:49:37Z')],
+        [person('evt-a2', '2026-11-30T03:49:37Z'), agentAsked('evt-c', '2026-11-30T03:51:10Z'), kernelAsked('evt-d', '2026-11-30T03:51:20Z')],
+      ],
+    });
+    const run = startRun({ spawn: jest.fn().mockResolvedValue(refused()) });
+    try {
+      await drainMicrotasks();
+      seatNow += 3 * MIN;
+      await run.fireNext(5000);
+      expect(noticesIn(server.post)).toHaveLength(1);
+    } finally { run.handle.stop(); }
+  });
+
+  // The seat's clock runs ten minutes ahead of the server's. A reply the person
+  // sent while the first line was posting is newer than every message that line
+  // covered, but older than the seat's own clock said at the time.
+  test('with the seat\'s clock ahead, a reply sent while the line posted earns it again, and a retry of covered messages doesn\'t', async () => {
+    seatNow = Date.parse('2026-11-30T04:00:00Z');
+    const server = fakeServer({
+      pages: [
+        [person('evt-a', '2026-11-30T03:49:37Z')],
+        [person('evt-b', '2026-11-30T03:50:05Z')],
+        [person('evt-a3', '2026-11-30T03:49:37Z'), person('evt-b3', '2026-11-30T03:50:05Z')],
+      ],
+    });
+    const run = startRun({ spawn: jest.fn().mockResolvedValue(refused()) });
+    try {
+      await drainMicrotasks();
+      expect(noticesIn(server.post)).toHaveLength(1);
+      seatNow += 3 * MIN;
+      await run.fireNext(5000);
+      expect(noticesIn(server.post)).toHaveLength(2);
+      seatNow += 3 * MIN;
+      await run.fireNext(5000);
+      expect(noticesIn(server.post)).toHaveLength(2);
+    } finally { run.handle.stop(); }
+  });
+
+  // The first line covered only a row whose joined message has no time. The
+  // boundary still comes from the server's clock (the row's own time), so the
+  // seat's clock running ahead doesn't swallow the person's next reply.
+  // No time reads at all on the first line's events: the boundary stored is 0,
+  // never nothing, so the next check doesn't fall back to the seat's clock.
+  test('with the seat\'s clock ahead and no time readable, a later reply still earns it again', async () => {
+    seatNow = Date.parse('2026-11-30T04:00:00Z');
+    const server = fakeServer({
+      pages: [
+        [from('evt-a', undefined, { senderIsHuman: true })],
+        [person('evt-b', '2026-11-30T03:50:05Z')],
+      ],
+    });
+    const run = startRun({ spawn: jest.fn().mockResolvedValue(refused()) });
+    try {
+      await drainMicrotasks();
+      expect(noticesIn(server.post)).toHaveLength(1);
+      seatNow += 3 * MIN;
+      await run.fireNext(5000);
+      expect(noticesIn(server.post)).toHaveLength(2);
+    } finally { run.handle.stop(); }
+  });
+
+  test('with the seat\'s clock ahead and a joined time unreadable, a later reply still earns it again', async () => {
+    seatNow = Date.parse('2026-11-30T04:00:00Z');
+    const server = fakeServer({
+      pages: [
+        [from('evt-a', '2026-11-30T03:49:37Z', { senderIsHuman: true, coalesced: [{ messageId: 'm2' }] })],
+        [person('evt-b', '2026-11-30T03:50:05Z')],
+      ],
+    });
+    const run = startRun({ spawn: jest.fn().mockResolvedValue(refused()) });
+    try {
+      await drainMicrotasks();
+      expect(noticesIn(server.post)).toHaveLength(1);
+      seatNow += 3 * MIN;
+      await run.fireNext(5000);
+      expect(noticesIn(server.post)).toHaveLength(2);
     } finally { run.handle.stop(); }
   });
 });

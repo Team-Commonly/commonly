@@ -84,6 +84,34 @@ describe('an agent whose computer was removed', () => {
     expect(after.removedMachine).toBeNull();
   });
 
+  // A turn report comes from a seat with no machine row, so each change of
+  // binding leaves none behind to read as current.
+  it('clears the last turn report on removal, a move, adoption and release', async () => {
+    const failedTurn = { harness: 'codex', version: '0.125.0', outcome: 'failed', reason: null, at: new Date() };
+    const reported = async () => {
+      await User.updateOne({ 'botMetadata.agentName': 'wren-test' }, { $set: { lastTurn: failedTurn } });
+    };
+    const lastTurn = async () => (await User.findOne({ 'botMetadata.agentName': 'wren-test' }).select('+lastTurn').lean()).lastTurn;
+
+    await reported();
+    await removeA();
+    expect(await lastTurn()).toBeNull();
+
+    await reported();
+    await request(app).post('/api/agent-binding/move')
+      .send({ agentName: 'wren-test', instanceId: 'default', machineId: 'machine-b', fromMachineId: null }).expect(200);
+    expect(await lastTurn()).toBeNull();
+
+    await reported();
+    await request(app).post('/api/agent-binding/adopt').set('Authorization', `Bearer ${DAEMON_B}`)
+      .send({ agentName: 'wren-test', instanceId: 'default' }).expect(200);
+    expect(await lastTurn()).toBeNull();
+
+    await reported();
+    await request(app).post('/api/agent-binding/release').send({ agentName: 'wren-test', instanceId: 'default' }).expect(200);
+    expect(await lastTurn()).toBeNull();
+  });
+
   it('keeps it while a move waits for the other computer, and forgets it on release', async () => {
     await removeA();
     await request(app).post('/api/agent-binding/move')

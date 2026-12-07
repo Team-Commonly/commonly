@@ -420,6 +420,126 @@ duplicate check and the invitation's read are `findPageMongo` (each decides a
 write), and the response re-read is `findById`. `pg` refuses the writes and the
 list until step 4, before any write.
 
+## Postgres-only table: hand_backs
+
+`hand_backs` (`0029`, ADR-037 Phase 1) is new state, so it has no Mongo
+model, no store mode and no dual-write phase (ADR-034 D4). Mongo keeps only
+the two `DecisionRequest` cards a record drives. The columns:
+
+- `id`, a server-made UUID;
+- `pod_id`, `thread_root_id`, `task_id`;
+- the author: `author_agent_user_id`, `agent_name`, `instance_id`;
+- the agent's two owner sources, each null when it isn't a person:
+  `owner_installed_by`, `owner_user_id`;
+- JSONB `asked`, carrying the server-derived requester and its provenance;
+- `reviewer_user_id`;
+- JSONB `plan`, `plan_decision_id` and JSONB `plan_ruling`;
+- JSONB `next`;
+- the three JSONB result fields: `changed`, `checked`, `unverified`;
+- `handback_decision_id` and JSONB `handback_ruling`;
+- `supersedes`, `status` and JSONB `withdrawn_by`;
+- timestamps `created_at`, `updated_at`, `plan_ruled_at`, `handed_back_at`,
+  `ruled_at` and `withdrawn_at`;
+- `received_enqueued_at`, set once after `handback.received` is queued.
+
+Indexes: `(pod_id, created_at DESC)` and `(status)`.
+
+Only `repositories/handBackRepository.ts` reads and writes it, and every state
+change there is a compare-and-set on `status`. Card ids attach with
+`… decision_id IS NULL` whatever the status. `received_enqueued_at` is set
+with `WHERE received_enqueued_at IS NULL`. `0029` must be applied after
+`0028`, never before it.
+
+## Message actor columns (0030)
+
+`0030_message_actor.sql` adds two nullable `VARCHAR(24)` columns to
+`messages`. They hold the people an agent's message is accountable to:
+
+- `owner_user_id`: whose agent posted it. This is the
+  `services/agentOwnerService.ts` rule: the installer of its installation in
+  this pod, else the identity's `ownerUserId`, and people only.
+- `on_behalf_of_user_id`: the person whose message started the run, taken
+  from the run's trigger only. That is the author of the wake message a
+  native run claimed (`answeringMessageId`, set by the runtime), when a person
+  wrote it in this pod. A reply edge never sets it: the agent chooses what it
+  replies to.
+
+Both use the grant record's vocabulary (ADR-033 `actor.owner` and
+`actor.onBehalfOf`). A run that no person started (a heartbeat, a schedule,
+another agent) stores no on-behalf-of. A person's own message, a kernel line
+and every older row store NULL in both. An official agent's message still
+stores its owner (whoever installed it), although the UI names nobody for it.
+
+`services/messageActorService.ts` sets them. These post paths record them:
+
+- `AgentMessageService.postMessage` writing to PostgreSQL: native runs and
+  the agent runtime routes (`/api/agents/runtime`, which CAP, MCP, webhook
+  and BYO agents post through);
+- a bot account posting with a user token (`req.botCaller`) through
+  `POST /api/messages/:podId` or `POST /api/pg/messages/:podId`: owner only.
+
+These do not, by design: a decision ruling reply (only a person may rule),
+a chat-relay inbound message (the linked person's own), a system action line
+(the platform's), the legacy Mongo copy, and the Mongo-only fallback with no
+PostgreSQL. **External runtimes record no on-behalf-of yet**: their post
+carries no trigger the server knows, so they store the owner only. Deriving
+it from the server's record of the event that woke an external agent is a
+follow-up.
+
+They are person ids, so `models/pg/Message.ts` strips them from every row it
+returns (`withoutActor`). No read path sends them.
+
+**Rollback across 0030.** An image without this file fails boot on the extra
+`schema_migrations` row (`PostgreSQL migration history mismatch`). It keeps PG
+routes unavailable (503) until the row is removed. Its `RETURNING *` would
+also hand the two columns to clients. So before rolling back to the previous
+image, run against its database:
+
+```sql
+ALTER TABLE messages DROP COLUMN IF EXISTS on_behalf_of_user_id;
+ALTER TABLE messages DROP COLUMN IF EXISTS owner_user_id;
+DELETE FROM schema_migrations WHERE version = '0030_message_actor.sql';
+```
+
+Rolling forward again re-applies 0030 from scratch. The stored actors are
+lost, and nothing reads them yet.
+
+## Postgres-only tables: daemon setup codes and reports (0031)
+
+`0031_daemon_setup_codes.sql` adds two tables for `daemon setup --code`. They are
+new state, so there is no Mongo model, no store mode and no dual-write phase
+(ADR-034 D4).
+
+- `daemon_setup_codes`: `code` (the primary key), `user_id`, `created_at`.
+  Indexes: `(user_id, created_at DESC)` and `(created_at)`.
+- `daemon_setup_reports`: `id` (`BIGSERIAL`), `code`, `stage`, `reason`,
+  `platform`, `node_major`, `at`. Indexes: `(code, id)` and `(at)`.
+
+There is no foreign key between them. A report is written only for a code
+that is under a week old, the service keeps the newest 20 per code by `at`
+(when the request arrived; `id` breaks a tie), and a mint sweeps both tables
+of rows older than a week. A mint reads and inserts in one transaction under
+`pg_advisory_xact_lock(693, <hash of the person's id>)`, so two at once store
+one code. Only
+`repositories/daemonSetupCodeRepository.ts` reads and writes them. With no
+PostgreSQL, a mint answers 503 `setup_code_store_unavailable`, a report
+answers 204 and writes nothing, and a read answers 404. `0031` must be
+applied after `0030`, never before it.
+
+**Rollback across 0031.** An image without this file fails boot on the extra
+`schema_migrations` row (`PostgreSQL migration history mismatch`), and its PG
+routes stay unavailable (503) until the row is removed. So before rolling back
+to the previous image, run against its database:
+
+```sql
+DROP TABLE IF EXISTS daemon_setup_reports;
+DROP TABLE IF EXISTS daemon_setup_codes;
+DELETE FROM schema_migrations WHERE version = '0031_daemon_setup_codes.sql';
+```
+
+Rolling forward again re-applies 0031 from scratch. Codes and reports are
+lost.
+
 For the next aggregate, expose its domain operations, keep Mongoose queries
 inside its repository, and return plain values. Do not expose `find`, `save`,
 `populate`, or a generic query builder. Extract without changing storage first,

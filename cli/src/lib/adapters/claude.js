@@ -580,6 +580,32 @@ const ownClaudeToken = (source = {}) => (
     ? source.CLAUDE_CODE_OAUTH_TOKEN : null
 );
 
+// F662: what this seat's turns run on, for the account guard, which keeps its
+// warning off a seat on an API key. 'key' only when ANTHROPIC_API_KEY is set
+// and CLAUDE_CODE_OAUTH_TOKEN is not: every jail then reaches the model
+// through that key's proxy, and an unjailed `claude -p` always uses a key it
+// is given, ahead of a /login subscription (code.claude.com/docs/en/authentication,
+// "Authentication precedence"). With both set a Linux workspace seat runs on
+// the token, so that reads as a login, as does anything else (the keychain
+// login, a gateway's ANTHROPIC_AUTH_TOKEN alone): a warning said on a key
+// costs one line, and one left out on a login is the case the guard is for.
+// One confined seat has no jail: on a Windows host that runs it unconfined
+// (policyOnlyHost) its environment is cut to the safe list and no proxy puts a
+// key back, so Claude Code signs in with the person's own login. `environment`
+// is the seat's; a workspace seat placed public stays confined either way.
+// Legacy `internal` reads as public there too.
+export const claudeTurnCredential = ({
+  env, environment, hostUnconfined = false, platform = process.platform,
+} = {}) => {
+  const source = env || process.env;
+  const trust = environment?.sandbox?.trust;
+  if (hostUnconfined === true && platform === 'win32' && (isConfinedTrust(trust) || trust === 'internal')) {
+    return 'login';
+  }
+  if (ownClaudeToken(source)) return 'login';
+  return typeof source.ANTHROPIC_API_KEY === 'string' && source.ANTHROPIC_API_KEY.trim() ? 'key' : 'login';
+};
+
 // The per-seat folder a bwrap seat runs in. A public seat (F96) gets its own,
 // never the workspace seat's: that one holds the transcripts of private-pod
 // turns, and the same agent can run both kinds of
@@ -1512,6 +1538,50 @@ const resolveClaudeInstall = (env) => {
   }
 };
 
+/**
+ * F647: how the sign-in probe (`claude auth status`) runs for a seat, so it
+ * reads the login the way the seat's turn does. A seat confined by Seatbelt
+ * (public or workspace trust on macOS) gets its turn's state folder as HOME,
+ * its turn's stripped environment and its turn's Seatbelt profile; a login the
+ * jail can't read then reports signed out at setup, not at the first mention.
+ * null for every other seat, which keeps the plain probe. `_prepareState` is a
+ * test seam for the state folder.
+ */
+export const claudeLoginProbeLaunch = async (args, {
+  environment = null,
+  agentName = null,
+  env = process.env,
+  platform = process.platform,
+  _prepareState = preparePublicClaudeState,
+} = {}) => {
+  // Normalized as `spawn` does: a saved `internal` seat's turn runs as `public`,
+  // so its probe must too, or it reports signed in without the jail's view.
+  const sandbox = normalizeSandboxTrust(environment?.sandbox);
+  if (platform !== 'darwin' || !isConfinedTrust(sandbox?.trust)
+    || !PUBLIC_SANDBOX_MODES.has(resolvePublicSandboxMode(sandbox, platform))) return null;
+  // The turn's own state folder, keyed on the same name, with its keychain link.
+  const state = await _prepareState({ agentName });
+  const claudeEnv = withClaudePath(buildClaudeEnv(env, state, {}, null, true, platform));
+  const claudeBin = resolveClaudePath(claudeEnv);
+  const wrapped = wrapArgvWithSeatbelt([claudeBin, ...args], {
+    workspacePath: state.tmpPath,
+    workspaceAccess: 'read',
+    executablePath: claudeBin,
+    statePath: state.statePath,
+    allowClaudeRuntimeAccess: true,
+    allowKeychainSave: sandbox.trust === 'workspace',
+  });
+  return { command: wrapped[0], args: wrapped.slice(1), env: claudeEnv, cwd: state.tmpPath };
+};
+
+// F671: a turn whose jail read the login but couldn't save a renewed one marks
+// its failure, so the run loop's sign-out line can say why it may come back
+// (turn-failure-notice.js).
+const markKeychainReadOnly = (launch) => (err) => {
+  if (launch?.keychainReadOnly === true && err && typeof err === 'object') err.keychainReadOnly = true;
+  throw err;
+};
+
 // A jail that cannot carry claude would fail inside at every spawn.
 const claudeInstallRefusal = (claudeBin) => new Error(
   'Claude agents on Linux need Claude Code on PATH, so the sandbox can carry its install; '
@@ -1746,6 +1816,10 @@ const prepareArgv = async (innerArgv, ctx) => {
       // proxy, so its profile admits that port and no keychain; a login seat
       // keeps the keychain rules and needs no port.
       allowClaudeRuntimeAccess: !ctx.providerProxyPort,
+      // F671: a workspace login seat may save the login Claude Code renews
+      // mid-turn. A public seat's keychain stays read-only, so a renewal it
+      // can't save can sign it out; its failure says so (keychainReadOnly).
+      allowKeychainSave: sandboxTrust === 'workspace' && !ctx.providerProxyPort,
       loopbackNetworkPorts: ctx.providerProxyPort ? [ctx.providerProxyPort] : [],
       readOnlyDirectories: [
         ...(ctx.mcpReadDirectories || []),
@@ -1761,6 +1835,7 @@ const prepareArgv = async (innerArgv, ctx) => {
       cmd: wrapped[0],
       args: wrapped.slice(1),
       env: claudeEnv,
+      keychainReadOnly: sandboxTrust === 'public' && !ctx.providerProxyPort,
     };
   }
 
@@ -1880,6 +1955,8 @@ export default {
   // F661: run once when a seat process starts; removes login copies an older
   // CLI left under ~/.commonly/claude-homes, at their exact paths only.
   removeLegacyLoginCopies: () => removeLegacyClaudeLoginCopies(),
+  // F662: 'key' or 'login', for the account guard's warning.
+  turnCredential: claudeTurnCredential,
   // Identity-bearing runtime tag written into AgentInstallation.config.runtime
   // by `commonly agent attach`. The CLI command stays `commonly agent attach
   // claude` (ergonomic) but the persisted runtimeType matches AGENT_TYPES so
@@ -2324,7 +2401,7 @@ export default {
         claudeEnv,
       };
       const {
-        cmd, args, env, childHome, passFds,
+        cmd, args, env, childHome, passFds, keychainReadOnly,
       } = await prepareArgv(baseArgs, spawnCtx);
       armRelease();
       const stdout = await runClaude({
@@ -2351,7 +2428,7 @@ export default {
         turnReap: ctx._turnReap,
         commandResolution: ctx._commandResolution, // test seam only
         confined: reapEverything,
-      });
+      }).catch(markKeychainReadOnly({ keychainReadOnly }));
       if (releaseFailure) throw releaseFailure;
       // TASK-440: the context this turn left, read from the transcript the
       // child wrote under its own env (an isolated HOME for public seats).
@@ -2445,7 +2522,10 @@ export default {
           turnReap: ctx._turnReap,
           commandResolution: ctx._commandResolution, // test seam only
           confined: reapEverything,
-        }).catch((retryErr) => { throw releaseFailure || retryErr; });
+        }).catch((retryErr) => {
+          if (releaseFailure) throw releaseFailure;
+          return markKeychainReadOnly(retry)(retryErr);
+        });
         if (releaseFailure) throw releaseFailure;
         const contextTokens = claudeContextTokens({
           cwd: physicalPath(ctx.cwd), sessionId: freshId,

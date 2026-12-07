@@ -1,6 +1,7 @@
 import { V2Message } from '../hooks/useV2PodDetail';
 import { V2ThreadState } from '../hooks/useV2ThreadState';
 import { V2ThreadParticipant } from '../components/V2ThreadCard';
+import { kernelLineText } from './kernelLineText';
 
 /**
  * Fold a flat message list into the threaded render order (W-T 4/4).
@@ -157,7 +158,8 @@ const latestReplyPreview = (m: V2Message): ThreadLatestReply => {
   const isCard = CARD_PAYLOAD_KINDS.has(String(m.payload?.kind || ''));
   const text = isCard
     ? plainPreviewText(summary)
-    : plainPreviewText(m.content) || plainPreviewText(summary);
+    // A platform stop line previews in the app's language, as its row reads (F704).
+    : plainPreviewText(kernelLineText(m) ?? m.content) || plainPreviewText(summary);
   return { ...who, text, isCard };
 };
 

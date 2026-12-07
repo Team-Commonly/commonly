@@ -200,8 +200,14 @@ router.get('/decision-history', auth, async (req: Req, res: Res) => {
     const rawMessageIds = req.query?.messageIds;
     const rawLimit = req.query?.limit;
     const rawOffset = req.query?.offset;
+    // F711: `include=closed` adds cards withdrawn before anyone ruled, so the pod
+    // thread keeps showing a withdrawn card after a reload. Nothing else is accepted.
+    const rawInclude = req.query?.include;
     if (podId !== undefined && typeof podId !== 'string') {
       return res.status(400).json({ error: 'podId must be a string' });
+    }
+    if (rawInclude !== undefined && rawInclude !== 'closed') {
+      return res.status(400).json({ error: "include must be 'closed'" });
     }
     if (rawMessageIds !== undefined && typeof rawMessageIds !== 'string') {
       return res.status(400).json({ error: 'messageIds must be a comma-separated string' });
@@ -226,6 +232,7 @@ router.get('/decision-history', auth, async (req: Req, res: Res) => {
       ...(messageIds ? { messageIds } : rawMessageIds !== undefined ? { messageIds: [] } : {}),
       ...(limit === undefined ? {} : { limit }),
       ...(offset === undefined ? {} : { offset }),
+      ...(rawInclude === 'closed' ? { includeClosed: true } : {}),
     };
     return res.json(await ActivityService.getDecisionHistory(userId, options));
   } catch (error) {
@@ -242,12 +249,14 @@ router.get('/decision-history', auth, async (req: Req, res: Res) => {
 router.post('/decisions/:decisionId/choose', auth, async (req: Req, res: Res) => {
   try {
     const decisionId = String(req.params?.decisionId || '');
-    const value = (req.body || {}).value;
+    const { value, reason } = req.body || {};
     const userId = getAuthenticatedUserId(req);
     const result = await DecisionRequestService.chooseDecision({
       decisionId,
       callerUserId: String(userId || ''),
       value,
+      // ADR-037: required by cards whose allowed value says so.
+      reason,
       // Origin is server-owned. A browser can choose from the workspace only;
       // never accept provider/integration identifiers from the request body.
       origin: { via: 'workspace' },
@@ -259,6 +268,52 @@ router.post('/decisions/:decisionId/choose', auth, async (req: Req, res: Res) =>
     }
     console.error('Error choosing a decision:', error);
     return res.status(500).json({ error: 'Failed to choose a decision' });
+  }
+});
+
+// F655: an owner closes their own agent's approval card, for when the
+// teammate who should rule it is away. Human-only, like the choose route.
+router.post('/decisions/:decisionId/close', auth, async (req: Req, res: Res) => {
+  try {
+    const result = await DecisionRequestService.closeOwnDecision({
+      decisionId: String(req.params?.decisionId || ''),
+      callerUserId: String(getAuthenticatedUserId(req) || ''),
+    });
+    return res.status(result.status).json(result.body);
+  } catch (error: any) {
+    if (error instanceof DecisionRequestService.DecisionRequestError) {
+      return res.status(error.status).json({ error: error.message, code: error.code });
+    }
+    console.error('Error closing a decision:', error);
+    return res.status(500).json({ error: 'Failed to close the decision' });
+  }
+});
+
+// F655: the approval cards in a pod that wait on a teammate because the
+// viewer owns the asking agent. The viewer has no attention row for them, so
+// the thread reads them here to show the card with its options disabled. It
+// says only that the viewer may not rule, never who may.
+router.get('/decision-waiting', auth, async (req: Req, res: Res) => {
+  try {
+    const userId = getAuthenticatedUserId(req);
+    const podId = req.query?.podId;
+    const rawMessageIds = req.query?.messageIds;
+    if (typeof podId !== 'string' || !/^[a-f0-9]{24}$/i.test(podId)) {
+      return res.status(400).json({ error: 'podId is required' });
+    }
+    if (rawMessageIds !== undefined && typeof rawMessageIds !== 'string') {
+      return res.status(400).json({ error: 'messageIds must be a comma-separated string' });
+    }
+    const messageIds = [...new Set(String(rawMessageIds || '').split(',').map((id) => id.trim()).filter(Boolean))];
+    if (messageIds.length > MAX_MESSAGE_IDS_PER_REQUEST) {
+      return res.status(400).json({ error: `messageIds must contain at most ${MAX_MESSAGE_IDS_PER_REQUEST} ids` });
+    }
+    const items = await ActivityService.getWaitingDecisions(userId, { podId, messageIds });
+    if (items === null) return res.status(403).json({ error: 'Access denied' });
+    return res.json({ items, count: items.length, hasMore: false });
+  } catch (error) {
+    console.error('Error fetching waiting decisions:', error);
+    return res.status(500).json({ error: 'Failed to fetch waiting decisions' });
   }
 });
 

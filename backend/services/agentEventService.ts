@@ -84,6 +84,34 @@ const digestConsumedBy = (outcome?: string, reason?: string): boolean => outcome
   || outcome === 'acknowledged'
   || (outcome === 'no_action' && (!reason || reason === 'silent_or_empty'));
 
+// F705: native stops the kernel makes on purpose: the owner's daily spend cap
+// and the per-user daily ceiling. The person who asked is told, when someone
+// did; a heartbeat or a task wake posts no line in the pod, though a spend cap
+// still writes the owner's Needs-you row. They settle as
+// no_action with the kind as the reason, like the floor cap, so delivery health
+// doesn't count them as faults. A cap count that failed (spend_cap_check_failed)
+// is a fault and stays failed.
+const DELIBERATE_NATIVE_STOPS = new Set(['spend_cap', 'user_ceiling']);
+// The longest native failure line kept on the event.
+const NATIVE_FAILURE_LINE_MAX = 500;
+const nativeFailureLine = (runResult: { errorKind?: string; errorMessage?: string }): string => {
+  const detail = [runResult.errorKind, runResult.errorMessage].filter(Boolean).join(': ');
+  return `native runtime failed: ${detail || 'turn failed'}`.slice(0, NATIVE_FAILURE_LINE_MAX);
+};
+// The ack for a native run that didn't fail: a deliberate stop, a stop the run
+// named (the floor cap), a turn that ran, or no turn at all.
+const nativeAckDelivery = (
+  runResult: { errorKind?: string; runId?: string; totalTurns?: number; noActionReason?: string },
+  deliberateStop: boolean,
+): { outcome: 'no_action' | 'acknowledged'; reason: string } => {
+  if (deliberateStop) return { outcome: 'no_action', reason: String(runResult.errorKind) };
+  if (runResult?.noActionReason) return { outcome: 'no_action', reason: runResult.noActionReason };
+  if (runResult?.runId && Number(runResult.totalTurns) > 0) {
+    return { outcome: 'acknowledged', reason: 'native-runtime-completed' };
+  }
+  return { outcome: 'no_action', reason: 'native-no-turn' };
+};
+
 // TASK-264: how many stuck in-process events one sweep re-runs, and how long a
 // 'queued'/'running' AgentRun may sit before it counts as abandoned.
 const STUCK_REDISPATCH_BATCH = 50;
@@ -93,6 +121,10 @@ const NATIVE_RUNNER_LEASE_ID = 'native-turn-runner';
 // (TASK-656). 686 retirements of every type took 7 days, so 50 per 10-minute
 // pass keeps up with any realistic backlog.
 const UNANSWERED_MENTION_BATCH = 50;
+// F690: pages of requeued rows read per pass looking for a stopped agent's.
+// Rows of a live seat, a push webhook or an agent gone from the pod are read
+// and skipped, so ten pages keep a few busy agents from hiding a stopped one.
+const REQUEUED_NOTICE_PAGES = 10;
 // Agents read per pass when retiring MCP-only first_contacts (a few dozen today).
 const MCP_ONLY_AGENT_BATCH = 500;
 const ABANDONED_RUN_MINUTES = 30;
@@ -965,7 +997,9 @@ class AgentEventService {
           // longer let a stale child terminate the new child's delivery
           // mid-turn.
           // F452: a requeued row was not handed back, so it loses any
-          // release stamp; only a release reaches the unclaimed-release passes.
+          // release stamp; only a release reaches the unclaimed-release
+          // retire. The notice pass reads a requeued row too, but only once
+          // its agent has stopped listening (F690).
           $set: {
             status: 'pending', deliveredAt: null, deliveryNonce: null, releasedAt: null,
           },
@@ -1334,19 +1368,39 @@ class AgentEventService {
    * is set by the same compare-and-set that wins the right to post, so a
    * second replica, a later sweep or a later retire posts nothing more. A row
    * never claimed (attempts 0) is left to the notices posted at mention time.
+   *
+   * F690. A row the requeue sweep put back (claimed, never acked, never handed
+   * back: a closed terminal, a killed laptop) has no release stamp, so it is
+   * read in its own batch and told the same way only once its agent has
+   * stopped listening (`agentReach` → gone-dark). A live seat reclaims it on
+   * its next poll, a long turn that outlived the requeue is still a live seat,
+   * and a push webhook or a native agent has no listener to stop.
    */
   static async noticeUnclaimedReleases(threshold: Date, attemptCap: number): Promise<number> {
-    const waiting = await AgentEvent.find({
+    const unclaimed = {
       status: 'pending',
       deliveryMode: { $ne: 'digest' },
       inProcessQueued: { $ne: true },
-      releasedAt: { $ne: null },
       createdAt: { $gte: new Date(Date.now() - UNCLAIMED_RELEASE_LINE_MAX_AGE_MS) },
       updatedAt: { $lt: threshold },
       attempts: { $gte: 1, $lt: attemptCap },
       unansweredNoticeAt: null,
       ...PERSON_WAITING_FILTER,
-    }).sort({ updatedAt: 1 }).limit(UNANSWERED_MENTION_BATCH).lean() as EventDoc[];
+    };
+    const released = await AgentEvent.find({ ...unclaimed, releasedAt: { $ne: null } })
+      .sort({ updatedAt: 1 }).limit(UNANSWERED_MENTION_BATCH).lean() as EventDoc[];
+    const abandoned: EventDoc[] = [];
+    const stopped = new Map<string, boolean>();
+    for (let page = 0; page < REQUEUED_NOTICE_PAGES && abandoned.length < UNANSWERED_MENTION_BATCH; page += 1) {
+      // eslint-disable-next-line no-await-in-loop -- pages in order, bounded above
+      const rows = await AgentEvent.find({ ...unclaimed, releasedAt: null })
+        .sort({ updatedAt: 1, _id: 1 }).skip(page * UNANSWERED_MENTION_BATCH)
+        .limit(UNANSWERED_MENTION_BATCH).lean() as EventDoc[];
+      // eslint-disable-next-line no-await-in-loop
+      abandoned.push(...await this.abandonedByStoppedListeners(rows, stopped));
+      if (rows.length < UNANSWERED_MENTION_BATCH) break;
+    }
+    const waiting = [...released, ...abandoned.slice(0, UNANSWERED_MENTION_BATCH)];
     let noticed = 0;
     for (const event of waiting) {
       // eslint-disable-next-line no-await-in-loop -- bounded by UNANSWERED_MENTION_BATCH
@@ -1381,6 +1435,35 @@ class AgentEventService {
       }
     }
     return noticed;
+  }
+
+  /**
+   * F690: the requeued rows whose agent has stopped listening in that pod, one
+   * reach read per agent and pod (`stopped` carries them across a pass's
+   * pages). A read that fails counts as still listening: the row waits for the
+   * next pass rather than draw a line that may be false.
+   */
+  private static async abandonedByStoppedListeners(
+    rows: EventDoc[],
+    stopped: Map<string, boolean>,
+  ): Promise<EventDoc[]> {
+    if (!rows.length) return [];
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { agentReach } = require('./neverConnectedMentionService');
+    const abandoned: EventDoc[] = [];
+    for (const row of rows) {
+      const agentName = String(row.agentName || '');
+      const instanceId = String(row.instanceId || 'default');
+      const podId = String(row.podId || '');
+      const key = `${podId}\u0000${agentName}\u0000${instanceId}`;
+      if (!stopped.has(key)) {
+        // eslint-disable-next-line no-await-in-loop -- one read per agent and pod, bounded by the batch
+        const reach = await agentReach({ podId, agentName, instanceId }).catch(() => null);
+        stopped.set(key, reach?.state === 'gone-dark');
+      }
+      if (stopped.get(key)) abandoned.push(row);
+    }
+    return abandoned;
   }
 
   /**
@@ -2352,7 +2435,11 @@ class AgentEventService {
           });
           return { status: 'drained' };
         }
-        const result = await runAgent(nativeInstallation, { type, eventId: eventIdStr, payload });
+        // storedPayload: the row before rendering, for the out-of-turns
+        // hand-off (nativeRuntimeService NativeRunTrigger). Not the model's.
+        const result = await runAgent(nativeInstallation, {
+          type, eventId: eventIdStr, payload, storedPayload: event.payload,
+        });
         // The model is done even if a digest/ack write stalls. Leave that
         // delivery for succeeded-run recovery instead of replaying its output.
         turnFinished();
@@ -2375,33 +2462,32 @@ class AgentEventService {
       // to runAgent alone. Both terminal calls swallow their own errors so
       // this stays fire-and-forget for the caller.
         (runResult: {
-          status?: string; error?: string; runId?: string; totalTurns?: number; noActionReason?: string;
+          status?: string; errorKind?: string; errorMessage?: string; runId?: string;
+          totalTurns?: number; noActionReason?: string;
         }) => {
           turnFinished();
           if (runResult?.status === 'drained') return undefined;
-          return (runResult?.status === 'failed'
-          ? this.recordFailure(
+          const deliberateStop = runResult?.status === 'failed'
+            && DELIBERATE_NATIVE_STOPS.has(String(runResult.errorKind || ''));
+          if (runResult?.status === 'failed' && !deliberateStop) {
+            return this.recordFailure(
+              eventIdStr,
+              agentName,
+              instanceId,
+              nativeFailureLine(runResult),
+              nativeDeliveryId,
+            ).catch(() => undefined);
+          }
+          return this.acknowledge(
             eventIdStr,
             agentName,
             instanceId,
-            `native runtime failed: ${runResult.error || 'turn failed'}`,
+            nativeAckDelivery(runResult, deliberateStop),
             nativeDeliveryId,
-          ).catch(() => undefined)
-          : this.acknowledge(
-          eventIdStr,
-          agentName,
-          instanceId,
-          // eslint-disable-next-line no-nested-ternary
-          runResult?.noActionReason
-            ? { outcome: 'no_action', reason: runResult.noActionReason }
-            : runResult?.runId && Number(runResult.totalTurns) > 0
-              ? { outcome: 'acknowledged', reason: 'native-runtime-completed' }
-              : { outcome: 'no_action', reason: 'native-no-turn' },
-          nativeDeliveryId,
-          'native',
-        ).catch((ackErr: Error) => {
-          console.warn('[native-runtime] ack after successful run failed:', ackErr?.message || ackErr);
-        }));
+            'native',
+          ).catch((ackErr: Error) => {
+            console.warn('[native-runtime] ack after successful run failed:', ackErr?.message || ackErr);
+          });
         },
         (err: Error) => {
           turnFinished();

@@ -11,6 +11,12 @@ const mockStore = {
   delete: jest.fn(),
 };
 
+// F718: the pod write fence reads the real pod model, which this suite mocks;
+// its own cases run on real stores (podWriteFence.contentPaths.test.js).
+jest.mock('../../../services/podWriteFence', () => ({
+  refuseIfPodClosed: async () => {},
+  PodClosedError: class PodClosedError extends Error {},
+}));
 jest.mock('../../../services/objectStore', () => ({
   getObjectStore: () => mockStore,
   __resetObjectStoreForTests: jest.fn(),

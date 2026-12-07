@@ -26,6 +26,8 @@ jest.mock('../../../models/pg/Message', () => ({
   hasReplyByUserAfter: mockPgMessageHasReplyByUserAfter,
 }));
 
+const mockDecisionFindById = jest.fn();
+jest.mock('../../../models/DecisionRequest', () => ({ findById: mockDecisionFindById }));
 const mockLiveClaims = jest.fn();
 jest.mock('../../../services/messageClaimService', () => ({ liveClaimsHeldBy: (...args) => mockLiveClaims(...args) }));
 
@@ -36,6 +38,7 @@ describe('attentionItemService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockInstallationFindOne.mockReturnValue(chain(null));
+    mockDecisionFindById.mockReturnValue(chain(null));
     mockUpdateOne.mockResolvedValue({ modifiedCount: 1 });
     mockUpdateMany.mockResolvedValue({ modifiedCount: 1 });
   });
@@ -74,7 +77,7 @@ describe('attentionItemService', () => {
       { _id: 'owner', username: 'owner', isBot: false },
       { _id: 'sam', username: 'Sam', isBot: false },
     ]));
-    mockUserFindById.mockReturnValue(chain({ _id: 'owner', username: 'ada', botMetadata: { displayName: 'Ada Lovelace' } }));
+    mockUserFindById.mockReturnValue(chain({ _id: 'owner', username: 'ada', displayName: 'Ada Lovelace', isBot: false }));
     await AttentionItemService.recordMentionedUsers({ id: 43, pod_id: 'pod-1', user_id: 'owner', content: '@sam one more' });
     expect(mockUserFindById).toHaveBeenCalledWith('owner');
     expect(mockUpdateOne.mock.calls[0][1].$setOnInsert).toMatchObject({ title: 'Ada Lovelace mentioned you', actorName: 'Ada Lovelace' });
@@ -178,6 +181,84 @@ describe('attentionItemService', () => {
     expect(mockUpdateOne).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(mockUpdateOne.mock.calls[0])).toContain('lee');
     expect(JSON.stringify(mockUpdateOne.mock.calls[0])).not.toContain('"sam"');
+  });
+
+  // ADR-037 §2: deciderFallback 'none' and the closed status.
+  const POD = '6a1f000000000000000000a1';
+  const SAM = '6a1f000000000000000000b1';
+  const LEE = '6a1f000000000000000000b2';
+  const GONE = '6a1f000000000000000000b3';
+  const SCOUT = '6a1f000000000000000000c1';
+  const DECISION = '6a1f000000000000000000d1';
+  it('with deciderFallback none and its decider gone, queues the card for nobody', async () => {
+    mockPodFindById.mockReturnValue(chain({ _id: POD, name: 'Ship room', members: [SAM, LEE] }));
+    mockUserFind.mockReturnValue(chain([
+      { _id: SAM, username: 'Sam', isBot: false },
+      { _id: LEE, username: 'Lee', isBot: false },
+    ]));
+    mockUserFindById.mockReturnValue(chain(null));
+    mockUpdateOne.mockResolvedValue({ upsertedId: 'attention-1' });
+
+    await AttentionItemService.recordDecision({
+      _id: DECISION, podId: POD, agentUserId: SCOUT, title: 'Review the plan',
+      options: [{ label: 'Accept' }, { label: 'Refuse' }],
+      deciders: [{ userId: GONE, username: 'Gone' }], deciderFallback: 'none',
+    });
+    expect(mockUpdateOne).not.toHaveBeenCalled();
+    expect(mockSendNeedsYouEmail).not.toHaveBeenCalled();
+
+    // The same card with its decider present still queues for that decider alone.
+    await AttentionItemService.recordDecision({
+      _id: DECISION, podId: POD, agentUserId: SCOUT, title: 'Review the plan',
+      options: [{ label: 'Accept' }, { label: 'Refuse' }],
+      deciders: [{ userId: LEE, username: 'Lee' }], deciderFallback: 'none',
+    });
+    expect(mockUpdateOne).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(mockUpdateOne.mock.calls[0])).toContain(LEE);
+    expect(JSON.stringify(mockUpdateOne.mock.calls[0])).not.toContain(SAM);
+  });
+
+  it('never queues a closed card', async () => {
+    mockPodFindById.mockReturnValue(chain({ _id: POD, name: 'Ship room', members: [SAM] }));
+    mockUserFind.mockReturnValue(chain([{ _id: SAM, username: 'Sam', isBot: false }]));
+    mockUserFindById.mockReturnValue(chain(null));
+    await AttentionItemService.recordDecision({
+      _id: DECISION, podId: POD, agentUserId: SCOUT, title: 'Review the plan', status: 'closed',
+      options: [{ label: 'Accept' }, { label: 'Refuse' }],
+    });
+    expect(mockUpdateOne).not.toHaveBeenCalled();
+  });
+
+  it('resolves the rows it just wrote when the card closed while they were being written', async () => {
+    mockPodFindById.mockReturnValue(chain({ _id: POD, name: 'Ship room', members: [SAM] }));
+    mockUserFind.mockReturnValue(chain([{ _id: SAM, username: 'Sam', isBot: false }]));
+    mockUserFindById.mockReturnValue(chain(null));
+    mockUpdateOne.mockResolvedValue({ upsertedId: 'attention-1' });
+    mockDecisionFindById.mockReturnValueOnce(chain({ _id: DECISION, status: 'closed' }));
+    await AttentionItemService.recordDecision({
+      _id: DECISION, podId: POD, agentUserId: SCOUT, title: 'Review the plan', status: 'pending',
+      options: [{ label: 'Accept' }, { label: 'Refuse' }],
+    });
+    expect(mockUpdateOne).toHaveBeenCalledTimes(1);
+    expect(mockUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ 'source.type': 'decision_request', status: 'open' }),
+      expect.objectContaining({ $set: expect.objectContaining({ status: 'resolved' }) }),
+    );
+  });
+
+  it('leaves the rows open when the card is still pending after they were written', async () => {
+    mockPodFindById.mockReturnValue(chain({ _id: POD, name: 'Ship room', members: [SAM] }));
+    mockUserFind.mockReturnValue(chain([{ _id: SAM, username: 'Sam', isBot: false }]));
+    mockUserFindById.mockReturnValue(chain(null));
+    mockUpdateOne.mockResolvedValue({ upsertedId: 'attention-1' });
+    mockDecisionFindById.mockReturnValueOnce(chain({ _id: DECISION, status: 'pending' }));
+    await AttentionItemService.recordDecision({
+      _id: DECISION, podId: POD, agentUserId: SCOUT, title: 'Review the plan', status: 'pending',
+      options: [{ label: 'Accept' }, { label: 'Refuse' }],
+    });
+    expect(mockUpdateOne).toHaveBeenCalledTimes(1);
+    expect(mockDecisionFindById).toHaveBeenCalledWith(DECISION);
+    expect(mockUpdateMany).not.toHaveBeenCalled();
   });
 
   it('emails the installer when they are a decider, else the first named decider', async () => {
@@ -485,7 +566,7 @@ describe('attentionItemService', () => {
       expect.objectContaining({
         recipientUserId: 'sam',
         podId: 'pod-1',
-        kind: 'mention',
+        kind: { $in: ['mention', 'blocked'] },
         status: 'open',
         $and: [{ $or: [{ threadRootId: '40' }, { messageId: '42' }] }],
         $or: [

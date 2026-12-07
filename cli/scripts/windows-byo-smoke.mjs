@@ -57,6 +57,7 @@ import { tmpdir } from 'os';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 
+import { npmBinFor, runNpm, waitForNpmServed } from './npm-served-wait.mjs';
 import { runProdWalk } from './windows-byo-prod.mjs';
 import {
   cliHintsFrom, commandExitFrom, pasteScript, publishedOutcome, withCliSpec,
@@ -66,6 +67,11 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const TOKEN = 'cm_agent_windows_byo_smoke';
 const AGENT = 'win-byo';
 const POD = '6a0000000000000000000164';
+// The person who owns the agent and posts the @mention. A claude or codex
+// seat runs a turn on its owner's own account only for its owner (F662), so
+// the stub names an owner and the mention comes from that person, as on the
+// real server.
+const OWNER = '6a0000000000000000000165';
 const REPLY = 'Hello from Claude Code on Windows (D164 stub model).';
 const LEG_TIMEOUT_MS = 8 * 60_000;
 // A reported leg only has to show where it stops.
@@ -203,7 +209,19 @@ const apiServer = createServer(async (req, res) => {
     json(res, {
       agentName: AGENT,
       instanceId: 'default',
-      installations: [{ type: 'installation', status: 'active', podId: POD, instanceId: 'default' }],
+      // The fields the real route sends: the owner on record, and each row's
+      // pod type and visibility (an unlisted team pod anyone may join).
+      ownerUserId: OWNER,
+      installations: [{
+        type: 'installation',
+        status: 'active',
+        podId: POD,
+        instanceId: 'default',
+        podType: 'chat',
+        publicRead: false,
+        communityListed: false,
+        joinPolicy: 'open',
+      }],
     });
     return;
   }
@@ -215,7 +233,7 @@ const apiServer = createServer(async (req, res) => {
           _id: leg.eventId,
           type: 'chat.mention',
           podId: POD,
-          payload: { content: `@${AGENT} say hello from Windows` },
+          payload: { content: `@${AGENT} say hello from Windows`, userId: OWNER, senderIsHuman: true },
         }],
       });
       return;
@@ -376,6 +394,23 @@ const withRestrictedPolicy = async (fn) => {
     setUserPolicy('Undefined');
   }
 };
+
+// First wait until npm serves the tarball @latest names: for minutes after a
+// cli publish @latest already points at a version whose tarball 404s, and that
+// is not what this walk tests (F674). The result never gates the walk: the
+// page's own line runs next either way, so a real outage still fails. It waits
+// on a pull request in report-only mode too, since the npx fetch failing is
+// what fails those PRs. The wait is bounded by COMMONLY_BYO_NPM_WAIT_TOTAL_SECONDS.
+try {
+  await waitForNpmServed({
+    pkg: '@commonlyai/cli', run: runNpm, npmBin: npmBinFor(),
+    sleep: (ms) => new Promise((r) => { setTimeout(r, ms); }), log,
+  });
+} catch (error) {
+  // A bad setting is a mistake in the workflow, not an outage: stop now rather than walk for minutes.
+  fail(`published: ${error.message}`);
+  process.exit(1);
+}
 
 // The published leg is what a person gets today. On a pull request, what the
 // published CLI does once it holds the @mention is reported, not failed: a fix

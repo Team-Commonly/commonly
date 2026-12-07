@@ -16,6 +16,8 @@ jest.mock('../../../models/Pod', () => ({ findById: jest.fn() }));
 jest.mock('../../../models/PodAsset', () => ({ findOneAndUpdate: jest.fn() }));
 jest.mock('../../../models/SkillRating', () => ({}));
 jest.mock('../../../models/AgentRegistry', () => ({ AgentInstallation: { find: jest.fn() } }));
+// The closing-pod fence (F718) has its own suite; here the pod is open.
+jest.mock('../../../services/podWriteFence', () => ({ refuseIfPodClosed: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('../../../services/podAssetService', () => ({
   upsertImportedSkillAsset: jest.fn(),
   buildScopedSkillKey: jest.fn(() => 'pod:notes'),

@@ -958,15 +958,26 @@ body.modern-ui.v2-canvas {
   pointer-events: none;
 }
 
-.v2-root .v2-account-menu__popover.MuiPaper-root {
-  min-width: 190px;
-  margin-left: 8px;
-  overflow: hidden;
+/* The rail's account and feedback menus (V2RailMenu): fixed beside their
+   button, placed by the component and kept inside the viewport. On a viewport
+   shorter than the menu, the cap (16px from each edge, as the placement keeps)
+   and the scroll keep the lower items reachable. 100vh, then 100dvh. */
+.v2-rail-menu {
+  position: fixed;
+  z-index: 130;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow-x: hidden;
+  overflow-y: auto;
   border: 1px solid var(--v2-border);
   border-radius: var(--v2-radius-lg);
   background: var(--v2-surface);
   color: var(--v2-text-primary);
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+}
+
+.v2-account-menu__popover {
+  min-width: 190px;
 }
 
 .v2-account-menu__list {
@@ -1009,15 +1020,8 @@ body.modern-ui.v2-canvas {
   color: var(--v2-text-tertiary);
 }
 
-.v2-root .v2-feedback-menu__popover.MuiPaper-root {
+.v2-feedback-menu__popover {
   min-width: 210px;
-  margin-left: 8px;
-  overflow: hidden;
-  border: 1px solid var(--v2-border);
-  border-radius: var(--v2-radius-lg);
-  background: var(--v2-surface);
-  color: var(--v2-text-primary);
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
 }
 
 .v2-feedback-menu__list {
@@ -4409,6 +4413,13 @@ body.modern-ui.v2-canvas {
 .v2-root button.v2-decision-card__choice:hover:not(:disabled),
 .v2-root button.v2-decision-card__other:hover:not(:disabled) { background: var(--v2-surface-hover); }
 .v2-root button.v2-decision-card__choice--primary:hover:not(:disabled) { background: var(--v2-accent-strong); }
+/* F655: a choice this viewer can't make yet (their own agent's work waits on a
+   teammate, or a reason is still owed) reads as unavailable, not as a live button. */
+.v2-root button.v2-decision-card__other:disabled,
+.v2-root button.v2-decision-card__choice:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 
 .v2-decision-card__option-description {
   color: var(--v2-text-secondary);
@@ -4452,9 +4463,85 @@ body.modern-ui.v2-canvas {
 }
 
 .v2-decision-card__settled,
+.v2-decision-card__waiting,
 .v2-decision-card__error { margin: 0; font: 500 12px/18px var(--v2-font); }
-.v2-decision-card__settled { color: var(--v2-text-secondary); }
+.v2-decision-card__settled,
+.v2-decision-card__waiting { color: var(--v2-text-secondary); }
 .v2-decision-card__error { color: #b91c1c; }
+
+/* ADR-037: the hand-back record a card decides, and the required reason. */
+.v2-decision-card__handback {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  color: var(--v2-text-primary);
+  font: 400 13px/19px var(--v2-font);
+  overflow-wrap: anywhere;
+}
+.v2-decision-card__handback p,
+.v2-decision-card__handback ul { margin: 0; }
+.v2-decision-card__handback ul { padding-left: 18px; }
+.v2-decision-card__handback-label {
+  margin-top: 6px;
+  color: var(--v2-text-muted);
+  font: 500 11px/14px var(--v2-font-mono);
+}
+.v2-decision-card__handback-provenance { color: var(--v2-text-secondary); font-size: 12px; }
+/* F687: "<agent> for <owner>", the redo mark, and the chain of attempts. */
+.v2-decision-card__handback-for,
+.v2-decision-card__handback-redo {
+  margin: -6px 0 0;
+  min-width: 0;
+  color: var(--v2-text-secondary);
+  font: 400 12px/18px var(--v2-font);
+  overflow-wrap: anywhere;
+}
+.v2-decision-card__handback-redo { color: var(--v2-accent-text); font-weight: 500; }
+.v2-decision-card__history {
+  display: grid;
+  gap: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--v2-border-soft);
+  min-width: 0;
+  color: var(--v2-text-primary);
+  font: 400 13px/19px var(--v2-font);
+  overflow-wrap: anywhere;
+}
+.v2-decision-card__history p { margin: 0; }
+.v2-decision-card__history > summary {
+  cursor: pointer;
+  color: var(--v2-text-secondary);
+  font: 500 12px/18px var(--v2-font);
+}
+.v2-decision-card__history > summary:focus-visible { outline: 2px solid var(--v2-accent); outline-offset: 2px; border-radius: 3px; }
+.v2-decision-card__history > p { margin-top: 4px; }
+.v2-decision-card__attempts,
+.v2-decision-card__steps { margin: 0; padding: 0; list-style: none; }
+.v2-decision-card__steps { padding-left: 12px; }
+.v2-decision-card__attempts > li { margin-top: 6px; }
+.v2-decision-card__attempts .v2-decision-card__handback-label { margin-top: 0; }
+.v2-decision-card__attempt-here {
+  margin-left: 6px;
+  color: var(--v2-accent-text);
+}
+.v2-decision-card__steps > li { font-size: 12px; line-height: 18px; color: var(--v2-text-primary); }
+.v2-decision-card__step-reason { color: var(--v2-text-secondary); }
+.v2-decision-card__reason {
+  display: grid;
+  gap: 4px;
+  color: var(--v2-text-secondary);
+  font: 500 12px/16px var(--v2-font);
+}
+.v2-decision-card__reason textarea {
+  min-width: 0;
+  border: 1px solid var(--v2-border);
+  border-radius: 4px;
+  padding: 5px 8px;
+  background: var(--v2-surface);
+  color: var(--v2-text-primary);
+  font: 400 13px/18px var(--v2-font);
+  resize: vertical;
+}
 
 /* ---------- Workspace thread and composer (TASK-129 PR 3) ---------- */
 
@@ -5197,8 +5284,21 @@ body.modern-ui.v2-canvas {
 /* Mention token: wash + cobalt (ux-lead 64476 (7)); the row tint stays. */
 
 /* Jump pill: white, #dde0e6 border, r14, ink 13/600, cobalt count (walk-3 miss 58). */
-/* Rail badge (66390): the exact count at any size — 118 reads as 118. Mono, bordered, cobalt, no clip. */
-.v2-rail__item-icon .MuiBadge-badge {
+/* Rail badge (66390): the exact count at any size — 118 reads as 118. Mono, bordered, cobalt, no clip.
+   Plain markup since MUI's Badge left the rail: the wrapper anchors the count to the icon. */
+.v2-rail__badge {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+.v2-rail__item-icon .v2-rail__badge-count {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
   top: -7px;
   right: -14px;
   height: 15px;
@@ -5210,12 +5310,11 @@ body.modern-ui.v2-canvas {
   box-shadow: 0 0 0 2px var(--v2-shell-bg);
   color: var(--v2-on-ink);
   font: 600 11px/15px var(--v2-font-mono);
-  transform: none;
   white-space: nowrap;
 }
 /* TASK-363: only the Activity badge is offset inward. Three-digit counts (230,
    1234) overflowed the rail at -14px; the other rail badges keep the base offset. */
-.v2-rail__item-icon .v2-rail__badge--activity .MuiBadge-badge {
+.v2-rail__item-icon .v2-rail__badge--activity .v2-rail__badge-count {
   right: -6px;
 }
 /* Public Privacy and Terms pages (TASK-530). Outside .v2-root, so no root-scoped selectors. */

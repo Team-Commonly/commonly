@@ -4,7 +4,6 @@ const express = require('express');
 const auth = require('../../middleware/auth');
 const adminAuth = require('../../middleware/adminAuth');
 const { AgentInstallation } = require('../../models/AgentRegistry');
-const AgentProfile = require('../../models/AgentProfile');
 const Pod = require('../../models/Pod');
 const User = require('../../models/User');
 const AgentIdentityService = require('../../services/agentIdentityService');
@@ -18,9 +17,9 @@ const {
   serializeRuntimeTokens,
   normalizeConfigMap,
   sanitizeRuntimeConfig,
-  buildAgentProfileId,
 } = require('./helpers');
 const { reprovisionInstallation } = require('./reprovision');
+const { takeAgentOutOfPod } = require('./uninstallCleanup');
 const {
   InProcessAgentTokenRefused,
   revokeRuntimeTokenEverywhere,
@@ -260,6 +259,22 @@ adminRouter.delete('/admin/installations/:installationId/runtime-tokens/:tokenId
 });
 
 /**
+ * What an uninstall does after its row is uninstalled: end the rows that only
+ * existed for it, revoke the bearer after the last one, and take the agent's
+ * profile and membership out of the pod. Each step reads the current state,
+ * so running it twice for the same uninstall changes nothing more, and the
+ * last one leaves a reinstall that lands meanwhile alone (F725).
+ */
+type UninstalledRow = { agentName: string; instanceId?: string; podId: unknown; installedBy?: unknown };
+const finishUninstall = async (row: UninstalledRow) => {
+  const instanceId = row.instanceId || 'default';
+  await retireHostedRoomRows(row.agentName, instanceId, row.installedBy);
+  await retireDmRowsWithAgent(row.agentName, instanceId, row.podId);
+  await revokeRuntimeTokensAfterLastUninstall(row.agentName, instanceId);
+  await takeAgentOutOfPod(row.agentName, instanceId, row.podId);
+};
+
+/**
  * DELETE /api/registry/admin/installations/:installationId
  * Uninstall an agent instance from a pod (admin only)
  */
@@ -273,31 +288,56 @@ adminRouter.delete('/admin/installations/:installationId', auth, adminAuth, asyn
 
     if (installation.status === 'uninstalled') {
       await revokeRuntimeTokensAfterLastUninstall(installation.agentName, installation.instanceId);
+      // A cleanup that failed partway (a read that rejected) leaves the row
+      // uninstalled with the profile or membership still in the pod, and its
+      // retry lands here. The pod step reads the current row first, so a
+      // reinstall that is active by now keeps both. The retire steps don't
+      // run again: on an old row they could end DM rows opened since.
+      // A DM row retired with the agent (retiredWithAgentAt) is not a failed
+      // cleanup: the agent stays in that DM on purpose, a reinstall brings the
+      // row back, and the 1:1 guard wouldn't let the agent in again. It is
+      // left as it is.
+      if (!installation.retiredWithAgentAt) {
+        await takeAgentOutOfPod(installation.agentName, installation.instanceId || 'default', installation.podId);
+      }
       return res.json({ success: true, alreadyUninstalled: true });
     }
 
-    installation.status = 'uninstalled';
-    await installation.save();
-
-    const podId = installation.podId;
-    const agentName = installation.agentName;
-    const instanceId = installation.instanceId;
-
-    await retireHostedRoomRows(agentName, instanceId, installation.installedBy);
-    await retireDmRowsWithAgent(agentName, instanceId, podId);
-    await revokeRuntimeTokensAfterLastUninstall(agentName, instanceId);
-
-    await AgentProfile.deleteOne({ agentId: buildAgentProfileId(agentName, instanceId), podId });
-
-    try {
-      const resolvedType = AgentIdentityService.resolveAgentType(agentName);
-      await AgentIdentityService.removeAgentFromPod(
-        AgentIdentityService.buildAgentUsername(resolvedType, instanceId),
-        podId,
-      );
-    } catch (identityError: unknown) {
-      console.warn('Failed to remove agent user from pod:', (identityError as Error).message);
+    // One conditional write, on the row as it was read: the model's update
+    // hook resets work sharing and moves the generation with $inc, so a
+    // reinstall that lands between the read and this write is never
+    // overwritten with an older generation (ADR-038 §4). A miss reads again.
+    const readGeneration = installation.installGeneration || 0;
+    const written = await AgentInstallation.updateOne({
+      _id: installation._id,
+      status: installation.status,
+      installGeneration: readGeneration ? readGeneration : { $in: [null, 0] },
+    }, { $set: { status: 'uninstalled' } });
+    if (!written.matchedCount) {
+      const now = await AgentInstallation.findById(installationId)
+        .select('status agentName instanceId podId installedBy installGeneration').lean() as {
+          status?: string; agentName: string; instanceId?: string; podId: unknown; installedBy?: unknown;
+          installGeneration?: number;
+        } | null;
+      if (!now) return res.status(404).json({ error: 'Installation not found' });
+      if (now.status === 'uninstalled') {
+        // An uninstall and a reinstall each move the generation by one, so
+        // one step past the read means another request uninstalled this very
+        // install. Its cleanup may not have finished (or may have failed), so
+        // this request finishes it too before answering. Further along, a
+        // reinstall came in between, and that later uninstall's own request
+        // does its cleanup: this one only revokes.
+        if ((now.installGeneration || 0) === readGeneration + 1) await finishUninstall(now);
+        else await revokeRuntimeTokensAfterLastUninstall(now.agentName, now.instanceId || 'default');
+        return res.json({ success: true, alreadyUninstalled: true });
+      }
+      return res.status(409).json({
+        error: 'This installation changed while it was being uninstalled. Reload and try again.',
+        code: 'installation_changed',
+      });
     }
+
+    await finishUninstall(installation);
 
     return res.json({ success: true });
   } catch (error) {

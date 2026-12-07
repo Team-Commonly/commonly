@@ -389,6 +389,26 @@ describe('resolveAdapterForRuntime', () => {
   });
 });
 
+describe('resolveAdapterForRuntime with a seat environment', () => {
+  // acp's program is named by the seat's local record, so its detect() is
+  // handed that record; the others are never handed anything.
+  test('the environment reaches only an adapter that asks for it', async () => {
+    const seen = {};
+    const registry = {
+      getAdapter: (name) => ({
+        acp: { detectNeedsEnvironment: true, detect: async (...args) => { seen.acp = args; return args[0]?.acp ? { path: '/x' } : null; } },
+        claude: { detect: async (...args) => { seen.claude = args; return { path: '/claude' }; } },
+      })[name] || null,
+    };
+    const environment = { acp: { command: ['/x'] } };
+    await expect(resolveAdapterForRuntime({ adapter: 'acp' }, registry, { environment })).resolves.toBe('acp');
+    expect(seen.acp).toEqual([environment]);
+    await expect(resolveAdapterForRuntime({ adapter: 'acp' }, registry)).resolves.toBe('claude');
+    expect(seen.acp).toEqual([null]);
+    expect(seen.claude).toEqual([]);
+  });
+});
+
 describe('formatSeatLine', () => {
   test('names the seat\'s instance and its restart count', () => {
     const line = formatSeatLine({

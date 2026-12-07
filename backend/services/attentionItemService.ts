@@ -1,4 +1,5 @@
 import { escapeRegExp } from '../utils/escape';
+import { textRef, type AttentionText, type AttentionTextRef } from './attentionText';
 // Recipient-owned attention is written beside its authoritative source. It is
 // intentionally not rebuilt from message history or task prose at read time.
 // A one-time direct-source backfill materializes facts that predate adoption.
@@ -23,9 +24,11 @@ const { ESCALATION_MARKERS } = require('./connectorRelayPolicy');
 const { humansAnsweredBy } = require('./agentAnswerService');
 // eslint-disable-next-line global-require
 const { isListedPodMember } = require('../utils/isPodMember');
+// eslint-disable-next-line global-require
+const { isApprovalCard, excludedOwners, cardOwners } = require('./decisionOwnerRule');
 
 type SourceType = 'message' | 'approval' | 'approval_action' | 'decision_request' | 'task' | 'initiative'
-  | 'hosted_mcp';
+  | 'hosted_mcp' | 'stalled_connect' | 'hand_back' | 'spend_cap';
 type Kind = 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
 type MentionOptions = {
   isAlreadyAcknowledged?: (recipientUserId: unknown, legacyMentionId: string) => boolean;
@@ -33,6 +36,16 @@ type MentionOptions = {
 };
 type TaskAttentionOptions = { includeBlocked?: boolean; suppressEmail?: boolean };
 type RecordOptions = { suppressEmail?: boolean };
+type DecisionRecordOptions = RecordOptions & {
+  // F675: also bring the card's existing rows in line with who may rule it now.
+  reconcile?: boolean;
+  // F675: write a new row only for this person. A join can add only them.
+  onlyFor?: unknown;
+};
+type NeedsYouEmail = {
+  _id: unknown; recipientUserId: unknown; title: string; detail: string;
+  podName: string; actorName: string; podId: unknown;
+};
 
 const compact = (value: unknown, max = 220): string => String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
 const sourceKey = (type: SourceType, id: unknown): string => String(id || '').trim();
@@ -83,7 +96,8 @@ const installerForAgent = async (
 const recordForRecipients = async (
   recipients: Array<{ _id: unknown }>,
   payload: Record<string, unknown>,
-): Promise<void> => {
+): Promise<NeedsYouEmail[]> => {
+  const deferred: NeedsYouEmail[] = [];
   await Promise.all(recipients.map(async (recipient) => {
     const result = await AttentionItem.updateOne(
       { recipientUserId: recipient._id, 'source.type': payload.sourceType, 'source.id': payload.sourceId },
@@ -95,6 +109,7 @@ const recordForRecipients = async (
           source: { type: payload.sourceType, id: payload.sourceId },
           title: payload.title,
           detail: payload.detail,
+          i18n: payload.i18n,
           podName: payload.podName,
           actorName: payload.actorName,
           actorUserId: payload.actorUserId,
@@ -112,23 +127,37 @@ const recordForRecipients = async (
     // another member's copy of the same ask cannot send a second alert.
     if (result?.upsertedId && !payload.suppressEmail && payload.kind !== 'mention'
       && String(payload.emailRecipientId || '') === String(recipient._id)) {
-      await sendNeedsYouEmail({
+      const email: NeedsYouEmail = {
         _id: result.upsertedId, recipientUserId: recipient._id,
         title: String(payload.title || ''), detail: String(payload.detail || ''),
         podName: String(payload.podName || ''), actorName: String(payload.actorName || ''),
         podId: payload.podId,
-      });
+      };
+      // A caller that may close the row it just wrote sends the email itself,
+      // once it knows the row is still open.
+      if (payload.deferEmail) deferred.push(email);
+      else await sendNeedsYouEmail(email);
     }
   }));
+  return deferred;
 };
 
-const resolveAuthorName = async (authorId: unknown): Promise<string> => {
-  if (!authorId) return 'Someone';
+// The name chat shows for the author (AgentIdentityService.chatUsernameFor):
+// an agent's display name, or the display name a person chose, falling back to
+// their handle; '' when it can't be read. The caller writes its own fallback,
+// so a key never carries the English "Someone" as a name (F704). Before F721 a
+// person's row read their handle while the Needs you chip beside it read their
+// display name.
+const resolveAuthorLabel = async (authorId: unknown): Promise<string> => {
+  if (!authorId) return '';
   try {
-    const author = await User.findById(authorId).select('username botMetadata').lean();
-    return author?.botMetadata?.displayName || author?.username || 'Someone';
+    const author = await User.findById(authorId).select('username displayName isBot botMetadata').lean();
+    if (!author) return '';
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const AgentIdentityService = require('./agentIdentityService');
+    return String(AgentIdentityService.chatUsernameFor(author) || '');
   } catch {
-    return 'Someone';
+    return '';
   }
 };
 
@@ -201,11 +230,13 @@ export const recordMentionedUsers = async (message: any, options: MentionOptions
           const recipient = members.find((member) => String(member._id) === installerId)
             || (pod?.type === 'agent-room' ? members[0] : undefined);
           if (recipient) {
-            const actorName = await resolveAuthorName(authorId);
+            const actorLabel = await resolveAuthorLabel(authorId);
+            const actorName = actorLabel || 'Someone';
             await recordForRecipients([recipient], {
               podId, kind: 'blocked' as Kind, sourceType: 'message' as SourceType,
               sourceId: sourceKey('message', messageId),
               title: `${actorName} is blocked`, detail: compact(content),
+              i18n: { title: actorLabel ? textRef('blocked', { name: actorLabel }) : textRef('blockedUnnamed') },
               actorName, actorUserId: authorId, podName: pod?.name || 'Pod',
               messageId: String(messageId),
               threadRootId: String(message?.threadRootId || message?.thread_root_id || messageId),
@@ -239,11 +270,18 @@ export const recordMentionedUsers = async (message: any, options: MentionOptions
     if (!waitingOn.length) return;
     const pod = await Pod.findById(podId).select('name').lean();
     // PG rows arrive with user_id only, so 'Someone' was what every live
-    // mention showed. Resolve the author the way chat renders them.
-    const authorName = message?.username || message?.userId?.username || await resolveAuthorName(authorId);
+    // mention showed. Resolve the author the way chat renders them. A row read
+    // back from PG carries users.username, which is already that name (synced
+    // through chatUsernameFor), so a caller that passes message.username must
+    // pass that name, never the handle. A populated Mongo author is not used,
+    // since its username is the handle.
+    const authorLabel = String(message?.username || '') || await resolveAuthorLabel(authorId);
+    const authorName = authorLabel || 'Someone';
     await recordForRecipients(waitingOn, {
       podId, kind: 'mention' as Kind, sourceType: 'message' as SourceType, sourceId: sourceKey('message', messageId),
-      title: `${authorName} mentioned you`, actorName: authorName, actorUserId: authorId || undefined, detail: compact(content), podName: pod?.name || 'Pod',
+      title: `${authorName} mentioned you`,
+      i18n: { title: authorLabel ? textRef('mentioned', { name: authorLabel }) : textRef('mentionedUnnamed') },
+      actorName: authorName, actorUserId: authorId || undefined, detail: compact(content), podName: pod?.name || 'Pod',
       messageId: String(messageId), threadRootId: String(message?.threadRootId || message?.thread_root_id || messageId),
       sourceCreatedAt: message?.createdAt || message?.created_at || undefined,
     });
@@ -286,7 +324,13 @@ export const resolveMentionAttentionForReply = async ({
       {
         recipientUserId,
         podId,
-        kind: 'mention',
+        // F648: an agent's [BLOCKED] post is answered the way a mention is, so
+        // the person's reply in its thread clears it too. Task and hosted-MCP
+        // rows carry no thread or message id, so they can't match. An overdue
+        // hand-back row does carry its card's ids, but a reply doesn't rule the
+        // card: only a ruling or a withdraw closes it (ADR-037 §3).
+        kind: { $in: ['mention', 'blocked'] },
+        'source.type': { $ne: 'hand_back' },
         status: 'open',
         $and: [{ $or: targets }],
         // sourceCreatedAt is written on all new rows. The createdAt fallback
@@ -423,6 +467,149 @@ export const sweepMissedAgentMentions = async (
 };
 
 /**
+ * F648: an agent's `[BLOCKED]` post opens a row for its installer, and until
+ * now only "Mark handled" closed it, so one sat in Needs you for 19 days. The
+ * person's reply in its thread now clears it (resolveMentionAttentionForReply);
+ * one nobody answers leaves the queue after BLOCKED_STALE_DAYS as `missed`:
+ * resolved, never counted as acted on, kept in the store, its message still in
+ * the pod.
+ *
+ * Seven days, the same window as AGENT_MENTION_MISSED_DAYS, because the
+ * evidence is the same: an agent post nobody answered in a week. An agent
+ * still stuck after that posts again, and each post is its own row, so the
+ * age-out retires the old report, never the current one.
+ *
+ * Only message-sourced rows age out. A blocked TASK closes when its status
+ * leaves `blocked` (tasksApi), so while it is open the block is still true; a
+ * hosted-MCP drift stays until its operator acknowledges it, by design.
+ */
+export const BLOCKED_STALE_DAYS = 7;
+
+export const sweepStaleBlockedAttention = async (
+  { now = new Date(), apply = true }: { now?: Date; apply?: boolean } = {},
+) => {
+  const cutoff = new Date(now.getTime() - BLOCKED_STALE_DAYS * 24 * 60 * 60 * 1000);
+  const filter = {
+    kind: 'blocked',
+    'source.type': 'message',
+    status: 'open',
+    $or: [
+      { sourceCreatedAt: { $lt: cutoff } },
+      { sourceCreatedAt: { $exists: false }, createdAt: { $lt: cutoff } },
+    ],
+  };
+  const eligible = await AttentionItem.countDocuments(filter);
+  if (!apply || !eligible) return { eligible, aged: 0 };
+  // The filter is re-applied at write time, so a reply or an acknowledgement
+  // that lands during the sweep keeps its own resolution.
+  const result = await AttentionItem.updateMany(
+    filter,
+    { $set: { status: 'resolved', resolvedAt: now, resolvedBy: 'missed' } },
+  );
+  return { eligible, aged: Number(result.modifiedCount || 0) };
+};
+
+// Only the newest day of a spend cap scope stays open.
+const closeEarlierSpendCapDays = async (recipientUserId: unknown, sourceId: string): Promise<void> => {
+  // The scope is everything up to the last ':', and the day is the rest.
+  const cut = sourceId.lastIndexOf(':');
+  if (cut < 1) return;
+  const scope = sourceId.slice(0, cut + 1);
+  const day = sourceId.slice(cut + 1);
+  const escaped = scope.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // One segment after the scope: a hosted agent's `agent:instance:` never
+  // matches a native row's `agent:instance:pod:day`.
+  const rows = await AttentionItem.find({
+    recipientUserId,
+    'source.type': 'spend_cap',
+    'source.id': { $regex: new RegExp(`^${escaped}[^:]+$`) },
+  }).select('_id source.id status').lean() as Array<{ _id: unknown; source?: { id?: string }; status?: string }>;
+  // Only the newest day stays open (ISO dates sort as text). The newest day is
+  // read across every row, handled ones too: a call that waited past midnight
+  // closes its own late row, whether the next day's row is open or handled.
+  const dayOf = (row: { source?: { id?: string } }) => String(row.source?.id || '').slice(scope.length);
+  const newest = rows.reduce((max, row) => (dayOf(row) > max ? dayOf(row) : max), day);
+  const older = rows.filter((row) => row.status === 'open' && dayOf(row) < newest).map((row) => row._id);
+  if (!older.length) return;
+  await AttentionItem.updateMany(
+    { _id: { $in: older }, status: 'open' },
+    { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'missed' } },
+  );
+};
+
+/**
+ * F695 (ADR-023 A4): tell an install's owner its agent stopped at the daily
+ * spend cap. One row a day for what the cap counts (the source id is
+ * `<scope>:<day>`), with its email on first insert, sent once the row is
+ * known to stay open. Each hit moves the open
+ * row to the pod it happened in, because a hosted agent's row spans its pods
+ * and the queue shows a row only in a pod its reader is in. The row's
+ * `sourceCreatedAt` is its latest hit, and an earlier hit that finishes later
+ * doesn't move it back. Writing a day's row leaves only the newest day's row
+ * open for that scope, so a cap hit every day leaves one row, not a pile.
+ * Throws rather than logs; the caller logs.
+ */
+export const recordSpendCapHit = async (input: {
+  podId: unknown;
+  podName?: string;
+  sourceId: string;
+  recipientUserId: unknown;
+  title: string;
+  detail: string;
+  /** F704: the title and detail as keys for the viewer's language. */
+  i18n?: AttentionText;
+  actorName?: string;
+  /** When the cap stopped the run, taken before anything awaited. */
+  hitAt?: Date;
+}): Promise<void> => {
+  const sourceId = sourceKey('spend_cap', input.sourceId);
+  // The order the hits happened in, not the order their writes finish.
+  const hitAt = input.hitAt || new Date();
+  const emails = await recordForRecipients([{ _id: input.recipientUserId }], {
+    kind: 'blocked',
+    sourceType: 'spend_cap',
+    sourceId,
+    podId: input.podId,
+    podName: input.podName,
+    title: compact(input.title, 200),
+    detail: compact(input.detail, 1000),
+    i18n: input.i18n,
+    actorName: input.actorName,
+    sourceCreatedAt: hitAt,
+    emailRecipientId: String(input.recipientUserId),
+    deferEmail: true,
+  });
+  await AttentionItem.updateOne(
+    {
+      recipientUserId: input.recipientUserId,
+      'source.type': 'spend_cap',
+      'source.id': sourceId,
+      status: 'open',
+      $or: [{ sourceCreatedAt: { $lte: hitAt } }, { sourceCreatedAt: null }],
+    },
+    {
+      $set: {
+        podId: input.podId, podName: input.podName, sourceCreatedAt: hitAt,
+        // The detail names the pod and the title the agent, which may have been
+        // renamed since the first hit. Both move with their key, so the
+        // English and the key never name different agents.
+        title: compact(input.title, 200), detail: compact(input.detail, 1000),
+        ...(input.i18n ? { i18n: input.i18n } : {}),
+      },
+      // A hit written without keys leaves none behind to win over its English.
+      ...(input.i18n ? {} : { $unset: { i18n: 1 } }),
+    },
+  );
+  await closeEarlierSpendCapDays(input.recipientUserId, sourceId);
+  // The first write's email goes out only now, and only if its row is still
+  // open: a late hit for a day that's over closes its own row just above, and
+  // an email for an item Activity hides would also use up one of the day's.
+  await Promise.all(emails.map(async (email) => {
+    if (await AttentionItem.exists({ _id: email._id, status: 'open' })) await sendNeedsYouEmail(email);
+  }));
+};
+
+/**
  * Audit rows already stamped `resolvedBy: 'replied'`. Before the narrow
  * resolver landed, any post by the recipient in the pod closed every open
  * mention they held there, so a row can assert a reply that was never
@@ -475,6 +662,28 @@ export const auditRepliedMentionAttention = async (
   return { scanned: rows.length, kept, contradicted, reopened, undecidable, unavailable };
 };
 
+/**
+ * ADR-037 §3 overdue cards: one person's Needs-you row for a hand-back stage
+ * nobody has ruled in time (source `hand_back`, id `<record id>:<stage>`). It
+ * throws rather than logs, so the sweep stamps the stage only once the row is
+ * written. A rewrite is an upsert on recipient and source and emails nobody.
+ */
+export const recordHandBackOverdue = async (input: {
+  podId: unknown; sourceId: string; recipientUserId: unknown; title: string; detail: string;
+  i18n?: AttentionText;
+  actorName?: string; actorUserId?: string; messageId?: string; threadRootId?: string; sourceCreatedAt?: Date;
+}): Promise<void> => {
+  const pod = await Pod.findById(input.podId).select('name').lean();
+  await recordForRecipients([{ _id: input.recipientUserId }], {
+    podId: input.podId, kind: 'blocked' as Kind, sourceType: 'hand_back' as SourceType,
+    sourceId: sourceKey('hand_back', input.sourceId),
+    title: compact(input.title, 200), detail: compact(input.detail, 1000), i18n: input.i18n,
+    actorName: input.actorName, actorUserId: input.actorUserId, podName: pod?.name || 'Pod',
+    messageId: input.messageId, threadRootId: input.threadRootId, sourceCreatedAt: input.sourceCreatedAt,
+    emailRecipientId: String(input.recipientUserId),
+  });
+};
+
 export const recordApproval = async (approval: any, options: RecordOptions = {}): Promise<void> => {
   try {
     const podId = approval?.podId;
@@ -489,6 +698,7 @@ export const recordApproval = async (approval: any, options: RecordOptions = {})
     await recordForRecipients(recipients, {
       podId, kind: 'approval' as Kind, sourceType: 'approval' as SourceType, sourceId: sourceKey('approval', id),
       title: agentName ? `${agentName} requests approval` : 'Approval requested', actorName: agentName || undefined,
+      i18n: { title: agentName ? textRef('approvalRequested', { name: agentName }) : textRef('approvalRequestedUnnamed') },
       // The approval writer has no agent user id of its own today; take the
       // requester when the source carries one, else leave it unset.
       actorUserId: approval?.approval?.requestedBy || approval?.agentUserId || approval?.actorId || undefined,
@@ -498,6 +708,16 @@ export const recordApproval = async (approval: any, options: RecordOptions = {})
   } catch (error) {
     console.warn('[attention] approval materialization failed:', (error as Error).message);
   }
+};
+
+// F704: a held run request's title as a key. A missing name gets a sentence of
+// its own, not a nested word: a nested word would sit inside the spacing a
+// name needs, and zh-CN would read "有人 向 你的智能体".
+const runRequestTitleKey = (requesterName: string, label: string): AttentionTextRef => {
+  if (requesterName && label) return textRef('runRequestAsked', { requester: requesterName, agent: label });
+  if (label) return textRef('runRequestAskedBySomeone', { agent: label });
+  if (requesterName) return textRef('runRequestAskedOfYourAgent', { requester: requesterName });
+  return textRef('runRequestAskedUnnamed');
 };
 
 // An agent's action proposal (approvalActionService, the runtime `propose-action`
@@ -520,13 +740,19 @@ export const recordActionApproval = async (row: any, displayName?: string | null
     const pod = await Pod.findById(podId).select('name').lean();
     const label = String(displayName || row?.agentName || '').trim();
     const runRequest = row?.actionType === 'run_request';
-    const requester = String(row?.params?.requesterName || 'Someone');
+    const requesterName = String(row?.params?.requesterName || '').trim();
+    const requester = requesterName || 'Someone';
     await recordForRecipients(recipients, {
       podId, kind: 'approval' as Kind, sourceType: 'approval_action' as SourceType, sourceId: sourceKey('approval_action', id),
       // F371: a held request names who asked, and reads as what they asked.
       title: runRequest
         ? `${requester} asked ${label || 'your agent'}`
         : label ? `${label} requests approval` : 'Approval requested',
+      i18n: {
+        title: runRequest
+          ? runRequestTitleKey(requesterName, label)
+          : label ? textRef('approvalRequested', { name: label }) : textRef('approvalRequestedUnnamed'),
+      },
       actorName: label || undefined,
       actorUserId: row?.agentUserId ? String(row.agentUserId) : undefined,
       detail: compact(runRequest ? row?.params?.request : row?.summary, 180),
@@ -540,46 +766,200 @@ export const recordActionApproval = async (row: any, displayName?: string | null
   }
 };
 
-export const recordDecision = async (decision: any, options: RecordOptions = {}): Promise<void> => {
+/**
+ * F675: a pending card's rows match who may rule it now. A recipient whose row
+ * left as `membership` (below) gets it back, restamped: the queue sorts and
+ * `since`-filters on `createdAt`, so a row that kept its old stamp would sort
+ * under old work and a poller whose window has moved on would never see it
+ * return. `createdAt` is immutable under timestamps, so the cast is non-strict
+ * and timestamps are off, as in recordStalledConnect; every path set is a
+ * schema path.
+ */
+const reopenDecisionRows = async (decisionId: unknown, recipientIds: string[]): Promise<void> => {
+  if (!recipientIds.length) return;
+  const at = new Date();
+  await AttentionItem.updateMany(
+    {
+      'source.type': 'decision_request', 'source.id': sourceKey('decision_request', decisionId),
+      status: 'resolved', resolvedBy: 'membership', recipientUserId: { $in: recipientIds },
+    },
+    { $set: { status: 'open', createdAt: at, updatedAt: at }, $unset: { resolvedAt: '', resolvedBy: '' } },
+    { strict: false, timestamps: false },
+  );
+};
+
+/**
+ * F675: a current member who may no longer rule a pending card (the owner of
+ * the agent that did the work, once a teammate joins; the fallback members,
+ * once a named decider is back) has their open row resolved as `membership`.
+ * A member who left keeps their row as it was.
+ */
+const closeLostDecisionRows = async (
+  decisionId: unknown, memberIds: string[], recipientIds: string[],
+): Promise<void> => {
+  const keep = new Set(recipientIds);
+  const lost = memberIds.filter((memberId) => !keep.has(memberId));
+  if (!lost.length) return;
+  await AttentionItem.updateMany(
+    {
+      'source.type': 'decision_request', 'source.id': sourceKey('decision_request', decisionId),
+      status: 'open', recipientUserId: { $in: lost },
+    },
+    { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'membership' } },
+  );
+};
+
+export const recordDecision = async (decision: any, options: DecisionRecordOptions = {}): Promise<void> => {
   try {
     const podId = decision?.podId;
     const id = decision?._id || decision?.id;
     if (!podId || !id) return;
-    const members = await currentHumanMembers(podId);
+    // ADR-037 §2: a closed card was withdrawn before anyone ruled; it waits on nobody.
+    if (decision.status === 'closed') return;
+    const people = await currentHumanMembers(podId);
+    // F655: on an approval card the asking agent's owners can't rule, so they
+    // get no row and no email: the card goes to the people who can act. When
+    // every person in the pod is an owner, nobody is excluded and the card
+    // goes to them as before (decisionOwnerRule).
+    let excluded = new Set<string>();
+    let ownersKnown = true;
+    if (isApprovalCard(decision)) {
+      try {
+        excluded = excludedOwners(decision, await cardOwners(decision), people.map((member) => String(member._id)));
+      } catch (error) {
+        // A failed owner read gives everyone the row: noisy, but the card
+        // still reaches someone who can act. The ruling itself still checks.
+        ownersKnown = false;
+        console.warn('[attention] decision owner lookup failed; asking every member:', (error as Error).message);
+      }
+    }
+    const members = people.filter((member) => !excluded.has(String(member._id)));
     // A card that names its deciders waits only on them.
     // Once none of them is still in the pod, it waits on every member, the same
-    // fallback chooseDecision applies to who may rule.
+    // fallback chooseDecision applies to who may rule. A card with
+    // `deciderFallback: 'none'` (ADR-037 §2) has no fallback: with no named
+    // decider left, nobody else may rule it, so nobody else gets a row.
     const namedIds = new Set((decision.deciders || []).map((decider: any) => String(decider.userId)));
     const present = members.filter((member: unknown) => namedIds.has(String((member as { _id?: unknown })?._id ?? member)));
     const deciderIds = present.length ? namedIds : new Set<string>();
-    const recipients = present.length ? present : members;
+    const noFallback = decision.deciderFallback === 'none' && namedIds.size > 0;
+    let recipients = members;
+    if (present.length) recipients = present;
+    else if (noFallback) recipients = [];
+    const recipientIds = recipients.map((member: unknown) => String((member as { _id?: unknown })?._id ?? member));
+    // F675: after a membership change, rows follow who may rule. The rows of
+    // those who may are back or written before anyone else's closes, and a row
+    // closes only once one of them holds an open row: a write that failed on an
+    // earlier change, or a join that writes nothing (onlyFor names someone who
+    // may not rule), leaves an extra row, never none. A failed owner read drops
+    // the owner exclusions (above) and closes nothing: over-delivery, as at the
+    // ask.
+    if (options.reconcile) await reopenDecisionRows(id, recipientIds);
+    const closeLostRows = async () => {
+      if (!options.reconcile || !ownersKnown) return;
+      if (recipientIds.length) {
+        const held = await AttentionItem.exists({
+          'source.type': 'decision_request', 'source.id': sourceKey('decision_request', id),
+          status: 'open', recipientUserId: { $in: recipientIds },
+        });
+        if (!held) return;
+      }
+      await closeLostDecisionRows(id, people.map((member) => String(member._id)), recipientIds);
+    };
+    if (!recipients.length) {
+      await closeLostRows();
+      return;
+    }
     const pod = await Pod.findById(podId).select('name').lean();
-    const installerId = await installerForAgent(decision.agentUserId, podId, decision.agentName, decision.instanceId);
+    // The installer only picks who is emailed, and a re-ask emails nobody.
+    const installerId = options.suppressEmail
+      ? null
+      : await installerForAgent(decision.agentUserId, podId, decision.agentName, decision.instanceId);
     // With named deciders the email goes to one of them: the installer if
     // they were named and are still in the pod, otherwise the first named
     // decider still in the pod.
-    const recipientIds = recipients.map((member: unknown) => String((member as { _id?: unknown })?._id ?? member));
     const firstDecider = (decision.deciders || [])
       .map((decider: any) => String(decider.userId))
       .find((deciderId: string) => recipientIds.includes(deciderId));
     let emailRecipientId = installerId;
-    if (deciderIds.size && !(installerId && recipientIds.includes(String(installerId)))) {
+    if (excluded.size) {
+      // The installer can't act on this card. A named decider who can is
+      // emailed; with none, nobody is: the rows above carry the card.
+      emailRecipientId = firstDecider || null;
+    } else if (deciderIds.size && !(installerId && recipientIds.includes(String(installerId)))) {
       emailRecipientId = firstDecider || null;
     }
     const choiceOptions = (decision.options || []).filter((option: any) => option?.label).map((option: any) => ({
       label: String(option.label), ...(option.description ? { description: String(option.description) } : {}),
       ...(option.recommended ? { recommended: true } : {}),
     }));
-    await recordForRecipients(recipients, {
+    const writeTo = options.onlyFor
+      ? recipients.filter((member: any) => String(member._id) === String(options.onlyFor))
+      : recipients;
+    await recordForRecipients(writeTo, {
       podId, kind: 'decision' as Kind, sourceType: 'decision_request' as SourceType, sourceId: sourceKey('decision_request', id),
       title: String(decision.title || 'Decision requested'), detail: compact(decision.question || decision.context, 1000),
+      // The agent's own title is its words, never keyed; only the fallback is ours.
+      ...(decision.title ? {} : { i18n: { title: textRef('decisionRequested') } }),
       actorName: decision.agentName || undefined, actorUserId: decision.agentUserId || undefined,
       podName: pod?.name || 'Pod', messageId: decision.messageId ? String(decision.messageId) : undefined,
       threadRootId: String(decision.threadRootId || decision.messageId || ''), options: choiceOptions,
       emailRecipientId, suppressEmail: options.suppressEmail,
     });
+    await closeLostRows();
+    // A card closed or ruled while the rows above were written: its own
+    // resolve may have run before they existed, so resolve them again now.
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const DecisionRequest = require('../models/DecisionRequest');
+    const current = await DecisionRequest.findById(String(id)).select('status').lean();
+    if (current && current.status !== 'pending') await resolve('decision_request', id);
   } catch (error) {
     console.warn('[attention] decision materialization failed:', (error as Error).message);
+  }
+};
+
+// F675: the most pending cards one membership change re-asks, newest first.
+const RECOMPUTE_DECISION_LIMIT = 200;
+
+/**
+ * F675: a pending card's rows follow the pod's people. Rows are written when a
+ * card is asked, so a membership change can leave them wrong:
+ * - someone leaves or is removed, and a card that waited on them (a named
+ *   decider, or the teammate on a shared approval card) now waits on people
+ *   who were never told;
+ * - someone joins, and a card that falls back to any member now waits on them
+ *   too, while the owner of the agent that did the work may no longer rule an
+ *   approval card they held alone.
+ * This re-records each pending card in the pod, emailing nobody. Rows are
+ * upserts keyed on card and recipient (`$setOnInsert`), so anyone who already
+ * holds one keeps it as it is; a member who may no longer rule has their row
+ * resolved as `membership` once the rows of those who may are in place, and
+ * gets it back, restamped, if a later change returns the right
+ * (reopenDecisionRows, closeLostDecisionRows). On a join, `joinedUserId` limits new rows to
+ * the person who joined. Each card reads the pod's people as it is
+ * re-recorded, so a change that commits mid-run can leave a row a step behind
+ * until the pod's next membership change re-asks it. Never throws; returns how
+ * many cards it re-recorded.
+ */
+export const recomputeDecisionRowsForPod = async (
+  podId: unknown, { joinedUserId }: { joinedUserId?: unknown } = {},
+): Promise<number> => {
+  try {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const DecisionRequest = require('../models/DecisionRequest');
+    const pending = await DecisionRequest.find({ podId, status: 'pending' })
+      .sort({ createdAt: -1 }).limit(RECOMPUTE_DECISION_LIMIT).lean();
+    for (const card of pending) {
+      // One at a time: each reads the pod's people and the card's owners.
+      // eslint-disable-next-line no-await-in-loop
+      await recordDecision(card, {
+        suppressEmail: true, reconcile: true, ...(joinedUserId ? { onlyFor: joinedUserId } : {}),
+      });
+    }
+    return pending.length;
+  } catch (error) {
+    console.warn('[attention] decision rows not re-asked after a membership change:', (error as Error).message);
+    return 0;
   }
 };
 
@@ -649,6 +1029,7 @@ export const recordTaskAttention = async (task: any, options: TaskAttentionOptio
       podId: task.podId, kind: (blocked ? 'blocked' : 'handoff') as Kind, sourceType: 'task' as SourceType,
       sourceId: `${taskKey}:${sequence}`,
       title: String(task.title || 'Task needs attention'), detail: compact(last?.text || task.notes, 220),
+      ...(task.title ? {} : { i18n: { title: textRef('taskNeedsAttention') } }),
       podName: pod?.name || 'Pod',
       emailRecipientId, suppressEmail: options.suppressEmail,
     });
@@ -665,6 +1046,7 @@ export const recordTaskAttention = async (task: any, options: TaskAttentionOptio
 // the operator acknowledges it, since another row may still see the drift.
 export const recordHostedMcpDrift = async (drift: {
   recipientUserId: unknown; podId: unknown; sourceId: string; title: string; detail: string;
+  i18n?: AttentionText;
 }): Promise<{ recorded: boolean; reason?: 'recipient_not_member' }> => {
   const recipient = (await currentHumanMembers(drift.podId))
     .find((member) => String(member._id) === String(drift.recipientUserId));
@@ -672,10 +1054,137 @@ export const recordHostedMcpDrift = async (drift: {
   const pod = await Pod.findById(drift.podId).select('name').lean();
   await recordForRecipients([recipient], {
     podId: drift.podId, kind: 'blocked' as Kind, sourceType: 'hosted_mcp' as SourceType,
-    sourceId: drift.sourceId, title: compact(drift.title, 200), detail: compact(drift.detail, 600),
+    sourceId: drift.sourceId, title: compact(drift.title, 200), detail: compact(drift.detail, 600), i18n: drift.i18n,
     podName: pod?.name || 'Pod', suppressEmail: true,
   });
   return { recorded: true };
+};
+
+// F666: an agent installed into a pod never connected. The ask ("start it") is
+// for the installer alone, so it is their private row, never a pod message
+// that every member reads. One row per installation: the source id is the
+// installation, and a later episode (a reissued token) reopens that same row
+// instead of adding a second. `actorUserId` is the agent, which is how its
+// first listen finds the row to close. No email: the daily digest already
+// follows up on a stall (F502).
+//
+// ONE WRITE PER TOKEN. The write only matches a row that no token, or an
+// older one, wrote; each token has exactly one episode. A retry of the same
+// episode (its first try wrote the row, then recording that failed) and a pass
+// that read a token since replaced both miss, so neither reopens a row the
+// person marked handled nor takes the row from the episode that now owns it.
+// They answer `recorded`: the row reached them. Order is the token's issue
+// time, not the claim: a stale pass can claim after the current token's
+// episode, and if it took the row, its episode's own close (an MCP call on the
+// old token) would resolve the row while the current episode, already
+// noticed, never writes it again.
+//
+// Every write restamps `createdAt` (and `sourceCreatedAt`) in the same update
+// that reopens the row: the queue sorts and `since`-filters on `createdAt`, so
+// a row reopened for a reissue days later must read as new, or it sorts under
+// week-old work and a poller's window never sees it come back. An uninstall
+// does not close the row here: several write paths uninstall, so the
+// stalled-connect pass closes it on its next run.
+export const recordStalledConnect = async (notice: {
+  recipientUserId: unknown; podId: unknown; installationId: unknown; agentUserId?: unknown;
+  episodeId: unknown; tokenIssuedAt: Date | string; title: string; detail: string;
+  i18n?: AttentionText;
+}): Promise<{ recorded: boolean; reason?: 'recipient_not_member' }> => {
+  const recipient = (await currentHumanMembers(notice.podId))
+    .find((member) => String(member._id) === String(notice.recipientUserId));
+  if (!recipient) return { recorded: false, reason: 'recipient_not_member' };
+  const pod = await Pod.findById(notice.podId).select('name').lean();
+  const sourceId = sourceKey('stalled_connect', notice.installationId);
+  const episodeId = String(notice.episodeId);
+  const tokenIssuedAt = new Date(notice.tokenIssuedAt);
+  const at = new Date();
+  const fields = {
+    status: 'open',
+    title: compact(notice.title, 200),
+    detail: compact(notice.detail, 600),
+    ...(notice.i18n ? { i18n: notice.i18n } : {}),
+    podName: pod?.name || 'Pod',
+    createdAt: at,
+    updatedAt: at,
+    sourceCreatedAt: at,
+    stalledConnectEpisodeId: episodeId,
+    stalledConnectTokenIssuedAt: tokenIssuedAt,
+    ...(notice.agentUserId ? { actorUserId: notice.agentUserId } : {}),
+  };
+  // A row this episode may take: reopened and restamped in this one write.
+  // `createdAt` is immutable under timestamps. On a plain update, mongoose
+  // 7.8 drops a $set of it unless the cast is non-strict (it never hands
+  // overwriteImmutable to the cast), and its timestamp hook drops it again
+  // unless timestamps are off; so both are off, and the update stamps both
+  // times itself. Every path in it is a schema path, so nothing unknown rides
+  // in on the non-strict cast. An upsert would move it to $setOnInsert
+  // whatever the options (measured), so no write here is an upsert.
+  const reopen = () => AttentionItem.updateOne(
+    {
+      recipientUserId: recipient._id,
+      'source.type': 'stalled_connect',
+      'source.id': sourceId,
+      // Only a newer token's episode takes the row. Each token has one episode,
+      // so a retry of the same one misses, and a pass that read a token since
+      // replaced can't re-tag the row to an episode that closes on its own.
+      // Claim order would not do: a stale pass can claim last, and ObjectIds
+      // from two replicas order only to the second.
+      $or: [{ stalledConnectTokenIssuedAt: null }, { stalledConnectTokenIssuedAt: { $lt: tokenIssuedAt } }],
+    },
+    // A reopen without keys leaves none behind to win over its English.
+    { $set: fields, $unset: { resolvedAt: 1, resolvedBy: 1, ...(notice.i18n ? {} : { i18n: 1 }) } },
+    { strict: false, timestamps: false },
+  );
+  if ((await reopen()).matchedCount) return { recorded: true };
+  try {
+    // No row yet: insert it. Insert-only, so it never updates a row another
+    // pass wrote in between, which an upsert would do without the restamp.
+    await new AttentionItem({
+      recipientUserId: recipient._id,
+      podId: notice.podId,
+      kind: 'blocked',
+      source: { type: 'stalled_connect', id: sourceId },
+      ...fields,
+    }).save({ timestamps: false });
+  } catch (error: any) {
+    if (error?.code !== 11000) throw error;
+    // The row exists now. If another pass inserted it for an older token,
+    // this reopens and restamps it; if this token or a newer one wrote it,
+    // nothing matches and it already reached them.
+    await reopen();
+  }
+  return { recorded: true };
+};
+
+/**
+ * The stalled-connect pass closes one episode's row: `actioned` when the agent
+ * connected, plain when there is nothing left to start. Matched on the episode
+ * that wrote the row, so a slow pass closing an old episode never closes the
+ * row a reissue reopened. Unlike `resolve`, a storage error throws, so the
+ * caller keeps the episode open and the next pass tries again.
+ */
+export const resolveStalledConnectEpisode = async (
+  installationId: unknown, episodeId: unknown, { actioned }: { actioned: boolean },
+): Promise<void> => {
+  const id = sourceKey('stalled_connect', installationId);
+  if (!id || !episodeId) return;
+  await AttentionItem.updateMany(
+    { 'source.type': 'stalled_connect', 'source.id': id, stalledConnectEpisodeId: String(episodeId), status: 'open' },
+    { $set: { status: 'resolved', resolvedAt: new Date(), ...(actioned ? { resolvedBy: 'actioned' } : {}) } },
+  );
+};
+
+/** The agent connected: every open stalled-connect row about it was acted on. */
+export const resolveStalledConnectForAgent = async (agentUserId: unknown): Promise<void> => {
+  if (!agentUserId) return;
+  try {
+    await AttentionItem.updateMany(
+      { 'source.type': 'stalled_connect', actorUserId: agentUserId, status: 'open' },
+      { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'actioned' } },
+    );
+  } catch (error) {
+    console.warn('[attention] stalled-connect resolution failed; leaving item visible:', (error as Error).message);
+  }
 };
 
 export const resolveTaskAttention = async (task: any): Promise<void> => {
@@ -740,10 +1249,14 @@ export const sweepDoneTaskHandoffs = async ({ apply = false }: { apply?: boolean
 /**
  * Close a source's open rows as `actioned`: the recipient did what the row
  * asked, somewhere other than its thread. Used only where that action is
- * observable, today the stalled-connect nudge, whose ask ("start me") is met
+ * observable, today the stalled-connect row, whose ask ("start it") is met
  * when the agent first connects. Growth counts `actioned` as acted on.
  */
-export const resolveActioned = async (sourceType: SourceType, sourceId: unknown): Promise<void> => {
+// `strict` rethrows a storage error, for a caller that must not record the
+// source closed while its row stays open (the stalled-connect pass).
+export const resolveActioned = async (
+  sourceType: SourceType, sourceId: unknown, { strict = false }: { strict?: boolean } = {},
+): Promise<void> => {
   const id = sourceKey(sourceType, sourceId);
   if (!id) return;
   try {
@@ -752,16 +1265,20 @@ export const resolveActioned = async (sourceType: SourceType, sourceId: unknown)
       { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'actioned' } },
     );
   } catch (error) {
+    if (strict) throw error;
     console.warn('[attention] actioned resolution failed; leaving item visible:', (error as Error).message);
   }
 };
 
-export const resolve = async (sourceType: SourceType, sourceId: unknown): Promise<void> => {
+export const resolve = async (
+  sourceType: SourceType, sourceId: unknown, { strict = false }: { strict?: boolean } = {},
+): Promise<void> => {
   const id = sourceKey(sourceType, sourceId);
   if (!id) return;
   try {
     await AttentionItem.updateMany({ 'source.type': sourceType, 'source.id': id, status: 'open' }, { $set: { status: 'resolved', resolvedAt: new Date() } });
   } catch (error) {
+    if (strict) throw error;
     // The owning source already completed. Leave stale attention visible over
     // returning a false failure from a completed source action.
     console.warn('[attention] resolution storage failed; leaving item visible:', (error as Error).message);
@@ -792,6 +1309,29 @@ const decisionBackedMessages = async (recipientUserId: unknown, rows: any[]): Pr
   return new Set(decisions
     .filter((row: any) => row.messageId)
     .map((row: any) => `${String(row.podId)}:${String(row.messageId)}`));
+};
+
+// F648: chooseDecision closes every recipient's row the moment a decision is
+// ruled, but that close is best-effort (resolve swallows a storage failure),
+// so a row can still read open for a settled decision. The queue checks the
+// source and keeps such rows out, for every reader of this API.
+const settledDecisionSources = async (rows: any[]): Promise<Set<string>> => {
+  const ids = [...new Set(rows
+    .filter((row: any) => row.kind === 'decision' && row.source?.type === 'decision_request')
+    .map((row: any) => String(row.source.id))
+    .filter((id: string) => /^[a-f\d]{24}$/i.test(id)))];
+  if (!ids.length) return new Set();
+  try {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const DecisionRequest = require('../models/DecisionRequest');
+    const settled = await DecisionRequest.find({ _id: { $in: ids }, status: { $ne: 'pending' } })
+      .select('_id').lean();
+    return new Set(settled.map((row: any) => String(row._id)));
+  } catch (error) {
+    // Showing a possibly settled card beats hiding an open one.
+    console.warn('[attention] decision state check failed; keeping rows:', (error as Error).message);
+    return new Set();
+  }
 };
 
 interface OpenQueueOptions {
@@ -842,8 +1382,10 @@ export const getOpenQueue = async (recipientUserId: unknown, options: OpenQueueO
   // has is the recoverable direction, and callers dedupe on `attentionItemId`.
   //
   // `createdAt` is stamped by mongoose at insert, from the model's own `now`, and
-  // no writer in this codebase sets it (the source's own time lives in
-  // `sourceCreatedAt`), so it orders rows by when they were STAMPED. That is what
+  // only one writer sets it after that: `recordStalledConnect` restamps it when
+  // a reissue reopens its row, so the reopened row reads as new to this window
+  // (the source's own time otherwise lives in `sourceCreatedAt`). So it orders
+  // rows by when they were STAMPED, or last reopened. That is what
   // makes the existing `find().sort({ createdAt: -1 })` cheap on the
   // `{recipientUserId, status, createdAt}` index. This bound never touches that
   // index: the whole-set counts above require the whole open set, so the window is
@@ -881,11 +1423,18 @@ export const getOpenQueue = async (recipientUserId: unknown, options: OpenQueueO
   // Counts include every accessible open item. The selected pod scope is
   // applied before pagination so a scoped list cannot show a positive count
   // with zero rows merely because its rows fell beyond the global page.
-  const rows = await AttentionItem.find({
+  const fetched = await AttentionItem.find({
     recipientUserId,
     status: 'open',
     ...(hasMessageFilter ? { messageId: { $in: messageIds } } : {}),
   }).sort({ createdAt: -1 }).lean();
+  const settledDecisions = await settledDecisionSources(fetched);
+  const rows = settledDecisions.size
+    ? fetched.filter((row: any) => !(row.source?.type === 'decision_request'
+        && settledDecisions.has(String(row.source.id))))
+    : fetched;
+  // Close them in the store too, so the counts and emails that read it agree.
+  if (settledDecisions.size) await resolveMany('decision_request', [...settledDecisions]);
   // Suppressed before anything is counted, so every number the caller reads —
   // per-pod, per-kind, total, remaining — counts rows the person can actually
   // see, in every scope. Keyed on a decision row existing in any state: hiding
@@ -942,6 +1491,7 @@ export const getOpenQueue = async (recipientUserId: unknown, options: OpenQueueO
       podId: String(row.podId), podName: (allowed.get(String(row.podId)) as any)?.name || row.podName || 'Pod',
       messageId: row.messageId, threadRootId: row.threadRootId, options: row.options || [], createdAt: row.createdAt,
       ...(row.reviewOnCard ? { reviewOnCard: true } : {}),
+      ...(row.i18n ? { i18n: row.i18n } : {}),
     });
   }
   const remaining = Math.max(window.length - offset - picked.length, 0);
@@ -1015,6 +1565,6 @@ export const hasEverHadAttention = async (recipientUserId: unknown): Promise<boo
 // excluding true decisions and approvals.
 export const acknowledgeMention = acknowledgeAttention;
 
-export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
+export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };
+module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };
