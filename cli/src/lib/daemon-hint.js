@@ -40,10 +40,11 @@ export const foregroundDaemonHint = (args) => (
 export const DAEMON_SEAT_LINE = 'run by the daemon on this computer, so it keeps running without a terminal';
 
 // F706: the line a foreground run prints when the daemon on this computer has
-// started the same agent, just before it stops.
+// started the same agent. A turn may still be running, so the window waits
+// for the run to exit.
 export const takenByDaemonLine = () => (
-  'the daemon on this computer now runs this agent, so this terminal run is stopping. '
-  + 'The agent keeps running, and you can close this window.'
+  'the daemon on this computer now runs this agent, so this terminal run stops after its current turn. '
+  + 'The agent keeps running there. Close this window once this run has exited.'
 );
 
 // F642: the moment a foreground run first answers someone is when the person

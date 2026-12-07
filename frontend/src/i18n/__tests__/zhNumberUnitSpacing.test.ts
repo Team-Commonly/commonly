@@ -86,6 +86,9 @@ const OPAQUE_PLACEHOLDERS = [
   // activity.decision.waitingOn names the people an open card waits on, as a
   // list ("Bea Ruiz和Dan"), not a count (F709).
   'names',
+  // agentByo.machine.moveHarnessDiffers names the harness stored for an agent
+  // and the one it listens with ("Codex", "Claude Code"), not counts (F706).
+  'stored', 'listening',
 ];
 
 // The exception runs the safe way: a name that is usually opaque and is a number

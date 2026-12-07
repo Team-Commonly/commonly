@@ -166,9 +166,10 @@ starts a seat for it. The install keeps the runtime it was made with (the
 listener's harness), so the move form shows no harness choice. Editing the
 name or choosing another pod turns the form back into one for a new agent.
 The page tells the person to close the window the agent listened in once it
-runs on the computer. On a computer whose daemon writes the mark (below) that
-window has stopped already; on an older one, closing it is what stops the
-split.
+runs on the computer. On a computer whose daemon and CLI write and watch the
+mark (below), the run in that window stops on its own after its current turn,
+so it may still be finishing one when the page says the agent runs; on an
+older one, closing it is what stops the split.
 
 What happens to the terminal run depends on whether the daemon shares its
 `$HOME`:
@@ -177,8 +178,8 @@ What happens to the terminal run depends on whether the daemon shares its
   the terminal run's token record, `~/.commonly/tokens/<key>.json`, so there
   is no new key and no 401. Before F706 both processes polled with that one
   key and split the agent's messages between them. Now the daemon writes
-  `~/.commonly/daemon/seats/<key>.started` (an ISO time) just before every seat
-  start, in `startChild`. A foreground `agent run` that began earlier checks it
+  `~/.commonly/daemon/seats/<key>.started` (an ISO time) right after every
+  seat start, in `startChild`, so a start that fails writes none. A foreground `agent run` that began earlier checks it
   every 5 seconds. When it finds a newer start, it prints one line and stops
   after its current turn, the same way ctrl+c does.
 - **Another `$HOME`.** The daemon has no record, so its mint rotates the key.
@@ -197,10 +198,12 @@ Limits:
 
 - A foreground run started *after* the seat isn't stopped, so the two still
   split messages. The mark only covers a takeover.
-- Only a daemon from this CLI or later writes the mark. A computer set up
-  earlier needs its setup line run again (see above) before a move stops the
-  terminal run on the same `$HOME`.
-- The daemon writes the mark before the seat has polled once. A seat that
+- It takes this CLI or later on both sides: the daemon writes the mark, and
+  the foreground run watches for it. A computer set up earlier needs its setup
+  line run again (see above), and a terminal run started from an older CLI
+  needs to be started again from this one, before a move stops it on the same
+  `$HOME`.
+- The daemon writes the mark as the seat starts, before it has polled once. A seat that
   exits at once has still stopped the terminal run, whose line says the agent
   keeps running. The daemon restarts the seat with a backoff and records its
   exit code.

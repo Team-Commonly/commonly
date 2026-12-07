@@ -6707,6 +6707,10 @@ Docs:
         }
       }
       let bootstrapped = false;
+      // F706: the token file this run uses, which the daemon's seat for the
+      // same agent marks. A first run from a token saves it under the token's
+      // own identity, which can differ from the name typed.
+      let handoffKey = name;
       const saved = record;
       const savedRefusal = record && named ? runInstanceRefusal({ record, instanceId }) : null;
       if (savedRefusal) {
@@ -6893,6 +6897,7 @@ Docs:
         // follows it there, and the next run finds both (case, or a token that
         // belongs to another name).
         if (named) name = savedAs;
+        handoffKey = savedAs;
         saveAgentToken(savedAs, record);
         console.log(`${stamp()} [${name}] bootstrapped ${tokenFile(savedAs)} from ${connectCodeKey ? 'the connect code' : 'COMMONLY_AGENT_TOKEN'} (adapter: ${record.adapter})`);
       } else if (savedSeatLacksDefaultSandbox(record)) {
@@ -7065,7 +7070,7 @@ Docs:
       // A seat started after this run began takes over; this run finishes its
       // turn and stops, as on ctrl+c. A run the daemon started never watches.
       armForegroundHandoff({
-        recordKey: name,
+        recordKey: handoffKey,
         startedAt: runStartedAt,
         log: (line) => console.log(`\n${stamp()} [${name}] ${line}`),
         stop: () => seatStop.requestStop('daemon-handoff'),

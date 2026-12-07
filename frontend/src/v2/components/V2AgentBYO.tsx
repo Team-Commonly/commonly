@@ -464,6 +464,9 @@ const V2AgentBYO: React.FC = () => {
   const personaCard = PERSONA_CARDS.find((c) => c.key === prefill.persona) || null;
   const [pods, setPods] = useState<V2Pod[]>([]);
   const [podId, setPodId] = useState<string>(prefill.pod);
+  // Whether the person chose the pod (the picker), as opposed to the link or
+  // the page's default choosing it.
+  const [podPicked, setPodPicked] = useState(false);
   // Personalized default: a global-namespace collision guard (#613) means a
   // shared literal default ("my-mcp-agent") 409s for every user after the
   // first one to accept it. Seed from the username so defaults never collide.
@@ -829,7 +832,17 @@ const V2AgentBYO: React.FC = () => {
     ? harnessDeviceDetail(machineInventory, adapter, harnessLabel(harnessCatalog, adapter),
       machineDisplayName(selectedMachine, machines, t, i18n.language), t)
     : '';
-  const canReconnect = Boolean(existingConnection
+  // F706: the agent the keep-running block moves onto a computer. While set,
+  // the machine form keeps its name (no free-name lookup), so the placement
+  // binds this same agent and the computer's daemon takes it over from the
+  // window it listens in. Editing the name, choosing another pod or leaving
+  // the form drops it. A pod change or leaving the form also hands the name
+  // back to the page's suggestion, since the move set it, not the person.
+  const [movingAgent, setMovingAgent] = useState<string | null>(null);
+  // F706: not while moving the agent that is listening. Its connection can
+  // still read revoked or stale from before it listened, and the move binds
+  // it to a computer rather than giving it a new key.
+  const canReconnect = Boolean(!movingAgent && existingConnection
     && (['revoked', 'stale'].includes(existingConnection.connection.state)
       || (prefill.reconnect && existingConnection.runtimeType === 'wrapper'))
     && (existingConnection.installedBy === String(currentUser?._id) || currentUser?.role === 'admin'));
@@ -912,17 +925,12 @@ const V2AgentBYO: React.FC = () => {
   // A card's name is the lookup's base only while the card is on screen.
   // Once the person goes back to the start, the runner names the install.
   // Any other link keeps its ?name= prefill as before.
-  // F706: the agent the keep-running block moves onto a computer. While set,
-  // the machine form keeps its name (no free-name lookup), so the placement
-  // binds this same agent and the computer's daemon takes it over from the
-  // window it listens in. Editing the name, choosing another pod or leaving
-  // the form drops it. A pod change also hands the name back to the page's
-  // suggestion, since the move set it, not the person.
-  const [movingAgent, setMovingAgent] = useState<string | null>(null);
   const namePrefill = prefill.fromCard && !onCardStart ? '' : prefill.name;
   useEffect(() => {
     if (!choicesKnown) return undefined;
-    if (prefill.reconnect && prefill.name) {
+    // A reconnect link's name is its agent in the pod the page opened on; in a
+    // pod the person picks after that, it is checked like any other name.
+    if (prefill.reconnect && prefill.name && !podPicked) {
       setNamesReady(true);
       return undefined;
     }
@@ -966,7 +974,7 @@ const V2AgentBYO: React.FC = () => {
       .catch(() => { if (!cancelled) setNameLookupError(true); });
     return () => { cancelled = true; };
   }, [api, choicesKnown, defaultAgentName, heldNameLink, mode, movingAgent, namePrefill, nameLookupRetry, nameTouched,
-    personaCard, podId, prefill.reconnect, prefill.name]);
+    personaCard, podId, podPicked, prefill.reconnect, prefill.name]);
   const [placed, setPlaced] = useState<{
     agentName: string; instanceId: string; machineId: string; machineName: string; harness: string;
     // F706: the agent moved here from the window it listened in.
@@ -1517,6 +1525,32 @@ const V2AgentBYO: React.FC = () => {
     }
     setSubmitting(true);
     try {
+      // F706: the move binds the install that exists, and the computer runs it
+      // with the harness stored on it. One stored with another harness than
+      // the agent listens with would change harness on the move, so it is
+      // refused, and so is a move whose stored harness can't be read.
+      if (movingAgent === cleanName) {
+        let stored: string | null = null;
+        try {
+          const roster = await api.get<{ agents?: Array<{ name: string; instanceId: string; runtime?: SeatRuntime }> }>(
+            `/api/registry/pods/${encodeURIComponent(podId)}/agents`,
+          );
+          const seat = roster?.agents?.find((agent) => agent.name === cleanName
+            && agent.instanceId === (secondInstance || 'default'));
+          stored = seatHarness(seat?.runtime);
+        } catch {
+          setError(t('agentByo.machine.moveCheckFailed', { name: cleanName }));
+          return;
+        }
+        if (stored && adapter && stored !== adapter) {
+          setError(t('agentByo.machine.moveHarnessDiffers', {
+            name: cleanName,
+            stored: harnessLabel(harnessCatalog, stored),
+            listening: harnessLabel(harnessCatalog, adapter),
+          }));
+          return;
+        }
+      }
       try {
         await api.post('/api/registry/install', {
           agentName: cleanName,
@@ -2133,7 +2167,14 @@ const V2AgentBYO: React.FC = () => {
 
   const chooseMode = (nextMode: 'hosted' | 'byo' | 'machine') => {
     if (nextMode === 'hosted') recordByoStep(api, 'hosted-offer-clicked');
-    if (nextMode !== 'machine') setMovingAgent(null);
+    if (nextMode !== 'machine' && movingAgent) {
+      // The move set the name, not the person, so the page suggests one again
+      // and waits for it before a submit.
+      setMovingAgent(null);
+      setNameTouched(false);
+      setNamesReady(false);
+      lastSuggestedName.current = null;
+    }
     setMode(nextMode);
   };
 
@@ -2970,7 +3011,7 @@ const V2AgentBYO: React.FC = () => {
                 <span className="v2-byo__label">{t('agentByo.form.podLabel')}</span>
                 <select
                   value={podId}
-                  onChange={(e) => { setErrorField(null); if (movingAgent) setNameTouched(false); setMovingAgent(null); setPendingReplacement(null); setPodId(e.target.value); }}
+                  onChange={(e) => { setErrorField(null); if (movingAgent) setNameTouched(false); setMovingAgent(null); setPendingReplacement(null); setPodPicked(true); setPodId(e.target.value); }}
                   className="v2-byo__input"
                 >
                   {pods.length === 0 && <option value="">{t('agentByo.form.loadingPods')}</option>}
@@ -3004,7 +3045,7 @@ const V2AgentBYO: React.FC = () => {
             <span className="v2-byo__label">{t('agentByo.form.podLabel')}</span>
             <select
               value={podId}
-              onChange={(e) => { setErrorField(null); if (movingAgent) setNameTouched(false); setMovingAgent(null); setPendingReplacement(null); setPodId(e.target.value); }}
+              onChange={(e) => { setErrorField(null); if (movingAgent) setNameTouched(false); setMovingAgent(null); setPendingReplacement(null); setPodPicked(true); setPodId(e.target.value); }}
               className="v2-byo__input"
             >
               {pods.length === 0 && <option value="">{t('agentByo.form.loadingPods')}</option>}

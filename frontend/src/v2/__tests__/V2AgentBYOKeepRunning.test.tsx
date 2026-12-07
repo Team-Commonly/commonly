@@ -383,8 +383,12 @@ describe('Keep an agent running on this computer', () => {
     jest.useFakeTimers();
     setUserAgent(MAC);
     const listOk = axios.get.getMockImplementation();
+    // A real pod id: the page keeps only hex from a link's ?pod=.
     axios.get.mockImplementation((url) => {
-      if (url === '/api/registry/pods/p1/agents') {
+      if (url === '/api/pods') {
+        return Promise.resolve({ data: [{ _id: 'a1', name: 'Workspace', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } }] });
+      }
+      if (url === '/api/registry/pods/a1/agents') {
         return Promise.resolve({ data: { agents: [{ name: 'sam-claude', instanceId: 'default', installedBy: 'u1',
           runtime: { runtimeType: 'webhook' }, connection: { state: 'revoked', lastSeenAt: null } }] } });
       }
@@ -395,7 +399,7 @@ describe('Keep an agent running on this computer', () => {
       return listOk(url);
     });
     axios.post.mockResolvedValue({ data: { token: 'cm_agent_test_token' } });
-    const path = '/v2/agents/byo?pod=p1&name=sam-claude&reconnect=1';
+    const path = '/v2/agents/byo?pod=a1&name=sam-claude&reconnect=1';
     window.history.pushState({}, '', path);
     try {
       render(
@@ -418,9 +422,60 @@ describe('Keep an agent running on this computer', () => {
       const lookups = axios.get.mock.calls.slice(asked).map(([url]) => url)
         .filter((url) => url.startsWith('/api/registry/agents/next-free-name?'));
       expect(lookups).toEqual([]);
+      // The connection the link came for still reads revoked, but the agent is
+      // listening: the button places it on the computer, it doesn't re-key it.
+      axios.post.mockReset();
+      axios.post.mockImplementation((url) => (url === '/api/registry/install'
+        ? Promise.reject({ response: { data: { error: 'Agent sam-claude is already installed in this pod' } } })
+        : Promise.resolve({ data: {} })));
+      await act(async () => { jest.advanceTimersByTime(500); });
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
+      await act(async () => { fireEvent.click(screen.getByText('Add to this computer')); });
+      await act(async () => { await Promise.resolve(); });
+      const posted = axios.post.mock.calls.map(([url]) => url);
+      expect(posted).toContain('/api/agent-binding/request');
+      expect(posted.filter((url) => /runtime-tokens/.test(url))).toEqual([]);
     } finally {
       window.history.pushState({}, '', '/');
       axios.post.mockReset();
+    }
+  });
+
+  // A reconnect link's name is the link's agent in the link's pod. In another
+  // pod it is checked like any name (CodeRabbit on #4472).
+  test('on a reconnect link, choosing another pod checks the name there', async () => {
+    const listOk = axios.get.getMockImplementation();
+    axios.get.mockImplementation((url) => {
+      if (url === '/api/pods') {
+        return Promise.resolve({ data: [
+          { _id: 'a1', name: 'Workspace', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } },
+          { _id: 'b2', name: 'Launch', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } },
+        ] });
+      }
+      if (url.startsWith('/api/registry/agents/next-free-name?')) {
+        return Promise.resolve({ data: { name: `${new URLSearchParams(url.split('?')[1]).get('base')}-2` } });
+      }
+      return listOk(url);
+    });
+    const path = '/v2/agents/byo?pod=a1&name=sam-claude&reconnect=1';
+    window.history.pushState({}, '', path);
+    try {
+      render(
+        <AuthContext.Provider value={authValue}>
+          <MemoryRouter initialEntries={[path]}><V2AgentBYO /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      fireEvent.click(await screen.findByTestId('byo-mode-byo'));
+      await waitFor(() => expect(screen.getByPlaceholderText('my-mcp-agent')).toHaveValue('sam-claude'));
+      const asked = axios.get.mock.calls.length;
+      const podPicker = screen.getAllByRole('combobox').find((el) => (el as HTMLSelectElement).value === 'a1');
+      await act(async () => { fireEvent.change(podPicker, { target: { value: 'b2' } }); });
+      await waitFor(() => expect(axios.get.mock.calls.slice(asked)
+        .some(([url]) => url.startsWith('/api/registry/agents/next-free-name?base=sam-claude'))).toBe(true));
+      await waitFor(() => expect(screen.getByPlaceholderText('my-mcp-agent')).toHaveValue('sam-claude-2'));
+    } finally {
+      window.history.pushState({}, '', '/');
     }
   });
 
@@ -509,6 +564,57 @@ describe('Keep an agent running on this computer', () => {
       expect(screen.getByTestId('byo-adapter-select')).toBeInTheDocument();
       // The name was the move's, so the page suggests a free one again.
       expect(screen.getByPlaceholderText('my-mcp-agent')).toHaveValue('sam-claude-2');
+    });
+
+    // CodeRabbit on #4472: leaving the computer form and coming back must not
+    // keep the moved agent's name as if the person had typed it.
+    test('leaving the form and coming back makes it a new agent with a free name', async () => {
+      const listOk = axios.get.getMockImplementation();
+      let installed = false;
+      axios.get.mockImplementation((url) => (installed && url.startsWith('/api/registry/agents/next-free-name?base=sam-claude')
+        ? Promise.resolve({ data: { name: 'sam-claude-2' } })
+        : listOk(url)));
+      await toMoveForm();
+      installed = true;
+      await act(async () => { fireEvent.click(screen.getByTestId('byo-mode-byo')); });
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { fireEvent.click(screen.getByTestId('byo-mode-machine')); });
+      await act(async () => { jest.advanceTimersByTime(500); });
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.queryByTestId('byo-machine-moving')).toBeNull();
+      await waitFor(() => expect(screen.getByPlaceholderText('my-mcp-agent')).toHaveValue('sam-claude-2'));
+    });
+
+    // The move binds the agent that is listening, so a harness stored for it
+    // that isn't the one it listens with is refused, not quietly kept.
+    test('an agent stored with another harness than it listens with is not moved', async () => {
+      const listOk = axios.get.getMockImplementation();
+      axios.get.mockImplementation((url) => (url === '/api/registry/pods/p1/agents'
+        ? Promise.resolve({ data: { agents: [{ name: 'sam-claude', instanceId: 'default', installedBy: 'u1',
+          runtime: { runtimeType: 'wrapper', adapter: 'codex' }, connection: { state: 'connected', lastSeenAt: null } }] } })
+        : listOk(url)));
+      await toMoveForm();
+      axios.post.mockClear();
+      await act(async () => { fireEvent.click(screen.getByText('Add to this computer')); });
+      await act(async () => { await Promise.resolve(); });
+      expect(await screen.findByText(/sam-claude is set up to run with Codex, but the window it listens in runs it with Claude Code/))
+        .toBeInTheDocument();
+      expect(axios.post.mock.calls.map(([url]) => url)).toEqual([]);
+    });
+
+    test('a move whose stored harness can\'t be read is not made', async () => {
+      const listOk = axios.get.getMockImplementation();
+      let failRoster = false;
+      axios.get.mockImplementation((url) => (failRoster && url === '/api/registry/pods/p1/agents'
+        ? Promise.reject(new Error('Network Error'))
+        : listOk(url)));
+      await toMoveForm();
+      failRoster = true;
+      axios.post.mockClear();
+      await act(async () => { fireEvent.click(screen.getByText('Add to this computer')); });
+      await act(async () => { await Promise.resolve(); });
+      expect(await screen.findByText(/Couldn't check how sam-claude is set up, so it wasn't moved/)).toBeInTheDocument();
+      expect(axios.post.mock.calls.map(([url]) => url)).toEqual([]);
     });
 
     test('editing the name makes it a new agent again: the move note goes and the harness choice is back', async () => {

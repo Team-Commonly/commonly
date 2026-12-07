@@ -231,13 +231,15 @@ export const createDaemonSupervisor = ({
     }
     recentStarts.push(at);
     const key = seat.recordKey || seat.agentName;
-    // A mark that can't be written never keeps the seat from starting.
+    seat.child = spawnChild(key);
+    // F706: marked once the seat has started, so a start that throws never
+    // stops a terminal run of this agent with nothing serving it. A mark that
+    // can't be written never keeps the seat from running.
     try {
       markStarted(key);
     } catch (error) {
       log(`[${key}] could not mark the seat's start: ${error.message}`);
     }
-    seat.child = spawnChild(key);
     seat.state = 'running';
     seat.pid = Number.isInteger(seat.child?.pid) ? seat.child.pid : null;
     seat.lastTurnAt = new Date().toISOString();

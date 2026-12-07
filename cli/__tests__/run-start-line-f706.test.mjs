@@ -141,6 +141,37 @@ describe('the hand-off to the daemon', () => {
     expect(stopRequests).toEqual(['daemon-handoff']);
   });
 
+  // A first run from a token: the record is saved under the token's own
+  // identity, which is the key the daemon's seat marks (CodeRabbit on #4472).
+  test('a first run from a token watches the identity it saved, not the name it was typed as', async () => {
+    stopRequests.length = 0;
+    process.env.COMMONLY_AGENT_TOKEN = 'cm_agent_boot';
+    const savedUrl = process.env.COMMONLY_API_URL;
+    process.env.COMMONLY_API_URL = 'https://api.commonly.me';
+    createClientMock.mockImplementation(() => ({
+      get: jest.fn((url) => (url === '/api/agents/runtime/installations'
+        ? Promise.resolve({
+          agentName: 'byo-boot',
+          installations: [{ type: 'installation', status: 'active', podId: 'pod-1', instanceId: 'default' }],
+        })
+        : new Promise(() => {}))),
+      post: jest.fn(async () => ({})),
+    }));
+    try {
+      const program = new Command();
+      program.exitOverride();
+      registerAgent(program);
+      await program.parseAsync(['agent', 'run', 'someone-else', '--adapter', 'claude'], { from: 'user' });
+      expect(output()).toContain("token belongs to 'byo-boot'");
+      markSeatStarted('byo-boot', { home: homeTmpDir, now: Date.now() + 1 });
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(stopRequests).toEqual(['daemon-handoff']);
+    } finally {
+      if (savedUrl === undefined) delete process.env.COMMONLY_API_URL;
+      else process.env.COMMONLY_API_URL = savedUrl;
+    }
+  });
+
   test('a seat the daemon started never stops for its own mark', async () => {
     process.env.COMMONLY_MANAGED_RUNNER = '1';
     await run();

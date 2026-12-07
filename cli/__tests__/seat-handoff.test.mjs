@@ -80,7 +80,7 @@ test('a stopped watch never calls back', () => {
 
 // A seat with a saved record and nothing else to check, as the supervisor
 // tests set one up. Every side effect is injected.
-const supervisorFor = ({ markStarted, log = () => {}, timers = [] }) => {
+const supervisorFor = ({ markStarted, log = () => {}, timers = [], spawnThrows = false }) => {
   const children = [];
   const order = [];
   const supervisor = createDaemonSupervisor({
@@ -92,6 +92,7 @@ const supervisorFor = ({ markStarted, log = () => {}, timers = [] }) => {
       post: jest.fn(),
     },
     spawnChild: jest.fn((key) => {
+      if (spawnThrows) throw new Error('seat log could not open');
       order.push(`spawn ${key}`);
       const child = new EventEmitter();
       child.kill = jest.fn();
@@ -110,14 +111,22 @@ const supervisorFor = ({ markStarted, log = () => {}, timers = [] }) => {
 };
 
 describe('the daemon marks each seat start', () => {
-  test('the mark is written before the seat starts, and again when it starts after an exit', async () => {
+  test('the mark is written once the seat has started, and again when it starts after an exit', async () => {
     const timers = [];
     const { supervisor, children, order } = supervisorFor({ markStarted: () => {}, timers });
     await supervisor.tick();
-    expect(order).toEqual(['mark scout', 'spawn scout']);
+    expect(order).toEqual(['spawn scout', 'mark scout']);
     children[0].emit('exit', 1);
     timers.at(-1).fn();
-    expect(order).toEqual(['mark scout', 'spawn scout', 'mark scout', 'spawn scout']);
+    expect(order).toEqual(['spawn scout', 'mark scout', 'spawn scout', 'mark scout']);
+  });
+
+  // A start that fails leaves nothing serving the agent, so it must not stop
+  // the terminal run that still is (CodeRabbit on #4472).
+  test('a seat that fails to start writes no mark', async () => {
+    const { supervisor, order } = supervisorFor({ markStarted: () => {}, spawnThrows: true });
+    await supervisor.tick().catch(() => {});
+    expect(order).toEqual([]);
   });
 
   test("a mark that can't be written is logged and the seat starts anyway", async () => {
@@ -183,7 +192,10 @@ describe('agent run arms the watch only in the foreground', () => {
 
   test('the lines say the agent keeps running and promise nothing about a restart', () => {
     expect(takenByDaemonLine()).toMatch(/keeps running/);
-    expect(takenByDaemonLine()).toMatch(/close this window/);
+    // A turn may still be running when the line prints, so the window waits
+    // for the run to exit (CodeRabbit on #4472).
+    expect(takenByDaemonLine()).toMatch(/stops after its current turn/);
+    expect(takenByDaemonLine()).toMatch(/Close this window once this run has exited/);
     expect(DAEMON_SEAT_LINE).toMatch(/keeps running without a terminal/);
     for (const line of [takenByDaemonLine(), DAEMON_SEAT_LINE]) {
       expect(line).not.toMatch(/reboot|restart|log ?in|stops when the terminal closes/i);
