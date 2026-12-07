@@ -21,6 +21,7 @@ import { useV2Api } from '../hooks/useV2Api';
 import { getSignedAttachmentUrl } from '../../utils/signedAttachmentUrl';
 import { messageImageUrl } from '../utils/messageImageUrl';
 import { kernelLineText } from '../utils/kernelLineText';
+import { bareLinkPattern, trimBareLink } from '../utils/bareLinks';
 import { ShellGlyph } from '../icons/glyphs';
 
 import CardRenderBoundary from '../cards/CardRenderBoundary';
@@ -231,25 +232,25 @@ export const prUrlsToRefLinks = (text: string): string => {
 };
 
 const LINK_DEST_ENCODE: Record<string, string> = { '(': '%28', ')': '%29', '[': '%5B', ']': '%5D', '\\': '%5C' };
+// A link already written in markdown (`[text](url)`, an image too) keeps its own
+// text and destination: a bare host inside its text must not start a second
+// link there (F733).
+const MARKDOWN_LINK_RE = /!?\[[^\]\n]*\]\([^)\n]*\)/g;
+// What counts as a bare link, and where it opens: utils/bareLinks.ts (F733),
+// which also links `github.com/...` and `www.` hosts written without a scheme.
 export const linkifyBareUrls = (text: string): string => {
   const { masked, restore } = maskCode(text);
-  return restore(masked.replace(
-    /(?<![(<[])https?:\/\/[^\s<>"\u0000]+/g,
-    (raw) => {
-      let url = raw;
-      for (;;) {
-        const before = url;
-        url = url.replace(/[.,!?;:]+$/, '');
-        if (url.endsWith(')') && (url.match(/\(/g) || []).length < (url.match(/\)/g) || []).length) {
-          url = url.slice(0, -1);
-        }
-        if (url === before) break;
-      }
-      const label = url.replace(/[\\[\]]/g, '\\$&');
-      const dest = url.replace(/[()[\]\\]/g, (c) => LINK_DEST_ENCODE[c]);
-      return `[${label}](${dest})${raw.slice(url.length)}`;
-    },
-  ));
+  const written: string[] = [];
+  // U+0001 marks a kept link, so a stray one in the text is dropped first.
+  const unlinked = masked.replace(/\u0001/g, '')
+    .replace(MARKDOWN_LINK_RE, (link) => { written.push(link); return `\u0001${written.length - 1}\u0001`; });
+  const linked = unlinked.replace(bareLinkPattern({ markdown: true }), (raw) => {
+    const { url, rest, href } = trimBareLink(raw);
+    const label = url.replace(/[\\[\]]/g, '\\$&');
+    const dest = href.replace(/[()[\]\\]/g, (c) => LINK_DEST_ENCODE[c]);
+    return `[${label}](${dest})${rest}`;
+  });
+  return restore(linked.replace(/\u0001(\d+)\u0001/g, (_m, i) => written[Number(i)]));
 };
 
 const IMAGE_URL_RE = /^(?:https?:\/\/.+|\/api\/uploads\/[^\s]+)\.(png|jpe?g|gif|webp|svg)(\?.*)?$/i;

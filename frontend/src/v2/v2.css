@@ -4426,6 +4426,14 @@ body.modern-ui.v2-canvas {
   font: 400 14px/20px var(--v2-font);
 }
 
+/* F733: a bare link in plain text (V2LinkifiedText), styled as a chat
+   message's link. Prefixed to beat `.v2-root a { color: inherit }`. */
+.v2-root a.v2-inline-link {
+  color: var(--v2-accent-text);
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+
 .v2-decision-card__option-recommended {
   color: var(--v2-text-muted);
   font: 500 11px/14px var(--v2-font-mono);

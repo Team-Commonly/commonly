@@ -112,6 +112,39 @@ describe('a URL inside code stays as written, because people copy it', () => {
   });
 });
 
+// F733: agents write PR and release references without a scheme.
+describe('a link written without a scheme', () => {
+  it('a bare github.com reference links over https, and its parens and period stay outside', () => {
+    expect(linksFor('It touches the sandbox (github.com/Team-Commonly/commonly/pull/4349).')).toEqual([
+      { text: 'github.com/Team-Commonly/commonly/pull/4349', href: 'https://github.com/Team-Commonly/commonly/pull/4349' },
+    ]);
+  });
+
+  it('a www. host links; a file name or a subdomain of github.com does not', () => {
+    expect(linksFor('see www.example.com/docs, notes.md and api.github.com/x')).toEqual([
+      { text: 'www.example.com/docs', href: 'https://www.example.com/docs' },
+    ]);
+  });
+
+  it('a markdown link keeps its own text and destination, even with a bare host inside its text', () => {
+    expect(linksFor('[see github.com/o/r](https://github.com/o/r/pull/1) and ![github.com/x](https://a.example/i.png)')).toEqual([
+      { text: 'see github.com/o/r', href: 'https://github.com/o/r/pull/1' },
+    ]);
+  });
+
+  it('inside code it stays as written', () => {
+    const { code, links } = rendered(linkifyBareUrls('run `git clone github.com/o/r` then read github.com/o/r'));
+    expect(code).toEqual(['git clone github.com/o/r']);
+    expect(links).toEqual(['https://github.com/o/r']);
+  });
+
+  it('a stray placeholder character in the text does not swallow a link', () => {
+    expect(linksFor('\u00010\u0001 and github.com/o/r')).toEqual([
+      { text: 'github.com/o/r', href: 'https://github.com/o/r' },
+    ]);
+  });
+});
+
 describe('the copy key on a code block', () => {
   const renderMessage = (content) => render(
     <RealReactMarkdown components={messageMarkdownComponents}>{linkifyBareUrls(content)}</RealReactMarkdown>,
