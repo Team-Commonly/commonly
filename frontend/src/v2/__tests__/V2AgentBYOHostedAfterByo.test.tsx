@@ -379,6 +379,23 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
     expect(nameInput()).toHaveValue('my-helper');
   });
 
+  test('a typed name that spells the link\'s name is the person\'s too, and a later lookup leaves it', async () => {
+    mockGet({ podList: [...pods, { _id: 'p2', name: 'Other', type: 'chat' }] });
+    mockPost();
+    renderAt(CONNECT_LINK);
+    await waitFor(() => expect(nameInput()).toHaveValue('sam-claude'));
+    fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
+    await waitFor(() => expect(nameInput()).toHaveValue('sam-agent'));
+    fireEvent.change(nameInput(), { target: { value: 'sam-claude' } });
+    const lookups = () => axios.get.mock.calls.filter(([u]) => u.startsWith('/api/registry/agents/next-free-name?')).length;
+    const before = lookups();
+    const podSelect = [...document.querySelectorAll('select')].find((s) => s.querySelector('option[value="p2"]'));
+    fireEvent.change(podSelect, { target: { value: 'p2' } });
+    await waitFor(() => expect(lookups()).toBeGreaterThan(before));
+    await waitFor(() => expect(runButton()).toBeEnabled());
+    expect(nameInput()).toHaveValue('sam-claude');
+  });
+
   test('a name typed in hosted mode survives a later lookup (a pod change) and the way back', async () => {
     mockGet({ podList: [...pods, { _id: 'p2', name: 'Other', type: 'chat' }] });
     mockPost();

@@ -744,6 +744,9 @@ const V2AgentBYO: React.FC = () => {
   // a link: the page's default name is the one their first agent took, and it
   // must not hide the notice.
   const lastSuggestedName = useRef<string | null>(null);
+  // What the person last typed in the name field. A typed name is theirs even
+  // when it spells the link's name, which the page may otherwise replace.
+  const typedName = useRef<string | null>(null);
   const heldNameLink = Boolean(hosting?.held) && !personaCard && hosting?.held?.instanceId === 'default'
     && prefill.name === hosting.held.agentName;
   const hostedHeld = hosting?.configured && hosting.held
@@ -963,7 +966,8 @@ const V2AgentBYO: React.FC = () => {
         // an answer that matches a typed name is still the person's, so the
         // way back on a connect link never takes it.
         const current = nameRef.current;
-        if (!nameTouched || current === namePrefill || current === lastSuggestedName.current) {
+        if (!nameTouched || (current === namePrefill && current !== typedName.current)
+          || current === lastSuggestedName.current) {
           lastSuggestedName.current = result.name;
           setName(result.name);
         }
@@ -2980,7 +2984,7 @@ const V2AgentBYO: React.FC = () => {
                 <input
                   type="text"
                   value={name}
-                  onChange={(e) => { setErrorField(null); setNameTouched(true); setPendingReplacement(null); lastSuggestedName.current = null; setName(e.target.value); }}
+                  onChange={(e) => { setErrorField(null); setNameTouched(true); setPendingReplacement(null); lastSuggestedName.current = null; typedName.current = e.target.value; setName(e.target.value); }}
                   placeholder={DEFAULT_AGENT_NAME}
                   className="v2-byo__input"
                 />
@@ -3014,7 +3018,7 @@ const V2AgentBYO: React.FC = () => {
             <input
               type="text"
               value={name}
-              onChange={(e) => { setErrorField(null); setNameTouched(true); setPendingReplacement(null); lastSuggestedName.current = null; setName(e.target.value); }}
+              onChange={(e) => { setErrorField(null); setNameTouched(true); setPendingReplacement(null); lastSuggestedName.current = null; typedName.current = e.target.value; setName(e.target.value); }}
               placeholder={DEFAULT_AGENT_NAME}
               className="v2-byo__input"
             />
