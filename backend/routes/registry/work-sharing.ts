@@ -65,6 +65,8 @@ type ConsentRow = {
   _id?: unknown; installGeneration?: number; workSharingRevision?: number; workSharing?: { mode?: string };
 };
 const VERSION = /^\d{1,15}\.\d{1,15}(\.[a-f0-9]{24})?$/;
+// How much each mode shows: a save without a version may only lower it.
+const WIDTH: Record<string, number> = { off: 0, branch: 1, files: 2 };
 const versionOf = (row: ConsentRow) => (
   `${Number(row.installGeneration) || 0}.${Number(row.workSharingRevision) || 0}.${String(row._id)}`
 );
@@ -164,6 +166,16 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     // Off is always allowed, so consent can be withdrawn from a pod that has
     // since gone public; turning it on needs a pod that carries work.
     if (mode !== 'off' && !podCarriesWork(pod)) return res.status(409).json({ code: 'work_sharing_pod_not_private' });
+    // A save with no version can't be told apart from one sent before the
+    // newest choice and delayed on the way, so it may narrow sharing or turn
+    // it off, never widen it: a late one can't undo a newer Off. Widening
+    // sends the version the list gave, as every list from this server does.
+    // Checked against the consent the write is fenced on (its grant), and
+    // again on each retry, since every change of mode is a new grant.
+    const widens = (stored: { mode?: string } | undefined) => (
+      expectedVersion === undefined && WIDTH[mode] > (WIDTH[stored?.mode || 'off'] ?? 0)
+    );
+    if (widens(installation.workSharing)) return changed(installation);
 
     // Only onto the install this request checked: an uninstall moves the
     // generation, and so does a return from uninstalled, which keeps the _id
@@ -238,6 +250,7 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
           .lean() as (ConsentRow & { workSharing?: { mode?: string; grantId?: unknown } }) | null;
         if (!again) break;
         if (expectedVersion !== undefined && versionOf(again) !== expectedVersion) { movedTo = again; break; }
+        if (widens(again.workSharing)) { movedTo = again; break; }
         read = again.workSharing;
       }
       const standing = read?.grantId || null;

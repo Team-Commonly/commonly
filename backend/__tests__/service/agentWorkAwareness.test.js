@@ -95,9 +95,17 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
   });
 
   const as = (user) => ({ 'x-test-user': String(user._id) });
-  const share = (user, seat, pod, mode) => request(app)
-    .put(`/api/registry/agents/${seat.name}/work-sharing/pods/${pod._id}`).set(as(user)).send({ mode });
   const sharing = (user, seat) => request(app).get(`/api/registry/agents/${seat.name}/work-sharing`).set(as(user));
+  // As the page saves: with the version its list gave, when the list has the
+  // pod. A save without one may only narrow (sendUnversioned below).
+  const sendUnversioned = (user, seat, pod, mode) => request(app)
+    .put(`/api/registry/agents/${seat.name}/work-sharing/pods/${pod._id}`).set(as(user)).send({ mode });
+  const share = async (user, seat, pod, mode) => {
+    const listed = await sharing(user, seat);
+    const expectedVersion = (listed.body?.pods || []).find((row) => row.podId === String(pod._id))?.version;
+    return request(app).put(`/api/registry/agents/${seat.name}/work-sharing/pods/${pod._id}`).set(as(user))
+      .send({ mode, ...(expectedVersion ? { expectedVersion } : {}) });
+  };
   const report = (seat, pod, work) => request(app)
     .post('/api/agents/runtime/observation').set('Authorization', `Bearer ${seat.daemon}`)
     .send({ agentName: seat.name, instanceId: 'default', event: 'work', podId: String(pod._id), work });
@@ -463,9 +471,12 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
     // Two of the same request at once: the second lands right after the
     // first read the consent. The first's write misses, reads the consent
     // again and keeps the grant the second wrote, and nothing it cleans up
-    // reaches the report made under that grant.
+    // reaches the report made under that grant. Both are sent without a
+    // version, which only a narrowing may be: one with a version would be
+    // refused by its revision fence before reaching the grant's.
     test('the same mode sent twice at once keeps one grant and the report made under it', async () => {
       const { alice, bob, claude, pod } = await team();
+      expect((await share(alice, claude, pod, 'files')).status).toBe(200);
       const realRead = AgentInstallation.findOne.bind(AgentInstallation);
       let held = false;
       let first;
@@ -476,7 +487,7 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
         const exec = query.exec.bind(query);
         query.exec = async (...args) => {
           const read = await exec(...args);
-          expect((await share(alice, claude, pod, 'files')).status).toBe(200);
+          expect((await sendUnversioned(alice, claude, pod, 'branch')).status).toBe(200);
           first = (await realRead({ podId: pod._id }).lean()).workSharing.grantId;
           expect((await report(claude, pod, tree())).status).toBe(200);
           return read;
@@ -484,20 +495,22 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
         return query;
       });
       try {
-        expect((await share(alice, claude, pod, 'files')).status).toBe(200);
+        expect((await sendUnversioned(alice, claude, pod, 'branch')).status).toBe(200);
       } finally {
         jest.restoreAllMocks();
       }
       expect(held).toBe(true);
       const after = (await AgentInstallation.findOne({ podId: pod._id }).lean()).workSharing;
-      expect(after.mode).toBe('files');
+      expect(after.mode).toBe('branch');
       expect(String(after.grantId)).toBe(String(first));
-      expect((await workOf(bob, pod, claude)).paths).toEqual(['src/auth.ts', 'src/login.ts']);
+      expect((await workOf(bob, pod, claude)).branch).toBe('feature/login');
     });
 
     // A change reads the grant and takes its time; a keep of the same grant
     // lands first and stops before its cleanup; the change lands, a report
-    // is made under it, and only then does the keep's cleanup run.
+    // is made under it, and only then does the keep's cleanup run. Both go
+    // without a version (a narrowing and a keep), as with a version the
+    // change would be refused at its revision fence.
     test('a keep that lands inside a change never removes the change\'s report', async () => {
       const { alice, bob, claude, pod } = await team();
       await share(alice, claude, pod, 'files');
@@ -529,14 +542,14 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
         const exec = query.exec.bind(query);
         query.exec = async (...args) => {
           await new Promise((resolve) => { setTimeout(resolve, 5); });
-          keep = share(alice, claude, pod, 'files').then((res) => res);
+          keep = sendUnversioned(alice, claude, pod, 'files').then((res) => res);
           await atCleanup;
           return exec(...args);
         };
         return query;
       });
       try {
-        expect((await share(alice, claude, pod, 'branch')).status).toBe(200);
+        expect((await sendUnversioned(alice, claude, pod, 'branch')).status).toBe(200);
         expect((await report(claude, pod, tree(['src/change.ts'], { branch: 'feature/change' }))).status).toBe(200);
         releaseCleanup();
         expect((await keep).status).toBe(200);
@@ -1165,6 +1178,64 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect(await versionIn(alice, claude, pod)).toBe(legacy.body.version);
     });
 
+    // A save without a version can't be told from one sent before the newest
+    // choice and delayed on the way, so it may narrow or turn off, never widen.
+    test('a save without a version that lands after Off is refused, and Off stands', async () => {
+      const { alice, bob, claude, pod } = await team();
+      expect((await share(alice, claude, pod, 'branch')).status).toBe(200);
+      const off = await shareAt(alice, claude, pod, 'off', await versionIn(alice, claude, pod));
+      expect([off.status, off.body.mode]).toEqual([200, 'off']);
+      for (const mode of ['branch', 'files']) {
+        // eslint-disable-next-line no-await-in-loop
+        const late = await sendUnversioned(alice, claude, pod, mode);
+        expect([late.status, late.body.code, late.body.mode, late.body.version])
+          .toEqual([409, 'work_sharing_changed', 'off', off.body.version]);
+      }
+      expect(await modeOf(claude, pod)).toBe('off');
+      expect(await workSharingForReport(claude.name, 'default', String(pod._id))).toBeNull();
+      expect((await projectWorkSharing(alice._id)).size).toBe(0);
+      expect((await report(claude, pod, tree())).status).not.toBe(200);
+      expect(await workOf(bob, pod, claude)).toBeUndefined();
+      // Narrowing and Off still go without one.
+      expect((await share(alice, claude, pod, 'files')).status).toBe(200);
+      const narrowed = await sendUnversioned(alice, claude, pod, 'branch');
+      expect([narrowed.status, narrowed.body.mode]).toEqual([200, 'branch']);
+      expect((await sendUnversioned(alice, claude, pod, 'off')).status).toBe(200);
+      expect(await modeOf(claude, pod)).toBe('off');
+    });
+
+    // The same save, read before Off and written after it: its write is
+    // fenced on the grant it read, misses, reads Off and is refused.
+    test('a save without a version read before Off and written after it is refused, and Off stands', async () => {
+      const { alice, claude, pod } = await team();
+      expect((await share(alice, claude, pod, 'branch')).status).toBe(200);
+      const realWrite = AgentInstallation.findOneAndUpdate.bind(AgentInstallation);
+      let off = null;
+      let held = false;
+      jest.spyOn(AgentInstallation, 'findOneAndUpdate').mockImplementation((filter, ...rest) => {
+        const query = realWrite(filter, ...rest);
+        if (held || !filter || !('installGeneration' in filter)) return query;
+        held = true;
+        const exec = query.exec.bind(query);
+        query.exec = async (...args) => {
+          off = await shareAt(alice, claude, pod, 'off', await versionIn(alice, claude, pod));
+          return exec(...args);
+        };
+        return query;
+      });
+      let late;
+      try {
+        late = await sendUnversioned(alice, claude, pod, 'branch');
+      } finally {
+        jest.restoreAllMocks();
+      }
+      expect(held).toBe(true);
+      expect([off.status, off.body.mode]).toEqual([200, 'off']);
+      expect([late.status, late.body.code, late.body.mode]).toEqual([409, 'work_sharing_changed', 'off']);
+      expect(await modeOf(claude, pod)).toBe('off');
+      expect(await workSharingForReport(claude.name, 'default', String(pod._id))).toBeNull();
+    });
+
     test('a save that lands after a later Off is refused, and the withdrawal stands', async () => {
       const { alice, claude, pod } = await team();
       await share(alice, claude, pod, 'branch');
@@ -1465,8 +1536,10 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       version: '1.0.0', status: 'active', config: { runtime: { runtimeType: 'wrapper', adapter: 'codex' } },
     });
 
+    const before = await request(app).get('/api/registry/agents/claude/work-sharing?instanceId=quill').set(as(alice));
+    const expectedVersion = before.body.pods.find((row) => row.podId === String(pod._id))?.version;
     const res = await request(app).put(`/api/registry/agents/claude/work-sharing/pods/${pod._id}`)
-      .set(as(alice)).send({ mode: 'branch', instanceId: 'quill' });
+      .set(as(alice)).send({ mode: 'branch', instanceId: 'quill', expectedVersion });
     expect(res.status).toBe(200);
     const listed = await request(app).get('/api/registry/agents/claude/work-sharing?instanceId=quill').set(as(alice));
     expect(listed.body.pods).toEqual([expect.objectContaining({ podId: String(pod._id), mode: 'branch' })]);
