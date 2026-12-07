@@ -53,6 +53,7 @@ const { sweepAccountDeletions } = require('../../services/accountDeletionService
 const {
   usedOnlyBy, soloPodIdsOf, soloVerdict, deleteSoloPod, soloPodSettle, SoloPodChangedError, AGENT_ROOM_ONE_TO_ONE_SINCE,
 } = require('../../services/soloPodService');
+const soloPodService = require('../../services/soloPodService');
 const podDeletionService = require('../../services/podDeletionService');
 const routes = require('../../routes/users');
 const adminRoutes = require('../../routes/admin/users');
@@ -825,6 +826,26 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       const receipt = await AccountDeletion.findById(human._id).lean();
       expect(receipt.soloPodIds).toEqual([]);
       expect(receipt.soloPodsCheckAt?.getTime()).toBe(saved.getTime());
+    });
+
+    test('a pass where its waiting pod throws keeps the deadline it read', async () => {
+      const human = await person();
+      const scout = await agent();
+      await pod(human, [human, scout]);
+      await adminDelete(human);
+      const due = new Date(Date.now() - 60 * 1000);
+      await AccountDeletion.updateOne({ _id: human._id }, { $set: { soloPodsCheckAt: due } });
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const thrown = jest.spyOn(soloPodService, 'deleteSoloPod').mockRejectedValue(new Error('pod changed'));
+      try {
+        // The failed pod fails the round, which every later round retries.
+        await expect(sweepAccountDeletions()).rejects.toThrow('Account deletion cleanup failed');
+        expect(thrown).toHaveBeenCalled();
+      } finally {
+        jest.restoreAllMocks();
+      }
+
+      expect((await AccountDeletion.findById(human._id).lean()).soloPodsCheckAt?.getTime()).toBe(due.getTime());
     });
 
     test('a pass that ends with no pod waiting clears the deadline it read', async () => {
