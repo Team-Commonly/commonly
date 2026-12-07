@@ -261,7 +261,8 @@ row, the profile and the pod, so each step is fenced on its own:
   acked) are marked `expired` (F741), but only those made by the time the row
   was read, so a reinstall after that read keeps the events it brings. A poll
   lists only the pods its agent is installed in, so nothing else would drain
-  them. A `folding` digest row is left to its fold;
+  them. A `folding` digest row is left to its fold. The pod route's
+  no-installation branch expires what an older uninstall left the same way;
 - the profile carries `installationId` and `installGeneration`, stamped by
   every install that writes it, and the delete keeps it only when the same
   row wrote it at a newer generation than the uninstalled row's. A profile
@@ -282,6 +283,12 @@ brings the row back, and the 1:1 guard wouldn't let the agent in again. On the
 pod route the no-installation branch takes out what is left, but only the
 pod's creator or a global admin reaches it. An installer who is neither gets
 a 404.
+
+Bounds on the event cutoff (F741): it compares the cleanup's clock with the
+clock that stamped each event's `createdAt`, the same clock while one backend
+serves. And a mention that coalesces into a row made before the read (a
+reinstall and a mention landing within the cleanup's few milliseconds) is
+expired with that row.
 
 Bounds: a 1:1 DM pod refuses a new member, so in a DM the agent can't be put
 back, and a reinstall racing the cleanup there can still lose the membership.
