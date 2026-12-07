@@ -164,8 +164,9 @@ const worthSendingAgain = (sent: { ok?: boolean; error?: string } | undefined): 
  * How long a reply to the chat may take. The run waits for each reply so a
  * failed one is kept while it holds its row, and the Slack client sets no
  * timeout, so a stalled send would hold the run, and on the sweep the whole
- * pass. One that runs out counts as failed and is kept: if it lands late
- * anyway, the chat hears it twice.
+ * pass. One that runs out is aborted, counts as failed and is kept. Slack
+ * can't take back a message it accepted before the abort, so the chat can
+ * still hear that one twice.
  */
 export const SLACK_REPLY_TIMEOUT_MS = 15_000;
 
@@ -175,12 +176,16 @@ const postWithin = (
   text: string,
   threadTs?: string,
 ): Promise<{ ok?: boolean; error?: string }> => {
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('the reply took too long to send')), SLACK_REPLY_TIMEOUT_MS);
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error('the reply took too long to send'));
+    }, SLACK_REPLY_TIMEOUT_MS);
   });
   const api = new SlackApi(token);
-  const send = threadTs ? api.postMessage(chatId, text, undefined, threadTs) : api.postMessage(chatId, text);
+  const send = api.postMessage(chatId, text, undefined, threadTs, controller.signal);
   return Promise.race([send, expired]).finally(() => clearTimeout(timer));
 };
 

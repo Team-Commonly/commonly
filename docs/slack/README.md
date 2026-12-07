@@ -111,6 +111,9 @@ delivery claim (`WebhookDelivery`) carries the event and the retry:
   relay that posted stays safe, because its mark went in before the post, but a
   refusal reply, or a decision card's "already ruled" answer, can reach the chat
   twice.
+- A reply to the chat that takes longer than 15 seconds is cancelled, counts as
+  failed and is kept for the reply pass. A reply Slack accepted before it was
+  cancelled can't be recalled, so the chat hears that one twice.
 - One failure at a time is retried or answered truthfully. When two fail
   together, the failure is logged and not retried. One case is a refusal that
   neither sends nor can be kept, after a decision-card ruling. Another is a
