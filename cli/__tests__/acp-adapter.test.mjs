@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import acp from '../src/lib/adapters/acp.js';
+import acp, { stderrCollector } from '../src/lib/adapters/acp.js';
 import { getAdapter, listAdapterNames, listPublicAdapterNames } from '../src/lib/adapters/index.js';
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-acp-turn-agent.cjs');
@@ -216,6 +216,38 @@ describe('acp adapter: registry and environment', () => {
       expect(failure.message).not.toContain('hunter2');
     }
     expect(spawnImpl).not.toHaveBeenCalled();
+  });
+});
+
+// The stderr bookkeeping, with chunk boundaries set exactly rather than left
+// to how the pipe delivers writes.
+describe('acp adapter: the stderr it keeps', () => {
+  const KEY = 'pk-live-SECRET-provider-value-0123456789';
+  const WITHHELD = /^its stderr is withheld: it echoed a credential and ran past the last 100 characters/;
+  const collect = (credentials, chunks, tailChars = 100) => {
+    const log = stderrCollector(credentials, { tailChars, marker: '[m]' });
+    for (const chunk of chunks) log.push(chunk);
+    return log.text();
+  };
+
+  test('an echo split across two chunks counts, so a long stream that held it is withheld', () => {
+    expect(collect([KEY], [`rejected ${KEY.slice(0, 15)}`, `${KEY.slice(15)} ${'x'.repeat(200)}`])).toMatch(WITHHELD);
+  });
+
+  test('a value equal to the marker text still counts as an echo', () => {
+    expect(collect(['[redacted]'], [`[redacted]${'x'.repeat(200)}`])).toMatch(WITHHELD);
+  });
+
+  test('a long stream that never echoed shows its last characters', () => {
+    expect(collect([KEY], ['y'.repeat(50), 'x'.repeat(100)])).toBe('x'.repeat(100));
+  });
+
+  test('a short stream that echoed is scrubbed, overlapping values split across chunks included', () => {
+    expect(collect(['AAAAAAAABBBB', 'BBBBCCCCCCCC'], ['failed with AAAAAAAABBBB', 'CCCCCCCC done'])).toBe('failed with [m] done');
+  });
+
+  test('values under the floor are neither matched nor counted', () => {
+    expect(collect(['short'], [`short ${'x'.repeat(200)}`])).toBe('x'.repeat(100));
   });
 });
 

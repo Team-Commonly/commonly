@@ -200,6 +200,46 @@ export const buildAcpMcpServers = (servers, ctx) => {
 };
 
 /** For now every tool permission is refused, with the agent's own reject option; a seat policy comes later. */
+/**
+ * The stderr a turn keeps for its error: raw, the last `tailChars` plus the
+ * longest credential, scrubbed once by `text()`.
+ *
+ * Kept raw because scrubbing each chunk as it came would let one value take
+ * the start another needed (two that overlap, split across chunks). What is
+ * kept runs past the tail by the longest credential, so a value that reaches
+ * the tail is whole in it, even one longer than the tail, and one the cut ran
+ * through is dropped (redactKnownCredentialsTail).
+ *
+ * A stream that ran past the tail can't be checked whole: a structured body
+ * cut open no longer reads as one, so the drop that takes an encoded copy of
+ * a key with the echo can't apply. Such a stream that ever held a credential,
+ * looked for in each chunk joined to what was kept before it, is withheld with
+ * a notice; one that never did shows its tail. The echo is found by looking
+ * for each value, not by whether replacing changed the text, which a value
+ * equal to its own marker would not.
+ */
+export const stderrCollector = (credentials, { tailChars = STDERR_TAIL_CHARS, marker } = {}) => {
+  const usable = credentials.filter((value) => typeof value === 'string' && value.length >= MIN_CREDENTIAL_LENGTH);
+  const keep = tailChars + Math.max(0, ...usable.map((value) => value.length));
+  let kept = '';
+  let seen = 0;
+  let echoed = false;
+  return {
+    push(chunk) {
+      const joined = kept + chunk;
+      if (!echoed && usable.some((value) => joined.includes(value))) echoed = true;
+      seen += chunk.length;
+      kept = joined.slice(-keep);
+    },
+    text() {
+      if (echoed && seen > tailChars) {
+        return `its stderr is withheld: it echoed a credential and ran past the last ${tailChars} characters, so it could not be checked whole`;
+      }
+      return redactKnownCredentialsTail(kept, usable, { maxChars: tailChars, marker });
+    },
+  };
+};
+
 export const rejectPermission = (params) => {
   const options = Array.isArray(params?.options) ? params.options : [];
   const reject = options.find((option) => option?.kind === 'reject_once')
@@ -222,16 +262,9 @@ const timeoutError = (timeoutMs) => new Error(`acp adapter: timed out after ${ti
 const runTurn = async ({
   child, cwd, mcpServers, promptText, timeoutMs, cancelGraceMs, log, warn, credentials, permissionPolicy,
 }) => {
-  let stderr = '';
   // Decoded as a stream, so a character split across two chunks stays whole.
   child.stderr?.setEncoding?.('utf8');
-  // Kept raw and scrubbed once, when the error is built: scrubbing each chunk
-  // as it came would let one value consume the start another needed (two
-  // that overlap, split across chunks). What is kept runs past the tail by
-  // the longest credential, so a value that reaches the tail is whole in it,
-  // even one longer than the tail, and one the cut ran through is dropped
-  // (redactKnownCredentialsTail).
-  //
+  // Kept raw and scrubbed once, when the error is built (stderrCollector).
   // Each value becomes a marker the agent can't know, never plain
   // `[redacted]`, and the marker is handed to adapterFailure as one more
   // credential. A structured body whose message echoed a key then still
@@ -239,25 +272,8 @@ const runTurn = async ({
   // beside it (upstream-refusal.js, rule 2). Plain `[redacted]` would read
   // as clean text and keep that copy.
   const stderrMarker = `[redacted ${randomUUID()}]`;
-  //
-  // A stream that ran past the tail can't be checked whole: a structured body
-  // cut open no longer reads as one, so the drop that takes an encoded copy
-  // of a key with the echo can't apply. Such a stream that ever echoed a
-  // credential, matched across chunks over the whole stream, is withheld
-  // with a notice; one that never did shows its tail as before.
-  const stderrKeep = STDERR_TAIL_CHARS + Math.max(0, ...credentials.map((value) => String(value).length));
-  let stderrSeen = 0;
-  let stderrEchoed = false;
-  child.stderr?.on('data', (chunk) => {
-    const text = String(chunk);
-    const joined = stderr + text;
-    if (!stderrEchoed && redactKnownCredentials(joined, credentials) !== joined) stderrEchoed = true;
-    stderrSeen += text.length;
-    stderr = joined.slice(-stderrKeep);
-  });
-  const stderrTail = () => (stderrEchoed && stderrSeen > STDERR_TAIL_CHARS
-    ? `its stderr is withheld: it echoed a credential and ran past the last ${STDERR_TAIL_CHARS} characters, so it could not be checked whole`
-    : redactKnownCredentialsTail(stderr, credentials, { maxChars: STDERR_TAIL_CHARS, marker: stderrMarker }));
+  const stderrLog = stderrCollector(credentials, { marker: stderrMarker });
+  child.stderr?.on('data', (chunk) => stderrLog.push(String(chunk)));
   // Text the agent chose (a protocol version, an auth method id, a stop
   // reason) can echo a key it was given. It is scrubbed before clamp cuts
   // it, so a long key can't leave its first characters behind.
@@ -314,7 +330,7 @@ const runTurn = async ({
     if (err?.code !== 'ACP_CLOSED') return err;
     if (spawnError) return new Error(`acp adapter: the agent could not start (${spawnError.code || spawnError.name})`);
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, EXIT_WAIT_MS).unref?.())]);
-    return adapterFailure('acp', stderrTail().trim() || 'the agent closed its connection mid-turn', {
+    return adapterFailure('acp', stderrLog.text().trim() || 'the agent closed its connection mid-turn', {
       credentials: [...credentials, stderrMarker], exitCode: exitInfo ? exitInfo.code : null, limit: 500,
       ...(exitInfo?.signal ? { signal: exitInfo.signal } : {}),
     });
