@@ -74,8 +74,12 @@ export function stalledConnectEpisodeStore(): DualStore {
       created_at: doc.createdAt ?? null,
       updated_at: doc.updatedAt ?? null,
     }),
-    // The plain shape a lean Mongo read returns: schema defaults present, and
-    // no optional field until it is set.
+    // The plain shape a lean Mongo read returns: no optional field until it is
+    // set. A field with a non-null schema default (instanceId, producer,
+    // status) is NULL only when its Mongo document lacked it, an episode
+    // written before the default existed, so it is left out as Mongo leaves it
+    // out. tokenSource defaults to null, so NULL is what Mongo holds for every
+    // episode since that field existed, and it reads back as null.
     fromRow: (row) => {
       const optional = (key: string, value: unknown) => (value == null ? {} : { [key]: value });
       return {
@@ -85,11 +89,11 @@ export function stalledConnectEpisodeStore(): DualStore {
         installedBy: idOrNull(row.installed_by),
         ...optional('installerUsername', row.installer_username),
         agentName: row.agent_name,
-        instanceId: row.instance_id ?? 'default',
+        ...optional('instanceId', row.instance_id),
         ...optional('displayName', row.display_name),
         tokenIssuedAt: dateOrNull(row.token_issued_at),
         tokenSource: row.token_source ?? null,
-        producer: row.producer ?? 'timer',
+        ...optional('producer', row.producer),
         nudgedAt: dateOrNull(row.nudged_at),
         ...optional('nudgeMessageId', row.nudge_message_id),
         ...optional('noticedAt', dateOrNull(row.noticed_at)),
@@ -97,7 +101,7 @@ export function stalledConnectEpisodeStore(): DualStore {
         ...optional('resolutionMessageId', row.resolution_message_id),
         ...optional('digestedAt', dateOrNull(row.digested_at)),
         ...optional('digestedAgainAt', dateOrNull(row.digested_again_at)),
-        status: row.status ?? 'open',
+        ...optional('status', row.status),
         ...optional('createdAt', dateOrNull(row.created_at)),
         ...optional('updatedAt', dateOrNull(row.updated_at)),
       };

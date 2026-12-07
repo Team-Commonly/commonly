@@ -318,8 +318,8 @@ describe('stalled-connect episode repository (ADR-034 step 2)', () => {
     });
 
     it('backfill copies episodes written before dual, a sparse one with NULLs, and verify agrees', async () => {
-      await repo.claimStalledConnectEpisode(insert());
-      await Episode.collection.insertOne({
+      const { _id: fullId } = await repo.claimStalledConnectEpisode(insert());
+      const { insertedId: sparseId } = await Episode.collection.insertOne({
         installationId: new Types.ObjectId(), podId: 'p', installedBy: new Types.ObjectId(), agentName: 'a',
         tokenIssuedAt: ago(3), nudgedAt: ago(2),
       });
@@ -329,6 +329,33 @@ describe('stalled-connect episode repository (ADR-034 step 2)', () => {
       expect(await verify()).toMatchObject({
         mongo: 2, pg: 2, missing: 0, differs: 0, extra: 0,
       });
+
+      // verify compares rows, so it can't see a read that adds fields. Read
+      // each episode back from both stores: a Postgres read must give the
+      // shape a lean Mongo read gives, defaulted fields included.
+      const markers = ({
+        __v: v, pgVersion, pgPending, pgDeleted, ...doc
+      }) => doc;
+      const both = async (id) => {
+        const fromMongo = markers(await raw(id));
+        process.env[ENV] = 'pg-read';
+        const fromPg = markers(await store.findById(id));
+        process.env[ENV] = mode;
+        return { fromMongo, fromPg };
+      };
+      const full = await both(fullId);
+      expect(full.fromPg).toEqual(full.fromMongo);
+      expect(full.fromPg).toMatchObject({ instanceId: 'default', producer: 'timer', status: 'open' });
+      const sparse = await both(sparseId);
+      ['instanceId', 'producer', 'status'].forEach((key) => {
+        expect(sparse.fromMongo).not.toHaveProperty(key);
+        expect(sparse.fromPg).not.toHaveProperty(key);
+      });
+      // tokenSource defaults to null, so Mongo holds an explicit null on every
+      // episode written since the field existed, and a NULL column reads back
+      // as that null. Only a sparse episode lacks it in Mongo; the store's
+      // compare counts the two alike.
+      expect(sparse.fromPg).toEqual({ ...sparse.fromMongo, tokenSource: null });
     });
   });
 
