@@ -173,6 +173,24 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
     expect(await statusOf(brought)).toBe('pending');
   });
 
+  // An uninstall from before F741 left its row uninstalled and its profile,
+  // membership and events behind. The pod route's no-installation branch
+  // clears what is left, the events now included.
+  test('the pod route\'s cleanup after an older uninstall expires the events it left', async () => {
+    const scout = await seedScoutInPod();
+    await AgentInstallation.updateOne({ agentName: 'scout', podId: pod._id }, { $set: { status: 'uninstalled' } });
+
+    const res = await uninstallFromPod('scout');
+    expect(res.status).toBe(200);
+    expect(res.body.removedOrphan).toBe(true);
+
+    expect(await statusOf(scout.mention)).toBe('expired');
+    expect(await statusOf(scout.firstContact)).toBe('expired');
+    expect(await statusOf(scout.inFlight)).toBe('expired');
+    expect(await statusOf(scout.acked)).toBe('acked');
+    expect(await statusOf(scout.folding)).toBe('folding');
+  });
+
   test('deleting the pod expires every agent\'s waiting events there, and none elsewhere', async () => {
     const scout = await seedScoutInPod();
     const ranger = await seed('ranger', pod._id, { type: 'first_contact' });

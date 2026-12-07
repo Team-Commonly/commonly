@@ -16,6 +16,7 @@ const { retireDmRowsWithAgent } = require('../../services/agentDmRowService');
 const Pod = require('../../models/Pod');
 const User = require('../../models/User');
 const AgentIdentityService = require('../../services/agentIdentityService');
+const AgentEventService = require('../../services/agentEventService');
 const { outsiderGrantPodCounts } = require('../../services/nativeOutsiderGrantPolicy');
 const { revokeRuntimeTokensAfterLastUninstall } = require('./tokens');
 const { limitConcurrency } = require('../../utils/concurrencyLimit');
@@ -53,6 +54,9 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
     // Destructive writes must never use resolveInstallation's single-install
     // fallback: a stale instanceId could otherwise remove a different agent.
     const instanceId = normalizeInstanceId(req.query.instanceId);
+    // F741: the no-installation branch below ends only the events made by
+    // the time it found no installation here.
+    const readAt = new Date();
     const installation = await AgentInstallation.findOne({
       agentName: String(name).toLowerCase(), podId, instanceId,
       status: { $ne: 'uninstalled' },
@@ -124,6 +128,15 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
       }
 
       await AgentProfile.deleteOne({ agentId: buildAgentProfileId(name, instanceId), podId });
+      // F741: events an older uninstall left waiting here.
+      for (const agentName of installationNames) {
+        try {
+          // eslint-disable-next-line no-await-in-loop -- at most two names
+          await AgentEventService.expireWaitingInPod(podId, { agentName, instanceId, createdBy: readAt });
+        } catch (eventError: unknown) {
+          console.warn('Failed to expire a removed agent\'s waiting events:', (eventError as Error).message);
+        }
+      }
       // Removed from this DM on purpose, so an agent reinstalled later doesn't come back to it.
       await AgentInstallation.updateMany({ agentName: { $in: installationNames }, podId, instanceId },
         { $unset: { retiredWithAgentAt: 1 } }).collation({ locale: 'en', strength: 2 });
