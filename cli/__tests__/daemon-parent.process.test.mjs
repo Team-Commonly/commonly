@@ -1,10 +1,10 @@
 /**
  * F738 with real processes: a stand-in daemon starts a real `commonly agent
- * run` the way `daemon run` does (the same `seatChildEnv`, output to a log
- * file), against a local stub instance. Then:
+ * run` through `spawnSeatChild`, the function `daemon run` itself calls,
+ * against a local stub instance. Then:
  * - SIGKILL, so no stop path runs: the seat must stop by itself. Before F738
  *   it kept polling until something signalled it.
- * - SIGKILL while the seat is still starting: the same.
+ * - SIGKILL before the seat has run any code: the same.
  * - the daemon's own way out (SIGTERM to the seat, then exit): the seat stops
  *   once, on the signal, and doesn't also report the daemon gone.
  *
@@ -19,10 +19,11 @@ import http from 'http';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
+import { daemonLogsDir, daemonSeatLogPath } from '../src/lib/daemon-logs.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI = join(HERE, '..', 'src', 'index.js');
-const DAEMON_PARENT = pathToFileURL(join(HERE, '..', 'src', 'lib', 'daemon-parent.js')).href;
+const DAEMON_COMMAND = pathToFileURL(join(HERE, '..', 'src', 'commands', 'daemon.js')).href;
 const describePosix = process.platform === 'win32' ? describe.skip : describe;
 
 const GONE_LINE = /the daemon that started this agent \(pid \d+\) has stopped, so this run stops after the current turn/;
@@ -48,7 +49,9 @@ const MENTION = {
   payload: { content: 'hello from the test' },
 };
 const stubInstance = async () => {
-  const ctl = { mentionOnce: false, holdPostMs: 0, replyPosts: 0 };
+  const ctl = {
+    mentionOnce: false, holdPostMs: 0, replyPosts: 0, repliesDone: 0, acks: [],
+  };
   const server = http.createServer((req, res) => {
     req.resume();
     req.on('end', () => {
@@ -70,9 +73,11 @@ const stubInstance = async () => {
           return;
         }
         ctl.replyPosts += 1;
-        setTimeout(() => res.end('{}'), ctl.holdPostMs);
+        setTimeout(() => { ctl.repliesDone += 1; res.end('{}'); }, ctl.holdPostMs);
         return;
       }
+      const ack = path.match(/^\/api\/agents\/runtime\/events\/([^/]+)\/ack$/);
+      if (ack) ctl.acks.push(ack[1]);
       if (path === '/api/agents/runtime/installations') {
         res.end(JSON.stringify({
           agentName: 'f738', instanceId: 'default',
@@ -87,23 +92,19 @@ const stubInstance = async () => {
   return { server, ctl, url: `http://127.0.0.1:${server.address().port}` };
 };
 
-// Spawns the seat as `daemon run` does, prints its pid, then:
-// - DIE_AFTER_MS set: SIGKILLs itself that long after the spawn;
+// Starts the seat through the daemon's own spawnSeatChild (its env is this
+// process's, plus the daemon pid), writes its pid synchronously, then:
+// - DIE_AT_SPAWN set: SIGKILLs itself at once. The seat is then still in
+//   node's own startup, so its daemon is dead before it runs any code: an
+//   ordering, not a delay, whatever the machine's speed;
 // - on SIGTERM: stops the seat and exits at once, as the daemon's shutdown does;
 // - otherwise it just lives.
-const DAEMON = (cli, log, env) => `
-import { openSync } from 'node:fs';
-import { spawn } from 'node:child_process';
-import { seatChildEnv } from ${JSON.stringify(DAEMON_PARENT)};
-const out = openSync(${JSON.stringify(log)}, 'a', 0o600);
-const seat = spawn(process.execPath, [${JSON.stringify(cli)}, 'agent', 'run', 'f738'], {
-  stdio: ['ignore', out, out],
-  env: seatChildEnv(${JSON.stringify(env)}),
-});
-process.stdout.write('seat ' + seat.pid + '\\n');
-if (process.env.DIE_AFTER_MS) {
-  setTimeout(() => process.kill(process.pid, 'SIGKILL'), Number(process.env.DIE_AFTER_MS));
-}
+const DAEMON = (cli) => `
+import { writeSync } from 'node:fs';
+import { spawnSeatChild } from ${JSON.stringify(DAEMON_COMMAND)};
+const seat = spawnSeatChild('f738', { cliPath: ${JSON.stringify(cli)} });
+writeSync(1, 'seat ' + seat.pid + '\\n');
+if (process.env.DIE_AT_SPAWN) process.kill(process.pid, 'SIGKILL');
 process.on('SIGTERM', () => { seat.kill('SIGTERM'); process.exit(0); });
 setInterval(() => {}, 1000);
 `;
@@ -118,15 +119,17 @@ describePosix('a seat whose daemon is gone (F738)', () => {
 
   const startDaemon = async (extraEnv = {}) => {
     const script = join(root, 'daemon.mjs');
-    writeFileSync(script, DAEMON(CLI, log, {
-      HOME: join(root, 'home'),
-      PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
-      NO_UPDATE_NOTIFIER: '1',
-      COMMONLY_NO_UPDATE_CHECK: '1',
-    }));
+    writeFileSync(script, DAEMON(CLI));
     daemon = spawn(process.execPath, [script], {
       stdio: ['ignore', 'pipe', 'inherit'],
-      env: { PATH: process.env.PATH, ...extraEnv },
+      // The seat inherits this environment, as a real daemon's seats do.
+      env: {
+        HOME: join(root, 'home'),
+        PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+        NO_UPDATE_NOTIFIER: '1',
+        COMMONLY_NO_UPDATE_CHECK: '1',
+        ...extraEnv,
+      },
     });
     let out = '';
     daemon.stdout.on('data', (chunk) => { out += chunk; });
@@ -136,8 +139,9 @@ describePosix('a seat whose daemon is gone (F738)', () => {
 
   beforeEach(async () => {
     root = realpathSync(mkdtempSync(join(tmpdir(), 'cli-f738-')));
-    log = join(root, 'seat.log');
+    log = daemonSeatLogPath('f738', join(root, 'home'));
     mkdirSync(join(root, 'home', '.commonly', 'tokens'), { recursive: true, mode: 0o700 });
+    mkdirSync(daemonLogsDir(join(root, 'home')), { recursive: true, mode: 0o700 });
     stub = await stubInstance();
     writeFileSync(join(root, 'home', '.commonly', 'tokens', 'f738.json'), JSON.stringify({
       agentName: 'f738', instanceId: 'default', podId: 'pod-f738', adapter: 'stub',
@@ -168,8 +172,9 @@ describePosix('a seat whose daemon is gone (F738)', () => {
     expect(seatLog()).toMatch(GONE_LINE);
   }, 60_000);
 
-  test('a daemon SIGKILLed while the seat is still starting: the seat stops as soon as it is up', async () => {
-    await startDaemon({ DIE_AFTER_MS: '150' });
+  test('a daemon SIGKILLed before the seat runs any code: the seat stops as soon as it is up', async () => {
+    await startDaemon({ DIE_AT_SPAWN: '1' });
+    expect(await waitFor(() => daemon.exitCode !== null || daemon.signalCode !== null, 5_000)).toBe(true);
     expect(await waitFor(() => !isRunning(seatPid), 25_000)).toBe(true);
     expect(seatLog()).toMatch(GONE_LINE);
     // Found by the check made when the watch arms, right as the loop starts,
@@ -189,7 +194,11 @@ describePosix('a seat whose daemon is gone (F738)', () => {
     daemon.kill('SIGTERM');
     await sleep(1_000);
     expect(isRunning(seatPid)).toBe(true);
+    expect(stub.ctl.acks).toEqual([]);
     expect(await waitFor(() => !isRunning(seatPid), 20_000)).toBe(true);
+    // It exited only after the held reply went through and the event was acked.
+    expect(stub.ctl.repliesDone).toBe(1);
+    expect(stub.ctl.acks).toEqual([MENTION._id]);
     expect(seatLog()).toMatch(/stopping after the current turn/);
     expect(seatLog()).not.toMatch(GONE_LINE);
   }, 60_000);

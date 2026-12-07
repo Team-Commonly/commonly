@@ -6,6 +6,13 @@
  */
 import { jest } from '@jest/globals';
 import {
+  closeSync, mkdirSync, mkdtempSync, rmSync,
+} from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { spawnSeatChild } from '../src/commands/daemon.js';
+import { daemonLogsDir } from '../src/lib/daemon-logs.js';
+import {
   DAEMON_PID_ENV, DAEMON_WATCH_INTERVAL_MS, claimDaemonParent, seatChildEnv, watchDaemonParent,
 } from '../src/lib/daemon-parent.js';
 
@@ -105,4 +112,26 @@ describe('watchDaemonParent (F738)', () => {
     expect(onGone).not.toHaveBeenCalled();
     expect(state.cleared).toBe(1);
   });
+});
+
+test('daemon run starts each seat with its own pid in the seat environment (spawnSeatChild)', () => {
+  const home = mkdtempSync(join(tmpdir(), 'cli-f738-spawn-'));
+  const calls = [];
+  try {
+    mkdirSync(daemonLogsDir(home), { recursive: true });
+    spawnSeatChild('f738', {
+      spawnFn: (...args) => { calls.push(args); return { pid: 4343 }; },
+      cliPath: 'cli.js',
+      home,
+    });
+    expect(calls).toHaveLength(1);
+    const [command, argv, options] = calls[0];
+    closeSync(options.stdio[1]);
+    expect(command).toBe(process.execPath);
+    expect(argv).toEqual(['cli.js', 'agent', 'run', 'f738']);
+    expect(options.env[DAEMON_PID_ENV]).toBe(String(process.pid));
+    expect(options.env.COMMONLY_MANAGED_RUNNER).toBe('1');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
