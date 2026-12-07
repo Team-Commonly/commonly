@@ -307,9 +307,9 @@ A pod asset records everyone who wrote to it through a person's route
 (`PodAsset.writers`, since F724): pod memory, daily and skill writes, skill
 imports and skill archives. So a person's edit of an asset an agent created
 (pod memory, say) counts as theirs. Edits made before the list existed aren't
-in it; the backfill for earlier deletions (F719) counts the solo pods holding
-an agent-made asset that changed after it was created, before it deletes
-anything.
+in it, so the backfill for earlier deletions (F719) must count the solo pods
+holding an agent-made asset that changed after it was created, before it
+deletes anything.
 
 Receipts deliberately retain the opaque id after cleanup because not every late
 producer is fenced. With N retained receipts, a healthy 100-per-minute sweep can
