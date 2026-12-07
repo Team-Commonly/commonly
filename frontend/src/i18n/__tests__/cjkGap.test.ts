@@ -20,6 +20,9 @@ describe('cjkGap: the space beside a name in a zh template', () => {
     expect(cjkGap('Maya (bot)', 'zh-CN')).toBe(' Maya (bot) ');
     expect(cjkGap('@maya', 'zh-CN')).toBe(' @maya ');
     expect(cjkGap('周屿（审核）', 'zh-CN')).toBe('周屿（审核）');
+    // Full-width letters and digits are drawn at a hanzi's width, so they sit flush too.
+    expect(cjkGap('Ｍａｙａ７', 'zh-CN')).toBe('Ｍａｙａ７');
+    expect(cjkGap('Ｍａｙａ７', 'zh-CN', { side: 'end' })).toBe('Ｍａｙａ７');
     // An edge that is already a space gets no second one.
     expect(cjkGap(' Maya', 'zh-CN')).toBe(' Maya ');
   });

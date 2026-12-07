@@ -163,6 +163,13 @@ describe('V2DecisionCard', () => {
       expect(screen.getByText(/已裁定/)).toHaveTextContent(/^已裁定：Accept$/);
       expect(document.body.textContent).not.toContain('{{');
       unmount();
+      // The line with a reason is a template of its own.
+      const { unmount: unmountReason } = render(
+        <V2DecisionCard decision={{ ...handBackCard, ruling: { value: 'Accept', reason: '可以' } }} />,
+      );
+      expect(screen.getByText(/已裁定/)).toHaveTextContent(/^已裁定：Accept。可以$/);
+      expect(document.body.textContent).not.toContain('{{');
+      unmountReason();
       render(<V2DecisionCard decision={{ ...handBackCard, ruling: { value: 'Accept', byName: '周屿', reason: '可以' } }} />);
       expect(screen.getByText(/已裁定/)).toHaveTextContent(/^周屿已裁定：Accept。可以$/);
     } finally {

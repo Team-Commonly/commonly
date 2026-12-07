@@ -3,8 +3,10 @@
 // ("Maya" or "周屿"), so a zh template can't hold that space itself. Written as
 // `{{name, gap}}` with no spaces around it, the value gets a space on each side
 // where its edge is visible and outside CJK: a Latin letter or a digit, and also
-// Latin punctuation or a symbol ("Maya (bot)", "@maya"). CJK text and full-width
-// punctuation get none. `gap(side: start)` or
+// Latin punctuation or a symbol ("Maya (bot)", "@maya"). CJK text and every
+// full-width form get none: full-width punctuation, and full-width letters and
+// digits too ("Ｍａｙａ７"). Those are drawn at a hanzi's width and sit flush
+// like one; the space is for half-width Latin. `gap(side: start)` or
 // `gap(side: end)` limits that to one edge, for a value that opens or closes
 // the template or meets full-width punctuation on the other side.
 //
