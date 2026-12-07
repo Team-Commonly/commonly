@@ -32,12 +32,13 @@
  * the turn. Those are found too, however their environment reads: that covers
  * an Apple platform binary on macOS, whose environment `ps -E` cannot read,
  * and a process that cleared its environment, losing the marker. A group id
- * outlives its leader and is not reused while the group has a member; pids
- * are handed out in sequence, so the child's own id coming back between its
- * exit and this check would take the host wrapping its whole pid space. A
- * group holding a process that is kept, or one under a kept process, is left
- * to the marker: what is in it may be the kept process's. The groups of this
- * process and its ancestors are never taken.
+ * outlives its leader and is not reused while the group has a member. The
+ * child's own group is read only while its pid is absent from the table: a
+ * live process holding that pid is a stranger the pid was handed to after the
+ * child's group emptied, or the child itself, whose marker covers it. A group
+ * holding a running process that is kept, or one under a kept process, is
+ * left to the marker: what is in it may be the kept process's. The groups of
+ * this process and its ancestors are never taken.
  *
  * What it does not catch: an Apple platform binary (sh, bash, sleep) on macOS,
  * or a process that cleared its environment, in a group with nothing else
@@ -117,8 +118,8 @@ const selfAndAncestors = (table, pid) => {
  * except a kept one and everything under it, whose environments may be
  * unreadable. With `group` (the id of the group the turn's child led, see the
  * header), each one also brings the rest of its group, and the child's own
- * group is taken whole, short of a group holding a kept process. The
- * start-time window only limits what is read; the marker and the groups
+ * group is taken whole, short of a group holding a kept process, and unless
+ * its pid is back in the table. The start-time window only limits what is read; the marker and the groups
  * decide. With `honorKeep: false` (a confined turn) nothing is kept, and a row
  * whose environment carried the keep setting is returned with
  * `keepIgnored: true`. `io` is a test seam ({ table, envs, self }).
@@ -177,7 +178,7 @@ export const findTurnProcesses = (mark, since, io = {}, { honorKeep = true, grou
       if (!found.has(member.pid) && !kept(member.pid)) take(member);
     }
   };
-  takeGroup(group);
+  if (!byPid.has(group)) takeGroup(group);
   while (stack.length) {
     const row = stack.pop();
     for (const child of byParent.get(row.pid) || []) {

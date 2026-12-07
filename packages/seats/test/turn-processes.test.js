@@ -261,6 +261,20 @@ test('the group the child led, and any group holding a turn process, are found h
   assert.deepEqual(pids({}), [611, 631]);
 });
 
+test("the child's group is not read once its pid is back in the table", () => {
+  const since = Date.parse('2026-11-01T12:00:00Z');
+  const fresh = at(since + 5_000);
+  // The child's group emptied and its pid went to a stranger, leading a new group 600.
+  const table = () => [
+    { pid: 500, ppid: 1, pgid: 500, started: at(since - 3_600_000) },
+    { pid: 600, ppid: 1, pgid: 600, started: fresh },
+    { pid: 601, ppid: 600, pgid: 600, started: fresh },
+  ];
+  const envs = () => new Map([[600, new Set(['sh'])], [601, new Set(['sleep'])]]);
+
+  assert.deepEqual(findTurnProcesses('m-r', since, { table, envs, self: 500 }, { group: 600 }), []);
+});
+
 test('a group holding a kept process, or one under it, is left to the marker unless the turn is confined', () => {
   const since = Date.parse('2026-11-01T12:00:00Z');
   const fresh = at(since + 5_000);
@@ -410,11 +424,12 @@ test('a turn that detaches children leaves none running, except the one it kept'
 // macOS, so its environment is withheld) and a node with its environment
 // cleared, plus a helper in a session of its own that starts a /bin/sleep and
 // a marked node in its group and exits. Then the child exits, writing
-// "<sleep>,<cleared>,<helper's sleep>,<helper's node>".
+// "<sleep>,<cleared>,<helper's sleep>,<helper's node>". Each one exits by
+// itself after 30 s, so a test that fails before it has the pids leaks nothing.
 const GROUP_HELPER = `
 const { spawn } = require('child_process');
 const sleep = spawn('/bin/sleep', ['30'], { stdio: 'ignore' });
-const marked = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], { stdio: 'ignore' });
+const marked = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 30000);'], { stdio: 'ignore' });
 require('fs').writeFileSync(process.argv[1], [sleep.pid, marked.pid].join(','));
 process.exit(0);
 `;
@@ -422,7 +437,7 @@ const GROUP_TURN = `
 const { spawn } = require('child_process');
 const fs = require('fs');
 const sleep = spawn('/bin/sleep', ['30'], { stdio: 'ignore' });
-const cleared = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], { stdio: 'ignore', env: {} });
+const cleared = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 30000);'], { stdio: 'ignore', env: {} });
 const inner = process.argv[1] + '.inner';
 const helper = spawn(process.execPath, ['-e', ${JSON.stringify(GROUP_HELPER)}, inner], { stdio: 'ignore', detached: true });
 helper.on('exit', () => {
