@@ -131,10 +131,13 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     A solo pod goes 15 minutes or more after the request. A receipt with a
     closed pod records when its wait ends (`soloPodsCheckAt`), and each
     minute's sweep takes the receipts that are due before its rotation, up to
-    100 of them, so the pod usually goes on the first sweep after the wait.
-    With more than 100 due at once the rest wait for later sweeps, and a close
-    not finished within half its lifetime (less 5 minutes) starts over and
-    waits again.
+    50 of them, so the pod usually goes on the first sweep after the wait. The
+    rotation always has the other 50 slots, so receipts that keep failing
+    can't keep the rest from being swept. A receipt whose pass threw keeps its
+    deadline, moved 5 minutes on if it had expired, so it queues behind the
+    ones that came due since. With more than 50 due at once the rest wait for
+    later sweeps, and a close not finished within half its lifetime (less 5
+    minutes) starts over and waits again.
   - **Opening again.** A close ends when this person's pass keeps the pod, or
     when the pod's version moves past the marked one. Every member add the app
     makes bumps the version, so a join opens the pod to writes in the same
@@ -323,12 +326,22 @@ imports and skill archives. So a person's edit of an asset an agent created
 in it, and that is a stated bound: such an edit goes unseen only if its writer
 is a former member, because a current member already makes the pod not solo
 and the memory and skill routes are open only to members. A former member
-can't read the pod, and once its owner's account is deleted nobody can send a
-new invite, so what goes is content its writer already can't reach. Two edges
-remain where a former member could rejoin: an open-join pod, and an invite-only
-pod with an invite link made before the deletion that is still usable (not
-revoked, expired or used up). Deleting an account doesn't revoke the links its
-owner made, and a join opens a closing pod again. The backfill for
+can't read the pod. While the pod is closing it makes no new invites and
+redeems none, old links included (409 `pod_closing`), so what goes is content
+its writer already can't reach. A join opens a closing pod again, and three
+edges remain where a former member could rejoin:
+
+- an open-join pod;
+- a former member with the global admin role, since joining skips an
+  invite-only pod's policy for them;
+- an invite link that is still usable (not revoked, expired or used up),
+  redeemed while the pod isn't closed. That is before its first check closes
+  it, which happens during the request for a person deleting their own account
+  but waits for the sweep after an admin delete, or after a close lapsed
+  because the delete pass stopped for longer than a close lasts
+  (`POD_CLOSING_TTL_MS`). Deleting an account doesn't revoke the links its
+  owner made, and an agent left in the pod is still a member who can make one
+  while the pod isn't closed. The backfill for
 earlier deletions (F719) must still count the solo pods holding an agent-made
 asset that changed after it was created, before it deletes anything.
 

@@ -49,7 +49,11 @@ const AgentCredential = require('../../models/AgentCredential');
 const AccountDeletion = require('../../models/AccountDeletion');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const { issueSessionToken } = require('../../services/sessionTokenService');
-const { sweepAccountDeletions } = require('../../services/accountDeletionService');
+const { sweepAccountDeletions, SOLO_POD_RETRY_BACKOFF_MS } = require('../../services/accountDeletionService');
+const { PodInvite } = require('../../models/PodInvite');
+const { isPodInviteRedeemable } = require('../../services/podInviteRedemption');
+const inviteRoutes = require('../../routes/podInvites');
+const { hash } = require('../../utils/secret');
 const {
   usedOnlyBy, soloPodIdsOf, soloVerdict, deleteSoloPod, soloPodSettle, SoloPodChangedError, AGENT_ROOM_ONE_TO_ONE_SINCE,
 } = require('../../services/soloPodService');
@@ -106,6 +110,7 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
     app.use('/api/pg/messages', pgMessageRoutes);
     app.use('/api/posts', postRoutes);
     app.use('/api/pods', podRoutes);
+    app.use('/api', inviteRoutes);
     app = app.listen(0);
   });
   afterEach(async () => {
@@ -828,7 +833,10 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       expect(receipt.soloPodsCheckAt?.getTime()).toBe(saved.getTime());
     });
 
-    test('a pass where its waiting pod throws keeps the deadline it read', async () => {
+    // The pod that threw may still be waiting, so the receipt keeps a
+    // deadline. An expired one moves on, so it doesn't take a due slot ahead
+    // of the deadlines that came due since, every round.
+    test('a pass where its waiting pod throws keeps a deadline, moved on from the expired one it read', async () => {
       const human = await person();
       const scout = await agent();
       await pod(human, [human, scout]);
@@ -837,6 +845,7 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       await AccountDeletion.updateOne({ _id: human._id }, { $set: { soloPodsCheckAt: due } });
       jest.spyOn(console, 'error').mockImplementation(() => {});
       const thrown = jest.spyOn(soloPodService, 'deleteSoloPod').mockRejectedValue(new Error('pod changed'));
+      const before = Date.now();
       try {
         // The failed pod fails the round, which every later round retries.
         await expect(sweepAccountDeletions()).rejects.toThrow('Account deletion cleanup failed');
@@ -845,7 +854,133 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
         jest.restoreAllMocks();
       }
 
-      expect((await AccountDeletion.findById(human._id).lean()).soloPodsCheckAt?.getTime()).toBe(due.getTime());
+      const { soloPodsCheckAt } = await AccountDeletion.findById(human._id).lean();
+      expect(soloPodsCheckAt.getTime()).toBeGreaterThanOrEqual(before + SOLO_POD_RETRY_BACKOFF_MS);
+      expect(soloPodsCheckAt.getTime()).toBeLessThanOrEqual(Date.now() + SOLO_POD_RETRY_BACKOFF_MS);
+    });
+
+    test('a pass that throws after saving a waiting pod\'s deadline keeps that one', async () => {
+      const human = await person();
+      const scout = await agent();
+      const waiting = await pod(human, [human, scout]);
+      await pod(human, [human, scout]);
+      await adminDelete(human);
+      await AccountDeletion.updateOne({ _id: human._id },
+        { $set: { soloPodsCheckAt: new Date(Date.now() - 60 * 1000) } });
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      jest.spyOn(soloPodService, 'deleteSoloPod').mockImplementation(async (podId) => {
+        if (podId === String(waiting._id)) return 'waiting';
+        throw new Error('pod changed');
+      });
+      const before = Date.now();
+      try {
+        await expect(sweepAccountDeletions()).rejects.toThrow('Account deletion cleanup failed');
+      } finally {
+        jest.restoreAllMocks();
+      }
+
+      // The waiting pod's wait (SETTLE from now), not the retry backoff.
+      const { soloPodsCheckAt } = await AccountDeletion.findById(human._id).lean();
+      expect(soloPodsCheckAt.getTime()).toBeGreaterThanOrEqual(before + SETTLE);
+      expect(soloPodsCheckAt.getTime()).toBeLessThanOrEqual(Date.now() + SETTLE);
+    });
+
+    // CodeRabbit on #4465: due receipts sorted by deadline used to take the
+    // whole batch, so 100 that kept failing left the rotation no slot, and no
+    // other receipt was swept: not its uploads, not the User row an
+    // interrupted delete left. Due receipts now take at most half the round.
+    test('a full batch of failing receipts leaves the rotation its half, and their deadlines move on', async () => {
+      const leftover = await person({ accountDeletionRequestedAt: new Date(Date.now() - 10 * 60 * 1000) });
+      await AccountDeletion.create({ _id: leftover._id, createdAt: new Date(), lastSweptAt: new Date(0) });
+      const due = Date.now() - 60 * 1000;
+      const failing = Array.from({ length: 100 }, (_, i) => ({
+        _id: new mongoose.Types.ObjectId(),
+        soloPodsDue: true,
+        soloPodIds: [new mongoose.Types.ObjectId()],
+        soloPodsCheckAt: new Date(due - i * 1000),
+        lastSweptAt: new Date(),
+      }));
+      await AccountDeletion.insertMany(failing);
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const swept = new Set();
+      jest.spyOn(soloPodService, 'deleteSoloPod').mockImplementation(async (podId, userId) => {
+        swept.add(String(userId));
+        throw new Error('pod changed');
+      });
+      try {
+        await expect(sweepAccountDeletions()).rejects.toThrow('Account deletion cleanup failed');
+      } finally {
+        jest.restoreAllMocks();
+      }
+
+      // The rotation reached the leftover receipt: the interrupted delete finished.
+      expect(await User.findById(leftover._id)).toBeNull();
+      // 50 due slots, and 49 of the rotation's 50 went to failing receipts too.
+      expect(swept.size).toBe(99);
+      const now = Date.now();
+      const rows = await AccountDeletion.find({ _id: { $in: failing.map((row) => row._id) } })
+        .select('soloPodsCheckAt').lean();
+      for (const row of rows) {
+        // Every one keeps a deadline; the ones swept have it moved on.
+        if (swept.has(String(row._id))) expect(row.soloPodsCheckAt.getTime()).toBeGreaterThan(now);
+        else expect(row.soloPodsCheckAt.getTime()).toBeLessThanOrEqual(now);
+      }
+    });
+
+    // An agent reaches the invite routes with a cm_ user bearer; its browser
+    // session is refused.
+    const userBearerFor = async (botUser) => {
+      seq += 1;
+      const bearer = `cm_f718bot${seq}x`;
+      await User.updateOne({ _id: botUser._id }, { $set: { apiTokenHash: hash(bearer) } });
+      return bearer;
+    };
+
+    // CodeRabbit on #4465: an agent left in the pod is still a listed member,
+    // and an invite it made, or one the owner made before the deletion, would
+    // let a former member back in and open the pod again.
+    test('a closing pod makes no new invites and redeems none, an old link included', async () => {
+      const human = await person();
+      const scout = await agent();
+      const former = await person();
+      const workspace = await pod(human, [human, scout]);
+      const old = await PodInvite.create({ token: 'c'.repeat(32), podId: workspace._id, createdBy: human._id });
+      expect(await check(workspace, human)).toBe('waiting');
+
+      const mint = await request(app).post(`/api/pods/${workspace._id}/invites`)
+        .set('Authorization', `Bearer ${await userBearerFor(scout)}`).send({});
+      expect(mint.status).toBe(409);
+      expect(mint.body.code).toBe('pod_closing');
+      expect(await PodInvite.countDocuments({ podId: workspace._id })).toBe(1);
+
+      const redeem = await request(app).post(`/api/invites/${old.token}/redeem`)
+        .set('Authorization', `Bearer ${issueSessionToken(former)}`);
+      expect(redeem.status).toBe(409);
+      expect(redeem.body.code).toBe('pod_closing');
+      expect(await isPodInviteRedeemable(old.token)).toBe(false);
+      const after = await Pod.findById(workspace._id).lean();
+      expect(after.members.map(String)).not.toContain(String(former._id));
+      expect(after.soloCheck.closing).toBeInstanceOf(Date);
+      expect((await PodInvite.findById(old._id).lean()).useCount || 0).toBe(0);
+    });
+
+    test('once a close has lapsed, invites work as before', async () => {
+      const human = await person();
+      const scout = await agent();
+      const former = await person();
+      const workspace = await pod(human, [human, scout]);
+      expect(await check(workspace, human)).toBe('waiting');
+      await Pod.updateOne({ _id: workspace._id },
+        { $set: { 'soloCheck.closing': new Date(Date.now() - POD_CLOSING_TTL_MS - 1000) } }, { timestamps: false });
+
+      const mint = await request(app).post(`/api/pods/${workspace._id}/invites`)
+        .set('Authorization', `Bearer ${await userBearerFor(scout)}`).send({});
+      expect(mint.status).toBe(201);
+      expect(await isPodInviteRedeemable(mint.body.token)).toBe(true);
+      const redeem = await request(app).post(`/api/invites/${mint.body.token}/redeem`)
+        .set('Authorization', `Bearer ${issueSessionToken(former)}`);
+      expect(redeem.status).toBe(200);
+      expect((await Pod.findById(workspace._id).lean()).members.map(String)).toContain(String(former._id));
     });
 
     test('a pass that ends with no pod waiting clears the deadline it read', async () => {
