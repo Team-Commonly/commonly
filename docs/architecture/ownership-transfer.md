@@ -80,11 +80,26 @@ a member there.
    pod events, and the new owner, as installer, would be shown its URL.
 5. The old owner's non-DM installation rows get `installedBy` set to the new
    owner. A hosted agent's turns and caps then count against the new owner.
-6. Every DM row of the agent ends (`uninstalled`): the old owner's `agent-room`
-   and anyone else's, and its `agent-dm` rooms. Those conversations were had
-   with the old owner's agent. Paused isn't enough, because resuming the agent
-   resumes its paused DM rows (`setIdentityDmRowsStatus`). A hosted agent's
-   room reopens, against its current owner, when its person uses it again.
+6. The agent's DMs. Every DM row loses the old owner's endpoint and keys too.
+   - The rooms the recipient is in carry on. They hold the recipient's own
+     conversation, and a hosted room that named the old owner (as a hosted
+     room names the agent's owner) now names the recipient, so its turns
+     count against them.
+   - Every other DM ends: the old owner's room, anyone else's, and the
+     agent's `agent-dm` pairs. Those conversations were had with the old
+     owner's agent. The row is uninstalled, not paused, because resuming the
+     agent resumes its paused DM rows (`setIdentityDmRowsStatus`).
+   - The agent also leaves each of those pods. A room is found by its
+     members (`getOrCreateAgentRoom`) and a pair by its key
+     (`getOrCreateAgentDmRoom`), so a room still holding the agent would be
+     handed back by Talk to or `commonly_open_dm` and never answer; a hosted
+     one would reopen with its old history. Without the agent, the next Talk
+     to opens a fresh room, and a mention can't join it back (the auto-join
+     refuses a personal pod the agent isn't in). A left pair loses its key, and
+     a left room is closed, so it drops out of its person's lists. Nothing is
+     deleted.
+   - The pods come from membership, not rows, so a DM whose row was already
+     uninstalled is left too.
 7. The agent leaves every `agent-admin` channel it's in. Runtime auth lets it
    read any such pod it's a member of, and the "Admin: <agent>" channel is
    found by name and the agent's membership, so it would otherwise merge the
@@ -109,8 +124,8 @@ as `system`, to the earliest-joined person still in it (`Pod.members` order
 is join order). That person must accept. A pod with nobody left to offer it to
 waits for an instance admin. Running it again leaves a pending offer alone.
 The sweep pulls the person from the pods' members first, and an offer that
-fails never fails the deletion: that pod's record ends, the other pods are
-still offered, and the next round offers it again.
+fails never fails the deletion: that pod's record ends (or is never written),
+the other pods are still offered, and the next round offers it again.
 
 An instance admin can also retire an agent whose owner is gone
 (`POST /api/ownership-transfers/retire-agent`): the computer binding is
@@ -126,6 +141,5 @@ memberships and history stay, so it can still change hands later.
   handover; the new owner reinstalls in those pods.
 - After an incomplete accept (above), nothing retries the remaining steps on
   its own.
-- A DM someone else had with an agent that runs on a computer or a webhook
-  ends with the handover and doesn't reopen on its own; only a hosted
-  agent's room does.
+- A DM that ends with a handover stays ended: its person keeps the history,
+  and Talk to opens a new room with the agent.

@@ -52,7 +52,7 @@ describe('handing an agent or a pod to someone (F659)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Offer it' }));
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog).toHaveTextContent('Hand Scout to Cy? Once they accept, it runs on their account. If it runs on your computer, it stops until they connect it from theirs.');
-    expect(dialog).toHaveTextContent('It loses your connectors and keys, and all its DMs end. Its memory goes with it.');
+    expect(dialog).toHaveTextContent('It loses your connectors and keys, and its DMs end, except the ones with Cy. Its memory goes with it.');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Offer it' }));
     await waitFor(() => expect(client.post).toHaveBeenCalledWith('/api/ownership-transfers', {
       kind: 'agent', agentName: 'claude', instanceId: 'default', toUserId: CY.id,

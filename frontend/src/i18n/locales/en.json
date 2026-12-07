@@ -618,7 +618,7 @@
     "ownershipOfferAgent": "{{name}} wants to hand you {{agent}}",
     "ownershipOfferPod": "{{name}} wants to hand you {{pod}}",
     "ownershipOfferPodOrphaned": "{{pod}} has no owner now. You can take it over",
-    "ownershipOfferAgentDetail": "Accepting makes you its owner, and it runs on your account from then on. If it ran on its last owner's computer, it stops until you connect it from yours. It loses their connectors and keys, and all its DMs end.",
+    "ownershipOfferAgentDetail": "Accepting makes you its owner, and it runs on your account from then on. If it ran on its last owner's computer, it stops until you connect it from yours. It loses their connectors and keys, and its DMs end, except the ones with you.",
     "ownershipOfferPodDetail": "Accepting makes you the pod's owner: you can remove members, change its settings and delete it."
   },
   "auth": {
@@ -4268,7 +4268,7 @@
     "recipient": "Who gets it",
     "offer": "Offer it",
     "offering": "Offering…",
-    "confirmAgent": "Hand {{name}} to {{person}}? Once they accept, it runs on their account. If it runs on your computer, it stops until they connect it from theirs. It loses your connectors and keys, and all its DMs end. Its memory goes with it.",
+    "confirmAgent": "Hand {{name}} to {{person}}? Once they accept, it runs on their account. If it runs on your computer, it stops until they connect it from theirs. It loses your connectors and keys, and its DMs end, except the ones with {{person}}. Its memory goes with it.",
     "confirmPod": "Hand {{pod}} to {{person}}? Once they accept, they can remove members, change its settings and delete it.",
     "waiting": "Waiting for {{person}} to accept. The offer expires on {{date}}.",
     "takeBack": "Take it back",

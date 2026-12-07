@@ -274,7 +274,7 @@ const offerAgent = async (transfer: IOwnershipTransfer, fromName: string, label:
     podId: transfer.noticePodId,
     transferId: transfer._id,
     title: `${fromName} wants to hand you ${label}`,
-    detail: 'Accepting makes you its owner, and it runs on your account from then on. If it ran on its last owner\'s computer, it stops until you connect it from yours. It loses their connectors and keys, and all its DMs end.',
+    detail: 'Accepting makes you its owner, and it runs on your account from then on. If it ran on its last owner\'s computer, it stops until you connect it from yours. It loses their connectors and keys, and its DMs end, except the ones with you.',
     i18n: {
       title: textRef('ownershipOfferAgent', { name: fromName, agent: label }),
       detail: textRef('ownershipOfferAgentDetail'),
@@ -410,8 +410,10 @@ export const offerOrphanedPods = async (userId: string): Promise<number> => {
         startedBy: null, starter: 'system', noticePodId: pod._id,
       });
     } catch (error) {
-      if ((error as { code?: string })?.code === 'transfer_pending') continue;
-      throw error;
+      if ((error as { code?: string })?.code !== 'transfer_pending') {
+        console.error('[ownership] recording the offer for pod=%s failed; the next round offers it again', String(pod._id));
+      }
+      continue;
     }
     try {
       // eslint-disable-next-line no-await-in-loop
@@ -513,16 +515,10 @@ const acceptAgent = async (transfer: IOwnershipTransfer) => {
     const ownRows = podRows.filter((row) => sameId(row.installedBy, from)).map((row) => row._id);
     const rewritten = ownRows.length
       ? (await AgentInstallation.updateMany({ _id: { $in: ownRows } }, { $set: { installedBy: to } })).modifiedCount : 0;
-    // Every DM row ends, whoever opened it: those conversations were had with
-    // the last owner's agent. Ended, not paused, because resuming the agent
-    // resumes paused DM rows (setIdentityDmRowsStatus).
-    const dmRows = rows.filter((row) => isDmRow(row)).map((row) => row._id);
-    const dmsEnded = dmRows.length ? (await AgentInstallation.updateMany(
-      { _id: { $in: dmRows } }, { $set: { status: 'uninstalled' }, $unset: OWNER_RUNTIME_SECRETS },
-    )).modifiedCount : 0;
+    const dms = await handOverDms(bot._id, rows.filter((row) => isDmRow(row)), from, to);
     const adminPodsLeft = await leaveAdminChannels(bot._id);
     return {
-      rowsRewritten: rewritten, configCleared, dmsEnded, adminPodsLeft, grantsEnded, bindingReleased: true,
+      rowsRewritten: rewritten, configCleared, ...dms, adminPodsLeft, grantsEnded, bindingReleased: true,
     };
   } catch (error) {
     throw Object.assign(error instanceof Error ? error : new Error(String(error)), { ownerMoved: true });
@@ -536,22 +532,69 @@ const acceptAgent = async (transfer: IOwnershipTransfer) => {
  * owner into the last owner's channel. The next one is made fresh; the old one
  * stays with its people as history.
  */
-const leaveAdminChannels = async (agentUserId: unknown): Promise<number> => {
-  const pods = await Pod.find({ type: 'agent-admin', members: agentUserId }).select('_id').lean();
-  if (!pods.length) return 0;
-  const left = await Pod.updateMany(
-    { _id: { $in: pods.map((pod: { _id: unknown }) => pod._id) } }, { $pull: { members: agentUserId } },
-  );
+/** Takes the agent out of these pods, in Mongo (what runtime auth reads) and,
+ * best effort, the Postgres mirror. */
+const leavePods = async (agentUserId: unknown, podIds: unknown[]): Promise<number> => {
+  if (!podIds.length) return 0;
+  const left = await Pod.updateMany({ _id: { $in: podIds } }, { $pull: { members: agentUserId } });
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
     const PGPod = require('../models/pg/Pod');
     if (process.env.PG_HOST && PGPod?.removeMember) {
-      await Promise.all(pods.map((pod: { _id: unknown }) => PGPod.removeMember(String(pod._id), String(agentUserId))));
+      await Promise.all(podIds.map((podId) => PGPod.removeMember(String(podId), String(agentUserId))));
     }
   } catch (error) {
-    console.error('[ownership] the Postgres mirror kept the agent in an admin channel:', (error as Error).message);
+    console.error('[ownership] the Postgres mirror kept the agent in a pod it left:', (error as Error).message);
   }
   return left.modifiedCount;
+};
+
+const leaveAdminChannels = async (agentUserId: unknown): Promise<number> => {
+  const pods = await Pod.find({ type: 'agent-admin', members: agentUserId }).select('_id').lean();
+  return leavePods(agentUserId, pods.map((pod: { _id: unknown }) => pod._id));
+};
+
+/**
+ * The agent's DMs at a handover. Every DM row loses the last owner's endpoint
+ * and keys. The rooms the recipient is in carry on: they hold the recipient's
+ * own conversation, and a hosted room's turns now count against them. Every
+ * other DM ends: its row is uninstalled, and the agent leaves the pod.
+ * - Uninstalled, not paused, because resuming the agent resumes paused DM rows
+ *   (setIdentityDmRowsStatus).
+ * - The agent leaves, because a room is found by its members: Talk to and
+ *   commonly_open_dm would otherwise hand back this room, which never answers
+ *   (and a hosted room would come back with its old history). Without the
+ *   agent, they open a fresh one, and a mention can't join it back.
+ * - A left agent-room is closed, so it drops out of its person's lists rather
+ *   than sitting there with nobody to answer. A left agent pair loses its
+ *   pair key, which is how the pair's DM is found. Nothing is deleted.
+ * The pods come from membership, not rows, so a DM whose row was already
+ * uninstalled is left too.
+ */
+const handOverDms = async (agentUserId: unknown, dmRows: AgentRow[], from: string, to: string) => {
+  const pods = await Pod.find({ type: { $in: [...DM_TYPES] }, members: agentUserId }).select('_id type members').lean() as
+    Array<{ _id: unknown; type?: string; members?: unknown[] }>;
+  const keeps = (pod: { members?: unknown[] }) => (pod.members || []).some((member) => sameId(member, to));
+  const keptIds = new Set(pods.filter(keeps).map((pod) => String(pod._id)));
+  const kept = dmRows.filter((row) => keptIds.has(String(row.podId)));
+  const ended = dmRows.filter((row) => !keptIds.has(String(row.podId)));
+  if (kept.length) {
+    await AgentInstallation.updateMany({ _id: { $in: kept.map((row) => row._id) } }, { $unset: OWNER_RUNTIME_SECRETS });
+    const lastOwners = kept.filter((row) => sameId(row.installedBy, from)).map((row) => row._id);
+    if (lastOwners.length) await AgentInstallation.updateMany({ _id: { $in: lastOwners } }, { $set: { installedBy: to } });
+  }
+  const dmsEnded = ended.length ? (await AgentInstallation.updateMany(
+    { _id: { $in: ended.map((row) => row._id) } }, { $set: { status: 'uninstalled' }, $unset: OWNER_RUNTIME_SECRETS },
+  )).modifiedCount : 0;
+  const left = pods.filter((pod) => !keeps(pod));
+  const dmsLeft = await leavePods(agentUserId, left.map((pod) => pod._id));
+  const rooms = left.filter((pod) => pod.type === 'agent-room').map((pod) => pod._id);
+  if (rooms.length) await Pod.updateMany({ _id: { $in: rooms }, closedAt: { $in: [null] } }, { $set: { closedAt: new Date() } });
+  // An agent pair is found by its key, not its members: drop the key so the
+  // pair's next DM is a fresh pod.
+  const pairs = left.filter((pod) => pod.type === 'agent-dm').map((pod) => pod._id);
+  if (pairs.length) await Pod.updateMany({ _id: { $in: pairs } }, { $unset: { agentDmPairKey: 1 } });
+  return { dmsKept: kept.length, dmsEnded, dmsLeft };
 };
 
 const acceptPod = async (transfer: IOwnershipTransfer) => {
