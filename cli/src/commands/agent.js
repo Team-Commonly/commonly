@@ -2103,12 +2103,12 @@ const quotePromptData = (value) => JSON.stringify(value)
 // F686: the longest reviewer reason a decision.ruled frame quotes in full.
 const DECISION_REASON_CHARS = 2000;
 
-// A reviewer's reason cut to DECISION_REASON_CHARS, never through a surrogate
-// pair, ending in … when cut. Shared by the decision.ruled and
-// handback.received frames.
 // The most changed, checked or unverified items a handback.received frame lists.
 const HAND_BACK_ITEMS = 20;
 
+// A reviewer's reason cut to DECISION_REASON_CHARS, never through a surrogate
+// pair, ending in … when cut. Shared by the decision.ruled and
+// handback.received frames.
 const cutReviewerReason = (reason) => {
   if (reason.length <= DECISION_REASON_CHARS) return { reason, cut: false };
   let kept = reason.slice(0, DECISION_REASON_CHARS);
@@ -2283,14 +2283,16 @@ const extractPrompt = (event) => {
     const text = (value) => (typeof value === 'string' && value.trim() ? value.trim() : '');
     const id = text(p.handBackId);
     if (!id) return null;
-    const items = (value) => (Array.isArray(value) ? value : [])
-      .filter((item) => item && typeof item === 'object').slice(0, HAND_BACK_ITEMS);
+    // An item with nothing to name is left out, never listed as "", and before
+    // the cap, so it can't take a real item's place.
+    const items = (value, named) => (Array.isArray(value) ? value : [])
+      .filter((item) => item && typeof item === 'object' && named(item)).slice(0, HAND_BACK_ITEMS);
     const pair = (first, second) => `- ${quotePromptData(first)}${second ? `: ${quotePromptData(second)}` : ''}`;
-    const changed = items(p.changed)
+    const changed = items(p.changed, (item) => text(item.kind) || text(item.ref))
       .map((item) => `- ${quotePromptData(text(item.kind))} ${quotePromptData(text(item.ref))}`
         + `${text(item.note) ? `: ${quotePromptData(text(item.note))}` : ''}`);
-    const checked = items(p.checked).map((item) => pair(text(item.what), text(item.how)));
-    const unverified = items(p.unverified).map((item) => pair(text(item.what), text(item.why)));
+    const checked = items(p.checked, (item) => text(item.what)).map((item) => pair(text(item.what), text(item.how)));
+    const unverified = items(p.unverified, (item) => text(item.what)).map((item) => pair(text(item.what), text(item.why)));
     const { reason, cut: reasonCut } = cutReviewerReason(text(p.acceptedBy?.reason));
     return [
       '[Hand-back for you to continue]',

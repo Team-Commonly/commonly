@@ -2733,6 +2733,33 @@ describe('performRun', () => {
     expect(prompt).toContain('(The reason was cut short; it ends in …)');
   });
 
+  test('a hand-back lists at most 20 items each, and leaves out one with nothing to name (F728)', async () => {
+    const changed = [
+      { kind: '', ref: '', note: 'nothing to name' },
+      ...Array.from({ length: 25 }, (_, i) => ({ kind: 'file', ref: `src/f${i}.js` })),
+    ];
+    const prompt = await firstPromptFor([handBackReceived({
+      changed,
+      checked: [{ what: '', how: 'left out' }, { what: 'tests', how: 'ran them' }],
+      unverified: [{ what: '  ', why: 'left out' }],
+    })]);
+    expect(prompt).toContain('- "file" "src/f0.js"');
+    expect(prompt).toContain('- "file" "src/f19.js"');
+    expect(prompt).not.toContain('src/f20.js');
+    expect(prompt).not.toContain('nothing to name');
+    expect(prompt).not.toContain('left out');
+    expect(prompt).toContain('- "tests": "ran them"');
+    expect(prompt).not.toContain('Not verified:');
+  });
+
+  test('a cut reason never ends on half a surrogate pair (F728)', async () => {
+    const prompt = await firstPromptFor([handBackReceived({
+      acceptedBy: { userId: 'human-2', reason: `${'r'.repeat(1999)}\u{1F600}${'x'.repeat(10)}`, at: '2026-12-07T07:05:05.000Z' },
+    })]);
+    expect(prompt).toContain(`"${'r'.repeat(1999)}…"`);
+    expect(prompt).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
   test('a handback.received with no record id still takes no turn (F728)', async () => {
     const events = [handBackReceived({ handBackId: undefined })];
     createClient.mockReturnValue({ get: jest.fn().mockResolvedValue({ events }), post: jest.fn().mockResolvedValue({}) });
@@ -2754,6 +2781,7 @@ describe('performRun', () => {
   test.each([
     ['a type this CLI does not frame', { type: 'widget.updated', payload: { content: 'hello' } }, /this CLI has no prompt for widget\.updated events/],
     ['a framed type with nothing usable', { type: 'agent.ask', payload: {} }, /its payload carried nothing this CLI can prompt from/],
+    ['a hand-back with no record id', { type: 'handback.received', payload: { asked: { text: 'x' } } }, /its payload carried nothing this CLI can prompt from/],
   ])('a skipped event names why it took no turn: %s (F728)', async (_label, overrides, reason) => {
     const events = [makeEvent({ _id: 'evt-skip-reason', ...overrides })];
     createClient.mockReturnValue({ get: jest.fn().mockResolvedValue({ events }), post: jest.fn().mockResolvedValue({}) });
