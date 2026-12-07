@@ -269,9 +269,26 @@ export const attachWorkRecords = async ({ pod, podId, callerId, candidates }: {
     _id: { $in: sharing.map(({ installation }) => installation._id).filter(Boolean) }, status: 'active',
   }).select('workSharing').lean() as Array<{ _id: unknown; workSharing?: ConsentRow }>)
     .map((row) => [String(row._id), row.workSharing]));
+  // Read again after the reads above, since any of these can change while
+  // they run: the viewer or the giver can leave, the pod can open up, and
+  // someone else can install the agent (which pauses its consent).
+  if (!mongoose.Types.ObjectId.isValid(String(podId))) return;
+  const finalMemo = new Map<string, Promise<boolean>>();
+  const [podNow, ownedNow] = await Promise.all([
+    Pod.findById(new mongoose.Types.ObjectId(String(podId)))
+      .select('type publicRead communityListed joinPolicy members')
+      .lean() as Promise<(PodPrivacy & { members?: unknown[] }) | null>,
+    Promise.all(sharing.map(({ installation }) => (
+      giverOwnsAgent(installation.agentName, installation.instanceId, installation.workSharing, finalMemo)
+    ))),
+  ]);
+  if (!podNow || !podCarriesWork(podNow) || !(podNow.members || []).some((member) => memberIdOf(member) === callerId)) {
+    return;
+  }
   const now = Date.now();
   const shown: Array<WorkCandidate & { record: ShownRecord }> = [];
-  sharing.forEach((candidate) => {
+  sharing.forEach((candidate, index) => {
+    if (!ownedNow[index]) return;
     const observation = byAgent.get(String(candidate.bot!._id));
     const work = observation?.work;
     if (!work || String(work.podId) !== String(podId)) return;
@@ -279,7 +296,7 @@ export const attachWorkRecords = async ({ pod, podId, callerId, candidates }: {
     // means the ownership check above still holds.
     const standing = fresh.get(String(candidate.installation._id));
     const grantNow = standing?.grantId;
-    if (!consentStands(standing, pod) || !grantNow
+    if (!consentStands(standing, podNow) || !grantNow
       || String(grantNow) !== String(candidate.installation.workSharing?.grantId)) return;
     if (!work.grantId || String(work.grantId) !== String(grantNow)) return;
     const receivedAt = work.receivedAt ? new Date(work.receivedAt).getTime() : NaN;

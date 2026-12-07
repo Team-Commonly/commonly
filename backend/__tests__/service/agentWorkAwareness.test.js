@@ -854,6 +854,9 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       await install(claude, other);
       await share(alice, claude, other, 'files');
       await new Promise((resolve) => { setTimeout(resolve, 5); });
+      // Twice, so this pod's revision is above the other pod's: a revision
+      // guard that reached across pods would refuse the next report.
+      await share(alice, claude, pod, 'files');
       await share(alice, claude, pod, 'files');
       expect((await report(claude, pod, tree())).status).toBe(200);
 
@@ -922,7 +925,10 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       await share(alice, claude, pod, 'files');
       overtakenBy(alice, claude, pod, 'branch', tree(['src/newer.ts'], { branch: 'feature/newer' }));
 
-      expect((await report(claude, pod, null)).status).toBe(200);
+      const res = await report(claude, pod, null);
+      expect(res.status).toBe(200);
+      // It cleared nothing, so it says so.
+      expect(res.body).toEqual({ recorded: false });
 
       expect((await stored(claude)).branch).toBe('feature/newer');
       expect((await workOf(bob, pod, claude)).branch).toBe('feature/newer');
@@ -1165,6 +1171,63 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
     expect((await report(claude, pod, tree())).status).toBe(200);
     expect(await workOf(bob, pod, claude)).toBeDefined();
     expect((await projectWorkSharing(alice._id)).size).toBe(1);
+  });
+
+  // A consent write runs before anything that can fail after it: a
+  // withdrawal holds even when the lookup for its cleanup throws.
+  test('withdrawing consent takes effect even if the cleanup\'s bot lookup fails', async () => {
+    const { alice, bob, claude, pod } = await team();
+    await share(alice, claude, pod, 'files');
+    await report(claude, pod, tree());
+    const realFind = User.find.bind(User);
+    jest.spyOn(User, 'find').mockImplementation((filter, ...rest) => (
+      filter?.isBot === true && filter['botMetadata.agentName']
+        ? { collation: () => ({ select: () => ({ lean: () => Promise.reject(new Error('lookup failed')) }) }) }
+        : realFind(filter, ...rest)));
+
+    expect((await share(alice, claude, pod, 'off')).status).toBe(500);
+    jest.restoreAllMocks();
+
+    expect((await AgentInstallation.findOne({ podId: pod._id }).lean()).workSharing.mode).toBe('off');
+    expect(await workOf(bob, pod, claude)).toBeUndefined();
+  });
+
+  // The read checks the pod, the grant and ownership again after its reads,
+  // so a change while it runs keeps the record out of that response too.
+  describe('a change while the pod read runs', () => {
+    afterEach(() => jest.restoreAllMocks());
+    const duringRead = (between) => {
+      const real = Observation.find.bind(Observation);
+      let ran = false;
+      jest.spyOn(Observation, 'find').mockImplementation((...args) => {
+        const query = real(...args);
+        const exec = query.exec.bind(query);
+        query.exec = async (...rest) => {
+          if (!ran) { ran = true; await between(); }
+          return exec(...rest);
+        };
+        return query;
+      });
+    };
+
+    test.each([
+      ['the viewer leaves', ({ bob, pod }) => Pod.updateOne({ _id: pod._id }, { $pull: { members: bob._id } })],
+      ['the giver leaves', ({ alice, pod }) => Pod.updateOne({ _id: pod._id }, { $pull: { members: alice._id } })],
+      ['the pod opens up', ({ pod }) => Pod.updateOne({ _id: pod._id }, { $set: { publicRead: true } })],
+      ['someone else installs the agent', async ({ bob, claude }) => {
+        await install(claude, await privatePod(bob, [bob, claude.bot]), bob);
+      }],
+    ])('%s', async (_, change) => {
+      const setUp = await team();
+      const { alice, bob, claude, pod } = setUp;
+      await share(alice, claude, pod, 'files');
+      await report(claude, pod, tree());
+      expect(await workOf(bob, pod, claude)).toBeDefined();
+
+      duringRead(() => change(setUp));
+
+      expect(await workOf(bob, pod, claude)).toBeUndefined();
+    });
   });
 
   describe('the giver\'s ownership read', () => {

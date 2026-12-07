@@ -153,12 +153,15 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
       _id: installation._id, status: 'active', installGeneration: generation ? generation : { $in: [null, 0] },
     };
     const current = installation.workSharing;
-    const bots = (await User.find({
-      isBot: true,
-      'botMetadata.agentName': { $in: AgentIdentityService.identityNames(agentName) },
-      'botMetadata.instanceId': instanceId,
-    }).collation(IDENTITY_COLLATION).select('_id').lean()).map((bot: { _id: unknown }) => bot._id);
+    // After the consent write, so nothing that can fail runs before it: a
+    // withdrawal takes effect even if this lookup then throws, and the read
+    // hides the withdrawn grant's records either way.
     const clearWork = async (grantFilter: Record<string, unknown>) => {
+      const bots = (await User.find({
+        isBot: true,
+        'botMetadata.agentName': { $in: AgentIdentityService.identityNames(agentName) },
+        'botMetadata.instanceId': instanceId,
+      }).collation(IDENTITY_COLLATION).select('_id').lean()).map((bot: { _id: unknown }) => bot._id);
       if (!bots.length) return;
       await AgentRuntimeObservation.updateMany({
         agentUserId: { $in: bots }, 'work.podId': { $eq: podId }, ...grantFilter,

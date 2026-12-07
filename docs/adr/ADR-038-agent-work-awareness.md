@@ -408,9 +408,9 @@ What the code settles that the sections above leave to it:
     carries the installation and the revision it was written under, and the write itself keeps a
     stored record from the same installation written under another consent with a higher revision
     than the one this report read. That report answers `recorded: false`, and a `work: null` report
-    clears nothing in that case. The same consent always replaces: the later report wins. So does a
-    report for another pod: consents in different pods aren't ordered, and the latest report wins
-    (§7).
+    clears nothing in that case and answers `recorded: false` too. The same consent always replaces:
+    the later report wins. So does a report for another pod: consents in different pods aren't
+    ordered, and the latest report wins (§7).
   - A stored record for the same pod from another installation row is replaced only once that row's
     consent can never stand again (the row is gone, uninstalled, or under another grant). That is for
     good, since a grant never comes back, a return from uninstalled resets consent, and a pod holds

@@ -168,8 +168,9 @@ const recordWorkReport = async (
     return false;
   };
   if (!report) {
-    await land('$$REMOVE');
-    return body.work === null ? res.json({ recorded: true }) : res.status(400).json({ code: 'invalid_work_report' });
+    // A clear that a newer record from the same row refused stored nothing.
+    const cleared = await land('$$REMOVE');
+    return body.work === null ? res.json({ recorded: cleared }) : res.status(400).json({ code: 'invalid_work_report' });
   }
   const { paths, pathsTruncated, ...rest } = report;
   const writeId = new mongoose.Types.ObjectId();
