@@ -82,6 +82,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
     app.use('/api/pods', require('../../routes/pods'));
     app.use('/api/agent-binding', require('../../routes/agentBinding'));
     app.use('/api/registry', require('../../routes/registry/agent-tokens'));
+    app.use('/api/registry', require('../../routes/registry/agent-config'));
   });
   afterAll(async () => { await closeMongoDb(); });
   afterEach(async () => {
@@ -517,6 +518,62 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(during).toEqual({ marked: true, owns: { owned: false, failure: 'another_installer' } });
       expect((await User.findById(ben._id).lean()).accountDeletionRequestedAt).toBeUndefined();
       expect(await ownsRuntimeIdentity(ana._id, 'claude', 'default')).toEqual({ owned: false, failure: 'another_installer' });
+    });
+
+    test('a resume under way when its installer\'s deletion became final is taken back, so the owner\'s new key doesn\'t reach that pod', async () => {
+      const { ana, ben, seat, podA } = await scene();
+      await AgentInstallation.updateOne({ agentName: seat.name, podId: podA._id }, {
+        $set: { installedBy: ben._id, status: 'paused' },
+      });
+      const { save } = AgentInstallation.prototype;
+      let between;
+      // Ben's resume has passed its checks. Before it saves, his deletion
+      // writes its receipt, and the key rule then lets Ana mint.
+      const spy = jest.spyOn(AgentInstallation.prototype, 'save').mockImplementation(async function saveLate(...args) {
+        if (between === undefined) {
+          const AccountDeletion = require('../../models/AccountDeletion');
+          await AccountDeletion.create({ _id: ben._id });
+          between = await ownsRuntimeIdentity(ana._id, seat.name, seat.instanceId);
+        }
+        return save.apply(this, args);
+      });
+      let res;
+      try {
+        res = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(ben))
+          .send({ instanceId: seat.instanceId, status: 'active' });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(between).toEqual({ owned: true });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('installer_gone');
+      const row = await AgentInstallation.findOne({ agentName: seat.name, podId: podA._id }).lean();
+      expect(row.status).toBe('paused');
+      expect(String(row.installedBy)).toBe(String(ben._id));
+    });
+
+    test('an admin\'s resume of a row whose installer is gone is refused before anything is saved', async () => {
+      const { ben, cy, seat, podA } = await scene();
+      await User.updateOne({ _id: cy._id }, { $set: { role: 'admin' } });
+      await AgentInstallation.updateOne({ agentName: seat.name, podId: podA._id }, {
+        $set: { installedBy: ben._id, status: 'paused' },
+      });
+      await require('../../models/AccountDeletion').create({ _id: ben._id });
+      const saves = jest.spyOn(AgentInstallation.prototype, 'save');
+      let res;
+      let saved;
+      try {
+        res = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(cy))
+          .send({ instanceId: seat.instanceId, status: 'active' });
+      } finally {
+        // Read before the restore, which clears the record of calls.
+        saved = saves.mock.calls.length;
+        saves.mockRestore();
+      }
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('installer_gone');
+      expect(saved).toBe(0);
+      expect((await AgentInstallation.findOne({ agentName: seat.name, podId: podA._id }).lean()).status).toBe('paused');
     });
 
     test('only the owner starts one; an admin only once the owner is gone', async () => {

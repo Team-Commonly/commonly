@@ -23,6 +23,7 @@ const {
 } = require('./tokens');
 const { validateEnvironmentMcpEntries } = require('../../utils/environmentSpecValidation');
 const {
+  goneInstallers,
   heldTokenOnRowRefusal,
   identityHoldsRuntimeToken,
   ownsIdentityCountingPaused,
@@ -508,6 +509,27 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       key: { agentName: entry.agentName, podId: entry.podId, instanceId: entry.instanceId },
       previous: entry.toObject(),
     }));
+    const rowsResuming = status !== 'active' ? [] : installationsToUpdate
+      .filter((entry: any) => entry.status !== 'active')
+      .map((entry: any) => ({
+        key: { agentName: entry.agentName, podId: entry.podId, instanceId: entry.instanceId },
+        previous: entry.toObject(),
+      }));
+    // A row whose installer is gone stays paused. The key rule skips such a
+    // row (runtimeIdentityOwnership), so the owner may hold the agent's key
+    // by now, and a resume would put that pod in the key's reach.
+    const resumedOfGone = async () => {
+      if (!rowsResuming.length) return [];
+      const gone = await goneInstallers(rowsResuming.map(({ previous }: any) => previous.installedBy));
+      return rowsResuming.filter(({ previous }: any) => gone.has(String(previous.installedBy)));
+    };
+    const installerGone = {
+      code: 'installer_gone',
+      error: 'The person who added this agent to this pod has deleted their account or is deleting it, so it can\'t be resumed here.',
+    };
+    if ((await resumedOfGone()).length) {
+      return res.status(409).json(installerGone);
+    }
 
     // The User row is the name source for chat and the pod roster. An explicit
     // rename must update that portable identity, not only per-pod projections.
@@ -535,6 +557,13 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       if (rowsToRestore.length && await holdsToken()) {
         await Promise.all(rowsToRestore.map(({ key, previous }: any) => takeBackInstallation(key, previous)));
         return refuseTokenHeld();
+      }
+      // Asked again once saved: a resume already under way when the
+      // installer's deletion became final is taken back.
+      const late = await resumedOfGone();
+      if (late.length) {
+        await Promise.all(late.map(({ key, previous }: any) => takeBackInstallation(key, previous)));
+        return res.status(409).json(installerGone);
       }
       if (effectiveDisplayName) {
         const dmPodIds = await relabelIdentityDmRows(name.toLowerCase(), normalizedInstanceId, effectiveDisplayName);

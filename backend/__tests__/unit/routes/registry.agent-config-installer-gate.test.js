@@ -43,6 +43,8 @@ jest.mock('../../../services/runtimeIdentityOwnership', () => ({
   ...jest.requireActual('../../../services/runtimeIdentityOwnership'),
   ownsRuntimeIdentity: jest.fn().mockResolvedValue({ owned: true }),
   ownsIdentityCountingPaused: jest.fn().mockResolvedValue({ owned: true }),
+  // No installer here is deleting their account.
+  goneInstallers: jest.fn().mockResolvedValue(new Set()),
   relabelIdentityDmRows: jest.fn().mockResolvedValue([]),
   setIdentityDmRowsStatus: jest.fn().mockResolvedValue([]),
 }));
@@ -73,6 +75,11 @@ const installation = (over = {}) => ({
   config: new Map(Object.entries({ environment: { version: 1, sandbox: { mode: 'workspace' } } })),
   installedBy: INSTALLER,
   save: jest.fn().mockResolvedValue(true),
+  // A document's plain copy, which a resume keeps to take the row back.
+  toObject() {
+    const { save, toObject, ...fields } = this;
+    return fields;
+  },
   ...over,
 });
 

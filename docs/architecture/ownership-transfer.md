@@ -72,6 +72,12 @@ minute).
 | Admin may start | only when the owner is gone (deleted, deletion requested) or in none of the agent's pods | only when the creator is gone or no longer a member |
 | Recipient must be | a live person in **every** non-DM pod the agent is installed in | a live member of the pod |
 
+"Deletion requested" there is the request's own marker, not the receipt the
+key rule reads below. That is on purpose: a deletion whose billing step fails
+takes the marker back, and an admin's offer started in that window is still
+an offer the recipient has to accept, which the owner sees and can take back.
+It moves nothing by itself.
+
 The agent rules refuse with `another_installer` when someone other than the
 owner installed it in a pod (multi-installer agents are out of scope for v1;
 at accept, a pod row the recipient added after the offer counts too),
@@ -276,10 +282,15 @@ credentials.
     (`runtimeIdentityOwnership`). A paused row whose installer is gone doesn't
     count: their User row is removed (the synthetic-account purge
     removes it in the same pass that pauses their rows), or their deletion
-    has a receipt (`AccountDeletion`), which a person's own deletion writes
-    once it can't be called off, before it pauses their rows. They can't resume those rows. The
-    deletion request's own marker isn't enough, because a deletion whose
-    billing step fails takes it back.
+    has a receipt (`AccountDeletion`), which a person's own deletion and an
+    admin's delete write once it can't be called off, before their rows are
+    paused. The deletion
+    request's own marker isn't enough, because a deletion whose billing step
+    fails takes it back. Such a row can't be resumed, by them or by an admin:
+    the agent-config route refuses `409 installer_gone` before it saves, and
+    asks again after saving, so a resume already under way when the deletion
+    became final is taken back. Otherwise the owner's key, minted while the
+    row didn't count, would reach that pod.
   - A late hosted room (an `agent-room` row) isn't counted while the agent
     has pod rows: the key routes' ownership read skips DM rows then. So the
     new owner still passes it, and that room keeps the old owner's name on it.

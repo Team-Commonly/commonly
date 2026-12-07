@@ -120,28 +120,36 @@ const ownershipInstallations = async (
  * billing step fails takes it back, and the person carries on. A row with no
  * installer on record still counts.
  */
+/**
+ * Of these installers, the ones who are gone: their deletion is past calling
+ * off (its receipt is written), or their account no longer exists. An id that
+ * isn't a user id is never gone.
+ */
+export const goneInstallers = async (installerIds: unknown[]): Promise<Set<string>> => {
+  const ids = [...new Set(installerIds.filter((id) => id && mongoose.isValidObjectId(id)).map(String))];
+  if (!ids.length) return new Set();
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const User = require('../models/User');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const AccountDeletion = require('../models/AccountDeletion');
+  const [present, leaving] = await Promise.all([
+    User.find({ _id: { $in: ids } }).select('_id').lean(),
+    AccountDeletion.find({ _id: { $in: ids } }).select('_id').lean(),
+  ]);
+  const gone = new Set<string>(leaving.map((receipt: { _id: unknown }) => String(receipt._id)));
+  const exists = new Set(present.map((user: { _id: unknown }) => String(user._id)));
+  ids.filter((id) => !exists.has(id)).forEach((id) => gone.add(id));
+  return gone;
+};
+
 const pausedPodRowsOfOthers = async (
   ownerUserId: unknown, agentName: string, instanceId: string,
 ): Promise<RuntimeInstallation[]> => {
   const { installations, dmPodTypes } = await identityRows(agentName, instanceId, { status: 'paused' });
   const others = installations.filter((installation) => !dmPodTypes.has(String(installation.podId))
     && String(installation.installedBy) !== String(ownerUserId));
-  const installerIds = [...new Set(others.map((installation) => installation.installedBy)
-    .filter((id) => id && mongoose.isValidObjectId(id)).map(String))];
-  if (!installerIds.length) return others;
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-  const User = require('../models/User');
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-  const AccountDeletion = require('../models/AccountDeletion');
-  const [present, leaving] = await Promise.all([
-    User.find({ _id: { $in: installerIds } }).select('_id').lean(),
-    AccountDeletion.find({ _id: { $in: installerIds } }).select('_id').lean(),
-  ]);
-  const gone = new Set(leaving.map((receipt: { _id: unknown }) => String(receipt._id)));
-  const staying = new Set(present.map((user: { _id: unknown }) => String(user._id))
-    .filter((id: string) => !gone.has(id)));
-  return others.filter((installation) => !mongoose.isValidObjectId(installation.installedBy)
-    || staying.has(String(installation.installedBy)));
+  const gone = await goneInstallers(others.map((installation) => installation.installedBy));
+  return others.filter((installation) => !gone.has(String(installation.installedBy)));
 };
 
 /**
