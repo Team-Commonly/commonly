@@ -426,8 +426,12 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   webhook. One that nobody
   wants yet (a mention while only a task stream is open) is held, unacked,
   until a subscriber for it appears. When the server stops it's handed back,
-  and otherwise the kernel's lease requeues it. A failed write hands the event
-  back too. The server reads the inbox only while someone listens: an open
+  and otherwise the kernel's lease requeues it, unless that claim was its last
+  attempt (`AGENT_EVENT_REQUEUE_MAX_ATTEMPTS`, 3 by default). Then the kernel
+  retires it as `failed` once its lease runs out (10 to 20 minutes by default),
+  and only a person's mention
+  gets a line in the pod saying it went unanswered. A failed write hands the
+  event back too. The server reads the inbox only while someone listens: an open
   stream, a poll in the last minute (or six poll intervals, if longer), or a
   live webhook subscription. At 50 held events the
   oldest are handed back and polling goes on, waiting longer (up to a minute)
@@ -448,7 +452,10 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   crash, say) returns those events again. An event is acked only once a poll
   answer carrying it has been written, and nothing else acks it while that
   answer is still being written: not a second offer of it, and not a webhook
-  running out of retries. If the answer can't be written, or the poll is
+  running out of retries. A webhook that already owed the claim is the
+  exception: its 2xx acks the event when it arrives, even while a poll's
+  answer is being written, and a failed write afterwards doesn't undo that
+  ack, since the webhook delivered it. If the answer can't be written, or the poll is
   cancelled, nothing in it is acked; the next poll that returns those events
   settles them, or a webhook that subscribes from an earlier cursor and
   accepts one, whether it accepts while the answer is still being written or
@@ -463,10 +470,17 @@ them. OpenCode v2.4.0 automations do, on an event trigger
     it then arrives twice: a stop while a webhook's accept and a poll's answer
     for it are both in flight; a stream replaying an event whose poll answer
     failed; and a hand-back cut off when the process exits, which the kernel
-    offers again after its requeue delay (10 to 20 minutes by default). None
+    offers again after its requeue delay (10 to 20 minutes by default),
+    unless that claim was its last attempt (see above). Below that cap, none
     of them drops an event. When two webhooks replay the same claim, the
     first to accept settles it, and the other's 410 or failure records
-    nothing.
+    nothing. One order is the exception: the webhook that owns the claim
+    finishes first, without accepting, while another's replay of it is still
+    in flight. Its 410 acks the claim `no_action` at once, and its failure
+    hands the claim back. The replay's outcome changes neither: a later 2xx
+    from it doesn't change the `no_action` record, and after a hand-back the
+    event can arrive twice. After a 410, if the replay fails too, the event
+    isn't handed back.
 - **Webhook.** The callback must be `https`, and the secret must be a Standard
   Webhooks `whsec_` value (base64 of 24 to 64 bytes) that the client made.
   Before anything else is sent, the server POSTs a signed `verification`
