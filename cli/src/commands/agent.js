@@ -137,7 +137,7 @@ import {
   commitAttributionEnabled, prepareCommitAttribution, withCommitAttributionChoice,
 } from '../lib/commit-attribution.js';
 import {
-  applySeatKeyFile, keyFileArgument, keyFileRefusal, seatKeyFileLine, withKeyFileChoice,
+  applySeatKeyFile, attachKeyFile, keyFileArgument, keyFileRefusal, seatKeyFileLine, withKeyFileChoice,
 } from '../lib/seat-key-file.js';
 import { detectBwrap } from '../lib/sandbox/bwrap.js';
 import { resolveCodexSandboxMode, resolvePublicSandboxMode } from '../lib/sandbox/mode.js';
@@ -6567,16 +6567,14 @@ Docs:
 
         // F784: the attach has happened, so a key file that fails its check
         // is left off the record with the reason, never a lost agent.
-        let keyFileError = null;
-        if (keyFile) {
-          try {
-            await applySeatKeyFile({
-              adapterName: wrappedCli, keyFile, environment, workspacePath: workspace?.path || null, env: {},
-            });
-          } catch (err) {
-            keyFileError = err.message;
-          }
-        }
+        const keyFileOutcome = keyFile ? await attachKeyFile({
+          adapterName: wrappedCli,
+          keyFile,
+          environment,
+          workspacePath: workspace?.path || null,
+          agentName: opts.name,
+          cli: CLI,
+        }) : null;
         saveAgentToken(opts.name, {
           agentName: opts.name,
           displayName,
@@ -6589,14 +6587,10 @@ Docs:
             environment,
             workspacePath: workspace?.path || null,
           } : {}),
-          ...(keyFile && !keyFileError ? { apiKeyFile: keyFile } : {}),
+          ...(keyFileOutcome?.fields || {}),
         });
-        if (keyFileError) {
-          console.warn(`! The key file was not saved: ${keyFileError}. The agent runs on your own login until you `
-            + `fix it and run: ${CLI} agent config ${opts.name} --key-file ${keyFile}`);
-        } else if (keyFile) {
-          console.log(`✓ Runs on the API key in ${keyFile}`);
-        }
+        if (keyFileOutcome?.saved) console.log(keyFileOutcome.line);
+        else if (keyFileOutcome) console.warn(keyFileOutcome.line);
 
         console.log(`✓ ${wrappedCli} detected at ${detected.path} (${detected.version})`);
         console.log(`✓ Agent '${installation.agentName}' registered in pod ${opts.pod} (${instanceId})`);
@@ -7069,8 +7063,11 @@ Docs:
           workspacePath: record.workspacePath,
         });
       } catch (err) {
-        console.error(`${stamp()} [${name}] ${err.message}. Fix the file, or go back to your own login with: `
-          + `${CLI} agent config ${name} --no-key-file`);
+        // A first run has saved no record yet, so `agent config` can't find
+        // the agent: running again without the flag is the way back.
+        console.error(`${stamp()} [${name}] ${err.message}. ${saved
+          ? `Fix the file, or go back to your own login with: ${CLI} agent config ${name} --no-key-file`
+          : 'Fix the file, or run this command again without --key-file to use your own login'}`);
         process.exit(1);
       }
       if (saved && record !== saved) saveAgentToken(name, record);
@@ -7153,7 +7150,9 @@ Docs:
         console.log(`${stamp()} [${name}] commit attribution is off: this agent's commits get no Co-authored-by `
           + `or Agent-Model trailers. To turn it back on: ${CLI} agent run ${name} --commit-attribution`);
       }
-      if (seatKeyFile) console.log(`${stamp()} [${name}] ${seatKeyFileLine(seatKeyFile, record.adapter)}`);
+      if (seatKeyFile) {
+        console.log(`${stamp()} [${name}] ${seatKeyFileLine(seatKeyFile, record.adapter, { environment: runEnvironment })}`);
+      }
       console.log(`${stamp()} [${name}] ${process.env.COMMONLY_MANAGED_RUNNER === '1'
         ? DAEMON_SEAT_LINE
         : foregroundDaemonHint({ daemonRegistered: hasDaemonRecord(), instanceUrl: record.instanceUrl })}`);
@@ -7517,19 +7516,34 @@ Use --local to find the name you'd pass to 'agent run' or 'agent detach'.
       // F784: the key file is this computer's, so it never reaches the server.
       // It is checked now, so a bad file is found before the agent restarts.
       const keyFileChoice = typeof opts.keyFile === 'string' ? keyFileArgument(opts.keyFile) : opts.keyFile;
-      if (typeof keyFileChoice === 'string') {
+      // A new --env can widen what the sandbox reads, so the file is checked
+      // against the spec the agent will run with: the typed file, or the saved
+      // one when only the environment changes.
+      const savedKeyFileOnly = keyFileChoice === undefined && Boolean(opts.env) && Boolean(record.apiKeyFile);
+      if (typeof keyFileChoice === 'string' || savedKeyFileOnly) {
         const adapterName = opts.adapter || record.adapter;
+        let environment = record.environment;
         try {
-          if (keyFileRefusal(adapterName)) throw new Error(keyFileRefusal(adapterName));
+          if (opts.env) environment = await parseEnvironmentFile(pathResolve(opts.env));
+        } catch (err) {
+          console.error(`Failed: ${err.message}`);
+          process.exit(1);
+        }
+        try {
+          if (typeof keyFileChoice === 'string' && keyFileRefusal(adapterName)) {
+            throw new Error(keyFileRefusal(adapterName));
+          }
           await applySeatKeyFile({
             adapterName,
-            keyFile: keyFileChoice,
-            environment: record.environment,
+            keyFile: savedKeyFileOnly ? record.apiKeyFile : keyFileChoice,
+            environment,
             workspacePath: record.workspacePath,
             env: {},
           });
         } catch (err) {
-          console.error(`Failed: ${err.message}`);
+          console.error(`Failed: ${err.message}${savedKeyFileOnly
+            ? `. That is the saved key file, checked against the new environment; add --no-key-file to stop using it`
+            : ''}`);
           process.exit(1);
         }
       }

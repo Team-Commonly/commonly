@@ -33,9 +33,12 @@ await jest.unstable_mockModule('../src/lib/adapters/index.js', () => ({
 
 const { saveAgentToken, registerAgent } = await import('../src/commands/agent.js');
 const {
-  applySeatKeyFile, keyFileArgument, keyFileRefusal, resolveSeatKeyFile, seatKeyFileLine, withKeyFileChoice,
-  SEAT_KEY_ENV,
+  applySeatKeyFile, attachKeyFile, confinedClaudeReads, keyFileArgument, keyFileRefusal, resolveSeatKeyFile,
+  seatKeyFileLine, withKeyFileChoice, SEAT_KEY_ENV,
 } = await import('../src/lib/seat-key-file.js');
+const { bwrapClaudeStatePath, claudeTurnCredential } = await import('../src/lib/adapters/claude.js');
+const { codexTurnCredential } = await import('../src/lib/adapters/codex.js');
+const { publicClaudeStateRoot } = await import('../src/lib/sandbox/seatbelt.js');
 
 afterAll(() => fs.rmSync(homeTmpDir, { recursive: true, force: true }));
 
@@ -98,12 +101,16 @@ describe('loading the key', () => {
     expect(env).toEqual({});
   });
 
-  test('Claude Code: the key goes in ANTHROPIC_API_KEY and the setup-token that would win is dropped', async () => {
+  test('Claude Code: the key goes in ANTHROPIC_API_KEY and the tokens that would win are dropped', async () => {
     const keyFile = writeKey('claude.key');
-    const env = { CLAUDE_CODE_OAUTH_TOKEN: 'oauth', PATH: '/bin' };
+    const env = { CLAUDE_CODE_OAUTH_TOKEN: 'oauth', ANTHROPIC_AUTH_TOKEN: 'gateway', PATH: '/bin' };
     const loaded = await load({ keyFile, env });
     expect(env).toEqual({ ANTHROPIC_API_KEY: KEY, PATH: '/bin' });
-    expect(loaded).toEqual({ keyFile: fs.realpathSync(keyFile), envName: 'ANTHROPIC_API_KEY', dropped: ['CLAUDE_CODE_OAUTH_TOKEN'] });
+    expect(loaded).toEqual({
+      keyFile: fs.realpathSync(keyFile),
+      envName: 'ANTHROPIC_API_KEY',
+      dropped: ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN'],
+    });
   });
 
   test('Codex: the key goes in CODEX_API_KEY and CODEX_ACCESS_TOKEN is dropped', async () => {
@@ -138,6 +145,12 @@ describe('loading the key', () => {
       fs.linkSync(file, path.join(keysDir, 'linked-2.key'));
       return file;
     }, /link/],
+    ['a symbolic link to a good key file', () => {
+      const link = path.join(keysDir, 'via-symlink.key');
+      fs.rmSync(link, { force: true });
+      fs.symlinkSync(writeKey('symlink-target.key'), link);
+      return link;
+    }, /must be a regular, non-symlink file/],
   ])('%s is refused, the environment is untouched, and the message never holds the key', async (_name, file, reason) => {
     const env = { CLAUDE_CODE_OAUTH_TOKEN: 'oauth' };
     const error = await load({ keyFile: file(), env }).catch((err) => err);
@@ -154,6 +167,118 @@ describe('loading the key', () => {
   });
 });
 
+describe('what a confined seat can read', () => {
+  const spec = (trust, filesystem) => ({ sandbox: { trust, ...(filesystem ? { filesystem } : {}) } });
+  const check = (adapterName, environment, platform, name = 'confined.key') => resolveSeatKeyFile({
+    keyFile: writeKey(name), adapterName, environment, workspacePath: workspace, scratchRoot, platform,
+  });
+
+  test.each(['darwin', 'linux'])(
+    'on %s, a Claude seat whose sandbox reads or writes the key file\'s folder is refused',
+    async (platform) => {
+      for (const trust of ['workspace', 'public']) {
+        for (const key of ['read-outside', 'write-outside']) {
+          // eslint-disable-next-line no-await-in-loop
+          await expect(check('claude', spec(trust, { [key]: [keysDir] }), platform))
+            .rejects.toThrow(/The key file .* is inside the agent's sandbox; move it outside/);
+        }
+      }
+    },
+  );
+
+  test.each(['darwin', 'linux'])('on %s, the same seats without those folders are accepted', async (platform) => {
+    const real = fs.realpathSync(path.join(keysDir, 'confined.key'));
+    await expect(check('claude', spec('workspace'), platform)).resolves.toBe(real);
+    await expect(check('claude', spec('public', { 'read-outside': [workspace] }), platform)).resolves.toBe(real);
+  });
+
+  test('a folder named from ~ is expanded as the sandbox expands it', () => {
+    const [, home, keys] = confinedClaudeReads('claude', spec('workspace', { 'read-outside': ['~', '~/keys'] }));
+    expect(path.isAbsolute(home)).toBe(true);
+    expect(keys).toBe(path.join(home, 'keys'));
+  });
+
+  test('a private Claude seat and a Codex seat are not confined this way', async () => {
+    const real = fs.realpathSync(path.join(keysDir, 'confined.key'));
+    await expect(check('claude', spec('private', { 'read-outside': [keysDir] }), 'darwin')).resolves.toBe(real);
+    await expect(check('codex', spec('workspace', { 'read-outside': [keysDir] }), 'darwin')).resolves.toBe(real);
+  });
+
+  test('a confined Claude seat counts every seat folder under claude-homes, the ones its jails bind', () => {
+    const homes = path.dirname(publicClaudeStateRoot('x'));
+    for (const seat of ['workspace', 'public']) {
+      expect(path.dirname(bwrapClaudeStatePath({ agentName: 'any-agent' }, seat))).toBe(homes);
+    }
+    expect(confinedClaudeReads('claude', spec('workspace'))).toEqual([homes]);
+    expect(confinedClaudeReads('claude', spec('internal'))).toEqual([homes]);
+    expect(confinedClaudeReads('claude', spec('workspace', { 'read-outside': ['/a', 'rel'], 'write-outside': ['/b'] })))
+      .toEqual([homes, '/a', '/b']);
+    expect(confinedClaudeReads('claude', spec('private'))).toBeNull();
+    expect(confinedClaudeReads('claude', undefined)).toBeNull();
+    expect(confinedClaudeReads('codex', spec('public'))).toBeNull();
+  });
+
+  test('Windows is refused before any check, naming what to set instead', async () => {
+    await expect(check('claude', undefined, 'win32')).rejects
+      .toThrow(/can't be checked on Windows, which has no file modes\. Set ANTHROPIC_API_KEY in the shell/);
+    await expect(check('codex', undefined, 'win32')).rejects.toThrow(/Set CODEX_API_KEY in the shell/);
+  });
+});
+
+describe('agent attach --key-file', () => {
+  const attach = (keyFile, over = {}) => attachKeyFile({
+    adapterName: 'claude', keyFile, workspacePath: workspace, agentName: 'attached', scratchRoot, ...over,
+  });
+
+  test('a file that passes is saved and named', async () => {
+    const keyFile = writeKey('attach.key');
+    await expect(attach(keyFile)).resolves
+      .toEqual({ saved: true, fields: { apiKeyFile: keyFile }, line: `✓ Runs on the API key in ${keyFile}` });
+  });
+
+  test('a file that fails is left off the record; the line says why and how to retry, never the key', async () => {
+    const keyFile = writeKey('attach-open.key', `${KEY}\n`, 0o644);
+    const outcome = await attach(keyFile, { cli: 'commonly' });
+    expect(outcome.saved).toBe(false);
+    expect(outcome.fields).toEqual({});
+    expect(outcome.line).toMatch(/^! The key file was not saved: .*0600.*commonly agent config attached --key-file /);
+    expect(outcome.line).not.toContain(KEY);
+  });
+
+  test('on Windows it offers no retry, since no key file passes there', async () => {
+    const outcome = await attach(writeKey('attach-win.key'), { platform: 'win32' });
+    expect(outcome.saved).toBe(false);
+    expect(outcome.line).toMatch(/Windows.*The agent runs on your own login$/);
+    expect(outcome.line).not.toContain('agent config');
+  });
+});
+
+describe('the loaded key is what each turn runs on', () => {
+  test('Claude Code', async () => {
+    const env = { CLAUDE_CODE_OAUTH_TOKEN: 'oauth' };
+    await applySeatKeyFile({
+      adapterName: 'claude', keyFile: writeKey('turn-claude.key'), workspacePath: workspace, scratchRoot, env,
+    });
+    expect(claudeTurnCredential({ env })).toBe('key');
+    // The token it dropped would have won.
+    expect(claudeTurnCredential({ env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: 'oauth' } })).toBe('login');
+  });
+
+  test('Codex, with no sign-in that outranks a key', async () => {
+    const codexHome = fs.mkdtempSync(path.join(homeTmpDir, 'codex-home-'));
+    const env = { CODEX_HOME: codexHome, CODEX_ACCESS_TOKEN: 'access' };
+    await applySeatKeyFile({
+      adapterName: 'codex', keyFile: writeKey('turn-codex.key'), workspacePath: workspace, scratchRoot, env,
+    });
+    const turn = (source) => codexTurnCredential({
+      env: source, platform: 'darwin', cwd: workspace, _codexSystemPolicy: { configs: [], managed: [] },
+    });
+    await expect(turn(env)).resolves.toBe('key');
+    // The token it dropped would have won.
+    await expect(turn({ ...env, CODEX_ACCESS_TOKEN: 'access' })).resolves.toBe('login');
+  });
+});
+
 describe('the line agent run logs', () => {
   const loaded = { keyFile: '/keys/k.key', envName: 'ANTHROPIC_API_KEY', dropped: ['CLAUDE_CODE_OAUTH_TOKEN'] };
 
@@ -163,11 +288,24 @@ describe('the line agent run logs', () => {
     expect(line).toContain('ANTHROPIC_API_KEY');
     expect(line).toContain('CLAUDE_CODE_OAUTH_TOKEN is left out');
     expect(line).toContain('one on your own login takes requests only from you');
+    expect(seatKeyFileLine({ ...loaded, dropped: ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN'] }, 'claude'))
+      .toContain('CLAUDE_CODE_OAUTH_TOKEN and ANTHROPIC_AUTH_TOKEN are left out');
   });
 
-  test('Codex says a personal ChatGPT login still wins', () => {
-    expect(seatKeyFileLine({ ...loaded, envName: 'CODEX_API_KEY', dropped: [] }, 'codex'))
-      .toContain('While a personal ChatGPT login is signed in to Codex here, Codex uses that instead');
+  test('a Codex seat names the sign-ins that still win over the key, and never a personal plan', () => {
+    const line = seatKeyFileLine({ ...loaded, envName: 'CODEX_API_KEY', dropped: [] }, 'codex');
+    expect(line).toContain('Codex still uses a sign-in over it when this computer has a Codex managed policy');
+    expect(line).toContain('on a Business, Enterprise or Edu plan or kept in the system keyring');
+    expect(line).not.toMatch(/personal/i);
+  });
+
+  test('a public Codex seat always runs on the key, through the proxy, so it gets no caveat; nor does Claude Code', () => {
+    const codex = { ...loaded, envName: 'CODEX_API_KEY', dropped: [] };
+    expect(seatKeyFileLine(codex, 'codex', { environment: { sandbox: { trust: 'public' } } })).not.toContain('sign-in');
+    // The legacy name reads as public too.
+    expect(seatKeyFileLine(codex, 'codex', { environment: { sandbox: { trust: 'internal' } } })).not.toContain('sign-in');
+    expect(seatKeyFileLine(codex, 'codex', { environment: { sandbox: { trust: 'workspace' } } })).toContain('sign-in');
+    expect(seatKeyFileLine(loaded, 'claude')).not.toContain('sign-in');
   });
 
   test('a key file another adapter ignores is said to be unused', () => {
@@ -287,6 +425,43 @@ describe('agent run and agent config', () => {
     await expect(cli('config', 'byo-key', '--key-file', writeKey('bad-config.key', '\n'))).rejects.toThrow('exit 1');
     expect('apiKeyFile' in savedRecord()).toBe(false);
     expect(errors()).toMatch(/is empty/);
+  });
+
+  test('config --key-file with --model saves both: the model on the server, the file only here', async () => {
+    const keyFile = writeKey('config-model.key');
+    const patch = jest.fn(async () => ({ podId: 'pod-1' }));
+    createClientMock.mockImplementation(() => ({ patch }));
+    await cli('config', 'byo-key', '--key-file', keyFile, '--model', 'claude-opus-5-5');
+    expect(patch).toHaveBeenCalledWith('/api/agents/runtime/configuration', expect.objectContaining({ model: 'claude-opus-5-5' }));
+    expect(JSON.stringify(patch.mock.calls)).not.toContain(keyFile);
+    expect(savedRecord().apiKeyFile).toBe(keyFile);
+    expect(savedRecord().environment).toEqual({ model: 'claude-opus-5-5' });
+  });
+
+  test('config --env checks the key file against the new environment, a typed one and a saved one', async () => {
+    const envFile = (name, sandbox) => {
+      const file = path.join(homeTmpDir, name);
+      fs.writeFileSync(file, JSON.stringify({ sandbox }));
+      return file;
+    };
+    const widened = envFile('reads-keys.json', { mode: 'workspace', trust: 'workspace', filesystem: { 'read-outside': [keysDir] } });
+    await expect(cli('config', 'byo-key', '--key-file', writeKey('widened.key'), '--env', widened)).rejects.toThrow('exit 1');
+    expect(errors()).toMatch(/inside the agent's sandbox/);
+    expect('apiKeyFile' in savedRecord()).toBe(false);
+
+    const savedKey = writeKey('saved-widened.key');
+    saveAgentToken('byo-key', baseRecord({ apiKeyFile: savedKey }));
+    errorSpy.mockClear();
+    await expect(cli('config', 'byo-key', '--env', widened)).rejects.toThrow('exit 1');
+    expect(errors()).toMatch(/inside the agent's sandbox.*the saved key file, checked against the new environment; add --no-key-file/s);
+    expect(savedRecord().apiKeyFile).toBe(savedKey);
+
+    // The same seat without that folder passes the check and goes on to the server.
+    errorSpy.mockClear();
+    const narrow = envFile('narrow.json', { mode: 'workspace', trust: 'workspace' });
+    await expect(cli('config', 'byo-key', '--env', narrow)).rejects.toThrow('exit 1');
+    expect(errors()).toMatch(/Not logged in/);
+    expect(errors()).not.toMatch(/sandbox/);
   });
 
   test('config --no-key-file goes back to the login', async () => {

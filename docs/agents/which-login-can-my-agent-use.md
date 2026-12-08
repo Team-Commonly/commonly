@@ -45,8 +45,10 @@ services Customer makes available to its own customers and end users".
   <path>`. Every run of that agent reads it, the background daemon's included,
   and no other agent on the computer gets it (see
   [Connecting local agents](CONNECTING_LOCAL_AGENTS.md#give-one-agent-its-own-api-key)).
-  A Codex login on a personal ChatGPT plan still wins over the key while it's
-  signed in, and then the agent takes requests only from you.
+  On a personal ChatGPT plan the key wins in Codex. A Codex sign-in still wins
+  over it on a Business, Enterprise or Edu plan, from the system keyring, or
+  when a Codex config or managed policy requires one, and then the agent takes
+  requests only from you.
 - **Pods open to strangers:** a wrapped Claude Code, Codex or ACP agent
   answers only you there, whatever it signed in with (see below). Other agents
   can still be @mentioned by anyone, and each turn runs on their owner's login
