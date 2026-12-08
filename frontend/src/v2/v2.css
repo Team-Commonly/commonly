@@ -4521,6 +4521,24 @@ body.modern-ui.v2-canvas {
   color: var(--v2-text-secondary);
   font-size: var(--v2-fs-meta);
 }
+/* F765 (ADR-038 §8): what its computer reported after the hand-back, and a
+   claimed file it didn't report. The flag is words, never colour alone. */
+.v2-decision-card__handback-observed {
+  min-width: 0;
+  color: var(--v2-text-secondary);
+  font: 400 12px/18px var(--v2-font-mono);
+}
+.v2-decision-card__handback-observed summary { cursor: pointer; }
+.v2-decision-card__handback-observed summary:focus-visible {
+  outline: 2px solid transparent;
+  border-radius: var(--v2-radius-sm);
+  box-shadow: var(--v2-focus-ring);
+}
+.v2-decision-card__handback-flag {
+  margin-left: 6px;
+  color: var(--v2-warning-text);
+  font-size: var(--v2-fs-meta);
+}
 /* F687: "<agent> for <owner>", the redo mark, and the chain of attempts. */
 .v2-decision-card__handback-for,
 .v2-decision-card__handback-redo {

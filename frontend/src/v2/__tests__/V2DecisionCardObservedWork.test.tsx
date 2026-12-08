@@ -1,0 +1,124 @@
+import React from 'react';
+import { render, screen, within } from '@testing-library/react';
+import V2DecisionCard, { reportedClaim, toHandBackView } from '../components/V2DecisionCard';
+import type { HandBackRecordWire } from '../components/V2DecisionCard';
+import { i18nReady } from '../../i18n';
+
+jest.mock('../hooks/useV2Api', () => ({ useV2Api: () => ({ post: jest.fn() }) }));
+
+// F765 (ADR-038 §8): a result card shows what the agent's computer reported
+// just after it handed back, next to what the agent says it changed, and
+// marks a claimed file the computer didn't report.
+
+const SHA = 'b'.repeat(40);
+const card = (observed?: Record<string, unknown>, stage: 'plan' | 'result' = 'result') => ({
+  id: 'decision-hb',
+  title: 'Result: fix the flaky login test',
+  actorName: 'claude',
+  options: [{ label: 'Accept' }, { label: 'Refuse' }],
+  allowedValues: [{ value: 'Accept', reasonRequired: true }, { value: 'Refuse', reasonRequired: true }],
+  handBack: {
+    status: 'handed_back',
+    stage,
+    asked: { text: 'Fix the flaky login test', provenance: 'message' as const, requesterName: 'alice' },
+    changed: [
+      { kind: 'file', ref: 'src/auth.ts' },
+      { kind: 'file', ref: 'src/session.ts', note: 'new helper' },
+      { kind: 'commit', ref: 'c0ffee1' },
+    ],
+    checked: [{ what: 'login spec', how: 'ran it 50 times' }],
+    unverified: [],
+    ...(observed ? { observed } : {}),
+  },
+});
+const item = (text: string) => screen.getByText((_, el) => el?.tagName === 'LI' && (el.textContent || '').startsWith(text));
+
+describe('a hand-back card shows the work its computer reported (F765)', () => {
+  beforeAll(() => i18nReady);
+
+  test('files: the branch, head and paths, and a mark on a claimed file it didn\'t report', () => {
+    render(<V2DecisionCard decision={card({
+      mode: 'files', branch: 'feature/login', headSha: SHA, paths: ['src/auth.ts', 'src/login.ts'], pathsTruncated: false,
+    })} />);
+    expect(screen.getByText('Seen on its computer')).toBeInTheDocument();
+    expect(screen.getByText('feature/login · bbbbbbb · 2 files')).toBeInTheDocument();
+    const listed = screen.getByText('feature/login · bbbbbbb · 2 files').closest('details') as HTMLElement;
+    expect(within(listed).getByText('src/login.ts')).toBeInTheDocument();
+    expect(screen.getByText('Reported by its computer just after the hand-back, not written by the agent.')).toBeInTheDocument();
+
+    expect(item('file: src/auth.ts')).not.toHaveAttribute('data-not-reported');
+    expect(item('file: src/session.ts')).toHaveAttribute('data-not-reported', 'true');
+    expect(within(item('file: src/session.ts')).getByText('not in the files its computer reported')).toBeInTheDocument();
+    // A commit claim is shown as it is, never marked.
+    expect(item('commit: c0ffee1')).not.toHaveAttribute('data-not-reported');
+  });
+
+  test('untracked files soften the mark, since a new file may be one of them', () => {
+    render(<V2DecisionCard decision={card({
+      mode: 'files', branch: 'feature/login', headSha: SHA, paths: ['src/auth.ts'], pathsTruncated: false, untrackedCount: 2,
+    })} />);
+    expect(screen.getByText('2 untracked files')).toBeInTheDocument();
+    expect(within(item('file: src/session.ts'))
+      .getByText('not in the files its computer reported, unless it\'s untracked')).toBeInTheDocument();
+  });
+
+  test('a list cut short marks nothing, since the file may be past the cut', () => {
+    render(<V2DecisionCard decision={card({
+      mode: 'files', branch: 'feature/login', headSha: SHA, paths: ['src/auth.ts', 'src/login.ts'], pathsTruncated: true,
+    })} />);
+    expect(screen.getByText('feature/login · bbbbbbb · 2+ files')).toBeInTheDocument();
+    expect(item('file: src/session.ts')).not.toHaveAttribute('data-not-reported');
+  });
+
+  test('branch: the branch and head only, and nothing is marked', () => {
+    render(<V2DecisionCard decision={card({ mode: 'branch', branch: 'feature/login', headSha: SHA })} />);
+    expect(screen.getByText('feature/login · bbbbbbb')).toBeInTheDocument();
+    expect(screen.getByText('Its owner shares the branch only.')).toBeInTheDocument();
+    expect(item('file: src/session.ts')).not.toHaveAttribute('data-not-reported');
+  });
+
+  test('without a snapshot, or on a plan card, there is no observed block', () => {
+    const { unmount } = render(<V2DecisionCard decision={card()} />);
+    expect(screen.queryByText('Seen on its computer')).not.toBeInTheDocument();
+    unmount();
+    render(<V2DecisionCard decision={card({ mode: 'files', branch: 'main', headSha: SHA, paths: [] }, 'plan')} />);
+    expect(screen.queryByText('Seen on its computer')).not.toBeInTheDocument();
+  });
+
+  test('a clean tree reads "no changed files" and marks every claimed file', () => {
+    render(<V2DecisionCard decision={card({ mode: 'files', branch: 'main', headSha: SHA, paths: [], pathsTruncated: false })} />);
+    expect(screen.getByText('main · bbbbbbb · no changed files')).toBeInTheDocument();
+    expect(item('file: src/auth.ts')).toHaveAttribute('data-not-reported', 'true');
+  });
+
+  test('toHandBackView keeps a well-formed snapshot and drops anything else', () => {
+    const record = (workSnapshot: HandBackRecordWire['workSnapshot']): HandBackRecordWire => ({
+      id: 'hb-1', status: 'handed_back', workSnapshot,
+    });
+    expect(toHandBackView(record({
+      mode: 'files', branch: 'feature/login', headSha: SHA, paths: ['a.ts', 7, '', 'b.ts'], pathsTruncated: false, untrackedCount: 0,
+    }), {}, 'result').observed).toEqual({
+      mode: 'files', branch: 'feature/login', headSha: SHA, paths: ['a.ts', 'b.ts'], pathsTruncated: false,
+    });
+    // Under branch, any paths the record carried are not drawn.
+    expect(toHandBackView(record({ mode: 'branch', branch: null, headSha: SHA, paths: ['a.ts'] }), {}, 'result').observed)
+      .toEqual({ mode: 'branch', headSha: SHA });
+    expect(toHandBackView(record({ mode: 'everything' }), {}, 'result').observed).toBeUndefined();
+    expect(toHandBackView(record(null), {}, 'result')).not.toHaveProperty('observed');
+  });
+
+  test('a claim matches the path, a longer path ending in it, or a folder holding one', () => {
+    const paths = ['src/auth.ts', 'docs/guide/intro.md'];
+    expect(reportedClaim(paths, 'src/auth.ts')).toBe(true);
+    expect(reportedClaim(paths, './src/auth.ts')).toBe(true);
+    expect(reportedClaim(paths, 'src\\auth.ts')).toBe(true);
+    expect(reportedClaim(paths, 'src/auth.ts:42')).toBe(true);
+    expect(reportedClaim(paths, '/home/dev/app/src/auth.ts')).toBe(true);
+    expect(reportedClaim(paths, 'docs/guide/')).toBe(true);
+    expect(reportedClaim(paths, 'src/session.ts')).toBe(false);
+    // A name that merely ends the same way is not the same file.
+    expect(reportedClaim(paths, 'src/oauth.ts')).toBe(false);
+    expect(reportedClaim(paths, 'auth.ts')).toBe(false);
+    expect(reportedClaim(paths, `src/auth.ts${'/'.repeat(20000)}`)).toBe(true);
+  });
+});
