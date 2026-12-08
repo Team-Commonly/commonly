@@ -544,6 +544,32 @@ describe('revoking a runtime token kills it in every store', () => {
     expect((await probe(token)).status).toBe(200);
   });
 
+  test('the creator\'s cleanup unmarks a row with no instanceId, so no later install revives it (F760)', async () => {
+    const { room, roomInstall } = await seed();
+    // Retired with its agent, on a row from before instance ids were stored.
+    await AgentInstallation.collection.updateOne({ _id: roomInstall._id }, {
+      $unset: { instanceId: '' }, $set: { status: 'uninstalled', retiredWithAgentAt: new Date() },
+    });
+    // The agent is still a member, so the cleanup has a local artifact to act on.
+    const agentUser = await AgentIdentityService.getOrCreateAgentUser(AGENT, { instanceId: 'default' });
+    room.members.push(agentUser._id);
+    await room.save();
+
+    const result = await request(app).delete(`/api/registry/agents/${AGENT}/pods/${room._id}`);
+    expect(result.status).toBe(200);
+    expect(result.body.removedOrphan).toBe(true);
+    const cleared = await AgentInstallation.findById(roomInstall._id).lean();
+    expect(cleared.status).toBe('uninstalled');
+    expect(cleared).not.toHaveProperty('retiredWithAgentAt');
+
+    // An install elsewhere brings back the DM rows still marked, never this one.
+    const elsewhere = await Pod.create({
+      name: 'Elsewhere', type: 'chat', createdBy: mockOwner.id, members: [mockOwner.id],
+    });
+    await AgentInstallation.install(AGENT, elsewhere._id, { version: '1.0.0', installedBy: mockOwner.id });
+    expect((await AgentInstallation.findById(roomInstall._id).lean()).status).toBe('uninstalled');
+  });
+
   test('admin repeat uninstall cleans credentials stranded by an older path', async () => {
     const { workspaceInstall } = await seed();
     const agentUser = await AgentIdentityService.getOrCreateAgentUser(AGENT, { instanceId: 'default' });
