@@ -217,9 +217,10 @@ created with `tombstones: true` (ADR-034, amendment of 2026-11-26):
   so a late copy of the deleted document at a lower version is a no-op under the row lock. Reads leave
   tombstones out.
 - **Mongo deletes stay real and two-phase:** mark, tombstone the row, delete the document.
-- **Ids are never reused.** Mongo mints every id; a tombstone store refuses, outside `mongo`, a `create`
-  with a caller-supplied `_id`, `upsert(id)`, and an `insertIfAbsent` or `findOneAndUpdateWhere` upsert
-  whose filter or fields name `_id`.
+- **Outside `mongo`, ids are never reused.** Mongo mints every id; a tombstone store refuses, outside
+  `mongo`, a `create` with a caller-supplied `_id`, `upsert(id)`, and an `insertIfAbsent` or
+  `findOneAndUpdateWhere` upsert whose filter or fields name `_id`. A `mongo`-mode period after a rollback
+  can reuse one; the reset section below says how `--verify` shows it and how to clear it.
 - **`releaseKeys`** frees the marked document's unique fields in the mark step (dual and pg-read only): a
   `'sentinel'` field becomes `"\0deleted:" + _id`, an `'unset'` field (a partial or sparse index) is removed.
   Without it, a re-insert under the same key while a delete waits for repair gets `11000`.

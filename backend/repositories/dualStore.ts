@@ -21,9 +21,9 @@
  * in Postgres a tombstone: the row at the delete's version with every payload
  * column NULL. Every copy goes through the same version-guarded upsert, so a
  * late copy of the deleted document loses to the tombstone under the row lock.
- * Ids are never reused: Mongo mints them, and such a store refuses a
- * caller-supplied `_id` and `upsert(id)` outside mongo
- * (docs/runbooks/adr-034-model-move.md).
+ * Outside mongo, ids are never reused: Mongo mints them, and such a store
+ * refuses a caller-supplied `_id` and `upsert(id)`. A mongo-mode period after
+ * a rollback can reuse one (docs/runbooks/adr-034-model-move.md).
  */
 import { createHash } from 'crypto';
 import type { Model, Schema } from 'mongoose';
