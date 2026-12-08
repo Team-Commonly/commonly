@@ -1702,6 +1702,91 @@ describe('claude adapter — a workspace seat', () => {
       expect(allowed).not.toContain(tool);
       expect(denied).toContain(tool);
     }
+    expect(calls[0].args[calls[0].args.indexOf('--tools') + 1]).toBe('Read');
+  });
+
+  // F766: a confined seat's built-in tools are an allowlist (`--tools`), so a
+  // tool a later Claude Code adds is never offered. Claude Code 2.1.339 offered
+  // a public seat SendMessage, CronCreate, Workflow, ScheduleWakeup and
+  // EnterWorktree under the deny list alone.
+  describe('F766: the built-in tool allowlist', () => {
+    const builtins = (args) => args[args.indexOf('--tools') + 1];
+
+    // A public seat on the owner's keychain login, and one on an API key behind
+    // the host proxy, get the same list: neither path can reopen the hole.
+    test.each([
+      ['the owner\'s Claude login', {}, {}],
+      ['an API key', { ANTHROPIC_API_KEY: 'sk-host-only' }, {
+        _startProviderProxy: async () => ({ baseURL: 'http://127.0.0.1:41234/', token: 'per-turn-token', close: async () => {} }),
+      }],
+    ])('a public seat on %s is offered Read and nothing else', async (_label, env, extra) => {
+      const { impl, calls } = makeSpawnImpl();
+      await claude.spawn('hi', {
+        agentName: 'public-allowlist',
+        sessionId: null,
+        cwd,
+        env: { PATH: process.env.PATH, ...env },
+        environment: { model: 'test-model', sandbox: { mode: 'workspace', trust: 'public' } },
+        _publicClaudeState: publicState,
+        _spawnImpl: impl,
+        ...extra,
+      });
+      const { cmd, args, opts } = calls[0];
+      expect(cmd).toBe('/usr/bin/sandbox-exec');
+      // Which credential path ran: only the key seat reaches the model through the proxy.
+      expect(opts.env.ANTHROPIC_BASE_URL === 'http://127.0.0.1:41234/').toBe(Boolean(env.ANTHROPIC_API_KEY));
+      expect(args.filter((arg) => arg === '--tools')).toHaveLength(1);
+      expect(builtins(args)).toBe('Read');
+      // The allowlist sits ahead of the allow and deny lists, which are unchanged.
+      expect(args.indexOf('--tools')).toBeLessThan(args.indexOf('--allowedTools'));
+      expect(args[args.indexOf('--allowedTools') + 1]).toBe('Read(./**)');
+      expect(toolLists(args).denied).toEqual(expect.arrayContaining(['Bash', 'Write', 'Edit', 'Task']));
+    });
+
+    test.each([
+      [[], 'Read'],
+      [['web'], 'Read,WebFetch'],
+      [['write'], 'Read,Edit,Write,Bash'],
+      [['write', 'web'], 'Read,Edit,Write,Bash,WebFetch'],
+    ])('a workspace seat granted %j is offered %s', async (allow, expected) => {
+      const { impl, calls } = makeSpawnImpl();
+      await workspaceSpawn(impl, { mode: 'workspace', trust: 'workspace', allow });
+      expect(builtins(calls[0].args)).toBe(expected);
+    });
+
+    test('the builder gives the bwrap and microVM seats the same list', () => {
+      const linux = { platform: 'linux', home: '/home/seat' };
+      const at = (args) => args[args.indexOf('--tools') + 1];
+      expect(at(claudeModule.buildPublicClaudePolicyArgs(['mcp__commonly__*'], linux))).toBe('Read');
+      expect(at(claudeModule.buildPublicClaudePolicyArgs(['mcp__commonly__*'], {
+        ...linux, trust: 'workspace', allow: ['write'],
+      }))).toBe('Read,Edit,Write,Bash');
+      // A public seat's record can't widen it.
+      expect(at(claudeModule.buildPublicClaudePolicyArgs(['mcp__commonly__*'], {
+        ...linux, trust: 'public', allow: ['write', 'web'],
+      }))).toBe('Read');
+    });
+
+    // Private seats keep their tools: the allowlist is confined-only.
+    test('a private seat is passed no allowlist and keeps Claude Code\'s own tools', async () => {
+      const { impl, calls } = makeSpawnImpl();
+      await claude.spawn('hi', {
+        agentName: 'private-seat',
+        sessionId: null,
+        cwd,
+        env: { PATH: process.env.PATH },
+        environment: {
+          model: 'test-model',
+          mcp: [{ name: 'commonly', transport: 'stdio', command: [process.execPath, path.join(scratch, 'server.mjs')] }],
+        },
+        _spawnImpl: impl,
+      });
+      const { cmd, args } = calls[0];
+      expect(cmd).not.toBe('/usr/bin/sandbox-exec');
+      expect(args).not.toContain('--tools');
+      expect(args).not.toContain('--disallowedTools');
+      expect(args).not.toContain('dontAsk');
+    });
   });
 
   // F122: an Ops-type seat reads the host folders it names, read-only, the way

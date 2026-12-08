@@ -49,6 +49,13 @@ or private material (tokens, keys, private repos).
 - **No `Write`/`Edit`/`Task`:** an injected agent shouldn't mutate its own
   workspace (poisoning future turns) or spawn subagents with different
   contexts.
+- **Name the built-ins it may have; don't only deny the rest.** Claude Code
+  adds built-in tools in new releases, and a deny list names only the ones
+  that existed when it was written. With the list above, Claude Code 2.1.339
+  still offered SendMessage, which reaches every Claude session on the
+  computer, along with CronCreate, ScheduleWakeup and Workflow. Start the CLI
+  with `--tools Read`: every built-in it doesn't name is left out, and MCP
+  tools still load. Commonly's own public seats do this (F766).
 - **Worst case by construction:** with this policy, a fully successful
   injection can only make the agent post a wrong message in a pod humans
   already read. That is the correct blast radius for a public agent.

@@ -733,15 +733,26 @@ export const buildPublicClaudePolicyArgs = (mcpToolPatterns, {
       return [deny('.commonly')];
     }
   };
-  // `allow` is already narrowed to a workspace seat's grants (workspaceGrants).
+  // `allow` is already narrowed to a workspace seat's grants (workspaceGrants),
+  // and narrowed again here (F766): the allowlist below is built from it, so
+  // no caller can hand another trust a grant.
   // With no OS jail (native Windows, --unsandboxed) a shell would run
   // with the user's whole access and could read the seat's own token from its
   // environment, so `write` grants edits only there.
   // With no jail the edit tools are also scoped to the working folder: a bare
   // Edit/Write could reach the user's profile (a Startup script, ~/.claude).
-  const granted = allow.flatMap((grant) => WORKSPACE_ALLOW_TOOLS[grant] || [])
+  const granted = (trust === 'workspace' ? allow : []).flatMap((grant) => WORKSPACE_ALLOW_TOOLS[grant] || [])
     .filter((tool) => !(noShell && SHELL_TOOLS.has(tool)))
     .map((tool) => (noShell && (tool === 'Edit' || tool === 'Write') ? `${tool}(./**)` : tool));
+  // F766: the built-in tools the seat is offered at all. `--tools` is an
+  // allowlist: Claude Code leaves every other built-in out of the seat's tool
+  // list, so one a later release adds is never offered. Leaving that to the
+  // deny list did not hold: Claude Code 2.1.339 offered a public seat
+  // CronCreate, ScheduleWakeup, Workflow, EnterWorktree and SendMessage, which
+  // reaches every Claude session on the computer. Read, plus what a workspace
+  // seat's grants add. MCP tools aren't built-ins, so `--tools` leaves them,
+  // and the allow patterns below admit the seat's own.
+  const builtinTools = [...new Set(['Read', ...granted.map((tool) => tool.replace(/\(.*$/, ''))])];
   const deniedReads = [
     ...commonlyDenies(),
     deny('.claude'),
@@ -796,6 +807,9 @@ export const buildPublicClaudePolicyArgs = (mcpToolPatterns, {
     '--strict-mcp-config',
     '--no-chrome',
     '--permission-mode', 'dontAsk',
+    // One comma-joined value: `--tools` takes several, and one value can't
+    // swallow the flag after it.
+    '--tools', builtinTools.join(','),
     '--allowedTools', 'Read(./**)', ...hostReadAllows, ...granted, ...mcpToolPatterns,
     '--disallowedTools', ...PUBLIC_DENIED_TOOLS.filter((tool) => !granted.some((g) => g === tool || g.startsWith(`${tool}(`))),
     ...deniedReads, ...toolDenies,
