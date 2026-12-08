@@ -240,6 +240,8 @@ describe('podController', () => {
   it('deletePod allows global admin to delete pod they did not create', async () => {
     Pod.findById.mockResolvedValue({ createdBy: 'creator' });
     Pod.updateOne.mockResolvedValue({ matchedCount: 1 });
+    // The cascade's check that its claim still holds.
+    Pod.exists.mockResolvedValue({ _id: 'p1' });
     Pod.deleteOne.mockResolvedValue({ deletedCount: 1 });
     Message.deleteMany.mockResolvedValue({ deletedCount: 2 });
     Post.deleteMany.mockResolvedValue({ deletedCount: 0 });
@@ -262,7 +264,11 @@ describe('podController', () => {
     expect(Pod.updateOne.mock.calls[0][0]).not.toHaveProperty('createdBy');
     expect(Pod.updateOne.mock.calls[0][1]).toEqual({ $set: { deletingAt: expect.any(Date) } });
     expect(Message.deleteMany).toHaveBeenCalledWith({ podId: 'p1' });
-    expect(Pod.deleteOne).toHaveBeenCalledWith({ _id: 'p1' });
+    // Nor does its last write; it holds only while its own claim is in force.
+    expect(Pod.exists.mock.calls.every(([filter]) => !('createdBy' in filter))).toBe(true);
+    expect(Pod.deleteOne).toHaveBeenCalledWith({
+      _id: 'p1', deletingAt: { $in: [expect.any(Date)], $gt: expect.any(Date) },
+    });
     expect(res.json).toHaveBeenCalledWith({ msg: 'Pod deleted' });
     expect(User.findById).not.toHaveBeenCalled();
   });

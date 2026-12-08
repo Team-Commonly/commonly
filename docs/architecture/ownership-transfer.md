@@ -366,10 +366,23 @@ Three pod writes that depend on who the creator is meet a handover this way:
   is. The delete renews its claim every 2.5 minutes while its cascade runs, so
   a slow cascade keeps it; a claim not renewed for 10 minutes (a delete that
   stopped) is over. While a claim is live, the accept refuses with
-  `pod_being_deleted`. The cascade's last write deletes the pod only while
-  its creator is still the one the delete checked: if an accept moved it
-  anyway, the delete stops with 409 `pod_changed` and the pod stays. A
-  cascade that fails releases its claim. An accept whose move had already
+  `pod_being_deleted`. Before its first write, before each pass and on its
+  last write, the cascade checks two things: the pod's creator is still the
+  one the delete checked (an admin's delete skips this), and its own claim
+  is still in force with at least half its hold left. If a check fails, the
+  delete stops before its next write and answers with what the pod is now:
+  409 `pod_changed` when it has a new creator, 200 when another delete has
+  since removed it, and otherwise 409 `pod_delete_interrupted` (its renewals
+  kept failing), which a second delete finishes. Whatever the delete had
+  already done before it stopped stays done: the pod's agent installs
+  uninstalled and their tokens revoked, its child pods unlinked, and the
+  rows its passes so far removed. A check passes only with half the hold
+  left, so an accept can't land during the writes after it unless they
+  outlast that half (five minutes) with every renewal failing. Renewals and
+  these checks take turns, so a renewal never moves the stamp between a
+  check's filter and its answer. A renewal whose answer was lost may still
+  have landed, so its stamp counts as the delete's own until the next
+  renewal is confirmed. A cascade that fails releases its claim. An accept whose move had already
   landed (a rerun after a run stopped partway) finishes, even with a delete
   claim on the pod, rather than cancelling. The delete route takes the same
   rate limits as the pod's other lifecycle writes.

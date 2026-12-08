@@ -12,7 +12,7 @@ const { AgentRegistry, AgentInstallation } = require('../models/AgentRegistry');
 const AgentProfile = require('../models/AgentProfile');
 const AgentIdentityService = require('../services/agentIdentityService');
 const {
-  deletePodCascade, claimPodForDelete, liveDeleteClaim, PodChangedDuringDelete,
+  deletePodCascade, claimPodForDelete, liveDeleteClaim, PodChangedDuringDelete, DeleteClaimLost,
 } = require('../services/podDeletionService');
 const { isPersonalPodType } = require('../services/podTypePolicyService');
 const {
@@ -967,7 +967,10 @@ exports.deletePod = async (req: any, res: any) => {
     // while it holds, and the claim is renewed for as long as the cascade
     // runs. The cascade's last step keeps the record of a pod that changed
     // hands anyway. An admin's delete doesn't ask who created the pod, in the
-    // claim or at the end. A cascade that fails lets go.
+    // claim or at the end. Every delete, an admin's too, stops before its next
+    // write once its claim is running out (renewals that kept failing), since
+    // an accept can move the pod then. A cascade that fails lets go, and a
+    // stop answers with what the pod is now.
     const sameCreator = isGlobalAdmin ? undefined : { createdBy: pod.createdBy };
     const hold = await claimPodForDelete(pod._id, sameCreator || {});
     if (!hold) {
@@ -979,12 +982,23 @@ exports.deletePod = async (req: any, res: any) => {
       return res.status(409).json({ msg: 'This pod changed hands, so it wasn\'t deleted.', code: 'pod_changed' });
     }
     try {
-      await deletePodCascade(req.params.id, { onlyWhile: sameCreator });
+      await deletePodCascade(req.params.id, { onlyWhile: sameCreator, stillHeld: hold.whileHeld });
     } catch (cascadeError) {
       await hold.release()
         .catch((unsetError: Error) => console.error('[pod-delete] the delete claim stays until it runs out:', unsetError.message));
-      if (cascadeError instanceof PodChangedDuringDelete) {
-        return res.status(409).json({ msg: 'This pod changed hands while it was being deleted, so it stays.', code: 'pod_changed' });
+      if (cascadeError instanceof PodChangedDuringDelete || cascadeError instanceof DeleteClaimLost) {
+        // An admin's delete checks no creator, so a lost claim can also be a
+        // pod that changed hands: read what it is now.
+        const now = await Pod.findById(pod._id).select('createdBy').lean() as { createdBy?: unknown } | null;
+        // Another delete took over once this one's claim ran out, and finished it.
+        if (!now) return res.json({ msg: 'Pod deleted' });
+        if (String(now.createdBy) !== String(pod.createdBy)) {
+          return res.status(409).json({ msg: 'This pod changed hands while it was being deleted, so it stays.', code: 'pod_changed' });
+        }
+        return res.status(409).json({
+          msg: 'This delete stopped partway because its hold on the pod ran out. Delete the pod again to finish.',
+          code: 'pod_delete_interrupted',
+        });
       }
       throw cascadeError;
     }
