@@ -198,13 +198,32 @@ email, on staging by hand if no real seat makes them in the hour: `mismatch`/`re
 `model=StalledConnectEpisode`, no rise in `[stalled-connect] notice write failed` or `resolution check failed`,
 no `Digest sent but a stalled-connect line could not be marked`, and no `[waiting-email] episode failed`.
 
-**Migration order: `0024` must not be applied before `0023`, `0025` before `0024`, `0026` before `0025`, `0027` before `0026`, `0028` before `0027`, nor `0034` before `0032`.** The migration
+The fifteenth is `AuditLog` (table `audit_logs`, migration `0040`, `STORE_MODE_AUDIT_LOG`), the append-only
+record of security-relevant actions. Its writers (`services/auditService.ts`, `services/agentConnectCodeService.ts`,
+four in `routes/pods.ts`, two in `routes/admin/pods.ts`, one in `routes/registry/owned-entry.ts`) call
+`recordAudit`, which is the helper's `create`. Nothing in the backend reads, updates or deletes an audit row, it
+has no TTL index, populate or aggregate, and nothing reaches its collection by name. `userId` is an ObjectId in
+Mongo and hex text in Postgres. The schema defaults its six optional fields to null, so a pg-read of a
+document the schema wrote returns them as null; a document written around the schema reads back without them,
+and `verify` treats both the same, since `toRow` maps a missing field to null. **Before its step 1, step 0 also
+counts documents whose `userId` is set and is not an ObjectId** (`{ userId: { $ne: null, $not: { $type:
+'objectId' } } }`, and the same with `$type: 'array'`), which must be 0: the row keeps the id as hex text, and
+the read back turns it into an ObjectId. Its watch must see each kind of writer once, on staging by hand if no
+real one runs in the hour: an attachment URL mint, a connect-code redemption, a pod's visibility, join-policy,
+run-cap or name change, an admin's pod change and an owned registry entry's change. Look for
+`mismatch`/`repair` lines for `model=AuditLog`, and no rise in the callers' own failure lines
+(`auditService.logAttachmentTokenMint failed`, `Connect code audit write failed`, `[pods] … audit log write
+failed`).
+
+**Migration order: `0024` must not be applied before `0023`, `0025` before `0024`, `0026` before `0025`, `0027` before `0026`, `0028` before `0027`, `0034` before `0032`, nor `0040` before `0036`.** The migration
 runner matches history to the sorted file list by position, so an instance that has run `0024` refuses to
 boot once a `0023` file appears. `0023` (`DiscordSummaryHistory`) is on main, so `0024` follows it, and
 `0025` (`AgentTaskRowWakeState`) follows `0024`, and `0026` (`AgentProviderKey`) follows `0025`, and `0027`
 (`HostedMcpDcrRegistration`) follows `0026`, and `0028` (`WaitlistRequest`) follows `0027`, and `0034`
 (`StalledConnectEpisode`) follows `0032`, the last on main when it was numbered (`0033` belongs to another
-open lane; whichever of the two merges second renumbers above the other).
+open lane; whichever of the two merges second renumbers above the other). `0040` (`AuditLog`) follows `0036`,
+the last on main when it was numbered; `0037` to `0039` belong to other open lanes, and a lane that merges
+after `0040` renumbers above it.
 
 **A model whose callers delete does not enter dual yet.** A completed delete removes the document and its
 row, and the version with them, so a recreated id starts again at version 1 and a late copy, a pg-mode
@@ -213,9 +232,9 @@ in both stores that keep the version. Until then the helper's `remove` throws ou
 store was created with `allowDeletes: true`, which is unsafe for exactly that reason.
 None of `AgentPodReadCursor`, `AgentFirstContact`, `AgentDigestState`, `AgentTaskWakeState`,
 `NeedsYouEmailQuota`, `AgentComputerTakeover`, `BillingEvent`, `DiscordSummaryHistory`, `NeedsYouEmail`,
-`AgentTaskRowWakeState`, `AgentProviderKey`, `HostedMcpDcrRegistration`, `WaitlistRequest` and
-`StalledConnectEpisode` has a delete path (and none of `NeedsYouEmail`, `AgentTaskRowWakeState`,
-`HostedMcpDcrRegistration`, `WaitlistRequest` and `StalledConnectEpisode` has a TTL index).
+`AgentTaskRowWakeState`, `AgentProviderKey`, `HostedMcpDcrRegistration`, `WaitlistRequest`,
+`StalledConnectEpisode` and `AuditLog` has a delete path (and none of `NeedsYouEmail`, `AgentTaskRowWakeState`,
+`HostedMcpDcrRegistration`, `WaitlistRequest`, `StalledConnectEpisode` and `AuditLog` has a TTL index).
 `AgentProviderKey`'s remove clears the binding's fields and keeps the document, and a refused or retired
 DCR client keeps its document. What the key's remove and a DCR refusal delete is the `ConnectorSecret`, a
 model that has not moved. Retiring a DCR client only stops new starts from using it: its secret stays, because

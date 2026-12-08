@@ -43,7 +43,7 @@ describe('dual-store registry and repair pass', () => {
     expect(Object.keys(DUAL_STORED_MODELS)).toEqual(['AgentPodReadCursor', 'AgentFirstContact', 'AgentDigestState', 'AgentTaskWakeState',
       'NeedsYouEmailQuota', 'AgentComputerTakeover', 'BillingEvent', 'DiscordSummaryHistory',
       'NeedsYouEmail', 'AgentTaskRowWakeState', 'AgentProviderKey', 'HostedMcpDcrRegistration', 'WaitlistRequest',
-      'StalledConnectEpisode']);
+      'StalledConnectEpisode', 'AuditLog']);
     Object.values(DUAL_STORED_MODELS).forEach((open) => {
       const store = open();
       ['repair', 'backfill', 'verify', 'upsert', 'findById'].forEach((op) => expect(typeof store[op]).toBe('function'));
