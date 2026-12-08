@@ -1236,9 +1236,10 @@ export function createDualStore(
     }
     if (tombstoned === false) {
       // Postgres holds a live row at this version or newer, one Mongo never
-      // wrote. Deleting the document would leave that row for pg-read to
-      // return, with no marker left for repair. Keep the marker, so pg-read
-      // stays on Mongo, where the document reads as deleted, and say so.
+      // wrote (or held one, deleted by hand before the check). Deleting the
+      // document would leave that row for pg-read to return, with no marker
+      // left for repair. Keep the marker, so pg-read stays on Mongo, where the
+      // document reads as deleted, and say so.
       mismatch(name, marked._id, 'pg-ahead');
       raiseFlag();
       return true;
@@ -1596,6 +1597,10 @@ export function createDualStore(
     },
 
     async repair({ limit = 100 } = {}) {
+      // Mongo reads a limit of 0 as no limit at all.
+      if (!Number.isInteger(limit) || limit < 1) {
+        throw new Error(`dual-store: repair limit must be a positive integer, got ${String(limit)}`);
+      }
       const counts = {
         scanned: 0, copied: 0, deleted: 0, failed: 0,
       };
@@ -1614,7 +1619,7 @@ export function createDualStore(
         docs = docs.concat(await flaggedPage({ $lte: start }, limit - docs.length));
         repairBelow = null;
         repairBelowCeiling = null;
-      } else if (start !== null) {
+      } else if (start !== null && share > 0) {
         if (repairBelowCeiling === null) repairBelowCeiling = start;
         const below = await flaggedPage(repairBelow === null
           ? { $lte: repairBelowCeiling }

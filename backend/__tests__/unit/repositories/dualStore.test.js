@@ -259,7 +259,8 @@ describe('dual-store helper (ADR-034 D3)', () => {
     expect(await s.repair({ limit: 2 })).toEqual({
       scanned: 2, copied: 0, deleted: 0, failed: 2,
     });
-    // Resumes after the second poison: the good one, then wraps to the first.
+    // Resumes after the second poison: the good one fills the page above the
+    // cursor, and the sweep below it takes the first.
     expect(await s.repair({ limit: 2 })).toEqual({
       scanned: 2, copied: 1, deleted: 0, failed: 1,
     });
@@ -298,6 +299,32 @@ describe('dual-store helper (ADR-034 D3)', () => {
       scanned: 3, copied: 3, deleted: 0, failed: 0,
     });
     expect(await Widget.countDocuments({ pgPending: { $exists: true } })).toBe(2);
+  });
+
+  it('4e. a page of 1 keeps the plain walk, with or without flags below the cursor, and a limit below 1 is refused', async () => {
+    process.env[ENV] = 'dual';
+    const pg = fakePg({ tombstones: true });
+    const s = store(pg);
+    const old = await s.create({ title: 'old' });
+    const flag = (n) => Widget.collection.insertMany(
+      Array.from({ length: n }, () => ({ title: 'new', pgVersion: 1, pgPending: 1 })),
+    );
+    await flag(2);
+    expect(await s.repair({ limit: 1 })).toMatchObject({ scanned: 1, copied: 1 });
+    // Nothing flagged below the cursor, the page above full: one document.
+    await flag(1);
+    expect(await s.repair({ limit: 1 })).toMatchObject({ scanned: 1, copied: 1 });
+    // A delete flagged below: still one document a pass, never all of them.
+    pg.failNext('remove');
+    await s.remove(old._id);
+    await flag(1);
+    expect(await s.repair({ limit: 1 })).toMatchObject({ scanned: 1 });
+    expect(await s.repair({ limit: 1 })).toMatchObject({ scanned: 1 });
+    expect(await Widget.countDocuments({ pgPending: { $exists: true } })).toBe(1);
+    for (const limit of [0, -1, 1.5, '10']) {
+      // eslint-disable-next-line no-await-in-loop
+      await expect(s.repair({ limit })).rejects.toThrow(/repair limit must be a positive integer/);
+    }
   });
 
   it('4b. a toRow that throws after the Mongo write is a failed copy, never a failed write; repair goes on past it', async () => {
