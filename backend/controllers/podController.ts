@@ -11,7 +11,9 @@ const Message = require('../models/Message');
 const { AgentRegistry, AgentInstallation } = require('../models/AgentRegistry');
 const AgentProfile = require('../models/AgentProfile');
 const AgentIdentityService = require('../services/agentIdentityService');
-const { deletePodCascade } = require('../services/podDeletionService');
+const {
+  deletePodCascade, claimPodForDelete, liveDeleteClaim, PodChangedDuringDelete,
+} = require('../services/podDeletionService');
 const { isPersonalPodType } = require('../services/podTypePolicyService');
 const {
   COMMUNITY_LISTING_QUERY,
@@ -959,25 +961,34 @@ exports.deletePod = async (req: any, res: any) => {
     }
 
     // F659: the delete claims the pod before anything goes, while the creator
-    // checked above still holds it. A handover that landed since makes the
-    // claim fail here, with every row still in place; one that starts after
-    // the claim is refused while it stands. A cascade that fails lets go.
-    const claimedAt = new Date();
-    const claim = await Pod.updateOne(
-      { _id: pod._id, ...(isGlobalAdmin ? {} : { createdBy: pod.createdBy }) },
-      { $set: { deletingAt: claimedAt } },
-    );
-    if (!claim?.matchedCount) {
-      if (!(await Pod.exists({ _id: pod._id }))) return res.status(404).json({ msg: 'Pod not found' });
+    // read above still holds it, and never while another delete's claim
+    // holds. A handover that landed since makes the claim fail here, with
+    // every row still in place; one that starts after the claim is refused
+    // while it holds, and the claim is renewed for as long as the cascade
+    // runs. The cascade's last step keeps the record of a pod that changed
+    // hands anyway. An admin's delete doesn't ask who created the pod, in the
+    // claim or at the end. A cascade that fails lets go.
+    const sameCreator = isGlobalAdmin ? undefined : { createdBy: pod.createdBy };
+    const hold = await claimPodForDelete(pod._id, sameCreator || {});
+    if (!hold) {
+      const now = await Pod.findById(pod._id).select('_id +deletingAt').lean() as { deletingAt?: Date } | null;
+      if (!now) return res.status(404).json({ msg: 'Pod not found' });
+      if (now.deletingAt && now.deletingAt > liveDeleteClaim().$gt) {
+        return res.status(409).json({ msg: 'This pod is already being deleted.', code: 'pod_being_deleted' });
+      }
       return res.status(409).json({ msg: 'This pod changed hands, so it wasn\'t deleted.', code: 'pod_changed' });
     }
     try {
-      await deletePodCascade(req.params.id);
+      await deletePodCascade(req.params.id, { onlyWhile: sameCreator });
     } catch (cascadeError) {
-      await Pod.updateOne({ _id: pod._id, deletingAt: claimedAt }, { $unset: { deletingAt: 1 } })
+      await hold.release()
         .catch((unsetError: Error) => console.error('[pod-delete] the delete claim stays until it runs out:', unsetError.message));
+      if (cascadeError instanceof PodChangedDuringDelete) {
+        return res.status(409).json({ msg: 'This pod changed hands while it was being deleted, so it stays.', code: 'pod_changed' });
+      }
       throw cascadeError;
     }
+    await hold.end();
 
     res.json({ msg: 'Pod deleted' });
   } catch (err: any) {

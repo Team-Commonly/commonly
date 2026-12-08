@@ -129,16 +129,27 @@ export const mirrorPodRenamed = (
  * whatever order the writes land in.
  *
  * `updateCreator` writes no row in two cases, and they answer differently. A
- * pod the mirror holds under a later handover's generation is already newer
- * than this write, so there is nothing to do: `true`. A pod the mirror doesn't
- * have at all was not mirrored: `false`, and the nightly repair copies it.
+ * pod the mirror holds under a later handover's generation (strictly higher)
+ * is already newer than this write, so there is nothing to do: `true`. A pod
+ * the mirror doesn't have at all was not mirrored: `false`, and the nightly
+ * repair copies it. A row found with no newer generation appeared after the
+ * write missed (a pod sync inserting from an older copy), so the write is
+ * tried once more, and a second miss is `false`.
  */
 export const mirrorPodOwnerChanged = (podId: string, createdBy: string, generation: number): Promise<boolean> => attempt(
   `owner pod=${podId}`,
   async () => {
     const PGPod = pgPod();
-    if (await PGPod.updateCreator(podId, createdBy, generation)) return;
-    if (!(await PGPod.findById(podId))) throw new Error('the mirror has no row for this pod');
+    for (let tries = 0; tries < 2; tries += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      if (await PGPod.updateCreator(podId, createdBy, generation)) return;
+      // eslint-disable-next-line no-await-in-loop
+      const row = await PGPod.findById(podId);
+      if (!row) throw new Error('the mirror has no row for this pod');
+      const held = (row as { owner_generation?: unknown }).owner_generation;
+      if (held !== null && held !== undefined && Number(held) > generation) return;
+    }
+    throw new Error('the mirror row changed under this write');
   },
 );
 

@@ -62,6 +62,11 @@ describe('account deletion hands on the pods the person created (F659)', () => {
     const dan = await person('dan');
     const cy = await person('cy');
     const pod = await Pod.create({ name: 'Team', type: 'chat', createdBy: gone, members: [gone, cy._id, dan._id] });
+    // A 1:1 room with an agent: the person stays in it, and it holds nothing back.
+    const agent = await User.create({
+      username: `scout-${seq += 1}`, email: `scout-${seq}@agents.example.test`, password: 'unused', isBot: true,
+    });
+    const room = await Pod.create({ name: 'Scout', type: 'agent-room', createdBy: gone, members: [gone, agent._id] });
     await AccountDeletion.create({ _id: gone });
     const membersWhenOffered = [];
     const realOffer = ownershipTransferService.offerOrphanedPods;
@@ -82,6 +87,7 @@ describe('account deletion hands on the pods the person created (F659)', () => {
     expect(String(offers[0].fromUserId)).toBe(String(gone));
     expect(String(offers[0].toUserId)).toBe(String(cy._id));
     expect(await AttentionItem.countDocuments({ recipientUserId: cy._id, 'source.type': 'ownership_transfer' })).toBe(1);
+    expect((await Pod.findById(room._id).lean()).members.map(String)).toEqual([String(gone), String(agent._id)]);
   });
 
   const deletionWithAnInstall = async () => {
@@ -144,6 +150,79 @@ describe('account deletion hands on the pods the person created (F659)', () => {
     expect(await transferRecords()).toHaveLength(0);
 
     await sweepAccountDeletions();
+    const offers = await transferRecords();
+    expect(offers).toHaveLength(1);
+    expect(String(offers[0].toUserId)).toBe(String(cy._id));
+  });
+
+  it('an offer that stalls holds back no other account\'s cleanup; the next round offers both', async () => {
+    const first = await deletionWithAnInstall();
+    const second = await deletionWithAnInstall();
+    const bound = accountDeletionService.podOfferBound.ms;
+    accountDeletionService.podOfferBound.ms = 100;
+    const realOffer = ownershipTransferService.offerOrphanedPods;
+    let secondWhenFirstOffered;
+    // The first account's offer never settles, as a write stuck behind a lock.
+    const offer = jest.spyOn(ownershipTransferService, 'offerOrphanedPods').mockImplementation(async (userId) => {
+      if (String(userId) !== String(first.gone)) return realOffer(userId);
+      secondWhenFirstOffered = {
+        install: (await AgentInstallation.findById(second.install._id).lean()).status,
+        members: (await Pod.findById(second.pod._id).lean()).members.map(String),
+      };
+      return new Promise(() => {});
+    });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(sweepAccountDeletions()).resolves.toBeUndefined();
+    } finally {
+      accountDeletionService.podOfferBound.ms = bound;
+    }
+
+    // The second account's cleanup was done before the first offer started.
+    expect(secondWhenFirstOffered).toEqual({ install: 'paused', members: [String(second.cy._id)] });
+    // The stalled offer used up the round's bound, so the second waits a round.
+    expect(offer.mock.calls.map(([userId]) => String(userId))).toEqual([String(first.gone)]);
+    offer.mockRestore();
+
+    await sweepAccountDeletions();
+
+    const offered = (await transferRecords()).map((record) => String(record.fromUserId)).sort();
+    expect(offered).toEqual([String(first.gone), String(second.gone)].sort());
+  });
+
+  it.each([
+    ['fails', () => Promise.reject(new Error('store down'))],
+    ['stalls', () => new Promise(() => {})],
+  ])('a membership lookup that %s offers nothing and fails no cleanup; the next round offers', async (_how, lookup) => {
+    const { gone, cy, install } = await deletionWithAnInstall();
+    const bound = accountDeletionService.podOfferBound.ms;
+    accountDeletionService.podOfferBound.ms = 100;
+    const realExists = Pod.exists.bind(Pod);
+    let looked = false;
+    // Only the offer pass's check that the person has left their pods.
+    jest.spyOn(Pod, 'exists').mockImplementation((filter, ...rest) => {
+      if (!looked && filter?.type?.$nin && String(filter.members) === String(gone)) {
+        looked = true;
+        return lookup();
+      }
+      return realExists(filter, ...rest);
+    });
+    const offer = jest.spyOn(ownershipTransferService, 'offerOrphanedPods');
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(sweepAccountDeletions()).resolves.toBeUndefined();
+    } finally {
+      accountDeletionService.podOfferBound.ms = bound;
+    }
+
+    expect(looked).toBe(true);
+    expect(offer).not.toHaveBeenCalled();
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('pod handover offer failed'), String(gone), expect.any(String));
+    expect((await AgentInstallation.findById(install._id).lean()).status).toBe('paused');
+    expect(await transferRecords()).toHaveLength(0);
+
+    await sweepAccountDeletions();
+
     const offers = await transferRecords();
     expect(offers).toHaveLength(1);
     expect(String(offers[0].toUserId)).toBe(String(cy._id));

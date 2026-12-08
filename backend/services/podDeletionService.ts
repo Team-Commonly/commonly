@@ -39,6 +39,74 @@ if (process.env.PG_HOST) {
 }
 
 /**
+ * F659: how long a pod's delete claim (`Pod.deletingAt`) holds without being
+ * renewed. A delete renews its claim while its cascade runs
+ * (claimPodForDelete), so a claim older than this is from a delete that
+ * stopped. A handover's accept refuses while a claim holds.
+ */
+export const POD_DELETE_CLAIM_MS = 10 * 60 * 1000;
+/** The claim's hold, and how often a running delete renews it. Tunable for tests only. */
+export const deleteClaimTiming = { holdMs: POD_DELETE_CLAIM_MS, renewMs: POD_DELETE_CLAIM_MS / 4 };
+
+/** A filter for a delete claim still in force. */
+export const liveDeleteClaim = () => ({ $gt: new Date(Date.now() - deleteClaimTiming.holdMs) });
+
+export interface PodDeleteClaim {
+  /** Stops renewing, then lets go of the claim, only while it's still this delete's. */
+  release: () => Promise<void>;
+  /** Stops renewing: the pod is gone. */
+  end: () => Promise<void>;
+}
+
+/**
+ * Claims the pod for a delete, while it still matches `match`, unless another
+ * delete's claim is in force. Returns null when it didn't match or another
+ * delete holds it. The claim is renewed every `deleteClaimTiming.renewMs`
+ * until release or end, so it holds as long as this delete can still write;
+ * if the process stops, it runs out its hold after its last renewal.
+ */
+export const claimPodForDelete = async (
+  podId: unknown, match: Record<string, unknown>,
+): Promise<PodDeleteClaim | null> => {
+  let at = new Date();
+  const claim = await Pod.updateOne(
+    { _id: podId, ...match, deletingAt: { $not: liveDeleteClaim() } },
+    { $set: { deletingAt: at } },
+  );
+  if (!claim?.matchedCount) return null;
+  let renewing: Promise<void> = Promise.resolve();
+  const timer = setInterval(() => {
+    renewing = renewing.then(async () => {
+      const next = new Date();
+      const renewed = await Pod.updateOne({ _id: podId, deletingAt: at }, { $set: { deletingAt: next } });
+      if (renewed?.matchedCount) at = next;
+    }).catch((error: Error) => console.warn('[pod-delete] claim not renewed:', error?.message));
+  }, deleteClaimTiming.renewMs);
+  timer.unref?.();
+  const end = async () => {
+    clearInterval(timer);
+    await renewing;
+  };
+  return {
+    end,
+    release: async () => {
+      await end();
+      await Pod.updateOne({ _id: podId, deletingAt: at }, { $unset: { deletingAt: 1 } });
+    },
+  };
+};
+
+/** The cascade's last step found the pod changed hands (onlyWhile no longer matched). */
+export class PodChangedDuringDelete extends Error {
+  code = 'pod_changed';
+
+  constructor() {
+    super('The pod changed hands while it was being deleted');
+    this.name = 'PodChangedDuringDelete';
+  }
+}
+
+/**
  * F755: receives rows a pod's delete is about to remove, a batch at a time,
  * with the name of the store they come from ('Message', 'messages', ...). A
  * row is removed only after the call that carried it has returned, and only
@@ -312,7 +380,12 @@ const CASCADE_PARTS: Part[] = [
   // in, and its email goes out only when it is first written, so deleting it
   // would send that day's cap email again.
   keyedToPod('DecisionRequest', DecisionRequest),
-  keyedToPod('AttentionItem', AttentionItem, (podId) => ({ podId, 'source.type': { $ne: 'spend_cap' } })),
+  // A handover card is addressed to its recipient, not to the pod it was
+  // shown in, and an agent's offer doesn't need that pod: it stays. The pod's
+  // own offer ends below, with its card.
+  keyedToPod('AttentionItem', AttentionItem, (podId) => ({
+    podId, 'source.type': { $nin: ['spend_cap', 'ownership_transfer'] },
+  })),
   // With a copy, Postgres's hand-backs go in drainPostgres's transaction.
   {
     part: 'hand_backs',
@@ -397,6 +470,8 @@ const runParts = async (parts: Part[], podId: string, copy?: PodRowCopy): Promis
  * PodRowCopy) and implies requireAll: a part whose copy failed keeps its rows,
  * and so does the pod. `withLeftovers` adds LEFTOVER_PARTS; without it, the
  * pod's waiting agent events are expired in each pass instead (F741).
+ * `onlyWhile` (F659) is a filter the pod must still match for its record to
+ * go: if it doesn't, the record stays and PodChangedDuringDelete is thrown.
  *
  * Not rows, so not copied: uploaded files' and QR images' bytes, and the
  * changes the delete makes outside the pod's rows (installs marked
@@ -405,8 +480,8 @@ const runParts = async (parts: Part[], podId: string, copy?: PodRowCopy): Promis
  */
 export const deletePodCascade = async (
   podId: string,
-  { requireAll = false, copy, withLeftovers = false }: {
-    requireAll?: boolean; copy?: PodRowCopy; withLeftovers?: boolean;
+  { requireAll = false, copy, withLeftovers = false, onlyWhile }: {
+    requireAll?: boolean; copy?: PodRowCopy; withLeftovers?: boolean; onlyWhile?: Record<string, unknown>;
   } = {},
 ): Promise<void> => {
   const strict = requireAll || Boolean(copy);
@@ -471,11 +546,26 @@ export const deletePodCascade = async (
     await removeRows('Pod', Pod, { _id: podId }, copy);
     return;
   }
+  // F659: a pod that changed hands while this ran keeps its record, so the
+  // person it went to keeps the pod (its emptied rows are not brought back).
+  if (onlyWhile && !(await Pod.exists({ _id: podId, ...onlyWhile }))) throw new PodChangedDuringDelete();
   if (PGPod) {
     await PGPod.delete(podId);
   }
-  await Pod.deleteOne({ _id: podId });
+  const gone = await Pod.deleteOne({ _id: podId, ...(onlyWhile || {}) });
+  if (onlyWhile && !gone?.deletedCount && await Pod.exists({ _id: podId })) throw new PodChangedDuringDelete();
+  // F659: a pending offer of this pod ends with it. Best effort: one that
+  // stays is refused at Accept (the pod is gone) and ends at its date.
+  try {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    await require('./ownershipTransferService').endOfferForDeletedPod(podId);
+  } catch (error) {
+    console.error('[pod-delete] ending the pod handover offer failed for pod=%s:', podId, (error as Error)?.message);
+  }
 };
 
 // CJS compat, same shape as sibling services.
-module.exports = { deletePodCascade, forCopy };
+module.exports = {
+  deletePodCascade, forCopy, claimPodForDelete, liveDeleteClaim, PodChangedDuringDelete,
+  POD_DELETE_CLAIM_MS, deleteClaimTiming,
+};

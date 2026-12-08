@@ -31,6 +31,13 @@ jest.mock('../../models/pg/Pod', () => ({
   update: jest.fn(async () => ({})),
 }));
 
+// The real-database tier sets PG_HOST for every suite. Here it would switch on
+// the Postgres mirror models, which bind their pool when they load, before
+// this suite's in-memory store exists; so the suite runs as the unit tier
+// does, and the tests that want the mirror set it themselves.
+const tierPgHost = process.env.PG_HOST;
+delete process.env.PG_HOST;
+
 const express = require('express');
 const request = require('supertest');
 const mongoose = require('mongoose');
@@ -68,6 +75,10 @@ const setTransfer = (id, column, value) => mockDbPg.pool.query(
   `UPDATE ownership_transfers SET ${column} = $2 WHERE id = $1`, [String(id), value],
 );
 
+const podDeletion = require('../../services/podDeletionService');
+
+const claimTiming = { ...podDeletion.deleteClaimTiming };
+
 describe('handing an agent or a pod to another person (F659)', () => {
   let app;
   let seq = 0;
@@ -85,8 +96,12 @@ describe('handing an agent or a pod to another person (F659)', () => {
     app.use('/api/registry', require('../../routes/registry/agent-config'));
     app.use('/api/registry', require('../../routes/registry/provision'));
   });
-  afterAll(async () => { await closeMongoDb(); });
+  afterAll(async () => {
+    await closeMongoDb();
+    if (tierPgHost !== undefined) process.env.PG_HOST = tierPgHost;
+  });
   afterEach(async () => {
+    Object.assign(podDeletion.deleteClaimTiming, claimTiming);
     await clearMongoDb();
     await mockDbPg.pool.query('DELETE FROM ownership_transfers');
     await mockDbPg.pool.query('DELETE FROM agent_installers');
@@ -181,6 +196,49 @@ describe('handing an agent or a pod to another person (F659)', () => {
     return res.body.transfer;
   };
   const rowsOf = async (seat) => AgentInstallation.find({ agentName: seat.name, instanceId: seat.instanceId }).lean();
+  /**
+   * Wakes the agent in a pod and returns once the wake's webhook lookup has
+   * run and every delivery it started has reached the endpoint, rather than
+   * after a fixed wait. The lookup runs after enqueue returns; each delivery
+   * starts with the digest step, and posts once that settles.
+   */
+  const wakeAndSettle = async (podId) => {
+    const realFind = AgentInstallation.find;
+    const realDigest = AgentEventService.attachLegacyDigest;
+    let lookup;
+    const started = [];
+    const finds = jest.spyOn(AgentInstallation, 'find').mockImplementation(function keepLookup(...args) {
+      const query = realFind.apply(AgentInstallation, args);
+      if (!lookup && args[0]?.status === 'active' && args[0]?.podId) {
+        const lean = query.lean.bind(query);
+        // One promise for the query, so enqueue's handler and this wait share
+        // a single run of it.
+        query.lean = (...leanArgs) => {
+          lookup = lean(...leanArgs).exec();
+          return lookup;
+        };
+      }
+      return query;
+    });
+    const digests = jest.spyOn(AgentEventService, 'attachLegacyDigest').mockImplementation((...args) => {
+      const done = realDigest.apply(AgentEventService, args);
+      started.push(done);
+      return done;
+    });
+    try {
+      await AgentEventService.enqueue({ agentName: 'claude', instanceId: 'default', podId, type: 'chat.message' });
+      expect(lookup).toBeDefined();
+      // Enqueue's own handler on the lookup runs before this await resumes.
+      await lookup;
+      await Promise.allSettled(started);
+      // What's left of each delivery before its post is promise steps only.
+      await new Promise((resolve) => { setImmediate(resolve); });
+    } finally {
+      finds.mockRestore();
+      digests.mockRestore();
+    }
+    return started.length;
+  };
 
   describe('an agent', () => {
     test('the recipient is asked, and accepting moves the owner, the pod rows and nothing else', async () => {
@@ -216,10 +274,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       });
       const posted = jest.spyOn(outboundUrlGuard, 'postToPublicAddress')
         .mockResolvedValue({ ok: false, status: 503, text: '' });
-      const wake = async () => {
-        await AgentEventService.enqueue({ agentName: 'claude', instanceId: 'default', podId: podA._id, type: 'chat.message' });
-        await new Promise((resolve) => { setTimeout(resolve, 150); });
-      };
+      const wake = () => wakeAndSettle(podA._id);
       // Before the handover, pod A's events go to Ana's endpoint.
       await wake();
       expect(posted).toHaveBeenCalledTimes(1);
@@ -687,6 +742,121 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect((await AgentInstallation.findOne({ agentName: seat.name, podId: podA._id }).lean()).status).toBe('active');
     });
 
+    const withAnasEndpoint = (seat, pod) => AgentInstallation.updateOne({ podId: pod._id, agentName: seat.name }, {
+      $set: { config: { runtime: { runtimeType: 'webhook', webhookUrl: 'https://ana.example.com/hook', webhookSecret: 'whsec-ana' } } },
+    });
+
+    test('a settings save read before a handover never puts the last owner\'s endpoint back', async () => {
+      const { ana, ben, seat, podA } = await scene();
+      await withAnasEndpoint(seat, podA);
+      const offered = await offerTo(ana, seat, ben);
+      const { save } = AgentInstallation.prototype;
+      let started = false;
+      let accepted;
+      // Ana's settings save has read the row and rebuilt its config; Ben's
+      // Accept lands before it writes.
+      const spy = jest.spyOn(AgentInstallation.prototype, 'save').mockImplementation(async function acceptFirst(...args) {
+        if (!started && String(this.podId) === String(podA._id)) {
+          started = true;
+          accepted = await post(ben, `/${offered.id}/accept`);
+        }
+        return save.apply(this, args);
+      });
+      let res;
+      try {
+        res = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(ana))
+          .send({ instanceId: seat.instanceId, config: { environment: { model: 'sonnet' } } });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(accepted.status).toBe(200);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('installation_changed');
+      const row = await AgentInstallation.findOne({ podId: podA._id, agentName: seat.name }).lean();
+      expect(String(row.installedBy)).toBe(String(ben._id));
+      expect(row.config.runtime.webhookUrl).toBeUndefined();
+      expect(row.config.runtime.webhookSecret).toBeUndefined();
+      // Ben's own edit, read after the handover, goes through.
+      const bens = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(ben))
+        .send({ instanceId: seat.instanceId, config: { environment: { model: 'sonnet' } } });
+      expect(bens.status).toBe(200);
+    });
+
+    test('an undo after the token check fails doesn\'t undo a handover that landed since', async () => {
+      const { ana, ben, seat, podA } = await scene();
+      const admin = await person('admin', { role: 'admin' });
+      await withAnasEndpoint(seat, podA);
+      const offered = await offerTo(ana, seat, ben);
+      const { save } = AgentInstallation.prototype;
+      let saved = false;
+      let started = false;
+      let accepted;
+      const saves = jest.spyOn(AgentInstallation.prototype, 'save').mockImplementation(async function markSaved(...args) {
+        const out = await save.apply(this, args);
+        saved = true;
+        return out;
+      });
+      // The admin's move to native has saved its rows. Ben's Accept lands as
+      // the token check after the save starts, and that check can't be read.
+      const realExists = User.exists;
+      const exists = jest.spyOn(User, 'exists').mockImplementation(async function acceptThenFail(...args) {
+        if (saved && !started && args[0]?.$or?.some((clause) => clause['agentRuntimeTokens.0'])) {
+          started = true;
+          accepted = await post(ben, `/${offered.id}/accept`);
+          throw new Error('lookup failed');
+        }
+        return realExists.apply(User, args);
+      });
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      let res;
+      try {
+        res = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(admin))
+          .send({ instanceId: seat.instanceId, config: { runtime: { runtimeType: 'native' } } });
+      } finally {
+        saves.mockRestore();
+        exists.mockRestore();
+      }
+      expect(accepted.status).toBe(200);
+      expect(res.status).toBe(500);
+      const row = await AgentInstallation.findOne({ podId: podA._id, agentName: seat.name }).lean();
+      // Not Ana's again, and not her endpoint.
+      expect(String(row.installedBy)).toBe(String(ben._id));
+      expect(row.config.runtime.webhookUrl).toBeUndefined();
+      expect(row.config.runtime.webhookSecret).toBeUndefined();
+    });
+
+    test('putting a resumed row back after a failed save leaves a reinstall that landed meanwhile', async () => {
+      const { cy, seat, podA, podB } = await scene();
+      await User.updateOne({ _id: cy._id }, { $set: { role: 'admin' } });
+      await AgentInstallation.updateMany({ agentName: seat.name, podId: { $in: [podA._id, podB._id] } }, { $set: { status: 'paused' } });
+      const { save } = AgentInstallation.prototype;
+      let saves = 0;
+      let first;
+      const spy = jest.spyOn(AgentInstallation.prototype, 'save').mockImplementation(async function failSecond(...args) {
+        saves += 1;
+        if (saves === 2) {
+          // Its installer uninstalls and reinstalls the first row before the second save, which fails.
+          await AgentInstallation.updateOne({ _id: first }, { $set: { status: 'uninstalled' } });
+          await AgentInstallation.updateOne({ _id: first }, { $set: { status: 'active' } });
+          throw new Error('write failed');
+        }
+        first = this._id;
+        return save.apply(this, args);
+      });
+      let res;
+      try {
+        res = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(cy))
+          .send({ instanceId: seat.instanceId, status: 'active' });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(saves).toBe(2);
+      expect(res.status).toBe(500);
+      const reinstalled = await AgentInstallation.findById(first).lean();
+      expect(reinstalled.installGeneration).toBe(1);
+      expect(reinstalled.status).toBe('active');
+    });
+
     test('an admin\'s resume here goes through when another pod\'s row has a gone installer, and that row stays paused', async () => {
       const { ben, cy, seat, podA, podB } = await scene();
       const AgentProfile = require('../../models/AgentProfile');
@@ -1062,10 +1232,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
         $set: { config: { runtime: { runtimeType: 'webhook', webhookUrl: 'https://ana.example.com/hook', webhookSecret: 'whsec-ana' } } },
       });
       const posted = jest.spyOn(outboundUrlGuard, 'postToPublicAddress').mockResolvedValue({ ok: false, status: 503, text: '' });
-      const wake = async () => {
-        await AgentEventService.enqueue({ agentName: 'claude', instanceId: 'default', podId: podA._id, type: 'chat.message' });
-        await new Promise((resolve) => { setTimeout(resolve, 150); });
-      };
+      const wake = () => wakeAndSettle(podA._id);
       await wake();
       expect(posted).toHaveBeenCalledTimes(1);
       const offered = await offerTo(ana, seat, ben);
@@ -1094,6 +1261,50 @@ describe('handing an agent or a pod to another person (F659)', () => {
       posted.mockClear();
       await wake();
       expect(posted).not.toHaveBeenCalled();
+    });
+
+    test('a Postgres delete that fails keeps the agent in that pod, so the retry finds it and deletes again', async () => {
+      const { ana, ben, seat } = await scene();
+      const adminPod = await Pod.create({
+        name: 'Admin: claude', description: 'Admin & owner channel for claude', type: 'agent-admin',
+        createdBy: ana._id, members: [seat.bot._id, ana._id],
+      });
+      const failedPod = String(adminPod._id);
+      const offered = await offerTo(ana, seat, ben);
+      // eslint-disable-next-line global-require
+      const PGPod = require('../../models/pg/Pod');
+      const savedHost = process.env.PG_HOST;
+      process.env.PG_HOST = 'mirror-under-test';
+      let failed = false;
+      // The admin channel's Postgres delete fails once.
+      const removed = jest.spyOn(PGPod, 'removeMember').mockImplementation(async (podId) => {
+        if (String(podId) === failedPod && !failed) {
+          failed = true;
+          throw new Error('mirror down');
+        }
+      });
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      let first;
+      let stillIn;
+      let calls;
+      try {
+        first = await post(ben, `/${offered.id}/accept`);
+        stillIn = await Pod.exists({ _id: failedPod, members: seat.bot._id });
+        await ownershipTransferService.expireTransfers();
+        calls = removed.mock.calls.map(([podId]) => String(podId));
+      } finally {
+        if (savedHost === undefined) delete process.env.PG_HOST;
+        else process.env.PG_HOST = savedHost;
+        removed.mockRestore();
+        console.error.mockRestore();
+      }
+      expect(failed).toBe(true);
+      expect(first.status).toBe(500);
+      // The failed delete came before the Mongo pull, so the pod still lists the agent.
+      expect(stillIn).toBeTruthy();
+      expect(calls.filter((podId) => podId === failedPod)).toHaveLength(2);
+      expect(await transferStatus(offered.id)).toBe('accepted');
+      expect(await Pod.exists({ _id: failedPod, members: seat.bot._id })).toBeNull();
     });
 
     test('an Accept while another run holds the handover is told to wait', async () => {
@@ -2465,6 +2676,93 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
     });
 
+    test('an offer the sweep can\'t show goes behind the rest, so it never keeps another from being shown', async () => {
+      const { ana, ben, seat, podA } = await scene();
+      const peer = await agent(ana, 'codex');
+      await install(peer, podA, ana);
+      const stuck = await offerTo(ana, seat, ben);
+      const next = await offerTo(ana, peer, ben);
+      await AttentionItem.deleteMany({ 'source.type': 'ownership_transfer' });
+      for (const [offer, ago] of [[stuck, 2000], [next, 1000]]) {
+        // eslint-disable-next-line no-await-in-loop
+        await setTransfer(offer.id, 'notice_shown_at', null);
+        // eslint-disable-next-line no-await-in-loop
+        await setTransfer(offer.id, 'created_at', new Date(Date.now() - ownershipTransferService.NOTICE_GRACE_MS - ago));
+      }
+      // One offer a pass, as when a full batch is ahead. The older one's row
+      // can't be written, nor its absence confirmed.
+      const realList = transferRepo.listUnshown;
+      const list = jest.spyOn(transferRepo, 'listUnshown').mockImplementation((before) => realList(before, 1));
+      const realRecord = attentionItemService.recordOwnershipOffer;
+      const record = jest.spyOn(attentionItemService, 'recordOwnershipOffer').mockImplementation(async (offer) => {
+        if (String(offer.transferId) === String(stuck.id)) throw new Error('queue down');
+        return realRecord(offer);
+      });
+      const realExists = AttentionItem.exists;
+      const look = jest.spyOn(AttentionItem, 'exists').mockImplementation(function lookFails(filter, ...rest) {
+        if (String(filter?.['source.id']) === String(stuck.id)) return Promise.reject(new Error('store down'));
+        return realExists.call(AttentionItem, filter, ...rest);
+      });
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await ownershipTransferService.expireTransfers();
+        expect((await transferRepo.findById(next.id)).noticeShownAt).toBeNull();
+        await ownershipTransferService.expireTransfers();
+      } finally {
+        list.mockRestore();
+        record.mockRestore();
+        look.mockRestore();
+        console.error.mockRestore();
+      }
+      expect((await transferRepo.findById(next.id)).noticeShownAt).toBeInstanceOf(Date);
+      expect(await transferStatus(stuck.id)).toBe('pending');
+      expect(await AttentionItem.countDocuments({ 'source.id': String(next.id), status: 'open' })).toBe(1);
+    });
+
+    test('an agent offer\'s card stays when the pod it was shown in is deleted, and Accept still works', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      const { noticePodId } = await transferRepo.findById(offered.id);
+      await podDeletion.deletePodCascade(String(noticePodId));
+      expect(await Pod.exists({ _id: noticePodId })).toBeNull();
+      expect(await AttentionItem.countDocuments({ recipientUserId: ben._id, 'source.id': String(offered.id), status: 'open' })).toBe(1);
+      // Ben's Activity queue still lists it.
+      const queue = await attentionItemService.getOpenQueue(ben._id);
+      expect(JSON.stringify(queue.items)).toContain(String(offered.id));
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+    });
+
+    test('an expiry that fails holds back no other expiry, nor the sweep\'s other passes', async () => {
+      const { ana, ben, seat, podA } = await scene();
+      const peer = await agent(ana, 'codex');
+      await install(peer, podA, ana);
+      const due = await offerTo(ana, seat, ben);
+      const unshown = await offerTo(ana, peer, ben);
+      await setTransfer(due.id, 'expires_at', new Date(Date.now() - 1000));
+      await AttentionItem.deleteMany({ 'source.id': String(unshown.id) });
+      await setTransfer(unshown.id, 'notice_shown_at', null);
+      await setTransfer(unshown.id, 'created_at', new Date(Date.now() - ownershipTransferService.NOTICE_GRACE_MS - 1000));
+      const realTransition = transferRepo.transition;
+      const ends = jest.spyOn(transferRepo, 'transition').mockImplementation((id, from, to, ...rest) => (
+        to === 'expired' ? Promise.reject(new Error('store down')) : realTransition(id, from, to, ...rest)));
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      let expired;
+      try {
+        expired = await ownershipTransferService.expireTransfers();
+      } finally {
+        ends.mockRestore();
+        console.error.mockRestore();
+      }
+      // Nothing ended, and the count says so.
+      expect(expired).toBe(0);
+      expect(await transferStatus(due.id)).toBe('pending');
+      // The unshown offer was still shown.
+      expect((await transferRepo.findById(unshown.id)).noticeShownAt).toBeInstanceOf(Date);
+      // The next pass ends the due one.
+      expect(await ownershipTransferService.expireTransfers()).toBe(1);
+      expect(await transferStatus(due.id)).toBe('expired');
+    });
+
     test('a row written after its offer ended is closed at once', async () => {
       const { ana, ben, seat } = await scene();
       const offered = await offerTo(ana, seat, ben);
@@ -2741,6 +3039,22 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(after.members.map(String)).toContain(String(ben._id));
     });
 
+    test('a pod\'s pending offer ends when the pod is deleted, and its card is taken out', async () => {
+      const ana = await person('ana');
+      const ben = await person('ben');
+      const pod = await teamPod(ana, [ana, ben]);
+      const offered = await post(ana, '', { kind: 'pod', podId: String(pod._id), toUserId: String(ben._id) });
+      expect(offered.status).toBe(201);
+      const { id } = offered.body.transfer;
+      expect(await AttentionItem.countDocuments({ recipientUserId: ben._id, 'source.id': String(id), status: 'open' })).toBe(1);
+      const res = await request(app).delete(`/api/pods/${pod._id}`).set(as(ana));
+      expect(res.status).toBe(200);
+      expect(await transferStatus(id)).toBe('cancelled');
+      expect(await AttentionItem.countDocuments({ recipientUserId: ben._id, 'source.id': String(id), status: 'open' })).toBe(0);
+      const cancel = await AuditLog.findOne({ target: id, action: 'ownership.transfer.cancel' }).lean();
+      expect(JSON.parse(cancel.detail)).toMatchObject({ reason: 'pod_deleted' });
+    });
+
     test('a delete whose creator handed the pod over before it claimed it deletes nothing', async () => {
       const ana = await person('ana');
       const ben = await person('ben');
@@ -2796,6 +3110,109 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(res.status).toBe(200);
       expect(await Pod.exists({ _id: pod._id })).toBeNull();
       expect(await transferStatus(offered.body.transfer.id)).toBe('cancelled');
+    });
+
+    test('a second delete while the first one\'s claim holds is refused, and leaves that claim as it is', async () => {
+      const ana = await person('ana');
+      const pod = await teamPod(ana, [ana]);
+      // Another delete of the pod is under way.
+      const claimedAt = new Date();
+      await Pod.updateOne({ _id: pod._id }, { $set: { deletingAt: claimedAt } });
+
+      const res = await request(app).delete(`/api/pods/${pod._id}`).set(as(ana));
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('pod_being_deleted');
+      const after = await Pod.findById(pod._id).select('+deletingAt').lean();
+      expect(after.deletingAt.getTime()).toBe(claimedAt.getTime());
+      // A claim from a delete that stopped long ago doesn't hold.
+      await Pod.updateOne({ _id: pod._id }, { $set: { deletingAt: new Date(Date.now() - 11 * 60 * 1000) } });
+      expect((await request(app).delete(`/api/pods/${pod._id}`).set(as(ana))).status).toBe(200);
+      expect(await Pod.exists({ _id: pod._id })).toBeNull();
+    });
+
+    test('a delete renews its claim while it runs, so an Accept late in a long delete is still refused', async () => {
+      // A claim holds for 150 ms unless renewed; a running delete renews it every 30 ms.
+      Object.assign(podDeletion.deleteClaimTiming, { holdMs: 150, renewMs: 30 });
+      const ana = await person('ana');
+      const ben = await person('ben');
+      const pod = await teamPod(ana, [ana, ben]);
+      const offered = await post(ana, '', { kind: 'pod', podId: String(pod._id), toUserId: String(ben._id) });
+      expect(offered.status).toBe(201);
+      const realUpdateMany = Pod.updateMany;
+      let accepted;
+      // The cascade takes longer than the claim's hold before Ben presses Accept.
+      const spy = jest.spyOn(Pod, 'updateMany').mockImplementation(async function slowCascade(...args) {
+        if (!accepted && args[0]?.parentPod) {
+          await new Promise((resolve) => { setTimeout(resolve, 400); });
+          accepted = await post(ben, `/${offered.body.transfer.id}/accept`);
+        }
+        return realUpdateMany.apply(Pod, args);
+      });
+      let res;
+      try {
+        res = await request(app).delete(`/api/pods/${pod._id}`).set(as(ana));
+      } finally {
+        spy.mockRestore();
+      }
+      expect(accepted.status).toBe(409);
+      expect(accepted.body.error).toBe('pod_being_deleted');
+      expect(res.status).toBe(200);
+      expect(await Pod.exists({ _id: pod._id })).toBeNull();
+    });
+
+    test('a pod that changes hands while its delete runs keeps its record, and the delete says so', async () => {
+      const ana = await person('ana');
+      const ben = await person('ben');
+      const pod = await teamPod(ana, [ana, ben]);
+      const realUpdateMany = Pod.updateMany;
+      let moved = false;
+      // The claim ran out mid-cascade (a stalled process) and the pod went to Ben.
+      const spy = jest.spyOn(Pod, 'updateMany').mockImplementation(async function handedOver(...args) {
+        if (!moved && args[0]?.parentPod) {
+          moved = true;
+          await Pod.collection.updateOne({ _id: pod._id }, { $set: { createdBy: ben._id }, $unset: { deletingAt: 1 } });
+        }
+        return realUpdateMany.apply(Pod, args);
+      });
+      let res;
+      try {
+        res = await request(app).delete(`/api/pods/${pod._id}`).set(as(ana));
+      } finally {
+        spy.mockRestore();
+      }
+      expect(moved).toBe(true);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('pod_changed');
+      const after = await Pod.findById(pod._id).select('+deletingAt').lean();
+      expect(String(after.createdBy)).toBe(String(ben._id));
+      expect(after.deletingAt).toBeUndefined();
+    });
+
+    test('an Accept that moved the pod and stopped is finished by the next one, even once the recipient is deleting it', async () => {
+      const ana = await person('ana');
+      const ben = await person('ben');
+      const pod = await teamPod(ana, [ana, ben]);
+      const offered = await post(ana, '', { kind: 'pod', podId: String(pod._id), toUserId: String(ben._id) });
+      expect(offered.status).toBe(201);
+      const { id } = offered.body.transfer;
+      // The first run moves the pod, then fails at its mirror write.
+      const mirror = jest.spyOn(require('../../services/pgMirrorWrite'), 'mirrorPodOwnerChanged')
+        .mockRejectedValueOnce(new Error('postgres down'));
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const first = await post(ben, `/${id}/accept`);
+      expect(first.status).toBe(500);
+      expect(await transferStatus(id)).toBe('accepting');
+      expect(String((await Pod.findById(pod._id).lean()).createdBy)).toBe(String(ben._id));
+      // Ben, now the creator, has started a delete of the pod.
+      await Pod.updateOne({ _id: pod._id }, { $set: { deletingAt: new Date() } });
+
+      const again = await post(ben, `/${id}/accept`);
+
+      expect(again.status).toBe(200);
+      expect(await transferStatus(id)).toBe('accepted');
+      expect(mirror).toHaveBeenCalledTimes(2);
+      mirror.mockRestore();
     });
 
     test('the creator hands it to a member, who then holds the creator\'s powers', async () => {

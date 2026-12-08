@@ -72,7 +72,6 @@
   "routes/messages.ts PATCH /:id/created-at [unlimited]",
   "routes/pg-status.ts GET / [unlimited]",
   "routes/pg-status.ts POST /sync-user [unlimited]",
-  "routes/pods.ts DELETE /:id [unlimited]",
   "routes/pods.ts DELETE /announcement/:id [unlimited]",
   "routes/pods.ts GET /:id/children [unlimited]",
   "routes/pods.ts GET /:id/context [unlimited]",

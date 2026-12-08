@@ -52,6 +52,7 @@ export interface OwnershipTransferRecord {
   noticePodId: string | null;
   /** When the recipient's Activity row was written; null until then. */
   noticeShownAt: Date | null;
+  noticeAttemptedAt: Date | null;
   /** The run holding an accepting record; new on every claim, null once a failed run lets go. */
   acceptLease: string | null;
   /**
@@ -90,6 +91,7 @@ const toRecord = (row: any): OwnershipTransferRecord => ({
   endedAt: date(row.ended_at),
   noticePodId: text(row.notice_pod_id),
   noticeShownAt: date(row.notice_shown_at),
+  noticeAttemptedAt: date(row.notice_attempted_at),
   acceptLease: text(row.accept_lease),
   acceptGeneration: row.accept_generation === null || row.accept_generation === undefined ? null : Number(row.accept_generation),
   acceptAttemptedAt: date(row.accept_attempted_at),
@@ -229,15 +231,31 @@ export const claimAccepting = async (id: string, now?: Date): Promise<OwnershipT
  * Takes an accepting record for a new run when no run holds it: the last one
  * let go, or its stamp is older than `staleBefore`. Null when another run
  * holds it, or the record isn't accepting. The new run gets a new generation.
+ * As with a claim, the row is locked first and the lease is stamped after: a
+ * takeover that waited behind the lock starts its lease when it took the
+ * record, so the next takeover doesn't find it stale at once. `now`
+ * overrides the stamp, so a test can backdate a lease.
  */
-export const leaseAccepting = async (id: string, staleBefore: Date, now: Date = new Date()): Promise<OwnershipTransferRecord | null> => {
-  const { rows } = await requirePool().query(
-    `UPDATE ownership_transfers SET updated_at = $2, accept_lease = $4,
-       accept_generation = nextval('ownership_accept_generations'), accept_attempted_at = $2
-     WHERE id = $1 AND status = 'accepting' AND (accept_lease IS NULL OR updated_at < $3) RETURNING *`,
-    [id, now, staleBefore, newLease()],
-  );
-  return rows[0] ? toRecord(rows[0]) : null;
+export const leaseAccepting = async (id: string, staleBefore: Date, now?: Date): Promise<OwnershipTransferRecord | null> => {
+  const client = await requirePool().connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT id FROM ownership_transfers WHERE id = $1 FOR UPDATE', [id]);
+    const stamp = now ?? new Date();
+    const { rows } = await client.query(
+      `UPDATE ownership_transfers SET updated_at = $2, accept_lease = $4,
+         accept_generation = nextval('ownership_accept_generations'), accept_attempted_at = $2
+       WHERE id = $1 AND status = 'accepting' AND (accept_lease IS NULL OR updated_at < $3) RETURNING *`,
+      [id, stamp, staleBefore, newLease()],
+    );
+    await client.query('COMMIT');
+    return rows[0] ? toRecord(rows[0]) : null;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
 };
 
 /**
@@ -324,16 +342,28 @@ export const listDueFor = async (targetKey: string, now: Date): Promise<Ownershi
   return rows.map(toRecord);
 };
 
-/** Pending records whose Activity row was never written, started before `before`. */
+/**
+ * Pending records whose Activity row was never written, started before
+ * `before`. The ones the sweep tried longest ago, or never, come first, so
+ * offers it can't show or check never keep the rest out.
+ */
 export const listUnshown = async (before: Date, limit = 100): Promise<OwnershipTransferRecord[]> => {
   const pool = loadPool();
   if (!pool) return [];
   const { rows } = await pool.query(
     `SELECT * FROM ownership_transfers WHERE status = 'pending' AND notice_shown_at IS NULL AND created_at < $1
-     ORDER BY created_at LIMIT $2`,
+     ORDER BY COALESCE(notice_attempted_at, created_at), created_at LIMIT $2`,
     [before, limit],
   );
   return rows.map(toRecord);
+};
+
+/** The sweep is trying to show this offer now: it goes behind the ones not tried since. */
+export const noteNoticeAttempt = async (id: string, now: Date = new Date()): Promise<void> => {
+  await requirePool().query(
+    "UPDATE ownership_transfers SET notice_attempted_at = $2 WHERE id = $1 AND status = 'pending' AND notice_shown_at IS NULL",
+    [id, now],
+  );
 };
 
 /**
@@ -405,6 +435,7 @@ module.exports = {
   listDue,
   listDueFor,
   listUnshown,
+  noteNoticeAttempt,
   listStalledAccepting,
   listOpenFor,
   declinedSystemRecipients,

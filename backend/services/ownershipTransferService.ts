@@ -96,7 +96,6 @@ const RELEASED_BINDING = {
 /** How long an accepting run holds its record before another may carry it on. */
 export const ACCEPT_LEASE_MS = 2 * 60 * 1000;
 /** How long a pod delete's claim holds the pod against a handover. */
-const POD_DELETE_CLAIM_MS = 10 * 60 * 1000;
 /** How long an admin's retirement holds the agent against a handover. */
 const RETIRE_HOLD_MS = ACCEPT_LEASE_MS;
 
@@ -788,11 +787,21 @@ const acceptAgent = async (transfer: Transfer) => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
       ['grantsEnded', async () => require('./roomGrantService').endOwnerGrantsToAgent({ ownerId: from, agentUserId: String(bot._id) })],
       // The old owner's endpoint and keys stay theirs, on every pod row,
-      // including the ones the agent added itself.
-      ['configCleared', async () => (podRows.length ? (await AgentInstallation.updateMany(
-        { _id: { $in: podRows.map((row) => row._id) }, $or: HOLDS_OWNER_RUNTIME_SECRET },
-        { $unset: OWNER_RUNTIME_SECRETS },
-      )).modifiedCount : 0)],
+      // including the ones the agent added itself. The same write moves each
+      // row's ownership fence, so a settings save that read a row before it
+      // (and would write the old settings back) misses and is refused
+      // (agent-config); a row a later run has fenced is that run's. Counts
+      // the rows that held them.
+      ['configCleared', async () => {
+        if (!podRows.length) return 0;
+        const ids = podRows.map((row) => row._id);
+        const held = await AgentInstallation.countDocuments({ _id: { $in: ids }, $or: HOLDS_OWNER_RUNTIME_SECRET });
+        await AgentInstallation.updateMany(
+          { _id: { $in: ids }, ownershipFence: { $not: { $gt: generation } } },
+          { $set: { ownershipFence: generation }, $unset: OWNER_RUNTIME_SECRETS },
+        );
+        return held;
+      }],
       ['dms', async () => endLastOwnersDms(bot._id, rows.filter((row) => isDmRow(row)), to)],
       ['adminPodsLeft', async () => leaveAdminChannels(bot._id)],
     ];
@@ -849,35 +858,34 @@ const acceptAgent = async (transfer: Transfer) => {
 };
 
 /**
+ * The Postgres mirror drops the agent from these pods. It runs before the
+ * Mongo pull, and a delete that fails fails the step: the run lets go, and the
+ * retry finds the same pods by the agent's Mongo membership and deletes again.
+ * A pull that went first would leave nothing for a retry to find.
+ */
+const mirrorLeave = async (agentUserId: unknown, podIds: unknown[]): Promise<void> => {
+  if (!podIds.length) return;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const PGPod = require('../models/pg/Pod');
+  if (!process.env.PG_HOST || !PGPod?.removeMember) return;
+  await Promise.all(podIds.map((podId) => PGPod.removeMember(String(podId), String(agentUserId))));
+};
+
+/** Takes the agent out of these pods: the Postgres mirror first, then Mongo (what runtime auth reads). */
+const leavePods = async (agentUserId: unknown, podIds: unknown[]): Promise<number> => {
+  if (!podIds.length) return 0;
+  await mirrorLeave(agentUserId, podIds);
+  const left = await Pod.updateMany({ _id: { $in: podIds } }, { $pull: { members: agentUserId } });
+  return left.modifiedCount;
+};
+
+/**
  * The agent leaves every admin channel it's in. Runtime auth lets it read any
  * `agent-admin` pod it's a member of, and the "Admin: <agent>" channel is found
  * by its name and the agent's membership, so it would otherwise merge the new
  * owner into the last owner's channel. The next one is made fresh; the old one
  * stays with its people as history.
  */
-/** Best effort: the Postgres mirror drops the agent from these pods. */
-const mirrorLeave = async (agentUserId: unknown, podIds: unknown[]): Promise<void> => {
-  if (!podIds.length) return;
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-    const PGPod = require('../models/pg/Pod');
-    if (process.env.PG_HOST && PGPod?.removeMember) {
-      await Promise.all(podIds.map((podId) => PGPod.removeMember(String(podId), String(agentUserId))));
-    }
-  } catch (error) {
-    console.error('[ownership] the Postgres mirror kept the agent in a pod it left:', (error as Error).message);
-  }
-};
-
-/** Takes the agent out of these pods, in Mongo (what runtime auth reads) and,
- * best effort, the Postgres mirror. */
-const leavePods = async (agentUserId: unknown, podIds: unknown[]): Promise<number> => {
-  if (!podIds.length) return 0;
-  const left = await Pod.updateMany({ _id: { $in: podIds } }, { $pull: { members: agentUserId } });
-  await mirrorLeave(agentUserId, podIds);
-  return left.modifiedCount;
-};
-
 const leaveAdminChannels = async (agentUserId: unknown): Promise<number> => {
   const pods = await Pod.find({ type: 'agent-admin', members: agentUserId }).select('_id').lean();
   return leavePods(agentUserId, pods.map((pod: { _id: unknown }) => pod._id));
@@ -959,9 +967,10 @@ const acceptPod = async (transfer: Transfer) => {
     return fenceLost(transfer);
   }
   // Never while a delete holds the pod: its cascade would empty the
-  // recipient's pod. A claim older than POD_DELETE_CLAIM_MS is from a delete
-  // that stopped, and no longer holds it.
-  const deleteClaimed = { $gt: new Date(Date.now() - POD_DELETE_CLAIM_MS) };
+  // recipient's pod. A delete renews its claim while it runs, so one older
+  // than POD_DELETE_CLAIM_MS is from a delete that stopped (podDeletionService).
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const deleteClaimed = require('./podDeletionService').liveDeleteClaim();
   const moved = await Pod.updateOne(
     {
       _id: transfer.podId, createdBy: from, members: to, ownershipFence: generation,
@@ -972,9 +981,12 @@ const acceptPod = async (transfer: Transfer) => {
   if (!moved.modifiedCount) {
     const pod = await Pod.findById(transfer.podId).select('_id createdBy members +deletingAt').lean();
     if (!pod) return fail(404, 'pod_not_found', 'Pod not found');
-    if (pod.deletingAt && pod.deletingAt > deleteClaimed.$gt) return fail(409, 'pod_being_deleted', 'This pod is being deleted');
     if (!(await Pod.exists({ _id: transfer.podId, ownershipFence: generation }))) return fenceLost(transfer);
+    // A run that moved the pod and stopped before the end left it the
+    // recipient's: this run finishes it, even if the recipient has since
+    // started a delete. Only a pod still waiting to move is refused for one.
     if (!sameId(pod.createdBy, to)) {
+      if (pod.deletingAt && pod.deletingAt > deleteClaimed.$gt) return fail(409, 'pod_being_deleted', 'This pod is being deleted');
       if (!isListedPodMember(pod, to)) return fail(409, 'recipient_not_eligible', 'You\'re no longer a member of this pod');
       return fail(409, 'owner_changed', 'The pod\'s owner changed since this was offered');
     }
@@ -1091,6 +1103,22 @@ export const declineTransfer = async (input: { actorId: string; id: string }) =>
   return { ended: 'declined' };
 };
 
+/**
+ * A pod's pending offer ends when the pod is deleted, and its card is taken
+ * out. (Every other handover card stays through a pod delete: an agent's offer
+ * is shown in one of its pods but doesn't need it.) An offer already accepted
+ * is left to its run, which finds the pod gone.
+ */
+export const endOfferForDeletedPod = async (podId: unknown): Promise<void> => {
+  if (!transfers.isAvailable()) return;
+  const open: Transfer | null = await transfers.findOpen(podTargetKey(podId));
+  if (!open || open.status !== 'pending') return;
+  const ended = await transfers.transition(open.id, ['pending'], 'cancelled');
+  if (!ended) return;
+  await resolveOfferRow(open);
+  await audit('cancel', open, null, { reason: 'pod_deleted' });
+};
+
 export const cancelTransfer = async (input: { actorId: string; id: string }) => {
   const transfer = await loadPending(input.id);
   const mayCancel = sameId(transfer.fromUserId, input.actorId) || sameId(transfer.startedBy, input.actorId)
@@ -1148,6 +1176,13 @@ const closeCardsOfEndedOffers = async (): Promise<void> => {
 const finishUnshownOffers = async (now: Date): Promise<void> => {
   const unshown: Transfer[] = await transfers.listUnshown(new Date(now.getTime() - NOTICE_GRACE_MS));
   for (const transfer of unshown) {
+    try {
+      // Tried now, so an offer that fails again goes behind the rest next pass.
+      // eslint-disable-next-line no-await-in-loop
+      await transfers.noteNoticeAttempt(transfer.id);
+    } catch (error) {
+      console.error('[ownership] noting the try at offer=%s failed:', transfer.id, (error as Error).message);
+    }
     try {
       // eslint-disable-next-line no-await-in-loop
       await writeOffer(transfer);
@@ -1218,11 +1253,23 @@ const finishStalledAccepts = async (now: Date): Promise<void> => {
  * that stopped partway. Returns how many expired.
  */
 export const expireTransfers = async (now = new Date()): Promise<number> => {
-  const due: Transfer[] = await transfers.listDue(now);
+  // Each expiry, and each pass after them, fails on its own: one write that
+  // fails is retried next pass and holds none of the rest back. Counts only
+  // the offers that did end.
   let expired = 0;
+  let due: Transfer[] = [];
+  try {
+    due = await transfers.listDue(now);
+  } catch (error) {
+    console.error('[ownership] listing due offers failed:', (error as Error).message);
+  }
   for (const transfer of due) {
-    // eslint-disable-next-line no-await-in-loop
-    if (await endTransfer(transfer, 'expired', null)) expired += 1;
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      if (await endTransfer(transfer, 'expired', null)) expired += 1;
+    } catch (error) {
+      console.error('[ownership] expiring offer=%s failed; the next pass tries again:', transfer.id, (error as Error).message);
+    }
   }
   for (const pass of [finishUnshownOffers, finishStalledAccepts, closeCardsOfEndedOffers]) {
     try {
@@ -1397,6 +1444,7 @@ module.exports = {
   acceptTransfer,
   declineTransfer,
   cancelTransfer,
+  endOfferForDeletedPod,
   expireTransfers,
   listTransfers,
   transferOptions,

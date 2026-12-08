@@ -505,6 +505,16 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         }
       }
     }
+    // F659: an undo lands only on a row still as this write left it: the same
+    // installer, ownership fence and install generation. A handover's cutover
+    // (which moves the fence and the installer) or a reinstall since stands.
+    const asThisWriteLeftIt = (previous: any) => ({
+      installedBy: { $eq: previous.installedBy },
+      ownershipFence: previous.ownershipFence ?? { $in: [null] },
+      installGeneration: previous.installGeneration ? previous.installGeneration : { $in: [null, 0] },
+    });
+    const takeBack = (rows: any[]) => Promise.all(rows.map(({ key, previous }: any) => (
+      takeBackInstallation(key, previous, asThisWriteLeftIt(previous)))));
     const rowsToRestore = rowsEntering.map((entry: any) => ({
       key: { agentName: entry.agentName, podId: entry.podId, instanceId: entry.instanceId },
       previous: entry.toObject(),
@@ -525,10 +535,10 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     };
     // Puts a resumed row back to the status it had, and touches nothing else:
     // another write may have changed its settings since this one saved, and
-    // that write stands. Only while the row is still active under the same
-    // installer, so a reinstall since isn't paused.
+    // that write stands. Only while the row is still active and as this write
+    // left it, so a reinstall since (even by the same installer) isn't paused.
     const pauseAgain = (rows: any[]) => Promise.all(rows.map(({ previous }: any) => AgentInstallation.updateOne(
-      { _id: { $eq: previous._id }, status: 'active', installedBy: { $eq: previous.installedBy } },
+      { _id: { $eq: previous._id }, status: 'active', ...asThisWriteLeftIt(previous) },
       { $set: { status: previous.status } },
     )));
     const installerGone = {
@@ -572,6 +582,16 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       try {
         for (const targetInstallation of installationsToUpdate) {
           const statusBefore = targetInstallation.status;
+          // F659: the save lands only on the row as it was read. A handover's
+          // cutover moves the row's ownership fence in the same write that
+          // clears the last owner's runtime settings, and then who installed
+          // it, so a settings save read before it can't put those settings
+          // back. The new installer's edits read the row after it.
+          targetInstallation.$where = {
+            ...(targetInstallation.$where || {}),
+            installedBy: { $eq: targetInstallation.installedBy },
+            ownershipFence: targetInstallation.ownershipFence ?? { $in: [null] },
+          };
           applyInstallationSettings(targetInstallation);
           if (keptPaused.has(String(targetInstallation._id))) targetInstallation.status = statusBefore;
           if (effectiveDisplayName) targetInstallation.displayName = effectiveDisplayName;
@@ -579,11 +599,18 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
           await targetInstallation.save();
           savedIds.add(String(targetInstallation._id));
         }
-      } catch (saveError) {
+      } catch (saveError: any) {
         const resumedHere = rowsResuming.filter(({ previous }: any) => savedIds.has(String(previous._id)));
         await pauseAgain(resumedHere).catch((pauseError: Error) => {
           console.error('[agent-config] putting resumed rows back after a failed save failed:', pauseError.message);
         });
+        // Mongoose reports a save whose filter no longer matches as either name.
+        if (['DocumentNotFoundError', 'VersionError'].includes(saveError?.name)) {
+          return res.status(409).json({
+            code: 'installation_changed',
+            error: 'This agent changed hands or was reinstalled while saving. Reload and try again.',
+          });
+        }
         throw saveError;
       }
       // When the token question can't be answered once saved, the rows that
@@ -598,7 +625,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         } catch (lookupError) {
           // Both run whatever the other does, and the lookup's error is the one that goes on.
           await Promise.allSettled([
-            Promise.all(rowsToRestore.map(({ key, previous }: any) => takeBackInstallation(key, previous))),
+            takeBack(rowsToRestore),
             pauseAgain(rowsResuming),
           ]).then((settled) => settled.forEach((result) => {
             if (result.status === 'rejected') {
@@ -609,7 +636,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         }
       }
       if (heldAfterSave) {
-        await Promise.all(rowsToRestore.map(({ key, previous }: any) => takeBackInstallation(key, previous)));
+        await takeBack(rowsToRestore);
         return refuseTokenHeld();
       }
       // Asked again once saved: a resume already under way when the

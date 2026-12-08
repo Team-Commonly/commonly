@@ -75,34 +75,41 @@ export class AccountDeletionError extends Error {
   }
 }
 
-/** F659: how long one sweep round gives the pod offers before it moves on. */
+/** F659: how long one sweep round gives the pod offers, all receipts together. */
 export const podOfferBound = { ms: 30_000 };
 
 /**
  * F659: each pod they created is offered to the earliest-joined person still
  * in it, who must accept; a pod with nobody left waits for an admin. Only the
- * sweep runs this, as its last step for the receipt: after every required
- * cleanup step, so an offer that stalls or fails holds none of them back, and
- * the direct request never waits on it. It offers nothing while the person is
- * still a member of a pod that isn't a DM: the membership pull failed or
- * hasn't run, and the next round offers once it has. An offer that fails or
- * runs out of time is logged and never fails the deletion. A pending offer is
- * kept and a second one for the same pod is refused, so the next round offers
- * only the pods still without one.
+ * sweep runs this, in a pass of its own once every receipt's cleanup steps
+ * have run, so an offer that stalls or fails holds back no cleanup, this
+ * receipt's or a later one's, and the direct request never waits on it.
+ *
+ * It offers nothing while the person is still a member of a pod that isn't a
+ * DM: the membership pull failed or hasn't run, and a later round offers once
+ * it has. The lookup that checks this, and the offers, share the pass's
+ * deadline: one that fails or runs past it is logged, never fails the
+ * deletion, and leaves the receipt to a later round. Running past the
+ * deadline stops the wait, not the work: an offer still under way can be
+ * made after it, and the next round leaves that pending offer as it is, since
+ * a second one for the same pod is refused.
  */
-const offerTheirPods = async (userId: string): Promise<void> => {
-  if (await Pod.exists({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] } })) {
-    console.warn('[account-deletion] pod handover offers wait for user=%s to leave their pods', userId);
-    return;
-  }
+const offerTheirPods = async (userId: string, deadline: number): Promise<void> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const outOfTime = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error('pod offers ran out of time')), podOfferBound.ms);
+    timer = setTimeout(() => reject(new Error('pod offers ran out of time')), Math.max(0, deadline - Date.now()));
     timer.unref?.();
   });
-  try {
+  const offer = async () => {
+    if (await Pod.exists({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] } })) {
+      console.warn('[account-deletion] pod handover offers wait for user=%s to leave their pods', userId);
+      return;
+    }
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-    await Promise.race([require('./ownershipTransferService').offerOrphanedPods(userId), outOfTime]);
+    await require('./ownershipTransferService').offerOrphanedPods(userId);
+  };
+  try {
+    await Promise.race([offer(), outOfTime]);
   } catch (error) {
     console.error('[account-deletion] pod handover offer failed for user=%s; the next round tries again:',
       userId, (error as Error)?.message);
@@ -405,8 +412,7 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         // This also catches a connection created after the receipt by a
         // request that was already past auth when the account was marked.
         () => removeOwnedConnections(userId),
-        // Last: nothing above waits on it (offerTheirPods).
-        () => offerTheirPods(userId),
+        // The pod offers run in their own pass, below.
       ];
       let failed = false;
       let soloPodsFailed = false;
@@ -441,6 +447,17 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         errors.push(error);
         failedIds.push(userId);
       }
+    }
+    // F659: the pod offers, once every receipt's cleanup has run, within one
+    // bound for the round. Receipts the bound doesn't reach are offered on a
+    // later round; the rotation above moves them forward.
+    const offersEnd = Date.now() + podOfferBound.ms;
+    for (const receipt of receipts) {
+      if (Date.now() >= offersEnd) break;
+      // eslint-disable-next-line no-await-in-loop
+      await renewLease();
+      // eslint-disable-next-line no-await-in-loop
+      await offerTheirPods(String(receipt._id), offersEnd);
     }
     if (errors.length) throw new AggregateError(errors, `Account deletion cleanup failed: ${failedIds.join(',')}`);
   } finally {

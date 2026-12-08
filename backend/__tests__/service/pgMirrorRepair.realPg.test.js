@@ -574,6 +574,36 @@ real('pgMirrorRepairService on real PostgreSQL and MongoDB', () => {
     expect((await run()).skipped).toBeUndefined();
   });
 
+  it('leaves a creator a handover mirrored during the run, even when it is the same person again', async () => {
+    const id = (x) => String(x._id);
+    // The mirror missed a handover from alice to owner: it still says alice,
+    // under that pod's earlier handover.
+    await pg.query('UPDATE pods SET owner_generation = 3 WHERE id = $1', [id(podA)]);
+    const realFindById = Pod.findById;
+    let handedBack = false;
+    // Just before the repair writes, the pod goes back to alice, and the
+    // mirror takes that handover's creator (alice) and generation.
+    jest.spyOn(Pod, 'findById').mockImplementation((podId, ...rest) => ({
+      select: (fields) => ({
+        lean: async () => {
+          const fresh = await realFindById.call(Pod, podId, ...rest).select(fields).lean();
+          if (!handedBack && String(podId) === id(podA)) {
+            handedBack = true;
+            await pg.query('UPDATE pods SET created_by = $2, owner_generation = 4 WHERE id = $1', [id(podA), id(alice)]);
+          }
+          return fresh;
+        },
+      }),
+    }));
+    await run({ apply: true });
+    expect(handedBack).toBe(true);
+    const row = (await pg.query('SELECT created_by, owner_generation FROM pods WHERE id = $1', [id(podA)])).rows[0];
+    expect(row).toEqual({ created_by: id(alice), owner_generation: '4' });
+    expect(lines.map(([, l]) => l)).toEqual(expect.arrayContaining([
+      expect.stringMatching(new RegExp(`repair failed pods id=${id(podA)} field=created_by: row changed during the run`)),
+    ]));
+  });
+
   it('pages with a 10 s timeout by default', () => {
     expect(repairModule.PAGE_TIMEOUT_MS).toBe(10000);
   });

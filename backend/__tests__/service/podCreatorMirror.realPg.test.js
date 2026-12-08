@@ -79,6 +79,40 @@ real('a pod\'s new creator on real PostgreSQL (F659)', () => {
       expect(warn).toHaveBeenCalledWith(expect.any(String), `owner pod=${POD}`, expect.stringMatching(/no row/));
     });
 
+    it('writes over a row a pod sync inserted after the write missed, instead of calling it newer', async () => {
+      const realUpdate = PGPod.updateCreator;
+      let inserted = false;
+      // The write misses: no row yet. A pod sync then inserts one from an
+      // older copy, with the old creator and no generation.
+      const spy = jest.spyOn(PGPod, 'updateCreator').mockImplementation(async (...args) => {
+        const row = await realUpdate.apply(PGPod, args);
+        if (!row && !inserted) {
+          inserted = true;
+          await addPod(POD);
+        }
+        return row;
+      });
+      try {
+        expect(await mirror.mirrorPodOwnerChanged(POD, NEW_OWNER, 5)).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(inserted).toBe(true);
+      expect(await creatorOf(POD)).toBe(NEW_OWNER);
+    });
+
+    it('reports a row that keeps an older creator under no newer generation as not mirrored', async () => {
+      await addPod(POD);
+      // Every write misses, as if the row kept changing under it.
+      const spy = jest.spyOn(PGPod, 'updateCreator').mockResolvedValue(undefined);
+      try {
+        expect(await mirror.mirrorPodOwnerChanged(POD, NEW_OWNER, 5)).toBe(false);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(warn).toHaveBeenCalledWith(expect.any(String), `owner pod=${POD}`, expect.stringMatching(/changed under/));
+    });
+
     it('reports a write a later handover superseded as mirrored, and keeps the later creator', async () => {
       await addPod(POD);
       expect(await mirror.mirrorPodOwnerChanged(POD, LATER_OWNER, 8)).toBe(true);

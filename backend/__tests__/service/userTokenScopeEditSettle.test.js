@@ -54,6 +54,59 @@ describe('settling a scope edit on an agent user token', () => {
     expect(row.apiTokenScopesPending).toBeUndefined();
   });
 
+  test('an edit whose token is revoked before it reads the row answers 409, and a retry mints one', async () => {
+    const first = await start();
+    const realMint = User.mintApiTokenIfAbsent;
+    let revoked = false;
+    // The mint finds the token; it's revoked before the edit reads the row.
+    const mint = jest.spyOn(User, 'mintApiTokenIfAbsent').mockImplementation(async function revokeAfter(...args) {
+      const minted = await realMint.apply(User, args);
+      if (!minted && !revoked) {
+        revoked = true;
+        await tokens.revokeAgentUserToken(bot._id, { tokenHash: first });
+      }
+      return minted;
+    });
+    try {
+      await expect(issue(['agent:messages:read'], [true, true, true]))
+        .rejects.toMatchObject({ code: 'token_changed', status: 409 });
+    } finally {
+      mint.mockRestore();
+    }
+    expect(revoked).toBe(true);
+    const row = await stored();
+    expect(row.apiTokenHash).toBeUndefined();
+    expect(row.apiTokenScopes || []).not.toContain('agent:messages:read');
+    const retry = await issue(['agent:messages:read'], [true, true]);
+    expect(retry).toMatchObject({ existing: false, scopes: ['agent:messages:read'] });
+    expect((await stored()).apiTokenHash).toBe(hash(retry.token));
+  });
+
+  test('a forced rotation whose last check can\'t be read leaves no key, and a retry mints one', async () => {
+    const first = await start();
+    const rotate = (answers) => {
+      let call = 0;
+      return tokens.issueUserTokenForInstallation({
+        agentName: 'claude', instanceId: 'default', displayName: 'Scout', podId: pod._id, scopes: [], force: true,
+        stillAuthorized: async () => {
+          const answer = answers[call];
+          call += 1;
+          return typeof answer === 'function' ? answer() : answer;
+        },
+      });
+    };
+    // A rotation ends the key it read: a check that doesn't answer doesn't
+    // keep that key alive, and the new one is taken back too.
+    await expect(rotate([true, true, () => Promise.reject(new Error('lookup failed'))])).rejects.toThrow('lookup failed');
+    const row = await stored();
+    // Neither the key it read nor the one it made.
+    expect(row.apiTokenHash).toBeUndefined();
+    expect(first).toEqual(expect.any(String));
+    const retry = await rotate([true, true, true]);
+    expect(retry.token).toEqual(expect.any(String));
+    expect((await stored()).apiTokenHash).toBe(hash(retry.token));
+  });
+
   const REPLACED = 'an edit whose token was revoked and replaced before it settled answers 409, '
     + 'and the new token keeps its scopes';
   test(REPLACED, async () => {

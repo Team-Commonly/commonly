@@ -93,6 +93,22 @@ describe('handing an agent or a pod to someone (F659)', () => {
     expect(container.querySelector('[data-testid="hand-over"]')).toBeNull();
   });
 
+  test('an owner who stops being the owner sees the agent row hide on the next read', async () => {
+    client.get
+      .mockResolvedValueOnce({ data: { candidates: [BEN], pending: null } })
+      .mockRejectedValueOnce(refusal(403, 'not_owner'));
+    const row = (refreshKey: number) => (
+      <V2AgentHandOverRow agentName="claude" instanceId="default" label="Scout" icon={null} chev={null} refreshKey={refreshKey} />
+    );
+    const { rerender } = render(row(0));
+    // The server said they own it: the row shows.
+    await waitFor(() => expect(screen.getByTestId('agent-hand-over')).not.toHaveAttribute('hidden'));
+    // The page rereads after its pods changed, and the agent is someone else's now.
+    rerender(row(1));
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId('agent-hand-over')).toHaveAttribute('hidden'));
+  });
+
   test('a failed read hides the agent row too: it shows only when the server said you own it', async () => {
     client.get.mockRejectedValue(refusal(500));
     render(<V2AgentHandOverRow agentName="claude" instanceId="default" label="Scout" icon={null} chev={null} />);

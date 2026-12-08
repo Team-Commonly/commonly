@@ -45,16 +45,19 @@ const ALLOWED = {
     + ' (DELETE FROM pod_members for the non-DM pods this $pull covers).',
   'services/ownershipTransferService.ts: const left = await Pod.updateMany({ _id: { $in: podIds } }, { $pull: { members: agentUserId } });':
     'Mirrored first, by mirrorLeave just before it (PGPod.removeMember per pod): an'
-    + ' ownership handover drops the Postgres rows before the Mongo pull, so a retried run'
-    + ' still finds these pods by Mongo membership (F659).',
+    + ' ownership handover drops the Postgres rows before the Mongo pull, and a failed'
+    + ' delete fails the step before it, so the retried run still finds these pods by'
+    + ' Mongo membership and deletes again (F659).',
   'services/ownershipTransferService.ts: { $set: { closedAt: new Date() }, $pull: { members: agentUserId } },':
     'Mirrored first, by mirrorLeave just before it (PGPod.removeMember per pod): an'
-    + ' ownership handover drops the Postgres rows before the Mongo pull, so a retried run'
-    + ' still finds these pods by Mongo membership (F659).',
+    + ' ownership handover drops the Postgres rows before the Mongo pull, and a failed'
+    + ' delete fails the step before it, so the retried run still finds these pods by'
+    + ' Mongo membership and deletes again (F659).',
   'services/ownershipTransferService.ts: { _id: { $in: leftIds }, members: agentUserId }, { $pull: { members: agentUserId } },':
     'Mirrored first, by mirrorLeave just before it (PGPod.removeMember per pod): an'
-    + ' ownership handover drops the Postgres rows before the Mongo pull, so a retried run'
-    + ' still finds these pods by Mongo membership (F659).',
+    + ' ownership handover drops the Postgres rows before the Mongo pull, and a failed'
+    + ' delete fails the step before it, so the retried run still finds these pods by'
+    + ' Mongo membership and deletes again (F659).',
   'controllers/authController.ts: const pod = await Pod.create({':
     'Mirrored by the queued finishWorkspaceOnboarding tail (syncUserToPostgreSQL, then'
     + ' syncPodFromMongo), off the signup response path by design (TASK-149, #3500 review).',

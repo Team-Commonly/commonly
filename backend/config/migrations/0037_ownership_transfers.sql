@@ -32,7 +32,9 @@
 --
 -- notice_shown_at is set once the recipient's Activity row is written. A
 -- pending record without it after a few minutes is an offer nobody can see,
--- and the sweep ends it.
+-- and the sweep ends it. notice_attempted_at is when the sweep last tried to
+-- show it; the sweep takes the ones tried longest ago (or never) first, so
+-- offers whose row can't be written or checked never keep the rest out.
 --
 -- Every state change is a compare-and-set on status, so a lost race returns
 -- no row.
@@ -55,6 +57,7 @@ CREATE TABLE IF NOT EXISTS ownership_transfers (
   ended_at TIMESTAMPTZ,
   notice_pod_id TEXT,
   notice_shown_at TIMESTAMPTZ,
+  notice_attempted_at TIMESTAMPTZ,
   accept_lease TEXT,
   accept_generation BIGINT,
   accept_attempted_at TIMESTAMPTZ,

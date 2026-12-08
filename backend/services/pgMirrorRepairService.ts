@@ -296,7 +296,7 @@ async function runLocked(
         _id: unknown; name?: string; description?: string; type?: string; createdBy?: unknown; members?: unknown[];
       }>;
     const mongoUsers = await User.find({}).select(USER_FIELDS);
-    const pgPods = (await pool.query('SELECT id, name, description, type, created_by FROM pods')).rows;
+    const pgPods = (await pool.query('SELECT id, name, description, type, created_by, owner_generation FROM pods')).rows;
     const pgMembers = (await pool.query('SELECT pod_id, user_id FROM pod_members')).rows
       .map((r) => ({ podId: String(r.pod_id), userId: String(r.user_id) }));
     const pgUsers = (await pool.query('SELECT _id, username, profile_picture, is_bot FROM users')).rows;
@@ -392,10 +392,13 @@ async function runLocked(
             skippedChanged(`pods id=${podId} field=${field}`);
             continue;
           }
+          // A creator is written only over the handover generation this run
+          // read: a handover mirrored since (whatever creator it set) stands.
+          const sameOwnerWrite = field === 'created_by';
           const res = await pool.query(
             `UPDATE pods SET ${field} = $1, updated_at = CURRENT_TIMESTAMP
-              WHERE id = $2 AND ${field} IS NOT DISTINCT FROM $3`,
-            [now, podId, before ?? null],
+              WHERE id = $2 AND ${field} IS NOT DISTINCT FROM $3${sameOwnerWrite ? ' AND owner_generation IS NOT DISTINCT FROM $4' : ''}`,
+            sameOwnerWrite ? [now, podId, before ?? null, pp.owner_generation ?? null] : [now, podId, before ?? null],
           );
           if (!res.rowCount) throw new Error('row changed during the run; left for the next run');
           repaired.push(`pods:${podId}:${field}`);

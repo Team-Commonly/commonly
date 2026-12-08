@@ -25,12 +25,17 @@ legacy alias and its name can't each hold an offer. An offer lasts 7 days.
 Starting an offer or reading the options ends an overdue offer for that target
 first, and the list of a person's offers leaves overdue ones out.
 
-The `ownershipTransferExpiry` job (minute 29 each hour) does four things:
-- ends the overdue pending offers;
+The `ownershipTransferExpiry` job (minute 29 each hour) does four things, each
+on its own, so one that fails (or one offer's write in it) holds back none of
+the others:
+- ends the overdue pending offers, counting only the ones that did end;
 - writes the Activity row of an offer that has had none for 2 minutes, or ends
   the offer (audit reason `offer_not_shown`) if that fails again. Once the row
   is written, a failure to record that leaves the offer open: the next pass
-  writes the same row again and records it;
+  writes the same row again and records it. An offer whose row can't be
+  written, nor its absence confirmed, stays pending; each try is recorded
+  (`notice_attempted_at`), and the offers tried longest ago (or never) come
+  first, so those never keep the rest from being shown;
 - carries on an accept that stopped partway (below), the ones tried longest
   ago first, so a few that keep failing never hold back the rest;
 - closes the Activity row of an offer that has ended, when closing it failed
@@ -62,8 +67,9 @@ of handovers (`GET /api/ownership-transfers`, as `outgoing`), where Take it
 back still works through the API. An
 instance admin can also end any pending offer, including one an owner started,
 for example one aimed at the wrong person. Every start, accept, decline, cancel
-and expiry writes an `ownership.transfer.*` audit row holding ids and counts
-only.
+and expiry tries to write an `ownership.transfer.*` audit row holding ids and
+counts only. The write is best effort: one that fails is logged, and the step
+it records still stands, so the audit trail can miss a row.
 
 If the Needs-you row can't be written after the record is created, the record
 ends (`cancelled`, audit reason `offer_failed`) and the start fails, so an
@@ -78,7 +84,10 @@ fails leaves the row up. Accept or Decline on an offer that has ended closes
 its row as it answers `transfer_closed`, so a row left up when closing it
 failed doesn't stay actionable. The row stays on Activity while the offer stands, even
 if the recipient has since left the pod it was shown in; Accept says why if
-that now refuses it.
+that now refuses it. It also stays when that pod is deleted: a pod's delete
+leaves every handover row (an agent's offer is shown in one of its pods but
+doesn't need it), and ends that pod's own pending offer (audit reason
+`pod_deleted`), closing its row.
 
 Only a person's own session can use these routes. `auth` lets an agent through
 when it holds a user token (`req.botCaller`), and agents create pods and
@@ -92,21 +101,23 @@ minute).
 |---|---|---|
 | Owner | `botMetadata.ownerUserId`, else the one person who installed it in a pod | `Pod.createdBy` |
 | Owner may start | while they're in every pod the agent is installed in, DMs aside (`owner_not_in_every_pod`) | always, except a DM pod or an agent's admin channel (`pod_not_transferable`) |
-| Admin may start | only when the owner is gone (deleted, deletion requested) or in none of the agent's pods | only when the creator is gone or no longer a member |
+| Admin may start | only when the owner is gone (deleted, or their deletion is final) or in none of the agent's pods | only when the creator is gone or no longer a member |
 | Recipient must be | a live person in **every** non-DM pod the agent is installed in | a live member of the pod |
 
 A live person is one who isn't deleted, hasn't asked for deletion and isn't
 suspended. A suspended person is never a candidate, can't be offered
 anything, and is passed over when a deleted person's pods are offered.
 
-"Deletion requested" there is the request's own marker, not the receipt the
-key rule reads below. That is on purpose: a deletion whose billing step fails
-takes the marker back, and an admin's offer started in that window is still
-an offer the recipient has to accept. It moves nothing by itself. But while
-the marker is set, `auth` refuses the owner's own requests with
-`ACCOUNT_DELETING`, these routes included, so the owner can't see or take
-the offer back until the marker is released. The recipient can accept before
-then.
+Gone means the account is deleted, or its deletion is final: the request's
+own marker (`accountDeletionRequestedAt`) and the cleanup receipt
+(`AccountDeletion`) both, the same rule the key routes read below. The marker
+alone isn't enough, because a deletion whose billing step fails takes it back
+with the account intact; while only the marker is set, an admin can start an
+offer only for an owner in none of the agent's pods (or a creator no longer in
+the pod). While the marker is set, `auth` refuses the owner's own requests
+with `ACCOUNT_DELETING`, these routes included, so the owner can't see or take
+back an admin's offer until the marker is released. The recipient can accept
+before then.
 
 The agent rules refuse with `another_installer` when someone other than the
 owner installed it in a pod (multi-installer agents are out of scope for v1;
@@ -134,6 +145,11 @@ changes hands once the owner is back in that pod or the agent is out of it, or
 through an admin when the owner is in none of its pods. A pod's candidate list
 is its members, so only someone who can see the pod gets it: a creator who has
 left the pod is refused with `not_member`.
+
+These refusals are for owners who aren't instance admins. `DMService.canViewPod`
+lets an instance admin see a pod they've left, so an admin who owns the agent
+or the pod still gets its candidates after leaving, and can start the agent's
+offer.
 
 ## What accepting does
 
@@ -189,7 +205,16 @@ left the pod is refused with `not_member`.
      `skillEnv`. Webhook delivery only checks for an active row with a
      `webhookUrl`, so without this the old owner's endpoint would keep
      receiving pod events, and the new owner, as installer, would be shown its
-     URL.
+     URL. The same write moves each row's ownership fence
+     (`AgentInstallation.ownershipFence`), and a settings save (the
+     agent-config route) lands only on a row with the installer and fence it
+     read. So a save that read a row before this write can't put the old
+     endpoint back: it answers 409 `installation_changed`, and the new
+     installer's edits, which read the row after, go through. That route's
+     undo writes (the take-back after a refused key check, and putting a
+     resumed row back) land only on a row still as that request left it
+     (installer, fence and install generation), so a handover or a reinstall
+     since stands.
    - The agent's DMs. Every DM row loses the old owner's endpoint and keys too.
      The rooms the recipient is in carry on: they hold the recipient's own
      conversation. Every other DM ends: the old owner's room, anyone else's,
@@ -205,8 +230,12 @@ left the pod is refused with `not_member`.
      to opens a fresh room, and a mention can't join it back (the auto-join
      refuses a personal pod the agent isn't in). Nothing is deleted. The pods
      come from membership, not rows, so a DM whose row was already uninstalled
-     is left too. Each one is closed or loses its key before the agent leaves
-     it, so a run that fails partway finds what is left by membership.
+     is left too. Each one is closed or loses its key as or before the agent
+     leaves it, so a run that fails partway finds what is left by membership.
+     The Postgres mirror drops the agent first (`PGPod.removeMember`), and a
+     delete there that fails fails the step before Mongo drops it, so the
+     retry finds the same pods and deletes again. The admin channels below
+     leave the same way.
    - The agent leaves every `agent-admin` channel it's in. Runtime auth lets it
      read any such pod it's a member of, and the "Admin: <agent>" channel is
      found by name and the agent's membership, so it would otherwise merge the
@@ -247,7 +276,13 @@ left the pod is refused with `not_member`.
    read and puts the scopes back if the caller is refused once it has
    written. A forced user-token rotation reads the stored digest before that
    look and replaces only that token, so a token stored since (the new
-   owner's) stays and the request answers `409 token_changed`. Scope rewrites
+   owner's) stays and the request answers `409 token_changed`. A rotation
+   ends the token it read in the same write that stores the new one, so a
+   rotation whose look after that write can't be answered ends both: the
+   caller asked for the old token to end, and keeping it alive on a check that
+   didn't answer would keep a key they meant to retire. The request fails, and
+   a retry mints a fresh token. A scope rewrite whose token is revoked before
+   it reads the row answers `409 token_changed` too, and a retry mints. Scope rewrites
    run one at a time per token: each leaves a marker
    (`User.apiTokenScopesPending`, hidden) naming its revision, its token and
    the scopes it replaced, with a hold of 30 seconds (its `until`). Another
@@ -317,11 +352,20 @@ Three pod writes that depend on who the creator is meet a handover this way:
   with `recipient_not_eligible`.
 - **Deleting the pod.** The delete claims the pod (`Pod.deletingAt`) before
   anything goes, with a compare-and-set on the creator it checked (an admin's
-  delete skips that part). A handover that landed first makes the claim fail
-  with 409 `pod_changed`, and nothing is deleted. While a claim under 10
-  minutes old stands, the accept refuses with `pod_being_deleted`. A cascade
-  that fails releases its claim, and one that stopped is outlived by the
-  10 minutes.
+  delete skips that part, here and at the end), and only when no other claim
+  is live. A handover that landed first makes the claim
+  fail with 409 `pod_changed`, and nothing is deleted; a second delete while
+  a claim is live answers 409 `pod_being_deleted` and leaves that claim as it
+  is. The delete renews its claim every 2.5 minutes while its cascade runs, so
+  a slow cascade keeps it; a claim not renewed for 10 minutes (a delete that
+  stopped) is over. While a claim is live, the accept refuses with
+  `pod_being_deleted`. The cascade's last write deletes the pod only while
+  its creator is still the one the delete checked: if an accept moved it
+  anyway, the delete stops with 409 `pod_changed` and the pod stays. A
+  cascade that fails releases its claim. An accept whose move had already
+  landed (a rerun after a run stopped partway) finishes, even with a delete
+  claim on the pod, rather than cancelling. The delete route takes the same
+  rate limits as the pod's other lifecycle writes.
 
 ## Account deletion
 
@@ -333,15 +377,19 @@ is passed over, so the next round offers it to the next person; a failed offer
 (`offer_failed`) is not a decline, and that person is offered it again. A pod
 with nobody left to offer it to waits for an instance admin. Running it again
 leaves an open offer alone.
-The account-deletion sweep makes the offers on one of its rounds after the
-deletion, as its last step for that person: after every required cleanup step,
-so a slow or failing offer holds none of those back, and the deletion request
-itself never waits on it. It offers nothing while the person is still a member
-of a pod that isn't a DM (a failed membership pull); a later round offers once
-the pull has landed. A round gives the offers 30 seconds. An offer that fails or runs out of
-time is logged and never fails the deletion: that pod's record ends (or is
-never written), the other pods are still offered, and the next round offers it
-again.
+The account-deletion sweep makes the offers in a pass of its own, once every
+receipt in the round has had its cleanup steps, so a slow or failing offer
+holds back no cleanup, this person's or anyone else's, and the deletion
+request itself never waits on it. It offers nothing while the person is still
+a member of a pod that isn't a DM (the membership pull failed or hasn't run);
+a later round offers once it has. The pass gets 30 seconds a round, for all
+the round's receipts together, and the receipts it doesn't reach are offered
+on a later round. The membership check and the offers share that deadline.
+Running out stops the round's wait, not the work: an offer still under way can
+be made after the round moved on, and the next round leaves that open offer
+alone. A failure (the membership check, or one pod's offer) is logged and
+never fails the deletion. One partway through a person's pods can leave their
+later pods without an offer that round; a later round offers them.
 
 An instance admin can also retire an agent whose owner is gone
 (`POST /api/ownership-transfers/retire-agent`): the computer binding is

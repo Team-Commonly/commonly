@@ -239,17 +239,22 @@ const RESTORED_FIELDS = [
 /**
  * Undo an installation write, as the issuer takes a token back after its own
  * re-check. `previous` is the row as it stood before the write, null if there
- * was none.
+ * was none. `onlyIf` narrows the undo to a row still as the write left it, so
+ * a change that landed since (a handover's cutover, a reinstall) stands.
  */
 export const takeBackInstallation = async (
   key: { agentName: unknown; podId: unknown; instanceId: unknown },
   previous: Record<string, unknown> | null,
+  onlyIf: Record<string, unknown> = {},
 ): Promise<void> => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { AgentInstallation } = require('../models/AgentRegistry');
   // By id when there is one: install finds a legacy mixed-case row, which `key` doesn't spell.
-  const row = previous?._id ? { _id: { $eq: previous._id } } : {
-    agentName: { $eq: key.agentName }, podId: { $eq: key.podId }, instanceId: { $eq: key.instanceId },
+  const row = {
+    ...(previous?._id ? { _id: { $eq: previous._id } } : {
+      agentName: { $eq: key.agentName }, podId: { $eq: key.podId }, instanceId: { $eq: key.instanceId },
+    }),
+    ...onlyIf,
   };
   if (!previous) {
     await AgentInstallation.deleteOne(row);

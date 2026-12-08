@@ -717,7 +717,12 @@ const issueUserTokenForInstallation = async ({
     // owner's. The token may have been minted by a concurrent call after
     // agentUser was loaded, so this reads the stored row.
     const stored = await User.findById(agentUser._id)
-      .select('+apiTokenHash +apiTokenScopesPending apiTokenScopes apiTokenScopesRev apiTokenCreatedAt').lean();
+      .select('+apiTokenHash +apiToken +apiTokenScopesPending apiTokenScopes apiTokenScopesRev apiTokenCreatedAt').lean();
+    // The token the mint found was revoked before this read: there is none to
+    // edit, and a retry mints one. (A row holding only the retired plaintext
+    // form has no token either, but a mint never replaces it, so its edit goes
+    // on and the answer asks for a rotation.)
+    if (!stored?.apiTokenHash && typeof stored?.apiToken !== 'string') throw new TokenChangedDuringWrite();
     const sameToken = {
       _id: agentUser._id,
       apiTokenHash: stored?.apiTokenHash ? stored.apiTokenHash : { $exists: false },

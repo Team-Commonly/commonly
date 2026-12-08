@@ -66,6 +66,7 @@ describe('pods routes', () => {
     ['post', '/api/pods', 201, 'createPod'],
     ['post', '/api/pods/123/leave', 200, 'leavePod'],
     ['delete', '/api/pods/123/members/456', 200, 'removeMember'],
+    ['delete', '/api/pods/123', 200, 'deletePod'],
   ])('bounds lifecycle writes on %s %s without consuming another token’s budget', async (method, url, status, handler) => {
     const token = `Bearer lifecycle-${handler}`;
     const callsBefore = controllers[handler].mock.calls.length;

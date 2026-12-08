@@ -67,7 +67,6 @@ real('handover records on real PostgreSQL (F659)', () => {
 
   it('a claim that waits behind a lock that changes nothing reads the deadline after the wait', async () => {
     const record = await offer(repo, 'cy');
-    await database.pool.query("UPDATE ownership_transfers SET expires_at = clock_timestamp() + interval '3 seconds' WHERE id = $1", [record.id]);
     const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
     // Polls until `done` holds for the rows, so the test waits on what Postgres
     // reports, not on the scheduler.
@@ -85,14 +84,17 @@ real('handover records on real PostgreSQL (F659)', () => {
       'SELECT expires_at > clock_timestamp() AS ahead FROM ownership_transfers WHERE id = $1', [id],
     ).then(({ rows }) => rows[0].ahead);
     // Another transaction locks the row and changes nothing, so Postgres
-    // re-checks nothing when it lets go.
+    // re-checks nothing when it lets go. Its key-share lock blocks the claim's
+    // row lock but not a plain write, so the deadline is set once the holder
+    // has the row: setup time doesn't eat the window.
     const holder = await database.pool.connect();
     let claim;
     let committed = false;
     try {
       await holder.query('BEGIN');
       const { rows: [{ pid: holderPid }] } = await holder.query('SELECT pg_backend_pid() AS pid');
-      await holder.query('SELECT id FROM ownership_transfers WHERE id = $1 FOR UPDATE', [record.id]);
+      await holder.query('SELECT id FROM ownership_transfers WHERE id = $1 FOR KEY SHARE', [record.id]);
+      await database.pool.query("UPDATE ownership_transfers SET expires_at = clock_timestamp() + interval '3 seconds' WHERE id = $1", [record.id]);
       claim = repo.claimAccepting(record.id);
       // Postgres reports the claim waiting on the holder's lock while the
       // deadline is still ahead, so the claim reached the row in time.
@@ -161,6 +163,49 @@ real('handover records on real PostgreSQL (F659)', () => {
     // A takeover whose cutoff is the moment the lock went finds the lease live.
     expect(await repo.leaseAccepting(record.id, released)).toBeNull();
     expect(await repo.holdsAccepting(record.id, claimed.acceptLease)).toBe(true);
+  });
+
+  it('a takeover that waited behind the row lock starts its lease when it takes the record, so the next one doesn\'t find it stale', async () => {
+    const record = await offer(repo, 'cy');
+    const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+    const first = await repo.claimAccepting(record.id);
+    expect(await repo.releaseAccepting(record.id, first.acceptLease)).toBe(true);
+    const holder = await database.pool.connect();
+    let takeover;
+    let committed = false;
+    let released;
+    try {
+      await holder.query('BEGIN');
+      const { rows: [{ pid: holderPid }] } = await holder.query('SELECT pg_backend_pid() AS pid');
+      // A lock that changes nothing.
+      await holder.query('SELECT id FROM ownership_transfers WHERE id = $1 FOR UPDATE', [record.id]);
+      takeover = repo.leaseAccepting(record.id, new Date(Date.now() - 120_000));
+      let blocked = false;
+      for (let i = 0; i < 200 && !blocked; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const { rowCount } = await database.pool.query(
+          "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))",
+          [holderPid],
+        );
+        blocked = rowCount === 1;
+        // eslint-disable-next-line no-await-in-loop
+        if (!blocked) await sleep(25);
+      }
+      expect(blocked).toBe(true);
+      await sleep(1000);
+      released = new Date();
+      await holder.query('COMMIT');
+      committed = true;
+    } finally {
+      if (!committed) await holder.query('ROLLBACK').catch(() => undefined);
+      holder.release();
+    }
+    const leased = await takeover;
+    expect(leased.status).toBe('accepting');
+    expect(leased.updatedAt.getTime()).toBeGreaterThanOrEqual(released.getTime());
+    // A takeover whose cutoff is the moment the lock went finds this lease live.
+    expect(await repo.leaseAccepting(record.id, released)).toBeNull();
+    expect(await repo.holdsAccepting(record.id, leased.acceptLease)).toBe(true);
   });
 
   it('finds who declined a system offer of the target', async () => {
