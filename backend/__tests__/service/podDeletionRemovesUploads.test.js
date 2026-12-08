@@ -70,7 +70,8 @@ describe('deleting a pod removes the files uploaded into it (F726)', () => {
     expect(await stored(failing)).toEqual([true, true]);
     expect(await stored(fine)).toEqual([false, false]);
     expect(await Pod.exists({ _id: doomed._id })).not.toBeNull();
-    expect(console.error).toHaveBeenCalledWith(expect.stringContaining(failing), 'storage unavailable');
+    expect(console.error).toHaveBeenCalledWith('[pod-delete] upload %s of pod %s not deleted:', failing,
+      String(doomed._id), 'storage unavailable');
 
     store.delete.mockRestore();
     await deletePodCascade(String(doomed._id), { requireAll: true });
@@ -88,6 +89,7 @@ describe('deleting a pod removes the files uploaded into it (F726)', () => {
 
     expect(await Pod.exists({ _id: doomed._id })).toBeNull();
     expect(await stored(failing)).toEqual([true, true]);
-    expect(console.error).toHaveBeenCalledWith(expect.stringContaining(failing), 'storage unavailable');
+    expect(console.error).toHaveBeenCalledWith('[pod-delete] upload %s of pod %s not deleted:', failing,
+      String(doomed._id), 'storage unavailable');
   });
 });

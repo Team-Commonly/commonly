@@ -157,10 +157,12 @@ export const deleteUnposted = async (id: string): Promise<void> => {
 };
 
 /** F714: a deleted pod's records go with it. Without a store there is nothing to delete. */
-export const deleteForPod = async (podId: string): Promise<void> => {
+/** Deletes a pod's hand-back records; returns how many went. */
+export const deleteForPod = async (podId: string): Promise<number> => {
   const pool = loadPool();
-  if (!pool || typeof podId !== 'string' || !podId) return;
-  await pool.query('DELETE FROM hand_backs WHERE pod_id = $1', [podId]);
+  if (!pool || typeof podId !== 'string' || !podId) return 0;
+  const result = await pool.query('DELETE FROM hand_backs WHERE pod_id = $1', [podId]);
+  return result?.rowCount ?? 0;
 };
 
 export const findById = async (id: string): Promise<HandBackRecord | null> => {

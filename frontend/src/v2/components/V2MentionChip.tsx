@@ -15,14 +15,32 @@ export const MentionLabelsContext = createContext<MentionLabels>(EMPTY);
 export const useMentionLabels = (): MentionLabels => useContext(MentionLabelsContext);
 
 /**
+ * F740. Each agent in the pod being shown by its own username, never by a
+ * handle it answers to (buildMentionIdentityLabels): what a message's pins
+ * name an agent it reached.
+ */
+export const MentionIdentityLabelsContext = createContext<MentionLabels>(EMPTY);
+
+export const useMentionIdentityLabels = (): MentionLabels => useContext(MentionIdentityLabelsContext);
+
+/**
+ * F740. One message's recorded handles → the name of the agent each reached
+ * when the message was sent. Only chips read it, so an author line or any other
+ * lookup in the row keeps the pod's labels.
+ */
+export const MentionPinsContext = createContext<MentionLabels>(EMPTY);
+
+/**
  * One `@handle` in a message. A handle the pod knows reads as its display name
  * (`@Claude Code`), with the handle kept in the tooltip; the stored text stays
  * the handle, so mention routing never changes. An unknown handle stays as written.
+ * A handle the message recorded (F740) reads as the agent it reached.
  */
 export const V2MentionChip: React.FC<{ token: string }> = ({ token }) => {
   const labels = useMentionLabels();
+  const pins = useContext(MentionPinsContext);
   const handle = token.replace(/^@/, '');
-  const label = labels.get(handle.toLowerCase());
+  const label = pins.get(handle.toLowerCase()) ?? labels.get(handle.toLowerCase());
   if (!label || label.toLowerCase() === handle.toLowerCase()) {
     return <span className="v2-msg__mention">{token}</span>;
   }

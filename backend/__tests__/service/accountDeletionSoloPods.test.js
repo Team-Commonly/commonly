@@ -177,7 +177,7 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
         JSON.stringify({ steps: [] })],
     );
   };
-  // The rows keyed to a pod that its cascade doesn't remove (deletePodLeftovers).
+  // The rows keyed to a pod that its cascade doesn't remove (the cascade's withLeftovers parts).
   const LEFTOVERS = [Task, AgentEvent, AgentRun, ApprovalAction, PodMemberFirstMessage, OnboardingSilenceEpisode];
   // Stored the way each model stores it (OnboardingSilenceEpisode keeps a string).
   const podIdFor = (model, where) => (model.schema.path('podId').instance === 'String' ? String(where._id) : where._id);

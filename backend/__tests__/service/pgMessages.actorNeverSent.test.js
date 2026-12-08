@@ -57,6 +57,7 @@ beforeAll(async () => {
     summary TEXT,
     kind VARCHAR(20),
     receipt JSONB,
+    mention_targets JSONB,
     payload JSONB,
     top_level_answer BOOLEAN,
     reply_to_message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
