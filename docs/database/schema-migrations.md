@@ -26,8 +26,14 @@ its rows do not determine which SQL files the runner executes.
 
 ## Adding a migration
 
-1. Pick the next unused `NNNN_name.sql`. Coordinate numbers across open lanes.
-   Add its name to `SHIPPED` in `backend/__tests__/service/pgMigrations.test.js`;
+1. Take the next number above every migration on main as it is now, not just
+   above your branch's base: the runner matches applied history by position, so
+   a lower number that merges after a higher one stops every backend that ran
+   the higher one. The `New migrations sort after main's` check in Tests
+   (`scripts/check-migration-order.mjs`) fails a PR that doesn't, and names the
+   number to take. In the merge queue it compares against main plus the PRs
+   ahead. Migrations merge in ascending order, so coordinate numbers across open
+   lanes. Add the name to `SHIPPED` in `backend/__tests__/service/pgMigrations.test.js`;
    two lanes taking the same number then conflict on that line.
 2. Write SQL that upgrades a populated previous schema. A column inside
    `CREATE TABLE IF NOT EXISTS` alone never upgrades an existing table. Keep
