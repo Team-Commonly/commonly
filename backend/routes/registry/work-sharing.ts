@@ -198,9 +198,22 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
       version: versionOf(row),
     });
     if (expectedVersion !== undefined && versionOf(installation) !== expectedVersion) return changed(installation);
-    // Off is always allowed, so consent can be withdrawn from a pod that has
-    // since gone public; turning it on needs a pod that carries work.
-    if (mode !== 'off' && !podCarriesWork(pod)) return res.status(409).json({ code: 'work_sharing_pod_not_private' });
+    // Withdrawing consent always works, so it can be taken back from a pod
+    // that has since gone public: Off, and any save that only narrows what is
+    // stored (a narrower mode, or `toAgents` turned off) and widens nothing.
+    // Anything else needs a pod that carries work. Checked against the consent
+    // the write is fenced on, and again on each retry, as widening is below.
+    const narrowsOnly = (stored: { mode?: string; toAgents?: boolean } | undefined) => {
+      const was = WIDTH[stored?.mode || 'off'] ?? 0;
+      const told = toAgentsOf(stored);
+      if (WIDTH[mode] > was || (toAgents && !told)) return false;
+      return WIDTH[mode] < was || (told && !toAgents);
+    };
+    const notPrivate = (stored: { mode?: string; toAgents?: boolean } | undefined) => (
+      mode !== 'off' && !podCarriesWork(pod) && !narrowsOnly(stored)
+    );
+    const refusedNotPrivate = () => res.status(409).json({ code: 'work_sharing_pod_not_private' });
+    if (notPrivate(installation.workSharing)) return refusedNotPrivate();
     // A save with no version can't be told apart from one sent before the
     // newest choice and delayed on the way, so it may narrow sharing or turn
     // it off, never widen it: a late one can't undo a newer Off. Widening
@@ -280,6 +293,7 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     let grant: unknown = null;
     let before: Before = null;
     let movedTo: ConsentRow | null = null;
+    let stoppedNotPrivate = false;
     for (let attempt = 0; attempt < 3 && !before; attempt += 1) {
       if (attempt) {
         const again = await AgentInstallation.findOne(atGeneration)
@@ -288,6 +302,7 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
         if (!again) break;
         if (expectedVersion !== undefined && versionOf(again) !== expectedVersion) { movedTo = again; break; }
         if (widens(again.workSharing)) { movedTo = again; break; }
+        if (notPrivate(again.workSharing)) { stoppedNotPrivate = true; break; }
         read = again.workSharing;
       }
       const standing = read?.grantId || null;
@@ -299,6 +314,7 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
       before = await writeConsent(grant, { 'workSharing.grantId': standing ? { $eq: standing } : null });
     }
     if (movedTo) return changed(movedTo);
+    if (stoppedNotPrivate) return refusedNotPrivate();
     if (!before) return res.status(409).json({ code: 'work_sharing_install_changed' });
     // The pod's open views read the agents' states again, so a narrowed or
     // withdrawn record goes at once rather than at their next poll. The event

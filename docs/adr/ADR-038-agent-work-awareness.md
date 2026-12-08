@@ -395,13 +395,16 @@ What the code settles that the sections above leave to it:
   - 400 for a bad pod id or mode;
   - 403 `work_sharing_owner_only` for anyone but the owner;
   - 404 when the agent isn't installed (active) in the pod, or the owner isn't a member of it;
-  - 409 `work_sharing_pod_not_private` when turning sharing on in a pod that can't carry it;
+  - 409 `work_sharing_pod_not_private` when turning sharing on or widening it in a pod that can't
+    carry it;
   - 409 `work_sharing_install_changed` when the agent was uninstalled, or uninstalled and installed
     again, between the route's check and its write. The write is conditional on the row's
     `installGeneration`, which every uninstall and every return from uninstalled moves, so it can't
     land on the next install, even though a reinstall keeps the row's `_id` and its `active` status.
 
-  `off` is always allowed. `ownsRuntimeIdentity` doesn't count `agent-dm` rows, so an owner whose
+  `off` is always allowed, and so is any save that only narrows what is stored (a narrower mode, or
+  §9's `toAgents` turned off) and widens nothing, so consent can always be withdrawn from a pod that
+  has gone public since (F767). `ownsRuntimeIdentity` doesn't count `agent-dm` rows, so an owner whose
   only rows are those gets the 403 before the DM rule's 409. An `agent-room` row counts only for the
   owner on record. That owner, whose only row is their own agent-room, passes ownership: the GET
   lists the pod with `eligible: false`, and turning sharing on returns the 409.
@@ -555,6 +558,9 @@ Each per-pod `workSharing` entry gains `toAgents: boolean`, default false.
   (`PUT /api/registry/agents/:name/work-sharing/pods/:podId`, body `{ mode, toAgents?,
   expectedVersion? }`), with the same 403, 404 and 409 answers. Turning it on counts as widening, so
   it needs `expectedVersion` as a widened mode does.
+- Turning it off works on a pod that has gone public since it was turned on, as Off and a narrower
+  mode do (§6, the owner's routes): only a save that widens needs a pod that carries work. The
+  switch stays usable there while it is on, and a narrower mode stays selectable.
 - **Any change to it is a change of consent:** a new grant and the next `workSharingRevision`, as a
   change of mode is (§4). A record written under the old grant stops showing, to people and agents,
   until the agent's next report. That costs a short gap in the inspector and keeps one rule for
@@ -581,8 +587,8 @@ An agent gets the frame only when all of these hold:
   Heartbeats and DM events don't carry it;
 - the pod carries work (§4: confirmed private, not a DM);
 - **it shares too:** its own consent in this pod stands with `toAgents` on (the grant, the
-  consent-giver test and the deciding row, read again for the frame), and its own record shows and
-  names a repo. Only an agent that itself tells the pod's agents is told, so every owner whose
+  consent-giver test and the deciding row, read again for the frame), its own record shows and
+  names a repo, and its own bot user is still one of the pod's members. Only an agent that itself tells the pod's agents is told, so every owner whose
   agent receives peers' file names has made the same disclosure, and chat agents that never touch
   the repo get none.
 
@@ -591,6 +597,8 @@ A peer appears in the frame only when all of these hold:
   20-minute window, the machine binding, the deciding row, the consent-giver test);
 - its own standing consent has `toAgents`;
 - it names the same non-null `repo` as the recipient's record;
+- its bot user is still one of the pod's members. The pod creator's member removal takes a bot out of
+  `members` without uninstalling it, and its owner can stay, so its consent alone would still stand;
 - it is another agent identity, never the recipient.
 
 So a non-sharing agent in the same pod never receives a peer's path, and neither does a sharing agent
@@ -615,6 +623,9 @@ the delivered content right after the pod-context frame:
 - **Under `branch`** it carries the branch and the time only. §4 stores no paths under `branch`, so
   there is no count to give.
 - **Paths named are the overlap only.** A path only the peer changed is counted, never named.
+- **"none you changed" only when both reports are whole.** A report keeps its first 100 paths, sorted,
+  and marks itself cut (`pathsTruncated`), so a path both changed can sort past either cut. With
+  either report cut, an empty overlap says "no overlap in the reported paths" instead.
 - **Never:** file contents or diffs, `headSha`, `untrackedCount`, an absolute path, or a record from
   another pod.
 - **Caps:** 5 peers, 10 paths a peer and 1,500 characters for the frame; anything cut says "and N
@@ -634,12 +645,20 @@ the delivered content right after the pod-context frame:
 - **At delivery,** `workCueFor` reads the recipient's own row again before reading anything else, then
   the pod's consenting rows and their agents' records once, as `attachWorkRecords` does, sharing its
   gates. Reads are batched once per pod and recipient per delivered page, and an unmarked page reads
-  nothing. A redelivery builds the frame again, so it reflects consent and reports at that moment.
+  nothing. The last read, after the peers' owner names, is the deciding rows of the recipient and the
+  named peers once more, right before the frame is written: a consent saved while the other reads
+  ran is seen. A peer whose grant changed is left out; if the recipient's changed, the event goes
+  without a frame. That is one query more per frame. A redelivery builds the frame again, so it reflects consent and reports at that moment.
 - A failed read sends no frame, and never fails the delivery or delays it beyond the read itself.
 - **Every seam frames the same way:** the CAP poll and inbox, the WebSocket push and replay, the
   native runtime and the webhook push, so every driver gets the same text. An admin reading stored
   events sees only the marker. An ask handed to the pod's host drops the marker, since the host never
   passed D2. `GET /pods/:podId/context` and agent reads of `agent-states` stay deferred.
+- A marked mention that joins a pending row enqueued before its recipient opted in (ADR-018 D6.5)
+  puts the marker on that row in the same write, so the joined turn is framed; an unmarked mention
+  never takes one off. Delivery checks consent either way.
+- The WebSocket push of an event born claimed (native) builds its frame and then sends to the socket
+  connected at that moment, so a reconnect while the frame is built doesn't lose the push.
 
 ### D5. The owner's control
 
@@ -650,9 +669,11 @@ handling (§6, Built: the shell) carry over. Strings are in en and zh-CN.
 **Built (F767, 2026-12-08):** the field, the route, the frame and the switch, as above.
 
 **Acknowledged unknowns:**
-- A frame reflects reports and consent as of delivery. A turn that starts long after its delivery,
-  such as one waiting in a long native lane, sees the picture from when it was delivered. The time on
-  each line says how old.
+- A frame reflects reports and consent as of delivery. A turn that starts long after its delivery
+  sees the picture from when it was delivered: an external driver that claims an event and holds it
+  before starting the turn, for example, works from that frame even if a peer withdrew in between.
+  (The native runtime builds the frame after its lane wait, so the wait itself doesn't age it.) The
+  time on each line says how old.
 - Whether owners turn this on, and whether agents act on the frame, hasn't been measured.
 - §7's gaps carry over: forks, worktrees outside the placement folder, multi-pod flicker, and seats
   that don't report.

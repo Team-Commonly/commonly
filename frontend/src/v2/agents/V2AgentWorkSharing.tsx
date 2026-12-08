@@ -327,6 +327,11 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
     mode, toAgents: mode !== 'off' && !pod.uncertain && pod.toAgents,
   });
   const tellAgents = (pod: SharedPod, toAgents: boolean) => save(pod, { mode: pod.mode, toAgents });
+  // A pod that can't carry work (it went public after the owner said yes)
+  // still takes anything that only narrows the stored choice: Off, a narrower
+  // mode, or the agents' switch turned off. The server accepts those and
+  // refuses the rest, so withdrawing always works.
+  const narrows = (pod: SharedPod, mode: WorkMode) => !pod.uncertain && WIDTH[mode] < WIDTH[pod.mode];
 
   // With no pods left (the last one refused the save as gone), the section
   // still shows while there's a line saying why.
@@ -364,7 +369,7 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
                   <label key={mode}>
                     <input type="radio" name={`work-sharing-${pod.podId}`} value={mode}
                       checked={!pod.uncertain && pod.mode === mode}
-                      disabled={busyPods.includes(pod.podId) || (mode !== 'off' && !pod.eligible)}
+                      disabled={busyPods.includes(pod.podId) || (mode !== 'off' && !pod.eligible && !narrows(pod, mode))}
                       onChange={() => { void choose(pod, mode); }} />
                     <span>{t(`agentSettings.workSharing.mode_${mode}`)}</span>
                   </label>

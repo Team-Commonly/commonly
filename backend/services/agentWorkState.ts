@@ -272,11 +272,20 @@ type ShownWork<C extends WorkCandidate> = C & {
  * Shared by the person read (attachWorkRecords) and the agent cue
  * (workCueFor), so neither restates a gate.
  */
-const shownWorkRecords = async <C extends WorkCandidate>({ pod, podId, candidates, readerStill }: {
+const shownWorkRecords = async <C extends WorkCandidate>({
+  pod, podId, candidates, readerStill, botsInPod = false,
+}: {
   pod: PodPrivacy & { members?: unknown[] };
   podId: unknown;
   candidates: C[];
   readerStill: (podNow: PodPrivacy & { members?: unknown[] }) => boolean;
+  /**
+   * Each agent's own bot user must be a member at the second read too. The
+   * creator's member removal takes a bot out of `members` without uninstalling
+   * it, and its owner can stay, so consent alone would still stand. The agent
+   * cue (workCueFor) sets it.
+   */
+  botsInPod?: boolean;
 }): Promise<Array<ShownWork<C>>> => {
   const consenting = candidates.filter(({ installation, bot }) => (
     consentStands(installation.workSharing, pod) && bot?._id
@@ -309,6 +318,9 @@ const shownWorkRecords = async <C extends WorkCandidate>({ pod, podId, candidate
   const shown: Array<ShownWork<C>> = [];
   sharing.forEach((candidate, index) => {
     if (!ownedNow[index]) return;
+    if (botsInPod && !(podNow.members || []).some((member) => memberIdOf(member) === String(candidate.bot!._id))) {
+      return;
+    }
     const observation = byAgent.get(String(candidate.bot!._id));
     const work = observation?.work;
     if (!work || String(work.podId) !== String(podId)) return;
@@ -467,6 +479,11 @@ type CuePeer = {
   changedCount: number | null; changedTruncated: boolean;
   /** Paths both changed, under `files` on both sides; null when paths can't be compared. */
   overlap: string[] | null;
+  /**
+   * Either report was cut (`pathsTruncated`), so a path both changed may be
+   * missing from the comparison: an empty overlap can't say "none".
+   */
+  overlapPartial: boolean;
 };
 const cueLine = (peer: CuePeer, pathsShown: number): string => {
   const who = peer.ownerName ? `${peer.label} (${peer.ownerName}'s agent)` : peer.label;
@@ -478,7 +495,9 @@ const cueLine = (peer: CuePeer, pathsShown: number): string => {
   }
   let line = parts.join(', ');
   if (!peer.overlap) return line;
-  if (!peer.overlap.length) return `${line}; none you changed`;
+  if (!peer.overlap.length) {
+    return `${line}; ${peer.overlapPartial ? 'no overlap in the reported paths' : 'none you changed'}`;
+  }
   line += `; ${peer.overlap.length} you changed too`;
   const listed = peer.overlap.slice(0, pathsShown);
   // Every name cut: say so, rather than "3 you changed too, and 3 more".
@@ -580,6 +599,9 @@ export const workCueFor = async ({
       // The recipient stays a sharer at the second read: its record below
       // shows only under the consent standing then.
       readerStill: () => true,
+      // A bot removed from the pod, recipient or peer, is out of the frame
+      // even while its install and its owner stay.
+      botsInPod: true,
     });
     // The recipient's own record, under its standing consent, with `toAgents`.
     // A change of `toAgents` is a new grant, so the standing one is the one
@@ -600,8 +622,22 @@ export const workCueFor = async ({
       resolveAgentDisplayLabel: (user: unknown, fallback: string) => string;
     };
     const ownerNames = await readOwnerNames(peers);
+    // The deciding rows once more, after every other read and right before the
+    // frame is written: a consent saved while the names were read is seen. The
+    // grant changes with every change of mode or `toAgents`, so the same grant
+    // is the same consent. The recipient's changed: no frame. A peer's: that
+    // peer is left out.
+    const lastRead = await decidingRows([mine, ...peers].map(({ installation }) => installation), [podKey]);
+    const unchanged = (entry: ShownWork<WorkCandidate>): boolean => {
+      const now = lastRead.get(decidingKey(entry.installation, podKey))?.workSharing;
+      return Boolean(now?.grantId) && String(now!.grantId) === String(entry.standing.grantId)
+        && sharesWork(now!.mode) && (now as ConsentShape).toAgents === true;
+    };
+    if (!unchanged(mine)) return '';
+    const told = peers.filter(unchanged);
+    if (!told.length) return '';
     const myPaths = mine.record.paths ? new Set(mine.record.paths) : null;
-    const lines: CuePeer[] = peers.map((entry) => ({
+    const lines: CuePeer[] = told.map((entry) => ({
       label: cueName(resolveAgentDisplayLabel(entry.bot, String(entry.installation.agentName || ''))) || 'An agent',
       ownerName: cueName(ownerNames.get(ownerIdOf(entry))),
       branch: entry.record.branch,
@@ -611,6 +647,7 @@ export const workCueFor = async ({
       // Only the paths this agent changed too are named; the rest are counted.
       overlap: entry.record.paths && myPaths
         ? entry.record.paths.filter((path) => myPaths.has(path) && spanSafe(path)) : null,
+      overlapPartial: Boolean(entry.record.pathsTruncated) || Boolean(mine.record.pathsTruncated),
     })).sort((a, b) => (Number(Boolean(b.overlap?.length)) - Number(Boolean(a.overlap?.length)))
       || ((b.receivedAt || 0) - (a.receivedAt || 0)));
 

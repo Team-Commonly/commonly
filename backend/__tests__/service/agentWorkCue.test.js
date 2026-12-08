@@ -57,6 +57,7 @@ const AgentEvent = require('../../models/AgentEvent');
 const agentWebSocketService = require('../../services/agentWebSocketService');
 const nativeRuntimeService = require('../../services/nativeRuntimeService');
 const { postToPublicAddress } = require('../../services/outboundUrlGuard');
+const ApprovalAction = require('../../models/ApprovalAction');
 const { releaseRunRequest } = require('../../services/runRequestService');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
 
@@ -225,6 +226,30 @@ describe('peers\' work in an agent\'s turn (ADR-038 §9, F767)', () => {
       const frame = await cue(nova, pod);
       expect(frame).toContain('changed 2 files; none you changed]');
       expect(frame).not.toContain('src/b.ts');
+    });
+
+    // A report past 100 paths keeps the first 100 sorted: a path both changed
+    // can sort past the cut, so "none" would claim more than was compared.
+    test('with either report cut, an empty overlap says only that none showed in the reported paths', async () => {
+      // orbit's 101st path is the one nova changed too; the server keeps the first 100.
+      const many = Array.from({ length: 100 }, (_, i) => `src/a-${String(i).padStart(3, '0')}.ts`);
+      const { nova, orbit, pod } = await pair({
+        novaPaths: ['src/zz-shared.ts'], orbitPaths: [...many, 'src/zz-shared.ts'],
+      });
+      const peerCut = await cue(nova, pod);
+      expect(peerCut).toContain('changed at least 100 files; no overlap in the reported paths]');
+      expect(peerCut).not.toContain('none you changed');
+      expect(peerCut.length).toBeLessThanOrEqual(WORK_CUE_MAX_CHARS);
+
+      // The recipient's own report cut, the peer's whole: the same.
+      await report(orbit, pod, tree(['src/b.ts'], { branch: 'f12-auth' }));
+      await report(nova, pod, tree(['src/a.ts'], { pathsTruncated: true }));
+      const mineCut = await cue(nova, pod);
+      expect(mineCut).toContain('changed 1 file; no overlap in the reported paths]');
+
+      // Both whole: the definite wording.
+      await report(nova, pod, tree(['src/a.ts']));
+      expect(await cue(nova, pod)).toContain('changed 1 file; none you changed]');
     });
 
     // Branch mode stores no paths (§4), so there is no count to give either.
@@ -448,6 +473,90 @@ describe('peers\' work in an agent\'s turn (ADR-038 §9, F767)', () => {
       await Pod.updateOne({ _id: pod._id }, { $set: { publicRead: true } });
       expect(await cue(nova, pod)).toBe('');
     });
+
+    // The creator's member removal takes the bot out of the pod's members and
+    // leaves its install and its owner in place, so consent alone still stands.
+    const removeBot = async (creator, pod, seat) => {
+      const res = await request(app).delete(`/api/pods/${pod._id}/members/${seat.bot._id}`).set(as(creator));
+      expect(res.status).toBe(200);
+      expect(await AgentInstallation.countDocuments({ agentName: seat.name, podId: pod._id, status: 'active' }))
+        .toBe(1);
+    };
+
+    test('a peer whose bot was removed from the pod, its owner still in it, is not named', async () => {
+      const { alice, ben, nova, orbit, pod } = await pair();
+      expect(await cue(nova, pod)).toContain('orbit');
+      await removeBot(alice, pod, orbit);
+      expect((await Pod.findById(pod._id).lean()).members.map(String)).toContain(String(ben._id));
+      expect(await cue(nova, pod)).toBe('');
+      await say(pod, alice, '@nova check auth');
+      const content = await contentFor(nova);
+      expect(content).toContain('check auth');
+      expect(content).not.toContain(FRAME);
+    });
+
+    test('a recipient whose own bot was removed from the pod hears no peer', async () => {
+      const { alice, nova, orbit, pod } = await pair();
+      expect(await cue(nova, pod)).toContain('orbit');
+      await removeBot(alice, pod, nova);
+      expect(await cue(nova, pod)).toBe('');
+      // orbit, still a member, no longer hears of nova either.
+      expect(await cue(orbit, pod)).toBe('');
+    });
+
+    /**
+     * Pauses the owner-name lookup (the last read before the frame is written)
+     * until `release` is called. Every other User read passes straight through.
+     */
+    const pauseOwnerNames = () => {
+      const realFind = User.find.bind(User);
+      let release;
+      let reached;
+      const gate = new Promise((resolve) => { release = resolve; });
+      const paused = new Promise((resolve) => { reached = resolve; });
+      let armed = true;
+      jest.spyOn(User, 'find').mockImplementation((filter, ...rest) => {
+        const query = realFind(filter, ...rest);
+        if (armed && filter && filter._id && filter._id.$in && filter.isBot === undefined) {
+          armed = false;
+          const lean = query.lean.bind(query);
+          query.lean = () => { reached(); return gate.then(() => lean()); };
+        }
+        return query;
+      });
+      return { paused, release: () => release() };
+    };
+
+    test.each([
+      ['the peer turned toAgents off', ({ orbit, pod }) => share(orbit, pod, 'files', false)],
+      ['the peer turned sharing off', ({ orbit, pod }) => share(orbit, pod, 'off')],
+      ['the recipient turned its own toAgents off', ({ nova, pod }) => share(nova, pod, 'files', false)],
+    ])('a withdrawal saved while the owner names are read is seen: %s', async (_, withdraw) => {
+      const setUp = await pair();
+      const { paused, release } = pauseOwnerNames();
+      const building = cue(setUp.nova, setUp.pod);
+      await paused;
+      expect((await withdraw(setUp)).status).toBe(200);
+      release();
+      expect(await building).toBe('');
+    });
+
+    test('a withdrawal by one peer during the owner-name read drops that peer only', async () => {
+      const { ben, nova, orbit, pod } = await pair();
+      const kai = await agent(ben, 'kai');
+      await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: kai.bot._id } });
+      await install(kai, pod);
+      expect((await share(kai, pod, 'files', true)).status).toBe(200);
+      expect((await report(kai, pod, tree(['src/auth.ts'], { branch: 'kai-work' }))).status).toBe(200);
+      const { paused, release } = pauseOwnerNames();
+      const building = cue(nova, pod);
+      await paused;
+      expect((await share(orbit, pod, 'off')).status).toBe(200);
+      release();
+      const frame = await building;
+      expect(frame).toContain('- kai ');
+      expect(frame).not.toContain('orbit');
+    });
   });
 
   describe('cost and failure', () => {
@@ -575,31 +684,29 @@ describe('peers\' work in an agent\'s turn (ADR-038 §9, F767)', () => {
     });
 
     test('a held run request released after the peer withdrew gives no frame', async () => {
-      const { alice, nova, orbit, pod } = await pair();
-      // What the fan-out hands the hold (holdRunRequest stores event.payload as is).
-      const handed = [];
-      const enqueue = jest.spyOn(AgentEventService, 'enqueue').mockImplementation(async (event) => {
-        handed.push(event);
-        return {};
-      });
-      await say(pod, alice, '@nova check auth');
-      enqueue.mockRestore();
-      const event = handed.find((e) => e.agentName === 'nova');
-      expect(event.payload.workCue).toEqual({ podId: String(pod._id) });
-      expect(event.payload.content).not.toContain(FRAME);
-      const held = {
-        _id: new mongoose.Types.ObjectId(), agentName: 'nova', instanceId: 'default', podId: pod._id,
-        heldEvent: { type: event.type, payload: event.payload },
-      };
+      const { ben, nova, orbit, pod } = await pair();
+      // nova's owner asks to approve anyone else's request first (F371), so
+      // ben's mention goes through the real fan-out into a held request.
+      await AgentInstallation.updateOne({ agentName: 'nova', podId: pod._id },
+        { $set: { 'config.askBeforeOthers': { enabled: true } } });
+      await say(pod, ben, '@nova check auth');
+      expect(await storedRows(nova)).toHaveLength(0);
+      const stored = await ApprovalAction.find({ podId: pod._id, actionType: 'run_request' }).lean();
+      expect(stored.map((row) => [row.agentName, row.status])).toEqual([['nova', 'flagged']]);
+      // The stored request holds the marker and no frame.
+      expect(stored[0].heldEvent.payload.workCue).toEqual({ podId: String(pod._id) });
+      expect(stored[0].heldEvent.payload.content).not.toContain(FRAME);
+      expect(JSON.stringify(stored[0])).not.toContain('f12-auth');
+      const held = () => ApprovalAction.findById(stored[0]._id).lean();
 
       // Released while consent stands: the frame, built now.
-      await releaseRunRequest(held, { name: 'Alice' });
+      await releaseRunRequest(await held(), { name: 'Alice' });
       expect(await contentFor(nova)).toContain('- orbit (Ben\'s agent)');
       await AgentEvent.deleteMany({});
 
       // Days later, after orbit's owner withdrew: nothing of orbit's.
       await share(orbit, pod, 'off');
-      await releaseRunRequest(held, { name: 'Alice' });
+      await releaseRunRequest(await held(), { name: 'Alice' });
       const content = await contentFor(nova);
       expect(content).toContain('check auth');
       expect(content).not.toContain(FRAME);
@@ -663,6 +770,42 @@ describe('peers\' work in an agent\'s turn (ADR-038 §9, F767)', () => {
       expect(content).toContain('two');
     });
 
+    test('a marked mention joining a row from before the opt-in carries its marker onto that row', async () => {
+      const { alice, nova, pod } = await pair();
+      expect((await share(nova, pod, 'files', false)).status).toBe(200);
+      await say(pod, alice, '@nova one');
+      const [before] = await storedRows(nova);
+      expect(before.payload.workCue).toBeUndefined();
+      // The owner turns it on and nova reports under the new grant.
+      expect((await share(nova, pod, 'files', true)).status).toBe(200);
+      expect((await report(nova, pod, tree(['src/auth.ts', 'src/nova-only.ts']))).status).toBe(200);
+      await say(pod, alice, '@nova two');
+      const rows = await storedRows(nova);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].payload.coalesced).toHaveLength(1);
+      expect(rows[0].payload.workCue).toEqual({ podId: String(pod._id) });
+      expect(rows[0].payload.content).not.toContain(FRAME);
+      const content = await contentFor(nova);
+      expect(content.split(FRAME)).toHaveLength(2);
+      expect(content).toContain('- orbit (Ben\'s agent)');
+      expect(content).toContain('@nova one');
+      expect(content).toContain('two');
+    });
+
+    test('an unmarked mention joining a marked row leaves its marker, and delivery still checks consent', async () => {
+      const { alice, nova, pod } = await pair();
+      await say(pod, alice, '@nova one');
+      expect((await storedRows(nova))[0].payload.workCue).toEqual({ podId: String(pod._id) });
+      expect((await share(nova, pod, 'files', false)).status).toBe(200);
+      await say(pod, alice, '@nova two');
+      const rows = await storedRows(nova);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].payload.workCue).toEqual({ podId: String(pod._id) });
+      const content = await contentFor(nova);
+      expect(content).toContain('two');
+      expect(content).not.toContain(FRAME);
+    });
+
     test('the WebSocket replay delivers the frame', async () => {
       const { alice, nova, pod } = await pair();
       await say(pod, alice, '@nova check auth');
@@ -694,6 +837,48 @@ describe('peers\' work in an agent\'s turn (ADR-038 §9, F767)', () => {
         expect(name).toBe('event');
         expect(sent.payload.deliveryId).toBe('nonce-1');
         expect(sent.payload.content).toContain('- orbit (Ben\'s agent)');
+      } finally {
+        agentWebSocketService.connectedAgents.delete('nova:default');
+        agentWebSocketService.agentNamespace = previous;
+      }
+    });
+
+    test.each([
+      ['the frame is built', (finish, cued) => finish.resolve(cued)],
+      ['the frame fails and the event goes out without it', (finish) => finish.reject(new Error('cue failed'))],
+    ])('a socket that reconnects while the frame is built gets the push when %s', async (_, settle) => {
+      const { alice, nova, pod } = await pair();
+      await say(pod, alice, '@nova check auth');
+      const [row] = await storedRows(nova);
+      const event = {
+        _id: row._id, agentName: 'nova', instanceId: 'default', podId: row.podId, type: row.type,
+        payload: row.payload, deliveryId: 'nonce-2',
+      };
+      const realCues = AgentEventService.withWorkCues.bind(AgentEventService);
+      const finish = {};
+      const building = new Promise((resolve, reject) => { finish.resolve = resolve; finish.reject = reject; });
+      let started;
+      const reached = new Promise((resolve) => { started = resolve; });
+      jest.spyOn(AgentEventService, 'withWorkCues').mockImplementation(() => { started(); return building; });
+      const first = { emit: jest.fn(), connected: true };
+      const second = { emit: jest.fn(), connected: true };
+      const previous = agentWebSocketService.agentNamespace;
+      agentWebSocketService.agentNamespace = previous || {};
+      agentWebSocketService.connectedAgents.set('nova:default', { socket: first, lastPong: Date.now() });
+      try {
+        const { deliveryId: _nonce, ...wire } = event;
+        const cued = await realCues([wire]);
+        expect(agentWebSocketService.pushEvent(event)).toBe(true);
+        await reached;
+        // The agent reconnects: the new socket replaces the old one in the map.
+        agentWebSocketService.connectedAgents.set('nova:default', { socket: second, lastPong: Date.now() });
+        settle(finish, cued);
+        await waitFor(() => second.emit.mock.calls.length > 0);
+        expect(first.emit).not.toHaveBeenCalled();
+        const [name, sent] = second.emit.mock.calls[0];
+        expect(name).toBe('event');
+        expect(sent.payload.deliveryId).toBe('nonce-2');
+        expect(sent.payload.content).toContain('check auth');
       } finally {
         agentWebSocketService.connectedAgents.delete('nova:default');
         agentWebSocketService.agentNamespace = previous;
@@ -788,6 +973,47 @@ describe('peers\' work in an agent\'s turn (ADR-038 §9, F767)', () => {
       expect(await workOf(ben, pod, orbit)).toBeDefined();
       if (to) expect(await cue(nova, pod)).toContain('orbit');
       else expect(await cue(nova, pod)).toBe('');
+    });
+
+    // Withdrawing consent always works: on a pod that has gone public, any save
+    // that only narrows what is stored lands, and anything that widens doesn't.
+    test('on a pod that went public, a save that only narrows lands and one that widens is refused', async () => {
+      const { alice, nova, pod } = await pair();
+      await Pod.updateOne({ _id: pod._id }, { $set: { publicRead: true } });
+      const stored = async () => (await AgentInstallation.findOne({ agentName: 'nova', podId: pod._id }).lean())
+        .workSharing;
+      const refusedAs = async (body) => {
+        const res = await share(nova, pod, body.mode, body.toAgents);
+        expect([res.status, res.body.code]).toEqual([409, 'work_sharing_pod_not_private']);
+      };
+
+      // files + toAgents: toAgents off, as the switch sends it.
+      const switchOff = await share(nova, pod, 'files', false);
+      expect([switchOff.status, switchOff.body.toAgents, switchOff.body.eligible]).toEqual([200, false, false]);
+      expect(await stored()).toMatchObject({ mode: 'files', toAgents: false });
+      // Turning it back on, or the same choice again, widens nothing it may.
+      await refusedAs({ mode: 'files', toAgents: true });
+      await refusedAs({ mode: 'files', toAgents: false });
+      // A narrower mode that turns toAgents back on still widens.
+      await refusedAs({ mode: 'branch', toAgents: true });
+      // files to branch narrows.
+      expect((await share(nova, pod, 'branch', false)).status).toBe(200);
+      expect(await stored()).toMatchObject({ mode: 'branch', toAgents: false });
+      await refusedAs({ mode: 'files', toAgents: false });
+
+      // files + toAgents to branch, keeping toAgents: narrower, so it lands.
+      await AgentInstallation.updateOne({ agentName: 'nova', podId: pod._id },
+        { $set: { 'workSharing.mode': 'files', 'workSharing.toAgents': true } });
+      expect((await share(nova, pod, 'branch', true)).status).toBe(200);
+      expect(await stored()).toMatchObject({ mode: 'branch', toAgents: true });
+      // With no version too: a narrowing needs none.
+      const unversioned = await put(alice, nova, pod, { mode: 'branch', toAgents: false });
+      expect([unversioned.status, unversioned.body.toAgents]).toEqual([200, false]);
+
+      // Off always lands; from off, nothing but off does.
+      expect((await share(nova, pod, 'off')).status).toBe(200);
+      await refusedAs({ mode: 'branch', toAgents: false });
+      expect(await stored()).toMatchObject({ mode: 'off', toAgents: false });
     });
 
     test('the same mode and toAgents again keeps the grant', async () => {

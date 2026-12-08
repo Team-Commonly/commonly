@@ -343,7 +343,12 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
 
       expect(await workOf(bob, pod, claude)).toBeUndefined();
       expect((await report(claude, pod, tree())).status).toBe(403);
-      expect((await share(alice, claude, pod, 'branch')).status).toBe(409);
+      // Narrowing is withdrawing and always lands (F767); widening back is refused,
+      // and the narrowed consent still doesn't stand there.
+      expect((await share(alice, claude, pod, 'branch')).status).toBe(200);
+      expect((await share(alice, claude, pod, 'files')).status).toBe(409);
+      expect((await report(claude, pod, tree())).status).toBe(403);
+      expect(await workOf(bob, pod, claude)).toBeUndefined();
     });
 
     test('someone who isn\'t in the pod gets no agent states at all', async () => {

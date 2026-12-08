@@ -587,7 +587,12 @@ class AgentWebSocketService {
       // its wire shape identical to list(): every driver reads its nonce from
       // payload.deliveryId, never from a transport-only top-level field.
       const { deliveryId, ...wireEvent } = event;
-      const emit = (sent: typeof wireEvent) => target.socket.emit('event', {
+      // To the agent's socket at the moment of sending, read from the map
+      // again: building the frame below awaits, and a reconnect in between
+      // replaces the socket. The event is already claimed, so the new
+      // socket's replay can't recover a push sent to the old one. With none
+      // connected, nothing is sent; the claimed event is the stuck sweep's.
+      const emit = (sent: typeof wireEvent) => this.connectedAgents.get(agentKey)?.socket.emit('event', {
         ...sent,
         payload: { ...sent.payload, deliveryId },
       });

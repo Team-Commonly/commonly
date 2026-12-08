@@ -394,15 +394,18 @@ describe('where the agent is working, shared per pod', () => {
   });
 
   it('a saved answer says whether the pod can still see work', async () => {
-    client.get.mockResolvedValue({ data: { pods: [{ ...PUBLIC_POD, mode: 'files' }] } });
+    // Under branch, files is the wider choice the pod can't take; only a
+    // narrower one stays open (F767).
+    client.get.mockResolvedValue({ data: { pods: [{ ...PUBLIC_POD, mode: 'branch' }] } });
     client.put.mockResolvedValueOnce({ data: { ...PUBLIC_POD, mode: 'off', eligible: true } });
     renderSharing();
     const row = await rowFor('Lobby');
-    expect(choice(row, 'Branch only')).toBeDisabled();
+    expect(choice(row, 'Branch and files')).toBeDisabled();
     fireEvent.click(choice(row, 'Off'));
     await waitFor(() => expect(choice(row, 'Off')).toBeChecked());
     // The pod went private again since the list was read.
-    await waitFor(() => expect(choice(row, 'Branch only')).not.toBeDisabled());
+    await waitFor(() => expect(choice(row, 'Branch and files')).not.toBeDisabled());
+    expect(choice(row, 'Branch only')).not.toBeDisabled();
   });
 
   it('a saved answer that says the pod went public leaves only Off', async () => {
@@ -861,6 +864,41 @@ describe('where the agent is working, shared per pod', () => {
       renderSharing();
       expect(agentsSwitch(await rowFor('Lobby'))).not.toBeDisabled();
       expect(agentsSwitch(await rowFor('Plaza'))).toBeDisabled();
+    });
+
+    // The server takes a save that only narrows on a pod that went public, so
+    // turning the switch off there saves, and the row shows what was saved.
+    it('on a pod that went public, turning it off saves without asking and shows the saved answer', async () => {
+      client.get.mockResolvedValue({ data: { pods: [{ ...PUBLIC_POD, mode: 'branch', toAgents: true, version: '3.0' }] } });
+      client.put.mockResolvedValue({ data: { ...PUBLIC_POD, mode: 'branch', toAgents: false, version: '3.1' } });
+      renderSharing();
+      const row = await rowFor('Lobby');
+      fireEvent.click(agentsSwitch(row));
+      await waitFor(() => expect(client.put).toHaveBeenCalledWith('/api/registry/agents/codex/work-sharing/pods/pod-2', {
+        mode: 'branch', toAgents: false, instanceId: 'laptop', expectedVersion: '3.0',
+      }));
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      await waitFor(() => expect(agentsSwitch(row)).not.toBeChecked());
+      expect(choice(row, 'Branch only')).toBeChecked();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      // Off now, it can't come back on there.
+      expect(agentsSwitch(row)).toBeDisabled();
+    });
+
+    it('on a pod that went public, a narrower mode can be chosen and a wider one can\'t', async () => {
+      client.get.mockResolvedValue({ data: { pods: [{ ...PUBLIC_POD, mode: 'files', toAgents: true, version: '4.0' }] } });
+      client.put.mockResolvedValue({ data: { ...PUBLIC_POD, mode: 'branch', toAgents: true, version: '4.1' } });
+      renderSharing();
+      const row = await rowFor('Lobby');
+      expect(choice(row, 'Branch only')).not.toBeDisabled();
+      fireEvent.click(choice(row, 'Branch only'));
+      await waitFor(() => expect(client.put).toHaveBeenCalledWith('/api/registry/agents/codex/work-sharing/pods/pod-2', {
+        mode: 'branch', toAgents: true, instanceId: 'laptop', expectedVersion: '4.0',
+      }));
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
+      expect(choice(row, 'Branch and files')).toBeDisabled();
+      expect(agentsSwitch(row)).toBeChecked();
     });
 
     it('a 409 for a choice that landed first shows what is stored now, switch included', async () => {

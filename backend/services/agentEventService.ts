@@ -2773,6 +2773,15 @@ class AgentEventService {
       Boolean((normalizeConfig(install.config)?.runtime as { webhookUrl?: unknown } | undefined)?.webhookUrl)
     ));
 
+    // ADR-038 §9: a marked mention joining a row enqueued before its recipient
+    // opted in carries the marker onto that row, in the same write, or the
+    // turn would get no frame. Only a marker naming this pod; delivery reads
+    // the consent again either way (workCuePayloads), and an unmarked mention
+    // never takes a marker off.
+    const marker = payload.workCue as { podId?: unknown } | undefined;
+    const keepMarker = marker && typeof marker === 'object' && String(marker.podId ?? '') === safePodId
+      ? { $set: { 'payload.workCue': { podId: safePodId } } } : {};
+
     if (!postsAtEnqueue) {
       for (const row of live.filter((candidate) => candidate.status === 'pending')) {
         // eslint-disable-next-line no-await-in-loop -- bounded by LIVE_MENTION_LIMIT
@@ -2796,7 +2805,7 @@ class AgentEventService {
               'payload._contextOverflowRetryCount': { $exists: false },
               [`payload.coalesced.${MAX_COALESCED - 1}`]: { $exists: false },
             },
-            { $push: { 'payload.coalesced': coalescedEntry(payload) } },
+            { $push: { 'payload.coalesced': coalescedEntry(payload) }, ...keepMarker },
             { new: true },
           ).lean() as EventDoc | null;
           if (joined) {
