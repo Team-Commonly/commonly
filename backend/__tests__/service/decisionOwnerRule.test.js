@@ -31,6 +31,7 @@ jest.mock('../../config/socket', () => ({ getIO: () => null }));
 const fs = require('fs');
 const path = require('path');
 const express = require('express');
+const mongoose = require('mongoose');
 const request = require('supertest');
 const jwt = require('jsonwebtoken');
 const { pool } = require('../../config/db-pg');
@@ -397,6 +398,80 @@ describe('nobody approves their own agent\'s work (F655)', () => {
         expect((await choose(owner, asked.body.decisionId)).body.code).toBe('owner_cannot_rule');
       }
       expect((await choose(alice, asked.body.decisionId)).status).toBe(200);
+    });
+
+    // F759: two bot users in the pod answer to the work agent (case variants
+    // of its instance). The card names the older one's owner, whatever order
+    // the two were stored in, as the install read takes the oldest row.
+    test.each([
+      ['the older stored first', ['older', 'newer']],
+      ['the newer stored first', ['newer', 'older']],
+    ])('two bot users answer to the work agent: the card names the older one\'s owner, with %s', async (_why, order) => {
+      const dave = await person('dave');
+      const erin = await person('erin');
+      const { bob, claude, pod } = await teamPod();
+      const now = Math.floor(Date.now() / 1000);
+      const bots = {
+        older: { _id: mongoose.Types.ObjectId.createFromTime(now - 3600), instanceId: 'ReviewSeat', owner: dave },
+        newer: { _id: mongoose.Types.ObjectId.createFromTime(now - 60), instanceId: 'reviewseat', owner: erin },
+      };
+      for (const which of order) {
+        const { _id, instanceId, owner } = bots[which];
+        seq += 1;
+        // eslint-disable-next-line no-await-in-loop
+        await User.collection.insertOne({
+          _id, username: `bot${seq}codex`, email: `bot${seq}codex@agents.example.com`, password: 'unused', isBot: true,
+          botMetadata: { agentName: 'codex', instanceId, ownerUserId: String(owner._id) },
+        });
+        // eslint-disable-next-line no-await-in-loop
+        await Pod.updateOne({ _id: pod._id }, { $push: { members: _id } });
+      }
+      await install('codex', pod, bob._id, 'ReviewSeat');
+      const asked = await ask(claude, pod, { workOf: '@codex-reviewseat' });
+      expect(asked.status).toBe(201);
+      const card = await DecisionRequest.findById(asked.body.decisionId).lean();
+      expect(String(card.owners.installedBy)).toBe(String(bob._id));
+      expect(String(card.owners.ownerUserId)).toBe(String(dave._id));
+    });
+
+    // Two bots stored oldest first come back oldest first unsorted (the _id
+    // index serves the read), so the case above passes without the sort. Here
+    // the unsorted read returns the newer bot first, as an index on
+    // botMetadata.* would, and only the read's own sort keeps the older one.
+    test('the in-pod read asks for the oldest bot, so a read that returns the newer first still names the older one\'s owner', async () => {
+      const dave = await person('dave');
+      const erin = await person('erin');
+      const { bob, claude, pod } = await teamPod();
+      const now = Math.floor(Date.now() / 1000);
+      for (const [_id, instanceId, owner] of [
+        [mongoose.Types.ObjectId.createFromTime(now - 3600), 'ReviewSeat', dave],
+        [mongoose.Types.ObjectId.createFromTime(now - 60), 'reviewseat', erin],
+      ]) {
+        seq += 1;
+        // eslint-disable-next-line no-await-in-loop
+        await User.collection.insertOne({
+          _id, username: `bot${seq}codex`, email: `bot${seq}codex@agents.example.com`, password: 'unused', isBot: true,
+          botMetadata: { agentName: 'codex', instanceId, ownerUserId: String(owner._id) },
+        });
+        // eslint-disable-next-line no-await-in-loop
+        await Pod.updateOne({ _id: pod._id }, { $push: { members: _id } });
+      }
+      await install('codex', pod, bob._id, 'ReviewSeat');
+      const realFindOne = User.findOne;
+      const newestFirst = jest.spyOn(User, 'findOne').mockImplementation(function findOne(filter, ...rest) {
+        const query = realFindOne.call(this, filter, ...rest);
+        // A later sort on the same key replaces this one.
+        return filter?._id?.$in && filter['botMetadata.agentName'] ? query.sort({ _id: -1 }) : query;
+      });
+      try {
+        const asked = await ask(claude, pod, { workOf: '@codex-reviewseat' });
+        expect(asked.status).toBe(201);
+        const card = await DecisionRequest.findById(asked.body.decisionId).lean();
+        expect(String(card.owners.ownerUserId)).toBe(String(dave._id));
+        expect(newestFirst).toHaveBeenCalledWith(expect.objectContaining({ 'botMetadata.agentName': expect.anything() }));
+      } finally {
+        newestFirst.mockRestore();
+      }
     });
 
     // A row from before instance ids were stored has none, or null. Every

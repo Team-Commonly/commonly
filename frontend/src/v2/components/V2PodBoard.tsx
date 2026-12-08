@@ -55,8 +55,14 @@ interface BoardTask {
   prUrl?: string | null;
   dep?: string | null;
   updatedAt?: string;
-  updates?: Array<{ text: string; author: string; authorId?: string | null; createdAt?: string }>;
+  updates?: TaskUpdate[];
+  // F761: a list row carries only its newest updates. These say how many there
+  // are, and the author on the newest one its claimant wrote.
+  updateCount?: number;
+  claimAuthor?: string | null;
 }
+
+type TaskUpdate = { text: string; author: string; authorId?: string | null; createdAt?: string };
 
 interface PodMember {
   _id?: string;
@@ -113,6 +119,7 @@ interface ColumnMeta {
 }
 
 // The drawer shows this many newest updates, as the d215 frame draws; older ones fold.
+// The task list carries this many too (F761), so the rest is read on the toggle.
 const VISIBLE_UPDATES = 2;
 const COLUMNS: ColumnMeta[] = [
   {
@@ -193,6 +200,12 @@ const V2PodBoard: React.FC = () => {
   const [loadError, setLoadError] = useState(false);
   const [selected, setSelected] = useState<BoardTask | null>(null);
   const [updatesExpanded, setUpdatesExpanded] = useState(false);
+  // F761: the drawer's whole history, read from the one-row route when its
+  // toggle opens. `key` names the pod, the task and the list's total it was
+  // read for: a task id is unique only within its pod. `historyFailed` holds
+  // the key of a read that failed, until Retry.
+  const [history, setHistory] = useState<{ key: string; updates: TaskUpdate[] } | null>(null);
+  const [historyFailed, setHistoryFailed] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newAssignee, setNewAssignee] = useState('');
@@ -326,10 +339,11 @@ const V2PodBoard: React.FC = () => {
     if (member) return memberLabel(member);
     // The claim route records the claimant's User id and resolved author on
     // the update. Match identity rather than the wording of the update text.
+    // A list row names it in claimAuthor (F761), since its updates are only the newest.
     const holderUpdate = task.updates?.slice().reverse().find((update) => (
       Boolean(update.authorId) && (update.authorId === task.claimedByUserId || update.authorId === task.claimedBy)
     ));
-    return holderUpdate?.author || (/^[0-9a-f]{24}$/i.test(task.claimedBy || '') ? t('board.detail.memberUnavailable') : task.claimedBy) || '';
+    return task.claimAuthor || holderUpdate?.author || (/^[0-9a-f]{24}$/i.test(task.claimedBy || '') ? t('board.detail.memberUnavailable') : task.claimedBy) || '';
   }, [claimantMember, t]);
   const leaseFor = (task: BoardTask) => {
     const claimed = ['claimed', 'in_progress', 'in-progress'].includes(task.status) && Boolean(task.claimedBy);
@@ -388,6 +402,29 @@ const V2PodBoard: React.FC = () => {
     Number(b === currentUser?._id) - Number(a === currentUser?._id)
   )) : [];
   const following = Boolean(currentUser?._id && watchers.includes(currentUser._id));
+  const drawerTaskId = drawerTask?.taskId;
+  const drawerUpdatesHeld = drawerTask?.updates?.length || 0;
+  const drawerUpdateTotal = drawerTask ? (drawerTask.updateCount ?? drawerUpdatesHeld) : 0;
+  const historyKey = JSON.stringify([podId || '', drawerTaskId || '', drawerUpdateTotal]);
+  const historyHeld = history?.key === historyKey;
+  const historyReadFailed = historyFailed === historyKey;
+  useEffect(() => {
+    // Read the rest only when it's asked for and the row doesn't hold it. A
+    // newer total (a reload after a new update) reads it again; a failed read
+    // waits for Retry.
+    if (!updatesExpanded || !podId || !drawerTaskId || drawerUpdatesHeld >= drawerUpdateTotal
+      || historyHeld || historyReadFailed) return undefined;
+    let cancelled = false;
+    api.get<{ task?: { updates?: TaskUpdate[] } }>(`/api/v1/tasks/${podId}/${encodeURIComponent(drawerTaskId)}`)
+      .then((data) => {
+        if (cancelled) return;
+        if (Array.isArray(data?.task?.updates)) setHistory({ key: historyKey, updates: data.task.updates });
+        else setHistoryFailed(historyKey);
+      })
+      // The drawer keeps the updates the row has, and says the rest didn't load.
+      .catch(() => { if (!cancelled) setHistoryFailed(historyKey); });
+    return () => { cancelled = true; };
+  }, [api, podId, updatesExpanded, drawerTaskId, drawerUpdatesHeld, drawerUpdateTotal, historyKey, historyHeld, historyReadFailed]);
   const [focusRead, setFocusRead] = useState<FocusRead | null>(null);
   const [focusLoading, setFocusLoading] = useState(true);
   const [focusError, setFocusError] = useState(false);
@@ -1295,13 +1332,14 @@ const V2PodBoard: React.FC = () => {
               </dl>
               {detailError && <p className="v2-modal__error" role="alert">{detailError}</p>}
               {drawerTask.notes && <p className="v2-board__detail-notes">{drawerTask.notes}</p>}
-              {(drawerTask.updates?.length || 0) > 0 && (
+              {drawerUpdateTotal > 0 && (
                 <>
                   <div className="v2-modal__section-title">{t('board.detail.updates')}</div>
                   <ul className="v2-board__detail-updates">
                     {(() => {
                       // Newest first. The two newest stay visible (d215 frame); older ones fold behind a toggle.
-                      const ordered = (drawerTask.updates || []).slice().reverse();
+                      const held = updatesExpanded && historyHeld && history ? history.updates : (drawerTask.updates || []);
+                      const ordered = held.slice().reverse();
                       const earlier = Math.max(0, ordered.length - VISIBLE_UPDATES);
                       return (updatesExpanded ? ordered : ordered.slice(0, ordered.length - earlier)).map((update, index) => (
                         // Updates have no id; index-in-reversed-list is stable
@@ -1321,12 +1359,19 @@ const V2PodBoard: React.FC = () => {
                       ));
                     })()}
                   </ul>
-                  {(drawerTask.updates?.length || 0) > VISIBLE_UPDATES && (
+                  {updatesExpanded && historyReadFailed && (
+                    // The board's own load-failure words and Retry, so this adds no copy.
+                    <div className="v2-board__focus-error" role="alert">
+                      <span>{t('board.loadErrorText')}</span>
+                      <button type="button" className="v2-board__focus-retry" onClick={() => setHistoryFailed(null)}>{t('board.focus.retry')}</button>
+                    </div>
+                  )}
+                  {drawerUpdateTotal > VISIBLE_UPDATES && (
                     <button type="button" className="v2-board__updates-toggle" aria-expanded={updatesExpanded} onClick={() => setUpdatesExpanded((open) => !open)}>
                       <ShellGlyph name="chevron" />
                       {updatesExpanded
                         ? t('board.detail.hideEarlierUpdates')
-                        : t('board.detail.showEarlierUpdates', { count: (drawerTask.updates?.length || 0) - VISIBLE_UPDATES })}
+                        : t('board.detail.showEarlierUpdates', { count: drawerUpdateTotal - VISIBLE_UPDATES })}
                     </button>
                   )}
                 </>

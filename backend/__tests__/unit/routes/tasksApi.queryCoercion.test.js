@@ -7,8 +7,9 @@
  * second turned `status.includes(',')` into Array.includes — a predicate that
  * still reads like a substring test while meaning something else.
  *
- * These assert on the QUERY OBJECT handed to Task.find rather than on the
- * response, because the response cannot distinguish "operator rejected" from
+ * These assert on the QUERY OBJECT the list's $match hands Mongo (since F761
+ * the list reads through Task.aggregate, which trims its history), rather than
+ * on the response, because the response cannot distinguish "operator rejected" from
  * "operator ran and matched everything" — an unfiltered list returns every
  * pod task either way, which is exactly why this was invisible.
  */
@@ -28,9 +29,9 @@ jest.mock('../../../models/Pod', () => ({
   })),
 }));
 
-const mockFind = jest.fn();
+const mockAggregate = jest.fn();
 jest.mock('../../../models/Task', () => ({
-  find: (...args) => mockFind(...args),
+  aggregate: (...args) => mockAggregate(...args),
   findOne: jest.fn(),
   findOneAndUpdate: jest.fn(),
 }));
@@ -55,7 +56,7 @@ describe('GET /api/v1/tasks/:podId — query coercion at the boundary', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    mockFind.mockReturnValue({ sort: () => ({ lean: async () => [] }) });
+    mockAggregate.mockResolvedValue([]);
     app = express();
     app.use(express.json());
     app.use('/api/v1/tasks', tasksApiRoutes);
@@ -88,11 +89,11 @@ describe('GET /api/v1/tasks/:podId — query coercion at the boundary', () => {
   // below is negative-form (`not.toHaveProperty`), and a negative passes on a
   // subject that does not exist. Asserting the query is well-formed FIRST means
   // "the key is absent" can only mean the coercion dropped it — never that the
-  // handler bailed, that `find` ran with undefined, or that the shape changed
+  // handler bailed, that the $match ran with undefined, or that the shape changed
   // underneath. Positive-form assertions need no such guard: `toBe('nova')`
   // fails honestly on undefined.
   const queryPassedToMongo = () => {
-    const q = mockFind.mock.calls[0][0];
+    const q = mockAggregate.mock.calls[0][0][0].$match;
     expect(q).toHaveProperty('podId');
     return q;
   };
@@ -119,7 +120,7 @@ describe('GET /api/v1/tasks/:podId — query coercion at the boundary', () => {
     await request(app).get(`/api/v1/tasks/${POD}?claimable[]=true`);
     expect(queryPassedToMongo()).not.toHaveProperty('$or');
     jest.clearAllMocks();
-    mockFind.mockReturnValue({ sort: () => ({ lean: async () => [] }) });
+    mockAggregate.mockResolvedValue([]);
     await request(app).get(`/api/v1/tasks/${POD}?claimable=true`);
     expect(queryPassedToMongo()).toHaveProperty('$or');
   });

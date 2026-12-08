@@ -425,6 +425,50 @@ router.delete('/:podId/:taskId/outside-assignee', taskWriteRateLimit(30), auth, 
   }
 });
 
+/**
+ * F761: what a list row carries of its history. Never the whole `updates[]`:
+ * prod boards reached 395 updates on one task and 18k in one pod, 90% of an
+ * 8 MB read that this process parsed and serialized on every board poll,
+ * stalling the event loop for seconds. Mongo trims it before it reaches us:
+ *   - `updates`: the newest LIST_RECENT_UPDATES, oldest first as stored. The
+ *     board's drawer shows the two newest (VISIBLE_UPDATES in V2PodBoard);
+ *   - `updateCount`: how many there are, so a reader knows what was left out
+ *     and can read them all from GET /:podId/:taskId;
+ *   - `claimAuthor`: the author on the newest update the claimant wrote, which
+ *     the board shows for a claimant no longer in the pod. The claim route
+ *     writes that update, but later notes can push it out of the newest two.
+ * Every expression in one $set reads the stored row, so `updateCount` and
+ * `claimAuthor` see the whole array even though `updates` is trimmed beside them.
+ */
+const LIST_RECENT_UPDATES = 2;
+const ALL_UPDATES = { $ifNull: ['$updates', []] };
+const LIST_ROW_HISTORY = {
+  updateCount: { $size: ALL_UPDATES },
+  claimAuthor: {
+    $let: {
+      vars: {
+        own: {
+          $filter: {
+            input: ALL_UPDATES,
+            as: 'u',
+            // As the board matched it: a non-empty authorId equal to the
+            // claimant's User id or holder id. A row with neither matches nothing.
+            cond: {
+              $and: [
+                { $eq: [{ $type: '$$u.authorId' }, 'string'] },
+                { $ne: ['$$u.authorId', ''] },
+                { $in: ['$$u.authorId', [{ $ifNull: ['$claimedByUserId', null] }, { $ifNull: ['$claimedBy', null] }]] },
+              ],
+            },
+          },
+        },
+      },
+      in: { $ifNull: [{ $arrayElemAt: ['$$own.author', -1] }, null] },
+    },
+  },
+  updates: { $slice: [ALL_UPDATES, -LIST_RECENT_UPDATES] },
+};
+
 router.get('/:podId', taskReadIpRateLimit, auth, async (req: AuthReq, res: Res) => {
   try {
     const { podId } = req.params || {};
@@ -458,7 +502,13 @@ router.get('/:podId', taskReadIpRateLimit, auth, async (req: AuthReq, res: Res) 
     // the lapsed claims specifically — while ?claimable=true alone answers
     // "what can this pod's agents pick up right now", lapsed leases included.
     if (claimable) query.$or = claimableConditions(new Date());
-    const tasks = await Task.find(query).sort({ taskNum: 1 }).lean();
+    // An aggregate doesn't cast like find(): every value above is already the
+    // stored type (an ObjectId, strings, Dates).
+    const tasks = await Task.aggregate([
+      { $match: query },
+      { $sort: { taskNum: 1 } },
+      { $set: LIST_ROW_HISTORY },
+    ]);
     // One `now` for the whole page: derived per row, two rows either side of a
     // tick boundary could otherwise report lease states that never coexisted.
     const now = new Date();
@@ -481,6 +531,33 @@ router.get('/:podId', taskReadIpRateLimit, auth, async (req: AuthReq, res: Res) 
   } catch (err) {
     console.error('GET /tasks error:', err);
     return res.status(500).json({ error: 'Failed to list tasks' });
+  }
+});
+
+// F761: one row with its whole history, which the list leaves out. The same
+// reader as the list: a member of the pod.
+router.get('/:podId/:taskId', taskReadIpRateLimit, auth, async (req: AuthReq, res: Res) => {
+  try {
+    const { podId, taskId } = req.params || {};
+    const userId = req.userId || req.user?._id || req.agentUser?._id;
+    const access = await requirePodMember(podId || '', userId);
+    if (access.error) return res.status(access.status || 500).json({ error: access.error });
+    const task = await Task.findOne({
+      podId: mongoose.Types.ObjectId.createFromHexString(podId || ''), taskId: String(taskId || ''),
+    }).lean() as Record<string, unknown> | null;
+    if (!task) return res.status(404).json({ error: 'Task not found' });
+    const caller = resolveAgentInstanceId(req) || userId?.toString() || '';
+    return res.json({
+      task: {
+        ...task,
+        updateCount: Array.isArray(task.updates) ? task.updates.length : 0,
+        leaseState: deriveLeaseState(task, new Date()),
+        claimedByMe: Boolean(caller) && task.claimedBy === caller,
+      },
+    });
+  } catch (err) {
+    console.error('GET /tasks/:taskId error:', err);
+    return res.status(500).json({ error: 'Failed to read the task' });
   }
 });
 
@@ -1671,5 +1748,7 @@ module.exports.claimableConditions = claimableConditions;
 module.exports.claimTaskAs = claimTaskAs;
 module.exports.claimantOf = claimantOf;
 module.exports.nextTaskId = nextTaskId;
+// F761: how many of a row's newest updates the list carries.
+module.exports.LIST_RECENT_UPDATES = LIST_RECENT_UPDATES;
 
 export {};

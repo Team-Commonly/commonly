@@ -56,7 +56,9 @@ const normalizeRuntimeIdentity = (agentName: any, instanceId: any) => ({
   instanceId: String(instanceId || 'default').trim().toLowerCase() || 'default',
 });
 
-const { installationIdentityFilter } = require('../../services/agentInstallationIdentity');
+const {
+  installationIdentityFilter, installationIdentityFilterForNames,
+} = require('../../services/agentInstallationIdentity');
 
 // AgentInstallation.instanceId predates the normalized intake path and may
 // still be stored with mixed casing. Keep identity normalization for callers,
@@ -340,15 +342,21 @@ export const disconnectIdentity = (agentName: string, instanceId: string): void 
   identityNames(agentName).forEach((name) => agentWebSocketService.disconnectIdentity(name, instanceId));
 };
 
-/** A portable identity keeps its User and memory, but no bearer after its last uninstall. */
+/**
+ * A portable identity keeps its User and memory, but no bearer after its last
+ * uninstall. Every row counts, under each name the identity goes by: a row
+ * from before instance ids were stored (no instanceId) is the default
+ * instance's, and while one is active the bearer stays (F760).
+ */
 export const revokeRuntimeTokensAfterLastUninstall = async (agentName: string, instanceId: string): Promise<void> => {
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { AgentInstallation } = require('../../models/AgentRegistry');
+  const instance = instanceId || 'default';
   const activeCount = await AgentInstallation.countDocuments({
-    agentName: { $in: identityNames(agentName) }, instanceId, status: 'active',
+    ...installationIdentityFilterForNames(identityNames(agentName), instance), status: 'active',
   }).collation(RUNTIME_INSTALLATION_COLLATION);
   if (activeCount) return;
-  await revokeEveryIdentityToken(agentName, instanceId);
+  await revokeEveryIdentityToken(agentName, instance);
 };
 
 /**
