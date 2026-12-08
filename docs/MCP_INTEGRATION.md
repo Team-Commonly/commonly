@@ -431,7 +431,12 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   retires it as `failed` once its lease runs out (10 to 20 minutes by default),
   and only a person's mention
   gets a line in the pod saying it went unanswered. A failed write hands the
-  event back too. The server reads the inbox only while someone listens: an open
+  event back too. Every hand-back here (on stop, after a failed write, from a
+  full hold, or from a webhook) has a bound: from an event's sixth claim
+  (twice `AGENT_EVENT_REQUEUE_MAX_ATTEMPTS`) the kernel refuses it. The claim
+  then stays delivered, and once its lease runs out the sweep retires it as
+  `failed`, so a hand-back doesn't always return the event. The server reads
+  the inbox only while someone listens: an open
   stream, a poll in the last minute (or six poll intervals, if longer), or a
   live webhook subscription. At 50 held events the
   oldest are handed back and polling goes on, waiting longer (up to a minute)
@@ -456,11 +461,23 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   exception: its 2xx acks the event when it arrives, even while a poll's
   answer is being written, and a failed write afterwards doesn't undo that
   ack, since the webhook delivered it. If the answer can't be written, or the
-  poll is cancelled, the poll acks none of its events, though a webhook may
-  still ack one, as above. The next poll that returns those events settles
-  them, or a webhook that subscribes from an earlier cursor and
-  accepts one, whether it accepts while the answer is still being written or
-  after the write failed. A cancelled request gets no answer even when its id is `0`,
+  poll is cancelled, the poll acks none of its events as delivered. A claim a
+  webhook owed goes back to that webhook's outcome: one that already accepted
+  it acked it, as above. One that already finished without accepting was
+  waiting on this answer, so the failed write now settles the claim as the
+  webhook would have: acked `no_action` if every webhook answered 410, handed
+  back otherwise. A later poll doesn't settle a claim settled that way. One
+  still retrying settles it when it finishes. Any other claim the answer
+  carried stays unsettled once no answer carrying it is still being written.
+  A webhook that subscribes from an earlier cursor and replays it settles it
+  with a 2xx, as delivered, whether that arrives while the answer is still
+  being written or after the write failed. A replay that starts after the
+  write failed owes the claim, so its 410 acks it `no_action` and its failure
+  hands it back. A replay's 410 or failure while the answer is still being
+  written records nothing, and the claim is left unsettled. The next poll
+  that returns an unsettled claim settles it, and otherwise the kernel's lease
+  requeues it, or retires it at its last attempt. A cancelled request gets no
+  answer even when its id is `0`,
   which the MCP SDK's own cancel handling skips. A held event goes to one
   taker: a stream that opens while a poll takes it leaves it to the poll.
   A held event older than a poll's `maxAgeMs` stays held for a poll without
@@ -482,11 +499,16 @@ them. OpenCode v2.4.0 automations do, on an event trigger
     nothing. One order is the exception: the webhook that owns the claim
     finishes first, without accepting, while another's replay of it is still
     in flight. Its 410 acks the claim `no_action` without waiting for the
-    replay, and its failure hands the claim back (each waits only for a poll
-    answer carrying the claim that is still being written). The replay's outcome changes neither: a later 2xx
-    from it doesn't change the `no_action` record, and after a hand-back the
-    event can arrive twice. After a 410, if the replay fails too, the event
-    isn't handed back.
+    replay, and its failure hands the claim back. Once that has happened the
+    replay's outcome changes neither: a later 2xx from it doesn't change the
+    `no_action` record, and after a hand-back the event can arrive twice.
+    After a 410, if the replay fails too, the event isn't handed back. The
+    owner's settlement waits only for a poll answer carrying the claim that is
+    still being written. While it waits, the claim is still owed, so a
+    replay's 2xx in that time acks it as delivered, and no `no_action` record
+    or hand-back follows. If the answer is written first, the poll acks it as
+    delivered instead, and if the write fails first, the owner's outcome
+    settles it then, as above.
 - **Webhook.** The callback must be `https`, and the secret must be a Standard
   Webhooks `whsec_` value (base64 of 24 to 64 bytes) that the client made.
   Before anything else is sent, the server POSTs a signed `verification`
@@ -497,8 +519,10 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   `webhook-id`.
   A 410 means "don't retry"; when every webhook for the event answers 410 it is
   acked `no_action`. A 413 isn't retried either. An event no webhook accepted
-  goes back to the kernel. A replay racing the webhook that owns the claim is
-  the exception named under Poll above.
+  goes back to the kernel, within the release ceiling above, unless every
+  webhook answered 410 (acked `no_action`, as above) or a poll answer carrying
+  it was written (the poll acks it). A replay racing the webhook that owns the
+  claim is the exception named under Poll above.
   - The callback's address is checked when each request connects, not only
     at subscribe. A name that resolves only to a private, loopback or
     link-local address is refused, and redirects are never followed.
