@@ -26,6 +26,7 @@ const AgentEventService = require('../../services/agentEventService');
 const { deletePodCascade } = require('../../services/podDeletionService');
 const registryRoutes = require('../../routes/registry');
 const { buildAgentProfileId } = require('../../routes/registry/helpers');
+const AgentIdentityService = require('../../services/agentIdentityService');
 
 const JWT_SECRET = 'test-jwt-secret-for-f741';
 
@@ -73,6 +74,13 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
     agentName, instanceId: 'default', podId, type: 'chat.mention', payload: { content: 'hi' }, ...fields,
   }))._id;
   const statusOf = async (id) => (await AgentEvent.findById(id).lean())?.status;
+  const isMember = async (agentName) => {
+    const [current, agent] = await Promise.all([
+      Pod.findById(pod._id).lean(),
+      User.findOne({ username: AgentIdentityService.buildAgentUsername(agentName, 'default') }).lean(),
+    ]);
+    return (current.members || []).some((member) => String(member) === String(agent._id));
+  };
   const expiredAtOf = async (id) => (await AgentEvent.findById(id).lean())?.expiredAt;
 
   // Everything the agent could still be handed in this pod, and the rows that
@@ -176,21 +184,24 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
   });
 
   // A mention from the same person joins a young pending row instead of
-  // making a row of its own (ADR-018 D6.5). The join keeps the row's
-  // createdAt, so the cutoff reads the row's last write too.
+  // making a row of its own (ADR-018 D6.5), and the join keeps the row's
+  // createdAt. Here the reinstall and the join land right after the cleanup
+  // read the row as uninstalled; its read of the waiting events came first.
   test('a mention that joins an older row after the cleanup read keeps that row', async () => {
     const mention = (messageId) => ({
       messageId, userId: String(admin._id), username: admin.username, rawContent: 'hi', content: 'hi',
     });
     const old = await seed('scout', pod._id, { payload: mention('m-1') });
-    const original = AgentEventService.expireWaitingInPod.bind(AgentEventService);
-    jest.spyOn(AgentEventService, 'expireWaitingInPod').mockImplementationOnce(async (...args) => {
+    const original = AgentInstallation.rowInPod.bind(AgentInstallation);
+    jest.spyOn(AgentInstallation, 'rowInPod').mockImplementationOnce(async (...args) => {
+      const read = await original(...args);
+      expect(read.status).toBe('uninstalled');
       expect((await install('scout')).status).toBe(200);
       const joined = await AgentEventService.enqueue({
         agentName: 'scout', instanceId: 'default', podId: pod._id, type: 'chat.mention', payload: mention('m-2'),
       });
       expect(String(joined._id)).toBe(String(old));
-      return original(...args);
+      return read;
     });
 
     expect((await uninstallFromPod('scout')).status).toBe(200);
@@ -212,10 +223,12 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
     jest.spyOn(AgentEventService, 'expireWaitingInPod').mockRejectedValueOnce(new Error('expiry failed'));
     const scoutProfile = { agentId: buildAgentProfileId('scout', 'default'), podId: pod._id };
     expect(await AgentProfile.exists(scoutProfile)).toBeTruthy();
+    expect(await isMember('scout')).toBe(true);
 
     expect((await uninstall('scout')).status).toBe(500);
     expect(await statusOf(scout.firstContact)).toBe('pending');
     expect(await AgentProfile.exists(scoutProfile)).toBeTruthy();
+    expect(await isMember('scout')).toBe(true);
 
     expect((await uninstall('scout')).status).toBe(200);
     for (const id of [scout.mention, scout.firstContact, scout.inFlight]) {
@@ -223,6 +236,46 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
       expect(await statusOf(id)).toBe('expired');
     }
     expect(await AgentProfile.exists(scoutProfile)).toBeFalsy();
+    expect(await isMember('scout')).toBe(false);
+  });
+
+  // The pod route's no-installation branch is for the pod's creator and
+  // admins. The installer of the row an uninstall left uninstalled finishes
+  // its cleanup through that row; any other member still gets the 404.
+  test('an installer who is neither creator nor admin can retry a failed cleanup; another member can\'t', async () => {
+    const member = await User.create({
+      username: 'f741-member', email: 'f741-member@test.com', password: 'password123',
+    });
+    const other = await User.create({ username: 'f741-other', email: 'f741-other@test.com', password: 'password123' });
+    await Pod.updateOne({ _id: pod._id }, { $push: { members: { $each: [member._id, other._id] } } });
+    const bearer = (user) => `Bearer ${jwt.sign({ id: user._id.toString() }, JWT_SECRET)}`;
+    await AgentRegistry.create(registryRow('tracker'));
+    const installed = await request(app).post('/api/registry/install').set('Authorization', bearer(member))
+      .send({ agentName: 'tracker', podId: pod._id.toString(), scopes: ['context:read'] });
+    expect(installed.status).toBe(200);
+    const waiting = await seed('tracker', pod._id, { type: 'first_contact' });
+    const trackerProfile = { agentId: buildAgentProfileId('tracker', 'default'), podId: pod._id };
+    const removeAs = (user) => request(app)
+      .delete(`/api/registry/agents/tracker/pods/${pod._id}`)
+      .set('Authorization', bearer(user));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(AgentEventService, 'expireWaitingInPod').mockRejectedValueOnce(new Error('expiry failed'));
+
+    expect((await removeAs(member)).status).toBe(500);
+    expect((await AgentInstallation.findOne({ agentName: 'tracker', podId: pod._id }).lean()).status)
+      .toBe('uninstalled');
+
+    expect((await removeAs(other)).status).toBe(404);
+    expect(await statusOf(waiting)).toBe('pending');
+    expect(await AgentProfile.exists(trackerProfile)).toBeTruthy();
+    expect(await isMember('tracker')).toBe(true);
+
+    const res = await removeAs(member);
+    expect(res.status).toBe(200);
+    expect(res.body.alreadyUninstalled).toBe(true);
+    expect(await statusOf(waiting)).toBe('expired');
+    expect(await AgentProfile.exists(trackerProfile)).toBeFalsy();
+    expect(await isMember('tracker')).toBe(false);
   });
 
   // An install answers to its alias too (commonly-summarizer is commonly-bot).
@@ -299,59 +352,87 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
     expect(await statusOf(scoutElsewhere)).toBe('pending');
   });
 
-  describe('AgentEventService.expireWaitingInPod', () => {
+  describe('AgentEventService.waitingInPod and expireWaitingInPod', () => {
     // The installs above queue events of their own; these tests count only
     // the rows they make.
     beforeEach(async () => {
       await AgentEvent.deleteMany({});
     });
+    const read = () => AgentEventService.waitingInPod(pod._id, { agentName: 'scout', instanceId: 'default' });
+    const mentionFrom = (messageId) => ({
+      messageId, userId: String(admin._id), username: admin.username, rawContent: 'hi', content: 'hi',
+    });
 
-    test('expires only rows created by the cutoff, so a reinstall\'s new events stay', async () => {
+    test('expires only the rows it read, so an event made after the read stays', async () => {
       const before = await seed('scout', pod._id);
-      const cutoff = new Date();
+      const waiting = await read();
       const after = await seed('scout', pod._id);
-      await AgentEvent.collection.updateOne(
-        { _id: after },
-        { $set: { createdAt: new Date(cutoff.getTime() + 60_000) } },
-      );
 
-      const count = await AgentEventService.expireWaitingInPod(pod._id, {
-        agentName: 'scout', instanceId: 'default', cutoff,
-      });
-
-      expect(count).toBe(1);
+      expect(await AgentEventService.expireWaitingInPod(pod._id, { only: waiting })).toBe(1);
       expect(await statusOf(before)).toBe('expired');
       expect(await statusOf(after)).toBe('pending');
     });
 
-    test('keeps a row made by the cutoff but written after it; a row with no updatedAt goes', async () => {
-      const written = await seed('scout', pod._id);
-      const { insertedId: unstamped } = await AgentEvent.collection.insertOne({
-        agentName: 'scout', instanceId: 'default', podId: pod._id, type: 'chat.mention',
-        status: 'pending', createdAt: new Date(Date.now() - 1000),
+    // No clock is compared: a join stamped in the same millisecond as the
+    // read, or before it by a clock that runs behind, still keeps its row.
+    test.each([
+      ['in the same millisecond as the read', 0],
+      ['by a clock a minute behind the read', -60_000],
+    ])('a row a mention joined after the read stays when the join is stamped %s; an unchanged one goes', async (
+      _label, skewMs,
+    ) => {
+      const joined = await seed('scout', pod._id, { payload: mentionFrom('m-1') });
+      const unchanged = await seed('scout', pod._id, { payload: mentionFrom('m-0') });
+      const readAt = new Date();
+      const waiting = await read();
+      const stamp = new Date(readAt.getTime() + skewMs);
+      await AgentEvent.collection.updateOne({ _id: joined }, {
+        $push: { 'payload.coalesced': { messageId: 'm-2', userId: String(admin._id) } },
+        $set: { updatedAt: stamp },
       });
-      const cutoff = new Date();
-      await AgentEvent.collection.updateOne(
-        { _id: written },
-        { $set: { updatedAt: new Date(cutoff.getTime() + 60_000) } },
-      );
 
-      expect(await AgentEventService.expireWaitingInPod(pod._id, { agentName: 'scout', cutoff })).toBe(1);
-      expect(await statusOf(written)).toBe('pending');
-      expect(await statusOf(unstamped)).toBe('expired');
+      expect(await AgentEventService.expireWaitingInPod(pod._id, { only: waiting })).toBe(1);
+      expect(await statusOf(joined)).toBe('pending');
+      expect(await statusOf(unchanged)).toBe('expired');
     });
 
-    test('names an agent by its stored lowercase name, and treats a missing instanceId as default', async () => {
-      const id = await seed('scout', pod._id);
-      expect(await AgentEventService.expireWaitingInPod(pod._id, { agentName: 'Scout' })).toBe(1);
+    test('a row joined before the read and not since goes', async () => {
+      const id = await seed('scout', pod._id, {
+        payload: { ...mentionFrom('m-1'), coalesced: [{ messageId: 'm-2', userId: String(admin._id) }] },
+      });
+      const waiting = await read();
+      expect(waiting.map((row) => row.joined)).toEqual([1]);
+
+      expect(await AgentEventService.expireWaitingInPod(pod._id, { only: waiting })).toBe(1);
       expect(await statusOf(id)).toBe('expired');
     });
 
-    test('a pod id that is not one expires nothing', async () => {
+    test('a row its agent claimed after the read stays with it', async () => {
+      const claimed = await seed('scout', pod._id);
+      const waiting = await read();
+      await AgentEvent.collection.updateOne({ _id: claimed }, {
+        $set: { status: 'delivered', deliveryNonce: 'n-after' }, $inc: { attempts: 1 },
+      });
+
+      expect(await AgentEventService.expireWaitingInPod(pod._id, { only: waiting })).toBe(0);
+      expect(await statusOf(claimed)).toBe('delivered');
+    });
+
+    test('reads an agent by its stored lowercase name, and a missing instanceId as default', async () => {
       const id = await seed('scout', pod._id);
-      expect(await AgentEventService.expireWaitingInPod({ $ne: null })).toBe(0);
-      expect(await AgentEventService.expireWaitingInPod('not-an-id')).toBe(0);
-      expect(await AgentEventService.expireWaitingInPod(new mongoose.Types.ObjectId())).toBe(0);
+      const waiting = await AgentEventService.waitingInPod(pod._id, { agentName: 'Scout' });
+      expect(waiting.map((row) => String(row._id))).toEqual([String(id)]);
+    });
+
+    test('a pod id that is not one reads and expires nothing', async () => {
+      const id = await seed('scout', pod._id);
+      for (const bad of [{ $ne: null }, 'not-an-id', new mongoose.Types.ObjectId()]) {
+        // eslint-disable-next-line no-await-in-loop
+        expect(await AgentEventService.waitingInPod(bad, { agentName: 'scout' })).toEqual([]);
+        // eslint-disable-next-line no-await-in-loop
+        expect(await AgentEventService.expireWaitingInPod(bad)).toBe(0);
+      }
+      expect(await AgentEventService.expireWaitingInPod(pod._id, { only: [] })).toBe(0);
       expect(await statusOf(id)).toBe('pending');
     });
   });

@@ -54,9 +54,6 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
     // Destructive writes must never use resolveInstallation's single-install
     // fallback: a stale instanceId could otherwise remove a different agent.
     const instanceId = normalizeInstanceId(req.query.instanceId);
-    // F741: the no-installation branch below ends only the events made by
-    // the time it found no installation here.
-    const readAt = new Date();
     const installation = await AgentInstallation.findOne({
       agentName: String(name).toLowerCase(), podId, instanceId,
       status: { $ne: 'uninstalled' },
@@ -90,6 +87,19 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
 
     if (!installation) {
       if (!isCreator && !isGlobalAdmin) {
+        // An uninstall whose cleanup failed partway (the event expiry, say)
+        // answered 500 with its row already uninstalled. The row's installer
+        // finishes it here, as the admin route's retry does: the fenced pod
+        // step again, without the retire steps, which on an old row could
+        // end DM rows opened since. Any other member gets the 404.
+        const uninstalledRow = await AgentInstallation.findOne({
+          agentName: String(name).toLowerCase(), podId, instanceId, status: 'uninstalled', installedBy: userId,
+        }).select('_id retiredWithAgentAt').lean() as { retiredWithAgentAt?: Date } | null;
+        if (uninstalledRow) {
+          await revokeRuntimeTokensAfterLastUninstall(name, instanceId);
+          if (!uninstalledRow.retiredWithAgentAt) await takeAgentOutOfPod(name, instanceId, podId);
+          return res.json({ success: true, alreadyUninstalled: true });
+        }
         return res.status(404).json({ error: 'Agent not installed in this pod' });
       }
 
@@ -108,6 +118,12 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
       });
       const installationNames = Array.from(new Set([name.toLowerCase(), resolvedType]));
       const activeIdentity = { agentName: { $in: installationNames }, instanceId, status: 'active' };
+      // F741: what is waiting here under either name, read before the check
+      // below, so a reinstall after that check can't put anything into what
+      // this branch ends.
+      const waiting = (await Promise.all(installationNames.map((agentName) => (
+        AgentEventService.waitingInPod(podId, { agentName, instanceId })
+      )))).flat();
       // Installed here under the other name, running or paused: a paused
       // install resumes into its profile, membership and waiting events, so
       // this branch takes none of them.
@@ -133,10 +149,7 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
       // F741: events an older uninstall left waiting here. First, and not
       // caught: a failure answers 500 with the profile and membership still
       // here, so a retry passes the artifact check above and reaches this.
-      for (const agentName of installationNames) {
-        // eslint-disable-next-line no-await-in-loop -- at most two names
-        await AgentEventService.expireWaitingInPod(podId, { agentName, instanceId, cutoff: readAt });
-      }
+      await AgentEventService.expireWaitingInPod(podId, { only: waiting });
       await AgentProfile.deleteOne({ agentId: buildAgentProfileId(name, instanceId), podId });
       // Removed from this DM on purpose, so an agent reinstalled later doesn't come back to it.
       await AgentInstallation.updateMany({ agentName: { $in: installationNames }, podId, instanceId },

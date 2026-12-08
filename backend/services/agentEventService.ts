@@ -665,6 +665,25 @@ const signalAgentTyping = async (event: EventDoc): Promise<void> => {
 
 type LaneHold = { release: () => void; superseded: boolean };
 
+// F741: the statuses a row still waits in (see expireWaitingInPod).
+const WAITING_STATUSES = ['pending', 'delivered'];
+
+// F741: a waiting row as an uninstall's cleanup read it, before it read the
+// install row (AgentEventService.waitingInPod).
+export interface WaitingEvent {
+  _id: unknown;
+  status: string;
+  deliveryNonce: string | null;
+  joined: number;
+}
+
+// Same guard as list(): only a real id reaches the query.
+const podObjectId = (podId: unknown): Types.ObjectId | null => {
+  const podKey = podId instanceof Types.ObjectId || typeof podId === 'string' ? String(podId) : '';
+  if (!Types.ObjectId.isValid(podKey) || !/^[0-9a-f]{24}$/i.test(podKey)) return null;
+  return new Types.ObjectId(podKey);
+};
+
 class AgentEventService {
   private static inProcessDraining = false;
   private static inProcessWork = new Set<Promise<unknown>>();
@@ -1258,45 +1277,87 @@ class AgentEventService {
   }
 
   /**
+   * F741. What `expireWaitingInPod` can end for one agent in one pod, read
+   * before an uninstall's cleanup reads the install row: each waiting row
+   * with what a later write would change, its status, its delivery nonce
+   * (a claim mints one) and how many messages have joined it (a join only
+   * ever pushes one on). The cleanup passes it back as `only`.
+   */
+  static async waitingInPod(
+    podId: unknown,
+    { agentName, instanceId }: { agentName: string; instanceId?: string },
+  ): Promise<WaitingEvent[]> {
+    const pod = podObjectId(podId);
+    if (!pod) return [];
+    const rows = await AgentEvent.find({
+      podId: pod,
+      status: { $in: WAITING_STATUSES },
+      agentName: String(agentName).toLowerCase(),
+      instanceId: String(instanceId || 'default'),
+    }).select('_id status deliveryNonce payload.coalesced').lean() as EventDoc[];
+    return rows.map((row) => {
+      const joined = row.payload?.coalesced;
+      return {
+        _id: row._id,
+        status: String(row.status),
+        deliveryNonce: row.deliveryNonce ?? null,
+        joined: Array.isArray(joined) ? joined.length : 0,
+      };
+    });
+  }
+
+  /**
    * F741. Ends the events still waiting in one pod when nothing is left there
-   * to answer them: an agent uninstalled from it (pass `agentName`, and the
-   * `instanceId`, default 'default'), or the pod deleted (pass neither, and
-   * every agent's rows go). A poll lists only the pods its agent is installed
-   * in, so these rows would otherwise sit: pending until the week-long GC, and
-   * a first_contact for good.
+   * to answer them: an agent uninstalled from it, or the pod deleted. A poll
+   * lists only the pods its agent is installed in, so these rows would
+   * otherwise sit: pending until the week-long GC, and a first_contact for
+   * good.
    *
    * Waiting means pending (wake or digest) or delivered and not yet acked;
    * a `folding` digest row belongs to the fold that is deleting it. Rows are
    * marked 'expired', not deleted, as the GC does (F381), so they stay on
-   * record. `cutoff` limits it to rows created and last written by then: an
-   * uninstall passes the moment it read the row, so a reinstall that lands
-   * after that keeps the events it brings, and keeps an older row a new
-   * mention joined since or its agent claimed since. A join pushes onto the
-   * row and keeps its createdAt, so createdAt alone would expire the new
-   * mention with it; the join's write moves updatedAt (the schema's
-   * timestamps). Each row is tested and written in one step, so a join that
-   * lands first is seen, and a join that lands after finds the row no longer
-   * pending and makes a row of its own. Returns how many rows it expired.
+   * record.
+   *
+   * An uninstall passes `only`, what `waitingInPod` read before the cleanup
+   * read the install row, and a row goes only if nothing has written it
+   * since: same status, same delivery nonce, no message joined. So a
+   * reinstall that lands after that read keeps the rows it makes and any
+   * older row a new mention joins or its agent claims. Each row is tested and
+   * written in one step, with no clock compared: a join that lands first
+   * leaves the row with one more joined message, and a join that lands after
+   * finds it no longer pending and makes a row of its own. A pod delete
+   * passes nothing, and every agent's waiting rows there go. Returns how many
+   * rows it expired.
    */
   static async expireWaitingInPod(
     podId: unknown,
-    { agentName, instanceId, cutoff }: { agentName?: string; instanceId?: string; cutoff?: Date } = {},
+    { only }: { only?: WaitingEvent[] } = {},
   ): Promise<number> {
-    // Same guard as list(): only a real id reaches the query.
-    const podKey = podId instanceof Types.ObjectId || typeof podId === 'string' ? String(podId) : '';
-    if (!Types.ObjectId.isValid(podKey) || !/^[0-9a-f]{24}$/i.test(podKey)) return 0;
-    const result = await AgentEvent.updateMany({
-      podId: new Types.ObjectId(podKey),
-      status: { $in: ['pending', 'delivered'] },
-      ...(agentName ? {
-        agentName: String(agentName).toLowerCase(),
-        instanceId: String(instanceId || 'default'),
-      } : {}),
-      ...(cutoff instanceof Date ? {
-        createdAt: { $lte: cutoff },
-        $or: [{ updatedAt: { $lte: cutoff } }, { updatedAt: { $exists: false } }],
-      } : {}),
-    }, { $set: { status: 'expired', expiredAt: new Date() } }) as { modifiedCount?: number };
+    const pod = podObjectId(podId);
+    if (!pod) return 0;
+    const expire = { $set: { status: 'expired', expiredAt: new Date() } };
+    if (!only) {
+      const result = await AgentEvent.updateMany(
+        { podId: pod, status: { $in: WAITING_STATUSES } },
+        expire,
+      ) as { modifiedCount?: number };
+      return result?.modifiedCount || 0;
+    }
+    if (only.length === 0) return 0;
+    const result = await AgentEvent.bulkWrite(only.map((row) => ({
+      updateOne: {
+        filter: {
+          _id: row._id,
+          podId: pod,
+          status: row.status,
+          deliveryNonce: row.deliveryNonce,
+          // An array never shrinks here, so no entry at this index means
+          // nothing has joined since the read.
+          [`payload.coalesced.${row.joined}`]: { $exists: false },
+        },
+        update: expire,
+      },
+    })), { ordered: false }) as { modifiedCount?: number };
     return result?.modifiedCount || 0;
   }
 

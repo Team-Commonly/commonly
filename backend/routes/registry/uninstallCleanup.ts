@@ -5,15 +5,16 @@
  * collections with no transaction across them, so each step is fenced on its
  * own:
  *
- * - The row is read first. If it is installed again (active, or paused since),
- *   a reinstall came in, and nothing is taken out.
- * - The waiting events go if they were made, and last written, by the time
- *   the row was read. A reinstall after that read keeps the events it brings,
- *   and an older row a new mention joined since. This step goes first, and a
- *   failure stops the removal: the profile and membership stay, so a retry
- *   (the admin route's retry of an uninstalled row, or the pod route's
- *   no-installation branch) reaches it again. Nothing else expires a
- *   first_contact.
+ * - The agent's waiting events here are read first, then the row. If the row
+ *   is installed again (active, or paused since), a reinstall came in, and
+ *   nothing is taken out.
+ * - The waiting events go if nothing has written them since that first read.
+ *   A reinstall after it keeps the events it brings, and an older row a new
+ *   mention joined or its agent claimed. This step goes before the profile
+ *   and membership, and a failure stops the removal: both stay, so a retry
+ *   (the admin route's retry of an uninstalled row, or the pod route, by the
+ *   row's installer or the pod's creator or an admin) reaches it again.
+ *   Nothing else expires a first_contact.
  * - The profile goes unless the same row wrote it at a newer generation. A
  *   reinstall moves the row's generation and stamps the row's id and the new
  *   generation on the profile it writes, so a delete that lands after it
@@ -45,11 +46,13 @@ type InstallRow = { _id?: unknown; status?: string; installGeneration?: number }
 const isInstalled = (row: InstallRow): boolean => row?.status === 'active' || row?.status === 'paused';
 
 const takeAgentOutOfPod = async (agentName: string, instanceId: string, podId: unknown): Promise<void> => {
-  const readAt = new Date();
+  // F741: read before the row, so a reinstall after the row read can't put
+  // anything into what this cleanup ends.
+  const waiting = await AgentEventService.waitingInPod(podId, { agentName, instanceId });
   const row: InstallRow = await AgentInstallation.rowInPod(agentName, podId, instanceId);
   if (isInstalled(row)) return;
   // F741: nothing in this pod answers them now. Not caught: see the header.
-  await AgentEventService.expireWaitingInPod(podId, { agentName, instanceId, cutoff: readAt });
+  await AgentEventService.expireWaitingInPod(podId, { only: waiting });
   await AgentProfile.deleteOne({
     agentId: buildAgentProfileId(agentName, instanceId),
     podId,
