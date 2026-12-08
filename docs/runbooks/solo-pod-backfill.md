@@ -110,7 +110,13 @@ run reads the database's time and compares it with every time an earlier run
 wrote into the backup directory. If it isn't later, the clock went back, and
 the run refuses before it copies or deletes anything ("the database clock
 reads …"), naming the file that holds the later time. Wait until the clock
-is past that time, then run again. Every apply uses the same backup
+is past that time, then run again. A `.jsonl` file in the directory whose
+first line it can't read, or whose first line is whole but isn't a header,
+also stops the run before anything is copied or deleted, since it can't tell
+what time that file's run took the lock. Make it readable, or have someone
+look at it. A file that ends partway through its first line is a first write
+that failed (no row went on its account), and an older script's file names
+no time: neither stops a run. Every apply uses the same backup
 directory, in later rounds (step 3) too, so this check sees every earlier
 run. A new directory would get past the check, but the restore reads every
 file of a pod together, so it would bring back the misordering the check
@@ -274,7 +280,8 @@ Each pod logs one line:
 
 A fresh dry run should show no solo pods for these deletions. A pod can become
 solo later, for example when another person's messages expire. Another round of
-the same two steps handles it, with a new plan and the same backup directory.
+the same two steps handles it, with a new plan (under a new name: `--out`
+won't write over `plan.json`) and the same backup directory.
 
 Record the instance, the deployed SHA, the dry-run counts, each apply's report
 line (with its `backups` count) and its exit status in the ops record. Leave

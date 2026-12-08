@@ -428,20 +428,26 @@ const readJson = (path: string) => JSON.parse(fs.readFileSync(path, 'utf8'));
 const isRunTime = (at: unknown): at is string => typeof at === 'string' && !Number.isNaN(Date.parse(at));
 
 /**
- * A backup file's first line, or null when the file has none to read: a
- * first write that failed and couldn't be removed holds a torn line, and no
- * row went on its account.
+ * A backup file's first line, or null when the file holds no run to order:
+ * it ends before its first newline (a first write that failed and couldn't
+ * be removed: no row went on its account), or its first line is something
+ * other than a backup's. Anything else throws, so the clock check fails
+ * closed: a file it can't open or read, a first line too long for any
+ * header, or a whole first line that doesn't parse (a torn write leaves a
+ * prefix of the header, never a full line of something else).
  */
 const backupHeader = (path: string, head: Buffer): Record<string, unknown> | null => {
   const fd = fs.openSync(path, 'r');
   try {
     const read = fs.readSync(fd, head, 0, head.length, 0);
     const end = head.subarray(0, read).indexOf(0x0a);
-    if (end < 0) return null;
-    const header = EJSON.parse(head.subarray(0, end).toString('utf8')) as Record<string, unknown>;
-    return header?.kind === BACKUP_KIND ? header : null;
-  } catch {
-    return null;
+    if (end < 0) {
+      if (read < head.length) return null;
+      throw new Error('its first line is longer than any header');
+    }
+    const header = EJSON.parse(head.subarray(0, end).toString('utf8')) as unknown;
+    if (!header || typeof header !== 'object') return null;
+    return (header as Record<string, unknown>).kind === BACKUP_KIND ? header as Record<string, unknown> : null;
   } finally {
     fs.closeSync(fd);
   }
@@ -459,10 +465,30 @@ export const clockRefusal = (backupDir: string, runStartedAt: string): string | 
   let latestFile = '';
   // A header is one short line; one buffer serves every file.
   const head = Buffer.alloc(64 * 1024);
-  for (const name of fs.readdirSync(backupDir)) {
+  let names: string[];
+  try {
+    names = fs.readdirSync(backupDir);
+  } catch (error) {
+    return `the backup directory can't be listed (${(error as Error).message}), so this run can't tell whether `
+      + 'the database clock went back. Make it readable, then run this again';
+  }
+  for (const name of names) {
     if (!name.endsWith('.jsonl')) continue;
-    const at = backupHeader(`${backupDir}/${name}`, head)?.runStartedAt;
-    if (isRunTime(at) && (latest === null || Date.parse(at) > Date.parse(latest))) {
+    let header: Record<string, unknown> | null;
+    try {
+      header = backupHeader(`${backupDir}/${name}`, head);
+    } catch (error) {
+      return `the first line of ${name} can't be read (${(error as Error).message}), so this run can't tell `
+        + 'whether the database clock went back. Make it readable, or have someone look at it, then run this again';
+    }
+    const at = header?.runStartedAt;
+    // An older script's file names no run time; the runbook settles those by hand.
+    if (at === undefined || at === null) continue;
+    if (!isRunTime(at)) {
+      return `the first line of ${name} names a run time that isn't one, so this run can't tell whether the `
+        + 'database clock went back. Have someone look at it, then run this again';
+    }
+    if (latest === null || Date.parse(at) > Date.parse(latest)) {
       latest = at;
       latestFile = name;
     }
@@ -606,8 +632,8 @@ const withApplyLock = async <T>(run: (startedAt: string) => Promise<T>): Promise
   // run can't finish, since a batch is on disk before its rows go. Don't add a
   // listener that lets the run continue. A drop the client never sees (its
   // network path lost silently) leaves the run going without the lock until
-  // its unlock fails, which is why the runbook has an operator check that no
-  // runner is still going before starting another.
+  // its unlock fails or hangs, which is why the runbook has an operator check
+  // that no runner is still going before starting another.
   const client = await requirePgPool().connect();
   let locked = false;
   try {

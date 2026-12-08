@@ -655,8 +655,9 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       // An earlier run took the lock an hour after this database's clock reads now.
       const ahead = new Date(Date.now() + 60 * 60 * 1000).toISOString();
       earlierRunFile(backupDir, workspace, ada, ahead);
-      await expect(runBackfill({ apply: true, planPath, backupDir }))
-        .rejects.toThrow(new RegExp(`the database clock reads .*, not later than ${ahead.replace(/\./g, '\\.')}`));
+      const refused = await runBackfill({ apply: true, planPath, backupDir }).catch((error) => error);
+      expect(refused.message).toMatch(/^refusing to apply: the database clock reads /);
+      expect(refused.message).toContain(`, not later than ${ahead}, when the run that wrote `);
       expect(await exists(workspace)).toBe(true);
       expect(fs.readdirSync(backupDir)).toHaveLength(1);
       // It let go of the lock.
@@ -687,6 +688,65 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       jest.spyOn(console, 'log').mockImplementation(() => {});
       expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ deleted: 1 });
       expect(await exists(workspace)).toBe(false);
+    });
+
+    test.each([
+      ['opened', 'openSync'],
+      ['read', 'readSync'],
+    ])('a backup file whose first line can\'t be %s stops the apply before it copies or deletes anything', async (
+      _what, call,
+    ) => {
+      const { planPath, backupDir, workspace, ada } = await ready();
+      const name = `${workspace._id}-1-0000eeee.jsonl`;
+      earlierRunFile(backupDir, workspace, ada, new Date(Date.now() - 60 * 60 * 1000).toISOString(), name);
+      const realOpen = fs.openSync;
+      const realRead = fs.readSync;
+      let plantedFd = null;
+      const eio = () => Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
+      jest.spyOn(fs, 'openSync').mockImplementation((file, ...rest) => {
+        if (call === 'openSync' && String(file).endsWith(name)) throw eio();
+        const fd = realOpen(file, ...rest);
+        if (String(file).endsWith(name)) plantedFd = fd;
+        return fd;
+      });
+      jest.spyOn(fs, 'readSync').mockImplementation((fd, ...rest) => {
+        if (fd === plantedFd) throw eio();
+        return realRead(fd, ...rest);
+      });
+      const refused = await runBackfill({ apply: true, planPath, backupDir }).catch((error) => error);
+      expect(refused.message).toContain(`refusing to apply: the first line of ${name} can't be read (EIO`);
+      jest.restoreAllMocks();
+      expect(await exists(workspace)).toBe(true);
+      expect(fs.readdirSync(backupDir)).toEqual([name]);
+    });
+
+    test.each([
+      ['a whole first line that isn\'t a header', 'not a header\n{"part":"Pod","rows":[]}\n',
+        /the first line of .* can't be read/],
+      ['a run time that isn\'t one', `${JSON.stringify({
+        kind: 'solo-pod-backfill-backup', podId: 'x', personId: 'y', runStartedAt: 'yesterday', takenAt: 'x',
+      })}\n`, /names a run time that isn't one/],
+      ['a first line longer than any header', `${'x'.repeat(70 * 1024)}\n`, /longer than any header/],
+    ])('%s stops the apply before it copies or deletes anything', async (_what, text, refusal) => {
+      const { planPath, backupDir, workspace } = await ready();
+      fs.writeFileSync(path.join(backupDir, `${workspace._id}-1-0000ffff.jsonl`), text, { mode: 0o600 });
+      await expect(runBackfill({ apply: true, planPath, backupDir })).rejects.toThrow(refusal);
+      expect(await exists(workspace)).toBe(true);
+      expect(fs.readdirSync(backupDir)).toHaveLength(1);
+    });
+
+    test('a backup directory that can\'t be listed stops the apply before it copies or deletes anything', async () => {
+      const { planPath, backupDir, workspace } = await ready();
+      const realList = fs.readdirSync;
+      jest.spyOn(fs, 'readdirSync').mockImplementation((dir, ...rest) => {
+        if (String(dir) === backupDir) throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
+        return realList(dir, ...rest);
+      });
+      await expect(runBackfill({ apply: true, planPath, backupDir }))
+        .rejects.toThrow(/refusing to apply: the backup directory can't be listed \(EIO/);
+      jest.restoreAllMocks();
+      expect(await exists(workspace)).toBe(true);
+      expect(fs.readdirSync(backupDir)).toEqual([]);
     });
 
     test('the run\'s time has to be later than every recorded one, not equal to it', async () => {
