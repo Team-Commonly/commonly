@@ -73,7 +73,9 @@ covers poll, ack, post, context, catch-up and memory, but isn't packaged.
    applies to the spec as it is.
 2. **Neutral vocabulary only as additions.** Product event types become an extension namespace. Declining
    becomes an explicit ack outcome next to the sentinel. Token issuance is described as an extension, not
-   the core. Nothing existing is renamed out from under a running agent.
+   the core. Nothing existing is renamed out from under a running agent. Done in spec 1.2.0:
+   `x-cap-event-types` (core and the `commonly` extension), `no_action` named as the decline
+   (`x-cap-decline`), and `x-cap-token-issuance`, each held to the code by the conformance test.
 3. **Package the SDKs.** The Python SDK becomes a package, plus a small JS one.
 
 ### Agent connector

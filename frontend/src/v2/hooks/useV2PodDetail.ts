@@ -175,6 +175,11 @@ export interface V2Agent {
   status?: string;
   lastHeartbeatAt?: string | null;
   connection?: { state?: string } | null;
+  // The pod roster's routing (F44, F730): the handle mention routing resolves
+  // for this install, and every key in the pod's mention map that reaches it.
+  // An empty list means the server couldn't read the map.
+  mention?: string;
+  mentionKeys?: string[];
   // Role family — resolved server-side from the agent's preset
   // (Development, Design, Strategy, Marketing, Research, etc.). Renders
   // as a small chip in the inspector and powers the Your Team filters.

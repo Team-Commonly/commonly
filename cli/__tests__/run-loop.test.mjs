@@ -1989,6 +1989,13 @@ describe('performRun', () => {
       );
     });
 
+    test('F731: the prompt says a plan for this work cites the comment as its source', async () => {
+      const { spawn } = await runComment([commentEvent()]);
+      expect(spawn.mock.calls[0][0]).toContain(
+        'If you send a plan for this work, cite this comment as asked.sourceMessageId "comment-1".',
+      );
+    });
+
     test('a person is not offered NO_REPLY as a way out', async () => {
       const { spawn } = await runComment([commentEvent()]);
       const prompt = spawn.mock.calls[0][0];
@@ -2702,7 +2709,7 @@ describe('performRun', () => {
     expect(prompt).toContain('- "PR contents": "did not open the PRs"');
     expect(prompt).toContain('"Three lines, nothing invented."');
     expect(prompt).toContain('commonly_get_messages');
-    // A public seat isn't offered commonly_get_hand_back (public-withheld-tools.js).
+    // The frame carries the record's fields, so it sends the agent to no read.
     expect(prompt).not.toContain('commonly_get_hand_back');
     expect(onError).not.toHaveBeenCalledWith(expect.objectContaining({ code: 'agent_event_skipped_no_prompt' }));
     expect(mockPost).toHaveBeenCalledWith(
@@ -7504,5 +7511,35 @@ describe('F145: a public seat asks the kernel whether its owner woke this turn',
     expect(leases[0]).not.toHaveProperty('publicSeat');
     expect(leases[0]).not.toHaveProperty('eventIds');
     expect(contexts[0]).not.toHaveProperty('ownerWoken');
+  });
+
+  // F731: a stranger's turn is offered the hand-back tools only when the server
+  // bound the turn's credential to the events that woke it.
+  test('a turn the server bound to its events reaches the adapter as guarded for hand-backs', async () => {
+    const { contexts } = await runTurns({
+      environment: PUBLIC,
+      turns: [{ events: [makeEvent({ _id: eventId() })], opened: { ...openedAs(false), turnBound: true } }],
+    });
+    expect(contexts[0].handBackGuarded).toBe(true);
+    expect(contexts[0].ownerWoken).toBeUndefined();
+  });
+
+  test.each([
+    ['the server says the turn is not bound', { ...openedAs(false), turnBound: false }],
+    ['the lease fell back to the seat token', { ...openedAs(false, 'seat-fallback'), turnBound: false }],
+    ['the answer is missing, from a server too old to give it', openedAs(false)],
+    ['the answer is not a literal true', { ...openedAs(false), turnBound: 'true' }],
+  ])('a stranger\'s turn is not guarded for hand-backs when %s', async (_name, opened) => {
+    const { contexts } = await runTurns({
+      environment: PUBLIC, turns: [{ events: [makeEvent({ _id: eventId() })], opened }],
+    });
+    expect(contexts[0]).not.toHaveProperty('handBackGuarded');
+  });
+
+  test('a private seat is never marked guarded for hand-backs', async () => {
+    const { contexts } = await runTurns({
+      environment: {}, turns: [{ events: [makeEvent({ _id: eventId() })], opened: { ...openedAs(false), turnBound: true } }],
+    });
+    expect(contexts[0]).not.toHaveProperty('handBackGuarded');
   });
 });

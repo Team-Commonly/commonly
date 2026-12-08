@@ -129,6 +129,11 @@ describe('podController', () => {
       installedBy: 'creator',
       instanceId: 'default',
     }));
+    // F730: the identity is labelled with the new pod in view.
+    expect(AgentIdentityService.getOrCreateAgentUser).toHaveBeenCalledWith(
+      'commonly-bot',
+      expect.objectContaining({ instanceId: 'default', podId: 'p1' }),
+    );
     expect(AgentProfile.updateOne).toHaveBeenCalled();
     expect(res.json).toHaveBeenCalledWith(savedPod);
   });

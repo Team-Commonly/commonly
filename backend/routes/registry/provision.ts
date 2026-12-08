@@ -208,6 +208,7 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
     const agentUser = await AgentIdentityService.getOrCreateAgentUser(name.toLowerCase(), {
       instanceId: normalizedInstanceId,
       displayName: installation.displayName,
+      podId,
     });
     await AgentIdentityService.ensureAgentInPod(agentUser, podId);
 

@@ -37,6 +37,21 @@ describe('auto-join into a pod holding an outsider-writable grant', () => {
     expect(AgentInstallation.install).not.toHaveBeenCalled();
   });
 
+  it('labels the identity with its source pod in view (F730)', async () => {
+    // A real ObjectId hex: the label resolver drops a pod id that is not one.
+    const sourcePod = '65a1b2c3d4e5f60718293a4c';
+    AgentInstallation.find.mockReturnValue(chain([{
+      agentName: 'native-agent', instanceId: 'default', displayName: 'Native', podId: sourcePod,
+      config: new Map([['runtime', { runtimeType: 'native' }]]),
+    }]));
+    await AgentAutoJoinService.runAutoJoinAgentOwnedPods();
+    const AgentIdentityService = require('../../../services/agentIdentityService');
+    expect(AgentIdentityService.getOrCreateAgentUser).toHaveBeenCalledWith(
+      'native-agent',
+      expect.objectContaining({ instanceId: 'default', displayName: 'Native', podId: sourcePod }),
+    );
+  });
+
   it('copies a native Map declaration into the new installation', async () => {
     AgentInstallation.find.mockReturnValue(chain([{
       agentName: 'native-agent', instanceId: 'default', podId: 'source-pod',

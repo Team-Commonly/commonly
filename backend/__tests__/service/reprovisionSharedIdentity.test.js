@@ -103,6 +103,16 @@ describe('reprovision of an in-process row and the seats its revoke reaches', ()
     expect(revokeRuntimeTokensForAgent).toHaveBeenCalled();
   });
 
+  it('labels the identity with the install\'s pod in view (F730)', async () => {
+    // A community agent on a non-default instance, so no reserved label is in play.
+    const installation = await seedAs('helper', 'laptop', { runtimeType: 'internal' });
+    await reprovisionInstallation({ installation, force: true });
+    expect(AgentIdentityService.getOrCreateAgentUser).toHaveBeenCalledWith(
+      'helper',
+      expect.objectContaining({ instanceId: 'laptop', podId: String(installation.podId) }),
+    );
+  });
+
   it('spares a wrapper seat that sits under the legacy alias name', async () => {
     const installation = await seedAs('commonly-bot', 'default', { runtimeType: 'internal' });
     await seedAs('commonly-summarizer', 'default', { runtimeType: 'claude-code', host: 'byo' });

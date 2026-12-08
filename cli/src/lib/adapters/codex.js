@@ -2624,6 +2624,7 @@ export default {
         readyFiles,
         publicSeat: sandbox?.trust === 'public',
         ownerWoken: ctx.ownerWoken,
+        handBackGuarded: ctx.handBackGuarded,
         commandResolution: { env: ctx.env || process.env, ...ctx._commandResolution },
       });
       if (mcp.unavailableMcp.length) throw publicMcpUnavailableError(mcp.unavailableMcp);

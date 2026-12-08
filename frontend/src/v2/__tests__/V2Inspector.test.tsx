@@ -766,4 +766,44 @@ describe('V2Inspector: where agents are working', () => {
       jest.useRealTimers();
     }
   });
+
+  // F712: with each peer's own shared paths, the owner reads one sentence per
+  // peer. When Kai drops, Pip's sentence keeps only paths still on screen, even
+  // if the server listed more for it.
+  it('with per-peer paths, each peer keeps its own sentence, narrowed to what is still shown', () => {
+    jest.useFakeTimers();
+    try {
+      const start = Date.parse('2026-12-06T10:00:00.000Z');
+      jest.setSystemTime(start);
+      const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
+      const withPip = { ...detail, agents: [...detail.agents, { agentName: 'pip', instanceId: 'default', displayName: 'Pip' }] };
+      const kai = { agentName: 'kai', instanceId: 'default', work: work({ receivedAt: at(0), paths: ['src/auth.ts'] }) };
+      const { rerender } = renderInspector({ detail: withPip as any, agentStates: [kai] });
+      act(() => { jest.advanceTimersByTime(19 * 60_000); });
+      const overlap = {
+        paths: ['src/auth.ts', 'src/login.ts'],
+        with: [
+          { agentName: 'kai', instanceId: 'default', paths: ['src/auth.ts'] },
+          // More than Pip's shown record holds: only src/login.ts is Pip's.
+          { agentName: 'pip', instanceId: 'default', paths: ['src/auth.ts', 'src/login.ts'] },
+        ],
+      };
+      rerender(inspectorElement({ detail: withPip as any, agentStates: [
+        { agentName: 'wren', instanceId: 'default', work: work({ receivedAt: at(19), viewerOwns: true, paths: ['src/auth.ts', 'src/login.ts'], overlap }) },
+        kai,
+        { agentName: 'pip', instanceId: 'default', work: work({ receivedAt: at(19), paths: ['src/login.ts'] }) },
+      ] }));
+      fireEvent.click(screen.getByRole('button', { name: 'Where Wren is working' }));
+      expect(screen.getByText('Wren and Kai both changed src/auth.ts.')).toBeInTheDocument();
+      expect(screen.getByText('Wren and Pip both changed src/login.ts.')).toBeInTheDocument();
+      expect(screen.queryByText(/some of the same files/)).not.toBeInTheDocument();
+
+      act(() => { jest.advanceTimersByTime(2 * 60_000); });
+      expect(screen.queryByRole('button', { name: 'Where Kai is working' })).not.toBeInTheDocument();
+      expect(screen.getByText('Wren and Pip both changed src/login.ts.')).toBeInTheDocument();
+      expect(screen.queryByText(/Kai both changed/)).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

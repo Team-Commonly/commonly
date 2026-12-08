@@ -7,6 +7,8 @@ export interface AgentWorkPeer {
   agentName: string;
   instanceId: string;
   ownerName?: string | null;
+  /** The shared paths this peer changed (F712). Absent from an older server. */
+  paths?: string[];
 }
 
 export interface AgentWorkRecord {
@@ -33,13 +35,20 @@ const readOverlap = (value: unknown): AgentWorkRecord['overlap'] => {
   if (!value || typeof value !== 'object') return null;
   const raw = value as { paths?: unknown; with?: unknown };
   const paths = strings(raw.paths);
+  const union = new Set(paths || []);
   const peers = Array.isArray(raw.with) ? raw.with.filter((peer): peer is AgentWorkPeer => (
     Boolean(peer) && typeof peer.agentName === 'string' && Boolean(peer.agentName)
-  )).map((peer) => ({
-    agentName: peer.agentName,
-    instanceId: text(peer.instanceId) || 'default',
-    ownerName: text(peer.ownerName),
-  })) : [];
+  )).map((peer) => {
+    // A peer's own paths count only where they're shared ones, so a mark never
+    // names a peer for a path the overlap doesn't hold.
+    const own = strings(peer.paths)?.filter((path) => union.has(path));
+    return {
+      agentName: peer.agentName,
+      instanceId: text(peer.instanceId) || 'default',
+      ownerName: text(peer.ownerName),
+      ...(own?.length ? { paths: own } : {}),
+    };
+  }) : [];
   return paths?.length && peers.length ? { paths, with: peers } : null;
 };
 

@@ -1679,9 +1679,11 @@ class AgentMessageService {
       return { success: true, skipped: true, reason: 'silent_or_empty' };
     }
 
+    // F730: the pod it posts into counts for a new identity's label.
     const agentUser: AgentUserDoc = await AgentIdentityService.getOrCreateAgentUser(agentName, {
       instanceId,
       displayName,
+      podId,
     });
     const pod = await AgentIdentityService.ensureAgentInPod(agentUser, podId);
     if (!pod) {

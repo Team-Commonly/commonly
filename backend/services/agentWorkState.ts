@@ -375,14 +375,18 @@ export const attachWorkRecords = async ({ pod, podId, callerId, candidates }: {
       .catch(() => ({ owned: false }));
     const ownerName = ownerNames.get(ownerIds[index]) || null;
     const shared = new Set<string>();
-    const others: Array<{ agentName: string; instanceId: string; ownerName: string | null }> = [];
+    // Each peer carries the paths it shares with this agent (F712), so with
+    // two or more peers the shell can say which one changed which path.
+    // `overlap.paths` stays their union.
+    const others: Array<{ agentName: string; instanceId: string; ownerName: string | null; paths: string[] }> = [];
     shown.forEach((other, otherIndex) => {
       if (otherIndex === index || !entry.record.repo || other.record.repo !== entry.record.repo) return;
       const theirs = new Set(other.record.paths || []);
       const common = (entry.record.paths || []).filter((path) => theirs.has(path));
       if (!common.length) return;
       common.forEach((path) => shared.add(path));
-      others.push({ ...identityOf(other), ownerName: ownerNames.get(ownerIds[otherIndex]) || null });
+      // `common` keeps this record's order, which the normalizer sorted.
+      others.push({ ...identityOf(other), ownerName: ownerNames.get(ownerIds[otherIndex]) || null, paths: common });
     });
     entry.row.work = {
       ...entry.record,
