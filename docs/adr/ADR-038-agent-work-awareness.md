@@ -106,17 +106,22 @@ contain it. So:
    uncommitted paths. `-z` keeps odd file names intact.
 2. `config --local --no-includes --get remote.origin.url`. This was the first argv outside the
    five-subcommand allowlist. Item 4 is another.
-3. `diff --name-only -z <base>...HEAD`. This returns the paths committed on the branch but not yet
-   merged, using local refs only. `<base>` is `refs/remotes/origin/HEAD`, else `origin/main`, else
+3. `diff --name-only --no-renames -z <base>...HEAD`. This returns the paths committed on the branch
+   but not yet merged, using local refs only. `--no-renames` (added 2026-12-08) lists both sides of
+   a committed rename, as the status read lists both sides of an uncommitted one. `<base>` is `refs/remotes/origin/HEAD`, else `origin/main`, else
    `origin/master`. A base whose ref is missing (`ok: false`) means "try the next base", never
    "no repo", because "no repo" clears the record. With none of them, only uncommitted paths are
    sent.
 4. `merge-base --is-ancestor <head> <base>`, against the base the diff ran against (added
    2026-12-08). It asks whether the head is already merged into that base, which the diff can't
    say: a merged head's diff is empty whatever the branch committed. Only a head that isn't
-   merged sends `committedRead: true`, meaning the paths hold every committed change. With no
-   base, a merged head, an unborn branch, or a check git can't answer, it sends `false`, and the
-   rest of the report goes as before. It reads nothing the diff didn't, since the diff computes
+   merged sends `committedRead: true`. That means the paths hold every path the branch's unmerged
+   commits changed, both sides of a rename included, apart from the names §3 never sends, which a
+   reader of the list must not expect to find. With no base, a merged head, an unborn branch, or a
+   check git can't answer, it sends `false`, and the rest of the report goes as before. git answers
+   "not merged" with a silent exit 1, so an exit 1 that printed anything counts as no answer.
+   One limit: a commit that already reached the base while the branch carries newer unmerged
+   commits is no longer in the diff, though `committedRead` is still true. It reads nothing the diff didn't, since the diff computes
    the same merge base. It's a fixed argv (`readIsAncestor`) that takes only a full commit id and
    a plain ref name, and it isn't a seat tool. A `branch` read runs neither the diff nor this, and
    sends no `committedRead`.

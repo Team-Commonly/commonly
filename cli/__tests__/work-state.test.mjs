@@ -318,13 +318,32 @@ describe('reading a workspace (outside a sandbox)', () => {
       expect(logged.calls().filter((call) => / diff /.test(call)).pop()).toMatch(/ origin\/main\.\.\./);
     });
 
-    test('a check git can\'t answer sends false, and the rest of the report still goes', async () => {
-      const wrap = (argv) => (argv.includes('merge-base') ? ['sh', '-c', 'exit 2'] : argv);
+    // git answers "not merged" with a silent exit 1. The same code with
+    // something on stderr is a failure (a wrapper that couldn't start git).
+    test.each([
+      ['exits 2', 'exit 2'],
+      ['exits 1 saying why', 'echo "sandbox-exec: cannot start" >&2; exit 1'],
+    ])('a check that %s sends false, and the rest of the report still goes', async (_label, script) => {
+      const wrap = (argv) => (argv.includes('merge-base') ? ['sh', '-c', script] : argv);
       const { work } = await read(workspace(), {
         confined: true, wrap, git: 'git', platform: 'darwin',
       });
       expect(work.paths).toEqual(ALL_PATHS);
       expect(work.committedRead).toBe(false);
+    });
+
+    // A claim may name either side of a rename, so both are listed, as status
+    // lists both sides of an uncommitted one.
+    test('a committed rename lists both sides', async () => {
+      const dir = workspace();
+      // Committed with the fixture's staged rename (old.ts to new.ts): after
+      // this, a.ts and old.ts are in no status entry, so only the committed
+      // diff can list them.
+      git(dir, 'mv', 'a.ts', 'moved.ts');
+      commit(dir, 'renames on the branch');
+      const { work } = await read(dir);
+      expect(work.paths).toEqual(expect.arrayContaining(['a.ts', 'moved.ts', 'old.ts', 'new.ts']));
+      expect(work.committedRead).toBe(true);
     });
 
     test('a branch read sends no committedRead and runs no check', async () => {
