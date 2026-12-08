@@ -37,6 +37,21 @@ interface Choice {
   toAgents: boolean;
 }
 
+/**
+ * Whether `next` only narrows the choice this row last read (its mode and its
+ * agents' switch): it widens nothing, and narrows the mode or turns the switch
+ * off. The server takes such a save on a pod that can't carry work, checked
+ * against what is stored at the version the save is fenced on, so withdrawing
+ * always works there. For a row whose stored choice is unknown, what it last
+ * read is the read after the lost save, at the version a retry is sent on.
+ */
+const narrowsRead = (pod: { mode: WorkMode; toAgents: boolean }, next: Choice): boolean => {
+  const was = WIDTH[pod.mode];
+  const told = pod.mode !== 'off' && pod.toAgents;
+  if (WIDTH[next.mode] > was || (next.toAgents && !told)) return false;
+  return WIDTH[next.mode] < was || (told && !next.toAgents);
+};
+
 const statusOf = (error: unknown): number | undefined => (error as { response?: { status?: number } })?.response?.status;
 const codeOf = (error: unknown): string | undefined => (error as { response?: { data?: { code?: string } } })?.response?.data?.code;
 const isMode = (value: unknown): value is WorkMode => MODES.includes(value as WorkMode);
@@ -209,6 +224,9 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
   // (a wider mode), or other agents in the pod (turning `toAgents` on). Null
   // when the save only narrows or turns something off, which never asks.
   const confirmFor = (pod: SharedPod, next: Choice): string | null => {
+    // A pod that can't carry work shows nobody anything, and the server takes
+    // only a save that narrows there, so a narrowing retry never asks.
+    if (!pod.eligible && narrowsRead(pod, next)) return null;
     // A row whose stored choice is unknown counts as Off: a reinstall resets
     // it, so anything but Off may be turning it on.
     const was: Choice = pod.uncertain ? { mode: 'off', toAgents: false } : pod;
@@ -286,8 +304,9 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
         setError(t('agentSettings.workSharing.changed', { pod: pod.podName }));
       } else if (status === 409 && code === 'work_sharing_pod_not_private') {
         // Refused before anything was stored. The pod stopped being private
-        // and invite-only: only Off is left, so a retry can't run into the
-        // same refusal.
+        // and invite-only: only Off and choices that narrow what is stored are
+        // left, which the server takes there, so a retry of one can't run into
+        // the same refusal.
         updateRows(requested, (rows) => rows.map((row) => (row.podId === pod.podId ? { ...row, eligible: false } : row)));
         setError(t('agentSettings.workSharing.refusedNotPrivate', { pod: pod.podName }));
       } else if (status === 404 && code === 'agent_not_in_pod') {
@@ -322,16 +341,19 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
   };
 
   // A mode keeps the agents' switch as it is, except Off, which turns it off.
-  // A row whose stored choice is unknown counts it as off.
-  const choose = (pod: SharedPod, mode: WorkMode) => save(pod, {
+  // A row whose stored choice is unknown counts it as off, so on such a row a
+  // mode choice is also how the switch is turned off again: a lost "agents
+  // off, keep files" is retried by choosing Files.
+  const choiceFor = (pod: SharedPod, mode: WorkMode): Choice => ({
     mode, toAgents: mode !== 'off' && !pod.uncertain && pod.toAgents,
   });
+  const choose = (pod: SharedPod, mode: WorkMode) => save(pod, choiceFor(pod, mode));
   const tellAgents = (pod: SharedPod, toAgents: boolean) => save(pod, { mode: pod.mode, toAgents });
   // A pod that can't carry work (it went public after the owner said yes)
-  // still takes anything that only narrows the stored choice: Off, a narrower
-  // mode, or the agents' switch turned off. The server accepts those and
-  // refuses the rest, so withdrawing always works.
-  const narrows = (pod: SharedPod, mode: WorkMode) => !pod.uncertain && WIDTH[mode] < WIDTH[pod.mode];
+  // still takes anything that only narrows what the row last read: Off, a
+  // narrower mode, or the agents' switch turned off, whether or not a lost
+  // save left the row unconfirmed. The server refuses the rest.
+  const narrows = (pod: SharedPod, mode: WorkMode) => narrowsRead(pod, choiceFor(pod, mode));
 
   // With no pods left (the last one refused the save as gone), the section
   // still shows while there's a line saying why.

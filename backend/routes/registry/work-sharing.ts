@@ -202,16 +202,20 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     // that has since gone public: Off, and any save that only narrows what is
     // stored (a narrower mode, or `toAgents` turned off) and widens nothing.
     // Anything else needs a pod that carries work. Checked against the consent
-    // the write is fenced on, and again on each retry, as widening is below.
+    // the write is fenced on, and again on each retry with the pod read again
+    // as well: the pod can be made public while this request waits, and a
+    // narrowing that another request already stored is an unchanged choice by
+    // the time this one retries.
     const narrowsOnly = (stored: { mode?: string; toAgents?: boolean } | undefined) => {
       const was = WIDTH[stored?.mode || 'off'] ?? 0;
       const told = toAgentsOf(stored);
       if (WIDTH[mode] > was || (toAgents && !told)) return false;
       return WIDTH[mode] < was || (told && !toAgents);
     };
-    const notPrivate = (stored: { mode?: string; toAgents?: boolean } | undefined) => (
-      mode !== 'off' && !podCarriesWork(pod) && !narrowsOnly(stored)
-    );
+    const notPrivate = (
+      stored: { mode?: string; toAgents?: boolean } | undefined,
+      podNow: Parameters<typeof podCarriesWork>[0] = pod,
+    ) => mode !== 'off' && !podCarriesWork(podNow) && !narrowsOnly(stored);
     const refusedNotPrivate = () => res.status(409).json({ code: 'work_sharing_pod_not_private' });
     if (notPrivate(installation.workSharing)) return refusedNotPrivate();
     // A save with no version can't be told apart from one sent before the
@@ -296,13 +300,20 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     let stoppedNotPrivate = false;
     for (let attempt = 0; attempt < 3 && !before; attempt += 1) {
       if (attempt) {
-        const again = await AgentInstallation.findOne(atGeneration)
-          .select('workSharing installGeneration workSharingRevision')
-          .lean() as (ConsentRow & { workSharing?: { mode?: string; grantId?: unknown; toAgents?: boolean } }) | null;
+        const [again, podAgain] = await Promise.all([
+          AgentInstallation.findOne(atGeneration)
+            .select('workSharing installGeneration workSharingRevision')
+            .lean() as Promise<(ConsentRow & {
+              workSharing?: { mode?: string; grantId?: unknown; toAgents?: boolean };
+            }) | null>,
+          Pod.findById(podId).select('type publicRead communityListed joinPolicy').lean() as
+            Promise<Parameters<typeof podCarriesWork>[0]>,
+        ]);
         if (!again) break;
         if (expectedVersion !== undefined && versionOf(again) !== expectedVersion) { movedTo = again; break; }
         if (widens(again.workSharing)) { movedTo = again; break; }
-        if (notPrivate(again.workSharing)) { stoppedNotPrivate = true; break; }
+        // A pod that is gone reads as not private, so only a narrowing goes on.
+        if (notPrivate(again.workSharing, podAgain)) { stoppedNotPrivate = true; break; }
         read = again.workSharing;
       }
       const standing = read?.grantId || null;

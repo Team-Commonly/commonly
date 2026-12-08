@@ -885,6 +885,54 @@ describe('where the agent is working, shared per pod', () => {
       expect(agentsSwitch(row)).toBeDisabled();
     });
 
+    // A lost withdrawal leaves the row unconfirmed. On a public pod the owner
+    // can still send it again, fenced on the version read, and nothing wider.
+    it('on a pod that went public, a lost "agents off, keep files" can be sent again', async () => {
+      const lobby = '/api/registry/agents/codex/work-sharing/pods/pod-2';
+      client.get.mockResolvedValue({ data: { pods: [{ ...PUBLIC_POD, mode: 'files', toAgents: true, version: '5.0' }] } });
+      client.put.mockRejectedValueOnce(new Error('Network Error'));
+      renderSharing();
+      const row = await rowFor('Lobby');
+      fireEvent.click(agentsSwitch(row));
+      await waitFor(() => expect(client.put).toHaveBeenCalledWith(lobby, {
+        mode: 'files', toAgents: false, instanceId: 'laptop', expectedVersion: '5.0',
+      }));
+      // Read again at the same version: unconfirmed, nothing shows as stored.
+      await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+      expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.unconfirmed', { pod: 'Lobby' }));
+      expect(choice(row, 'Branch and files')).not.toBeChecked();
+
+      // Files again (on an unconfirmed row a mode turns the switch off) and
+      // Branch narrow what was read; both stay open, and Off does too.
+      expect(choice(row, 'Branch and files')).not.toBeDisabled();
+      expect(choice(row, 'Branch only')).not.toBeDisabled();
+      expect(choice(row, 'Off')).not.toBeDisabled();
+      client.put.mockResolvedValueOnce({ data: { ...PUBLIC_POD, mode: 'files', toAgents: false, version: '5.1' } });
+      fireEvent.click(choice(row, 'Branch and files'));
+      await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(lobby, {
+        mode: 'files', toAgents: false, instanceId: 'laptop', expectedVersion: '5.0',
+      }));
+      // A narrowing on a pod that shows nobody anything doesn't ask.
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      await waitFor(() => expect(choice(row, 'Branch and files')).toBeChecked());
+      expect(agentsSwitch(row)).not.toBeChecked();
+      expect(agentsSwitch(row)).toBeDisabled();
+    });
+
+    it('on a pod that went public, an unconfirmed row offers nothing wider than what it read', async () => {
+      client.get.mockResolvedValue({ data: { pods: [{ ...PUBLIC_POD, mode: 'branch', toAgents: false, version: '6.0' }] } });
+      client.put.mockRejectedValueOnce(new Error('Network Error'));
+      renderSharing();
+      const row = await rowFor('Lobby');
+      fireEvent.click(choice(row, 'Off'));
+      await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+      expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.unconfirmed', { pod: 'Lobby' }));
+      // branch, agents off: nothing but Off narrows it.
+      expect(choice(row, 'Branch only')).toBeDisabled();
+      expect(choice(row, 'Branch and files')).toBeDisabled();
+      expect(choice(row, 'Off')).not.toBeDisabled();
+    });
+
     it('on a pod that went public, a narrower mode can be chosen and a wider one can\'t', async () => {
       client.get.mockResolvedValue({ data: { pods: [{ ...PUBLIC_POD, mode: 'files', toAgents: true, version: '4.0' }] } });
       client.put.mockResolvedValue({ data: { ...PUBLIC_POD, mode: 'branch', toAgents: true, version: '4.1' } });

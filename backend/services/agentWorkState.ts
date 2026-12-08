@@ -477,8 +477,16 @@ type CuePeer = {
   label: string; ownerName: string; branch: unknown; receivedAt: number;
   /** Null under `branch`: the server stores no paths then (§4), so there is nothing to count. */
   changedCount: number | null; changedTruncated: boolean;
-  /** Paths both changed, under `files` on both sides; null when paths can't be compared. */
+  /**
+   * The names that may be shown of the paths both changed, under `files` on
+   * both sides; null when paths can't be compared.
+   */
   overlap: string[] | null;
+  /**
+   * How many paths both changed, counted before any name was held back, so a
+   * shared path whose name can't go in a code span is still counted.
+   */
+  sharedCount: number;
   /**
    * Either report was cut (`pathsTruncated`), so a path both changed may be
    * missing from the comparison: an empty overlap can't say "none".
@@ -495,15 +503,18 @@ const cueLine = (peer: CuePeer, pathsShown: number): string => {
   }
   let line = parts.join(', ');
   if (!peer.overlap) return line;
-  if (!peer.overlap.length) {
+  if (!peer.sharedCount) {
     return `${line}; ${peer.overlapPartial ? 'no overlap in the reported paths' : 'none you changed'}`;
   }
-  line += `; ${peer.overlap.length} you changed too`;
+  line += `; ${peer.sharedCount} you changed too`;
+  // Every name held back for its backtick: counted, never named.
+  if (!peer.overlap.length) return `${line} (names not shown)`;
   const listed = peer.overlap.slice(0, pathsShown);
   // Every name cut: say so, rather than "3 you changed too, and 3 more".
   if (!listed.length) return `${line} (names left out to keep this short)`;
   line += `: ${listed.map((path) => `\`${path}\``).join(', ')}`;
-  if (peer.overlap.length > listed.length) line += `, and ${peer.overlap.length - listed.length} more`;
+  // The rest: cut for room, or held back for a backtick.
+  if (peer.sharedCount > listed.length) line += `, and ${peer.sharedCount - listed.length} more`;
   return line;
 };
 const cueFrame = (lines: string[], more: number): string => `${[
@@ -622,16 +633,26 @@ export const workCueFor = async ({
       resolveAgentDisplayLabel: (user: unknown, fallback: string) => string;
     };
     const ownerNames = await readOwnerNames(peers);
-    // The deciding rows once more, after every other read and right before the
-    // frame is written: a consent saved while the names were read is seen. The
-    // grant changes with every change of mode or `toAgents`, so the same grant
-    // is the same consent. The recipient's changed: no frame. A peer's: that
-    // peer is left out.
-    const lastRead = await decidingRows([mine, ...peers].map(({ installation }) => installation), [podKey]);
+    // The pod and the deciding rows once more, after every other read and
+    // right before the frame is written, so what changed while the names were
+    // read is seen: a consent saved (the grant changes with every change of
+    // mode or `toAgents`, so the same grant is the same consent), a bot
+    // removed from the pod, a consent giver who left, or the pod opened up.
+    // A member removal or a privacy change moves no grant, which is why the
+    // pod is read again too. The pod or the recipient fails: no frame. A peer
+    // fails: that peer is left out.
+    const [podLast, lastRead] = await Promise.all([
+      Pod.findById(podKey).select('type publicRead communityListed joinPolicy members')
+        .lean() as Promise<(PodPrivacy & { members?: unknown[] }) | null>,
+      decidingRows([mine, ...peers].map(({ installation }) => installation), [podKey]),
+    ]);
+    if (!podLast || !podCarriesWork(podLast)) return '';
+    const membersLast = new Set((podLast.members || []).map(memberIdOf));
     const unchanged = (entry: ShownWork<WorkCandidate>): boolean => {
-      const now = lastRead.get(decidingKey(entry.installation, podKey))?.workSharing;
+      const now = lastRead.get(decidingKey(entry.installation, podKey))?.workSharing as ConsentShape | undefined;
       return Boolean(now?.grantId) && String(now!.grantId) === String(entry.standing.grantId)
-        && sharesWork(now!.mode) && (now as ConsentShape).toAgents === true;
+        && now!.toAgents === true && consentStands(now, podLast)
+        && membersLast.has(String(entry.bot?._id || ''));
     };
     if (!unchanged(mine)) return '';
     const told = peers.filter(unchanged);
@@ -645,10 +666,13 @@ export const workCueFor = async ({
       changedCount: entry.record.paths ? entry.record.paths.length : null,
       changedTruncated: Boolean(entry.record.pathsTruncated),
       // Only the paths this agent changed too are named; the rest are counted.
+      // A shared path that can't go in a code span is counted and not named.
       overlap: entry.record.paths && myPaths
         ? entry.record.paths.filter((path) => myPaths.has(path) && spanSafe(path)) : null,
+      sharedCount: entry.record.paths && myPaths
+        ? entry.record.paths.filter((path) => myPaths.has(path)).length : 0,
       overlapPartial: Boolean(entry.record.pathsTruncated) || Boolean(mine.record.pathsTruncated),
-    })).sort((a, b) => (Number(Boolean(b.overlap?.length)) - Number(Boolean(a.overlap?.length)))
+    })).sort((a, b) => (Number(Boolean(b.sharedCount)) - Number(Boolean(a.sharedCount)))
       || ((b.receivedAt || 0) - (a.receivedAt || 0)));
 
     // Caps: five peers, ten paths a peer, 1,500 characters. Whatever is cut
