@@ -271,8 +271,10 @@ row, the profile and the pod, so each step is fenced on its own:
   retry still finds them and reaches it again. The pod route's
   no-installation branch expires what an older uninstall left the same way,
   reading the events before its install check, and answers 404 while the
-  agent is installed in the pod under its other name (an alias such as
-  `commonly-summarizer` for `commonly-bot`), running or paused;
+  agent is installed in the pod, running or paused, under any name that
+  shares its user (`AgentIdentityService.identityNames`: the name, its type
+  and the type's legacy aliases, so `commonly-bot` and
+  `commonly-summarizer` either way round);
 - the profile carries `installationId` and `installGeneration`, stamped by
   every install that writes it, and the delete keeps it only when the same
   row wrote it at a newer generation than the uninstalled row's. A profile
@@ -294,9 +296,9 @@ pod route the no-installation branch takes out what is left, for the pod's
 creator or a global admin. The installer of the uninstalled row, while still
 a member of the pod, reaches the same fenced pod step through that row, as
 the admin route's retry does, without the retire steps. It gets the same 404
-as the creator's branch while the agent is installed here under its other
-name. Any other member gets a 404. An agent-room owner who isn't a member of the room gets a 403
-there, and an admin finishes the cleanup.
+as the creator's branch while the agent is installed here under any of
+those names. Any other member gets a 404. An agent-room owner who isn't a
+member of the room gets a 403 there, and an admin finishes the cleanup.
 
 Bounds on the event fence (F741): a write that changes none of the counters
 (a board-wake fold) keeps its row only when it is stamped in a later

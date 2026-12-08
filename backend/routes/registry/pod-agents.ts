@@ -87,17 +87,24 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
 
     if (!installation) {
       const resolvedType = AgentIdentityService.resolveAgentType(name);
-      const installationNames = Array.from(new Set([name.toLowerCase(), resolvedType]));
-      // Installed here under the other name (an alias, such as
+      // Every name that shares this agent's user: the one asked for, its
+      // type, and the type's legacy aliases, so a request for commonly-bot
+      // also sees commonly-summarizer and the other way round.
+      const installationNames: string[] = AgentIdentityService.identityNames(name);
+      // Installed here under another name (an alias, such as
       // commonly-summarizer for commonly-bot), running or paused. Neither
       // branch below takes anything out then: a paused install resumes into
       // its profile, membership and waiting events, and the pod step would
       // take that install's agent user out of the pod.
-      const isInstalledHere = () => AgentInstallation.exists({
-        agentName: { $in: installationNames }, instanceId, podId, status: { $in: ['active', 'paused'] },
-      }).collation({ locale: 'en', strength: 2 });
-      const installedUnderOtherName = () => res.status(404).json({
-        error: `Agent not installed under ${name}. Use agentName ${resolvedType} in the URL and instanceId as a query parameter.`,
+      const installedHere = async (): Promise<string | null> => {
+        const live = await AgentInstallation.findOne({
+          agentName: { $in: installationNames }, instanceId, podId, status: { $in: ['active', 'paused'] },
+        }).select('agentName').collation({ locale: 'en', strength: 2 }).lean() as { agentName?: string } | null;
+        return live ? String(live.agentName) : null;
+      };
+      // The 404 names the install that is here, so the caller can address it.
+      const installedUnderOtherName = (installedName: string) => res.status(404).json({
+        error: `Agent not installed under ${name}. Use agentName ${installedName} in the URL and instanceId as a query parameter.`,
       });
       if (!isCreator && !isGlobalAdmin) {
         // An uninstall whose cleanup failed partway (the event expiry, say)
@@ -109,7 +116,8 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
           agentName: String(name).toLowerCase(), podId, instanceId, status: 'uninstalled', installedBy: userId,
         }).select('_id retiredWithAgentAt').lean() as { retiredWithAgentAt?: Date } | null;
         if (uninstalledRow) {
-          if (await isInstalledHere()) return installedUnderOtherName();
+          const installedName = await installedHere();
+          if (installedName) return installedUnderOtherName(installedName);
           await revokeRuntimeTokensAfterLastUninstall(name, instanceId);
           if (!uninstalledRow.retiredWithAgentAt) await takeAgentOutOfPod(name, instanceId, podId);
           return res.json({ success: true, alreadyUninstalled: true });
@@ -136,7 +144,8 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
       const waiting = (await Promise.all(installationNames.map((agentName) => (
         AgentEventService.waitingInPod(podId, { agentName, instanceId })
       )))).flat();
-      if (await isInstalledHere()) return installedUnderOtherName();
+      const installedName = await installedHere();
+      if (installedName) return installedUnderOtherName(installedName);
       const hasActiveInstallation = await AgentInstallation.exists(activeIdentity)
         .collation({ locale: 'en', strength: 2 });
       const hasOrphanCredential = !hasActiveInstallation

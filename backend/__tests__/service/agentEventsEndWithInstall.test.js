@@ -306,6 +306,45 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
     expect((await AgentInstallation.findById(liveId).lean()).status).toBe('active');
   });
 
+  // The other direction: the retry names the canonical commonly-bot while
+  // an install under the legacy commonly-summarizer, which shares its user,
+  // is live. With no live install under either name the retry still cleans.
+  test.each(['active', 'paused', 'none'])(
+    'the installer\'s retry under the canonical name with a legacy-name install %s',
+    async (legacy) => {
+      const member = await User.create({
+        username: 'f741-member', email: 'f741-member@test.com', password: 'password123',
+      });
+      await Pod.updateOne({ _id: pod._id }, { $push: { members: member._id } });
+      await AgentRegistry.create(registryRow('commonly-bot'));
+      expect((await install('commonly-bot')).status).toBe(200);
+      const row = await AgentInstallation.findOne({ agentName: 'commonly-bot', podId: pod._id }).lean();
+      await AgentInstallation.updateOne({ _id: row._id }, { $set: { status: 'uninstalled', installedBy: member._id } });
+      if (legacy !== 'none') {
+        const { _id: rowId, ...copy } = row;
+        await AgentInstallation.create({ ...copy, agentName: 'commonly-summarizer', status: legacy });
+      }
+      const waiting = await seed('commonly-bot', pod._id, { type: 'first_contact' });
+      expect(await isMember('commonly-bot')).toBe(true);
+
+      const res = await request(app)
+        .delete(`/api/registry/agents/commonly-bot/pods/${pod._id}`)
+        .set('Authorization', `Bearer ${jwt.sign({ id: member._id.toString() }, JWT_SECRET)}`);
+
+      if (legacy === 'none') {
+        expect(res.status).toBe(200);
+        expect(res.body.alreadyUninstalled).toBe(true);
+        expect(await isMember('commonly-bot')).toBe(false);
+        expect(await statusOf(waiting)).toBe('expired');
+      } else {
+        expect(res.status).toBe(404);
+        expect(res.body.error).toContain('Use agentName commonly-summarizer');
+        expect(await isMember('commonly-bot')).toBe(true);
+        expect(await statusOf(waiting)).toBe('pending');
+      }
+    },
+  );
+
   // An install answers to its alias too (commonly-summarizer is commonly-bot).
   // The pod route under the other name finds no row by its exact name, and
   // must still leave an installed agent's events alone, a paused one's
@@ -447,6 +486,21 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
 
       expect(await AgentEventService.expireWaitingInPod(pod._id, { only: waiting })).toBe(0);
       expect(await statusOf(folded)).toBe('pending');
+    });
+
+    // A stuck in-process row is claimed again in place: still delivered,
+    // a new nonce, and nothing else the fence reads has to move.
+    test('a delivered row claimed again after the read stays; an unchanged delivered row goes', async () => {
+      const reclaimed = await seed('scout', pod._id, { status: 'delivered', deliveryNonce: 'n-1' });
+      const unchanged = await seed('scout', pod._id, { status: 'delivered', deliveryNonce: 'n-0' });
+      const waiting = await read();
+      const before = (await AgentEvent.findById(reclaimed).lean()).updatedAt;
+      await AgentEvent.collection.updateOne({ _id: reclaimed }, { $set: { deliveryNonce: 'n-2' } });
+      expect((await AgentEvent.findById(reclaimed).lean()).updatedAt).toEqual(before);
+
+      expect(await AgentEventService.expireWaitingInPod(pod._id, { only: waiting })).toBe(1);
+      expect(await statusOf(reclaimed)).toBe('delivered');
+      expect(await statusOf(unchanged)).toBe('expired');
     });
 
     test('a row its agent claimed after the read stays with it', async () => {
