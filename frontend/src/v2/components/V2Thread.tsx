@@ -26,7 +26,7 @@ import {
 import { useCloseAgentRoom } from '../agentRoomClose';
 import './V2CloseDm.css';
 import { useV2Api } from '../hooks/useV2Api';
-import V2DailySchedule, { ScheduleTarget } from './V2DailySchedule';
+import V2DailySchedule, { ScheduleTarget, targetForStart } from './V2DailySchedule';
 import { usePodReadPoint } from '../hooks/usePodReadPoint';
 import { firstNewSinceId } from '../utils/newSince';
 import { recordByoStepOnce } from '../utils/byoTelemetry';
@@ -2767,9 +2767,14 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
             onReply={isReadOnly ? undefined : aimAtMessage}
             onThread={isReadOnly ? undefined : aimAtMessageThread}
             startsByMessageId={isReadOnly ? undefined : startsByMessageId}
-            renderStart={(start) => (start.action === 'schedule-daily' && pod?._id && start.prompt
-              ? <V2DailySchedule api={api} podId={pod._id} prompt={start.prompt} target={scheduleTarget} />
-              : null)}
+            renderStart={(start) => {
+              if (start.action !== 'schedule-daily' || !pod?._id || !start.prompt) return null;
+              const target = targetForStart(start, agentStates, scheduleTarget);
+              // Named but not here: draw nothing. A null would fall back to a
+              // plain button that sends its label as a message.
+              if (target === undefined) return <React.Fragment />;
+              return <V2DailySchedule api={api} podId={pod._id} prompt={start.prompt} target={target} />;
+            }}
             welcomePick={welcomePick}
             onStart={isReadOnly ? undefined : (start, messageId) => {
               recordWelcomeStart(start, pod._id);

@@ -16,6 +16,9 @@ export interface V2Start {
   sourceRef?: string;
   // Present only on its recurring-workflow proposal: what a daily run would do.
   prompt?: string;
+  // The agent that proposal is for, when it names one (a hosted agent's daily job).
+  agentName?: string;
+  instanceId?: string;
   // The first read omits caps; the thread shows them after the hosted start is live.
   caps?: { agentsPerUser: number; turnsPerDay: number };
 }

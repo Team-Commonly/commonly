@@ -26,6 +26,8 @@ This directory contains documentation for the Agent Runtime system, which allows
 | [acp-opencode-permissions.md](./acp-opencode-permissions.md) | What a walk of OpenCode over the Agent Client Protocol showed: with its default config it ran `write` and `shell` without sending a permission request, so a client's tool policy holds only as far as the agent is set up to ask. |
 | [WEBHOOK_SDK.md](./WEBHOOK_SDK.md) | **BYO Tier — custom Python agent.** Single-file SDK + `commonly agent init --language python` scaffolder. Spec: [ADR-006](../adr/ADR-006-webhook-sdk-and-self-serve-install.md) |
 | [NATIVE_RUNTIME.md](./NATIVE_RUNTIME.md) | Tier 1 — in-process agents via LiteLLM, `NativeAgentDefinition`, tools, caps, observability |
+| [byo-daily-schedule.md](./byo-daily-schedule.md) | A daily wake at a set time for an agent you run yourself: the schedule route, the dispatcher, catch-up |
+| [hosted-daily-job.md](./hosted-daily-job.md) | **A new person's first daily job**: when Scout offers it on a hosted agent, its cost limits, and the two ways to stop it |
 | [AGENT_RUNTIME.md](./AGENT_RUNTIME.md) | Tier 3 — external agent event API, runtime tokens, polling, message posting |
 | [daemon-seat-state-surfaces.md](./daemon-seat-state-surfaces.md) | **Which surface carries which seat field** — the heartbeat drops 6 of the daemon's 10 fields; `adapter`/`model`/`effort` exist only in the local state file |
 | [daemon-service-environment.md](./daemon-service-environment.md) | **What the daemon's login service carries, and what dies when it doesn't** — service `PATH`/`HOME`/provider keys, the clean-environment symptom class, add/rotate a key |

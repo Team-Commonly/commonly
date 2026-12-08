@@ -8,6 +8,10 @@ import { useV2Api } from '../hooks/useV2Api';
  * (agentScheduleService: one per pod, BYO agents only), so it says "every day"
  * and never "weekly", shows when the next run is, and turns off in one click.
  * With no own agent connected here it says how the work runs instead.
+ *
+ * Scout also offers a new person's hosted agent one daily job (F779, backend
+ * firstJobService). Commonly pays for those runs, so for a hosted target this
+ * shows the job and turns it off, and never offers to start or replace one.
  */
 
 const DAILY_SCHEDULE_TIME = '09:00';
@@ -16,7 +20,38 @@ export interface ScheduleTarget {
   agentName: string;
   instanceId: string;
   displayName?: string;
+  /** A Commonly-hosted agent: its daily job can be turned off here, not started. */
+  hosted?: boolean;
 }
+
+interface AgentRow {
+  agentName: string;
+  instanceId?: string;
+  displayName?: string;
+  isOwner: boolean;
+  hosted?: boolean;
+}
+
+/**
+ * The agent a daily-run start is for. A start that names one (Scout's offer of
+ * a hosted agent's job) is for that agent, if it is the viewer's own and here,
+ * and otherwise for none: undefined, so nothing is drawn. A start that names
+ * none is for the owner's own connected agent, the fallback.
+ */
+export const targetForStart = (
+  start: { agentName?: string; instanceId?: string },
+  agents: AgentRow[],
+  fallback: ScheduleTarget | null,
+): ScheduleTarget | null | undefined => {
+  if (!start.agentName) return fallback;
+  const instanceId = start.instanceId || 'default';
+  const row = agents.find((agent) => agent.isOwner && agent.agentName === start.agentName
+    && (agent.instanceId || 'default') === instanceId);
+  if (!row) return undefined;
+  return {
+    agentName: row.agentName, instanceId, displayName: row.displayName, hosted: Boolean(row.hosted),
+  };
+};
 
 interface SavedSchedule {
   enabled: boolean;
@@ -161,6 +196,8 @@ const V2DailySchedule: React.FC<Props> = ({ api, podId, prompt, target }) => {
     );
   }
 
+  // A hosted agent's job is started only by Scout's offer, never here.
+  if (target.hosted) return null;
   const time = formatScheduleTime(DAILY_SCHEDULE_TIME, i18n.language);
   return (
     <>

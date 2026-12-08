@@ -1,5 +1,6 @@
 import { classifyRuntime } from './agentStateService';
 import { isHostedInstallation } from './hostedRuntimeService';
+import { hostedRunsNative } from './hostedEngine';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { AgentInstallation } = require('../models/AgentRegistry');
@@ -7,6 +8,8 @@ const { AgentInstallation } = require('../models/AgentRegistry');
 const AgentEvent = require('../models/AgentEvent');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AgentEventService = require('./agentEventService');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const User = require('../models/User');
 
 /**
  * A daily wake at a set time, for an agent that brings its own runtime.
@@ -33,6 +36,8 @@ const AgentEventService = require('./agentEventService');
  */
 
 export const SCHEDULE_PROMPT_MAX_CHARS = 1000;
+/** A hosted daily job waits while its owner hasn't visited for this long; a visit resumes it. */
+export const DAILY_JOB_PAUSE_MS = 7 * 24 * 60 * 60 * 1000;
 export const CATCH_UP_MINUTES = 60;
 const MINUTES_PER_DAY = 24 * 60;
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -44,6 +49,8 @@ interface AgentSchedule {
   prompt: string;
   lastFiredOn?: string;
   lastFiredAt?: Date;
+  /** Set only by the first-answer offer (firstJobService): a hosted agent's one daily job. */
+  firstJob?: boolean;
 }
 
 const isTimeZone = (value: unknown): value is string => {
@@ -86,6 +93,40 @@ export const takesSchedule = (installation: any): boolean => {
   return isByo && !isNative && !isHostedInstallation(installation);
 };
 
+const scheduleOf = (installation: any): AgentSchedule | undefined => {
+  const config = installation?.config;
+  return (typeof config?.get === 'function' ? config.get('schedule') : config?.schedule) || undefined;
+};
+
+/**
+ * A hosted agent's one daily job. Commonly pays for its turns, so only the
+ * first-answer offer (firstJobService) sets one, the schedule route can only
+ * stop it, and the dispatcher skips it while its owner hasn't visited in
+ * DAILY_JOB_PAUSE_MS. Its runs are hosted heartbeats, under their caps.
+ */
+export const isHostedDailyJob = (installation: any): boolean => (
+  scheduleOf(installation)?.firstJob === true && hostedRunsNative(installation)
+);
+
+/** Turns off the person's hosted daily job, if they have one on. Returns how many it turned off. */
+export const stopDailyJobsFor = async (userId: unknown): Promise<number> => {
+  const result = await AgentInstallation.updateMany(
+    { installedBy: userId, 'config.schedule.firstJob': true, 'config.schedule.enabled': true },
+    { $set: { 'config.schedule.enabled': false } },
+  );
+  return Number(result?.modifiedCount || 0);
+};
+
+/** The person's hosted daily job that is still on, for the digest email's stop line. */
+export const activeDailyJobFor = async (userId: unknown): Promise<{ prompt: string } | null> => {
+  const rows = await AgentInstallation.find({
+    installedBy: userId, status: 'active', 'config.schedule.firstJob': true, 'config.schedule.enabled': true,
+  }).select('config.schedule config.runtime config.hosted').lean();
+  const row = rows.find(isHostedDailyJob);
+  const prompt = scheduleOf(row)?.prompt;
+  return typeof prompt === 'string' && prompt ? { prompt } : null;
+};
+
 const localClock = (now: Date, timeZone: string) => {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -95,6 +136,13 @@ const localClock = (now: Date, timeZone: string) => {
     day: `${part('year')}-${part('month')}-${part('day')}`,
     minutes: Number(part('hour')) * 60 + Number(part('minute')),
   };
+};
+
+/** The local day and 24-hour HH:MM at `now` in `timeZone`, as a schedule stores them. */
+export const localDayAndTime = (now: Date, timeZone: string): { day: string; time: string } => {
+  const { day, minutes } = localClock(now, timeZone);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return { day, time: `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}` };
 };
 
 const dayBefore = (day: string): string => (
@@ -146,11 +194,24 @@ export const buildScheduleContent = (prompt: string, podId: unknown): string => 
  */
 export const dispatchSchedules = async (now: Date = new Date()): Promise<number> => {
   const rows = await AgentInstallation.find({ status: 'active', 'config.schedule.enabled': true })
-    .select('agentName instanceId podId config.schedule config.runtime config.autonomy').lean();
+    .select('agentName instanceId podId installedBy config.schedule config.runtime config.hosted config.autonomy').lean();
+  // A hosted job's owner must have visited within the pause window. A failed
+  // read counts as no visit: these runs are Commonly's spend.
+  const jobOwners = rows.filter(isHostedDailyJob).map((row: any) => row.installedBy).filter(Boolean);
+  const visited = new Set<string>(jobOwners.length
+    ? (await User.find({ _id: { $in: jobOwners }, lastActive: { $gte: new Date(now.getTime() - DAILY_JOB_PAUSE_MS) } })
+      .select('_id').lean()
+      .catch((error: Error) => {
+        console.warn('[agent-schedule] hosted job owners could not be read; holding their jobs:', error.message);
+        return [];
+      })).map((user: { _id: unknown }) => String(user._id))
+    : []);
   let enqueued = 0;
   for (const row of rows) {
     const schedule = row.config?.schedule as AgentSchedule | undefined;
-    if (!schedule || !takesSchedule(row) || row.config?.autonomy?.enabled === false) continue;
+    const hostedJob = isHostedDailyJob(row);
+    if (!schedule || !(hostedJob || takesSchedule(row)) || row.config?.autonomy?.enabled === false) continue;
+    if (hostedJob && !visited.has(String(row.installedBy))) continue;
     let day: string | null = null;
     try {
       day = dueDay(schedule, now);
@@ -211,7 +272,7 @@ export const dispatchSchedules = async (now: Date = new Date()): Promise<number>
   return enqueued;
 };
 
-export default { dispatchSchedules };
+export default { dispatchSchedules, stopDailyJobsFor, activeDailyJobFor };
 // CJS compat: let require() return the default export directly
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 module.exports = exports["default"]; Object.assign(module.exports, exports);

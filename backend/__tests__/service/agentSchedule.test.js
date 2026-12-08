@@ -348,6 +348,63 @@ describe('a BYO agent schedule', () => {
     await expect(dispatchSchedules(AT)).resolves.toBe(0);
   });
 
+  // A hosted agent's one daily job is set by the first-answer offer
+  // (firstJobService), never by this route. The owner can still stop it.
+  describe('a hosted agent\'s daily job', () => {
+    const job = {
+      enabled: true, time: '07:47', timezone: 'America/Los_Angeles', prompt: 'Summarize new issues.', firstJob: true,
+    };
+    const hostedJob = async ({ schedule = job, hosted = { engine: 'native', provisionedAt: new Date() } } = {}) => {
+      const row = await seat('helper', { runtimeType: 'hosted' });
+      await AgentInstallation.collection.updateOne(
+        { _id: row._id },
+        { $set: { 'config.hosted': hosted, 'config.schedule': schedule } },
+      );
+      return row;
+    };
+    const lastSeen = (at) => User.updateOne({ _id: owner._id }, { $set: { lastActive: at } });
+
+    it('fires for an owner seen in the last 7 days, and pauses after a week without a visit', async () => {
+      await hostedJob();
+      await lastSeen(new Date(AT.getTime() - 8 * 24 * 60 * 60 * 1000));
+      await expect(dispatchSchedules(AT)).resolves.toBe(0);
+      // Paused, not spent: the day is still there for a visit inside the catch-up.
+      const paused = await AgentInstallation.findOne({ agentName: 'helper' }).lean();
+      expect(paused.config.schedule.lastFiredOn).toBeUndefined();
+
+      await lastSeen(new Date(AT.getTime() - 60 * 60 * 1000));
+      await expect(dispatchSchedules(AT)).resolves.toBe(1);
+      expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({
+        agentName: 'helper',
+        type: 'heartbeat',
+        payload: expect.objectContaining({ trigger: 'schedule', content: expect.stringContaining('Summarize new issues.') }),
+      }));
+    });
+
+    it('skips a hosted job the owner stopped, or whose agent is stopped', async () => {
+      await hostedJob({ hosted: { engine: 'native', deprovisionedAt: new Date() } });
+      await lastSeen(AT);
+      await expect(dispatchSchedules(AT)).resolves.toBe(0);
+      await AgentInstallation.collection.updateOne(
+        { agentName: 'helper' },
+        { $set: { 'config.hosted': { engine: 'native', provisionedAt: new Date() }, 'config.schedule.enabled': false } },
+      );
+      await expect(dispatchSchedules(AT)).resolves.toBe(0);
+    });
+
+    it('the owner turns it off through the route, and can\'t turn it back on', async () => {
+      await hostedJob();
+      const stop = await save('helper', owner, { enabled: false });
+      expect(stop.status).toBe(200);
+      expect(stop.body.settings.schedule).toEqual(expect.objectContaining({ enabled: false, prompt: 'Summarize new issues.' }));
+      const start = await save('helper');
+      expect(start.status).toBe(400);
+      expect(start.body.code).toBe('schedule_byo_only');
+      await lastSeen(AT);
+      await expect(dispatchSchedules(AT)).resolves.toBe(0);
+    });
+  });
+
   it('refuses someone who did not install it, and a bad body', async () => {
     await seat('theirs');
     expect((await save('theirs', other)).status).toBe(403);

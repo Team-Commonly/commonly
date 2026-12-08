@@ -238,6 +238,7 @@ export interface IUser extends Document {
   };
   digestUnsubscribeToken?: string;
   lastActive: Date;
+  dailyJobOfferedAt?: Date;
   lastDigestSent?: Date;
   // IANA zone the browser reported, set once (routes/users.ts POST
   // /me/timezone); the daily digest goes out at 08:00 there.
@@ -591,6 +592,10 @@ const userSchema = new Schema<IUser>({
   // User projections and generated lazily when the first email is sent.
   digestUnsubscribeToken: { type: String, select: false },
   lastActive: { type: Date, default: Date.now },
+  // When Scout offered this person their one hosted daily job
+  // (firstJobService). Set once, never cleared: it is the one-per-person rule,
+  // not a funnel mark, so it is written whatever the usage consent says.
+  dailyJobOfferedAt: { type: Date },
   onboarding: {
     verifiedAt: { type: Date },
     podOpenedAt: { type: Date },
