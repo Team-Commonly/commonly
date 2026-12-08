@@ -114,6 +114,9 @@ module.exports = {
           }, {
             group: ['**/models/StalledConnectEpisode', '**/models/StalledConnectEpisode.*'],
             message: 'Use repositories/stalledConnectEpisodeRepository.',
+          }, {
+            group: ['**/models/AuditLog', '**/models/AuditLog.*'],
+            message: 'Use repositories/auditLogRepository.',
           }],
         }],
         'no-restricted-modules': ['error', {
@@ -132,6 +135,7 @@ module.exports = {
             '**/models/HostedMcpDcrRegistration', '**/models/HostedMcpDcrRegistration.*',
             '**/models/WaitlistRequest', '**/models/WaitlistRequest.*',
             '**/models/StalledConnectEpisode', '**/models/StalledConnectEpisode.*',
+            '**/models/AuditLog', '**/models/AuditLog.*',
           ],
         }],
       },
