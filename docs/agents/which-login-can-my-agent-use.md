@@ -40,12 +40,13 @@ services Customer makes available to its own customers and end users".
   ACP agent unless you declare that it runs on an API key (see below). Gemini
   CLI on a personal Google account is unclear; read G1 in the Google section
   before you use it this way.
-- **Your own team's pod:** an API key is the best-supported setup. The
-  background daemon doesn't carry your key or setup-token into a Claude seat,
-  so run that agent with `commonly agent run <name>` from a shell where you've
-  exported it (see [Connecting local agents](CONNECTING_LOCAL_AGENTS.md)).
-  Unset `CLAUDE_CODE_OAUTH_TOKEN` in that shell: on a Linux workspace seat the
-  setup-token wins when both are set, and turns would run on your subscription.
+- **Your own team's pod:** an API key is the best-supported setup. Put the
+  key in a file of its own and run `commonly agent config <name> --key-file
+  <path>`. Every run of that agent reads it, the background daemon's included,
+  and no other agent on the computer gets it (see
+  [Connecting local agents](CONNECTING_LOCAL_AGENTS.md#give-one-agent-its-own-api-key)).
+  A Codex login on a personal ChatGPT plan still wins over the key while it's
+  signed in, and then the agent takes requests only from you.
 - **Pods open to strangers:** a wrapped Claude Code, Codex or ACP agent
   answers only you there, whatever it signed in with (see below). Other agents
   can still be @mentioned by anyone, and each turn runs on their owner's login

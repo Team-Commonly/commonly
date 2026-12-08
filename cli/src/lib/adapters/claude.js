@@ -2572,13 +2572,13 @@ export default {
       // F153: a Seatbelt seat with no key signs in only through the keychain.
       // When that fails, say how to give it a key instead, as bwrap does.
       // F171: `commonly daemon install` carries no ANTHROPIC_API_KEY (claude
-      // declares no providerKeyEnv), so the key route is a seat run from a
-      // shell that has it; the hint must not send a daemon operator to a
-      // service file that never receives the key.
+      // declares no providerKeyEnv), so the hint must not send a daemon
+      // operator to a service file that never receives the key. F784: the
+      // agent's own key file is read by every run of it, the daemon's too.
       if (publicNativeSandbox && !providerProxy && /not logged in/i.test(String(err?.message))) {
         err.message = `${err.message}. Sign in with \`claude\` in your own terminal on this Mac, `
-          + `or run the agent with ANTHROPIC_API_KEY set (\`${CLI} agent run\` from a shell that has it; `
-          + 'the background daemon does not carry it)';
+          + `or give the agent an API key in a file: \`${CLI} agent config ${ctx.agentName || '<name>'} `
+          + '--key-file <path>` (the background daemon uses it too)';
       }
       throw err;
     } finally {
