@@ -15,7 +15,7 @@ jest.mock('../../models/pg/Message', () => ({ findById: (...args) => mockFindMes
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const { AgentInstallation } = require('../../models/AgentRegistry');
-const { offerFirstJobOnAnswer } = require('../../services/firstJobService');
+const { offerFirstJobOnAnswer, asksForRecurringWork } = require('../../services/firstJobService');
 const { dispatchSchedules } = require('../../services/agentScheduleService');
 
 // 22:05 on 2026-12-08 in Los Angeles is 06:05 on 12-09 in UTC.
@@ -101,6 +101,43 @@ describe('the first daily job', () => {
     expect(mockEnqueue).toHaveBeenCalledTimes(1);
   });
 
+  // Nothing waits for a click here: the job is set and its first run starts.
+  // So only a request that names a cadence counts, never one-off work that
+  // merely sounds like work.
+  it.each([
+    'Send the report to my boss',
+    'Review my PR',
+    'Fix the bug in the login page',
+    'Write a blog post about our launch',
+    'Draft an email to Alex about the contract',
+    'Publish the release notes for v2',
+    'Review each PR in this repo',
+    '帮我回复一下这个客户的邮件',
+    '整理一下这个项目的会议记录',
+  ])('a one-off request is not recurring work: %s', (request) => {
+    expect(asksForRecurringWork(request)).toBe(false);
+  });
+
+  it.each([
+    'Every morning, summarize the new GitHub issues for my team',
+    'Triage new support tickets daily',
+    'Send me a weekly report of open bugs',
+    'Each Monday, review the open pull requests',
+    'Check my inbox every weekday and flag customer emails',
+    '每天早上整理新的客户反馈，发一份汇总',
+    '每周一汇总一下项目的问题',
+  ])('a request with a cadence is recurring work: %s', (request) => {
+    expect(asksForRecurringWork(request)).toBe(true);
+  });
+
+  it('a one-off request offers nothing and leaves the offer unspent', async () => {
+    mockFindMessage.mockImplementation(async () => asked('Send the report to my boss'));
+    await expect(answer()).resolves.toBeNull();
+    expect(mockPost).not.toHaveBeenCalled();
+    expect((await scheduleOf())).toBeUndefined();
+    expect((await User.findById(owner._id).lean()).dailyJobOfferedAt).toBeUndefined();
+  });
+
   it('a request that isn\'t recurring work offers nothing, and leaves the offer for one that is', async () => {
     mockFindMessage.mockImplementation(async () => asked('hi, who are you?'));
     await expect(answer()).resolves.toBeNull();
@@ -147,6 +184,17 @@ describe('the first daily job', () => {
     await expect(answer(extra)).resolves.toBeNull();
     expect(mockPost).not.toHaveBeenCalled();
     expect(mockEnqueue).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['skipped', { success: true, skipped: true, reason: 'duplicate_recent' }],
+    ['refused', { success: false, refused: true, reason: 'consecutive_run_cap' }],
+  ])('a proposal the post path %s takes the job back: no job runs that no one was told about', async (_label, result) => {
+    mockPost.mockResolvedValue(result);
+    await expect(answer()).resolves.toBeNull();
+    expect(mockEnqueue).not.toHaveBeenCalled();
+    expect(await scheduleOf()).toBeUndefined();
+    expect((await User.findById(owner._id).lean()).dailyJobOfferedAt).toBeUndefined();
   });
 
   it('a proposal that fails to post takes the job back, so a later answer can offer it', async () => {
