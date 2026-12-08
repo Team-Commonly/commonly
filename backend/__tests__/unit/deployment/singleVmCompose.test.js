@@ -387,7 +387,8 @@ describe('single-VM compose: safety properties', () => {
   });
 
   it.each(services)('%s pins its image to a tag, never main or latest', (service) => {
-    const { image } = compose.services[service];
+    // A trailing `@sha256:` digest (litellmImagePin.test.js) is not the tag, so it comes off first.
+    const image = compose.services[service].image.replace(/@sha256:[0-9a-f]{64}$/, '');
     // The tag is the last `:part`, or a whole `${VAR...}` that holds one.
     const [, tag] = image.match(/:(\$\{[^}]+\}|[^:/]+)$/) || [];
     expect(tag).toBeDefined();
