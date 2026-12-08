@@ -1268,13 +1268,19 @@ class AgentEventService {
    * Waiting means pending (wake or digest) or delivered and not yet acked;
    * a `folding` digest row belongs to the fold that is deleting it. Rows are
    * marked 'expired', not deleted, as the GC does (F381), so they stay on
-   * record. `createdBy` limits it to rows created by then: an uninstall passes
-   * the moment it read the row, so a reinstall that lands after that keeps the
-   * events it brings. Returns how many rows it expired.
+   * record. `cutoff` limits it to rows created and last written by then: an
+   * uninstall passes the moment it read the row, so a reinstall that lands
+   * after that keeps the events it brings, and keeps an older row a new
+   * mention joined since or its agent claimed since. A join pushes onto the
+   * row and keeps its createdAt, so createdAt alone would expire the new
+   * mention with it; the join's write moves updatedAt (the schema's
+   * timestamps). Each row is tested and written in one step, so a join that
+   * lands first is seen, and a join that lands after finds the row no longer
+   * pending and makes a row of its own. Returns how many rows it expired.
    */
   static async expireWaitingInPod(
     podId: unknown,
-    { agentName, instanceId, createdBy }: { agentName?: string; instanceId?: string; createdBy?: Date } = {},
+    { agentName, instanceId, cutoff }: { agentName?: string; instanceId?: string; cutoff?: Date } = {},
   ): Promise<number> {
     // Same guard as list(): only a real id reaches the query.
     const podKey = podId instanceof Types.ObjectId || typeof podId === 'string' ? String(podId) : '';
@@ -1286,7 +1292,10 @@ class AgentEventService {
         agentName: String(agentName).toLowerCase(),
         instanceId: String(instanceId || 'default'),
       } : {}),
-      ...(createdBy instanceof Date ? { createdAt: { $lte: createdBy } } : {}),
+      ...(cutoff instanceof Date ? {
+        createdAt: { $lte: cutoff },
+        $or: [{ updatedAt: { $lte: cutoff } }, { updatedAt: { $exists: false } }],
+      } : {}),
     }, { $set: { status: 'expired', expiredAt: new Date() } }) as { modifiedCount?: number };
     return result?.modifiedCount || 0;
   }

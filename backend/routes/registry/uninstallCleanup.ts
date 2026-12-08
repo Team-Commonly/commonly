@@ -7,8 +7,13 @@
  *
  * - The row is read first. If it is installed again (active, or paused since),
  *   a reinstall came in, and nothing is taken out.
- * - The waiting events go if they were made by the time the row was read. A
- *   reinstall after that read keeps the events it brings.
+ * - The waiting events go if they were made, and last written, by the time
+ *   the row was read. A reinstall after that read keeps the events it brings,
+ *   and an older row a new mention joined since. This step goes first, and a
+ *   failure stops the removal: the profile and membership stay, so a retry
+ *   (the admin route's retry of an uninstalled row, or the pod route's
+ *   no-installation branch) reaches it again. Nothing else expires a
+ *   first_contact.
  * - The profile goes unless the same row wrote it at a newer generation. A
  *   reinstall moves the row's generation and stamps the row's id and the new
  *   generation on the profile it writes, so a delete that lands after it
@@ -43,13 +48,8 @@ const takeAgentOutOfPod = async (agentName: string, instanceId: string, podId: u
   const readAt = new Date();
   const row: InstallRow = await AgentInstallation.rowInPod(agentName, podId, instanceId);
   if (isInstalled(row)) return;
-  // F741: nothing in this pod answers them now. Logged, not failed: the
-  // uninstall stands either way, and the GC still ages out what is left.
-  try {
-    await AgentEventService.expireWaitingInPod(podId, { agentName, instanceId, createdBy: readAt });
-  } catch (eventError: unknown) {
-    console.warn('Failed to expire an uninstalled agent\'s waiting events:', (eventError as Error).message);
-  }
+  // F741: nothing in this pod answers them now. Not caught: see the header.
+  await AgentEventService.expireWaitingInPod(podId, { agentName, instanceId, cutoff: readAt });
   await AgentProfile.deleteOne({
     agentId: buildAgentProfileId(agentName, instanceId),
     podId,

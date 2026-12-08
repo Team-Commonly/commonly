@@ -258,11 +258,17 @@ row, the profile and the pod, so each step is fenced on its own:
   paused since) means a reinstall came in, so nothing is taken out. A paused
   install resumes into the profile and membership it had;
 - the agent's events still waiting in the pod (pending, or delivered and not
-  acked) are marked `expired` (F741), but only those made by the time the row
-  was read, so a reinstall after that read keeps the events it brings. A poll
-  lists only the pods its agent is installed in, so nothing else would drain
-  them. A `folding` digest row is left to its fold. The pod route's
-  no-installation branch expires what an older uninstall left the same way;
+  acked) are marked `expired` (F741), but only those made and last written
+  by the time the row was read. So a reinstall after that read keeps the
+  events it brings, and an older row a new mention joined since: a join keeps
+  the row's `createdAt` and moves its `updatedAt`. A poll lists only the pods
+  its agent is installed in, so nothing else would drain them. A `folding`
+  digest row is left to its fold. This step comes before the profile and
+  membership go, and a failure stops the cleanup there, so a retry still
+  finds them and reaches it again. The pod route's no-installation branch
+  expires what an older uninstall left the same way, and answers 404 while the
+  agent is installed in the pod under its other name (an alias such as
+  `commonly-summarizer` for `commonly-bot`), running or paused;
 - the profile carries `installationId` and `installGeneration`, stamped by
   every install that writes it, and the delete keeps it only when the same
   row wrote it at a newer generation than the uninstalled row's. A profile
@@ -273,8 +279,8 @@ row, the profile and the pod, so each step is fenced on its own:
   once its row is active, so whichever lands last, an active install keeps
   its membership.
 
-A cleanup that fails partway (a read that rejects) answers 500 with the row
-already uninstalled. Retrying it is safe on both routes. The admin route's
+A cleanup that fails partway (a read that rejects, or the event expiry)
+answers 500 with the row already uninstalled. Retrying it is safe on both routes. The admin route's
 already-uninstalled branch runs the pod step again, fenced the same way. It
 doesn't rerun the DM and hosted-room retire steps, which on an old row could
 end DM rows opened since. It also skips a DM row retired with the agent
@@ -285,10 +291,10 @@ pod's creator or a global admin reaches it. An installer who is neither gets
 a 404.
 
 Bounds on the event cutoff (F741): it compares the cleanup's clock with the
-clock that stamped each event's `createdAt`, the same clock while one backend
-serves. And a mention that coalesces into a row made before the read (a
-reinstall and a mention landing within the cleanup's few milliseconds) is
-expired with that row.
+clock that stamped each event's `createdAt` and `updatedAt`, the same clock
+while one backend serves. And any write to a row after the read keeps it, not
+only a join: a row the reinstalled agent claims in those milliseconds stays
+with that agent.
 
 Bounds: a 1:1 DM pod refuses a new member, so in a DM the agent can't be put
 back, and a reinstall racing the cleanup there can still lose the membership.

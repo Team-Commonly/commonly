@@ -108,10 +108,13 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
       });
       const installationNames = Array.from(new Set([name.toLowerCase(), resolvedType]));
       const activeIdentity = { agentName: { $in: installationNames }, instanceId, status: 'active' };
-      const hasActiveInstallationHere = await AgentInstallation.exists({
-        ...activeIdentity, podId,
+      // Installed here under the other name, running or paused: a paused
+      // install resumes into its profile, membership and waiting events, so
+      // this branch takes none of them.
+      const isInstalledHere = await AgentInstallation.exists({
+        agentName: { $in: installationNames }, instanceId, podId, status: { $in: ['active', 'paused'] },
       }).collation({ locale: 'en', strength: 2 });
-      if (hasActiveInstallationHere) {
+      if (isInstalledHere) {
         return res.status(404).json({
           error: `Agent not installed under ${name}. Use agentName ${resolvedType} in the URL and instanceId as a query parameter.`,
         });
@@ -127,16 +130,14 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
         });
       }
 
-      await AgentProfile.deleteOne({ agentId: buildAgentProfileId(name, instanceId), podId });
-      // F741: events an older uninstall left waiting here.
+      // F741: events an older uninstall left waiting here. First, and not
+      // caught: a failure answers 500 with the profile and membership still
+      // here, so a retry passes the artifact check above and reaches this.
       for (const agentName of installationNames) {
-        try {
-          // eslint-disable-next-line no-await-in-loop -- at most two names
-          await AgentEventService.expireWaitingInPod(podId, { agentName, instanceId, createdBy: readAt });
-        } catch (eventError: unknown) {
-          console.warn('Failed to expire a removed agent\'s waiting events:', (eventError as Error).message);
-        }
+        // eslint-disable-next-line no-await-in-loop -- at most two names
+        await AgentEventService.expireWaitingInPod(podId, { agentName, instanceId, cutoff: readAt });
       }
+      await AgentProfile.deleteOne({ agentId: buildAgentProfileId(name, instanceId), podId });
       // Removed from this DM on purpose, so an agent reinstalled later doesn't come back to it.
       await AgentInstallation.updateMany({ agentName: { $in: installationNames }, podId, instanceId },
         { $unset: { retiredWithAgentAt: 1 } }).collation({ locale: 'en', strength: 2 });
