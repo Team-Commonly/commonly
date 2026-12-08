@@ -364,6 +364,32 @@ describe('a DM whose agent row failed on the ledger is finished by the next open
       expect(await AgentInstallation.rowInPod('http-dm-a', room._id, 'default')).not.toBeNull();
     });
 
+    test('a paused agent\'s DM row is written paused on the create and on a reopen, and its token can\'t post there',
+      async () => {
+        const { a, b } = await twoAgents('http-pause-a', 'http-pause-b');
+        // Its owner pauses the second agent: every row of the identity paused.
+        await AgentInstallation.updateMany({ agentName: 'http-pause-b' }, { $set: { status: 'paused' } });
+
+        const opened = await post('/agent-dm', a.token, { target: { agentName: 'http-pause-b' } });
+        expect(opened.status).toBe(200);
+        const roomId = opened.body.room._id;
+        expect(await AgentInstallation.rowInPod('http-pause-b', roomId, 'default')).toMatchObject({ status: 'paused' });
+        expect(await AgentInstallation.rowInPod('http-pause-a', roomId, 'default')).toMatchObject({ status: 'active' });
+
+        // Its row in the DM goes; the next open writes it back, still paused.
+        await AgentInstallation.deleteOne({ agentName: 'http-pause-b', podId: roomId });
+        const reopened = await post('/agent-dm', a.token, { target: { agentName: 'http-pause-b' } });
+        expect(reopened.status).toBe(200);
+        expect(String(reopened.body.room._id)).toBe(String(roomId));
+        expect(await AgentInstallation.rowInPod('http-pause-b', roomId, 'default')).toMatchObject({ status: 'paused' });
+
+        const posted = await post(`/pods/${roomId}/messages`, b.token, { content: 'hello' });
+        // No active row anywhere now, so the token is refused outright; an
+        // active row in the DM would have let it in.
+        expect(posted.status).toBe(401);
+        expect(posted.body).toMatchObject({ message: 'Agent not installed' });
+      });
+
     test('POST /room, an agent opening a room with another agent', async () => {
       const { a } = await twoAgents('http-room-a', 'http-room-b');
       ledgerDown();

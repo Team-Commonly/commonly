@@ -863,7 +863,9 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       const printed = log.mock.calls.flat().join('\n');
       expect(printed).toMatch(/couldn't read when the waiting pods closed: the read timed out/);
       expect(printed).toContain('[backfill-solo-pods] {"planned":1,"deleted":0,"kept":0,"waiting":1');
-      expect(printed).toMatch(/1 pod\(s\) waiting: run the same --apply again after \d{4}-.* and before \d{4}-/);
+      // No close time read, so no window is named.
+      expect(printed).toMatch(/1 pod\(s\) waiting: run the same --apply again once their wait has passed/);
+      expect(printed).not.toMatch(/again after \S+ and before/);
     });
   });
 });

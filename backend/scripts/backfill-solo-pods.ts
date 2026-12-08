@@ -426,8 +426,9 @@ export const applyPlan = async (plan: BackfillPlan, backupDir: string): Promise<
     // this pass: a long pass could otherwise name a time after that close
     // stops being reused, and its pod would close and wait all over again.
     // Pods closed later in the pass may still wait then; the run after takes them.
-    // A failed read only loses the hint, never the report.
-    let earliest = Date.now();
+    // A failed read only loses the hint, never the report, and with no close
+    // time read there is no window to name: a guessed one could be wrong.
+    let earliest: number | null = null;
     try {
       const closes = await Pod.find({ _id: { $in: waitingPods } }).select('soloCheck.at').lean() as
         { soloCheck?: { at?: unknown } }[];
@@ -437,9 +438,14 @@ export const applyPlan = async (plan: BackfillPlan, backupDir: string): Promise<
     } catch (error) {
       console.log(`[backfill-solo-pods] couldn't read when the waiting pods closed: ${(error as Error).message}`);
     }
-    const window = soloCloseWindow(new Date(earliest));
-    console.log(`[backfill-solo-pods] ${report.waiting} pod(s) waiting: run the same --apply again after `
-      + `${window.from.toISOString()} and before ${window.until.toISOString()}`);
+    if (earliest === null) {
+      console.log(`[backfill-solo-pods] ${report.waiting} pod(s) waiting: run the same --apply again once `
+        + 'their wait has passed. No window is named, since when they closed was not read.');
+    } else {
+      const window = soloCloseWindow(new Date(earliest));
+      console.log(`[backfill-solo-pods] ${report.waiting} pod(s) waiting: run the same --apply again after `
+        + `${window.from.toISOString()} and before ${window.until.toISOString()}`);
+    }
   }
   return report;
 };

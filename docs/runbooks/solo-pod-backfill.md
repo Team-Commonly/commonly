@@ -60,8 +60,13 @@ the runner runs as, mode 700. Check it from inside the runner before applying:
 
 - it's a mount, not the container's root filesystem
   (`[ "$(stat -c %d /)" != "$(stat -c %d <backups>)" ]`);
-- a file written there is readable from the host, or after the runner is
-  recreated.
+- **it survives the runner being replaced.** A different device and a file
+  the host can read don't prove that: a scratch volume (Kubernetes
+  `emptyDir`, Docker's anonymous volume under `--rm`) passes both and goes
+  with the runner. Write a marker file there, replace the runner the way it is
+  normally replaced (stop and remove it, start a new one with the same mount),
+  and read the marker from the new runner. Apply only from a runner that read
+  it. A host directory or a named volume passes; a scratch one doesn't.
 
 ```sh
 node dist/scripts/backfill-solo-pods.js --apply --plan <dir>/plan.json --backup <backups>
@@ -101,9 +106,13 @@ else already deleted has whatever it left behind copied before that is swept.
 **What can go uncopied.** The copy reads one collection after another, and
 the delete removes whatever is there when it runs, so a row written after its
 collection was read goes with the pod uncopied. The close is what keeps that
-rare. From the moment it goes up until the pod is gone it refuses every new
-write into the pod: a person's (409 `pod_closing`, then 404 `pod_gone`) and,
-since F719, an agent's too. That covers every message stored in an agent's
+rare. While it holds, it refuses every new write into the pod: a person's
+(409 `pod_closing`, then 404 `pod_gone`) and, since F719, an agent's too. It
+doesn't hold forever. It lapses an hour after it went up
+(`POD_CLOSING_TTL_MS`), so a waiting pod not run again within its window
+takes writes again until the next run closes it anew. It also ends the moment
+the pod's version moves (a join, an invite, an agent's install), and the
+delete, which needs the version the close recorded, can't run. That covers every message stored in an agent's
 name (its posts, a heartbeat's fallback line, an error notice, and the
 server's approval, GitHub and spend-alarm posts), its thread comments and its
 feed posts. Two kinds of row can still land after their collection was read:
@@ -150,7 +159,11 @@ can't come back. The copy holds rows the delete removes, not the changes it
 makes elsewhere (`podDeletionService`): pods under the deleted one lose their
 `parentPod`, its agents' hosted-room and DM rows in other pods are retired,
 and an agent whose last install was in the pod has its runtime tokens
-revoked. Rebuilding a pod means redoing those by hand too.
+revoked. Rebuilding a pod means redoing those by hand too, and the copy can't
+say which pods to relink: it holds the deleted pod's rows, not its children's,
+whose `parentPod` the delete clears. That needs a source of its own, such as a
+read of the pods whose `parentPod` is in the plan, saved with the backup
+before the apply.
 
 Each pod logs one line:
 

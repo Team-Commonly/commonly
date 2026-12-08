@@ -417,11 +417,18 @@ describe('agent in-thread posts (threadRootId, no reply edge)', () => {
       });
     });
     afterEach(() => { fence.refuseIfPodClosed.mockImplementation(async () => {}); });
+    /** One message written, and it's the routed error, in the owner's DM. */
+    const deliveredOnceToTheDm = () => {
+      expect(PGMessage.create).toHaveBeenCalledTimes(1);
+      expect(PGMessage.create.mock.calls[0].slice(0, 3))
+        .toEqual(['dm-pod-1', 'agent-user-1', `[Error in pod ${POD}]\n\nsearched text that failed`]);
+    };
 
     it('stays delivered: the refused source notice doesn\'t turn it into a failure', async () => {
       refuseSourcePod(new fence.PodClosedError());
 
       await expect(route()).resolves.toEqual({ routedToDM: true, dmPodId: 'dm-pod-1' });
+      deliveredOnceToTheDm();
     });
 
     it('stays delivered when the source pod is already gone', async () => {
@@ -430,6 +437,7 @@ describe('agent in-thread posts (threadRootId, no reply edge)', () => {
       refuseSourcePod(Object.assign(new Error('This pod no longer exists.'), { code: 'pod_gone', statusCode: 404 }));
 
       await expect(route()).resolves.toEqual({ routedToDM: true, dmPodId: 'dm-pod-1' });
+      deliveredOnceToTheDm();
     });
 
     it('fails when the source notice fails for any other reason', async () => {

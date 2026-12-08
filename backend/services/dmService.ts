@@ -742,7 +742,7 @@ class DMService {
     // member's row is in it. One the create failed to write (a ledger
     // failure) is written now; one that still can't be answers 503.
     const finished = async (room: InstanceType<typeof Pod>): Promise<InstanceType<typeof Pod>> => {
-      await DMService.writeAgentDmRows(room, [memberA, memberB], creatorId, true);
+      await DMService.writeAgentDmRows(room, [memberA, memberB], creatorId);
       return room;
     };
 
@@ -852,7 +852,7 @@ class DMService {
       console.error('Failed to sync agent-dm pod to PostgreSQL:', (pgError as Error).message);
     }
 
-    await DMService.writeAgentDmRows(dmPod, [memberA, memberB], creatorId, false);
+    await DMService.writeAgentDmRows(dmPod, [memberA, memberB], creatorId);
 
     console.log(
       `[dm-service] Created agent-dm pod=${dmPod._id}`
@@ -865,9 +865,10 @@ class DMService {
   /**
    * Installs the bot members of an agent-dm so their posts succeed. Heartbeat
    * off: agent-dm pods are reactive (fire on incoming messages), never
-   * scheduled. `upsert`, so re-fires (and the §3.4 mention-driven autoJoin
-   * path) don't throw on existing rows. With `onlyMissing`, a member whose row
-   * is there, whatever its status, is left alone. Every member is tried; if
+   * scheduled. Insert only, on the create and on every reopen alike: a member
+   * whose row is there, whatever its status, is left alone, so a row another
+   * open wrote and its owner paused keeps its pause. A member whose identity is
+   * paused gets its row paused in the same write. Every member is tried; if
    * any write failed it throws DmProvisioningIncompleteError (F722), and the
    * next open writes what's missing.
    */
@@ -875,15 +876,14 @@ class DMService {
     dmPod: { _id: unknown },
     members: { isBot?: boolean; agentName?: string; instanceId?: string; displayName?: string }[],
     creatorId: string,
-    onlyMissing: boolean,
   ): Promise<void> {
     let incomplete = false;
     for (const member of members) {
       if (!member.isBot || !member.agentName) continue;
       try {
-        if (onlyMissing && await AgentInstallation.rowInPod(
-          member.agentName.toLowerCase(), dmPod._id as Types.ObjectId, member.instanceId || 'default',
-        )) continue;
+        const name = member.agentName.toLowerCase();
+        const instanceId = member.instanceId || 'default';
+        if (await AgentInstallation.rowInPod(name, dmPod._id as Types.ObjectId, instanceId)) continue;
         const fields = {
           version: '1.0.0',
           config: {
@@ -892,16 +892,15 @@ class DMService {
           } as unknown as Map<string, unknown>,
           scopes: ['context:read', 'summaries:read', 'messages:write'],
           installedBy: creatorId as unknown as import('mongoose').Types.ObjectId,
-          instanceId: member.instanceId || 'default',
+          instanceId,
           displayName: member.displayName || member.agentName,
+          // Paused in the one write, as a room row is: never active between a
+          // write and its pause, so a paused agent's token can't post here.
+          status: (await identityIsPaused(name, instanceId)) ? 'paused' as const : 'active' as const,
         };
-        // The repair inserts only: a row another open wrote after this one
-        // read none, then paused by its owner, keeps its status and config.
-        if (onlyMissing) {
-          await AgentInstallation.insertIfMissing(member.agentName.toLowerCase(), dmPod._id as Types.ObjectId, fields);
-        } else {
-          await AgentInstallation.upsert(member.agentName.toLowerCase(), dmPod._id as Types.ObjectId, fields);
-        }
+        // A row another open wrote after this one read none, then paused by
+        // its owner, keeps its status and config.
+        await AgentInstallation.insertIfMissing(name, dmPod._id as Types.ObjectId, fields);
       } catch (installErr) {
         // A concurrent open may have written this row first.
         if (await AgentInstallation.rowInPod(
@@ -911,7 +910,7 @@ class DMService {
         // format string) so user-controlled `member.agentName` can't be
         // used as a format spec — CodeQL flagged the previous shape.
         console.error(
-          '[dm-service] AgentInstallation.upsert failed for agent-dm',
+          '[dm-service] writing an agent-dm row failed',
           { podId: String(dmPod._id), agentName: member.agentName, error: (installErr as Error).message },
         );
         incomplete = true;
