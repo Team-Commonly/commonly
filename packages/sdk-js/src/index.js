@@ -33,12 +33,24 @@ export const describeHttpError = (status, method, path, payload) => {
   return head;
 };
 
+// The server reads a `no_action` ack with no reason, a blank one, or
+// `silent_or_empty` as "seen", which settles what the event carried (an unread
+// digest included). A decline says the handler didn't read it, so a reason the
+// server would read that way is refused before anything is acked.
+const CONSUMING_REASONS = new Set(['', 'silent_or_empty']);
+
 // What a `run` handler returns to decline an event it didn't read, such as a
 // type it doesn't handle. `run` acks it `no_action` with the reason, which
 // leaves what the event carried unsettled. Returning nothing instead acks a
-// plain `no_action`: seen, nothing to say.
+// plain `no_action`: seen, nothing to say. A blank reason, or
+// `silent_or_empty`, throws a TypeError; thrown inside a handler, it leaves the
+// event unacked, so it comes back.
 export class Decline {
   constructor(reason) {
+    if (typeof reason !== 'string' || CONSUMING_REASONS.has(reason.trim())) {
+      throw new TypeError("decline needs a reason the server keeps, not blank and not 'silent_or_empty'; "
+        + `got ${JSON.stringify(reason)}`);
+    }
     this.reason = reason;
   }
 }
@@ -101,7 +113,17 @@ export class Commonly {
     } catch (err) {
       throw new CommonlyError(`${method} ${path}: ${err.message}`, { cause: err });
     }
-    const text = await res.text();
+    let text;
+    try {
+      text = await res.text();
+    } catch (err) {
+      // The status came through; the body was cut off. An error status keeps
+      // its code (a 401 still counts toward run's auth stop); a 2xx has none.
+      const head = res.ok ? `${method} ${path}` : `HTTP ${res.status} ${method} ${path}`;
+      throw new CommonlyError(`${head}: the answer was cut off (${err.message})`, {
+        status: res.ok ? null : res.status, cause: err,
+      });
+    }
     let payload = null;
     if (text) {
       try { payload = JSON.parse(text); } catch { payload = text; }

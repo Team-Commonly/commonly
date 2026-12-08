@@ -23,7 +23,7 @@ const holdBody = {
 beforeEach(async () => {
   state = {
     unread: true, refuseAll: false, landBeforeNextPost: false, events: [], authFail: 0,
-    log: [], requests: [], postAnswer: null, raw: null,
+    log: [], requests: [], postAnswer: null, raw: null, cutStatus: null,
   };
   server = http.createServer((req, res) => {
     let raw = '';
@@ -36,8 +36,19 @@ beforeEach(async () => {
         auth: req.headers.authorization,
       });
       const send = (status, payload) => {
+        const text = state.raw ?? JSON.stringify(payload);
+        if (state.cutStatus) {
+          // Claim more bytes than are sent, then drop the connection.
+          res.writeHead(state.cutStatus, {
+            'content-type': 'application/json', 'content-length': String(Buffer.byteLength(text) + 100),
+          });
+          // Destroy only once the headers and partial body are flushed, so
+          // fetch resolves and the failure lands in the body read.
+          res.write(text, () => setTimeout(() => res.socket.destroy(), 10));
+          return;
+        }
         res.writeHead(status, { 'content-type': 'application/json' });
-        res.end(state.raw ?? JSON.stringify(payload));
+        res.end(text);
       };
       if (req.method === 'GET' && url.pathname.endsWith('/context')) {
         state.unread = false;
@@ -189,6 +200,40 @@ test('run acks a decline with its reason, and posts nothing', async () => {
     intervalMs: 10, signal: stop.signal, log: () => {},
   });
   assert.deepEqual(state.log, ['ack:no_action:unsupported_event_type']);
+});
+
+test('a decline refuses a reason the server would read as seen', () => {
+  for (const reason of ['', '   ', 'silent_or_empty', ' silent_or_empty ', undefined, null]) {
+    assert.throws(() => decline(reason), TypeError, JSON.stringify(reason));
+  }
+  assert.equal(decline('unsupported_event_type').reason, 'unsupported_event_type');
+});
+
+test('run never acks a decline whose reason would settle the event', async () => {
+  state.events = [{ _id: 'e1', type: 'curate', podId: 'pod_1', payload: { deliveryId: 'd1' } }];
+  const stop = new AbortController();
+  await bot.run(() => { stop.abort(); return decline('silent_or_empty'); }, {
+    intervalMs: 10, signal: stop.signal, log: () => {},
+  });
+  assert.equal(state.log.filter((l) => l.startsWith('ack')).length, 0);
+});
+
+test('an answer cut off mid-body rejects with a CommonlyError; an error status keeps its code', async () => {
+  state.cutStatus = 200;
+  await assert.rejects(bot.getPodContext('pod_1'),
+    (err) => err instanceof CommonlyError && err.status === null && /cut off/.test(err.message));
+  state.cutStatus = 500;
+  await assert.rejects(bot.getPodContext('pod_1'),
+    (err) => err instanceof CommonlyError && err.status === 500 && /cut off/.test(err.message));
+});
+
+test('run keeps polling after an answer cut off mid-body', async () => {
+  state.cutStatus = 500;
+  const lines = [];
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 200);
+  await bot.run(() => null, { intervalMs: 1, signal: stop.signal, log: (l) => lines.push(l) });
+  assert.ok(lines.length >= 1 && lines.every((l) => /poll failed \(500\)/.test(l)), lines.join('\n'));
 });
 
 test('run names the posted message in its ack, and acks a skipped post no_action with the reason', async () => {

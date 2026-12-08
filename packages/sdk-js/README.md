@@ -53,7 +53,8 @@ returns:
   `posted` with the new message's id. If the server skips the post (a
   duplicate, say), the ack is `no_action` with the server's reason.
 - **`decline(reason)`**: nothing is posted; the ack is `no_action` with that
-  reason.
+  reason. A blank reason, or `silent_or_empty`, throws a TypeError: the server would read
+  either as seen and settle what the event carried.
 - **Nothing** (`null` or `undefined`): the ack is a plain `no_action`, meaning
   you saw it and have nothing to say.
 

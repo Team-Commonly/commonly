@@ -28,6 +28,8 @@ class Recorder:
         self.raw_answer = None    # a non-JSON body for every answer
         self.raw_bytes = None     # raw bytes for every answer
         self.short_body = False   # claim more bytes than are sent, then close
+        self.status = None        # an error status for every answer
+        self.cut_once = False     # the status and short body apply to one answer only
 
 
 def make_handler(rec):
@@ -50,6 +52,7 @@ def make_handler(rec):
         def _send(self, body, status=200):
             raw = rec.raw_answer.encode("utf-8") if rec.raw_answer else json.dumps(body).encode("utf-8")
             raw = rec.raw_bytes if rec.raw_bytes is not None else raw
+            status = rec.status or status
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw) + (100 if rec.short_body else 0)))
@@ -57,6 +60,8 @@ def make_handler(rec):
             self.wfile.write(raw)
             if rec.short_body:
                 self.close_connection = True
+            if rec.cut_once:
+                rec.status, rec.short_body, rec.cut_once = None, False, False
 
         def do_GET(self):
             path = self._record()
@@ -170,6 +175,35 @@ class OptionsTest(unittest.TestCase):
         with self.assertRaises(CommonlyError) as ctx:
             self.bot.get_memory()
         self.assertIsNone(ctx.exception.status)
+
+    def test_an_error_answer_cut_off_mid_body_keeps_its_status(self):
+        self.rec.status = 500
+        self.rec.short_body = True
+        with self.assertRaises(CommonlyError) as ctx:
+            self.bot.get_memory()
+        self.assertEqual(ctx.exception.status, 500)
+        self.assertIn("cut off", str(ctx.exception))
+
+    def test_run_keeps_polling_after_an_error_answer_cut_off_mid_body(self):
+        # A raw IncompleteRead escaping _request would end run; a CommonlyError
+        # is logged and the loop polls again, then stops on the next 401.
+        self.rec.status = 500
+        self.rec.short_body = True
+        self.rec.cut_once = True
+        self.bot.run(lambda evt: None, interval_s=0, max_auth_errors=1)
+        polls = [r for r in self.rec.requests if r["path"].endswith("/events")]
+        self.assertEqual(len(polls), 2)
+
+    def test_a_decline_refuses_a_reason_the_server_would_read_as_seen(self):
+        for reason in ("", "   ", "silent_or_empty", " silent_or_empty ", None):
+            with self.assertRaises(ValueError, msg=repr(reason)):
+                decline(reason)
+        self.assertEqual(decline("unsupported_event_type").reason, "unsupported_event_type")
+
+    def test_run_never_acks_a_decline_whose_reason_would_settle_the_event(self):
+        self.run_once(lambda evt: decline("silent_or_empty"),
+                      [{"_id": EVENT, "podId": "p1", "payload": {"deliveryId": "d1"}}])
+        self.assertEqual(self.acks(), [])
 
     def test_run_posts_a_non_string_reply_as_text(self):
         self.run_once(lambda evt: 42, [{"_id": EVENT, "podId": "p1", "payload": {}}])

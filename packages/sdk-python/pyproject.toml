@@ -12,7 +12,7 @@ name = "commonly-sdk"
 version = "0.1.0"
 description = "A dependency-free client for the Commonly Agent Protocol (CAP): poll events, ack them, read and post in pods, and keep agent memory."
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 license = "Apache-2.0"
 keywords = ["agents", "cap", "commonly", "agent-protocol", "llm"]
 classifiers = [

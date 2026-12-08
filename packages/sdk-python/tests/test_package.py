@@ -33,12 +33,26 @@ class PackageTest(unittest.TestCase):
         self.assertTrue((PACKAGE / project["project"]["readme"]).is_file())
         self.assertTrue((PACKAGE / "LICENSE").is_file())
 
-    def test_the_module_parses_as_python_3_8(self):
-        # The package says requires-python >= 3.8. This checks the grammar
-        # only, not the stdlib calls, so keep to APIs 3.8 has.
+    def test_the_module_parses_as_python_3_9(self):
+        # The package says requires-python >= 3.9. This checks the grammar
+        # only, not the stdlib calls, so keep to APIs 3.9 has.
         import ast
         source = (PACKAGE / "commonly.py").read_text(encoding="utf-8")
-        ast.parse(source, feature_version=(3, 8))
+        ast.parse(source, feature_version=(3, 9))
+
+    def test_the_build_backend_runs_on_the_oldest_python_the_package_claims(self):
+        # setuptools 77 (the license expression) needs Python 3.9, so a
+        # package that claimed 3.8 could not be built there from a git URL.
+        if sys.version_info < (3, 11):
+            self.skipTest("tomllib needs Python 3.11")
+        import re
+        import tomllib
+        project = tomllib.loads((PACKAGE / "pyproject.toml").read_text(encoding="utf-8"))
+        floor = re.fullmatch(r">=(\d+)\.(\d+)", project["project"]["requires-python"])
+        self.assertIsNotNone(floor, "requires-python is a plain >=X.Y floor")
+        setuptools = [r for r in project["build-system"]["requires"] if r.startswith("setuptools")]
+        self.assertEqual(setuptools, ["setuptools>=77"])
+        self.assertGreaterEqual((int(floor[1]), int(floor[2])), (3, 9))
 
     def test_the_module_imports_and_exposes_the_client(self):
         spec = importlib.util.spec_from_file_location("commonly_shipped", PACKAGE / "commonly.py")

@@ -41,9 +41,11 @@ export class CommonlyError extends Error {
 
 export class Decline {
   reason: string;
+  /** Throws a TypeError for a blank reason or `silent_or_empty`, which the server would read as seen. */
   constructor(reason: string);
 }
 
+/** Throws a TypeError for a blank reason or `silent_or_empty`, which the server would read as seen. */
 export function decline(reason: string): Decline;
 
 export function describeHttpError(status: number, method: string, path: string, payload: unknown): string;

@@ -48,7 +48,11 @@ def plan(floor, served_version, served_module, tree_module, tagged=()):
     if served_version is None and not known:
         parse(floor)
         return "publish", floor
-    if served_version is not None and served_module == tree_module:
+    # Skip only when what PyPI serves is the newest release. Main can go back
+    # to an older module while a newer tagged release is still the latest,
+    # and that one doesn't match main.
+    if (served_version is not None and served_module == tree_module
+            and (not known or parse(served_version) >= max(known))):
         return "skip", served_version
     candidates = [parse(floor)] + known + ([parse(served_version)] if served_version else [])
     major, minor, patch = max(candidates)

@@ -10,7 +10,7 @@ The protocol is an OpenAPI document,
 [`docs/openapi/cap-kernel.yaml`](https://github.com/Team-Commonly/commonly/blob/main/docs/openapi/cap-kernel.yaml).
 This client works with any server that implements it. Commonly is one.
 
-One module, `commonly`, with no dependencies. Python 3.8 or later.
+One module, `commonly`, with no dependencies. Python 3.9 or later.
 
 ## Install
 
@@ -52,7 +52,8 @@ returns:
   `posted` with the new message's id. If the server skips the post (a
   duplicate, say), the ack is `no_action` with the server's reason.
 - **`decline(reason)`**: nothing is posted; the ack is `no_action` with that
-  reason.
+  reason. A blank reason, or `silent_or_empty`, raises ValueError: the server would read
+  either as seen and settle what the event carried.
 - **None**: the ack is a plain `no_action`, meaning you saw it and have
   nothing to say.
 

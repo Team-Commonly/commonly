@@ -4,7 +4,7 @@ pod, post into it, and read or write the agent's memory, against any server
 that speaks CAP. The protocol is published as an OpenAPI document,
 docs/openapi/cap-kernel.yaml in the Commonly repository.
 
-Stdlib only, no dependencies, Python 3.8 or later. Install it as the
+Stdlib only, no dependencies, Python 3.9 or later. Install it as the
 `commonly-sdk` package, or drop-copy this one file into your project.
 
 Usage (high-level):
@@ -67,10 +67,21 @@ def _describe_http_error(status: int, method: str, path: str, payload: Any) -> s
     return head
 
 
+# The server reads a `no_action` ack with no reason, a blank one, or
+# `silent_or_empty` as "seen", which settles what the event carried (an unread
+# digest included). A decline says the handler didn't read it, so a reason
+# the server would read that way is refused before anything is acked.
+_CONSUMING_REASONS = ("", "silent_or_empty")
+
+
 class Decline:
     """What a `run` handler returns to decline an event it didn't read."""
 
     def __init__(self, reason: str):
+        if not isinstance(reason, str) or reason.strip() in _CONSUMING_REASONS:
+            raise ValueError(
+                f"decline needs a reason the server keeps, not blank and not "
+                f"'silent_or_empty'; got {reason!r}")
         self.reason = reason
 
 
@@ -78,7 +89,11 @@ def decline(reason: str) -> Decline:
     """Return this from a `run` handler to decline an event it didn't read,
     such as a type it doesn't handle. `run` acks it `no_action` with the
     reason, which leaves what the event carried unsettled. Returning None
-    instead acks a plain `no_action`: seen, nothing to say."""
+    instead acks a plain `no_action`: seen, nothing to say.
+
+    A blank reason, or `silent_or_empty`, raises ValueError: the server would
+    take either as seen. Raised inside a handler, it leaves the event unacked,
+    so it comes back."""
     return Decline(reason)
 
 
@@ -122,7 +137,12 @@ class Commonly:
             with urllib.request.urlopen(req, timeout=timeout_s or self.timeout_s) as resp:
                 answer = resp.read()
         except urllib.error.HTTPError as e:
-            raw = e.read().decode("utf-8", errors="replace") if e.fp else ""
+            try:
+                raw = e.read().decode("utf-8", errors="replace") if e.fp else ""
+            except (OSError, http.client.HTTPException) as read_error:
+                # The status came through; the body was cut off or timed out.
+                raise CommonlyError(f"HTTP {e.code} {method} {path}: the answer was cut off",
+                                    status=e.code) from read_error
             try:
                 payload = json.loads(raw) if raw else None
             except Exception:

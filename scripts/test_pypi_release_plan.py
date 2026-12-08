@@ -33,8 +33,14 @@ class PlanTest(unittest.TestCase):
     def test_tags_without_a_served_release_still_raise_the_version(self):
         self.assertEqual(plan("0.1.0", None, None, b"y", ["0.1.3"]), ("publish", "0.1.4"))
 
-    def test_the_same_module_skips_whatever_the_tags_say(self):
+    def test_the_same_module_skips_when_no_tag_is_newer(self):
         self.assertEqual(plan("0.1.0", "0.1.4", b"x", b"x", ["0.1.4"]), ("skip", "0.1.4"))
+        self.assertEqual(plan("0.1.0", "0.1.4", b"x", b"x", ["0.1.3"]), ("skip", "0.1.4"))
+
+    def test_main_back_on_an_older_module_publishes_above_the_newer_tag(self):
+        # PyPI still serves 0.1.4, whose module main is back on, while 0.1.5
+        # went out and was tagged. The latest release then isn't main.
+        self.assertEqual(plan("0.1.0", "0.1.4", b"x", b"x", ["0.1.4", "0.1.5"]), ("publish", "0.1.6"))
 
     def test_a_prerelease_is_refused(self):
         with self.assertRaises(ValueError):
