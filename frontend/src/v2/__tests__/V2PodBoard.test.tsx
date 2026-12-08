@@ -881,6 +881,70 @@ test('a list row holds only its newest updates: the toggle counts them all and r
   expect(axios.get).toHaveBeenCalledWith('/api/v1/tasks/pod-1/TASK-8', expect.anything());
 });
 
+test('a history read belongs to its pod: the same task id and count in another pod reads its own (F761)', async () => {
+  // Task ids are unique only within a pod. Both pods have a TASK-001 with three updates.
+  const listRow = (pod) => ({
+    taskId: 'TASK-001', title: `Shared id in ${pod}`, status: 'pending', watchers: [],
+    updates: [`${pod}-two`, `${pod}-three`].map((text) => ({ text, author: 'Kai', authorId: 'kai-id' })), updateCount: 3,
+  });
+  const fullRow = (pod) => ({
+    ...listRow(pod), updates: [`${pod}-one`, `${pod}-two`, `${pod}-three`].map((text) => ({ text, author: 'Kai', authorId: 'kai-id' })),
+  });
+  axios.get.mockImplementation((url) => {
+    const one = url.match(/^\/api\/v1\/tasks\/(pod-[ab])\/TASK-001$/);
+    if (one) return Promise.resolve({ data: { task: fullRow(one[1]) } });
+    const board = url.match(/^\/api\/v1\/tasks\/(pod-[ab])$/);
+    if (board) return Promise.resolve({ data: { tasks: [listRow(board[1])], permissions: { canWrite: true } } });
+    if (url.startsWith('/api/pods/')) return Promise.resolve({ data: { name: 'My Workspace', members: [] } });
+    return Promise.resolve({ data: {} });
+  });
+  renderNavigableBoard();
+  fireEvent.click(await screen.findByTitle('TASK-001'));
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /earlier update/ }));
+  expect(await screen.findByText('pod-a-one')).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Switch pod' }));
+  await screen.findByText('Shared id in pod-b');
+  if (!screen.queryByRole('dialog')) fireEvent.click(screen.getByTitle('TASK-001'));
+  const dialog = screen.getByRole('dialog');
+  const toggle = within(dialog).getByRole('button', { name: /earlier update/ });
+  if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle);
+  expect(await within(dialog).findByText('pod-b-one')).toBeInTheDocument();
+  expect(screen.queryByText('pod-a-one')).toBeNull();
+  expect(axios.get).toHaveBeenCalledWith('/api/v1/tasks/pod-b/TASK-001', expect.anything());
+});
+
+test('a failed history read keeps the newest updates, says so, and Retry reads it again (F761)', async () => {
+  const all = ['one', 'two', 'three'].map((text) => ({ text, author: 'Kai', authorId: 'kai-id' }));
+  const row = { taskId: 'TASK-9', title: 'Flaky history', status: 'pending', watchers: [], updates: all.slice(1), updateCount: 3 };
+  let reads = 0;
+  axios.get.mockImplementation((url) => {
+    if (url === '/api/v1/tasks/pod-1/TASK-9') {
+      reads += 1;
+      return reads === 1 ? Promise.reject(new Error('offline')) : Promise.resolve({ data: { task: { ...row, updates: all } } });
+    }
+    if (url.startsWith('/api/v1/tasks/')) return Promise.resolve({ data: { tasks: [row], permissions: { canWrite: true } } });
+    if (url.startsWith('/api/pods/')) return Promise.resolve({ data: { name: 'My Workspace', members: [] } });
+    return Promise.resolve({ data: {} });
+  });
+  renderBoard();
+  fireEvent.click(await screen.findByTitle('TASK-9'));
+  const dialog = screen.getByRole('dialog', { name: /Flaky history/ });
+  fireEvent.click(within(dialog).getByRole('button', { name: /earlier update/ }));
+  const alert = await within(dialog).findByRole('alert');
+  expect(alert).toHaveTextContent('Check your connection and try again.');
+  expect(within(dialog).getByText('two')).toBeInTheDocument();
+  expect(within(dialog).getByText('three')).toBeInTheDocument();
+  expect(within(dialog).queryByText('one')).toBeNull();
+  // No second read until Retry.
+  expect(reads).toBe(1);
+
+  fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+  expect(await within(dialog).findByText('one')).toBeInTheDocument();
+  expect(reads).toBe(2);
+  expect(within(dialog).queryByRole('alert')).toBeNull();
+});
+
 // S4 (d215 frame): the marks and keys the frame draws.
 test('Add to Pending opens the one create dialog, and the card marks name what they show', async () => {
   wireAxios([

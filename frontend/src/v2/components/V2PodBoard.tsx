@@ -201,8 +201,11 @@ const V2PodBoard: React.FC = () => {
   const [selected, setSelected] = useState<BoardTask | null>(null);
   const [updatesExpanded, setUpdatesExpanded] = useState(false);
   // F761: the drawer's whole history, read from the one-row route when its
-  // toggle opens. `count` is the list's total it was read for.
-  const [history, setHistory] = useState<{ taskId: string; count: number; updates: TaskUpdate[] } | null>(null);
+  // toggle opens. `key` names the pod, the task and the list's total it was
+  // read for: a task id is unique only within its pod. `historyFailed` holds
+  // the key of a read that failed, until Retry.
+  const [history, setHistory] = useState<{ key: string; updates: TaskUpdate[] } | null>(null);
+  const [historyFailed, setHistoryFailed] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newAssignee, setNewAssignee] = useState('');
@@ -402,22 +405,26 @@ const V2PodBoard: React.FC = () => {
   const drawerTaskId = drawerTask?.taskId;
   const drawerUpdatesHeld = drawerTask?.updates?.length || 0;
   const drawerUpdateTotal = drawerTask ? (drawerTask.updateCount ?? drawerUpdatesHeld) : 0;
-  const historyHeld = Boolean(history && history.taskId === drawerTaskId && history.count === drawerUpdateTotal);
+  const historyKey = JSON.stringify([podId || '', drawerTaskId || '', drawerUpdateTotal]);
+  const historyHeld = history?.key === historyKey;
+  const historyReadFailed = historyFailed === historyKey;
   useEffect(() => {
     // Read the rest only when it's asked for and the row doesn't hold it. A
-    // newer total (a reload after a new update) reads it again.
-    if (!updatesExpanded || !podId || !drawerTaskId || drawerUpdatesHeld >= drawerUpdateTotal || historyHeld) return undefined;
+    // newer total (a reload after a new update) reads it again; a failed read
+    // waits for Retry.
+    if (!updatesExpanded || !podId || !drawerTaskId || drawerUpdatesHeld >= drawerUpdateTotal
+      || historyHeld || historyReadFailed) return undefined;
     let cancelled = false;
     api.get<{ task?: { updates?: TaskUpdate[] } }>(`/api/v1/tasks/${podId}/${encodeURIComponent(drawerTaskId)}`)
       .then((data) => {
-        if (!cancelled && Array.isArray(data?.task?.updates)) {
-          setHistory({ taskId: drawerTaskId, count: drawerUpdateTotal, updates: data.task.updates });
-        }
+        if (cancelled) return;
+        if (Array.isArray(data?.task?.updates)) setHistory({ key: historyKey, updates: data.task.updates });
+        else setHistoryFailed(historyKey);
       })
-      // Until it reads, the drawer shows the updates the row has.
-      .catch(() => undefined);
+      // The drawer keeps the updates the row has, and says the rest didn't load.
+      .catch(() => { if (!cancelled) setHistoryFailed(historyKey); });
     return () => { cancelled = true; };
-  }, [api, podId, updatesExpanded, drawerTaskId, drawerUpdatesHeld, drawerUpdateTotal, historyHeld]);
+  }, [api, podId, updatesExpanded, drawerTaskId, drawerUpdatesHeld, drawerUpdateTotal, historyKey, historyHeld, historyReadFailed]);
   const [focusRead, setFocusRead] = useState<FocusRead | null>(null);
   const [focusLoading, setFocusLoading] = useState(true);
   const [focusError, setFocusError] = useState(false);
@@ -1352,6 +1359,13 @@ const V2PodBoard: React.FC = () => {
                       ));
                     })()}
                   </ul>
+                  {updatesExpanded && historyReadFailed && (
+                    // The board's own load-failure words and Retry, so this adds no copy.
+                    <div className="v2-board__focus-error" role="alert">
+                      <span>{t('board.loadErrorText')}</span>
+                      <button type="button" className="v2-board__focus-retry" onClick={() => setHistoryFailed(null)}>{t('board.focus.retry')}</button>
+                    </div>
+                  )}
                   {drawerUpdateTotal > VISIBLE_UPDATES && (
                     <button type="button" className="v2-board__updates-toggle" aria-expanded={updatesExpanded} onClick={() => setUpdatesExpanded((open) => !open)}>
                       <ShellGlyph name="chevron" />
