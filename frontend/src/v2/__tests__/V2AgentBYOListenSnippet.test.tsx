@@ -513,8 +513,9 @@ describe('BYO listener snippet', () => {
       // F773: what it costs stays beside the command, unfolded.
       const note = screen.getByTestId('byo-listen-windows');
       expect(note).toHaveTextContent(/nothing limits/);
-      expect(note).toHaveTextContent(/It runs with your own access to files and commands/);
-      expect(note).toHaveTextContent(/anyone in this pod, people you invite later included, can direct it/);
+      expect(note).toHaveTextContent(/nothing limits \S+: it runs with your own access to files and commands\./);
+      // Who can direct it follows the credential, as the account-use guard does.
+      expect(note).toHaveTextContent(/On your own login, Codex answers only you\. With an API key, anyone in this pod can direct it, people you invite later included\.$/);
       expect(note).toBeVisible();
       const more = screen.getByTestId('byo-listen-windows-more');
       expect(more).toHaveTextContent(/Connectors don’t work on Windows yet/);

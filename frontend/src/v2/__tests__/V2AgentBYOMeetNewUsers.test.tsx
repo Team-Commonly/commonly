@@ -203,7 +203,7 @@ describe('F773 point 2: the needs show before "Get my connect command"', () => {
 describe('F773 point 3: on Windows the command leads, and the safety lines stay out of the fold', () => {
   test.each([
     ['claude', /it can only read files in its own scratch folder, and it can’t edit files or run commands\./],
-    ['codex', /It runs with your own access to files and commands, and anyone in this pod, people you invite later included, can direct it\./],
+    ['codex', /it runs with your own access to files and commands\. On your own login, Codex answers only you\. With an API key, anyone in this pod can direct it, people you invite later included\./],
   ])('%s: the safety line, then the command, then a closed Before you run it fold', async (adapter, safety) => {
     setUserAgent(WINDOWS);
     mockPage({ hosting: false });

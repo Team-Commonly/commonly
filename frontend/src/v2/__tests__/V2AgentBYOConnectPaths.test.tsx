@@ -257,7 +257,7 @@ describe('BYO connect paths: run is the quick try, the daemon keeps it running (
     );
     // The daemon opt-in reaches Codex too, so a person installing it for Claude Code is told.
     expect(screen.getByTestId('byo-add-computer-windows')).toHaveTextContent(
-      'Codex can: in an invite-only pod it runs with your own access to files and commands, and anyone in that pod, people you invite later included, can direct it.',
+      'Codex can: in an invite-only pod it runs with your own access to files and commands. On your own login it answers only you. With an API key, anyone in that pod can direct it, people you invite later included.',
     );
   });
 

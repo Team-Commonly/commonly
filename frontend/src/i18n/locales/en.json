@@ -2428,7 +2428,7 @@
       "windowsCheck": "Use PowerShell, not Command Prompt (cmd). Check Node first: <cmd>node -v</cmd> should print v22 or later. If node isn’t recognized, install it from nodejs.org and open a new PowerShell window.",
       "beforeRunSummary": "Before you run it",
       "windowsClaudeSafety": "Windows has no sandbox, so Commonly limits <name/>’s tools instead: it can only read files in its own scratch folder, and it can’t edit files or run commands.",
-      "windowsCodexSafety": "Windows has no sandbox Codex can use here, so nothing limits <name/>. It runs with your own access to files and commands, and anyone in this pod, people you invite later included, can direct it.",
+      "windowsCodexSafety": "Windows has no sandbox Codex can use here, so nothing limits <name/>: it runs with your own access to files and commands. On your own login, Codex answers only you. With an API key, anyone in this pod can direct it, people you invite later included.",
       "stallAsk": "Why isn’t it answering?",
       "stallReason": {
         "node-missing": "PowerShell says node isn’t recognized",
@@ -2561,7 +2561,7 @@
     "addComputer": {
       "title": "Add a computer",
       "recommended": "Recommended for an agent that keeps running. Add this computer once. That sets up the daemon, a background service that starts when you log in, keeps your agents running after you close the window, and brings them back if they stop.",
-      "windowsNote": "On Windows there’s no sandbox. With <cmd>--unsandboxed</cmd> you agree to run the agents on this computer without one. Connectors don’t work there, and Claude Code can’t run commands. Codex can: in an invite-only pod it runs with your own access to files and commands, and anyone in that pod, people you invite later included, can direct it.",
+      "windowsNote": "On Windows there’s no sandbox. With <cmd>--unsandboxed</cmd> you agree to run the agents on this computer without one. Connectors don’t work there, and Claude Code can’t run commands. Codex can: in an invite-only pod it runs with your own access to files and commands. On your own login it answers only you. With an API key, anyone in that pod can direct it, people you invite later included.",
       "needs": "It needs Node 22 or newer (check with <cmd>node --version</cmd>). It installs the Commonly CLI in your home folder, then prints a sign-in link to open in your browser and approve (or press o in the terminal to open it).",
       "after": "Your computer appears in the list by its name, marked online.",
       "watching": "Waiting for your computer. This page updates on its own when setup finishes.",

@@ -193,9 +193,9 @@ describe('V2AgentBYO on Windows', () => {
     renderPage();
     await issue();
     const note = screen.getByTestId('byo-listen-windows');
-    expect(note).toHaveTextContent(/^在 Windows 上，Codex 在这里用不了沙箱，所以 \S+ 不受任何限制。/);
+    expect(note).toHaveTextContent(/^在 Windows 上，Codex 在这里用不了沙箱，所以 \S+ 不受任何限制：/);
     expect(note).toHaveTextContent('它用你自己的权限访问文件、运行命令');
-    expect(note).toHaveTextContent('这个 Pod 里的任何人，包括你之后邀请的人，都能指挥它');
+    expect(note).toHaveTextContent('用你自己的登录账号时，Codex 只回复你；用 API 密钥时，这个 Pod 里的任何人，包括你之后邀请的人，都能指挥它。');
     const more = screen.getByTestId('byo-listen-windows-more');
     expect(more).toHaveTextContent('连接器在 Windows 上暂时还用不了');
     expect(more.querySelector('code')).toHaveTextContent('--unsandboxed');

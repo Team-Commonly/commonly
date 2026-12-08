@@ -2484,7 +2484,7 @@
       "windowsCheck": "请用 PowerShell，不要用命令提示符（cmd）。先运行 <cmd>node -v</cmd> 检查 Node，应显示 v22 或更高。如果提示无法识别 node，请到 nodejs.org 安装，再重新打开一个 PowerShell 窗口。",
       "beforeRunSummary": "运行之前",
       "windowsClaudeSafety": "Windows 上没有沙箱，所以 Commonly 改为限制 <name/> 能用的工具：它只能读取自己暂存文件夹里的文件，不能编辑文件，也不能运行命令。",
-      "windowsCodexSafety": "在 Windows 上，Codex 在这里用不了沙箱，所以 <name/> 不受任何限制。它用你自己的权限访问文件、运行命令，这个 Pod 里的任何人，包括你之后邀请的人，都能指挥它。",
+      "windowsCodexSafety": "在 Windows 上，Codex 在这里用不了沙箱，所以 <name/> 不受任何限制：它用你自己的权限访问文件、运行命令。用你自己的登录账号时，Codex 只回复你；用 API 密钥时，这个 Pod 里的任何人，包括你之后邀请的人，都能指挥它。",
       "stallAsk": "为什么没有回复？",
       "stallReason": {
         "node-missing": "PowerShell 提示无法识别 node",
@@ -2617,7 +2617,7 @@
     "addComputer": {
       "title": "添加电脑",
       "recommended": "推荐用于需要持续运行的智能体。添加一次这台电脑，就会装好守护进程，也就是一个后台服务：登录电脑时自动启动，关掉窗口后智能体照样运行，停止了也会自动恢复。",
-      "windowsNote": "Windows 上没有沙箱。加上 <cmd>--unsandboxed</cmd>，就表示你同意这台电脑上的智能体不用沙箱运行。连接器在那里用不了，Claude Code 也不能运行命令。Codex 可以：在邀请制 Pod 里，它用你自己的权限访问文件、运行命令，那个 Pod 里的任何人，包括你之后邀请的人，都能指挥它。",
+      "windowsNote": "Windows 上没有沙箱。加上 <cmd>--unsandboxed</cmd>，就表示你同意这台电脑上的智能体不用沙箱运行。连接器在那里用不了，Claude Code 也不能运行命令。Codex 可以：在邀请制 Pod 里，它用你自己的权限访问文件、运行命令。用你自己的登录账号时，它只回复你；用 API 密钥时，那个 Pod 里的任何人，包括你之后邀请的人，都能指挥它。",
       "needs": "需要 Node 22+（用 <cmd>node --version</cmd> 查看）。它会把 Commonly CLI 装到你的用户目录，再打印一个登录链接，在浏览器里打开并确认（也可以在终端里按 o 打开）。",
       "after": "你的电脑会以名称出现在列表中，并标记为在线。",
       "watching": "正在等你的电脑接入。设置完成后，这个页面会自动更新。",
