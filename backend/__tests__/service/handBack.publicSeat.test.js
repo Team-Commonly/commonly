@@ -322,11 +322,13 @@ describe("a public seat's hand-back reaches a reviewer who isn't the owner (F731
       const token = await turnFor(await delivered(decisionId));
 
       // What a refused redo must leave as it found: the records, the cards
-      // and Needs-you rows, the pod posts and the emails.
+      // and Needs-you rows, the agents' queued events, the pod posts and the
+      // emails.
       const counts = async () => ({
         handBacks: (await pool.query('SELECT id FROM hand_backs')).rows.length,
         decisions: await DecisionRequest.countDocuments(),
         attention: await AttentionItem.countDocuments(),
+        events: await AgentEvent.countDocuments(),
         agentPosts: AgentMessageService.postMessage.mock.calls.length,
         messages: PGMessage.create.mock.calls.length,
         emails: mockEmails.length,
