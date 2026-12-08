@@ -729,9 +729,12 @@ router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, 
       },
     });
     if (body.outcome === 'failed' && OWNER_FIX_FAILURE_REASONS.includes(body.reason)) {
-      // F783: tell the owner outside the app; never on the seat's path.
-      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-      require('../services/agentDownNoticeService').noteAgentSignedOut({ agentUserId: req.agentUser._id, reason: body.reason })
+      // F783: tell the owner outside the app; never on the seat's path, so
+      // even a load failure lands in the catch, not the report's answer.
+      const agentUserId = req.agentUser._id;
+      Promise.resolve()
+        // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+        .then(() => require('../services/agentDownNoticeService').noteAgentSignedOut({ agentUserId, reason: body.reason }))
         .catch((error: Error) => console.warn('[agent-down] owner notice failed:', error.message));
     }
     return res.json({ recorded: true });

@@ -1,6 +1,8 @@
 import { textRef } from './attentionText';
 import { resolveAgentOwners, displayOwnerId, isOwner } from './agentOwnerService';
-import { recordAgentDown, openAgentDownRows, resolveAgentDownRow } from './attentionItemService';
+import {
+  recordAgentDown, openAgentDownRows, resolveAgentDownRow, ageAgentDownRows,
+} from './attentionItemService';
 import { agentReach } from './neverConnectedMentionService';
 import { OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
 
@@ -67,16 +69,22 @@ const labelOf = (agent: AgentRow): string => (
   AgentIdentityService.resolveAgentDisplayLabel(agent, agent.botMetadata?.agentName || agent.username || 'Your agent')
 );
 
-/** The owner the pod shows for this agent, when they are a member of it. */
+/**
+ * The owner to tell, among the agent's owners who are in this pod: the one the
+ * pod shows (the installer) first, else the identity's owner, so an installer
+ * who left the pod doesn't leave an owner who stayed uninformed.
+ */
 const ownerIn = async (podId: unknown, agent: AgentRow): Promise<{ ownerId: string; podName: string; owners: unknown } | null> => {
   if (agent.botMetadata?.officialAgent) return null;
   const owners = await resolveAgentOwners({
     podId, agentUser: { ...agent, isBot: true } as never, agentName: agent.botMetadata?.agentName, instanceId: agent.botMetadata?.instanceId,
   });
-  const ownerId = displayOwnerId(owners);
-  if (!ownerId) return null;
+  const candidates = [...new Set([displayOwnerId(owners), owners.ownerUserId].filter(Boolean))] as string[];
+  if (!candidates.length) return null;
   const pod = await Pod.findById(podId).select('_id name members').lean();
-  if (!pod || !isListedPodMember(pod, ownerId)) return null;
+  if (!pod) return null;
+  const ownerId = candidates.find((id) => isListedPodMember(pod, id));
+  if (!ownerId) return null;
   return { ownerId: String(ownerId), podName: String(pod.name || 'Pod'), owners };
 };
 
@@ -175,6 +183,8 @@ export async function noteAgentSignedOut({
 }
 
 const SWEEP_LIMIT = 200;
+/** An open row nobody closed in this many days stops being checked. */
+export const AGENT_DOWN_STALE_DAYS = 7;
 
 /**
  * Closes the rows whose agent is back, as acted on: a dark agent listening
@@ -182,10 +192,15 @@ const SWEEP_LIMIT = 200;
  * the row. Runs with the five-minute passes. A dark row whose agent is no
  * longer in that pod closes too, since nobody can wait on it there. A read
  * that fails leaves the row for the next pass.
+ *
+ * A row still open after AGENT_DOWN_STALE_DAYS closes as missed first, so an
+ * abandoned agent's row can't hold a place in every pass and starve newer
+ * rows past the limit.
  */
 export async function sweepAgentDownRows(
   { now = new Date() }: { now?: Date } = {},
-): Promise<{ checked: number; resolved: number }> {
+): Promise<{ checked: number; resolved: number; aged: number }> {
+  const aged = await ageAgentDownRows(new Date(now.getTime() - AGENT_DOWN_STALE_DAYS * 24 * 60 * 60 * 1000), now);
   const rows = await openAgentDownRows(SWEEP_LIMIT);
   let resolved = 0;
   for (const row of rows) {
@@ -224,11 +239,11 @@ export async function sweepAgentDownRows(
       console.warn('[agent-down] row check failed; the next pass retries:', (error as Error).message);
     }
   }
-  return { checked: rows.length, resolved };
+  return { checked: rows.length, resolved, aged };
 }
 
 export default {
-  noteAgentDark, noteAgentSignedOut, sweepAgentDownRows, isSignedOutReason, utcDay, EMAIL_NOTICE,
+  noteAgentDark, noteAgentSignedOut, sweepAgentDownRows, isSignedOutReason, utcDay, EMAIL_NOTICE, AGENT_DOWN_STALE_DAYS,
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 module.exports = exports.default; Object.assign(module.exports, exports);

@@ -149,3 +149,17 @@ it.each([
   if (told) expect(mockNoteSignedOut).toHaveBeenCalledWith({ agentUserId: agent, reason: body.reason });
   else expect(mockNoteSignedOut).not.toHaveBeenCalled();
 });
+it('a notice that throws at once, or rejects, never fails the observation', async () => {
+  const body = { event: 'settled', outcome: 'failed', reason: 'login' };
+  mockNoteSignedOut.mockClear();
+  mockNoteSignedOut.mockImplementationOnce(() => { throw new Error('cannot load'); });
+  let res = response();
+  await recordRuntimeObservation(request(body), res);
+  expect(res.statusCode).toBe(200);
+  mockNoteSignedOut.mockRejectedValueOnce(new Error('mongo down'));
+  res = response();
+  await recordRuntimeObservation(request(body), res);
+  expect(res.statusCode).toBe(200);
+  expect(mockNoteSignedOut).toHaveBeenCalledTimes(2);
+  expect((await Observation.findOne({ agentUserId: agent }).lean()).lastSpawnFailure).toBe('login');
+});

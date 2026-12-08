@@ -692,6 +692,15 @@ export const openAgentDownRows = async (limit = 200): Promise<Array<{
   .select('_id actorUserId podId agentDownReason sourceCreatedAt createdAt')
   .sort({ createdAt: 1 }).limit(limit).lean();
 
+/** Open rows written before `cutoff` close as missed: nobody acted on them in time (F783). */
+export const ageAgentDownRows = async (cutoff: Date, now = new Date()): Promise<number> => {
+  const result = await AttentionItem.updateMany(
+    { kind: 'blocked', status: 'open', 'source.type': 'agent_down', createdAt: { $lt: cutoff } },
+    { $set: { status: 'resolved', resolvedAt: now, resolvedBy: 'missed' } },
+  );
+  return Number(result?.modifiedCount || 0);
+};
+
 /** The agent this row was about is back: the owner did what it asked (F783). */
 export const resolveAgentDownRow = async (id: unknown): Promise<boolean> => {
   const result = await AttentionItem.updateOne(
@@ -1657,6 +1666,6 @@ export const hasEverHadAttention = async (recipientUserId: unknown): Promise<boo
 // excluding true decisions and approvals.
 export const acknowledgeMention = acknowledgeAttention;
 
-export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, resolveAgentDownRow, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
+export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, resolveAgentDownRow, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };
+module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };

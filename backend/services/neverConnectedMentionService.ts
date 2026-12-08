@@ -176,13 +176,15 @@ export async function noteOfflineMention({
   const { agent } = reach;
 
   // F783: the owner hears too, through Needs you and its email, at most once
-  // a day per agent. Off the room's path: a failed notice never stops the line.
+  // a day per agent. Off the room's path: a failed notice never stops the line,
+  // so the require runs inside the promise and a load failure is caught too.
   // Required here, not at the top, because that service reads agentReach.
-  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-  const { noteAgentDark } = require('./agentDownNoticeService');
-  noteAgentDark({
-    podId, agent: { ...agent, isBot: true }, senderId, now,
-  }).catch((error: Error) => console.warn('[agent-down] owner notice failed:', error.message));
+  Promise.resolve()
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    .then(() => require('./agentDownNoticeService').noteAgentDark({
+      podId, agent: { ...agent, isBot: true }, senderId, now,
+    }))
+    .catch((error: Error) => console.warn('[agent-down] owner notice failed:', error.message));
 
   const agentKey = `${agentName}:${instanceId}`;
   const flightKey = `offline:${podId}:${agentKey}`;

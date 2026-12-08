@@ -64,6 +64,13 @@ describe('POST /api/agents/runtime/turn-report', () => {
     expect(response.status).toBe(200);
   });
 
+  test('a notice that throws at once, as a module that fails to load would, never fails the report', async () => {
+    mockNoteSignedOut.mockImplementationOnce(() => { throw new Error('cannot load'); });
+    const response = await post({ harness: 'claude', version: null, outcome: 'failed', reason: 'claude-signed-out' });
+    expect(response.status).toBe(200);
+    expect(mockNoteSignedOut).toHaveBeenCalledTimes(1);
+  });
+
   test('a failure no code names is recorded with no reason', async () => {
     const response = await post({ harness: 'codex', version: '0.125.0', outcome: 'failed', reason: null });
     expect(response.status).toBe(200);

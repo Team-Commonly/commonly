@@ -52,13 +52,17 @@ Most failures now reach a person. The October draft said "nowhere for owners"; t
 | **Repeated failures on someone else's ask** | any | **nothing to the owner** | **nobody** |
 
 **The owner's notice for a dark or signed-out agent (`agentDownNoticeService`).** The owner is the one the
-pod shows (`displayOwnerId`: the installer, else the identity's owner), and only while they are in the pod; an
-official agent has none, and nobody hears about their own wait. One `AttentionItem` a day per agent
+pod shows (`displayOwnerId`: the installer, else the identity's owner) while they are in the pod, else the
+identity's owner if the installer left and they stayed; an official agent has none, and nobody hears about
+their own wait. One `AttentionItem` a day per agent
 (`kind: 'blocked'`, source `agent_down`, id `<agentUserId>:<UTC day>`), shared by both causes, so a second hit
 that day writes and emails nothing and a row the owner closed stays closed; a new day's row closes the one
 before. The row names the agent, the pod and who waits. The email carries only fixed words and the fix, never a
 name or pod text, like every Needs you email. The five-minute pass closes the row as `actioned` once the agent
-listens again in that pod, has left it, or completes a turn after the row. The hooks are
+listens again in that pod, has left it, or completes a turn after the row; a row still open after 7 days
+closes as `missed`. The row's `actorUserId` is the agent, so the Your Team card shows Needs you while it is
+open. Because both causes share the day's row, a sign-out on a day the agent was already reported dark
+reaches the room but not the owner until the next day. The hooks are
 `noteOfflineMention` (dark), `/turn-report` and the runner's `settled` event (signed out); the codes are
 `OWNER_FIX_FAILURE_REASONS`. Another failure code, or failing work nobody asked for, still reaches no owner:
 that is item 6 below.
@@ -150,7 +154,9 @@ ADR-026 machine report in Settings.
    not "active". *Test:* service for the payload, plus a Scout model sample with the real tool result.
 6. **Owner notice.** A sweep writes one `AttentionItem` (`kind: 'blocked'`, new source `agent_health`,
    `actorUserId` set to the agent) on entering `failing`, and resolves it on recovery. That `actorUserId` already
-   moves the Your Team card to Needs you, with no new surface. The episode start goes in the
+   moves the Your Team card to Needs you, with no new surface. The `agent_down` notice above already covers
+   a person waiting on a dark agent and a refused login; this item is failing work nobody asked for, and it
+   should share that notice's daily row so an owner gets at most one email a day per agent. The episode start goes in the
    source id, so no new store is needed. *A person sees:* an owner learns of failing
    kernel wakes with nobody mentioning the agent. *Test:* service, including one row under racing sweeps, a
    resolve on recovery, and no `AgentEvent` enqueued.

@@ -154,6 +154,22 @@ describe('the owner hears when their agent is down (F783)', () => {
       expect(mockSend).not.toHaveBeenCalled();
     });
 
+    it('tells the identity\'s owner when the installer left the pod, and the installer while both are in it', async () => {
+      const { owner, asker, bot, pod } = await world({ ownerInPod: false });
+      const carol = await person('carol');
+      await Pod.updateOne({ _id: pod._id }, { $push: { members: carol._id } });
+      const agent = { ...bot, botMetadata: { ...bot.botMetadata, ownerUserId: carol._id } };
+      expect(await noteAgentDark({ podId: pod._id, agent, senderId: asker._id, now: NOW })).toBe(true);
+      expect(await rowsFor(carol._id)).toHaveLength(1);
+      expect(await rowsFor(owner._id)).toHaveLength(0);
+
+      await AttentionItem.deleteMany({});
+      await Pod.updateOne({ _id: pod._id }, { $push: { members: owner._id } });
+      expect(await noteAgentDark({ podId: pod._id, agent, senderId: asker._id, now: NOW })).toBe(true);
+      expect(await rowsFor(owner._id)).toHaveLength(1);
+      expect(await rowsFor(carol._id)).toHaveLength(0);
+    });
+
     it('is reached from a person\'s mention of a dark agent, beside the room\'s offline line', async () => {
       const { owner, asker, pod } = await world();
       await noteOfflineMention({
@@ -213,10 +229,10 @@ describe('the owner hears when their agent is down (F783)', () => {
     it('closes a dark row as actioned when the agent listens again, and leaves one still dark', async () => {
       const { owner, asker, bot, pod } = await world();
       await noteAgentDark({ podId: pod._id, agent: bot, senderId: asker._id, now: NOW });
-      expect(await sweepAgentDownRows({ now: NOW })).toEqual({ checked: 1, resolved: 0 });
+      expect(await sweepAgentDownRows({ now: NOW })).toEqual({ checked: 1, resolved: 0, aged: 0 });
 
       await User.updateOne({ _id: bot._id }, { $set: { 'agentRuntimeTokens.0.lastListenedAt': new Date() } });
-      expect(await sweepAgentDownRows()).toEqual({ checked: 1, resolved: 1 });
+      expect(await sweepAgentDownRows()).toEqual({ checked: 1, resolved: 1, aged: 0 });
       const [row] = await rowsFor(owner._id);
       expect(row).toMatchObject({ status: 'resolved', resolvedBy: 'actioned' });
     });
@@ -227,6 +243,20 @@ describe('the owner hears when their agent is down (F783)', () => {
       await AgentInstallation.updateMany({}, { $set: { status: 'uninstalled' } });
       expect((await sweepAgentDownRows({ now: NOW })).resolved).toBe(1);
       expect((await rowsFor(owner._id))[0].status).toBe('resolved');
+    });
+
+    it('closes a row nobody acted on for 7 days as missed, and stops checking it', async () => {
+      const { owner, asker, bot, pod } = await world();
+      await noteAgentDark({ podId: pod._id, agent: bot, senderId: asker._id, now: NOW });
+      const [row] = await rowsFor(owner._id);
+      const writtenAt = (days) => AttentionItem.collection.updateOne(
+        { _id: row._id }, { $set: { createdAt: new Date(NOW.getTime() - days * DAY) } },
+      );
+      await writtenAt(6);
+      expect(await sweepAgentDownRows({ now: NOW })).toEqual({ checked: 1, resolved: 0, aged: 0 });
+      await writtenAt(8);
+      expect(await sweepAgentDownRows({ now: NOW })).toEqual({ checked: 0, resolved: 0, aged: 1 });
+      expect((await rowsFor(owner._id))[0]).toMatchObject({ status: 'resolved', resolvedBy: 'missed' });
     });
 
     it('closes a signed-out row only on a turn that completed after it', async () => {

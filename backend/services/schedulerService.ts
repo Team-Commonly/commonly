@@ -624,7 +624,7 @@ class SchedulerService {
           // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
           const agentDown = require('./agentDownNoticeService');
           const r = await agentDown.sweepAgentDownRows();
-          if (r.checked) console.log(`[agent-down] pass checked=${r.checked} resolved=${r.resolved}`);
+          if (r.checked || r.aged) console.log(`[agent-down] pass checked=${r.checked} resolved=${r.resolved} aged=${r.aged}`);
         } catch (error) {
           logOutboundFailure('[agent-down] Unhandled error:', error);
         }
