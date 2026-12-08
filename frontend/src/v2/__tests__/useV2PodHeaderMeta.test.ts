@@ -61,6 +61,8 @@ describe('useV2PodHeaderMeta', () => {
       : Promise.resolve([])));
     const { result, rerender } = renderHook(({ id }) => useV2PodHeaderMeta(id), { initialProps: { id: 'workspace' } });
     await waitFor(() => expect(result.current.starter).toEqual({ connect: true, firstTask: false }));
+    // Two columns, never the rows' history (F762).
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/tasks/workspace?fields=status,sourceRef');
 
     mockGet.mockImplementation((url: string) => (url.startsWith('/api/v1/tasks/')
       ? Promise.resolve({ tasks: [{ status: 'pending', sourceRef: 'scout-first-task:m1' }] })

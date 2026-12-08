@@ -538,7 +538,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     if (!pod?._id || !firstTaskProposalKey || !viewerOwnsPod) return;
     let active = true;
     void api.get<{ tasks: Array<{ title?: string; sourceRef?: string }> }>(
-      `/api/v1/tasks/${encodeURIComponent(pod._id)}`,
+      `/api/v1/tasks/${encodeURIComponent(pod._id)}?fields=title,sourceRef`,
     ).then(({ tasks }) => {
       if (!active || !Array.isArray(tasks)) return;
       const existing = new Set(tasks.map((task) => `${task.sourceRef || ''}\u0000${task.title || ''}`));

@@ -222,11 +222,15 @@ const V2TaskRecord: React.FC = () => {
     setTitle(null);
     setTitlePending(true);
     if (!valid) return undefined;
-    api.get<{ tasks?: Array<{ taskId?: unknown; title?: unknown }> }>(`/api/v1/tasks/${encodeURIComponent(podId)}`)
+    // The one row's title, not the pod's whole list (F762). A row that
+    // isn't there is a 404, and the heading stays the id.
+    api.get<{ task?: { title?: unknown } }>(
+      `/api/v1/tasks/${encodeURIComponent(podId)}/${encodeURIComponent(taskId)}?fields=title`,
+    )
       .then((data) => {
-        if (!live || !Array.isArray(data?.tasks)) return;
-        const task = data.tasks.find((row) => row && row.taskId === taskId);
-        if (task && typeof task.title === 'string' && task.title.trim()) setTitle(task.title);
+        if (!live) return;
+        const heading = data?.task?.title;
+        if (typeof heading === 'string' && heading.trim()) setTitle(heading);
       })
       .catch(() => undefined)
       .finally(() => { if (live) setTitlePending(false); });

@@ -12,10 +12,10 @@ jest.mock('../../hooks/useV2Api', () => ({ useV2Api: () => mockApi }));
 const show = (node: React.ReactNode) => render(<MemoryRouter future={{v7_startTransition:true,v7_relativeSplatPath:true}}><CardContext.Provider value={{podId,runId}}>{node}</CardContext.Provider></MemoryRouter>);
 beforeEach(() => { mockGet.mockReset(); mockSocket.on.mockReset(); mockSocket.off.mockReset(); });
 test('TaskStatus reads the current pod board instead of author-provided state', async () => {
-  mockGet.mockResolvedValue({ tasks: [{taskId:'TASK-498', title:'Board truth', status:'claimed'}] });
+  mockGet.mockResolvedValue({ task: {taskId:'TASK-498', title:'Board truth', status:'claimed'} });
   show(<TaskView taskId="TASK-498" note="Agent annotation" />);
   expect(await screen.findByText('Board truth')).toBeInTheDocument();
-  expect(mockGet).toHaveBeenCalledWith(`/api/v1/tasks/${podId}`);
+  expect(mockGet).toHaveBeenCalledWith(`/api/v1/tasks/${podId}/TASK-498?fields=taskId,title,status`);
   expect(screen.getByText('claimed · Agent annotation')).toBeInTheDocument();
 });
 test('RunTrace limits metadata rows and never renders args or results', async () => {
@@ -34,8 +34,8 @@ test('a mismatched trace receipt cannot fill this card', async () => {
 });
 
 test('task_updated refreshes board truth and unsubscribes on unmount', async () => {
-  mockGet.mockResolvedValueOnce({ tasks: [{ taskId:'TASK-498',title:'Old board',status:'claimed' }] })
-    .mockResolvedValueOnce({ tasks: [{ taskId:'TASK-498',title:'New board',status:'done' }] });
+  mockGet.mockResolvedValueOnce({ task: { taskId:'TASK-498',title:'Old board',status:'claimed' } })
+    .mockResolvedValueOnce({ task: { taskId:'TASK-498',title:'New board',status:'done' } });
   const view = show(<TaskView taskId="TASK-498" />);
   expect(await screen.findByText('Old board')).toBeInTheDocument();
   const update = mockSocket.on.mock.calls.find(([name]) => name === 'task_updated')[1];
@@ -50,14 +50,14 @@ test('forwarded traces use the original pod while TaskStatus uses the displayed 
   const runPodId = '222222222222222222222222';
   mockGet.mockImplementation((path: string) => Promise.resolve(path.includes('/runs/')
     ? { run: { id:runId,podId:runPodId,turns:[{toolCalls:[{name:'source pod call',outcome:'ok',elapsedMs:1}]}] } }
-    : { tasks:[{taskId:'TASK-498',title:'Displayed pod task',status:'done'}] }));
+    : { task: {taskId:'TASK-498',title:'Displayed pod task',status:'done'} }));
   render(<MemoryRouter><CardContext.Provider value={{podId,runPodId,runId}}>
     <TaskView taskId="TASK-498" /><TraceView limit={1} />
   </CardContext.Provider></MemoryRouter>);
   expect(await screen.findByText('source pod call')).toBeInTheDocument();
   expect(await screen.findByText('Displayed pod task')).toBeInTheDocument();
   expect(mockGet).toHaveBeenCalledWith(`/api/pods/${runPodId}/runs/${runId}`);
-  expect(mockGet).toHaveBeenCalledWith(`/api/v1/tasks/${podId}`);
+  expect(mockGet).toHaveBeenCalledWith(`/api/v1/tasks/${podId}/TASK-498?fields=taskId,title,status`);
   expect(screen.getByRole('link',{name:'Open trace'})).toHaveAttribute('href', `/v2/pods/${runPodId}/runs/${runId}`);
 });
 
