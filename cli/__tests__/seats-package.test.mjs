@@ -88,6 +88,13 @@ describe('packages/seats', () => {
       'PROVIDER_WIRES', 'keyFileReadableRoot', 'redactProviderMaterial', 'resolveProviderKeyFile',
       'sandboxReadableRoots', 'startProviderProxy',
     ]);
+    // The seats path re-exports every name the package has, checked first: the
+    // loop below only compares the names seats does export, so a dropped one
+    // would pass it.
+    expect(Object.keys(seatsProxy).sort()).toEqual([
+      'PROVIDER_WIRES', 'keyFileReadableRoot', 'redactProviderMaterial', 'resolveProviderKeyFile',
+      'startProviderProxy',
+    ]);
     for (const name of Object.keys(seatsProxy)) {
       if (name === 'resolveProviderKeyFile') expect(cliProxy[name]).not.toBe(seatsProxy[name]);
       else expect(cliProxy[name]).toBe(seatsProxy[name]);

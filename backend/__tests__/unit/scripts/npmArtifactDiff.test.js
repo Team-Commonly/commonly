@@ -235,3 +235,133 @@ describe('a package missing from npm', () => {
     expect(workflow).not.toMatch(/elif grep -q 'E404'/);
   });
 });
+
+// The same rules, run: each step's own `run:` block from the workflow file,
+// executed by bash against an `npm view` stub, so a reverted branch fails here
+// and not just a missing line of text (CodeRabbit on #4495).
+describe('a package missing from npm, run for real', () => {
+  // eslint-disable-next-line global-require
+  const yaml = require('js-yaml');
+  const publishJob = yaml.load(fs.readFileSync(WORKFLOW, 'utf8')).jobs.publish;
+  const guardJob = yaml.load(fs.readFileSync(GUARD, 'utf8')).jobs['published-matches-tag'];
+  const decide = publishJob.steps.find((step) => step.name === 'Decide whether this tree holds anything unpublished');
+  const guardStep = guardJob.steps.find((step) => step.name === 'Tagged commit packs to exactly what npm serves');
+  // A job-level env expression, evaluated for one matrix row. GitHub's && and
+  // || short-circuit to a value as JavaScript's do, and its == on strings is ===.
+  const evalForRow = (expression, pkg) => {
+    const body = expression.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '').replace(/==/g, '===');
+    // eslint-disable-next-line no-new-func
+    return String(new Function('matrix', `return (${body});`)({ pkg }));
+  };
+
+  const viewStub = [
+    '#!/usr/bin/env bash',
+    'if [ "$1" != view ]; then echo "stub: unexpected npm $*" >&2; exit 97; fi',
+    'case "$STUB_VIEW" in',
+    '  e404) echo "npm error code E404" >&2; echo "npm error 404 Not Found - GET https://registry.npmjs.org/@commonlyai%2fprovider-proxy - Not found" >&2; exit 1;;',
+    '  e500) echo "npm error code E500" >&2; echo "npm error 500 Internal Server Error" >&2; exit 1;;',
+    '  *) echo "$STUB_VIEW";;',
+    'esac',
+  ].join('\n');
+
+  // Runs a step's script in a fresh directory holding <pkgDir>/package.json.
+  const runStep = (script, {
+    pkgDir, name, cwdIsPackage, env,
+  }) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-view-e404-'));
+    try {
+      fs.mkdirSync(path.join(root, 'bin'));
+      fs.writeFileSync(path.join(root, 'bin', 'npm'), viewStub, { mode: 0o755 });
+      fs.mkdirSync(path.join(root, pkgDir), { recursive: true });
+      fs.writeFileSync(path.join(root, pkgDir, 'package.json'), JSON.stringify({ name, version: '0.1.0' }));
+      const output = path.join(root, 'github-output');
+      fs.writeFileSync(output, '');
+      const r = spawnSync('bash', ['-c', script], {
+        cwd: cwdIsPackage ? path.join(root, pkgDir) : root,
+        encoding: 'utf8',
+        env: {
+          PATH: `${path.join(root, 'bin')}:${process.env.PATH}`, HOME: process.env.HOME, GITHUB_OUTPUT: output, ...env,
+        },
+      });
+      return {
+        status: r.status, stdout: r.stdout, stderr: r.stderr, output: fs.readFileSync(output, 'utf8'),
+      };
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  const decideFor = (pkg, name, view) => runStep(decide.run, {
+    pkgDir: pkg,
+    name,
+    cwdIsPackage: true, // the job's working-directory is the package
+    env: {
+      PKG: pkg,
+      PICK: 'all',
+      GITHUB_REF: 'refs/heads/main',
+      TAG_PREFIX: evalForRow(publishJob.env.TAG_PREFIX, pkg),
+      MAY_BE_ABSENT: evalForRow(publishJob.env.MAY_BE_ABSENT, pkg),
+      STUB_VIEW: view,
+    },
+  });
+  const guardFor = (pkg, name, view) => {
+    const row = guardJob.strategy.matrix.include.find((r) => r.pkg === pkg);
+    return runStep(guardStep.run, {
+      pkgDir: pkg,
+      name,
+      cwdIsPackage: false,
+      env: {
+        PKG: pkg, PREFIX: row.prefix, UNTAGGED: row.untagged, MAY_BE_ABSENT: String(row.may_be_absent || false), STUB_VIEW: view,
+      },
+    });
+  };
+
+  test('publish: provider-proxy not on npm yet is skipped, with nothing to publish or tag', () => {
+    const r = decideFor('packages/provider-proxy', '@commonlyai/provider-proxy', 'e404');
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('::notice::@commonlyai/provider-proxy is not on npm yet');
+    expect(r.output).toBe('name=@commonlyai/provider-proxy\naction=skip\n');
+    // Every later step that publishes or tags runs only on publish or retag,
+    // and the version stamp only with a version; this run set neither.
+    const later = publishJob.steps.slice(publishJob.steps.indexOf(decide) + 1);
+    const gated = later.filter((s) => /Publish|Tag the commit|Assert tag|Read it back/.test(s.name || ''));
+    expect(gated.map((s) => s.name)).toEqual([
+      'Publish', 'Read it back from the registry', 'Tag the commit that was built', 'Assert tag → this commit and registry → this version',
+    ]);
+    for (const step of gated) {
+      expect(step.if).toMatch(/^steps\.cmp\.outputs\.action == 'publish'( \|\| steps\.cmp\.outputs\.action == 'retag')?$/);
+    }
+    expect(later.find((s) => s.name === 'Stamp the version into the working copy').if).toBe("steps.cmp.outputs.version != ''");
+  });
+
+  test('publish: any other registry failure stops the run, provider-proxy included', () => {
+    const r = decideFor('packages/provider-proxy', '@commonlyai/provider-proxy', 'e500');
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain('::error::@commonlyai/provider-proxy: npm view failed');
+    expect(r.output).not.toMatch(/action=|version=/);
+  });
+
+  test('publish: an E404 for a package already on npm stops the run', () => {
+    const r = decideFor('cli', '@commonlyai/cli', 'e404');
+    expect(r.status).not.toBe(0);
+    expect(r.output).not.toMatch(/action=|version=/);
+  });
+
+  test('guard: provider-proxy not on npm yet has nothing to check; an E404 on cli, or an E500, fails', () => {
+    const absent = guardFor('packages/provider-proxy', '@commonlyai/provider-proxy', 'e404');
+    expect(absent.status).toBe(0);
+    expect(absent.stdout).toContain('::notice::@commonlyai/provider-proxy is not on npm yet; nothing to check');
+    expect(guardFor('cli', '@commonlyai/cli', 'e404').status).toBe(1);
+    expect(guardFor('packages/provider-proxy', '@commonlyai/provider-proxy', 'e500').status).toBe(1);
+  });
+
+  test('provider-proxy releases are tagged provider-proxy-v in both workflows', () => {
+    expect(publishJob.strategy.matrix.pkg).toContain('packages/provider-proxy');
+    expect(evalForRow(publishJob.env.TAG_PREFIX, 'packages/provider-proxy')).toBe('provider-proxy-v');
+    expect(evalForRow(publishJob.env.TAG_PREFIX, 'cli')).toBe('cli-v');
+    expect(evalForRow(publishJob.env.TAG_PREFIX, 'commonly-mcp')).toBe('mcp-v');
+    expect(evalForRow(publishJob.env.MAY_BE_ABSENT, 'packages/provider-proxy')).toBe('true');
+    expect(evalForRow(publishJob.env.MAY_BE_ABSENT, 'cli')).toBe('false');
+    expect(guardJob.strategy.matrix.include.find((r) => r.pkg === 'packages/provider-proxy').prefix).toBe('provider-proxy-v');
+  });
+});

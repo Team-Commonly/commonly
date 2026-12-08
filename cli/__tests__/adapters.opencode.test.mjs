@@ -1181,6 +1181,61 @@ describe('opencode external provider config', () => {
     });
   });
 
+  // The test above starts the proxy itself with the label; this one goes
+  // through spawn, so it fails if the adapter stops passing its own.
+  test('a public spawn\'s proxy logs a refused route under the adapter\'s name', async () => {
+    await withTemp(async (root) => {
+      const workspace = join(root, 'workspace');
+      const keyFile = join(root, 'secrets', 'provider-key');
+      await mkdir(workspace, { recursive: true });
+      await mkdir(join(root, 'secrets'), { recursive: true });
+      await writeFile(keyFile, 'provider-key');
+      await chmod(keyFile, 0o600);
+      let refusedStatus = null;
+      const stderrWrite = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      try {
+        await opencode.spawn('public provider turn', {
+          cwd: workspace,
+          env: { PATH: process.env.PATH, XDG_DATA_HOME: join(root, 'operator-data') },
+          environment: {
+            model: 'gpt-5.4',
+            provider: { id: 'litellm', baseURL: 'https://llm.example.test/v1', keyFile },
+            sandbox: { trust: 'public', mode: 'workspace' },
+          },
+          agentName: 'public-provider-seat',
+          _opencodeHomeRoot: join(root, 'seat-state'),
+          _binaryPath: '/usr/local/bin/opencode',
+          _platform: 'darwin',
+          // The "agent" asks its proxy for a route the wire doesn't allow, and
+          // the turn ends once the refusal is back.
+          _spawnImpl: (_cmd, _args, options) => {
+            const proc = new EventEmitter();
+            proc.stdout = new EventEmitter();
+            proc.stderr = new EventEmitter();
+            proc.kill = jest.fn();
+            const { options: providerOptions } = JSON.parse(readFileSync(options.env.OPENCODE_CONFIG, 'utf8')).provider.litellm;
+            const proxyToken = readFileSync(providerOptions.apiKey.match(/^\{file:(.+)\}$/)[1], 'utf8');
+            fetch(`${providerOptions.baseURL}/embeddings`, {
+              method: 'POST', headers: { authorization: `Bearer ${proxyToken}` }, body: '{}',
+            })
+              .then(async (response) => { refusedStatus = response.status; await response.text(); })
+              .finally(() => {
+                for (const chunk of sampleEvents()) proc.stdout.emit('data', Buffer.from(chunk));
+                proc.emit('close', 0);
+              });
+            return proc;
+          },
+          _wrapArgvWithSeatbelt: (argv) => ['/usr/bin/sandbox-exec', '-p', '(deny default)', ...argv],
+        });
+        expect(refusedStatus).toBe(403);
+        expect(stderrWrite.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('provider proxy refused')))
+          .toEqual(['[opencode] provider proxy refused POST /v1/embeddings\n']);
+      } finally {
+        stderrWrite.mockRestore();
+      }
+    });
+  });
+
   test('public bwrap provider config does not expose the upstream key or operator auth.json', async () => {
     await withTemp(async (root) => {
       const workspace = join(root, 'workspace');
