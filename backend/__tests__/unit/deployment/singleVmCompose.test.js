@@ -361,7 +361,8 @@ describe('single-VM compose: safety properties', () => {
   it("runs the LiteLLM image the chart's guard check is proven against in CI", () => {
     const values = readChart('values.yaml');
     const [, repository, tag] = values.match(/^litellm:\n[\s\S]*?\n {4}repository: (\S+)[\s\S]*?\n {4}tag: (\S+)/m);
-    expect(compose.services.litellm.image).toBe(`${repository}:${tag}`);
+    // The compose line also carries a digest (litellmImagePin.test.js); the release tag is what the chart names.
+    expect(compose.services.litellm.image.replace(/@sha256:[0-9a-f]{64}$/, '')).toBe(`${repository}:${tag}`);
   });
 
   // Alert filters on the VM read the service off each log line, not its text.
