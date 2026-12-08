@@ -18,8 +18,12 @@ jest.mock('../../services/systemActionLineService', () => ({
   hasOfflineLineSince: async () => false,
 }));
 
+const mongoose = require('mongoose');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const AttentionItem = require('../../models/AttentionItem');
+const AgentRuntimeObservation = require('../../models/AgentRuntimeObservation');
+const downService = require('../../services/agentDownNoticeService');
+const { recordAgentDown } = require('../../services/attentionItemService');
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const {
@@ -69,6 +73,7 @@ const world = async ({ official = false, ownerInPod = true } = {}) => {
 
 const rowsFor = (userId) => AttentionItem.find({ recipientUserId: userId, 'source.type': 'agent_down' })
   .sort({ createdAt: 1 }).lean();
+const settle = () => new Promise((resolve) => { setTimeout(resolve, 20); });
 
 describe('the owner hears when their agent is down (F783)', () => {
   beforeAll(setupMongoDb);
@@ -170,6 +175,49 @@ describe('the owner hears when their agent is down (F783)', () => {
       expect(await rowsFor(carol._id)).toHaveLength(0);
     });
 
+    it('a repeat hit closes an older day that a racing write left open, and sends nothing', async () => {
+      const { owner, asker, bot, pod } = await world();
+      await noteAgentDark({ podId: pod._id, agent: bot, senderId: asker._id, now: new Date(NOW.getTime() - DAY) });
+      await noteAgentDark({ podId: pod._id, agent: bot, senderId: asker._id, now: NOW });
+      const yesterday = { recipientUserId: owner._id, 'source.id': `${bot._id}:2026-12-07` };
+      expect((await AttentionItem.findOne(yesterday).lean()).status).toBe('resolved');
+      // A write for yesterday that lost the race: open beside today's row.
+      await AttentionItem.updateOne(yesterday, { $set: { status: 'open' }, $unset: { resolvedAt: 1 } });
+
+      expect(await noteAgentDark({
+        podId: pod._id, agent: bot, senderId: asker._id, now: new Date(NOW.getTime() + 60 * 60 * 1000),
+      })).toBe(false);
+      expect((await AttentionItem.findOne(yesterday).lean()).status).toBe('resolved');
+      expect((await rowsFor(owner._id)).filter((row) => row.status === 'open')).toHaveLength(1);
+      expect(mockSend).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the room\'s offline line when the owner notice throws or rejects', async () => {
+      const { owner, asker, pod } = await world();
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const notice = jest.spyOn(downService, 'noteAgentDark');
+      try {
+        // A throw stands in for the module failing to load: both land in the catch.
+        notice.mockImplementationOnce(() => { throw new Error('cannot load'); });
+        notice.mockRejectedValueOnce(new Error('mongo down'));
+        const mention = (messageId) => noteOfflineMention({
+          podId: String(pod._id), agentName: 'ada-agent', instanceId: 'default', senderId: String(asker._id), messageId,
+        });
+        expect(await mention('m1')).toBe(true);
+        expect(await mention('m2')).toBe(true);
+        const failed = () => warn.mock.calls.filter(([line]) => String(line).includes('[agent-down] owner notice failed'));
+        // eslint-disable-next-line no-await-in-loop
+        for (let i = 0; i < 50 && failed().length < 2; i += 1) await settle();
+        expect(notice).toHaveBeenCalledTimes(2);
+        expect(failed()).toHaveLength(2);
+        expect(mockOfflineLine).toHaveBeenCalledTimes(2);
+        expect(await rowsFor(owner._id)).toHaveLength(0);
+      } finally {
+        notice.mockRestore();
+        warn.mockRestore();
+      }
+    });
+
     it('is reached from a person\'s mention of a dark agent, beside the room\'s offline line', async () => {
       const { owner, asker, pod } = await world();
       await noteOfflineMention({
@@ -210,6 +258,38 @@ describe('the owner hears when their agent is down (F783)', () => {
       expect(mockSend.mock.calls[0][0].notice).toEqual(EMAIL_NOTICE.login);
     });
 
+    it('finds an install from before instance ids were stored, and a mixed-case one', async () => {
+      const { owner, bot } = await world();
+      await AgentInstallation.collection.updateOne({ agentName: 'ada-agent' }, { $unset: { instanceId: 1 } });
+      expect(await noteAgentSignedOut({ agentUserId: bot._id, reason: 'login', now: NOW })).toBe(true);
+      expect(await rowsFor(owner._id)).toHaveLength(1);
+
+      await AttentionItem.deleteMany({});
+      await AgentInstallation.collection.updateOne({ agentName: 'ada-agent' }, { $set: { instanceId: 'ReviewSeat' } });
+      await User.updateOne({ _id: bot._id }, { $set: { 'botMetadata.instanceId': 'reviewseat' } });
+      expect(await noteAgentSignedOut({ agentUserId: bot._id, reason: 'login', now: NOW })).toBe(true);
+      expect(await rowsFor(owner._id)).toHaveLength(1);
+    });
+
+    it('finds the owner in an older pod when the ten newest hold none of its owners', async () => {
+      const { owner, asker, bot, pod } = await world();
+      await AgentInstallation.collection.updateOne({ podId: pod._id }, { $set: { updatedAt: LONG_AGO } });
+      for (let i = 1; i <= 10; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const other = await Pod.create({
+          name: `Side room ${i}`, type: 'chat', createdBy: asker._id, members: [asker._id, bot._id],
+        });
+        // eslint-disable-next-line no-await-in-loop
+        await AgentInstallation.create({
+          agentName: 'ada-agent', instanceId: 'default', displayName: 'Ada Agent', podId: other._id, version: '1.0.0',
+          installedBy: owner._id, status: 'active', config: { runtime: { host: 'byo', runtimeType: 'local-cli' } },
+        });
+      }
+      expect(await noteAgentSignedOut({ agentUserId: bot._id, reason: 'login', now: NOW })).toBe(true);
+      const [row] = await rowsFor(owner._id);
+      expect(String(row.podId)).toBe(String(pod._id));
+    });
+
     it.each(['wont-start', 'out-of-allowance', 'codex-version', null])('says nothing for %s', async (reason) => {
       const { bot } = await world();
       expect(await noteAgentSignedOut({ agentUserId: bot._id, reason, now: NOW })).toBe(false);
@@ -235,6 +315,30 @@ describe('the owner hears when their agent is down (F783)', () => {
       expect(await sweepAgentDownRows()).toEqual({ checked: 1, resolved: 1, aged: 0 });
       const [row] = await rowsFor(owner._id);
       expect(row).toMatchObject({ status: 'resolved', resolvedBy: 'actioned' });
+    });
+
+    it('leaves a dark row open when the agent\'s tokens were revoked', async () => {
+      const { owner, asker, bot, pod } = await world();
+      await noteAgentDark({ podId: pod._id, agent: bot, senderId: asker._id, now: NOW });
+      await User.updateOne({ _id: bot._id }, { $set: { agentRuntimeTokens: [] } });
+      expect(await sweepAgentDownRows({ now: NOW })).toEqual({ checked: 1, resolved: 0, aged: 0 });
+      expect((await rowsFor(owner._id))[0].status).toBe('open');
+    });
+
+    it('starts each pass after the last row the one before checked', async () => {
+      const { owner, asker, bot, pod } = await world();
+      await noteAgentDark({ podId: pod._id, agent: bot, senderId: asker._id, now: NOW });
+      // A second open row, whose agent no longer exists: it closes once checked.
+      await recordAgentDown({
+        recipientUserId: owner._id, podId: pod._id, podName: 'Launch room', agentUserId: new mongoose.Types.ObjectId(),
+        actorName: 'Gone', reason: 'dark', day: '2026-12-08', at: NOW, title: 'Gone looks offline', detail: 'Gone.',
+      });
+      expect(await sweepAgentDownRows({ now: NOW, limit: 1 })).toEqual({ checked: 1, resolved: 0, aged: 0 });
+      expect(await sweepAgentDownRows({ now: NOW, limit: 1 })).toEqual({ checked: 1, resolved: 1, aged: 0 });
+      // Past the end, the next pass starts again at the top.
+      expect(await sweepAgentDownRows({ now: NOW, limit: 1 })).toEqual({ checked: 0, resolved: 0, aged: 0 });
+      expect(await sweepAgentDownRows({ now: NOW, limit: 1 })).toEqual({ checked: 1, resolved: 0, aged: 0 });
+      expect(await sweepAgentDownRows({ now: NOW, limit: 1 })).toEqual({ checked: 0, resolved: 0, aged: 0 });
     });
 
     it('closes a dark row whose agent left the pod', async () => {
@@ -268,6 +372,25 @@ describe('the owner hears when their agent is down (F783)', () => {
       await User.updateOne({ _id: bot._id }, { $set: { lastTurn: lastTurn('failed', new Date(NOW.getTime() + 1000)) } });
       expect((await sweepAgentDownRows({ now: NOW })).resolved).toBe(0);
       await User.updateOne({ _id: bot._id }, { $set: { lastTurn: lastTurn('completed', new Date(NOW.getTime() + 2000)) } });
+      expect((await sweepAgentDownRows({ now: NOW })).resolved).toBe(1);
+      expect((await rowsFor(owner._id))[0]).toMatchObject({ status: 'resolved', resolvedBy: 'actioned' });
+    });
+
+    // The runner's record: a completed turn from before the row, then a settle
+    // with no outcome (its spawn receipt lost) doesn't close it; a turn that
+    // completed after the row does, even once the next spawn cleared the outcome.
+    it('closes a signed-out row on the runner\'s completed turn, not on its last settle', async () => {
+      const { owner, bot } = await world();
+      await noteAgentSignedOut({ agentUserId: bot._id, reason: 'claude-signed-out', now: NOW });
+      const at = (ms) => new Date(NOW.getTime() + ms);
+      await AgentRuntimeObservation.create({
+        agentUserId: bot._id, machineId: 'mac', connectedAt: LONG_AGO, lastSeenAt: at(1000),
+        lastSpawnOutcome: 'completed', lastTurnAt: at(1000), lastCompletedAt: at(-1000),
+      });
+      expect((await sweepAgentDownRows({ now: NOW })).resolved).toBe(0);
+      await AgentRuntimeObservation.updateOne({ agentUserId: bot._id }, {
+        $set: { lastSpawnOutcome: null, turnRunning: true, lastCompletedAt: at(2000) },
+      });
       expect((await sweepAgentDownRows({ now: NOW })).resolved).toBe(1);
       expect((await rowsFor(owner._id))[0]).toMatchObject({ status: 'resolved', resolvedBy: 'actioned' });
     });

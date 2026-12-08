@@ -103,6 +103,32 @@ it('stores a failed spawn reason only as a known code, and clears it', async () 
   expect(await failure()).toBeNull();
 });
 
+// The owner notice's sweep closes a signed-out row on a turn that completed
+// after it, so that time outlives the next spawn and moves only on a completed turn.
+it('keeps when a turn last completed across the next spawn, and moves it only on a completed turn', async () => {
+  const req = request({ event: 'connected' });
+  const send = async (body) => {
+    req.body = { agentName: 'receipt-seat', ...body };
+    const res = response();
+    await recordRuntimeObservation(req, res);
+    expect(res.statusCode).toBe(200);
+  };
+  const row = async () => Observation.findOne({ agentUserId: agent }).lean();
+  const spawn = { event: 'spawn', harness: 'codex', version: '1', model: 'm', effort: null };
+  await send(spawn);
+  await send({ event: 'settled', outcome: 'failed', reason: 'login' });
+  expect((await row()).lastCompletedAt).toBeFalsy();
+  await send({ event: 'settled', outcome: 'completed' });
+  const completed = (await row()).lastCompletedAt;
+  expect(completed).toBeInstanceOf(Date);
+  await send(spawn);
+  expect((await row()).lastSpawnOutcome).toBeNull();
+  expect((await row()).lastCompletedAt).toEqual(completed);
+  await send({ event: 'settled' });
+  await send({ event: 'settled', outcome: 'failed', reason: 'wont-start' });
+  expect((await row()).lastCompletedAt).toEqual(completed);
+});
+
 // The reason codes live in the CLI, the model and Settings. A code one side
 // lacks fails quietly (a 400 the runner swallows, or "see the log"), so the
 // three lists are pinned equal here.

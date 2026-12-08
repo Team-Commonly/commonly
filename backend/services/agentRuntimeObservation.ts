@@ -42,7 +42,8 @@ export const recordRuntimeObservation = async (req: Request, res: Response): Pro
       at: body.at ? new Date(body.at) : now },
   });
   if (body.event === 'settled') Object.assign(set, { turnRunning: false, lastTurnAt: now,
-    ...(body.outcome ? { lastSpawnOutcome: body.outcome, lastSpawnFailure: body.reason || null } : {}) });
+    ...(body.outcome ? { lastSpawnOutcome: body.outcome, lastSpawnFailure: body.reason || null } : {}),
+    ...(body.outcome === 'completed' ? { lastCompletedAt: now } : {}) });
   await AgentRuntimeObservation.updateOne({ agentUserId: target.bot._id }, {
     $set: set,
     // A new wrapper process starts with no work record (ADR-038 §3).

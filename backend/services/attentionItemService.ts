@@ -655,8 +655,10 @@ export const recordAgentDown = async (input: {
     emailRecipientId: String(input.recipientUserId),
     deferEmail: true,
   });
-  if (!emails.length) return false;
+  // Every hit reconciles the days, a repeat included, so an older day a
+  // racing write left open closes on the next hit. Only a new row emails.
   await closeEarlierAgentDownDays(input.recipientUserId, agentId);
+  if (!emails.length) return false;
   await Promise.all(emails.map(async (email) => {
     if (await AttentionItem.exists({ _id: email._id, status: 'open' })) {
       await sendNeedsYouEmail({ ...email, ...(input.notice ? { notice: input.notice } : {}) });
@@ -684,13 +686,18 @@ const closeEarlierAgentDownDays = async (recipientUserId: unknown, agentId: stri
   );
 };
 
-/** The open agent-down rows, oldest first, for the pass that closes them (F783). */
-export const openAgentDownRows = async (limit = 200): Promise<Array<{
+/**
+ * One page of the open agent-down rows, oldest first by id, for the pass that
+ * closes them (F783). `after` is the last id the previous page held.
+ */
+export const openAgentDownRows = async (limit = 200, after: unknown = null): Promise<Array<{
   _id: unknown; actorUserId?: unknown; podId?: unknown; agentDownReason?: 'dark' | 'signed-out';
   sourceCreatedAt?: Date; createdAt?: Date;
-}>> => AttentionItem.find({ kind: 'blocked', status: 'open', 'source.type': 'agent_down' })
+}>> => AttentionItem.find({
+  kind: 'blocked', status: 'open', 'source.type': 'agent_down', ...(after ? { _id: { $gt: after } } : {}),
+})
   .select('_id actorUserId podId agentDownReason sourceCreatedAt createdAt')
-  .sort({ createdAt: 1 }).limit(limit).lean();
+  .sort({ _id: 1 }).limit(limit).lean();
 
 /** Open rows written before `cutoff` close as missed: nobody acted on them in time (F783). */
 export const ageAgentDownRows = async (cutoff: Date, now = new Date()): Promise<number> => {

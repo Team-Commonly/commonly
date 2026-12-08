@@ -4,6 +4,7 @@ import {
   recordAgentDown, openAgentDownRows, resolveAgentDownRow, ageAgentDownRows,
 } from './attentionItemService';
 import { agentReach } from './neverConnectedMentionService';
+import { installationIdentityFilter, IDENTITY_COLLATION } from './agentInstallationIdentity';
 import { OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
 
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -143,18 +144,33 @@ export async function noteAgentSignedOut({
 }: { agentUserId: unknown; reason: unknown; now?: Date }): Promise<boolean> {
   if (!isSignedOutReason(reason)) return false;
   const agent = await User.findById(agentUserId).select('username isBot botMetadata').lean() as AgentRow | null;
-  if (!agent?.isBot || !agent.botMetadata?.agentName) return false;
-  const installs = await AgentInstallation.find({
-    agentName: String(agent.botMetadata.agentName).toLowerCase(),
-    instanceId: agent.botMetadata.instanceId || 'default',
+  if (!agent?.isBot || !agent.botMetadata?.agentName || agent.botMetadata.officialAgent) return false;
+  // Every live row of the identity, matched the way agentOwnerService matches
+  // them: a row from before instance ids were stored belongs to the default
+  // instance, and a stored instance id can be mixed case. Newest first, read
+  // one at a time with no cap before the owner check, so an agent whose newest
+  // pods hold none of its owners still reaches the owner in an older one. The
+  // walk stops at the first owner and runs off the turn's path.
+  const cursor = AgentInstallation.find({
     status: 'active',
-  }).select('podId').sort({ updatedAt: -1 }).limit(10).lean() as Array<{ podId: unknown }>;
+    ...installationIdentityFilter(
+      String(agent.botMetadata.agentName).toLowerCase(),
+      String(agent.botMetadata.instanceId || 'default').toLowerCase(),
+    ),
+  }).collation(IDENTITY_COLLATION).select('podId').sort({ updatedAt: -1 })
+    .lean()
+    .cursor();
   let owner: { ownerId: string; podName: string } | null = null;
   let podId: unknown = null;
-  for (const install of installs) {
-    // eslint-disable-next-line no-await-in-loop -- bounded at 10, first match wins
-    owner = await ownerIn(install.podId, agent);
-    if (owner) { podId = install.podId; break; }
+  try {
+    // eslint-disable-next-line no-await-in-loop -- first match wins
+    for (let install = await cursor.next(); install; install = await cursor.next()) {
+      // eslint-disable-next-line no-await-in-loop
+      owner = await ownerIn((install as { podId: unknown }).podId, agent);
+      if (owner) { podId = (install as { podId: unknown }).podId; break; }
+    }
+  } finally {
+    await cursor.close();
   }
   if (!owner) return false;
   const claude = reason === 'claude-signed-out';
@@ -185,23 +201,33 @@ export async function noteAgentSignedOut({
 const SWEEP_LIMIT = 200;
 /** An open row nobody closed in this many days stops being checked. */
 export const AGENT_DOWN_STALE_DAYS = 7;
+// The last row the previous pass checked, so the next starts after it. Per
+// process: a restart, or a pass that reached the end, starts again at the top.
+let sweepAfter: unknown = null;
 
 /**
  * Closes the rows whose agent is back, as acted on: a dark agent listening
  * again in the row's pod, a signed-out one with a turn that completed after
- * the row. Runs with the five-minute passes. A dark row whose agent is no
- * longer in that pod closes too, since nobody can wait on it there. A read
- * that fails leaves the row for the next pass.
+ * the row. Only that evidence closes a row: an agent whose tokens were
+ * revoked reads as never connected, which isn't back. Runs with the
+ * five-minute passes. A dark row whose agent is no longer in that pod closes
+ * too, since nobody can wait on it there. A read that fails leaves the row
+ * for the next pass.
+ *
+ * Each pass checks up to `limit` rows, starting after the last row the pass
+ * before checked, so every open row gets its turn when more are open than
+ * one pass holds.
  *
  * A row still open after AGENT_DOWN_STALE_DAYS closes as missed first, so an
  * abandoned agent's row can't hold a place in every pass and starve newer
  * rows past the limit.
  */
 export async function sweepAgentDownRows(
-  { now = new Date() }: { now?: Date } = {},
+  { now = new Date(), limit = SWEEP_LIMIT }: { now?: Date; limit?: number } = {},
 ): Promise<{ checked: number; resolved: number; aged: number }> {
   const aged = await ageAgentDownRows(new Date(now.getTime() - AGENT_DOWN_STALE_DAYS * 24 * 60 * 60 * 1000), now);
-  const rows = await openAgentDownRows(SWEEP_LIMIT);
+  const rows = await openAgentDownRows(limit, sweepAfter);
+  sweepAfter = rows.length === limit ? rows[rows.length - 1]._id : null;
   let resolved = 0;
   for (const row of rows) {
     try {
@@ -221,16 +247,19 @@ export async function sweepAgentDownRows(
           instanceId: agent.botMetadata.instanceId || 'default',
           now,
         });
-        back = !reach || reach.state !== 'gone-dark';
+        // Listening again, or now a native agent, which is always reachable.
+        // Never connected (its tokens revoked) or unknown isn't a recovery.
+        back = !reach || reach.state === 'listening' || reach.state === 'reachable';
       } else {
         const turnAt = agent.lastTurn?.outcome === 'completed' && agent.lastTurn.at ? new Date(agent.lastTurn.at).getTime() : 0;
         back = turnAt > since;
         if (!back) {
+          // The runner's own record of a completed turn: its time, which the
+          // next spawn doesn't clear and a settle with no outcome doesn't move.
           // eslint-disable-next-line no-await-in-loop
           const seen = await AgentRuntimeObservation.findOne({ agentUserId: row.actorUserId })
-            .select('lastSpawnOutcome lastTurnAt').lean() as { lastSpawnOutcome?: string; lastTurnAt?: Date } | null;
-          back = seen?.lastSpawnOutcome === 'completed' && Boolean(seen.lastTurnAt)
-            && new Date(seen.lastTurnAt as Date).getTime() > since;
+            .select('lastCompletedAt').lean() as { lastCompletedAt?: Date | null } | null;
+          back = Boolean(seen?.lastCompletedAt) && new Date(seen?.lastCompletedAt as Date).getTime() > since;
         }
       }
       // eslint-disable-next-line no-await-in-loop
