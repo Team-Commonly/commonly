@@ -77,8 +77,10 @@ export interface V2Message {
   };
   // Sender-only feedback from the POST response. Socket broadcasts and
   // history omit it, so other pod members never see the notice.
+  // MENTION_UNDELIVERED (F757): the handle reached no agent because the
+  // server couldn't read its agents' labels; sending again usually works.
   mentionNotices?: Array<{
-    code: 'MENTION_NOT_IN_POD'; handle: string; message: string;
+    code: 'MENTION_NOT_IN_POD' | 'MENTION_UNDELIVERED'; handle: string; message: string;
     pods?: Array<{ id: string; name: string }>;
   }>;
   // Client-only, never sent or stored: when this row arrived live (a socket

@@ -1104,8 +1104,9 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
           </div>
         )}
         {message.mentionNotices?.map((notice) => (
-          <div className="v2-msg__sender-notice" role="status" key={notice.handle}>
-            {notice.pods?.length ? <>
+          <div className="v2-msg__sender-notice" role="status" key={`${notice.code}:${notice.handle}`}>
+            {notice.code === 'MENTION_UNDELIVERED' ? t('podChat.mentionUndelivered', { handle: notice.handle })
+              : notice.pods?.length ? <>
               {t('podChat.mentionNotInPodWithPods', { handle: notice.handle })}{' '}
               {notice.pods.map((pod, index) => <React.Fragment key={pod.id}>
                 {index > 0 ? ', ' : ''}<Link to={`/v2/pods/${encodeURIComponent(pod.id)}`}>{pod.name}</Link>

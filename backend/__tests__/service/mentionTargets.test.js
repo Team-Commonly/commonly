@@ -343,6 +343,8 @@ describe('a hand-typed slug reaches the agent shown with that name, and a chip k
         username: human.username,
       });
       expect(result.skipped).toContain('claude-code-default:labels-unread');
+      // F757: the sender is told it reached nobody.
+      expect(result.undelivered).toEqual(['claude-code-default']);
       expect(console.warn).toHaveBeenCalledWith(
         `[mention-map] identity labels unread: @claude-code-default reached no agent (message ${row.id});`
         + ' one that names an agent by its shown label is not retried',
@@ -356,6 +358,51 @@ describe('a hand-typed slug reaches the agent shown with that name, and a chip k
       const next = await say('@claude-code-default again');
       expect(await reached('f740-cc-b')).toEqual([String(next.id)]);
       expect(console.warn).not.toHaveBeenCalledWith(expect.stringContaining('identity labels unread'));
+    } finally {
+      find.mockRestore();
+    }
+  });
+
+  // F757: with both reads failed, a person's handle is tagged too, yet it still
+  // reaches the person, so only the agent's handle is reported to the sender.
+  // If the person read fails as well, nobody is reported: a notice on a
+  // handle that did reach its person would be wrong.
+  test('both identity reads failing: the sender hears about the agent handle, never a person\'s', async () => {
+    await install('f740-cc-a');
+    await install('f740-cc-b');
+    const teammate = await User.create({ username: 'rhea', email: 'rhea@example.test', password: 'x'.repeat(12) });
+    await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: teammate._id } });
+    const realFind = User.find.bind(User);
+    let personReadFails = false;
+    const find = jest.spyOn(User, 'find').mockImplementation((filter, ...rest) => {
+      if (filter?.isBot === true && filter?.username?.$in) {
+        return { select: () => ({ lean: () => Promise.reject(new Error('identity read failed')) }) };
+      }
+      if (personReadFails && filter?.isBot === false && Array.isArray(filter?.$or)) {
+        return { select: () => ({ lean: () => Promise.reject(new Error('person read failed')) }) };
+      }
+      return realFind(filter, ...rest);
+    });
+    const send = async (content) => {
+      const row = await PGMessage.create(String(pod._id), String(human._id), content, 'text');
+      return AgentMentionService.enqueueMentions({
+        podId: pod._id,
+        message: { ...row, _id: row.id, content: row.content },
+        userId: human._id,
+        username: human.username,
+      });
+    };
+    try {
+      const result = await send('@rhea @claude-code-default can one of you look?');
+      expect(result.skipped)
+        .toEqual(expect.arrayContaining(['rhea:labels-unread', 'claude-code-default:labels-unread']));
+      expect(result.undelivered).toEqual(['claude-code-default']);
+
+      personReadFails = true;
+      const blind = await send('@rhea @claude-code-default once more');
+      expect(blind.skipped).toContain('claude-code-default:labels-unread');
+      expect(blind.undelivered).toBeUndefined();
+      expect(console.warn).toHaveBeenCalledWith('[mention-map] person handle read failed:', 'person read failed');
     } finally {
       find.mockRestore();
     }

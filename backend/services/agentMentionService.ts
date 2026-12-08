@@ -137,6 +137,10 @@ interface EnqueueResult {
   // ADR-018 D8 wake-on-message targets — additive so existing callers that
   // destructure only the mention fields keep working unchanged.
   woken: string[];
+  // F757: handles that reached no agent because the identity labels couldn't
+  // be read, less any that name a person (a person still gets the mention).
+  // The sender is told (messageAgentDeliveryService).
+  undelivered?: string[];
 }
 
 interface EnqueueDmResult {
@@ -1843,6 +1847,25 @@ const resolveHumanMentionUserIds = async (
 };
 
 /**
+ * F757: which of these handles name a person (any person, in this pod or not),
+ * lowercased. Null when the read fails, so a caller can't mistake a person's
+ * handle for one that reached nobody.
+ */
+const personHandles = async (handles: string[]): Promise<Set<string> | null> => {
+  if (handles.length === 0) return new Set<string>();
+  try {
+    const rows = await User.find({
+      isBot: false,
+      $or: handles.map((username) => ({ username: handleMatcher(username) })),
+    }).select('username').lean() as Array<{ username?: string }>;
+    return new Set(rows.map((row) => String(row.username || '').toLowerCase()));
+  } catch (err) {
+    console.warn('[mention-map] person handle read failed:', (err as Error).message);
+    return null;
+  }
+};
+
+/**
  * Persist the follow implied by explicit mention targets in a thread.
  *
  * Agent ids enter this list only after their event has been enqueued; human
@@ -2864,12 +2887,18 @@ const enqueueMentions = async ({
       skipped.push(labelsRead ? raw : `${raw}:labels-unread`);
     }),
   );
+  // F757: the sender hears about the ones that name no person. If the person
+  // read fails too, nobody is told: a notice on a person's handle that did
+  // reach them would be wrong, and the warn line below still names them all.
+  let undelivered: string[] = [];
   if (labelsUnreadHandles.length) {
     console.warn(
       `[mention-map] identity labels unread: ${labelsUnreadHandles.map((handle) => `@${handle}`).join(', ')}`
       + ` reached no agent (message ${String(message?._id || message?.id || 'unknown')});`
       + ' one that names an agent by its shown label is not retried',
     );
+    const people = await personHandles(labelsUnreadHandles);
+    undelivered = people ? labelsUnreadHandles.filter((handle) => !people.has(handle.toLowerCase())) : [];
   }
 
   // One BOT User lookup serves both the delivered agent mention below and the
@@ -3051,7 +3080,7 @@ const enqueueMentions = async ({
   }
 
   return {
-    enqueued, implicit, skipped, woken,
+    enqueued, implicit, skipped, woken, ...(undelivered.length ? { undelivered } : {}),
   };
 };
 
