@@ -2439,8 +2439,8 @@
     },
     "keepRunning": {
       "title": "让智能体在这台电脑上一直运行",
-      "body": "{{name}} 只在这个终端窗口开着时回复。运行一次下面这行命令，把这台电脑添加进来：守护进程会在你登录时启动，放到这台电脑上的智能体停止后也会自动恢复。然后选择「在我的电脑上」，把 {{name}} 移到这台电脑上，关闭这个窗口后它也会继续运行。",
-      "bodyWindows": "{{name}} 只在这个 PowerShell 窗口开着时回复。运行一次下面这行命令，把这台电脑添加进来：守护进程会在你登录时启动，放到这台电脑上的智能体停止后也会自动恢复。然后选择「在我的电脑上」，把 {{name}} 移到这台电脑上，关闭这个窗口后它也会继续运行。",
+      "body": "{{name}} 只在这个终端窗口开着时回复。运行一次下面这行命令，把这台电脑添加进来。它会装好守护进程，也就是一个后台服务：登录电脑时自动启动，放到这台电脑上的智能体停止后也会自动恢复。然后选择「在我的电脑上」，把 {{name}} 移到这台电脑上，关闭这个窗口后它也会继续运行。",
+      "bodyWindows": "{{name}} 只在这个 PowerShell 窗口开着时回复。运行一次下面这行命令，把这台电脑添加进来。它会装好守护进程，也就是一个后台服务：登录电脑时自动启动，放到这台电脑上的智能体停止后也会自动恢复。然后选择「在我的电脑上」，把 {{name}} 移到这台电脑上，关闭这个窗口后它也会继续运行。",
       "addedTitle": "电脑已添加",
       "addedBody": "选择「在我的电脑上」，把 {{name}} 移到这台电脑上，关闭窗口后它也会继续运行。"
     },
@@ -2482,6 +2482,9 @@
       "replaceKey": "替换密钥",
       "lineCheckFailed": "没能确认 {{name}} 是否已接入，请重试。",
       "windowsCheck": "请用 PowerShell，不要用命令提示符（cmd）。先运行 <cmd>node -v</cmd> 检查 Node，应显示 v22 或更高。如果提示无法识别 node，请到 nodejs.org 安装，再重新打开一个 PowerShell 窗口。",
+      "beforeRunSummary": "运行之前",
+      "windowsClaudeSafety": "Windows 上没有沙箱，所以 Commonly 改为限制 <name/> 能用的工具：它只能读取自己暂存文件夹里的文件，不能编辑文件，也不能运行命令。",
+      "windowsCodexSafety": "在 Windows 上，Codex 在这里用不了沙箱，所以 <name/> 不受任何限制：它用你自己的权限访问文件、运行命令。用你自己的登录账号时，Codex 只回复你；用 API 密钥时，这个 Pod 里的任何人，包括你之后邀请的人，都能指挥它。",
       "stallAsk": "为什么没有回复？",
       "stallReason": {
         "node-missing": "PowerShell 提示无法识别 node",
@@ -2502,16 +2505,15 @@
       "stopsOnCloseWindows": "关闭这个 PowerShell 窗口后就会停止。如果希望智能体持续运行，请在「其他接入方式」里添加这台电脑，然后选择「在我的电脑上」。",
       "stopsOnCloseWithComputer": "关闭这个终端窗口后就会停止。如果希望智能体持续运行，请再添加一个智能体，然后选择「在我的电脑上」。",
       "stopsOnCloseWithComputerWindows": "关闭这个 PowerShell 窗口后就会停止。如果希望智能体持续运行，请再添加一个智能体，然后选择「在我的电脑上」。",
-      "windowsNote": "Claude Code 在 Windows 上需要 CLI 0.1.243或更高版本，才能回复 @提及。Windows 上没有能给 <name/> 用的沙箱，系统层面没有任何东西限制它。加上 <cmd>--unsandboxed</cmd> 就表示你接受这一点，最后一行已经带上了。它仍然沿用 Commonly 的受限工具设置：默认只能读取自己的文件夹，加上 <cmd>--allow write</cmd> 后才能编辑其中的文件。在 Windows 上它不能运行命令，也不会获得任何连接器授权。想让它在后台运行，就在「其他接入方式」里添加这台电脑，之后你一登录，智能体就会自动启动。",
-      "windowsNoteOneLine": "Claude Code 在 Windows 上需要 CLI 0.1.243或更高版本，才能回复 @提及。Windows 上没有能给 <name/> 用的沙箱，系统层面没有任何东西限制它。加上 <cmd>--unsandboxed</cmd> 就表示你接受这一点，这一行已经带上了。它仍然沿用 Commonly 的受限工具设置：默认只能读取自己的文件夹，加上 <cmd>--allow write</cmd> 后才能编辑其中的文件。在 Windows 上它不能运行命令，也不会获得任何连接器授权。想让它在后台运行，就在「其他接入方式」里添加这台电脑，之后你一登录，智能体就会自动启动。",
-      "windowsCodex": "Windows 上没有 Codex 在这里能用的沙箱，所以没有任何东西限制 <name/>。它用你自己的权限访问文件、运行命令，这个 Pod 里的任何人，包括你之后邀请的人，都能指挥它。加上 <cmd>--unsandboxed</cmd> 就表示你接受这一点，最后一行已经带上了。它不会获得任何连接器授权；如果这个 Pod 不再是邀请制，它就不再回复。",
+      "windowsNote": "Claude Code 在 Windows 上需要 Commonly CLI 0.1.243或更高版本，才能回复 @提及。Windows 上没有能给 <name/> 用的沙箱，命令里的 <cmd>--unsandboxed</cmd> 就表示你同意不用沙箱运行它。连接器在 Windows 上暂时还用不了。",
+      "windowsCodex": "命令里的 <cmd>--unsandboxed</cmd> 就表示你同意不用沙箱运行 <name/>；如果这个 Pod 不再是邀请制，它就不再回复。连接器在 Windows 上暂时还用不了。",
       "windowsCodexWays": "在 Windows 上用 Codex，有这几种办法：",
-      "windowsCodexWayInvite": "Pod 是邀请制，不公开，也没有列出（比如这个）：照原样运行下面几行就行，最后一行已经带上 <cmd>--unsandboxed</cmd>。",
-      "windowsCodexWayWsl": "想放在沙箱里、任何 Pod 都能用：用 WSL 2。以管理员身份打开 PowerShell，运行 <cmd>wsl --install -d Ubuntu</cmd>，提示重启就重启。打开 Ubuntu，在里面装好 Node 22+ 和 Codex，再运行 <cmd>sudo apt install bubblewrap</cmd>，然后把这个页面切到 <linux>Linux</linux>，在 Ubuntu 里运行那几行。这几行我们在 Ubuntu 上跑过，还没在 WSL 里跑过。",
+      "windowsCodexWayWslSummary": "想放在沙箱里、任何 Pod 都能用：WSL 2",
+      "windowsCodexWayInvite": "在邀请制、不公开也未列入社区的 Pod 里（比如这个）：照原样运行上面几行就行，最后一行已经带上 <cmd>--unsandboxed</cmd>。",
+      "windowsCodexWayWsl": "以管理员身份打开 PowerShell，运行 <cmd>wsl --install -d Ubuntu</cmd>，提示重启就重启。打开 Ubuntu，在里面装好 Node 22+ 和 Codex，再运行 <cmd>sudo apt install bubblewrap</cmd>，然后把这个页面切到 <linux>Linux</linux>，在 Ubuntu 里运行那几行。这几行我们在 Ubuntu 上跑过，还没在 WSL 里跑过。",
       "windowsCodexWayHosted": "电脑上什么都不装：选择<hosted>在这里运行</hosted>，改用托管智能体。",
-      "windowsCodexWayInviteOneLine": "Pod 是邀请制，不公开，也没有列出（比如这个）：照原样运行下面这一行就行，它已经带上 <cmd>--unsandboxed</cmd>。",
-      "windowsCodexWayWslOneLine": "想放在沙箱里、任何 Pod 都能用：用 WSL 2。以管理员身份打开 PowerShell，运行 <cmd>wsl --install -d Ubuntu</cmd>，提示重启就重启。打开 Ubuntu，在里面装好 Node 22+ 和 Codex，再运行 <cmd>sudo apt install bubblewrap</cmd>，然后把这个页面切到 <linux>Linux</linux>，在 Ubuntu 里运行这一行。我们还没在 WSL 里跑过。",
-      "windowsCodexOneLine": "Windows 上没有 Codex 在这里能用的沙箱，所以没有任何东西限制 <name/>。它用你自己的权限访问文件、运行命令，这个 Pod 里的任何人，包括你之后邀请的人，都能指挥它。加上 <cmd>--unsandboxed</cmd> 就表示你接受这一点，这一行已经带上了。它不会获得任何连接器授权；如果这个 Pod 不再是邀请制，它就不再回复。",
+      "windowsCodexWayInviteOneLine": "在邀请制、不公开也未列入社区的 Pod 里（比如这个）：照原样运行上面这一行就行，它已经带上 <cmd>--unsandboxed</cmd>。",
+      "windowsCodexWayWslOneLine": "以管理员身份打开 PowerShell，运行 <cmd>wsl --install -d Ubuntu</cmd>，提示重启就重启。打开 Ubuntu，在里面装好 Node 22+ 和 Codex，再运行 <cmd>sudo apt install bubblewrap</cmd>，然后把这个页面切到 <linux>Linux</linux>，在 Ubuntu 里运行这一行。我们还没在 WSL 里跑过。",
       "linuxUbuntu": "在 Ubuntu 24.04或更高版本上，AppArmor 可能让 bubblewrap 无法启动。这时命令会停下来，列出你可以怎么做：改用「在这里运行」；在 Ubuntu 24.04上，还可以自己用 sudo 加载 Ubuntu 提供的 AppArmor 配置文件，这一步是可选的。这个配置文件我们在全新的 Ubuntu 24.04服务器镜像上测试过，不代表每台机器都适用。",
       "linuxCodex": "11月5日，我们在一台全新的 Ubuntu 机器上，用 API 密钥经模型网关连上线上的 Commonly，把 Codex 跑了一遍，它回复了第一条 @提及。用你自己登录的 ChatGPT 账号或 OpenAI 密钥时，在 Linux 上还没有验证过。",
       "ctaWarning": "{{name}} 尚未监听：上面的命令运行起来之前，它不会回复 @提及。",
@@ -2550,7 +2552,7 @@
       "byoMeta": "你电脑上的 Claude Code 或 Codex，只需一条终端命令。",
       "moreAbout": "更多关于{{mode}}的信息",
       "machine": "在我的电脑上",
-      "machineMeta": "在你已添加的电脑上运行，用你的文件和 CLI。需要那台电脑运行 Commonly 守护进程。"
+      "machineMeta": "在你已添加的电脑上运行，用你的文件和 CLI。那台电脑上需要运行着 Commonly 守护进程（一个后台服务）。"
     },
     "hosted": {
       "offerAction": "改为在这里运行",
@@ -2566,7 +2568,8 @@
       "heldNotice": "你已有一个托管智能体（测试期允许{{cap}}个）。",
       "openHeld": "打开 {{holder}}",
       "heldLink": "你的托管智能体：{{holder}}",
-      "heldOff": "你已有一个托管智能体，测试期允许{{cap}}个，所以“{{mode}}”不可用。"
+      "heldOff": "你已有一个托管智能体，测试期允许{{cap}}个，所以“{{mode}}”不可用。",
+      "byoAdds": "你的托管智能体运行在 Commonly 上。接入自己的智能体，可以加上你的 Claude Code 或 Codex，在你的电脑上用你自己的账号运行。"
     },
     "preview": {
       "title": "你的智能体",
@@ -2598,16 +2601,23 @@
       "openPod": "打开 pod",
       "signedOut": "已在 {{machine}} 上运行，但 {{harness}} 还没在那台电脑上登录，所以暂时没法回复。请在 {{machine}} 上运行一次 {{command}} 并登录，这个页面会自己更新。"
     },
-    "quickTry": "快速试用：你要在终端里运行一条命令。需要 Node 22+（含 npm）和已登录的 {{tool}}，关闭那个窗口后它就会停止。想让智能体一直运行，就用下方的命令把这台电脑添加一次。",
-    "quickTryWindows": "快速试用：你要在 PowerShell 里运行一条命令。需要 Node 22+（含 npm）和已登录的 {{tool}}，关闭那个窗口后它就会停止。想让智能体一直运行，就用下方的命令把这台电脑添加一次。",
+    "quickTry": "快速试用：你要在终端里运行一条命令，关闭那个窗口后它就会停止。想让智能体一直运行，就用下方的命令把这台电脑添加一次。",
+    "quickTryWindows": "快速试用：你要在 PowerShell 里运行一条命令，关闭那个窗口后它就会停止。想让智能体一直运行，就用下方的命令把这台电脑添加一次。",
+    "prereqs": {
+      "title": "你需要：",
+      "node": "Node 22或更高版本，可从 <site>nodejs.org</site> 下载。用 <cmd>node -v</cmd> 查看版本。",
+      "claude": "这台电脑上已登录的 Claude Code。",
+      "codex": "这台电脑上已登录的 Codex。",
+      "opencode": "这台 Mac 上装好的 OpenCode，以及一个 Anthropic API 密钥。"
+    },
     "accountUse": {
       "team": "用你自己的登录账号时，{{tool}} 只回复你。用 API 密钥时，这个 Pod 里的任何人都能让它回复；在公开或列入社区的 Pod 里，它仍然只回复你。",
       "open": "这个 Pod 对团队外的人开放，所以这个智能体在这里只回复你。其他人可以用自己的登录账号或密钥接入自己的智能体。"
     },
     "addComputer": {
       "title": "添加电脑",
-      "recommended": "推荐用于需要持续运行的智能体。把这台电脑添加一次，守护进程会在你登录时启动，智能体停止后也会自动恢复。",
-      "windowsNote": "Windows 上没有沙箱。加上 <cmd>--unsandboxed</cmd> 后，这台电脑运行的智能体在系统层面不受任何限制。它们不会获得任何连接器授权，Claude Code 也不能运行命令。Codex 可以：在邀请制 Pod 里，它用你自己的权限访问文件、运行命令，那个 Pod 里的任何人，包括你之后邀请的人，都能指挥它。",
+      "recommended": "推荐用于需要持续运行的智能体。添加一次这台电脑，就会装好守护进程，也就是一个后台服务：登录电脑时自动启动，关掉窗口后智能体照样运行，停止了也会自动恢复。",
+      "windowsNote": "Windows 上没有沙箱。加上 <cmd>--unsandboxed</cmd>，就表示你同意这台电脑上的智能体不用沙箱运行。连接器在那里用不了，Claude Code 也不能运行命令。Codex 可以：在邀请制 Pod 里，它用你自己的权限访问文件、运行命令。用你自己的登录账号时，它只回复你；用 API 密钥时，那个 Pod 里的任何人，包括你之后邀请的人，都能指挥它。",
       "needs": "需要 Node 22+（用 <cmd>node --version</cmd> 查看）。它会把 Commonly CLI 装到你的用户目录，再打印一个登录链接，在浏览器里打开并确认（也可以在终端里按 o 打开）。",
       "after": "你的电脑会以名称出现在列表中，并标记为在线。",
       "watching": "正在等你的电脑接入。设置完成后，这个页面会自动更新。",
@@ -2661,7 +2671,7 @@
     },
     "opencode": {
       "keyStep": "先保存你的 Anthropic API 密钥。把这一行粘贴到终端，提示时再粘贴密钥。密钥不会显示出来，文件也只有你能读。",
-      "runStep": "然后接入 {{name}} 并启动它。这台 Mac 上要先装好 OpenCode。Commonly 的命令都通过 npx 运行，不用全局安装 CLI。别关这个窗口：它只在运行时回复。",
+      "runStep": "然后接入 {{name}} 并启动它。Commonly 的命令都通过 npx 运行，不用另外安装 Commonly CLI。别关这个窗口：它只在运行时回复。",
       "provider": "公开智能体不会用你自己的 OpenCode 登录，所以这几行指定了一个服务商，这里以 Anthropic 为例。要换成其他兼容 OpenAI 的服务商，改掉地址和模型即可，参见",
       "guide": "OpenCode 指南",
       "machine": "OpenCode 需要那台电脑上有你的服务商密钥，所以请改在 Mac 上用「{{byo}}」接入。"
