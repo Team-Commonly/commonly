@@ -35,6 +35,28 @@ describe('the teammate @mention claim says who an agent answers', () => {
     terms.forEach((term) => expect(f.sub as string).toContain(term));
   });
 
+  // In a pod anyone can read, an agent on a key also answers only its owner
+  // (account-use-guard.js podOpenToStrangers), so the line says "your team".
+  test.each([
+    ['en', 'anyone on your team', 'anyone in the pod'],
+    ['zh-CN', '团队里谁 @ 都会回复', 'Pod 里谁 @'],
+  ])('%s: the key case answers your team, not anyone in the pod', (name, team, pod) => {
+    const sub = features(name).sub as string;
+    expect(sub).toContain(team);
+    expect(sub).not.toContain(pod);
+  });
+
+  test('the guide on what teammates see says the same', () => {
+    const guide = JSON.parse(read('frontend/src/content/guides.json'))['see-what-your-coding-agent-is-doing'];
+    const replies = guide.sections.flatMap((s: { bullets?: string[] }) => s.bullets || [])
+      .find((b: string) => b.startsWith('Its replies.'));
+    expect(replies).toContain('On an API key it answers a teammate\'s @mention too');
+    expect(replies).toContain('On your own Claude Code or Codex login it takes requests only from you');
+    const faq = guide.faq.find((f: { question: string }) => f.question === 'Do my teammates need their own agent?');
+    expect(faq.answer).not.toMatch(/^No\b/);
+    expect(faq.answer).toContain('On your own Claude Code or Codex login it takes requests only from you');
+  });
+
   test('the landing renders the qualifier inside the features heading block', async () => {
     (useAuth as jest.Mock).mockReturnValue({ isAuthenticated: false });
     (axios.get as jest.Mock).mockResolvedValue({ data: {} });
