@@ -246,13 +246,23 @@ describe('a package missing from npm, run for real', () => {
   const guardJob = yaml.load(fs.readFileSync(GUARD, 'utf8')).jobs['published-matches-tag'];
   const decide = publishJob.steps.find((step) => step.name === 'Decide whether this tree holds anything unpublished');
   const guardStep = guardJob.steps.find((step) => step.name === 'Tagged commit packs to exactly what npm serves');
-  // A job-level env expression, evaluated for one matrix row. GitHub's && and
-  // || short-circuit to a value as JavaScript's do, and its == on strings is ===.
-  const evalForRow = (expression, pkg) => {
-    const body = expression.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '').replace(/==/g, '===');
+  // A `${{ }}` value, evaluated for one matrix row on a push (no dispatch
+  // inputs). GitHub's && and || short-circuit to a value as JavaScript's do,
+  // and its == on strings is ===. Anything else is a literal.
+  const evaluate = (value, matrix) => {
+    if (!/^\$\{\{.*\}\}$/s.test(String(value))) return String(value);
+    const body = value.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '').replace(/==/g, '===');
     // eslint-disable-next-line no-new-func
-    return String(new Function('matrix', `return (${body});`)({ pkg }));
+    const result = new Function('matrix', 'github', `return (${body});`)(matrix, { event: { inputs: {} } });
+    // A missing key is null in GitHub's expressions, and an env value of null is ''.
+    return result === undefined || result === null ? '' : String(result);
   };
+  const evalForRow = (expression, pkg) => evaluate(expression, { pkg });
+  // A step's environment as the runner builds it from the workflow: the job's
+  // env, then the step's, each bound for the row. A binding removed from the
+  // YAML is unset here too, and the scripts' `set -u` stops on it.
+  const envFor = (job, step, matrix) => Object.fromEntries(Object.entries({ ...job.env, ...step.env })
+    .map(([key, value]) => [key, evaluate(value, matrix)]));
 
   const viewStub = [
     '#!/usr/bin/env bash',
@@ -266,7 +276,7 @@ describe('a package missing from npm, run for real', () => {
 
   // Runs a step's script in a fresh directory holding <pkgDir>/package.json.
   const runStep = (script, {
-    pkgDir, name, cwdIsPackage, env,
+    pkgDir, name, workingDirectory, env,
   }) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-view-e404-'));
     try {
@@ -277,7 +287,7 @@ describe('a package missing from npm, run for real', () => {
       const output = path.join(root, 'github-output');
       fs.writeFileSync(output, '');
       const r = spawnSync('bash', ['-c', script], {
-        cwd: cwdIsPackage ? path.join(root, pkgDir) : root,
+        cwd: path.join(root, workingDirectory),
         encoding: 'utf8',
         env: {
           PATH: `${path.join(root, 'bin')}:${process.env.PATH}`, HOME: process.env.HOME, GITHUB_OUTPUT: output, ...env,
@@ -291,28 +301,19 @@ describe('a package missing from npm, run for real', () => {
     }
   };
 
-  const decideFor = (pkg, name, view) => runStep(decide.run, {
-    pkgDir: pkg,
-    name,
-    cwdIsPackage: true, // the job's working-directory is the package
-    env: {
-      PKG: pkg,
-      PICK: 'all',
-      GITHUB_REF: 'refs/heads/main',
-      TAG_PREFIX: evalForRow(publishJob.env.TAG_PREFIX, pkg),
-      MAY_BE_ABSENT: evalForRow(publishJob.env.MAY_BE_ABSENT, pkg),
-      STUB_VIEW: view,
-    },
-  });
+  const decideFor = (pkg, name, view) => {
+    const matrix = { pkg };
+    return runStep(decide.run, {
+      pkgDir: pkg,
+      name,
+      workingDirectory: evaluate(publishJob.defaults.run['working-directory'], matrix),
+      env: { ...envFor(publishJob, decide, matrix), GITHUB_REF: 'refs/heads/main', STUB_VIEW: view },
+    });
+  };
   const guardFor = (pkg, name, view) => {
     const row = guardJob.strategy.matrix.include.find((r) => r.pkg === pkg);
     return runStep(guardStep.run, {
-      pkgDir: pkg,
-      name,
-      cwdIsPackage: false,
-      env: {
-        PKG: pkg, PREFIX: row.prefix, UNTAGGED: row.untagged, MAY_BE_ABSENT: String(row.may_be_absent || false), STUB_VIEW: view,
-      },
+      pkgDir: pkg, name, workingDirectory: '.', env: { ...envFor(guardJob, guardStep, row), STUB_VIEW: view },
     });
   };
 
