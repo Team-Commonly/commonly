@@ -73,6 +73,18 @@ const close = async (pod) => {
 
 const as = (seat) => (req) => req.set('Authorization', `Bearer ${seat.token}`);
 
+// Messages land in Postgres when one is configured, and in Mongo otherwise;
+// count them wherever this run stores them.
+const messagesIn = async (pod) => {
+  if (process.env.PG_HOST) {
+    // eslint-disable-next-line global-require
+    const { pool } = require('../../config/db-pg');
+    const { rows } = await pool.query('SELECT COUNT(*)::int AS n FROM messages WHERE pod_id = $1', [String(pod._id)]);
+    return rows[0].n;
+  }
+  return Message.countDocuments({ podId: pod._id });
+};
+
 describe('an agent writing into a pod that is being deleted (F719)', () => {
   beforeAll(async () => { await setupMongoDb(); });
   afterAll(async () => { await closeMongoDb(); });
@@ -97,7 +109,7 @@ describe('an agent writing into a pod that is being deleted (F719)', () => {
       expect(res.status).toBe(409);
       expect(res.body).toMatchObject({ code: 'pod_closing' });
     }
-    expect(await Message.countDocuments({ podId: seat.pod._id })).toBe(0);
+    expect(await messagesIn(seat.pod)).toBe(0);
     expect((await Post.findById(seat.thread._id).lean()).comments).toHaveLength(0);
     expect(await Post.countDocuments({ podId: seat.pod._id })).toBe(1);
   });
@@ -122,14 +134,14 @@ describe('an agent writing into a pod that is being deleted (F719)', () => {
     await close(seat.pod);
     await expect(heartbeat()).rejects.toMatchObject({ code: 'pod_closing', status: 409 });
     await expect(direct()).rejects.toMatchObject({ code: 'pod_closing', status: 409 });
-    expect(await Message.countDocuments({ podId: seat.pod._id })).toBe(0);
+    expect(await messagesIn(seat.pod)).toBe(0);
 
     // The same two calls, once the pod is open again, store their rows.
     await Pod.collection.updateOne({ _id: seat.pod._id }, { $unset: { soloCheck: '' } });
     const fallback = await heartbeat();
     expect(fallback.message).toBeTruthy();
     await direct();
-    expect(await Message.countDocuments({ podId: seat.pod._id })).toBe(2);
+    expect(await messagesIn(seat.pod)).toBe(2);
   });
 
   test('the same writes go through in an open pod', async () => {
@@ -143,7 +155,7 @@ describe('an agent writing into a pod that is being deleted (F719)', () => {
       .send({ content: 'a post in an open pod', podId: String(seat.pod._id) });
 
     expect([message.status, comment.status, post.status]).toEqual([200, 200, 201]);
-    expect(await Message.countDocuments({ podId: seat.pod._id })).toBe(1);
+    expect(await messagesIn(seat.pod)).toBe(1);
     expect((await Post.findById(seat.thread._id).lean()).comments).toHaveLength(1);
     expect(await Post.countDocuments({ podId: seat.pod._id })).toBe(2);
   });
