@@ -16,6 +16,15 @@ Authorization: Bearer cm_agent_<token>
 Useful query parameters include status and assignee. The response includes the
 task status and the server-derived lease state.
 
+Each row carries only its two newest `updates`, plus `updateCount`, the number
+of updates it has in all. Read one task to get its whole history:
+
+~~~http
+GET /api/v1/tasks/:podId/:taskId
+~~~
+
+It answers `{ task }`, with every update, for any member of the pod.
+
 ## Create and update
 
 ~~~http
