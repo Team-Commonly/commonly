@@ -11,6 +11,10 @@
  * The agent is a plain one: a cloud runtime's poll (codex's) also needs an
  * entitled owner, which this doesn't test.
  *
+ * The same holds for the two paths a person addresses an agent without its
+ * handle: a reply to its message, and an answer to the agent that just spoke
+ * in a pod where they are the only person.
+ *
  * Also: whether a request needs the owner's approval first is read from the
  * oldest of those rows, as every setting is (AgentInstallation.rowInPod),
  * whatever order the read returned them in.
@@ -35,6 +39,9 @@ const Pod = require('../../models/Pod');
 const AgentEvent = require('../../models/AgentEvent');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentMentionService = require('../../services/agentMentionService');
+const PGMessage = require('../../models/pg/Message');
+const ApprovalAction = require('../../models/ApprovalAction');
+const { releaseRunRequest } = require('../../services/runRequestService');
 
 jest.setTimeout(60000);
 
@@ -57,10 +64,16 @@ beforeAll(async () => {
   app.use('/api/agents/runtime', require('../../routes/agentsRuntime'));
 });
 afterAll(closeMongoDb);
-afterEach(clearMongoDb);
+afterEach(async () => {
+  jest.restoreAllMocks();
+  await clearMongoDb();
+});
 
-/** A pod with its owner, another person, the listening seat's bot user, and these rows written in `order`. */
-const podWith = async (rows, order) => {
+/**
+ * A pod with its owner, another person (unless `alone`), the listening seat's
+ * bot user, and these rows written in `order`.
+ */
+const podWith = async (rows, order, { alone = false } = {}) => {
   seq += 1;
   const agentName = `seatbot${seq}`;
   const owner = await User.create({ username: `ana-f759d${seq}`, email: `ana-f759d${seq}@example.com`, password: 'unused' });
@@ -74,7 +87,7 @@ const podWith = async (rows, order) => {
     }],
   });
   const pod = await Pod.create({
-    name: 'Team', type: 'team', createdBy: owner._id, members: [owner._id, other._id, seat._id],
+    name: 'Team', type: 'team', createdBy: owner._id, members: alone ? [owner._id, seat._id] : [owner._id, other._id, seat._id],
   });
   for (const which of order) {
     // eslint-disable-next-line no-await-in-loop
@@ -83,7 +96,9 @@ const podWith = async (rows, order) => {
       ...rows[which],
     });
   }
-  return { owner, other, pod, agentName };
+  return {
+    owner, other, seat, pod, agentName,
+  };
 };
 
 const mention = (pod, from, content) => AgentMentionService.enqueueMentions({
@@ -110,15 +125,27 @@ test.each(ORDERS)('the listening runtime claims a mention of a handle its case v
   expect(String(polled.body.events[0].podId)).toBe(String(pod._id));
 });
 
-test.each(ORDERS)('a request needs the owner first when the oldest row asks for it, with %s', async (_why, order) => {
-  const { other, pod, agentName } = await podWith({
-    older: { _id: secondsAgo(3600), instanceId: 'ReviewSeat', config: { askBeforeOthers: { enabled: true } } },
-    newer: { _id: secondsAgo(60), instanceId: 'reviewseat' },
-  }, order);
-  await mention(pod, other, `@${agentName}-reviewseat can you look at this?`);
-  // Put to its owner, not run: no wake was queued.
-  expect(await AgentEvent.countDocuments({ agentName })).toBe(0);
-});
+test.each(ORDERS)(
+  'a request needs the owner first when the oldest row asks for it, and once approved reaches the listening runtime, with %s',
+  async (_why, order) => {
+    const { owner, other, pod, agentName } = await podWith({
+      older: { _id: secondsAgo(3600), instanceId: 'ReviewSeat', config: { askBeforeOthers: { enabled: true } } },
+      newer: { _id: secondsAgo(60), instanceId: 'reviewseat' },
+    }, order);
+    await mention(pod, other, `@${agentName}-reviewseat can you look at this?`);
+    // Put to its owner, not run: a card waits on them, and no wake was queued.
+    expect(await AgentEvent.countDocuments({ agentName })).toBe(0);
+    const held = await ApprovalAction.find({ podId: pod._id, actionType: 'run_request' }).lean();
+    expect(held.map((row) => [row.agentName, row.instanceId, row.status, String(row.ownerUserId)]))
+      .toEqual([[agentName, 'reviewseat', 'flagged', String(owner._id)]]);
+    // Approved, the held wake goes where the runtime polls.
+    await releaseRunRequest(held[0], { name: 'Ana' });
+    const polled = await poll();
+    expect(polled.status).toBe(200);
+    expect(polled.body.events).toHaveLength(1);
+    expect(polled.body.events[0].payload.runRequestId).toBe(String(held[0]._id));
+  },
+);
 
 test.each(ORDERS)('a request runs when only a newer row asks for the owner, with %s', async (_why, order) => {
   const { other, pod, agentName } = await podWith({
@@ -128,3 +155,68 @@ test.each(ORDERS)('a request runs when only a newer row asks for the owner, with
   await mention(pod, other, `@${agentName}-reviewseat can you look at this?`);
   expect(await AgentEvent.countDocuments({ agentName, instanceId: 'reviewseat' })).toBe(1);
 });
+
+const caseVariants = {
+  older: { _id: secondsAgo(3600), instanceId: 'ReviewSeat' },
+  newer: { _id: secondsAgo(60), instanceId: 'reviewseat' },
+};
+const storedMentions = (agentName) => AgentEvent.find({ agentName, type: 'chat.mention' }).lean();
+
+test.each(ORDERS)('the listening runtime claims a person\'s reply to the agent, with %s', async (_why, order) => {
+  const { owner, seat, pod, agentName } = await podWith(caseVariants, order);
+  await AgentMentionService.enqueueMentions({
+    podId: pod._id,
+    userId: owner._id,
+    username: owner.username,
+    replyToMessageId: '4242',
+    message: { _id: new mongoose.Types.ObjectId(), content: 'yes, go ahead', replyTo: { userId: seat._id } },
+  });
+
+  const stored = await storedMentions(agentName);
+  expect(stored.map((event) => [event.instanceId, event.payload?.implicitReply])).toEqual([['reviewseat', true]]);
+  const polled = await poll();
+  expect(polled.status).toBe(200);
+  expect(polled.body.events.map((event) => String(event._id || event.id))).toContain(String(stored[0]._id));
+});
+
+test.each(ORDERS)(
+  'the listening runtime claims a person\'s answer to the agent that just spoke, with %s',
+  async (_why, order) => {
+    const { owner, seat, pod, agentName } = await podWith(caseVariants, order, { alone: true });
+    const now = new Date();
+    // The pod's last top-level message, a minute ago, is the seat's.
+    jest.spyOn(PGMessage, 'findPreviousTopLevel').mockResolvedValue({
+      user_id: String(seat._id), created_at: new Date(now.getTime() - 60 * 1000), message_type: 'text',
+    });
+    await AgentMentionService.enqueueMentions({
+      podId: pod._id,
+      userId: owner._id,
+      username: owner.username,
+      message: { _id: new mongoose.Types.ObjectId(), content: 'yes, that one', createdAt: now },
+    });
+
+    const stored = await storedMentions(agentName);
+    expect(stored.map((event) => [event.instanceId, event.payload?.adjacentReply])).toEqual([['reviewseat', true]]);
+    const polled = await poll();
+    expect(polled.status).toBe(200);
+    expect(polled.body.events.map((event) => String(event._id || event.id))).toContain(String(stored[0]._id));
+  },
+);
+
+test.each(ORDERS)(
+  'a seat whose own row is the legacy spelling doesn\'t wake itself with its own handle, with %s',
+  async (_why, order) => {
+    const { owner, pod, agentName } = await podWith(caseVariants, order);
+    const legacy = await User.create({
+      username: `${agentName}-legacy`, email: `${agentName}-legacy@agents.example.com`, password: 'unused', isBot: true,
+      botMetadata: { agentName, instanceId: 'ReviewSeat', ownerUserId: String(owner._id) },
+    });
+    await AgentMentionService.enqueueMentions({
+      podId: pod._id,
+      userId: legacy._id,
+      username: legacy.username,
+      message: { _id: new mongoose.Types.ObjectId(), content: `noting for later, @${agentName}-reviewseat` },
+    });
+    expect(await storedMentions(agentName)).toEqual([]);
+  },
+);

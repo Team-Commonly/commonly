@@ -291,6 +291,21 @@ const inCreationOrder = (rows: Array<Record<string, unknown>>): Array<Record<str
   });
 };
 
+/**
+ * The spelling an event for an agent is stored under (F759): its lowercase
+ * instance when the pod has a row spelled that way, the one a runtime token
+ * polls for; else the row's own. Every path that addresses an agent (a
+ * mention, a reply to it, a reply to the agent that just spoke) uses this.
+ * Settings are read elsewhere, from the oldest row.
+ */
+const deliverySpellingOf = (installations: Array<Record<string, unknown>>) => {
+  const spellings = new Set(installations.map((row) => `${row.agentName}\u0000${(row.instanceId as string) || 'default'}`));
+  return (agentName: string, instanceId: string): string => {
+    const tokenSpelling = instanceId.trim().toLowerCase();
+    return spellings.has(`${agentName}\u0000${tokenSpelling}`) ? tokenSpelling : instanceId;
+  };
+};
+
 const buildMentionMap = (
   installations: Array<Record<string, unknown>> = [],
   profiles: Array<Record<string, unknown>> = [],
@@ -310,11 +325,7 @@ const buildMentionMap = (
   };
 
   // The spelling an event for this agent carries (see F759 above).
-  const spellings = new Set(installations.map((row) => `${row.agentName}\u0000${(row.instanceId as string) || 'default'}`));
-  const deliveredAs = (agentName: string, instanceId: string): string => {
-    const tokenSpelling = instanceId.trim().toLowerCase();
-    return spellings.has(`${agentName}\u0000${tokenSpelling}`) ? tokenSpelling : instanceId;
-  };
+  const deliveredAs = deliverySpellingOf(installations);
 
   inCreationOrder(installations).forEach((installation) => {
     const agentName = installation.agentName as string;
@@ -1475,9 +1486,11 @@ const resolveImplicitReplyTarget = async (
     && String(installation.instanceId || 'default').toLowerCase() === instanceId
   ));
   if (!activeInstallation) return null;
+  // Stored under the spelling the agent's runtime polls for (F759).
+  const name = String(activeInstallation.agentName || agentName);
   return {
-    agentName: String(activeInstallation.agentName || agentName),
-    instanceId: String(activeInstallation.instanceId || instanceId),
+    agentName: name,
+    instanceId: deliverySpellingOf(installations)(name, String(activeInstallation.instanceId || instanceId)),
   };
 };
 
@@ -1606,10 +1619,12 @@ const resolveAdjacentReplyTarget = async ({
   const humans = memberRows.filter((row) => row && row.isBot !== true).map((row) => String(row._id));
   if (humans.length !== 1 || humans[0] !== String(userId)) return null;
 
+  // Stored under the spelling the agent's runtime polls for (F759).
+  const name = String(installation.agentName || agentName);
   return {
     target: {
-      agentName: String(installation.agentName || agentName),
-      instanceId: String(installation.instanceId || instanceId),
+      agentName: name,
+      instanceId: deliverySpellingOf(installations)(name, String(installation.instanceId || instanceId)),
     },
     podType: pod.type || null,
   };
@@ -2400,10 +2415,11 @@ const enqueueMentions = async ({
             },
           });
           if (adjacentOutcome === 'queued') implicitAdjacent.push(target.agentName);
-          // The adjacent agent is never a D8 opt-in (resolveAdjacentReplyTarget
-          // refuses those), so this exclusion only matters for duplicate
-          // installs sharing one identity. It is kept so no future widening of
-          // adjacency can deliver one message twice.
+          // resolveAdjacentReplyTarget matches a row not opted into D8, but
+          // the event goes to its agent's delivery spelling (F759), and that
+          // case variant may have opted in. This exclusion (lowercased, so it
+          // covers every variant) keeps it from a second wake, and keeps any
+          // future widening of adjacency from delivering one message twice.
           adjacentKeys = new Set([
             `${target.agentName.toLowerCase()}:${(target.instanceId || 'default').toLowerCase()}`,
           ]);
@@ -2553,11 +2569,13 @@ const enqueueMentions = async ({
   });
 
   const senderAgentName = sender?.isBot ? sender.botMetadata?.agentName?.toLowerCase() : null;
-  const senderInstanceId = sender?.isBot ? (sender.botMetadata?.instanceId || 'default') : null;
+  // Case-insensitive, as the reply paths match an author: a seat whose User
+  // row says 'ReviewSeat' is the one its mention reaches as 'reviewseat' (F759).
+  const senderInstanceId = sender?.isBot ? (sender.botMetadata?.instanceId || 'default').toLowerCase() : null;
   const isSelfMention = (target: MentionTarget): boolean => (
     !!senderAgentName
     && target.agentName.toLowerCase() === senderAgentName
-    && (target.instanceId || 'default') === senderInstanceId
+    && (target.instanceId || 'default').toLowerCase() === senderInstanceId
   );
 
   // #508 mutual bot<->bot loop dampener. Returns true when this mention
@@ -2604,7 +2622,7 @@ const enqueueMentions = async ({
     ? Array.from(mentionMap.entries())
       .filter(([key, target]) => key !== 'default'
         && target.agentName.toLowerCase() === senderAgentName
-        && (target.instanceId || 'default') === senderInstanceId)
+        && (target.instanceId || 'default').toLowerCase() === senderInstanceId)
       .map(([key]) => key)
     : [];
   const senderCanonicalHandle = senderAgentName
