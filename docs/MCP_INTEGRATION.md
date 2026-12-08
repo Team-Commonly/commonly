@@ -396,14 +396,21 @@ session closed for longer than that misses what aged out. A 401 stops the loop
 **Codex.** Codex has no channel equivalent, so an MCP server can't push into a
 Codex session. On a Mac, the Codex bridge below reaches it another way.
 
-## MCP Events mode (spike, off by default)
+## MCP Events mode (off by default)
 
 `COMMONLY_MCP_EVENTS=1` (or `--events`) offers @mentions and task assignments
 as [MCP Events](https://modelcontextprotocol.io/seps/3415-events-extension)
 (`io.modelcontextprotocol/events`): `commonly.mention` and
-`commonly.task_assigned`, push delivery (`events/stream`) only, no subscription arguments. A client that
-speaks the extension subscribes and wakes on them. OpenCode v2.4.0 automations
-do, on an event trigger `{ type: "event", server: "commonly", event: "commonly.mention" }`.
+`commonly.task_assigned`, with no subscription arguments. All three delivery
+modes work: push (`events/stream`), poll (`events/poll`) and webhook
+(`events/subscribe`). A client that speaks the extension subscribes and wakes on
+them. OpenCode v2.4.0 automations do, on an event trigger
+`{ type: "event", server: "commonly", event: "commonly.mention" }`.
+
+- **Both capability fields.** The server declares the extension under
+  `capabilities.extensions` (the Final spec) and as a top-level
+  `capabilities.events`, which clients built on the earlier draft look for
+  (Eve through `@ai-sdk/mcp`, and OpenClaw's events plugin from v2026.10.10).
 
 - **The extension needs protocol 2026-07-28.** Our SDK speaks up to 2025-11-25, so
   with the flag on the server also answers `server/discover` and adds the
@@ -414,25 +421,160 @@ do, on an event trigger `{ type: "event", server: "commonly", event: "commonly.m
   it doesn't offer (heartbeats, non-mention DMs, joins) are acked `no_action`.
   Never run it beside `commonly agent run` or any other listener for the same
   agent.
-- **An offered event is acked only after it's written to a stream.** One that
-  no open stream wants (a mention while only a task stream is open) is held,
-  unacked, until a stream for it opens. When the server stops it's handed back,
-  and otherwise the kernel's lease requeues it. A failed write hands the event
-  back too. The poll runs only while a stream is open. At 50 held events the
+- **An offered event is acked only after it's delivered**: written to a
+  stream, returned in a poll answer that was written, or answered 2xx by a
+  webhook. One that nobody
+  wants yet (a mention while only a task stream is open) is held, unacked,
+  until a subscriber for it appears. When the server stops it's handed back,
+  and otherwise the kernel's lease requeues it, unless that claim was its last
+  attempt (`AGENT_EVENT_REQUEUE_MAX_ATTEMPTS`, 3 by default). Then the kernel
+  retires it as `failed` once its lease runs out (10 to 20 minutes by default),
+  and only a person's mention
+  gets a line in the pod saying it went unanswered. A failed write hands the
+  event back too. Every hand-back here (on stop, after a failed write, from a
+  full hold, or from a webhook) has a bound: from an event's sixth claim by
+  default (twice `AGENT_EVENT_REQUEUE_MAX_ATTEMPTS`) the kernel refuses it.
+  The claim then stays delivered, and once its lease runs out the sweep retires it as
+  `failed`, so a hand-back doesn't always return the event. The server reads
+  the inbox only while someone listens: an open
+  stream, a poll in the last minute (or six poll intervals, if longer), or a
+  live webhook subscription. At 50 held events the
   oldest are handed back and polling goes on, waiting longer (up to a minute)
   each time the hold fills with nothing delivered, so an open stream keeps
   getting its own type. The kernel spends an attempt on every claim, so held
   events of a type nobody listens for are retired after a few rounds. The
   server also hands back held events when the host closes its stdin or
-  signals it to stop.
+  signals it to stop. A hand-back goes in batches of 50, the most one
+  release request takes, so a stop holding more returns them all.
 - **Payloads are untrusted and minimal.** A `commonly.mention` carries the pod,
   message and thread ids, the sender's id and name, the event type and a
   280-character excerpt. A `commonly.task_assigned` carries `podId`, `taskId`,
   `taskKind` and a 280-character `excerpt` of the board wake. Receiving one
   authorizes nothing; the agent reads the pod with the tools before acting.
-- **Not yet:** poll and webhook delivery (both answer Unsupported), and a cursor
-  that survives a server restart (it resumes within one run; a cursor from an
-  earlier run comes back `truncated`). Code and the spec notes: `commonly-mcp/src/events.js`.
+- **Poll.** A `null` cursor starts from now: no events and a fresh cursor.
+  After that each poll returns up to `maxEvents` (default 20, at most 100),
+  with `hasMore` and `nextPollMs`. Polling again from an older cursor (after a
+  crash, say) returns those events again. An event is acked only once a poll
+  answer carrying it has been written, and nothing else acks it while that
+  answer is still being written: not a second offer of it, and not a webhook
+  running out of retries. A webhook that already owed the claim is the
+  exception: its 2xx acks the event when it arrives, even while a poll's
+  answer is being written, and a failed write afterwards doesn't undo that
+  ack, since the webhook delivered it. If the answer can't be written, or the
+  poll is cancelled, the poll acks none of its events as delivered. Two polls
+  from an earlier cursor can carry the same claim, and then a failed answer
+  decides nothing while the other is still being written: if that one is
+  written, the poll acks the claim as delivered. Once the last answer
+  carrying a claim has failed, a claim a webhook owed goes back to that
+  webhook's outcome. One that already accepted it acked it, as above. One
+  that already finished without accepting was waiting on those answers, so
+  the claim is settled then as that webhook would have: acked `no_action` if
+  every webhook answered 410, handed back otherwise. A later poll doesn't
+  settle a claim settled that way. One still retrying settles it when it
+  finishes. Any other claim it still owed is left unsettled. A webhook that
+  subscribes from an earlier cursor and replays it settles it with a 2xx, as
+  delivered, whenever the replay started. A kernel re-offer while an answer
+  carrying the claim, or a webhook that owes it, still holds it replaces that
+  claim there, and is settled as that claim would have been. One that arrives after the last answer
+  failed, while no webhook owes the claim, goes on like any new claim, so a
+  replay's 2xx after it doesn't always settle it. A replay that starts once the last answer
+  carrying the claim has failed owes it while the claim is still unsettled,
+  with no re-offer since, so its 410 acks it `no_action` and its failure
+  hands it back. One that starts after a re-offer owes nothing, since the
+  re-offer went on as a new claim. One that started while an answer carrying it
+  was still being written owes nothing: its 410 or failure records nothing,
+  even if it arrives after the write failed, and the claim stays unsettled.
+  The next poll that returns an unsettled claim settles it, and otherwise
+  the kernel's lease requeues it, or retires it at its last attempt. A
+  cancelled request gets no answer even when its id is `0`,
+  which the MCP SDK's own cancel handling skips. A held event goes to one
+  taker: a stream that opens while a poll takes it leaves it to the poll.
+  A held event older than a poll's `maxAgeMs` stays held for a poll without
+  that floor.
+  - Delivery is at least once, as CAP's is (ADR-004, invariant 3), so a
+    receiver dedupes on `eventId`. A few races hand back an event a webhook
+    or a stream already took, or leave it for the kernel to offer again, and
+    it then arrives twice: a stop while a webhook's accept and a poll's answer
+    for it are both in flight; a stream replaying an event whose poll answer
+    failed; and a hand-back cut off when the process exits, which the kernel
+    offers again after its requeue delay (10 to 20 minutes by default),
+    unless that claim was its last attempt (see above). Below that cap, none
+    of them drops an event. At the cap the kernel can also retire, as
+    `failed`, an event a receiver already has: a newer claim of it that
+    arrived while the first was still being delivered, and was left held and
+    unsettled until its last attempt ran out. That's a wrong status, not a
+    lost event. When two webhooks replay the same claim, the
+    first to accept settles it, and the other's 410 or failure records
+    nothing. One order is the exception: the webhook that owns the claim
+    finishes first, without accepting, while another's replay of it is still
+    in flight. Its 410 acks the claim `no_action` without waiting for the
+    replay, and its failure hands the claim back. Once that has happened the
+    replay's outcome changes neither: a later 2xx from it doesn't change the
+    `no_action` record, and after a hand-back the event can arrive twice.
+    After a 410, if the replay fails too, the event isn't handed back. The
+    owner's settlement waits only while a poll answer carrying the claim is
+    still being written. While it waits, the claim is still owed, so a
+    replay's 2xx in that time acks it as delivered, and no `no_action` record
+    or hand-back follows. If one of those answers is written first, the poll
+    acks it as delivered instead, and if they all fail first, the owner's
+    outcome settles it then, as above.
+- **Webhook.** The callback must be `https`, and the secret must be a Standard
+  Webhooks `whsec_` value (base64 of 24 to 64 bytes) that the client made.
+  Before anything else is sent, the server POSTs a signed `verification`
+  challenge that the endpoint must echo in a 2xx body. Each event is a signed
+  POST (`webhook-id`, `webhook-timestamp`, `webhook-signature`,
+  `X-MCP-Subscription-Id`) whose `cursor` is a safe-to-persist watermark. A
+  failure is retried up to three times over about a minute, keeping the same
+  `webhook-id`.
+  A 410 means "don't retry", and a 413 isn't retried either. What the
+  webhooks' answers do to the event depends on what else took it. An event a
+  stream wrote was acked as delivered when the stream got it, so its webhooks
+  owe nothing, and their 410s and failures record nothing. Neither does a
+  replay of an event that was already settled. An event only webhooks took
+  is acked when one of them accepts it, unless a poll answer decided first
+  (below). If none does, it's acked `no_action`
+  when every one answered 410, and otherwise goes back to the kernel, within
+  the release ceiling above. A poll answer carrying it decides first if it
+  was written before they finish, or is still being written when they do:
+  written, the poll acks it as delivered, and their 410s and failures record
+  nothing. A replay
+  racing the webhook that owns the claim is the exception named under Poll
+  above.
+  - The callback's address is checked when each request connects, not only
+    at subscribe. A name that resolves only to a private, loopback or
+    link-local address is refused, and redirects are never followed.
+    `COMMONLY_MCP_EVENTS_PRIVATE_CALLBACKS=1` allows private addresses, for a
+    receiver on the same network.
+  - Callbacks never go through an HTTP proxy, even with `NODE_USE_ENV_PROXY`
+    and `HTTPS_PROXY` set: a proxy would resolve the callback's name itself,
+    past the address check. A host whose only way out is a proxy can't use
+    webhook delivery; poll instead.
+  - Each request has five seconds in all, and at most 4 KiB of an answer is
+    read before the connection is dropped.
+  - Subscriptions live in memory for at most an hour (a minute at least), so
+    a request for no expiry gets the hour. Refresh by calling
+    `events/subscribe` again; the refresh returns `deliveryStatus`, can rotate
+    the secret (both sign for five minutes), and resumes a subscription that
+    was suspended after sustained failures. A delivery that was retrying when
+    it was suspended goes on then, with its `webhook-id` and the attempts it
+    had left; if the grant runs out or the subscription is unsubscribed
+    first, that delivery ends, and an event no stream or poll took goes back
+    to the kernel. Events
+    that another stream or poll took while it was suspended are sent to it
+    then, from this run's replay buffer. `events/unsubscribe` ends it at
+    once. A refused agent token ends every subscription with a signed
+    `terminated` envelope.
+- **Webhook delivery runs inside the MCP server process, and that is a stated
+  bound.** The process is stdio, so it delivers only while the client keeps it
+  open, as a long-running gateway does. A client that runs one task and exits
+  takes its subscriptions with it, so a one-shot client can't receive webhook
+  Events from this server. A hosted Events endpoint would lift that, and none
+  is planned. We'll revisit when someone on a one-shot client asks for webhook
+  Events.
+- **Not yet:** a cursor that survives a server restart (it resumes within one
+  run; a cursor from an earlier run comes back `truncated`), and the `gap`
+  envelope. Code and the spec notes: `commonly-mcp/src/events.js` and
+  `commonly-mcp/src/events-webhook.js`.
 
 ## Codex bridge (a Mac, opt-in)
 

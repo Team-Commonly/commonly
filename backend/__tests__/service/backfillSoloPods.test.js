@@ -1,9 +1,9 @@
 /**
  * F719: the backfill for accounts deleted before F718. A dry run counts the
  * pods those people left with nothing from anyone else and freezes that set;
- * an apply deletes the set, each pod checked again, and copies every row of a
- * pod right before it goes, inside its close, to an owner-only backup
- * directory. Every step needs PostgreSQL. The dry run also reports, for the
+ * an apply deletes the set, each pod checked again, and writes every row the
+ * delete removes to the pod's file in an owner-only backup directory before
+ * the row goes (F755's copy). Every step needs PostgreSQL. The dry run also reports, for the
  * agents those people installed, what F722's memory rule would say
  * (agentMemoryRetention).
  */
@@ -17,7 +17,34 @@ const {
 } = require('../utils/testUtils');
 
 let mockPg;
-jest.mock('../../config/db-pg', () => ({ pool: { query: (...args) => mockPg.query(...args) } }));
+// The delete's Postgres pass (F755) runs in a transaction on a client of its
+// own. On pg-mem it gets two allowances, and the real-Postgres run neither:
+// pg-mem can't take a query's `types` (dates read as stored text), so it
+// parses them its own way; and it silently matches nothing on `= ANY($1::int[])`
+// with an array (the harness's message ids are text, too), so the pass's id
+// lists are spelled out as an IN list.
+jest.mock('../../config/db-pg', () => ({
+  pool: {
+    query: (...args) => mockPg.query(...args),
+    connect: async () => {
+      const client = await mockPg.connect();
+      if (process.env.INTEGRATION_TEST === 'true') return client;
+      return {
+        query: (config, ...rest) => {
+          if (typeof config === 'string') return client.query(config, ...rest);
+          const anyList = /= ANY\(\$1::int\[\]\)/;
+          const [list] = config.values || [];
+          if (!anyList.test(config.text) || config.values.length !== 1 || !Array.isArray(list)) {
+            return client.query({ text: config.text, values: config.values }, ...rest);
+          }
+          const inList = list.length ? `IN (${list.map((_, index) => `$${index + 1}`).join(', ')})` : 'IN (NULL)';
+          return client.query({ text: config.text.replace(anyList, inList), values: list.map(String) }, ...rest);
+        },
+        release: (...args) => client.release(...args),
+      };
+    },
+  },
+}));
 const dbPg = require('../../config/db-pg');
 
 const User = require('../../models/User');
@@ -31,7 +58,7 @@ const AgentMemory = require('../../models/AgentMemory');
 const AccountDeletion = require('../../models/AccountDeletion');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const {
-  planBackfill, summarize, applyRefusal, runBackfill, backupPod,
+  planBackfill, summarize, applyRefusal, runBackfill, podBackup, readBackup,
 } = require('../../scripts/backfill-solo-pods');
 const { memoryVerdict } = require('../../services/agentMemoryRetention');
 const { soloPodSettle } = require('../../services/soloPodService');
@@ -478,6 +505,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       // eslint-disable-next-line no-bitwise
       mode: fs.statSync(path.join(backupDir, name)).mode & 0o777,
       text: fs.readFileSync(path.join(backupDir, name), 'utf8'),
+      body: readBackup(path.join(backupDir, name)),
     }));
     const frozen = async () => {
       const plan = await planBackfill();
@@ -577,20 +605,25 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       const [copy, ...more] = copiesIn(backupDir);
       expect(more).toEqual([]);
       expect(copy.mode).toBe(0o600);
-      const body = JSON.parse(copy.text);
-      expect(body).toMatchObject({ kind: 'solo-pod-backfill-backup', podId: String(workspace._id) });
-      expect(body.mongo.Pod).toHaveLength(1);
-      expect(body.pg.messages.map((row) => row.content)).toEqual(['hello']);
-      expect(body.pg.pods).toHaveLength(1);
-      expect(body.pg.thread_user_state.map((row) => [String(row.thread_root_id), row.user_id, row.following, row.collapsed]))
+      const { body } = copy;
+      expect(body.header).toMatchObject({ kind: 'solo-pod-backfill-backup', podId: String(workspace._id) });
+      expect(body.incomplete).toBe(false);
+      expect(body.rows.Pod).toHaveLength(1);
+      expect(body.rows.messages.map((row) => row.content)).toEqual(['hello']);
+      expect(body.rows.pods).toHaveLength(1);
+      expect(body.rows.thread_user_state.map((row) => [String(row.thread_root_id), row.user_id, row.following, row.collapsed]))
         .toEqual([[String(rootId), String(ada._id), true, false]]);
-      expect(body.pg.pod_message_revisions.map((row) => [row.pod_id, Number(row.revision)]))
+      expect(body.rows.pod_message_revisions.map((row) => [row.pod_id, Number(row.revision)]))
         .toEqual([[String(workspace._id), 7]]);
-      expect(body.mongo.Integration).toHaveLength(1);
-      expect(body.mongo.Announcement).toHaveLength(1);
-      expect(body.mongo.AgentInstallation).toHaveLength(1);
-      expect(body.mongo.File.map((row) => row.originalName)).toEqual(['notes.txt']);
-      expect(Buffer.from(body.mongo.File[0].data, 'base64').toString()).toBe('notes');
+      expect(body.rows.Integration).toHaveLength(1);
+      expect(body.rows.Announcement).toHaveLength(1);
+      // Copied as the delete left it: it marks a pod's installs uninstalled first.
+      expect(body.rows.AgentInstallation.map((row) => row.status)).toEqual(['uninstalled']);
+      expect(body.rows.File.map((row) => row.originalName)).toEqual(['notes.txt']);
+      // Extended JSON keeps the types: the bytes come back as bytes, the ids as ids.
+      expect(Buffer.from(body.rows.File[0].data.buffer).toString()).toBe('notes');
+      expect(String(body.rows.Pod[0]._id)).toBe(String(workspace._id));
+      expect(body.rows.Pod[0]._id).toBeInstanceOf(require('mongoose').Types.ObjectId);
       expect(await File.countDocuments({ podId: workspace._id })).toBe(0);
       ['live-secret-bot-token', 'live-ingest-hash', 'live-webhook-secret', 'live-rt-hash']
         .forEach((secret) => expect(copy.text).not.toContain(secret));
@@ -615,15 +648,15 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
 
       expect(await exists(workspace)).toBe(false);
       const [copy] = copiesIn(backupDir);
-      expect(JSON.parse(copy.text).pg.messages.map((row) => row.content).sort())
+      expect(copy.body.rows.messages.map((row) => row.content).sort())
         .toEqual(['hello', 'written during the wait']);
     });
 
-    // CodeRabbit on #4480: the copy reads one store after another, so a row
-    // written after its store was read would go with the pod uncopied. The
-    // close refuses every write into the pod, an agent's included, until the
-    // delete is done, so that row is never written.
-    test('an agent post that comes after the copy read the messages is refused, so the delete loses nothing', async () => {
+    // CodeRabbit on #4480: a row written while the copy runs must not go
+    // uncopied. Since F755 a row goes only once the copy has it, and the close
+    // refuses every write into the pod, an agent's included, until the delete
+    // is done, so the pod holds still while it goes.
+    test('an agent post during the delete, after the pod record was copied, is refused, and the copy holds every row that went', async () => {
       // The deleted person's agent is still a member and still running.
       const ada = await person();
       const lateAgent = await AgentIdentityService.getOrCreateAgentUser('late-agent', { instanceId: 'default' });
@@ -634,14 +667,13 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       const { planPath, backupDir } = await frozen();
       jest.spyOn(console, 'log').mockImplementation(() => {});
       jest.spyOn(console, 'warn').mockImplementation(() => {});
-      const realQuery = mockPg.query.bind(mockPg);
+      const realDeleteOne = Pod.deleteOne.bind(Pod);
       let late = null;
-      jest.spyOn(mockPg, 'query').mockImplementation(async (sql, params) => {
-        const result = await realQuery(sql, params);
-        // The copy has read every Mongo store and now the messages.
-        if (!late && /^SELECT \* FROM messages WHERE pod_id = \$1$/.test(sql)) {
+      jest.spyOn(Pod, 'deleteOne').mockImplementation(async (filter, ...rest) => {
+        // The pod record is in the backup file; its delete is next.
+        if (!late && String(filter?._id) === String(workspace._id)) {
           const attempt = (write) => write().then(() => 'written', (error) => error);
-          late = {};
+          late = { copied: copiesIn(backupDir).map((copy) => Object.keys(copy.body.rows)) };
           late.message = await attempt(() => AgentMessageService.postMessage({
             agentName: 'late-agent', podId: String(workspace._id), content: 'after the copy',
           }));
@@ -649,17 +681,18 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
             agentName: 'late-agent', threadId: String(thread._id), content: 'a comment after the copy',
           }));
         }
-        return result;
+        return realDeleteOne(filter, ...rest);
       });
 
       expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ deleted: 1, backups: 1 });
 
+      expect(late.copied).toEqual([['Pod']]);
       expect(late.message).toMatchObject({ code: 'pod_closing', status: 409 });
       expect(late.comment).toMatchObject({ code: 'pod_closing', status: 409 });
-      const copy = JSON.parse(copiesIn(backupDir)[0].text);
-      expect(copy.pg.messages.map((row) => row.content)).toEqual(['hello']);
-      expect(copy.mongo.Post.map((row) => row.comments.length)).toEqual([0]);
-      expect((await realQuery('SELECT 1 FROM messages WHERE content = $1', ['after the copy'])).rows).toHaveLength(0);
+      const copy = copiesIn(backupDir)[0].body;
+      expect(copy.rows.messages.map((row) => row.content)).toEqual(['hello']);
+      expect(copy.rows.Post.map((row) => row.comments.length)).toEqual([0]);
+      expect((await mockPg.query('SELECT 1 FROM messages WHERE content = $1', ['after the copy'])).rows).toHaveLength(0);
       expect(await Post.countDocuments({ _id: thread._id })).toBe(0);
     });
 
@@ -711,9 +744,95 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
 
     test('a backup names its file only from a pod id', async () => {
       const backupDir = backupDirIn();
-      await expect(backupPod({ podId: '../../escape', personId: '65a1b2c3d4e5f60718293a4b' }, backupDir, 'x'))
-        .rejects.toThrow(/not a pod id/);
+      expect(() => podBackup({ podId: '../../escape', personId: '65a1b2c3d4e5f60718293a4b' }, backupDir, 'x'))
+        .toThrow(/not a pod id/);
       expect(fs.readdirSync(path.dirname(backupDir)).filter((name) => name.includes('escape'))).toEqual([]);
+    });
+
+    // The pod record's batch is written, then a later batch's write fails
+    // half-way: half its line reaches the disk before the error. The record is
+    // gone by then; the failed batch's rows must stay, and the file must hold
+    // whole lines only.
+    const failingBatch = (part) => {
+      const realWrite = fs.writeSync;
+      jest.spyOn(fs, 'writeSync').mockImplementation((fd, buffer, offset = 0, length, ...rest) => {
+        if (Buffer.isBuffer(buffer) && buffer.includes(`"part":"${part}"`)) {
+          const all = length === undefined ? buffer.length - offset : length;
+          realWrite(fd, buffer, offset, Math.floor(all / 2));
+          throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+        }
+        return realWrite(fd, buffer, offset, length, ...rest);
+      });
+    };
+
+    test('a later batch the disk can\'t take is cut from the file and its rows stay; the next run copies and deletes them', async () => {
+      const { planPath, backupDir, workspace, ada } = await ready();
+      const thread = await Post.create({ userId: ada._id, content: 'a post', podId: workspace._id });
+      failingBatch('Post');
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      await expect(runBackfill({ apply: true, planPath, backupDir })).rejects.toThrow(/1 pod\(s\) failed/);
+
+      expect(log.mock.calls.flat().join('\n')).toContain(`${workspace._id} failed:`);
+      expect(await exists(workspace)).toBe(false);
+      expect(await Post.countDocuments({ _id: thread._id })).toBe(1);
+      const [first, ...none] = copiesIn(backupDir);
+      expect(none).toEqual([]);
+      expect(first.body.incomplete).toBe(false);
+      expect(first.body.rows.Pod).toHaveLength(1);
+      expect(first.body.rows.messages.map((row) => row.content)).toEqual(['hello']);
+      expect(first.body.rows.Post).toBeUndefined();
+      jest.restoreAllMocks();
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      // The record is gone, so the pod counts as gone; what it left is copied, then swept.
+      expect(await runBackfill({ apply: true, planPath, backupDir }))
+        .toMatchObject({ alreadyGone: 1, failed: 0, backups: 1 });
+
+      expect(await Post.countDocuments({ _id: thread._id })).toBe(0);
+      const second = copiesIn(backupDir).find((copy) => copy.name !== first.name);
+      expect(second.body.rows.Post.map((row) => row.content)).toEqual(['a post']);
+      expect(second.body.rows.messages).toBeUndefined();
+    });
+
+    // pg-mem doesn't roll a transaction back, so only real Postgres shows this.
+    (process.env.INTEGRATION_TEST === 'true' ? test : test.skip)(
+      'a Postgres batch the disk can\'t take rolls its pass back, so the messages stay and the next run copies them',
+      async () => {
+        const { planPath, backupDir, workspace } = await ready();
+        failingBatch('messages');
+        jest.spyOn(console, 'log').mockImplementation(() => {});
+
+        await expect(runBackfill({ apply: true, planPath, backupDir })).rejects.toThrow(/1 pod\(s\) failed/);
+
+        expect(await exists(workspace)).toBe(false);
+        expect(await pgCount('SELECT 1 FROM messages WHERE pod_id = $1', workspace)).toBe(1);
+        const [first] = copiesIn(backupDir);
+        expect(first.body.incomplete).toBe(false);
+        expect(first.body.rows.messages).toBeUndefined();
+        jest.restoreAllMocks();
+        jest.spyOn(console, 'log').mockImplementation(() => {});
+
+        expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ alreadyGone: 1, failed: 0 });
+
+        expect(await pgCount('SELECT 1 FROM messages WHERE pod_id = $1', workspace)).toBe(0);
+        const second = copiesIn(backupDir).find((copy) => copy.name !== first.name);
+        expect(second.body.rows.messages.map((row) => row.content)).toEqual(['hello']);
+      },
+    );
+
+    test('a reader flags a last line that never got its newline, and keeps the lines before it', () => {
+      const file = path.join(dir, 'torn.jsonl');
+      fs.writeFileSync(file, `${JSON.stringify({ kind: 'solo-pod-backfill-backup', podId: 'p' })}\n`
+        + `${JSON.stringify({ part: 'messages', rows: [{ content: 'kept' }] })}\n`
+        + '{"part":"messages","rows":[{"cont');
+      expect(readBackup(file)).toEqual({
+        header: { kind: 'solo-pod-backfill-backup', podId: 'p' },
+        rows: { messages: [{ content: 'kept' }] },
+        incomplete: true,
+      });
+      fs.writeFileSync(file, `${JSON.stringify({ kind: 'something-else' })}\n`);
+      expect(() => readBackup(file)).toThrow(/not a solo-pod backup file/);
     });
 
     test('a short write is finished before the delete: the copy on disk is whole', async () => {
@@ -726,7 +845,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
 
       expect(await exists(workspace)).toBe(false);
       const [copy] = copiesIn(backupDir);
-      expect(JSON.parse(copy.text).pg.messages.map((row) => row.content)).toEqual(['hello']);
+      expect(copy.body.rows.messages.map((row) => row.content)).toEqual(['hello']);
     });
 
     test('a short write the disk can\'t finish leaves the pod and no partial copy, and the next run copies and deletes it', async () => {
@@ -747,7 +866,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       expect(await runBackfill({ apply: true, planPath, backupDir }))
         .toMatchObject({ deleted: 1, failed: 0, backups: 1 });
       expect(await exists(workspace)).toBe(false);
-      expect(JSON.parse(copiesIn(backupDir)[0].text).pg.messages).toHaveLength(1);
+      expect(copiesIn(backupDir)[0].body.rows.messages).toHaveLength(1);
     });
 
     test('a pod someone else wrote in since the dry run is kept; one already gone is counted as gone', async () => {
@@ -771,10 +890,10 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       // The gone pod's leftovers are copied before they're swept; the kept pod isn't copied.
       const [copy, ...more] = copiesIn(backupDir);
       expect(more).toEqual([]);
-      const body = JSON.parse(copy.text);
-      expect(body.podId).toBe(String(second._id));
-      expect(body.mongo.Pod).toEqual([]);
-      expect(body.pg.messages.map((row) => row.content)).toEqual(['left behind']);
+      const { body } = copy;
+      expect(body.header.podId).toBe(String(second._id));
+      expect(body.rows.Pod).toBeUndefined();
+      expect(body.rows.messages.map((row) => row.content)).toEqual(['left behind']);
       expect(await pgCount('SELECT 1 FROM messages WHERE pod_id = $1', second)).toBe(0);
     });
 
@@ -804,7 +923,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       // The retry copies the first pod again (a new file), and the second has nothing left to copy.
       expect(await runBackfill({ apply: true, planPath, backupDir }))
         .toEqual({ planned: 2, deleted: 1, kept: 0, waiting: 0, alreadyGone: 1, failed: 0, backups: 1 });
-      expect(copiesIn(backupDir).map((copy) => JSON.parse(copy.text).podId).sort())
+      expect(copiesIn(backupDir).map((copy) => copy.body.header.podId).sort())
         .toEqual([String(first._id), String(first._id), String(second._id)].sort());
     });
 

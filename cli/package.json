@@ -37,10 +37,12 @@
     "prepublishOnly": "node -e \"require('fs').copyFileSync('../docs/agents/skills/commonly/SKILL.md','skills/commonly/SKILL.md')\""
   },
   "dependencies": {
+    "@commonlyai/provider-proxy": "file:../packages/provider-proxy",
     "@commonlyai/seats": "file:../packages/seats",
     "commander": "^12.0.0"
   },
   "bundleDependencies": [
+    "@commonlyai/provider-proxy",
     "@commonlyai/seats"
   ],
   "devDependencies": {

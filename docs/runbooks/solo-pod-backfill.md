@@ -88,82 +88,93 @@ before its close stops being reused (about 25 minutes after it was made). Run
 the same command inside that window, and repeat until nothing is waiting. A
 run after the window closes those pods again and waits again.
 
-**The backup is taken at the delete.** Right before a pod's rows go, inside
-its close and after the final check, the run copies every one of them, from
-both stores, to a new file in the backup directory (`<podId>-<time>.json`,
-readable by its owner alone, written in full and to disk before the delete
-starts; a short write fails the copy, and its partial file is removed). So
-the copy holds what the delete removes, within the bounds below, including
-rows written since the plan (an agent's post during the wait doesn't make a
-pod shared). A pod whose copy can't be written isn't deleted; it fails and stays closed. A
-run within about 25 minutes copies and deletes it; a later run closes it
-again and waits the 15 minutes first. A copy slow enough to outlast the
-close's window lets the pod open again undeleted: it counts as failed, its
-file is written and counted under `backups`, and a later run copies and
-deletes it. A pod copied and then found changed is copied again on
-its next delete, to a new file, so no copy is ever written over. A pod someone
-else already deleted has whatever it left behind copied before that is swept.
-**What can go uncopied.** The copy reads one collection after another, and
-the delete removes whatever is there when it runs, so a row written after its
-collection was read goes with the pod uncopied. The close is what keeps that
-rare. While it holds, it refuses every new write into the pod: a person's
-(409 `pod_closing`, then 404 `pod_gone`) and, since F719, an agent's too. It
-doesn't hold forever. It lapses an hour after it went up
-(`POD_CLOSING_TTL_MS`), so a waiting pod not run again within its window
-takes writes again until the next run closes it anew. It also ends the moment
-the pod's version moves (a join, an invite, an agent's install), and the
-delete, which needs the version the close recorded, can't run. That covers every message stored in an agent's
-name (its posts, a heartbeat's fallback line, an error notice, and the
+**The backup is written by the delete.** The delete hands every row it
+removes to the run first (F755's copy, in account-deletion), a batch at a
+time. It removes a batch only once the run has it on disk, and a row only
+while the row is still exactly as copied. The run writes each pod's batches to
+a new file in the backup directory (`<podId>-<time>-<random>.jsonl`, readable
+by its owner alone). So the files hold every row the delete removed, from both
+stores, rows written since the plan included (an agent's post during the wait
+doesn't make a pod shared). A row written while the delete runs is copied by
+its next pass. One that lands after the last pass isn't deleted at all: it
+stays behind, keyed to a pod that's gone, as after any pod delete.
+
+The close keeps the pod still while it goes. While it holds, it refuses every
+new write into the pod: a person's (409 `pod_closing`, then 404 `pod_gone`)
+and, since F719, an agent's too. That covers every message stored in an
+agent's name (its posts, a heartbeat's fallback line, an error notice, and the
 server's approval, GitHub and spend-alarm posts), its thread comments and its
-feed posts. Two kinds of row can still land after their collection was read:
+feed posts. It doesn't cover the server's own record-keeping: an agent's
+queued events and runs, and the status lines the server writes into the chat
+(`systemActionLineService`). The close lapses an hour after it went up
+(`POD_CLOSING_TTL_MS`), so a waiting pod not run again within its window takes
+writes again until the next run closes it anew. It also ends the moment the
+pod's version moves (a join, an invite, an agent's install), and then the
+delete, which needs the version the close recorded, can't run.
 
-- **A write admitted before the close.** It passed the check before the flag
-  went up, so the close can't refuse it, and nothing waits for it to finish.
-  The 15-minute wait gives it time to land before the final check and the copy,
-  but nothing confirms it has. One still under way
-  when the copy reads its collection is deleted uncopied, the same bound as the
-  final check's above.
-- **The server's own record-keeping**, which the fence doesn't cover: the
-  queued events and run records of the pod's agents, and the status lines the
-  server writes into the chat itself (`systemActionLineService`: a task
-  claimed, an unanswered mention, an agent offline, stopped, paused or removed,
-  a run request declined, and the like). One made between its collection's
-  read and the delete isn't in the copy. These rows are the server's, but they
-  aren't all free of anyone's words: a queued `chat.mention` event carries the
-  message it was raised for in its payload (`rawContent`), the person's first
-  message included. One that arrives after the agent events were read is
-  deleted with the pod, or by the leftover sweep, uncopied. So a message in the
-  copy doesn't mean every event about it is.
+**When a copy fails.** A batch whose write fails fails its pod's delete. The
+batch is cut from the file again, its rows stay, and the pod is reported
+`failed`; run the same command again. What happened before it depends on
+where it was:
 
-The copy is a safety net for rebuilding a pod deleted wrongly, not a complete
-record of everything the delete removed.
+- **The first batch** is the pod record. Nothing went and no file is left. The
+  pod opens to writes again at once, and the next run closes it and waits
+  again before deleting.
+- **A later Mongo batch.** The pod record and the batches before it are gone,
+  and they're in the file. The retry finds the record gone, counts the pod
+  `alreadyGone`, and copies what's left to a new file before sweeping it.
+- **A Postgres batch.** A Postgres pass is one transaction, so the failed batch
+  rolls the whole pass back. The pass's earlier batches are in the file and
+  back in Postgres too.
 
-The Mongo side covers the pod and its messages, posts, summaries, assets,
-uploads' records (`File`), integrations, installs, profiles, links, decisions, attention rows, tasks,
+A pod copied and then found changed (its record no longer as copied) isn't
+deleted, and is copied again on its next delete. Every delete writes a new
+file, so no file is ever written over. A copy slow enough to outlast the
+close's window lets the pod open again undeleted: it counts as failed, its
+file is kept and counted under `backups`, and a later run copies and deletes
+it. So a pod can have several files, and a file can hold rows the database
+still has. Rebuilding from them means inserting only the rows that are
+missing.
+
+**The file.** Its first line names the pod, the person, the plan and when the
+copy began. Each line after it is one batch, `{"part": ..., "rows": [...]}`.
+`part` is the Mongo model (`Pod`, `Message`, `Post`, …) or the Postgres table
+(`pods`, `messages`, `message_reactions`, …) the rows came from. Lines are
+MongoDB extended JSON (relaxed), so ids, dates and binary data keep their
+types: read them with `EJSON.parse`, or with the script's `readBackup`.
+Postgres dates and timestamps are the text Postgres wrote. Every line ends in
+a newline. A last line without one is a batch whose write failed, and its
+rows weren't removed.
+
+**What's in it** is what the delete removes (`podDeletionService`). From Mongo:
+the pod and its messages, posts, summaries, assets, uploads' records (`File`),
+integrations, installs, profiles, links, decisions, attention rows, tasks,
 announcements, agent events and runs, approvals, and first-message and silence
-marks. The Postgres side covers the pod, its members, messages, reactions,
-hand-backs and message claims, and the two tables a pod's delete empties by
-cascade: each thread's per-person state (`thread_user_state`) and the pod's
-message counter (`pod_message_revisions`). Settings that can hold a credential are left
-out of the copy: an integration's config and ingest tokens, and an install's
-config and runtime tokens. The rest is copied as stored. That includes message
-text, agent event payloads and approval details, so treat the directory as
-private pod content. Bytes kept in the object store aren't in it, only
-their records: a person's uploads (which F726 deletes with the pod) and a
-link's QR image. An older upload that kept its bytes in its record has them
-in the copy. Keep it with the ops record until the lead says it can go,
-somewhere a reboot doesn't wipe and never in a repository. There is no
-restore script. Each file is JSON (ids and dates as strings), enough to
-rebuild a pod's rows by hand if one was deleted wrongly; its uploads' bytes
-can't come back. The copy holds rows the delete removes, not the changes it
-makes elsewhere (`podDeletionService`): pods under the deleted one lose their
-`parentPod`, its agents' hosted-room and DM rows in other pods are retired,
-and an agent whose last install was in the pod has its runtime tokens
-revoked. Rebuilding a pod means redoing those by hand too, and the copy can't
-say which pods to relink: it holds the deleted pod's rows, not its children's,
-whose `parentPod` the delete clears. That needs a source of its own, such as a
-read of the pods whose `parentPod` is in the plan, saved with the backup
-before the apply.
+marks. From Postgres: the pod, its members, messages, reactions, hand-backs and
+message claims, each thread's per-person state (`thread_user_state`) and the
+pod's message counter (`pod_message_revisions`). Settings that can hold a
+credential are dropped before a batch is written: an integration's config and
+ingest tokens, and an install's config and runtime tokens. An install is
+copied as the delete left it: the delete marks the pod's installs uninstalled
+first, so the copy doesn't hold an install's earlier status. The rest is copied
+as stored. That includes message text, agent event payloads and approval
+details, so treat the directory as private pod content. Bytes kept in the
+object store aren't in it, only their records: a person's uploads (which F726
+deletes with the pod) and a link's QR image. An older upload that kept its
+bytes in its record has them in the copy. Keep the directory with the ops
+record until the lead says it can go, somewhere a reboot doesn't wipe and
+never in a repository.
+
+There is no restore script. The files are enough to rebuild a pod's rows by
+hand if one was deleted wrongly; its uploads' bytes can't come back. They hold
+the rows the delete removes, not the changes it makes elsewhere: pods under
+the deleted one lose their `parentPod`, its agents' hosted-room and DM rows in
+other pods are retired, and an agent whose last install was in the pod has its
+runtime tokens revoked. Rebuilding a pod means redoing those by hand too, and
+the copy can't say which pods to relink: it holds the deleted pod's rows, not
+its children's, whose `parentPod` the delete clears. That needs a source of
+its own, such as a read of the pods whose `parentPod` is in the plan, saved
+with the backup before the apply.
 
 Each pod logs one line:
 
@@ -171,7 +182,8 @@ Each pod logs one line:
 - `kept (no longer solo)`: someone else's content or membership turned up
   since the plan;
 - `waiting`: checked again on a later run;
-- `alreadyGone`: deleted by someone else, with its leftovers copied and swept;
+- `alreadyGone`: deleted already (by someone else, or by an earlier run that
+  failed part-way), with its leftovers copied and swept;
 - `failed`: the run exits nonzero, so run the same command again. Every step
   is idempotent.
 

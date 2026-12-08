@@ -40,7 +40,7 @@ describe('signup workspace exists in PG before Scout posts', () => {
     `);
     // Signup records the guide's installer before installing it (F722).
     await pool.query(require('fs').readFileSync(
-      require('path').join(__dirname, '../../../config/migrations/0033_agent_installers.sql'), 'utf8',
+      require('path').join(__dirname, '../../../config/migrations/0037_agent_installers.sql'), 'utf8',
     ));
     mockQuery.mockImplementation((...args) => pool.query(...args));
   });

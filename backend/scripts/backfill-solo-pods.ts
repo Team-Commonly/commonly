@@ -14,9 +14,9 @@
  *     solo, and the same --apply run again after the wait deletes the ones
  *     that still are. Each run that leaves pods waiting prints when to run
  *     again: after the earliest one's wait and before its close stops being
- *     reused. Run it until nothing is waiting. Right before a pod's
- *     rows go, inside its close, every one of them is copied to a new 0600
- *     file in the backup directory; a pod whose copy fails isn't deleted.
+ *     reused. Run it until nothing is waiting. The delete hands every row it
+ *     removes to a new 0600 file in the backup directory first (podBackup),
+ *     and a batch whose copy fails keeps its rows.
  *
  * Every step needs PostgreSQL (PG_HOST): without it the solo check can't see
  * the pod's messages, and the backup would miss them.
@@ -29,11 +29,13 @@
  * Runbook: docs/runbooks/solo-pod-backfill.md.
  */
 /* eslint-disable no-console */
+import crypto from 'crypto';
 import fs from 'fs';
 import mongoose from 'mongoose';
 import {
   soloVerdict, deleteSoloPod, soloCloseWindow,
 } from '../services/soloPodService';
+import type { PodRowCopy } from '../services/podDeletionService';
 import {
   memoryVerdict, identitiesWithMemoryInstalledBy, type MemoryVerdict, type PodCheck,
 } from '../services/agentMemoryRetention';
@@ -44,24 +46,7 @@ const MODELS: Record<string, () => any> = { // eslint-disable-line @typescript-e
   AccountDeletion: () => require('../models/AccountDeletion'),
   User: () => require('../models/User'),
   Pod: () => require('../models/Pod'),
-  Message: () => require('../models/Message'),
-  Post: () => require('../models/Post'),
-  Summary: () => require('../models/Summary'),
   PodAsset: () => require('../models/PodAsset'),
-  File: () => require('../models/File'),
-  Integration: () => require('../models/Integration'),
-  AgentRegistry: () => require('../models/AgentRegistry'),
-  AgentProfile: () => require('../models/AgentProfile'),
-  ExternalLink: () => require('../models/ExternalLink'),
-  DecisionRequest: () => require('../models/DecisionRequest'),
-  AttentionItem: () => require('../models/AttentionItem'),
-  Task: () => require('../models/Task'),
-  Announcement: () => require('../models/Announcement'),
-  AgentEvent: () => require('../models/AgentEvent'),
-  AgentRun: () => require('../models/AgentRun'),
-  ApprovalAction: () => require('../models/ApprovalAction'),
-  PodMemberFirstMessage: () => require('../models/PodMemberFirstMessage'),
-  OnboardingSilenceEpisode: () => require('../models/OnboardingSilenceEpisode'),
 };
 /* eslint-enable global-require, @typescript-eslint/no-require-imports */
 const requireModel = (name: string) => {
@@ -221,62 +206,6 @@ export const summarize = (plan: BackfillPlan): string => [
   `agents held back only by predating the installer ledger: ${plan.agents.onlyBeforeTheLedger}`,
 ].join('\n');
 
-// Every store the delete clears for a pod (deletePodCascade and the leftovers
-// deleteSoloPod removes first), and how each is keyed. Settings that can hold
-// credentials are left out of the copy: an integration's config and ingest
-// tokens, an install's config and runtime tokens. The pod's content doesn't
-// depend on them, and a backup file must never hold a live secret.
-const MONGO_EXPORTS: { model: string; filter: (podId: string) => Record<string, unknown>; select?: string }[] = [
-  { model: 'Pod', filter: (podId) => ({ _id: podId }) },
-  { model: 'Message', filter: (podId) => ({ podId }) },
-  { model: 'Post', filter: (podId) => ({ podId }) },
-  { model: 'Summary', filter: (podId) => ({ podId }) },
-  { model: 'PodAsset', filter: (podId) => ({ podId }) },
-  // An upload's record (F726 deletes it, and its bytes, with the pod). An
-  // older upload that kept its bytes in the record keeps them in the copy; the
-  // object store's bytes aren't copied.
-  { model: 'File', filter: (podId) => ({ podId }) },
-  { model: 'Integration', filter: (podId) => ({ podId }), select: '-config -ingestTokens' },
-  { model: 'AgentInstallation', filter: (podId) => ({ podId }), select: '-config -runtimeTokens' },
-  { model: 'AgentProfile', filter: (podId) => ({ podId }) },
-  { model: 'ExternalLink', filter: (podId) => ({ podId }) },
-  { model: 'DecisionRequest', filter: (podId) => ({ podId }) },
-  { model: 'AttentionItem', filter: (podId) => ({ podId, 'source.type': { $ne: 'spend_cap' } }) },
-  { model: 'Task', filter: (podId) => ({ podId }) },
-  { model: 'Announcement', filter: (podId) => ({ podId }) },
-  { model: 'AgentEvent', filter: (podId) => ({ podId }) },
-  { model: 'AgentRun', filter: (podId) => ({ podId }) },
-  { model: 'ApprovalAction', filter: (podId) => ({ podId }) },
-  { model: 'PodMemberFirstMessage', filter: (podId) => ({ podId }) },
-  { model: 'OnboardingSilenceEpisode', filter: (podId) => ({ podId }) },
-];
-
-const PG_EXPORTS: { table: string; sql: string }[] = [
-  { table: 'pods', sql: 'SELECT * FROM pods WHERE id = $1' },
-  { table: 'pod_members', sql: 'SELECT * FROM pod_members WHERE pod_id = $1' },
-  { table: 'messages', sql: 'SELECT * FROM messages WHERE pod_id = $1' },
-  {
-    table: 'message_reactions',
-    sql: 'SELECT r.* FROM message_reactions r JOIN messages m ON m.id = r.message_id WHERE m.pod_id = $1',
-  },
-  { table: 'hand_backs', sql: 'SELECT * FROM hand_backs WHERE pod_id = $1' },
-  { table: 'message_claims', sql: 'SELECT * FROM message_claims WHERE pod_id = $1' },
-  // Both go by FK cascade, not by any delete this script runs: a thread's
-  // per-person state with its root message, and the pod's message counter
-  // with the pod row.
-  {
-    table: 'thread_user_state',
-    sql: 'SELECT t.* FROM thread_user_state t JOIN messages m ON m.id = t.thread_root_id WHERE m.pod_id = $1',
-  },
-  { table: 'pod_message_revisions', sql: 'SELECT * FROM pod_message_revisions WHERE pod_id = $1' },
-];
-
-const modelOf = (name: string) => {
-  if (name === 'AgentInstallation') return requireModel('AgentRegistry').AgentInstallation;
-  const loaded = requireModel(name);
-  return loaded.default || loaded;
-};
-
 /** The Postgres pool, or a refusal: every step reads both stores. */
 const requirePgPool = () => {
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -288,74 +217,144 @@ const requirePgPool = () => {
   return pool;
 };
 
-/** Every row the delete would remove for one pod, as it is now. */
-export const exportPod = async (planned: PlannedPod): Promise<Record<string, unknown>> => {
-  const pool = requirePgPool();
-  const mongo: Record<string, unknown[]> = {};
-  for (const { model, filter, select } of MONGO_EXPORTS) {
-    const query = modelOf(model).find(filter(planned.podId));
-    // eslint-disable-next-line no-await-in-loop
-    mongo[model] = await (select ? query.select(select) : query).lean();
-  }
-  const pg: Record<string, unknown[]> = {};
-  for (const { table, sql } of PG_EXPORTS) {
-    // eslint-disable-next-line no-await-in-loop
-    pg[table] = (await pool.query(sql, [planned.podId])).rows;
-  }
-  return { ...planned, mongo, pg };
-};
-
 const OWNER_ONLY = 0o600;
 const POD_ID = /^[0-9a-f]{24}$/i;
+const BACKUP_KIND = 'solo-pod-backfill-backup';
+// Settings that can hold a credential, dropped from a batch before it's
+// written. The pod's content doesn't depend on them, and a backup file must
+// never hold a live secret. The delete matches rows against its own copy, so
+// dropping them here changes nothing it removes.
+const WITHHELD: Record<string, string[]> = {
+  Integration: ['config', 'ingestTokens'],
+  AgentInstallation: ['config', 'runtimeTokens'],
+};
+const { EJSON } = mongoose.mongo.BSON;
+const asLine = (value: unknown) => Buffer.from(`${EJSON.stringify(value)}\n`);
 
 /**
- * Copies one pod's rows, as they are now, to a new file in the backup
- * directory, readable by its owner alone and on disk before it returns. Called
- * by the delete right before the rows go. Each copy is its own file, opened
- * 'wx', so no copy is ever written over. A pod with nothing left to copy
- * writes no file; the path written, or null.
+ * Appends all of `body`, on disk, or throws. One write can be short (a disk
+ * filling part-way returns a count, not an error), so it writes until every
+ * byte is down, then checks the size on disk.
  */
-export const backupPod = async (
+const appendDurably = (fd: number, body: Buffer, sizeBefore: number) => {
+  let written = 0;
+  while (written < body.length) {
+    const count = fs.writeSync(fd, body, written, body.length - written);
+    if (count <= 0) throw new Error('the backup write made no progress');
+    written += count;
+  }
+  fs.fsyncSync(fd);
+  if (fs.fstatSync(fd).size !== sizeBefore + body.length) throw new Error('the backup file on disk is short');
+};
+
+export type PodBackup = {
+  /** F755's copy: give it to deleteSoloPod. */
+  copy: PodRowCopy;
+  /** Whether a file was written. */
+  written: () => boolean;
+  close: () => void;
+};
+
+/**
+ * One pod's backup, written by its delete. The delete hands every row it
+ * removes to `copy` first (F755), a batch at a time, and removes a batch only
+ * after the call returned, so the file holds every row the delete removes.
+ * The file is new ('ax', readable by its owner alone), made on the first
+ * batch, so a pod with nothing to copy writes none. Its first line names the
+ * pod; each line after holds one batch as `{part, rows}`, in extended JSON, so
+ * ids, dates and binary data keep their types. A batch is on disk before its
+ * call returns. One whose write fails is cut from the file again and fails
+ * the call, so the delete keeps its rows; when it is the first, no file is
+ * left at all.
+ */
+export const podBackup = (
   planned: PlannedPod, backupDir: string, planCreatedAt: string, now: Date = new Date(),
-): Promise<string | null> => {
+): PodBackup => {
   // The id comes from the plan file and names the backup file, so it is
-  // checked here, not left to the pod lookups that run first.
+  // checked here, before anything is opened.
   if (!POD_ID.test(String(planned.podId))) throw new Error('the planned pod id is not a pod id');
-  const copy = await exportPod(planned) as { mongo: Record<string, unknown[]>; pg: Record<string, unknown[]> };
-  const rows = [...Object.values(copy.mongo), ...Object.values(copy.pg)].reduce((sum, list) => sum + list.length, 0);
-  if (rows === 0) return null;
-  const file = `${backupDir}/${planned.podId}-${now.getTime()}.json`;
-  const body = Buffer.from(JSON.stringify({
-    kind: 'solo-pod-backfill-backup', planCreatedAt, takenAt: now.toISOString(), ...copy,
-  }));
-  const fd = fs.openSync(file, 'wx', OWNER_ONLY);
-  let complete = false;
-  try {
-    // One write can be short (a disk filling part-way returns a count, not an
-    // error), and a short copy must stop the delete: write until every byte
-    // is down, then check the size on disk.
-    let written = 0;
-    while (written < body.length) {
-      const count = fs.writeSync(fd, body, written, body.length - written);
-      if (count <= 0) throw new Error('the backup write made no progress');
-      written += count;
+  // A pod copied twice in one millisecond still gets two files.
+  const file = `${backupDir}/${planned.podId}-${now.getTime()}-${crypto.randomBytes(4).toString('hex')}.jsonl`;
+  let fd: number | null = null;
+  let size = 0;
+  const copy: PodRowCopy = async (part, rows) => {
+    const dropped = WITHHELD[part] || [];
+    rows.forEach((row) => dropped.forEach((field) => { delete row[field]; }));
+    const batch = asLine({ part, rows });
+    if (fd === null) {
+      const header = asLine({
+        kind: BACKUP_KIND,
+        podId: String(planned.podId),
+        personId: String(planned.personId),
+        planCreatedAt,
+        takenAt: now.toISOString(),
+      });
+      const opened = fs.openSync(file, 'ax', OWNER_ONLY);
+      try {
+        appendDurably(opened, Buffer.concat([header, batch]), 0);
+        // The file's directory entry is made durable too, before any row goes.
+        const dir = fs.openSync(backupDir, 'r');
+        try {
+          fs.fsyncSync(dir);
+        } finally {
+          fs.closeSync(dir);
+        }
+      } catch (error) {
+        // Nothing went on this file's account, so none of it is kept.
+        fs.closeSync(opened);
+        fs.rmSync(file, { force: true });
+        throw error;
+      }
+      fd = opened;
+      size = header.length + batch.length;
+      return;
     }
-    fs.fsyncSync(fd);
-    if (fs.fstatSync(fd).size !== body.length) throw new Error('the backup file on disk is short');
-    complete = true;
-  } finally {
-    fs.closeSync(fd);
-    // A partial file is never left to be taken for a backup.
-    if (!complete) fs.rmSync(file, { force: true });
+    try {
+      appendDurably(fd, batch, size);
+    } catch (error) {
+      // Only this batch is cut: the batches before it may already be gone
+      // from the database. If the cut fails too, readBackup drops a last line
+      // that doesn't parse, and one that does names rows still stored.
+      try {
+        fs.ftruncateSync(fd, size);
+        fs.fsyncSync(fd);
+      } catch (cutError) {
+        console.log(`[backfill-solo-pods] a failed batch was not cut from its backup file: ${(cutError as Error).message}`);
+      }
+      throw error;
+    }
+    size += batch.length;
+  };
+  return {
+    copy,
+    written: () => size > 0,
+    close: () => {
+      if (fd !== null) fs.closeSync(fd);
+      fd = null;
+    },
+  };
+};
+
+export type BackupRead = {
+  header: Record<string, unknown>;
+  /** Each part's rows ('Message', 'messages', ...), batches joined, in the order written. */
+  rows: Record<string, Record<string, unknown>[]>;
+  /** A last line without its newline: a batch whose write failed, so its rows weren't removed. */
+  incomplete: boolean;
+};
+
+/** Reads a backup file back, with its rows' types (EJSON). */
+export const readBackup = (path: string): BackupRead => {
+  const lines = fs.readFileSync(path, 'utf8').split('\n');
+  // Every line written ends in a newline, so a whole file ends in an empty string.
+  const incomplete = lines.pop() !== '';
+  const [header, ...batches] = lines.map((line) => EJSON.parse(line) as Record<string, unknown>);
+  if (header?.kind !== BACKUP_KIND) throw new Error('not a solo-pod backup file');
+  const rows: BackupRead['rows'] = {};
+  for (const { part, rows: batch } of batches as { part: string; rows: Record<string, unknown>[] }[]) {
+    rows[part] = [...(rows[part] || []), ...batch];
   }
-  // The file's directory entry is made durable too, before the delete runs.
-  const dir = fs.openSync(backupDir, 'r');
-  try {
-    fs.fsyncSync(dir);
-  } finally {
-    fs.closeSync(dir);
-  }
-  return file;
+  return { header, rows, incomplete };
 };
 
 const readJson = (path: string) => JSON.parse(fs.readFileSync(path, 'utf8'));
@@ -392,8 +391,8 @@ const OUTCOME_LINE = {
 
 /**
  * Runs F718's delete on each planned pod; logs one line per pod. A pod is
- * 'waiting' until a run after its wait (soloPodSettle) checks it again. Its
- * rows are copied to the backup directory right before they go.
+ * 'waiting' until a run after its wait (soloPodSettle) checks it again. Each
+ * row the delete removes is written to the pod's backup file first (podBackup).
  */
 export const applyPlan = async (plan: BackfillPlan, backupDir: string): Promise<ApplyReport> => {
   const Pod = requireModel('Pod');
@@ -402,15 +401,13 @@ export const applyPlan = async (plan: BackfillPlan, backupDir: string): Promise<
   };
   const waitingPods: string[] = [];
   for (const { podId, personId } of plan.planned) {
+    let backup: PodBackup | null = null;
     try {
       // eslint-disable-next-line no-await-in-loop
       const existed = Boolean(await Pod.exists({ _id: podId }));
+      backup = podBackup({ podId, personId }, backupDir, plan.createdAt);
       // eslint-disable-next-line no-await-in-loop
-      const result = await deleteSoloPod(podId, personId, {
-        beforeDelete: async () => {
-          if (await backupPod({ podId, personId }, backupDir, plan.createdAt)) report.backups += 1;
-        },
-      });
+      const result = await deleteSoloPod(podId, personId, { copy: backup.copy });
       // A pod already gone still has its leftovers swept; it's counted apart.
       const outcome = existed ? result : 'alreadyGone';
       report[outcome] += 1;
@@ -419,6 +416,13 @@ export const applyPlan = async (plan: BackfillPlan, backupDir: string): Promise<
     } catch (error) {
       report.failed += 1;
       console.log(`[backfill-solo-pods] ${podId} failed: ${(error as Error).message}`);
+    } finally {
+      if (backup?.written()) report.backups += 1;
+      try {
+        backup?.close();
+      } catch (error) {
+        console.log(`[backfill-solo-pods] ${podId} backup file not closed: ${(error as Error).message}`);
+      }
     }
   }
   if (waitingPods.length) {

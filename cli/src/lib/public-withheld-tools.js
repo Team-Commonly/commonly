@@ -19,20 +19,14 @@ export const PUBLIC_WITHHELD_TOOLS = Object.freeze(['commonly_attach_file', 'com
 // commonly_delete_message (F141): a stranger-steered seat could delete its own
 // replies to an injection, which are the evidence of what the attack achieved.
 // A workspace seat keeps it.
-// The hand-back tools (ADR-037 Phase 1, F654): commonly_send_plan puts a
-// decision card in front of a named person, so a stranger-steered seat must
-// not be able to aim one. A public agent starts without all four; a workspace
-// seat keeps them.
+// The hand-back tools (ADR-037) are offered on public seats since F731, on a
+// turn the server guards (HAND_BACK_TOOLS, below).
 export const PUBLIC_ONLY_WITHHELD_TOOLS = Object.freeze([
   'commonly_self_install_into_pod',
   'commonly_write_agent_memory',
   'commonly_save_my_memory',
   'commonly_log_cycle',
   'commonly_delete_message',
-  'commonly_send_plan',
-  'commonly_hand_back',
-  'commonly_get_hand_back',
-  'commonly_withdraw_hand_back',
 ]);
 
 // Everything a public seat is not offered. Codex, OpenCode, Qwen and Goose
@@ -50,7 +44,33 @@ export const OWNER_WOKEN_MEMORY_TOOLS = Object.freeze([
   'commonly_log_cycle',
 ]);
 
-/** What a public seat is not offered on this turn. Only a literal `true` opens it. */
-export const publicSeatWithheldTools = (ctx) => (ctx?.ownerWoken === true
-  ? PUBLIC_SEAT_WITHHELD_TOOLS.filter((tool) => !OWNER_WOKEN_MEMORY_TOOLS.includes(tool))
-  : PUBLIC_SEAT_WITHHELD_TOOLS);
+// F731: the hand-back tools. F654 withheld them on public seats because
+// commonly_send_plan puts a card in front of a named person, but
+// commonly_request_decision already does that, and the server guards a plan
+// harder: its reviewer must be a person in the pod who is neither the one who
+// asked nor the agent's owner, and on a stranger's turn the one who asked must
+// be someone whose message woke it. That last rule needs the turn's own
+// credential, which the server binds to the turn's events. So a public seat is
+// offered them only on a turn the server says it guards: one its owner woke
+// (`ownerWoken`), or a stranger's turn whose mint answered `turnBound`
+// (`handBackGuarded`). A turn on the seat token, after a mint that failed, or
+// on a server too old to answer, has no such guard and is not offered them.
+export const HAND_BACK_TOOLS = Object.freeze([
+  'commonly_send_plan',
+  'commonly_hand_back',
+  'commonly_get_hand_back',
+  'commonly_withdraw_hand_back',
+]);
+/** Whether this public turn is offered the hand-back tools. Only a literal `true` opens them. */
+export const handBackOffered = (ctx) => ctx?.ownerWoken === true || ctx?.handBackGuarded === true;
+/**
+ * What a public seat is not offered on this turn. Only a literal `true`
+ * opens the memory writes (`ownerWoken`) or the hand-back tools
+ * (handBackOffered).
+ */
+export const publicSeatWithheldTools = (ctx) => [
+  ...(ctx?.ownerWoken === true
+    ? PUBLIC_SEAT_WITHHELD_TOOLS.filter((tool) => !OWNER_WOKEN_MEMORY_TOOLS.includes(tool))
+    : PUBLIC_SEAT_WITHHELD_TOOLS),
+  ...(handBackOffered(ctx) ? [] : HAND_BACK_TOOLS),
+];

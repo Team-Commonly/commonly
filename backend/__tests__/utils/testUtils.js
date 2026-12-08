@@ -212,7 +212,7 @@ const setupPgDb = async () => {
     // F722: install paths write the installer ledger before they install.
     // The shipped migration itself, so the tests run on the table that ships.
     await pgPool.query(require('fs').readFileSync(
-      require('path').join(__dirname, '../../config/migrations/0033_agent_installers.sql'), 'utf8',
+      require('path').join(__dirname, '../../config/migrations/0037_agent_installers.sql'), 'utf8',
     ));
 
     await pgPool.query(`

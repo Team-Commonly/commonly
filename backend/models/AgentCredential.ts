@@ -42,6 +42,10 @@ export interface IAgentCredential extends Document {
   // revokes). The daemon's 401 and the app turn it into text for the person;
   // null means no reason given.
   revokedReason?: DaemonRevokedReason | null;
+  // F731: on a public seat's child for a turn its owner didn't wake, the
+  // events that woke the turn, as the supervisor named them at the mint. A
+  // hand-back plan on that turn may cite only a message among them.
+  turnEventIds?: string[];
 }
 
 const AgentCredentialSchema = new Schema<IAgentCredential>(
@@ -60,6 +64,7 @@ const AgentCredentialSchema = new Schema<IAgentCredential>(
     maxExpiresAt: { type: Date, default: null },
     revokedAt: { type: Date, default: null },
     revokedReason: { type: String, enum: [...DAEMON_REVOKED_REASONS, null], default: null },
+    turnEventIds: { type: [String], default: undefined },
   },
   { timestamps: true, collection: 'agentcredentials' },
 );

@@ -218,6 +218,29 @@ describe('a DM whose agent row failed on the ledger is finished by the next open
       expect(String(rows[0].installedBy)).toBe(String(b._id));
     });
 
+    // CodeRabbit on #4480: the open that creates the room writes its rows
+    // insert-only too. The racing row lands after the creator read none.
+    test('on the create, a member row another open writes and its owner pauses after the creator read none stays as it is', async () => {
+      const a = await bot('retry-dm-a');
+      const b = await bot('retry-dm-b');
+      mockRecordInstaller.mockImplementationOnce(async () => {
+        const created = await Pod.findOne({ type: 'agent-dm' });
+        await AgentInstallation.collection.insertOne({
+          agentName: 'retry-dm-a', instanceId: 'default', podId: created._id, installedBy: b._id, version: '1.0.0',
+          status: 'paused', config: { ownerSetting: 'kept' }, createdAt: new Date(),
+        });
+      });
+
+      const room = await open(a, b);
+
+      expect(await Pod.countDocuments({ type: 'agent-dm' })).toBe(1);
+      const rows = await AgentInstallation.find({ agentName: 'retry-dm-a', podId: room._id }).lean();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ status: 'paused', config: { ownerSetting: 'kept' } });
+      expect(String(rows[0].installedBy)).toBe(String(b._id));
+      expect(await AgentInstallation.rowInPod('retry-dm-b', room._id, 'default')).toMatchObject({ status: 'active' });
+    });
+
     // The three ways an open returns a room it didn't create: claiming a room
     // from before the pair key, finding that another open claimed it first,
     // and losing the race to insert. Each checks the rows first.

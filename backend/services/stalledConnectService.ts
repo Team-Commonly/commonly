@@ -1,4 +1,7 @@
-import StalledConnectEpisode from '../models/StalledConnectEpisode';
+import {
+  claimStalledConnectEpisode, findEpisodeStatus, findExplainedEpisodes, findOpenEpisodesPage,
+  findUnnoticedOpenEpisode, recordEpisodeNoticed, resolveStalledConnectEpisode,
+} from '../repositories/stalledConnectEpisodeRepository';
 import { deriveAgentState, keyOnlyOnPage } from './agentStateService';
 import { isGuestOfIdentity, ownsRuntimeIdentity } from './runtimeIdentityOwnership';
 import { composeStalledConnectNotice } from './stalledConnectCopy';
@@ -366,10 +369,7 @@ const tokenKey = (agentName: string, instanceId: string, installedBy: unknown, i
 const explainedTokens = async (agentNames: string[]): Promise<Map<string, ExplainedLine>> => {
   const explained = new Map<string, ExplainedLine>();
   try {
-    const episodes = await StalledConnectEpisode.find({
-      agentName: { $in: [...new Set(agentNames)] },
-      $or: [{ noticedAt: { $ne: null } }, { nudgeMessageId: { $nin: [null, ''] } }],
-    }).select('agentName instanceId installedBy tokenIssuedAt installationId podId').lean();
+    const episodes = await findExplainedEpisodes(agentNames);
     (episodes as Array<Record<string, any>>).forEach((episode) => {
       explained.set(
         tokenKey(episode.agentName, episode.instanceId, episode.installedBy, episode.tokenIssuedAt),
@@ -405,8 +405,7 @@ const connectedSince = async (
  * and the agent's first listen still closes it. */
 const episodeClosed = async (episodeId: unknown): Promise<boolean> => {
   try {
-    const fresh = await StalledConnectEpisode.findById(episodeId).select('status').lean() as
-      { status?: string } | null;
+    const fresh = await findEpisodeStatus(episodeId) as { status?: string } | null;
     return !fresh || fresh.status !== 'open';
   } catch (error) {
     console.warn('[stalled-connect] episode re-check after the write failed:', (error as Error).message);
@@ -442,35 +441,28 @@ const nudgeOnce = async ({
   // so it can never reopen a row the person already marked handled. A write
   // that then fails leaves a claimed episode with no `noticedAt`, and the next
   // pass retries it below.
-  let episode;
-  try {
-    episode = await StalledConnectEpisode.create({
-      installationId: install._id,
-      podId,
-      installedBy: install.installedBy,
-      installerUsername: installer.username,
-      agentName: derived.agentName,
-      instanceId: derived.instanceId,
-      displayName: derived.displayName,
-      tokenIssuedAt: issuedAt,
-      tokenSource,
-      producer: 'timer',
-      nudgedAt: now,
-      status: 'open',
-    });
-  } catch (error: any) {
-    // 11000 means this token-episode was already explained — by an earlier
-    // pass, or by the reactive responder that shares this record. Correct
-    // outcome, not an error.
-    if (error?.code !== 11000) throw error;
-    // Unless no notice ever reached them: a claim whose row write failed (or
-    // whose installer was out of the pod) is retried, never left silent. Two
-    // passes racing here can both write, which reopens the one row twice:
-    // over-delivery, the safe direction.
-    episode = await StalledConnectEpisode.findOne({
-      installationId: install._id, tokenIssuedAt: issuedAt, status: 'open',
-      noticedAt: null, nudgeMessageId: { $in: [null, ''] },
-    }).lean();
+  let episode = await claimStalledConnectEpisode({
+    installationId: install._id,
+    podId,
+    installedBy: install.installedBy,
+    installerUsername: installer.username,
+    agentName: derived.agentName,
+    instanceId: derived.instanceId,
+    displayName: derived.displayName,
+    tokenIssuedAt: issuedAt,
+    tokenSource,
+    producer: 'timer',
+    nudgedAt: now,
+    status: 'open',
+  });
+  if (!episode) {
+    // null (a duplicate key) means this token-episode was already explained —
+    // by an earlier pass, or by the reactive responder that shares this
+    // record. Correct outcome, not an error. Unless no notice ever reached
+    // them: a claim whose row write failed (or whose installer was out of the
+    // pod) is retried, never left silent. Two passes racing here can both
+    // write, which reopens the one row twice: over-delivery, the safe direction.
+    episode = await findUnnoticedOpenEpisode(install._id, issuedAt);
     if (!episode) return false;
   }
   // The episode stays open with no row, and the next pass closes it.
@@ -499,7 +491,7 @@ const nudgeOnce = async ({
       );
       return false;
     }
-    await StalledConnectEpisode.updateOne({ _id: episode._id }, { $set: { noticedAt: now } });
+    await recordEpisodeNoticed(episode._id, now);
     // The token state above was read at the top of the pass. If the agent
     // listened since, its first-listen hook may have run before this row
     // existed and closed nothing. Re-read AFTER the write: the listen stamp
@@ -557,10 +549,7 @@ const resolveConnected = async ({
   // this episode may write its row between the two, having read the episode
   // still open (it re-reads after writing, so it sees any close made later).
   const closeEpisode = async (ep: Record<string, any>, actioned: boolean): Promise<void> => {
-    await StalledConnectEpisode.updateOne(
-      { _id: ep._id, status: 'open' },
-      { $set: { status: 'resolved', resolvedAt: now } },
-    );
+    await resolveStalledConnectEpisode(ep._id, { status: 'resolved', resolvedAt: now });
     result.resolved.push({
       episodeId: String(ep._id), agentName: String(ep.agentName), podId: String(ep.podId),
     });
@@ -615,8 +604,7 @@ const resolveConnected = async ({
   let after: unknown = null;
   for (;;) {
     // eslint-disable-next-line no-await-in-loop
-    const page = await StalledConnectEpisode.find({ status: 'open', ...(after ? { _id: { $gt: after } } : {}) })
-      .sort({ _id: 1 }).limit(RESOLVE_PAGE_SIZE).lean() as Array<Record<string, any>>;
+    const page = await findOpenEpisodesPage(after, RESOLVE_PAGE_SIZE) as Array<Record<string, any>>;
     if (!page.length) break;
     // eslint-disable-next-line no-await-in-loop
     const tokensBySeat = await botTokensForMany(page.map((ep) => ({

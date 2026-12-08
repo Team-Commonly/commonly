@@ -5,7 +5,7 @@ import { connect } from 'node:net';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PROVIDER_WIRES, startProviderProxy } from '../src/wire/provider-proxy.js';
+import { PROVIDER_WIRES, startProviderProxy } from '../src/index.js';
 
 const KEY = 'sk-ant-real-0123456789abcdefghij';
 
@@ -170,7 +170,7 @@ test('a WebSocket upgrade gets 426, so the client falls back to HTTP, and nothin
 }));
 
 test('without a tokenFile the proxy writes no file and hands the token back in memory', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'seats-proxy-'));
+  const dir = mkdtempSync(join(tmpdir(), 'provider-proxy-'));
   try {
     const proxy = await startProviderProxy({ provider: { baseURL: 'http://127.0.0.1:9/v1' }, keyMaterial: KEY });
     try {

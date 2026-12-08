@@ -107,11 +107,14 @@ describe('install: an agent already in the pod', () => {
   // gets, so its tests stub these, not another route's.
   // A refusal writes nothing. The whole records are compared, not counts, so
   // a refusal that updated a row, or made a pod, fails as one that added a row.
-  const all = (Model) => Model.find({}).sort({ _id: 1 }).lean();
+  const all = (Model, select = '') => Model.find({}).select(select).sort({ _id: 1 }).lean();
   const snapshot = async () => ({
     installations: await all(AgentInstallation),
     agents: await all(AgentRegistry),
-    users: await all(User),
+    // Every field but lastActive: the auth middleware stamps it on any signed-in
+    // request, throttled and not awaited, so the request's own stamp can land
+    // after `before` was read. The install never writes it.
+    users: await all(User, '-lastActive'),
     pods: await all(Pod),
   });
 
