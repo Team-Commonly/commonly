@@ -12,10 +12,16 @@
  * 3. `diff --name-only --no-renames -z <base>...HEAD` through runReadonlyGit:
  *    what the branch has committed and not merged, against the first local
  *    base that exists. Both sides of a committed rename, as status gives both
- *    sides of an uncommitted one.
+ *    sides of an uncommitted one. The base is first resolved to one commit
+ *    (`rev-parse --verify --quiet`, readRefCommit), which every later call
+ *    uses, so a ref that moves meanwhile can't split them. Then
+ *    `log --name-only --no-renames -z --format= <base>..HEAD` adds each
+ *    unmerged commit's paths: the net diff leaves out a path one commit
+ *    changed and a later one changed back.
  * 4. `merge-base --is-ancestor HEAD <base>` (readIsAncestor), against that same
- *    base: whether the head is already merged into it. Only a head that isn't
- *    sends `committedRead: true`, saying the paths hold every committed change.
+ *    base: whether the head is already merged into it. Only a head that isn't,
+ *    with the log answered, sends `committedRead: true`, saying the paths hold
+ *    every committed change.
  *
  * Where it runs:
  * - A confined seat on macOS wraps every git call in a Seatbelt of its own:
@@ -52,6 +58,7 @@ const loadGitModules = () => {
     readBranchHead: gitReadonly.readBranchHead,
     readIsAncestor: gitReadonly.readIsAncestor,
     readOriginUrl: gitReadonly.readOriginUrl,
+    readRefCommit: gitReadonly.readRefCommit,
     readonlyGitEnv: gitReadonly.readonlyGitEnv,
     runReadonlyGit: gitReadonly.runReadonlyGit,
     wrapArgvWithSeatbelt: seatbelt.wrapArgvWithSeatbelt,
@@ -303,7 +310,7 @@ const readWorkStateInner = async ({
   root, mode, confined, git, baseEnv, deadline, wrap: wrapOverride, checkSetup: checkOverride, platform,
 }) => {
   const {
-    readBranchHead, readIsAncestor, readOriginUrl, readonlyGitEnv, runReadonlyGit, wrapArgvWithSeatbelt,
+    readBranchHead, readIsAncestor, readOriginUrl, readRefCommit, readonlyGitEnv, runReadonlyGit, wrapArgvWithSeatbelt,
     codeRunningGitSetupAsync, execFileRun,
   } = await loadGitModules();
   const wrap = wrapOverride || wrapArgvWithSeatbelt;
@@ -408,18 +415,40 @@ const readWorkStateInner = async ({
     let committedRead = false;
     if (parsed.headSha) {
       for (const base of MERGE_BASES) {
-        // A base that doesn't exist is "try the next", never "no repo". Against
+        // A base that doesn't exist is "try the next", never "no repo". It is
+        // resolved to one commit first, so the diff, the log and the ancestry
+        // check all read the same base even if its ref moves meanwhile. Against
         // the head the status read saw, not HEAD, which can move during the
         // read: branch, head and paths all come from one commit.
         // eslint-disable-next-line no-await-in-loop
-        const diff = await run('diff', ['--name-only', '--no-renames', '-z', `${base}...${parsed.headSha}`]);
+        const pinned = await readRefCommit({
+          root: workspace, ref: base, git: gitBinary, baseEnv, timeoutMs: left(), wrap: wrapCall,
+        });
+        let diff = { ok: false };
+        if (pinned.ok && pinned.sha) {
+          // eslint-disable-next-line no-await-in-loop
+          diff = await run('diff', ['--name-only', '--no-renames', '-z', `${pinned.sha}...${parsed.headSha}`]);
+        }
         if (diff.ok) {
           committed = parseNameOnly(diff.text);
+          // The net diff leaves out a path one unmerged commit changed and a
+          // later one changed back, though a claim may name that commit. So
+          // each unmerged commit's paths are listed too, and without that list
+          // the paths aren't certified as complete.
           // eslint-disable-next-line no-await-in-loop
-          const merged = await readIsAncestor({
-            root: workspace, commit: parsed.headSha, base, git: gitBinary, baseEnv, timeoutMs: left(), wrap: wrapCall,
-          });
-          committedRead = merged.ok && merged.ancestor === false;
+          const each = await run('log', ['--name-only', '--no-renames', '-z', '--format=', `${pinned.sha}..${parsed.headSha}`]);
+          if (each.ok) {
+            const perCommit = parseNameOnly(each.text);
+            committed = {
+              paths: [...committed.paths, ...perCommit.paths],
+              truncated: committed.truncated || perCommit.truncated,
+            };
+            // eslint-disable-next-line no-await-in-loop
+            const merged = await readIsAncestor({
+              root: workspace, commit: parsed.headSha, base: pinned.sha, git: gitBinary, baseEnv, timeoutMs: left(), wrap: wrapCall,
+            });
+            committedRead = merged.ok && merged.ancestor === false;
+          }
           break;
         }
         if (deadline - Date.now() <= 0) return { skip: 'the read ran out of time' };
@@ -500,9 +529,22 @@ export const createWorkReporter = ({
       await report(work);
     } catch (error) {
       if (!refusedReport(error)) throw error;
+      // The owner can change sharing while the first post waits, so the mode
+      // is asked again before the second: off sends nothing, and `branch`
+      // sends no path and no untracked count.
+      const mode = currentMode ? currentMode(podId) : 'files';
+      if (!isWorkMode(mode)) {
+        log('work not reported: work sharing was turned off while the report was sent');
+        return;
+      }
+      const retry = mode === 'files'
+        ? withoutCommittedRead(work)
+        : {
+          ...withoutCommittedRead(work), paths: [], pathsTruncated: false, untrackedCount: 0,
+        };
       // The same refusal for any bad report: only one that lands without the
       // field says the field was what the server refused.
-      await report(withoutCommittedRead(work));
+      await report(retry);
       leaveOutCommittedReadUntil = now() + COMMITTED_READ_RETRY_MS;
       log('the server does not take committedRead yet; work reports leave it out for an hour');
     }

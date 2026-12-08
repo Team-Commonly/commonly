@@ -26,7 +26,7 @@ import {
   saveWorkSharing,
   workReadPlan,
 } from '../src/lib/work-state.js';
-import { readIsAncestor } from '../src/lib/git-readonly.js';
+import { readIsAncestor, readRefCommit } from '../src/lib/git-readonly.js';
 
 const ENV = {
   ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
@@ -313,9 +313,71 @@ describe('reading a workspace (outside a sandbox)', () => {
       git(dir, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
       const logged = loggingGit();
       const { work } = await read(dir, { git: logged.file });
+      const base = git(dir, 'rev-parse', 'origin/main');
       const checks = logged.calls().filter((call) => / merge-base /.test(call));
-      expect(checks).toEqual([expect.stringMatching(new RegExp(` merge-base --is-ancestor ${work.headSha} origin/main$`))]);
-      expect(logged.calls().filter((call) => / diff /.test(call)).pop()).toMatch(/ origin\/main\.\.\./);
+      expect(checks).toEqual([expect.stringMatching(new RegExp(` merge-base --is-ancestor ${work.headSha} ${base}$`))]);
+      expect(logged.calls().filter((call) => / diff /.test(call)).pop()).toContain(` ${base}...${work.headSha}`);
+      expect(logged.calls().filter((call) => / log /.test(call)).pop()).toContain(` ${base}..${work.headSha}`);
+      expect(logged.calls().filter((call) => / rev-parse /.test(call))).toEqual(
+        expect.arrayContaining([expect.stringMatching(/ rev-parse --verify --quiet origin\/main\^\{commit\}$/)]),
+      );
+    });
+
+    // The base is resolved once: a ref that moves between the diff and the
+    // check can't pair an empty diff (the head was merged) with "not merged".
+    test('a base ref that moves during the read leaves the report on the base it read first', async () => {
+      const dir = workspace();
+      const head = git(dir, 'rev-parse', 'HEAD');
+      // Merged: the base holds the head, so the diff is empty.
+      git(dir, 'update-ref', 'refs/remotes/origin/main', commitOn(dir, 'HEAD'));
+      let moved = false;
+      const wrap = (argv) => {
+        if (!moved && argv.includes('merge-base')) {
+          moved = true;
+          // Reset to the head's parent just before the check: by name, the
+          // base no longer holds the head.
+          git(dir, 'update-ref', 'refs/remotes/origin/main', `${head}^`);
+        }
+        return argv;
+      };
+      const { work } = await read(dir, {
+        confined: true, wrap, git: 'git', platform: 'darwin',
+      });
+      expect(moved).toBe(true);
+      expect(work.paths).not.toContain('committed.ts');
+      expect(work.committedRead).toBe(false);
+    });
+
+    // A claim may name a commit whose change a later commit undid, so each
+    // unmerged commit's paths are listed, not only the net diff's.
+    test('a path one unmerged commit changed and a later one changed back is still listed', async () => {
+      const dir = join(root, 'restore');
+      mkdirSync(dir);
+      git(dir, 'init', '-q', '-b', 'main');
+      writeFileSync(join(dir, 'x.ts'), 'x\n');
+      git(dir, 'add', '-A');
+      commit(dir, 'base');
+      git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+      git(dir, 'checkout', '-q', '-b', 'feature/undo');
+      writeFileSync(join(dir, 'x.ts'), 'changed\n');
+      git(dir, 'add', '-A');
+      commit(dir, 'change x');
+      writeFileSync(join(dir, 'x.ts'), 'x\n');
+      git(dir, 'add', '-A');
+      commit(dir, 'change it back');
+      expect(git(dir, 'diff', '--name-only', 'origin/main...HEAD')).toBe('');
+      const { work } = await read(dir);
+      expect(work.paths).toEqual(['x.ts']);
+      expect(work.committedRead).toBe(true);
+    });
+
+    test('a per-commit log git can\'t answer sends false, and the diff\'s paths still go', async () => {
+      const wrap = (argv) => (argv.includes('log') ? ['sh', '-c', 'exit 2'] : argv);
+      const { work } = await read(workspace(), {
+        confined: true, wrap, git: 'git', platform: 'darwin',
+      });
+      expect(work.paths).toEqual(ALL_PATHS);
+      expect(work.committedRead).toBe(false);
     });
 
     // git answers "not merged" with a silent exit 1. The same code with
@@ -377,6 +439,21 @@ describe('reading a workspace (outside a sandbox)', () => {
       expect(await readIsAncestor({
         root: dir, baseEnv: ENV, wrap, commit: git(dir, 'rev-parse', 'refs/remotes/origin/main'), base: 'feature/login',
       })).toEqual({ ok: true, ancestor: true });
+    });
+
+    test('the base lookup takes only a plain ref name, and a missing ref is "none", not a failure', async () => {
+      const dir = workspace();
+      const wrap = jest.fn((argv) => argv);
+      for (const ref of ['--output=/tmp/x', '-x', 'origin/main..HEAD', 'HEAD@{1}', null]) {
+        // eslint-disable-next-line no-await-in-loop
+        expect(await readRefCommit({ root: dir, baseEnv: ENV, wrap, ref })).toEqual({ ok: false });
+      }
+      expect(wrap).not.toHaveBeenCalled();
+      expect(await readRefCommit({ root: dir, baseEnv: ENV, ref: 'refs/remotes/origin/HEAD' }))
+        .toEqual({ ok: true, sha: git(dir, 'rev-parse', 'origin/main') });
+      expect(await readRefCommit({ root: dir, baseEnv: ENV, ref: 'origin/master' })).toEqual({ ok: true, sha: null });
+      const failing = (argv) => (argv.includes('rev-parse') ? ['sh', '-c', 'echo "cannot start" >&2; exit 1'] : argv);
+      expect(await readRefCommit({ root: dir, baseEnv: ENV, wrap: failing, ref: 'origin/main' })).toEqual({ ok: false });
     });
   });
 
@@ -782,6 +859,26 @@ describe('the reporter', () => {
       clock += 1;
       await turn(reporter);
       expect(sent(post)).toEqual([WORK, WITHOUT]);
+    });
+
+    // The owner can change sharing while the first post waits for its 400.
+    // The second post asks again: off sends nothing, branch sends no files.
+    test.each([
+      ['turned off', null, []],
+      ['narrowed to branch', 'branch', [{
+        ...WITHOUT, paths: [], pathsTruncated: false, untrackedCount: 0,
+      }]],
+    ])('sharing %s before the refusal comes back is honoured by the second post', async (_label, changedTo, second) => {
+      let mode = 'files';
+      const post = jest.fn(async (path, body) => {
+        if ('committedRead' in body.work) {
+          mode = changedTo;
+          throw refusal();
+        }
+      });
+      const reporter = createWorkReporter({ post, read: async () => ({ work: WORK }), currentMode: () => mode });
+      await turn(reporter);
+      expect(sent(post)).toEqual([WORK, ...second]);
     });
 
     test('a server that takes it gets it every time', async () => {
