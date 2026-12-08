@@ -44,6 +44,7 @@ jest.mock('../../../routes/registry/tokens', () => ({
 }));
 jest.mock('../../../services/agentIdentityService', () => ({
   resolveAgentType: jest.fn((agentName) => agentName),
+  identityNames: jest.fn((agentName) => [String(agentName).toLowerCase()]),
   buildAgentUsername: jest.fn((agentName, instanceId = 'default') => (
     instanceId === 'default' ? agentName : `${agentName}-${instanceId}`
   )),

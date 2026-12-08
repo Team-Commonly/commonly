@@ -280,8 +280,13 @@ row, the profile and the pod, so each step is fenced on its own:
   row wrote it at a newer generation than the uninstalled row's. A profile
   from an earlier row (a row deleted and made again starts over at
   generation 0) or with no stamp goes;
-- after the membership is removed the row is read again, and an installed
-  row (active or paused) puts the agent back. The install route also adds the agent a second time
+- the membership is the agent user's, which every one of those names shares,
+  so it stays while the agent is installed in the pod (active or paused)
+  under another of them (F754). Uninstalling `commonly-summarizer` leaves a
+  live `commonly-bot` in the pod. The profile and the waiting events are kept
+  per name, and they go either way;
+- after the membership is removed the rows are read again, and an installed
+  row (active or paused) under any of the names puts the agent back. The install route also adds the agent a second time
   once its row is active, so whichever lands last, an active install keeps
   its membership.
 

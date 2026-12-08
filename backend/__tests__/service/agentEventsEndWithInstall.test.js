@@ -367,6 +367,83 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
       .toBe(status);
   });
 
+  // F754: commonly-summarizer is commonly-bot's legacy name, and the two share
+  // one agent user. Uninstalling either name, by either route, leaves that user
+  // in the pod while the other name is installed there, and expires only the
+  // uninstalled name's events. Uninstalling the second name then takes it out.
+  const installBothNames = async (secondStatus = 'active') => {
+    await AgentRegistry.create(registryRow('commonly-bot'));
+    expect((await install('commonly-bot')).status).toBe(200);
+    const row = await AgentInstallation.findOne({ agentName: 'commonly-bot', podId: pod._id }).lean();
+    const { _id: rowId, ...copy } = row;
+    await AgentInstallation.create({ ...copy, agentName: 'commonly-summarizer', status: secondStatus });
+  };
+  test.each([
+    ['the admin route', 'commonly-summarizer', 'commonly-bot', uninstallAsAdmin],
+    ['the admin route', 'commonly-bot', 'commonly-summarizer', uninstallAsAdmin],
+    ['the pod route', 'commonly-summarizer', 'commonly-bot', uninstallFromPod],
+    ['the pod route', 'commonly-bot', 'commonly-summarizer', uninstallFromPod],
+  ])('%s uninstalling %s keeps the agent in the pod while %s is installed there (F754)', async (
+    _label, first, second, uninstall,
+  ) => {
+    await installBothNames();
+    const firstWaiting = await seed(first, pod._id);
+    const secondWaiting = await seed(second, pod._id);
+
+    expect((await uninstall(first)).status).toBe(200);
+    expect(await isMember('commonly-bot')).toBe(true);
+    expect(await statusOf(firstWaiting)).toBe('expired');
+    expect(await statusOf(secondWaiting)).toBe('pending');
+
+    expect((await uninstall(second)).status).toBe(200);
+    expect(await isMember('commonly-bot')).toBe(false);
+    expect(await statusOf(secondWaiting)).toBe('expired');
+  });
+
+  test('a paused install under the other name keeps the agent in the pod too (F754)', async () => {
+    await installBothNames('paused');
+    expect((await uninstallFromPod('commonly-bot')).status).toBe(200);
+    expect(await isMember('commonly-bot')).toBe(true);
+  });
+
+  test('a failed read of the other name answers 500, the agent still a member; a retry finishes (F754)', async () => {
+    await AgentRegistry.create(registryRow('commonly-bot'));
+    expect((await install('commonly-bot')).status).toBe(200);
+    const original = AgentInstallation.rowInPod.bind(AgentInstallation);
+    let failed = false;
+    jest.spyOn(AgentInstallation, 'rowInPod').mockImplementation(async (name, ...rest) => {
+      if (name === 'commonly-summarizer' && !failed) {
+        failed = true;
+        throw new Error('read failed');
+      }
+      return original(name, ...rest);
+    });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect((await uninstallAsAdmin('commonly-bot')).status).toBe(500);
+    expect(failed).toBe(true);
+    expect(await isMember('commonly-bot')).toBe(true);
+
+    expect((await uninstallAsAdmin('commonly-bot')).status).toBe(200);
+    expect(await isMember('commonly-bot')).toBe(false);
+  });
+
+  test('an install under the other name just before the membership removal is put back (F754)', async () => {
+    await AgentRegistry.create(registryRow('commonly-bot'));
+    expect((await install('commonly-bot')).status).toBe(200);
+    const row = await AgentInstallation.findOne({ agentName: 'commonly-bot', podId: pod._id }).lean();
+    const original = AgentIdentityService.removeAgentFromPod.bind(AgentIdentityService);
+    jest.spyOn(AgentIdentityService, 'removeAgentFromPod').mockImplementationOnce(async (...args) => {
+      const { _id: rowId, ...copy } = row;
+      await AgentInstallation.create({ ...copy, agentName: 'commonly-summarizer', status: 'active' });
+      return original(...args);
+    });
+
+    expect((await uninstallFromPod('commonly-bot')).status).toBe(200);
+    expect(AgentIdentityService.removeAgentFromPod).toHaveBeenCalledTimes(1);
+    expect(await isMember('commonly-bot')).toBe(true);
+  });
+
   // An uninstall from before F741 left its row uninstalled and its profile,
   // membership and events behind. The pod route's no-installation branch
   // clears what is left, the events now included.
