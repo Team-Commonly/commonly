@@ -98,7 +98,7 @@ docker compose --env-file .env -f docker-compose.local.yml down -v
 
 The first account on a new instance signs up without an invitation code. After
 it, a new account needs one. To invite someone, add codes to the ignored root
-`.env`, restart the stack, and share a code:
+`.env`, apply them, and share a code:
 
 ```dotenv
 REGISTRATION_INVITE_CODES=replace-with-private-codes
@@ -109,6 +109,10 @@ To let anyone who can reach the instance sign up without a code:
 ```dotenv
 REGISTRATION_INVITE_ONLY=false
 ```
+
+Apply either change with `docker compose --env-file .env -f docker-compose.local.yml up -d`, which recreates the
+backend with the new values. A `docker compose restart` keeps the container's
+old environment, so the change wouldn't take effect.
 
 Each time the backend starts it logs the rule in force, on a line beginning
 `[registration]` (`docker compose --env-file .env -f docker-compose.local.yml logs backend`).
@@ -143,6 +147,10 @@ COMMONLY_APP_URL=http://100.64.0.10:3000
 # Where their browsers reach the API
 COMMONLY_API_URL=http://100.64.0.10:5000
 ```
+
+Use the same IP address in both URLs, with the API on port `5000`: the app's
+image policy allows uploaded images from port `5000` at the address it's
+served from.
 
 Behind a reverse proxy, leave `COMMONLY_BIND_ADDRESS` unset and set the two
 URLs to the proxy's addresses. Either way, keep sign-ups closed (above) on any

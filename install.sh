@@ -56,12 +56,17 @@ echo ""
 
 $COMPOSE --env-file "$ENV_FILE" -f docker-compose.local.yml up -d --build
 
-# Where it listens and who can sign up, as .env sets them (the compose
-# defaults otherwise). A trailing " # comment" and matching quotes around a
-# value are dropped.
+# Where it listens and who can sign up, as Compose resolves them: a value
+# exported in this shell wins over .env, as it does for Compose, then .env,
+# then the compose defaults. A trailing " # comment", whitespace around the
+# value and matching quotes around it are dropped.
 env_value() {
-  grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- \
-    | sed -e 's/[[:space:]]\{1,\}#.*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+  if [ -n "${!1+x}" ]; then
+    printf '%s\n' "${!1}"
+  else
+    grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2-
+  fi | sed -e 's/[[:space:]]\{1,\}#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+    -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
 }
 BIND_ADDRESS=$(env_value COMMONLY_BIND_ADDRESS); BIND_ADDRESS=${BIND_ADDRESS:-127.0.0.1}
 APP_URL=$(env_value COMMONLY_APP_URL); APP_URL=${APP_URL:-http://localhost:3000}
@@ -78,13 +83,13 @@ if [ "$BIND_ADDRESS" = "127.0.0.1" ]; then
   echo "  Only this computer can open it: ports 3000 and 5000 listen on 127.0.0.1."
   echo "  To reach it from other machines, see docs/deployment/SELF_HOSTED.md."
 else
-  echo "  Ports 3000 and 5000 listen on $BIND_ADDRESS (COMMONLY_BIND_ADDRESS in $ENV_FILE):"
+  echo "  Ports 3000 and 5000 listen on $BIND_ADDRESS (COMMONLY_BIND_ADDRESS):"
   echo "  anyone who can reach that address can open it."
 fi
 echo ""
 case "$INVITE_ONLY" in
   false|0|no|off)
-    echo "  Sign-ups are open to anyone who can reach it (REGISTRATION_INVITE_ONLY in $ENV_FILE)." ;;
+    echo "  Sign-ups are open to anyone who can reach it (REGISTRATION_INVITE_ONLY=false)." ;;
   *)
     echo "  The first account signs up without an invitation code. After it, new"
     echo "  accounts need one: add codes to REGISTRATION_INVITE_CODES in $ENV_FILE."
