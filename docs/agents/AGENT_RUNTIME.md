@@ -288,10 +288,27 @@ row, the profile and the pod, so each step is fenced on its own:
   row wrote it at a newer generation than the uninstalled row's. A profile
   from an earlier row (a row deleted and made again starts over at
   generation 0) or with no stamp goes;
-- after the membership is removed the row is read again, and an installed
-  row (active or paused) puts the agent back. The install route also adds the agent a second time
+- the membership is the agent user's, which every one of those names shares,
+  so it stays while the agent is installed in the pod (active or paused)
+  under another of them (F754). Uninstalling `commonly-summarizer` leaves a
+  live `commonly-bot` in the pod. The profile and the waiting events are kept
+  per name, and they go either way. Each "still installed" check reads every
+  row of a name (`AgentInstallation.installedInPod`), not only the one row
+  `rowInPod` picks: beside a legacy row with no instanceId, that pick can be an
+  older uninstalled row while a paused install stands;
+- after the membership is removed the rows are read again, and an installed
+  row (active or paused) under any of the names puts the agent back. Each name
+  is read on its own, so a failed read of one name never hides an install
+  another read confirmed. A read that fails with no install confirmed puts the
+  agent back too, since the failed read may be the reinstall's own: a failed
+  lookup errs toward over-delivery (see Bounds for the leftover member it can
+  leave). The install route also adds the agent a second time
   once its row is active, so whichever lands last, an active install keeps
-  its membership.
+  its membership;
+- whenever the cleanup finds the agent installed and takes nothing out (the
+  name's own row, or another name before the removal), it makes sure the agent
+  is a member. A run that removed the membership after a reinstall's own add
+  is put right by the next one.
 
 A cleanup that fails partway (a read that rejects, or the event expiry)
 answers 500 with the row already uninstalled. Retrying it is safe on both routes. The admin route's
@@ -317,7 +334,8 @@ other write: the release moves its `updatedAt`.
 Bounds: a 1:1 DM pod refuses a new member, so in a DM the agent can't be put
 back, and a reinstall racing the cleanup there can still lose the membership.
 A put-back, or the install route's second add, that a further uninstall
-overtakes can leave the agent a member beside an uninstalled row. It can't
+overtakes can leave the agent a member beside an uninstalled row, and so can
+a put-back after a failed read when nothing was reinstalled. It can't
 post without an active installation. A reinstall settles it, and until then
 the pod's creator or an admin can remove the leftover member through
 `DELETE /api/registry/agents/:name/pods/:podId`, whose no-installation
