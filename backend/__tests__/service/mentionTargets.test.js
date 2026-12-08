@@ -300,7 +300,10 @@ describe('a hand-typed slug reaches the agent shown with that name, and a chip k
     });
     try {
       const row = await say('@claude-code are you there?');
-      expect(console.warn).toHaveBeenCalledWith('[mention-map] identity label read failed:', 'identity read failed');
+      // Tried twice, then the install labels alone.
+      const failedRead = (attempt) => `[mention-map] identity label read failed (attempt ${attempt} of 2):`;
+      expect(console.warn).toHaveBeenCalledWith(failedRead(1), 'identity read failed');
+      expect(console.warn).toHaveBeenCalledWith(failedRead(2), 'identity read failed');
       expect(await reached('f740-cc-a')).toEqual([String(row.id)]);
       expect(await reached('f740-cc-b')).toEqual([]);
       expect(await targetsOf(row)).toBeNull();
@@ -314,6 +317,37 @@ describe('a hand-typed slug reaches the agent shown with that name, and a chip k
     } finally {
       find.mockRestore();
       write.mockRestore();
+    }
+  });
+
+  // CodeRabbit on 00ecabd5: @claude-code-default is routed only by the second
+  // agent's identity label. With the labels unread it had no map entry, fell
+  // to the person path and woke nobody. One failed read is now tried again.
+  test('one failed identity read is tried again, so a handle only an identity label routes still lands', async () => {
+    await install('f740-cc-a');
+    await install('f740-cc-b');
+    const realFind = User.find.bind(User);
+    let failures = 0;
+    const find = jest.spyOn(User, 'find').mockImplementation((filter, ...rest) => {
+      if (filter?.isBot === true && filter?.username?.$in && failures === 0) {
+        failures += 1;
+        return { select: () => ({ lean: () => Promise.reject(new Error('identity read blipped')) }) };
+      }
+      return realFind(filter, ...rest);
+    });
+    try {
+      const row = await say('@claude-code-default hello');
+      expect(failures).toBe(1);
+      expect(console.warn).toHaveBeenCalledWith(
+        '[mention-map] identity label read failed (attempt 1 of 2):', 'identity read blipped',
+      );
+      expect(await reached('f740-cc-b')).toEqual([String(row.id)]);
+      expect(await reached('f740-cc-a')).toEqual([]);
+      expect(await targetsOf(row)).toEqual([{
+        handle: 'claude-code-default', agentName: 'f740-cc-b', instanceId: 'default', label: 'Claude Code (Default)',
+      }]);
+    } finally {
+      find.mockRestore();
     }
   });
 });
