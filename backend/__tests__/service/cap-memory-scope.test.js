@@ -20,7 +20,7 @@ const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry
 const AgentEventService = require('../../services/agentEventService');
 const PodMemorySearchService = require('../../services/podMemorySearchService');
 const { deletePodCascade } = require('../../services/podDeletionService');
-const { appendPodNote } = require('../../services/agentMemoryScope');
+const { appendPodNote, scopedEnvelopeRowId, writeScopedEnvelope } = require('../../services/agentMemoryScope');
 
 const JWT_SECRET = 'test-jwt-secret-for-cap-memory-scope';
 const PRIVATE = { publicRead: false, communityListed: false, joinPolicy: 'invite-only' };
@@ -148,11 +148,137 @@ describe('CAP memory is scoped to the pod', () => {
       }
     });
 
+    it('in two pods, a full sync with no pod is kept and read back the same way', async () => {
+      await inTwoPods();
+      const synced = await request(app).post('/api/agents/runtime/memory/sync').set('Authorization', `Bearer ${token}`)
+        .send({ mode: 'full', sections: { long_term: { content: 'no-pod sync' } } });
+      expect(synced.status).toBe(200);
+      expect((await get()).body.sections.long_term.content).toBe('no-pod sync');
+      const again = await request(app).post('/api/agents/runtime/memory/sync').set('Authorization', `Bearer ${token}`)
+        .send({ mode: 'full', sections: { long_term: { content: 'no-pod sync' } } });
+      expect(again.body.deduped).toBe(true);
+    });
+
     it('refuses a pod the token is not installed in', async () => {
       await installIn(podA);
       token = await mintToken(podA);
       expect((await get(String(podB._id))).status).toBe(403);
       expect((await get('not-a-pod')).status).toBe(400);
+    });
+  });
+
+  describe('a CAP write in the owner\'s own DM is owner-private (§A1)', () => {
+    let anaRoom;
+    const SECRET = 'ana-dm-secret';
+    beforeEach(async () => {
+      await installIn(podA);
+      token = await mintToken(podA);
+      anaRoom = await Pod.create({ name: 'ana dm', type: 'agent-room', createdBy: ana._id, members: [ana._id] });
+      await AgentInstallation.create({
+        agentName: AGENT, instanceId: 'default', podId: anaRoom._id, version: '1.0.0', installedBy: ana._id, status: 'active',
+      });
+    });
+    const room = () => String(anaRoom._id);
+
+    it.each([
+      ['PUT', () => put({ podId: room(), sections: { long_term: { content: SECRET } } })],
+      ['a full sync', () => request(app).post('/api/agents/runtime/memory/sync').set('Authorization', `Bearer ${token}`)
+        .send({ podId: room(), mode: 'full', sections: { long_term: { content: SECRET } } })],
+      ['a v1 content write', () => put({ podId: room(), content: SECRET })],
+    ])('%s there is read in that DM, and never in the remaining pod once the DM is gone', async (_label, write) => {
+      const saved = await write();
+      expect(saved.status).toBe(200);
+      expect(saved.body.scope.kind).toBe('owner');
+      expect(JSON.stringify((await get(room())).body)).toContain(SECRET);
+      expect(JSON.stringify((await get(String(podA._id))).body)).not.toContain(SECRET);
+
+      await deletePodCascade(room());
+      const inA = await get(String(podA._id));
+      expect(inA.status).toBe(200);
+      expect(inA.body.scope).toMatchObject({ kind: 'pod', podId: String(podA._id) });
+      expect(JSON.stringify(inA.body)).not.toContain(SECRET);
+      // A no-pod read now resolves to the one pod left, and doesn't carry it either.
+      expect(JSON.stringify((await get()).body)).not.toContain(SECRET);
+      // The digest an event in that pod carries doesn't either.
+      await AgentMemory.updateOne({ agentName: AGENT, instanceId: 'default' }, { $set: { revision: 3 } });
+      await AgentEventService.enqueue({ agentName: AGENT, podId: podA._id, type: 'heartbeat', payload: {} });
+      const events = await AgentEventService.list({ agentName: AGENT, podIds: [podA._id], limit: 5 });
+      expect(JSON.stringify(events.map((event) => event.payload))).not.toContain(SECRET);
+    });
+
+    it('a full sync in the DM leaves memory written before pods had memory alone', async () => {
+      await AgentMemory.updateOne({ agentName: AGENT, instanceId: 'default' }, {
+        $set: { 'sections.daily': [{ date: '2026-01-01', content: 'legacy-daily' }] },
+      }, { upsert: true });
+      const synced = await request(app).post('/api/agents/runtime/memory/sync').set('Authorization', `Bearer ${token}`)
+        .send({ podId: room(), mode: 'full', sections: { long_term: { content: SECRET } } });
+      expect(synced.status).toBe(200);
+      const envelope = await AgentMemory.findOne({ agentName: AGENT, instanceId: 'default' }).lean();
+      expect(envelope.sections.daily).toEqual([expect.objectContaining({ content: 'legacy-daily' })]);
+    });
+
+    it('the owner\'s memory screen shows it on its own; an admin sees none of it', async () => {
+      expect((await put({ podId: room(), sections: { long_term: { content: SECRET } } })).status).toBe(200);
+      const owner = await request(app).get(`/api/agent-memory/${AGENT}/default`).set('Authorization', `Bearer ${anaJwt}`);
+      expect(owner.body.sections.find((section) => section.key === 'owner_dm').notes[0].snippet).toBe(SECRET);
+      expect(JSON.stringify(owner.body.fromBefore)).not.toContain(SECRET);
+      const byAdmin = await request(app).get(`/api/agent-memory/${AGENT}/default`).set('Authorization', `Bearer ${adminJwt}`);
+      expect(JSON.stringify(byAdmin.body)).not.toContain(SECRET);
+      const adminEditor = await request(app).get(`/api/agent-memory/${AGENT}/default/editable`).set('Authorization', `Bearer ${adminJwt}`);
+      expect(JSON.stringify(adminEditor.body)).not.toContain(SECRET);
+    });
+
+    it('the sole owner\'s account deletion clears it', async () => {
+      expect((await put({ podId: room(), sections: { long_term: { content: SECRET } } })).status).toBe(200);
+      const { deleteAgentNotesFor } = require('../../services/agentMemoryAccountDeletion');
+      await deleteAgentNotesFor(String(ana._id));
+      const envelope = await AgentMemory.findOne({ agentName: AGENT, instanceId: 'default' }).lean();
+      expect(JSON.stringify(envelope || {})).not.toContain(SECRET);
+      expect(JSON.stringify(await PodAsset.find({}).lean())).not.toContain(SECRET);
+    });
+  });
+
+  describe('storage keys', () => {
+    it('concurrent first writes of a pod\'s sections leave one row, without the unique index built', async () => {
+      // A fresh database (or one where the index build lags or failed) has only `_id`.
+      const unique = (await PodAsset.collection.indexes()).find((index) => index.unique
+        && index.partialFilterExpression?.['note.kind'] === 'envelope');
+      if (unique) await PodAsset.collection.dropIndex(unique.name);
+      const identity = { agentName: AGENT, instanceId: 'default' };
+      // Many pods at once, so first writes really do overlap.
+      const pods = await Promise.all(Array.from({ length: 12 }, () => makePod()));
+      await Promise.all(pods.flatMap((pod) => Array.from({ length: 16 }, (_, i) => writeScopedEnvelope(
+        identity, String(pod._id), { 'sections.long_term': { content: `w${i}` } }, { via: 'test' },
+      ))));
+      const rows = await PodAsset.aggregate([
+        { $match: { type: 'agent-note', 'note.kind': 'envelope' } },
+        { $group: { _id: '$podId', n: { $sum: 1 } } },
+      ]);
+      expect(rows).toHaveLength(12);
+      expect(rows.filter((row) => row.n !== 1)).toEqual([]);
+    });
+
+    it('a pod\'s sections row has the id its pod and identity give it, so every writer upserts the same `_id`', async () => {
+      const identity = { agentName: AGENT, instanceId: 'default' };
+      await writeScopedEnvelope(identity, String(podA._id), { 'sections.long_term': { content: 'a' } }, { via: 'test' });
+      const row = await PodAsset.findOne({ type: 'agent-note', 'note.kind': 'envelope', podId: podA._id }).lean();
+      expect(String(row._id)).toBe(String(scopedEnvelopeRowId(identity, String(podA._id))));
+      expect(String(scopedEnvelopeRowId(identity, String(podB._id)))).not.toBe(String(row._id));
+      expect(String(scopedEnvelopeRowId({ agentName: 'other', instanceId: 'default' }, String(podA._id)))).not.toBe(String(row._id));
+      // Name casing and a missing instance read as the same identity, as everywhere else.
+      expect(String(scopedEnvelopeRowId({ agentName: AGENT.toUpperCase(), instanceId: '' }, String(podA._id)))).toBe(String(row._id));
+    });
+
+    it('a pod\'s sections row and a placed note\'s key are each unique, on partial indexes', async () => {
+      await PodAsset.createIndexes();
+      const indexes = await PodAsset.collection.indexes();
+      const find = (key) => indexes.find((index) => JSON.stringify(index.key) === JSON.stringify(key));
+      expect(find({ podId: 1, 'metadata.agentName': 1, 'metadata.instanceId': 1 })).toMatchObject({
+        unique: true, partialFilterExpression: { type: 'agent-note', 'note.kind': 'envelope' },
+      });
+      expect(find({ 'note.placementKey': 1 })).toMatchObject({
+        unique: true, partialFilterExpression: { type: 'agent-note', 'note.placementKey': { $exists: true } },
+      });
     });
   });
 

@@ -52,6 +52,64 @@ describe('owner memory editor', () => {
     expect(JSON.stringify(ownerRead.body)).not.toContain('internal key');
   });
 
+  describe('an admin reads no held memory (ADR-003 §A8: no admin bypass)', () => {
+    beforeEach(async () => {
+      await AgentMemory.updateOne({ agentName: 'editor-agent', instanceId: 'machine-1' }, { $set: {
+        'sections.soul': { content: 'who I am', visibility: 'private', byteSize: 8 },
+        'sections.shared': { content: 'held shared text', visibility: 'private', byteSize: 16 },
+      } });
+    });
+
+    it('gets soul only, with no long_term, shared or content fallback; the owner still gets everything', async () => {
+      const adminRead = await request(app).get(base).set('Authorization', `Bearer ${token(admin)}`);
+      expect(adminRead.status).toBe(200);
+      expect(Object.keys(adminRead.body.sections)).toEqual(['soul']);
+      expect(adminRead.body.sections.soul.content).toBe('who I am');
+      const text = JSON.stringify(adminRead.body);
+      expect(text).not.toContain('Old note');
+      expect(text).not.toContain('held shared text');
+
+      // The legacy fallback (envelope content with no long_term section) is held too.
+      await AgentMemory.updateOne({ agentName: 'editor-agent', instanceId: 'machine-1' },
+        { $set: { content: 'Legacy held note' }, $unset: { 'sections.long_term': 1 } });
+      expect(JSON.stringify((await request(app).get(base).set('Authorization', `Bearer ${token(admin)}`)).body))
+        .not.toContain('Legacy held note');
+
+      const ownerRead = await request(app).get(base).set('Authorization', `Bearer ${token(owner)}`);
+      expect(ownerRead.body.sections.long_term.content).toBe('Legacy held note');
+      expect(ownerRead.body.sections.shared.content).toBe('held shared text');
+      expect(ownerRead.body.sections.soul.content).toBe('who I am');
+    });
+
+    it('can\'t write long_term or shared, and can\'t copy another agent\'s held text into its own', async () => {
+      for (const section of ['long_term', 'shared']) {
+        // eslint-disable-next-line no-await-in-loop
+        const write = await request(app).patch(`${base}/${section}`).set('Authorization', `Bearer ${token(admin)}`)
+          .send({ content: 'admin text', expectedUpdatedAt: null });
+        expect(write.status).toBe(403);
+      }
+      // The admin owns an empty agent of their own and asks to copy the owner's into it.
+      const adminPod = await Pod.create({ name: 'Admin pod', type: 'chat', createdBy: admin._id, members: [admin._id] });
+      await AgentInstallation.deleteMany({ agentName: 'admin-agent' });
+      await AgentMemory.deleteMany({ agentName: 'admin-agent' });
+      await AgentInstallation.create({ agentName: 'admin-agent', instanceId: 'a1', podId: adminPod._id,
+        version: '1', installedBy: admin._id });
+      const copy = await request(app).patch('/api/agent-memory/admin-agent/a1/editable/long_term')
+        .set('Authorization', `Bearer ${token(admin)}`)
+        .send({ copyFrom: { agentName: 'editor-agent', instanceId: 'machine-1' }, expectedUpdatedAt: null });
+      expect(copy.status).toBe(403);
+      expect(JSON.stringify(await AgentMemory.findOne({ agentName: 'admin-agent' }).lean())).not.toContain('Old note');
+
+      // An admin who owns an agent edits that agent's memory like any owner.
+      const own = await request(app).patch('/api/agent-memory/admin-agent/a1/editable/long_term')
+        .set('Authorization', `Bearer ${token(admin)}`).send({ content: 'my own note', expectedUpdatedAt: null });
+      expect(own.status).toBe(200);
+      const ownRead = await request(app).get('/api/agent-memory/admin-agent/a1/editable')
+        .set('Authorization', `Bearer ${token(admin)}`);
+      expect(ownRead.body.sections.long_term.content).toBe('my own note');
+    });
+  });
+
   it('preserves sibling memory and rejects a stale edit', async () => {
     const read = await request(app).get(base).set('Authorization', `Bearer ${token(owner)}`);
     const revision = read.body.sections.long_term.updatedAt;

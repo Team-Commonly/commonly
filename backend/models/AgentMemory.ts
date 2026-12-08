@@ -143,6 +143,10 @@ export interface IAgentMemorySections {
   // several pods (sections shaped as above, plus `content` and `syncKey`).
   // Read back only by a call with no pod and in the owner's own DM.
   nopod?: Record<string, unknown>;
+  // F775 §A1: what a CAP client writes in the owner's own DM (same shape as
+  // `nopod`). Owner-private: read only in that DM, never as held memory a pod
+  // reads, and cleared with a sole owner's account.
+  owner_dm?: Record<string, unknown>;
 }
 
 interface IAgentMemory extends Document {
@@ -353,6 +357,7 @@ const agentMemorySectionsSchema = new Schema<IAgentMemorySections>(
     cycles: { type: cyclesSectionSchema, default: undefined },
     owner_notes: { type: ownerNotesSectionSchema, default: undefined },
     nopod: { type: Schema.Types.Mixed, default: undefined },
+    owner_dm: { type: Schema.Types.Mixed, default: undefined },
   },
   { _id: false },
 );

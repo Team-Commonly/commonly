@@ -68,13 +68,16 @@ describe('account deletion and agent notes', () => {
 
   it('row 15: the sole owner\'s deletion clears owner_notes; a shared identity\'s stay', async () => {
     await appendOwnerNote({ identity: AGENT, content: 'ana private', cause: { kind: 'owner', userId: String(ana._id) }, runtime: 'native', via: 'native-tool' });
-    await AgentMemory.updateOne({ agentName: 'keeper' }, { $set: { 'sections.nopod': { content: 'saved with no pod' } } });
+    await AgentMemory.updateOne({ agentName: 'keeper' }, { $set: {
+      'sections.nopod': { content: 'saved with no pod' }, 'sections.owner_dm': { content: 'saved in her dm' },
+    } });
     // Ben also installed the identity in a team pod (his DM row doesn't count), so Ana is not its sole owner.
     const bens = await Pod.create({ name: 'ben team', type: 'team', createdBy: ben._id, members: [ben._id, bot._id], ...PRIVATE });
     await AgentInstallation.create({ ...AGENT, podId: bens._id, version: '1.0.0', installedBy: ben._id, status: 'active' });
     await deleteAgentNotesFor(String(ana._id));
     expect((await AgentMemory.findOne({ agentName: 'keeper' }).lean()).sections.owner_notes.entries).toHaveLength(1);
     expect((await AgentMemory.findOne({ agentName: 'keeper' }).lean()).sections.nopod.content).toBe('saved with no pod');
+    expect((await AgentMemory.findOne({ agentName: 'keeper' }).lean()).sections.owner_dm.content).toBe('saved in her dm');
 
     await AgentInstallation.deleteMany({ installedBy: ben._id });
     // Paused by revokeOwnedAccess before this step runs; paused rows still count.
@@ -83,6 +86,7 @@ describe('account deletion and agent notes', () => {
     const cleared = (await AgentMemory.findOne({ agentName: 'keeper' }).lean()).sections;
     expect(cleared.owner_notes).toBeUndefined();
     expect(cleared.nopod).toBeUndefined();
+    expect(cleared.owner_dm).toBeUndefined();
   });
 
   it('row 16: a note Ben caused makes the pod shared for Ana\'s deletion', async () => {
