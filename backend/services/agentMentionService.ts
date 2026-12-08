@@ -1847,18 +1847,22 @@ const resolveHumanMentionUserIds = async (
 };
 
 /**
- * F757: which of these handles name a person (any person, in this pod or not),
- * lowercased. Null when the read fails, so a caller can't mistake a person's
+ * F757: which of these handles name a person in this pod, lowercased. A person
+ * outside it doesn't get the message either. Null when the read fails, or when
+ * the pod's members couldn't be read, so a caller can't mistake a member's
  * handle for one that reached nobody.
  */
-const personHandles = async (handles: string[]): Promise<Set<string> | null> => {
+const personHandles = async (handles: string[], podMemberIds: Set<string>): Promise<Set<string> | null> => {
   if (handles.length === 0) return new Set<string>();
+  if (podMemberIds.size === 0) return null;
   try {
     const rows = await User.find({
       isBot: false,
       $or: handles.map((username) => ({ username: handleMatcher(username) })),
-    }).select('username').lean() as Array<{ username?: string }>;
-    return new Set(rows.map((row) => String(row.username || '').toLowerCase()));
+    }).select('_id username').lean() as Array<{ _id?: unknown; username?: string }>;
+    return new Set(rows
+      .filter((row) => podMemberIds.has(String(row._id || '')))
+      .map((row) => String(row.username || '').toLowerCase()));
   } catch (err) {
     console.warn('[mention-map] person handle read failed:', (err as Error).message);
     return null;
@@ -2887,18 +2891,12 @@ const enqueueMentions = async ({
       skipped.push(labelsRead ? raw : `${raw}:labels-unread`);
     }),
   );
-  // F757: the sender hears about the ones that name no person. If the person
-  // read fails too, nobody is told: a notice on a person's handle that did
-  // reach them would be wrong, and the warn line below still names them all.
-  let undelivered: string[] = [];
   if (labelsUnreadHandles.length) {
     console.warn(
       `[mention-map] identity labels unread: ${labelsUnreadHandles.map((handle) => `@${handle}`).join(', ')}`
       + ` reached no agent (message ${String(message?._id || message?.id || 'unknown')});`
       + ' one that names an agent by its shown label is not retried',
     );
-    const people = await personHandles(labelsUnreadHandles);
-    undelivered = people ? labelsUnreadHandles.filter((handle) => !people.has(handle.toLowerCase())) : [];
   }
 
   // One BOT User lookup serves both the delivered agent mention below and the
@@ -3077,6 +3075,18 @@ const enqueueMentions = async ({
         threadRootId,
       }).catch((error: Error) => console.warn('[agent-offline] notice failed:', error?.message));
     });
+  }
+
+  // F757: the sender hears about a handle that reached nobody: no member of
+  // the pod has that name, and no agent took a turn on this message by any
+  // path (a mention, the reply edge, a wake-on-message opt-in). With the labels
+  // unread, a handle can't be tied to an agent, so any agent's turn might be
+  // the one it named, and a resend would be that agent's second. If the person
+  // read fails, nobody is told: the warn line above still names every handle.
+  let undelivered: string[] = [];
+  if (labelsUnreadHandles.length && !enqueued.length && !implicit.length && !woken.length) {
+    const people = await personHandles(labelsUnreadHandles, podMemberIds);
+    undelivered = people ? labelsUnreadHandles.filter((handle) => !people.has(handle.toLowerCase())) : [];
   }
 
   return {

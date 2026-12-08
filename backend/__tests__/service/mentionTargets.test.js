@@ -408,6 +408,72 @@ describe('a hand-typed slug reaches the agent shown with that name, and a chip k
     }
   });
 
+  const failIdentityReads = () => {
+    const realFind = User.find.bind(User);
+    return jest.spyOn(User, 'find').mockImplementation((filter, ...rest) => {
+      if (filter?.isBot === true && filter?.username?.$in) {
+        return { select: () => ({ lean: () => Promise.reject(new Error('identity read failed')) }) };
+      }
+      return realFind(filter, ...rest);
+    });
+  };
+  const sendWithLabelsUnread = async (content, extra = {}) => {
+    const row = await PGMessage.create(String(pod._id), String(human._id), content, 'text');
+    const result = await AgentMentionService.enqueueMentions({
+      podId: pod._id,
+      message: { ...row, _id: row.id, content: row.content },
+      userId: human._id,
+      username: human.username,
+      ...extra,
+    });
+    return { row, result };
+  };
+
+  // CodeRabbit on b3ea90b9: a person's reply to an agent's message reaches that
+  // agent by the reply edge, even with its label handle unresolved. Any agent's
+  // turn might be the one the handle named, so nothing is reported, and a
+  // resend can't become that agent's second turn.
+  test('both identity reads failing: a reply to the agent reports nothing, since the agent took a turn', async () => {
+    await install('f740-cc-a');
+    const second = await install('f740-cc-b');
+    const theirs = await PGMessage.create(String(pod._id), String(second._id), 'done, have a look', 'text');
+    const find = failIdentityReads();
+    try {
+      const { row, result } = await sendWithLabelsUnread('@claude-code-default thanks, one more?', {
+        replyToMessageId: theirs.id,
+      });
+      expect(result.skipped).toContain('claude-code-default:labels-unread');
+      expect(result.implicit).toEqual(['f740-cc-b']);
+      expect(result.undelivered).toBeUndefined();
+      expect(await reached('f740-cc-b')).toEqual([String(row.id)]);
+
+      // CONTROL: the same message with no reply edge reaches nobody, and is reported.
+      const { result: alone } = await sendWithLabelsUnread('@claude-code-default one more?');
+      expect(alone.implicit).toEqual([]);
+      expect(alone.undelivered).toEqual(['claude-code-default']);
+    } finally {
+      find.mockRestore();
+    }
+  });
+
+  // CodeRabbit on b3ea90b9: a person outside the pod doesn't get the message
+  // either, so that handle is reported too; a member's isn't. The delivery
+  // service keeps the not-in-pod notice for such a handle when it has one.
+  test('both identity reads failing: a person outside the pod is reported, a member is not', async () => {
+    await install('f740-cc-a');
+    const member = await User.create({ username: 'rhea', email: 'rhea@example.test', password: 'x'.repeat(12) });
+    await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: member._id } });
+    await User.create({ username: 'nova', email: 'nova@example.test', password: 'x'.repeat(12) });
+    const find = failIdentityReads();
+    try {
+      const { result } = await sendWithLabelsUnread('@rhea @nova are you around?');
+      expect(result.skipped).toEqual(expect.arrayContaining(['rhea:labels-unread', 'nova:labels-unread']));
+      expect(result.undelivered).toEqual(['nova']);
+    } finally {
+      find.mockRestore();
+    }
+  });
+
   // CodeRabbit on 00ecabd5: @claude-code-default is routed only by the second
   // agent's identity label. With the labels unread it had no map entry, fell
   // to the person path and woke nobody. One failed read is now tried again.
