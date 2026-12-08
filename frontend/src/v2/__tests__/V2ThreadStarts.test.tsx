@@ -500,7 +500,7 @@ describe("V2Thread — a new pod's first task", () => {
   });
 
   test('an already-added task keeps Add to board gone after a reload', async () => {
-    axios.get.mockImplementation((url) => (url === '/api/v1/tasks/pod-1'
+    axios.get.mockImplementation((url) => (url === '/api/v1/tasks/pod-1?fields=title,sourceRef'
       ? Promise.resolve({ data: { tasks: [{ title: 'Fix login', sourceRef: ADD.sourceRef }] } })
       : Promise.resolve({ data: {} })));
     renderThread([nextSteps([ADD, BRING_OWN])]);

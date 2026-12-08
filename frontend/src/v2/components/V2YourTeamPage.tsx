@@ -269,7 +269,7 @@ const V2YourTeamPage: React.FC = () => {
         const claims = new Map<string, { taskId: string | null; podName: string }>();
         await Promise.all(podList.map(async (p) => {
           try {
-            const r = await axios.get<{ tasks: TaskRow[] } | TaskRow[]>(`/api/v1/tasks/${p._id}?status=claimed`, { headers });
+            const r = await axios.get<{ tasks: TaskRow[] } | TaskRow[]>(`/api/v1/tasks/${p._id}?status=claimed&fields=taskId,claimedBy`, { headers });
             const rows = Array.isArray(r.data) ? r.data : r.data?.tasks || [];
             for (const task of rows) {
               // `claimedBy` only: `assignee` is written by PATCH and can sit on a

@@ -15,7 +15,7 @@ const POD = '111111111111111111111111';
 const RUN = '012345678901234567890123';
 let mockTask: Record<string, unknown> = {};
 let mockRun: Record<string, unknown> = {};
-const mockApi = { get: jest.fn(async (url: string) => (url.startsWith('/api/v1/tasks/') ? { tasks: [mockTask] } : { run: mockRun })) };
+const mockApi = { get: jest.fn(async (url: string) => (url.startsWith('/api/v1/tasks/') ? { task: mockTask } : { run: mockRun })) };
 const mockSocket = { on: jest.fn(), off: jest.fn() };
 jest.mock('../../../context/SocketContext', () => ({ useSocket: () => ({ socket: mockSocket, connected: true }) }));
 jest.mock('../../hooks/useV2Api', () => ({ useV2Api: () => mockApi }));
