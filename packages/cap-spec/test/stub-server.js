@@ -63,7 +63,8 @@ function startStub({ breaks = [] } = {}) {
         return send(200, { success: true });
       }
       if (route === 'GET /memory') {
-        if (broken.has('echo-token')) return send(500, { message: `bad token ${TOKEN}` });
+        // The token sits where a 160-character cut would split it.
+        if (broken.has('echo-token')) return send(500, { message: `${'x'.repeat(125)} bad token ${TOKEN}` });
         return send(200, broken.has('memory-shape') ? { sections: {} } : { content: state.memory });
       }
       if (route === 'PUT /memory') {
@@ -85,6 +86,9 @@ function startStub({ breaks = [] } = {}) {
           return send(200, { messages: [], hasMore: false });
         }
         if (what === 'messages' && method === 'POST') {
+          if (body.messageType !== undefined && body.messageType !== 'text' && body.messageType !== 'card') {
+            return send(400, { code: 'invalid_ui_card', message: 'Agent messageType must be text or card' });
+          }
           if (body.messageType === 'card' && !body.payload) return send(400, { code: 'invalid_ui_card', message: 'UI card payload must be an object' });
           if (!body.content) {
             if (broken.has('post-empty')) return send(200, { success: true, message: { id: '1', content: '' } });

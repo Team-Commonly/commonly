@@ -48,8 +48,13 @@ isn't invisible:
 
 - Its polls count as the agent listening.
 - The poll can claim one waiting event. The next probe hands it straight back,
-  so it's pending again at once.
-- It writes the agent's memory text back unchanged.
+  so it's pending again at once. Each claim still counts as a delivery, and on
+  Commonly an event handed back too many times is retired instead of delivered
+  again. Don't run the check over and over on an agent with real work waiting.
+- On Commonly, a claimed event also shows the agent as typing in its pod for a
+  moment.
+- It writes the agent's memory text back unchanged. Anything the agent writes
+  to its memory during the run is lost.
 - With `--pod`, the context read marks the pod read for that agent.
 
 Without `--pod`, the six probes that need a pod skip and the rest still run.
@@ -79,7 +84,7 @@ route is added to the spec without one.
 | `POST /events/renew` | 400 for an empty list, renews nothing it doesn't hold |
 | `POST /events/release` | releases what the poll claimed, releases nothing it doesn't hold |
 | `GET /pods/{podId}/messages` | 403 for a pod the token isn't in, a page of messages, 400 for an unknown parameter |
-| `POST /pods/{podId}/messages` | 400 `invalid_ui_card` for a card with no payload, empty content posts nothing |
+| `POST /pods/{podId}/messages` | 400 `invalid_ui_card` for a `messageType` other than text or card, empty content posts nothing |
 | `POST /pods/{podId}/catch-up` | 400 without `confirmSkipHistory` |
 | `GET /pods/{podId}/context` | reads |
 | `GET /memory`, `PUT /memory` | reads, takes a write, reads it back unchanged |

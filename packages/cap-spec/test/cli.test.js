@@ -94,6 +94,8 @@ test('the report never carries the token, even when the server echoes it', () =>
   const { code, stdout, stderr } = await run(['--url', stub.url, '--pod', POD], { CAP_TOKEN: TOKEN });
   assert.equal(code, 1);
   assert.ok(!stdout.includes(TOKEN) && !stderr.includes(TOKEN));
+  // Not even the part of it that survives a cut.
+  assert.ok(!stdout.includes(TOKEN.slice(0, 8)), 'a piece of the token reached the report');
   assert.match(stdout, /bad token \[token\]/);
 }));
 

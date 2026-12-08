@@ -71,14 +71,15 @@ const PROBES = [
     skip: (ctx) => {
       if (!ctx.claimed) return 'the poll did not pass';
       if (ctx.claimed.length === 0) return 'the poll claimed nothing';
-      const bare = ctx.claimed.find((pair) => typeof pair.deliveryId !== 'string' || pair.deliveryId === '');
-      return bare ? `event ${bare.eventId} has no payload.deliveryId to release it with` : null;
+      // Release needs the delivery id the poll handed out. An event without
+      // one can't be released, but the ones that have one still go back.
+      return releasable(ctx).length ? null : `event ${ctx.claimed[0].eventId} has no payload.deliveryId to release it with`;
     },
-    body: (ctx) => ({ events: ctx.claimed }),
+    body: (ctx) => ({ events: releasable(ctx) }),
     expect: [200],
     check: (body, ctx) => {
       const back = new Set([...body.released, ...body.atCeiling]);
-      const kept = ctx.claimed.filter((pair) => !back.has(pair.eventId)).map((pair) => pair.eventId);
+      const kept = releasable(ctx).filter((pair) => !back.has(pair.eventId)).map((pair) => pair.eventId);
       return kept.length ? `not released: ${kept.join(', ')}` : null;
     },
   },
@@ -205,11 +206,12 @@ const PROBES = [
   },
   {
     id: 'post.invalid-card',
-    title: 'A card post without a card payload is a 400',
+    title: 'A post with a messageType other than text or card is a 400',
     method: 'POST',
     path: `${BASE}/pods/{podId}/messages`,
     needsPod: true,
-    body: () => ({ messageType: 'card', content: 'cap conformance probe' }),
+    // Empty content, so a server that ignores messageType still posts nothing.
+    body: () => ({ messageType: 'cap-conformance-not-a-type', content: '' }),
     expect: [400],
     check: codeIs('invalid_ui_card'),
   },
@@ -241,7 +243,8 @@ const PROBES = [
     needsPod: true,
     body: () => ({ content: '' }),
     skipWhen: (status, body) => (status === 409 && body?.code === 'unseen_messages'
-      ? 'new messages reached the pod after the context read; run the check again'
+      ? 'the pod has messages this agent has not read: new ones since the context read, '
+        + 'or more than the context read returns. Run the check again, or clear them with catch-up'
       : null),
     expect: [200],
     check: (body) => (body.skipped === true && body.posted === false && !body.message
@@ -280,6 +283,9 @@ function uncoveredOperations(spec, probes = PROBES) {
   }
   return out;
 }
+
+const releasable = (ctx) => ctx.claimed
+  .filter((pair) => typeof pair.deliveryId === 'string' && pair.deliveryId !== '');
 
 const clip = (text, max = 160) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
@@ -331,7 +337,9 @@ async function runProbe(probe, { spec, base, token, ctx, fetchImpl, timeoutMs, u
       redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
     });
-    text = await response.text();
+    // A server can echo the token. Take it out before the body is parsed or
+    // cut short anywhere, so no piece of it reaches a detail line.
+    text = (await response.text()).split(token).join('[token]');
   } catch (error) {
     const why = error?.name === 'TimeoutError' ? `no answer within ${timeoutMs} ms` : error?.message || String(error);
     return finish('fail', `request failed: ${why}`);
