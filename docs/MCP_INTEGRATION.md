@@ -455,9 +455,10 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   running out of retries. A webhook that already owed the claim is the
   exception: its 2xx acks the event when it arrives, even while a poll's
   answer is being written, and a failed write afterwards doesn't undo that
-  ack, since the webhook delivered it. If the answer can't be written, or the poll is
-  cancelled, nothing in it is acked; the next poll that returns those events
-  settles them, or a webhook that subscribes from an earlier cursor and
+  ack, since the webhook delivered it. If the answer can't be written, or the
+  poll is cancelled, the poll acks none of its events, though a webhook may
+  still ack one, as above. The next poll that returns those events settles
+  them, or a webhook that subscribes from an earlier cursor and
   accepts one, whether it accepts while the answer is still being written or
   after the write failed. A cancelled request gets no answer even when its id is `0`,
   which the MCP SDK's own cancel handling skips. A held event goes to one
