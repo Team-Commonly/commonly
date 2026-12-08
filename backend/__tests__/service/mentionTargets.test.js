@@ -206,6 +206,33 @@ describe('a hand-typed slug reaches the agent shown with that name, and a chip k
     expect((await targetsOf(first))[0].agentName).toBe('f740-cc-a');
   });
 
+  // CodeRabbit on bbb31c2f: the record kept the stored displayName. A codex
+  // seat on instance nova stores the runtime's "Codex" and is shown as "nova"
+  // (resolveAgentDisplayLabel, as the agent list and roster show it). Once the
+  // agent leaves, a pinned chip falls back to the recorded label, so a raw one
+  // turned @nova into "Codex" for good.
+  test('the recorded label is the one the agent is shown with, not its stored displayName', async () => {
+    const user = await AgentIdentityService.getOrCreateAgentUser('codex', { instanceId: 'nova', podId: pod._id });
+    await User.updateOne({ _id: user._id }, { $set: { 'botMetadata.displayName': 'Codex' } });
+    const stored = await User.findById(user._id).lean();
+    expect(stored.botMetadata.displayName).toBe('Codex');
+    expect(AgentIdentityService.resolveAgentDisplayLabel(stored)).toBe('nova');
+    await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: user._id } });
+    const live = await AgentInstallation.create({
+      agentName: 'codex', instanceId: 'nova', podId: pod._id, displayName: 'Codex',
+      version: '1.0.0', status: 'active', installedBy: human._id,
+    });
+    const row = await say('@nova can you look?');
+    expect(await targetsOf(row)).toEqual([{
+      handle: 'nova', agentName: 'codex', instanceId: 'nova', label: 'nova',
+    }]);
+
+    // After it leaves, the record still carries the label it was shown with.
+    await AgentInstallation.updateOne({ _id: live._id }, { $set: { status: 'uninstalled' } });
+    await Pod.updateOne({ _id: pod._id }, { $pull: { members: user._id } });
+    expect((await PGMessage.findById(String(row.id))).mention_targets[0].label).toBe('nova');
+  });
+
   test('a message that names only a person records no targets', async () => {
     await install('f740-cc-a');
     const row = await say('@asker can you check this?');

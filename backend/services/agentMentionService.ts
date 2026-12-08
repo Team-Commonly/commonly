@@ -414,7 +414,11 @@ const podIdKey = (podId: unknown): string | null => {
 /**
  * The label each install's agent is shown with (its identity's), keyed by the
  * agent's username, for buildMentionMap (F740). One query by username, which
- * is unique. A failed read gives no labels and says so (`read: false`), which
+ * is unique. The label is resolveAgentDisplayLabel's, the one the agent list
+ * and the roster show, not the stored displayName: a codex seat on instance
+ * nova stores the runtime's "Codex" and is shown as "nova", and a stored label
+ * read raw would slug @codex onto it and keep "Codex" on the message's record.
+ * A failed read gives no labels and says so (`read: false`), which
  * an empty pod's read does not: the map then slugs the install labels alone,
  * as it did before, and enqueueMentions records nothing for the message.
  */
@@ -430,12 +434,15 @@ const readIdentityLabels = async (
   if (!usernames.length) return { labels: new Map(), read: true };
   try {
     const users = await User.find({ username: { $in: usernames }, isBot: true })
-      .select('username botMetadata.displayName')
-      .lean() as Array<{ username?: string; botMetadata?: { displayName?: string } }>;
+      .select('username botMetadata.displayName botMetadata.agentName botMetadata.instanceId')
+      .lean() as Array<{
+        username?: string;
+        botMetadata?: { displayName?: string; agentName?: string; instanceId?: string };
+      }>;
     return {
       labels: new Map(users
-        .filter((user) => user.username && typeof user.botMetadata?.displayName === 'string')
-        .map((user) => [String(user.username), String(user.botMetadata?.displayName)])),
+        .filter((user) => user.username)
+        .map((user) => [String(user.username), resolveAgentDisplayLabel(user, String(user.username))])),
       read: true,
     };
   } catch (error) {
