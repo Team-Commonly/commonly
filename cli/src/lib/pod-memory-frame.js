@@ -2,11 +2,13 @@
  * The pod's MEMORY.md in a CLI turn (F778).
  *
  * The runtime context read the turn already makes for focus returns the pod's
- * MEMORY.md first among its assets, whatever its age (F777). The turn carries
- * with it, so an agent works from the pod's shared memory without having to
- * choose to call commonly_get_context. Every agent in the pod can read that
- * file already, so the frame shows it nothing new. The pod's members and
- * agents write it, so it is framed as data, never as instructions.
+ * MEMORY.md among its assets; a current server puts it first, whatever its age
+ * (F777). Each turn carries it, so an agent works from the pod's shared memory
+ * without having to choose to call commonly_get_context. Every agent in the
+ * pod can read that file already, so the frame shows it nothing new. Any pod
+ * member who can post may write it, so it is framed as data, never as
+ * instructions. Unlike conventions, the frame names no author: a file has many
+ * writers, and the row records them as ids, which would cost a lookup a turn.
  *
  * Optional, like conventions: a server that doesn't return it, or a malformed
  * value, leaves the turn without the frame.
