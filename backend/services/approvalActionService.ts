@@ -146,12 +146,15 @@ export const buildOwnerCardPayload = (
     toolCall?: ApprovalToolCall & { summary?: Record<string, unknown> };
   };
   if (row.actionType === 'tool_call' && String(row.ownerUserId) === String(callerUserId) && row.toolCall) {
-    const summary = prWriteApprovalSummary(row.toolCall.tool, row.toolCall.canonicalArgs);
+    // F658: who the agent acted for is a person id, recorded only; no read
+    // path sends it, the owner's own card included.
+    const { onBehalfOfUserId: _recordedOnly, ...shown } = row.toolCall;
+    const summary = prWriteApprovalSummary(shown.tool, shown.canonicalArgs);
     if (summary) {
-      const { canonicalArgs: _withheld, ...envelope } = row.toolCall;
+      const { canonicalArgs: _withheld, ...envelope } = shown;
       payload.toolCall = { ...envelope, summary };
     } else {
-      payload.toolCall = row.toolCall;
+      payload.toolCall = shown;
     }
   }
   return payload;

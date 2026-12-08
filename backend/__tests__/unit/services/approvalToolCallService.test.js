@@ -94,6 +94,18 @@ test('renders canonical args to the owner and to nobody else', () => {
   expect(service.buildOwnerCardPayload(pending, OTHER).toolCall).toEqual({ tool: toolCall.tool });
 });
 
+// F658: the person the agent acted for is recorded only; no card sends it,
+// the owner's own card included.
+test('neither card sends the asker the envelope carries', () => {
+  const pending = row({ toolCall: { ...toolCall, onBehalfOfUserId: OTHER } });
+  expect(JSON.stringify(service.buildCardPayload(pending))).not.toContain(OTHER);
+  const owners = service.buildOwnerCardPayload(pending, OWNER).toolCall;
+  expect(owners.canonicalArgs).toEqual(toolCall.canonicalArgs);
+  expect(owners).not.toHaveProperty('onBehalfOfUserId');
+  // The stored envelope keeps it for the rows the decision writes.
+  expect(pending.toolCall.onBehalfOfUserId).toBe(OTHER);
+});
+
 test('a legacy tool-call row never exposes stored vendor result or error on its card', () => {
   const completed = row({
     status: 'resolved', toolCallEnding: 'failed', toolCallCode: 'upstream_tool_error',

@@ -652,7 +652,11 @@ do, and every hosted write still parks for that owner, whoever asked
   envelope (`ApprovalAction.toolCall.onBehalfOfUserId`) carries it, so the rows
   the decision writes name the person too: the approved run, a decline, an
   expiry. On pods with the record on, the agent's actor on the call's lines
-  carries `actor.onBehalfOf {id, role: 'requester'}` (ADR-033).
+  carries `actor.onBehalfOf {id, role: 'requester'}` (ADR-033). One card
+  serves a call that is already waiting: if a second person asks for the same
+  call (same grant, tool and arguments) while the first person's card is
+  open, the second park reuses that card. Its own `pending_approval` row names
+  the second person, but the approved run and its record lines name the first.
 
 A run that no person started (a heartbeat, a schedule, another agent) stores
 NULL, and so does every older row. **External runtimes store NULL too**: a
@@ -660,10 +664,22 @@ call from an agent running outside Commonly carries no trigger the server
 knows. Tying their calls to the event that woke them is a protocol change,
 tracked as F756.
 
-It is a person id, and no read path sends it: the grant trail route
+It is a person id, and no read path sends it. The grant trail route
 (`GET /api/grants/:grantId/calls`) builds each line field by field and leaves
-it out. The owner-scoped read of a parked card returns the envelope, so the
-connection owner deciding a call can see who asked.
+it out. The owner-scoped read of a parked card returns the envelope without
+it (`buildOwnerCardPayload`).
+
+The asker rule checks that the author is a person and the message is in this
+pod. It does not check that the author is still a member. That matches the
+message columns, and nothing here lets the asker decide a call. A writer that
+takes the asker from a less trusted event source (F756, for agents running
+outside Commonly) has to prove that the event really woke the run.
+
+**Numbering.** `0038` was picked above three open lanes holding `0035`, `0036`
+and `0037`. The runner matches history to the sorted file list by position,
+the rule the `0034` section states. So once any instance has run `0038`, a
+lower-numbered file merged after it refuses to boot. Either those lanes merge
+first, or whichever lane merges after `0038` renumbers above it.
 
 **Rollback across 0038.** An image without this file fails boot on the extra
 `schema_migrations` row, as with 0030. Before rolling back, run against its
