@@ -81,7 +81,11 @@ const podDeletion = require('../../services/podDeletionService');
 
 const claimTiming = { ...podDeletion.deleteClaimTiming };
 // A delete claim's renewal: it asks for a claim still in force and moves the stamp.
-const isRenewal = (args) => Boolean(args[0]?.deletingAt?.$gt && args[1]?.$set?.deletingAt);
+// A delete claim's renewal, told by its shape (the claim's own id in the
+// filter, only the time in the update), not by the live-claim predicate a
+// renewal's filter carries: that predicate is what some tests here pin.
+const isRenewal = (args) => Boolean(args[0]?.deleteClaimId && args[1]?.$set?.deletingAt
+  && Object.keys(args[1]).length === 1 && Object.keys(args[1].$set).length === 1);
 
 describe('handing an agent or a pod to another person (F659)', () => {
   let app;
@@ -784,6 +788,135 @@ describe('handing an agent or a pod to another person (F659)', () => {
       const bens = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(ben))
         .send({ instanceId: seat.instanceId, config: { environment: { model: 'sonnet' } } });
       expect(bens.status).toBe(200);
+    });
+
+    test('a settings save read before its installer uninstalled and reinstalled the agent never lands on the new row', async () => {
+      const { ana, seat, podA } = await scene();
+      const before = await AgentInstallation.findOne({ podId: podA._id, agentName: seat.name }).lean();
+      const { save } = AgentInstallation.prototype;
+      let reinstalled = false;
+      // Ana's save has read the row and rebuilt its config. Before it writes,
+      // Ana uninstalls the agent from pod A and installs it again.
+      const spy = jest.spyOn(AgentInstallation.prototype, 'save').mockImplementation(async function reinstallFirst(...args) {
+        if (!reinstalled && String(this.podId) === String(podA._id)) {
+          reinstalled = true;
+          spy.mockRestore();
+          await AgentInstallation.uninstall(seat.name, podA._id, seat.instanceId);
+          await AgentInstallation.install(seat.name, podA._id, {
+            version: '1.0.0', installedBy: ana._id, instanceId: seat.instanceId,
+            config: { runtime: { runtimeType: 'wrapper', adapter: 'codex' } },
+          });
+        }
+        return save.apply(this, args);
+      });
+      let res;
+      try {
+        res = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(ana))
+          .send({ instanceId: seat.instanceId, config: { environment: { model: 'sonnet' } } });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(reinstalled).toBe(true);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('installation_changed');
+      const row = await AgentInstallation.findOne({ podId: podA._id, agentName: seat.name }).lean();
+      // The reinstall's row, untouched by the save read before it.
+      expect(row.installGeneration).toBe((before.installGeneration || 0) + 2);
+      expect(row.config.runtime.adapter).toBe('codex');
+      expect(row.config.environment).toBeUndefined();
+    });
+
+    test('a profile edit by the last owner that resumes after a handover doesn\'t overwrite the new owner\'s', async () => {
+      const { ana, ben, seat, podA, podB } = await scene();
+      // eslint-disable-next-line global-require
+      const AgentProfile = require('../../models/AgentProfile');
+      // eslint-disable-next-line global-require
+      const agentId = require('../../routes/registry/helpers').buildAgentProfileId(seat.name, seat.instanceId);
+      await AgentProfile.create([podA, podB].map((pod) => ({
+        agentId, agentName: seat.name, instanceId: seat.instanceId, podId: pod._id, name: 'Scout',
+        purpose: 'helps', instructions: 'from before', createdBy: ana._id,
+      })));
+      const offered = await offerTo(ana, seat, ben);
+      const { save } = AgentInstallation.prototype;
+      let bens;
+      let accepted;
+      // Ana's edit has saved its rows; before it writes the profiles, Ben
+      // accepts and saves his own instructions.
+      const spy = jest.spyOn(AgentInstallation.prototype, 'save').mockImplementation(async function handOverAfter(...args) {
+        const out = await save.apply(this, args);
+        if (!accepted && String(this.podId) === String(podB._id)) {
+          spy.mockRestore();
+          accepted = await post(ben, `/${offered.id}/accept`);
+          bens = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(ben))
+            .send({ instanceId: seat.instanceId, instructions: 'from ben' });
+        }
+        return out;
+      });
+      let res;
+      try {
+        res = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(ana))
+          .send({ instanceId: seat.instanceId, instructions: 'from ana' });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(accepted.status).toBe(200);
+      expect(bens.status).toBe(200);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('installation_changed');
+      const profiles = await AgentProfile.find({ agentId }).lean();
+      expect(profiles.map((profile) => profile.instructions)).toEqual(['from ben', 'from ben']);
+      // An ordinary edit still lands.
+      const again = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(ben))
+        .send({ instanceId: seat.instanceId, instructions: 'ben again' });
+      expect(again.status).toBe(200);
+      expect((await AgentProfile.find({ agentId }).lean()).map((profile) => profile.instructions)).toEqual(['ben again', 'ben again']);
+    });
+
+    test.each([
+      ['Ben saves his own instructions first', true],
+      ['Ben saves nothing', false],
+    ])('a profile edit by the last owner that passed every check before the handover writes nothing after it (%s)', async (_how, bensSave) => {
+      const { ana, ben, seat, podA, podB } = await scene();
+      // eslint-disable-next-line global-require
+      const AgentProfile = require('../../models/AgentProfile');
+      // eslint-disable-next-line global-require
+      const agentId = require('../../routes/registry/helpers').buildAgentProfileId(seat.name, seat.instanceId);
+      await AgentProfile.create([podA, podB].map((pod) => ({
+        agentId, agentName: seat.name, instanceId: seat.instanceId, podId: pod._id, name: 'Scout',
+        purpose: 'helps', instructions: 'from before', createdBy: ana._id,
+      })));
+      const offered = await offerTo(ana, seat, ben);
+      const realCount = AgentInstallation.countDocuments;
+      let accepted;
+      let bens;
+      // Ana's request has passed the check that its rows are as it saved them;
+      // the whole handover, and Ben's edit, land before its profile write.
+      const spy = jest.spyOn(AgentInstallation, 'countDocuments').mockImplementation(async function handOverAfter(...args) {
+        const out = await realCount.apply(AgentInstallation, args);
+        if (!accepted && args[0]?.$or) {
+          spy.mockRestore();
+          accepted = await post(ben, `/${offered.id}/accept`);
+          if (bensSave) {
+            bens = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(ben))
+              .send({ instanceId: seat.instanceId, instructions: 'from ben' });
+          }
+        }
+        return out;
+      });
+      let res;
+      try {
+        res = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(ana))
+          .send({ instanceId: seat.instanceId, instructions: 'from ana' });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(accepted.status).toBe(200);
+      if (bensSave) expect(bens.status).toBe(200);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('installation_changed');
+      const expected = bensSave ? 'from ben' : 'from before';
+      expect((await AgentProfile.find({ agentId }).lean()).map((profile) => profile.instructions))
+        .toEqual([expected, expected]);
     });
 
     test('a settings save read before the endpoint is cleared and written after it is refused by the fence alone', async () => {
@@ -2827,31 +2960,66 @@ describe('handing an agent or a pod to another person (F659)', () => {
       const { ana, ben, seat, podA } = await scene();
       const peer = await agent(ana, 'codex');
       await install(peer, podA, ana);
+      const third = await agent(ana, 'gemini');
+      await install(third, podA, ana);
       const due = await offerTo(ana, seat, ben);
+      const alsoDue = await offerTo(ana, third, ben);
       const unshown = await offerTo(ana, peer, ben);
-      await setTransfer(due.id, 'expires_at', new Date(Date.now() - 1000));
+      // The one whose expiry fails is the first the sweep reaches.
+      await setTransfer(due.id, 'expires_at', new Date(Date.now() - 2000));
+      await setTransfer(alsoDue.id, 'expires_at', new Date(Date.now() - 1000));
       await AttentionItem.deleteMany({ 'source.id': String(unshown.id) });
       await setTransfer(unshown.id, 'notice_shown_at', null);
       await setTransfer(unshown.id, 'created_at', new Date(Date.now() - ownershipTransferService.NOTICE_GRACE_MS - 1000));
       const realTransition = transferRepo.transition;
       const ends = jest.spyOn(transferRepo, 'transition').mockImplementation((id, from, to, ...rest) => (
-        to === 'expired' ? Promise.reject(new Error('store down')) : realTransition(id, from, to, ...rest)));
+        to === 'expired' && String(id) === String(due.id)
+          ? Promise.reject(new Error('store down')) : realTransition(id, from, to, ...rest)));
       jest.spyOn(console, 'error').mockImplementation(() => {});
       let expired;
+      let tried;
       try {
         expired = await ownershipTransferService.expireTransfers();
+        tried = ends.mock.calls.filter(([, , to]) => to === 'expired').map(([id]) => String(id));
       } finally {
         ends.mockRestore();
         console.error.mockRestore();
       }
-      // Nothing ended, and the count says so.
-      expect(expired).toBe(0);
+      // Only the second ended, in the same sweep, and the count says so.
+      expect(tried).toEqual([String(due.id), String(alsoDue.id)]);
+      expect(expired).toBe(1);
       expect(await transferStatus(due.id)).toBe('pending');
+      expect(await transferStatus(alsoDue.id)).toBe('expired');
       // The unshown offer was still shown.
       expect((await transferRepo.findById(unshown.id)).noticeShownAt).toBeInstanceOf(Date);
-      // The next pass ends the due one.
+      // The next pass ends the one that failed.
       expect(await ownershipTransferService.expireTransfers()).toBe(1);
       expect(await transferStatus(due.id)).toBe('expired');
+    });
+
+    test('an unshown offer past its date whose expiry fails is never shown', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      await AttentionItem.deleteMany({ 'source.id': String(offered.id) });
+      await setTransfer(offered.id, 'notice_shown_at', null);
+      await setTransfer(offered.id, 'created_at', new Date(Date.now() - ownershipTransferService.NOTICE_GRACE_MS - 1000));
+      await setTransfer(offered.id, 'expires_at', new Date(Date.now() - 1000));
+      const realTransition = transferRepo.transition;
+      const ends = jest.spyOn(transferRepo, 'transition').mockImplementation((id, from, to, ...rest) => (
+        to === 'expired' ? Promise.reject(new Error('store down')) : realTransition(id, from, to, ...rest)));
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        expect(await ownershipTransferService.expireTransfers()).toBe(0);
+      } finally {
+        ends.mockRestore();
+        console.error.mockRestore();
+      }
+      // Still pending, and Ben has no card he could only be refused on.
+      expect(await transferStatus(offered.id)).toBe('pending');
+      expect((await transferRepo.findById(offered.id)).noticeShownAt).toBeNull();
+      expect(await AttentionItem.countDocuments({ 'source.id': String(offered.id) })).toBe(0);
+      expect(await ownershipTransferService.expireTransfers()).toBe(1);
+      expect(await transferStatus(offered.id)).toBe('expired');
     });
 
     test('a row written after its offer ended is closed at once', async () => {
@@ -3267,17 +3435,33 @@ describe('handing an agent or a pod to another person (F659)', () => {
       Object.assign(podDeletion.deleteClaimTiming, { holdMs: 300, renewMs: 30 });
       let renewalsWork = false;
       const realUpdateOne = Pod.updateOne;
+      // What each renewal made once they work again.
+      const recovered = [];
+      let reachRecovered;
+      const recoveredReached = new Promise((resolve) => { reachRecovered = resolve; });
       const renewals = jest.spyOn(Pod, 'updateOne').mockImplementation(function failRenewal(...args) {
         if (!renewalsWork && isRenewal(args)) {
           return Promise.reject(new Error('renewal write failed'));
         }
-        return realUpdateOne.apply(Pod, args);
+        const out = realUpdateOne.apply(Pod, args);
+        if (renewalsWork && isRenewal(args)) {
+          return Promise.resolve(out).then((result) => {
+            recovered.push(result);
+            reachRecovered();
+            return result;
+          });
+        }
+        return out;
       });
       let accepted;
       const stall = async () => {
         await new Promise((resolve) => { setTimeout(resolve, 400); });
         accepted = await post(ben, `/${offerId}/accept`);
-        if (recover) renewalsWork = true;
+        if (recover) {
+          renewalsWork = true;
+          // The cascade goes on only once a renewal has reached Mongo since.
+          await recoveredReached;
+        }
       };
       // eslint-disable-next-line global-require
       const Message = require('../../models/Message');
@@ -3301,7 +3485,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
         renewals.mockRestore();
         console.warn.mockRestore();
       }
-      return { res, accepted };
+      return { res, accepted, recovered };
     };
 
     /** Ana's pod with Ben in it, one message, and Ana's offer of it to Ben. */
@@ -3447,6 +3631,33 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(await Pod.exists({ _id: pod._id })).toBeNull();
     });
 
+    test('an Accept whose move missed on a delete stamp that went before it read the pod again moves the pod', async () => {
+      const { ben, pod, offerId } = await offeredPod();
+      // A delete that stopped left its stamp, past its hold.
+      await Pod.updateOne({ _id: pod._id }, { $set: { deletingAt: new Date(Date.now() - 11 * 60 * 1000), deleteClaimId: 'stalled' } });
+      const realUpdateOne = Pod.updateOne;
+      let letGo = false;
+      // The move misses on the stamp; that delete lets go before the Accept reads why.
+      const moves = jest.spyOn(Pod, 'updateOne').mockImplementation(async function letGoAfterMiss(...args) {
+        const out = await realUpdateOne.apply(Pod, args);
+        if (!letGo && args[0]?.deletingAt === null && args[1]?.$set?.createdBy) {
+          letGo = true;
+          await realUpdateOne.call(Pod, { _id: pod._id }, { $unset: { deletingAt: 1, deleteClaimId: 1 } });
+        }
+        return out;
+      });
+      let accepted;
+      try {
+        accepted = await post(ben, `/${offerId}/accept`);
+      } finally {
+        moves.mockRestore();
+      }
+      expect(letGo).toBe(true);
+      expect(accepted.status).toBe(200);
+      expect(await transferStatus(offerId)).toBe('accepted');
+      expect(String((await Pod.findById(pod._id).lean()).createdBy)).toBe(String(ben._id));
+    });
+
     test('a creator\'s delete whose claim runs out mid-cascade still keeps the pod from moving, and stops before its next write', async () => {
       const {
         ana, ben, pod, offerId, messages,
@@ -3507,8 +3718,11 @@ describe('handing an agent or a pod to another person (F659)', () => {
         } = await offeredPod(); // eslint-disable-line no-await-in-loop
 
         // eslint-disable-next-line no-await-in-loop
-        const { res, accepted } = await deleteThatStalls(headersFor(ana), pod, ben, offerId, { recover: true });
+        const { res, accepted, recovered } = await deleteThatStalls(headersFor(ana), pod, ben, offerId, { recover: true });
 
+        // A renewal ran once they worked again, and matched nothing.
+        expect(recovered.length).toBeGreaterThan(0);
+        expect(recovered[0].matchedCount).toBe(0);
         expect(accepted.status).toBe(409);
         // The claim stayed out, so the cascade stopped at its next check.
         expect(res.status).toBe(409);

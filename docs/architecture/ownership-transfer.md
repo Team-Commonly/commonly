@@ -35,7 +35,11 @@ the others:
   writes the same row again and records it. An offer whose row can't be
   written, nor its absence confirmed, stays pending; each try is recorded
   (`notice_attempted_at`), and the offers tried longest ago (or never) come
-  first, so those never keep the rest from being shown;
+  first, so those never keep the rest from being shown. Recording the try is
+  itself best effort: an offer whose record of the try fails keeps its place,
+  so 100 offers whose record, row and look all keep failing can still be
+  taken ahead of later ones. An offer past its date is never shown here, even
+  when its expiry failed this pass: it stays pending for the next pass to end;
 - carries on an accept that stopped partway (below), the ones tried longest
   ago first, so a few that keep failing never hold back the rest;
 - closes the Activity row of an offer that has ended, when closing it failed
@@ -67,8 +71,11 @@ of handovers (`GET /api/ownership-transfers`, as `outgoing`), where Take it
 back still works through the API. An
 instance admin can also end any pending offer, including one an owner started,
 for example one aimed at the wrong person. Every start, accept, decline, cancel
-and expiry tries to write an `ownership.transfer.*` audit row holding ids and
-counts only. The write is best effort: one that fails is logged, and the step
+and expiry tries to write an `ownership.transfer.*` audit row. Its detail
+holds the offer's `kind`, who started it (`starter`), the ids of the people,
+agent and pod, and, as the step has them, a refusal `reason`, counts and
+true-or-false results (for example `bindingReleased`); no names or content.
+The write is best effort: one that fails is logged, and the step
 it records still stands, so the audit trail can miss a row.
 
 If the Needs-you row can't be written after the record is created, the record
@@ -86,8 +93,11 @@ failed doesn't stay actionable. The row stays on Activity while the offer stands
 if the recipient has since left the pod it was shown in; Accept says why if
 that now refuses it. It also stays when that pod is deleted: a pod's delete
 leaves every handover row (an agent's offer is shown in one of its pods but
-doesn't need it), and ends that pod's own pending offer (audit reason
-`pod_deleted`), closing its row.
+doesn't need it), and tries to end that pod's own pending offer (audit reason
+`pod_deleted`) and close its row. Both are best effort: a failure is logged and
+the delete still succeeds. An offer that stays open is refused at Accept (the
+pod is gone) and ends at its date; a row whose close failed is closed by the
+hourly job once the offer has ended.
 
 Only a person's own session can use these routes. `auth` lets an agent through
 when it holds a user token (`req.botCaller`), and agents create pods and
@@ -110,8 +120,10 @@ anything, and is passed over when a deleted person's pods are offered.
 
 Gone means the account is deleted, or its deletion is final: the request's
 own marker (`accountDeletionRequestedAt`) and the cleanup receipt
-(`AccountDeletion`) both, the same rule the key routes read below. The marker
-alone isn't enough, because a deletion whose billing step fails takes it back
+(`AccountDeletion`) both (`personGone`). The key routes below read a close
+rule (`goneInstallers`): no User row, or a receipt, without reading the
+marker, since a receipt is written only once a deletion can't be called off.
+The marker alone isn't enough, because a deletion whose billing step fails takes it back
 with the account intact; while only the marker is set, an admin can start an
 offer only for an owner in none of the agent's pods (or a creator no longer in
 the pod). While the marker is set, `auth` refuses the owner's own requests
@@ -216,7 +228,23 @@ offer.
      undo writes (the take-back after a refused key check, and putting a
      resumed row back) land only on a row still as that request left it
      (installer, fence and install generation), so a handover or a reinstall
-     since stands.
+     since stands. The save itself matches the install generation it read
+     too, so an uninstall and reinstall since, even by the same installer,
+     answers 409 `installation_changed` rather than landing on the new row.
+     The agent's profiles (instructions, persona, policies) are another
+     collection, which the save's filter doesn't reach. The route reads each
+     profile's write time (`updatedAt`) before its installer check, and
+     writes a profile only while that time is unchanged, matching the exact
+     value read (or the one its own earlier write left), so replicas' clocks
+     don't matter. Step 5 moves every profile's time once it has rewritten
+     who installed the rows. So a request by the old owner that passed the
+     installer check before that rewrite writes no profile after it, whether
+     or not the new owner has saved since, and one that reads after it fails
+     the installer check. A request that finds a profile changed stops there
+     and answers 409 `installation_changed`; the profiles it wrote before
+     that stay, having been written while their time still held. Before any
+     profile, the route also checks that every row it saved still has the
+     installer, fence and generation it saved.
    - The agent's DMs. Every DM row loses the old owner's endpoint and keys too.
      The rooms the recipient is in carry on: they hold the recipient's own
      conversation. Every other DM ends: the old owner's room, anyone else's,
@@ -253,13 +281,17 @@ offer.
 5. The old owner's rows that are still installed get `installedBy` set to the
    new owner: the pod rows, and the DMs that carry on (a hosted room names the
    agent's owner). A hosted agent's turns and caps then count against the new
-   owner. The rewrite is a compare-and-set on who installed each row, so a
-   late run never hands back a row that changed since it read them. The same
-   write clears the runtime endpoint and keys again (step 3's list): until it
+   owner. The rewrite matches a row only while it still names the old owner as
+   its installer, isn't uninstalled, and carries no later run's fence, so a
+   late run never hands back a row that another owner or handover has taken
+   since. It checks those fields, not the whole row. The same write clears the runtime endpoint and keys again (step 3's list): until it
    lands, the old owner is still the installer and can save settings, so
    anything there can only be theirs. That also covers a rerun, which skips
    step 3. A row the new owner has edited since no longer names the old owner,
-   so it's left as it is.
+   so it's left as it is. Then, on every run, every profile of the agent gets
+   a new write time (the database's clock, never below the stored time), so a
+   settings request that read the profiles before the rewrite writes none
+   after it (step 3's profile note).
 6. The keys the old owner made during the handover end, on every run that
    still holds the record. Until step 5, the old owner still passes the key
    routes' installer check, so they can make a key after the revoke in step 3.
@@ -288,7 +320,11 @@ offer.
    rotation whose look after that write can't be answered ends both: the
    caller asked for the old token to end, and keeping it alive on a check that
    didn't answer would keep a key they meant to retire. The request fails, and
-   a retry mints a fresh token. A scope rewrite whose token is revoked before
+   a retry mints a fresh token. One exception: when the first of those looks
+   (whether the agent now runs in process) itself fails, the request fails
+   before that clean-up and the new token stays stored. Its plaintext was
+   never returned, so nobody holds it, but a retry without `force` finds a
+   token stored and mints none; a forced rotation replaces it. A scope rewrite whose token is revoked before
    it reads the row answers `409 token_changed` too, and a retry mints. Scope rewrites
    run one at a time per token: each leaves a marker
    (`User.apiTokenScopesPending`, hidden) naming its revision, its token and
@@ -346,9 +382,20 @@ and only while the pod carries this run's generation (`Pod.ownershipFence`,
 stamped first, as for an agent). The Postgres mirror follows
 (`mirrorPodOwnerChanged`) in the same order: it writes `pods.owner_generation`
 with the creator and never overwrites a later one, so a slow write from an
-earlier handover can't put back a creator a later handover wrote. The old owner
-stays a member and can leave. A pod already the recipient's (a rerun) only
-mirrors.
+earlier handover can't put back a creator a later handover wrote. The mirror
+repair job writes a creator it repairs with the pod's Mongo fence as its
+generation (never lowering the row's), so a slow write from an earlier
+handover can't replace a repaired creator either; and before it puts back a
+member row the mirror lacks, it reads Mongo's members again, so a member who
+left since its snapshot (the agents a handover takes out of DMs included) isn't
+put back. The old owner stays a member and can leave. A pod already the
+recipient's (a rerun) only mirrors. When the move misses and the read after it
+finds the reason gone (a delete's stamp that went as that delete let go, with
+the pod still the old owner's and the recipient still in it), the move is
+tried again, up to 3 times; past that the run lets go and answers `409
+pod_busy` (a pod's run answers this wherever an agent's answers
+`agent_busy`), and the record stays accepting for the next Accept or the
+hourly job.
 
 Three pod writes that depend on who the creator is meet a handover this way:
 
@@ -363,7 +410,9 @@ Three pod writes that depend on who the creator is meet a handover this way:
   is live. A handover that landed first makes the claim
   fail with 409 `pod_changed`, and nothing is deleted; a second delete while
   a claim is live answers 409 `pod_being_deleted` and leaves that claim as it
-  is. The delete renews its claim every 75 seconds while its cascade runs, so
+  is. A claim that missed on another delete's claim that let go before the
+  read after the miss (the creator unchanged) is tried again, up to 3 times,
+  and answers `pod_being_deleted` past that, never `pod_changed`. The delete renews its claim every 75 seconds while its cascade runs, so
   a slow cascade keeps it. A claim not renewed for 10 minutes is from a delete
   that stopped or stalled, and another delete can take it over.
   - **The pod can't move while any delete's stamp is on it.** The accept
@@ -379,7 +428,7 @@ Three pod writes that depend on who the creator is meet a handover this way:
     refused at Accept. So no write of a pod delete (`DELETE /api/pods/:id`)
     ever lands on a pod after it changed hands. The cascades that account
     deletion and the synthetic-account purge run don't stamp: the first
-    removes only pods no one else is in, and the second only synthetic
+    removes only pods no other person is in, and the second only synthetic
     accounts' pods.
   - **Before its first write, before each pass and on its last write, the
     cascade checks two things:** the pod's creator is still the one the delete
@@ -390,6 +439,10 @@ Three pod writes that depend on who the creator is meet a handover this way:
     pod is now: 409 `pod_changed` when it has a new creator, 200 when another
     delete has since removed it, and otherwise 409 `pod_delete_interrupted`
     (its renewals kept failing), which a second delete finishes.
+  - **The pod's Postgres row goes in a transaction** that commits only once
+    Mongo's guarded delete has removed the pod, and rolls back when that
+    delete is refused. So a delete stopped at its last write keeps the mirror
+    row and its members with the pod that stays.
   - **What a stopped delete had already done stays done:** the pod's agent
     installs uninstalled and their tokens revoked, the agents' hosted-pod and
     DM rows retired, its child pods unlinked, and the rows its passes so far
@@ -426,6 +479,10 @@ a member of a pod that isn't a DM (the membership pull failed or hasn't run);
 a later round offers once it has. The pass gets 30 seconds a round, for all
 the round's receipts together, and the receipts it doesn't reach are offered
 on a later round. The membership check and the offers share that deadline.
+The offers go in their own order, least recently tried first, and each
+receipt is stamped as its offers start (`AccountDeletion.podOffersTriedAt`),
+so an offer that keeps using the whole 30 seconds never holds back the
+receipts after it for more than a round.
 Running out stops the round's wait, not the work: an offer still under way can
 be made after the round moved on, and the next round leaves that open offer
 alone. A failure (the membership check, or one pod's offer) is logged and
@@ -484,6 +541,12 @@ still its own, and lifts the hold when it ends.
   token they read or stored, so neither ends a key the new owner made after
   it. Hosted provision and deprovision check who installed the agent once,
   before they act.
+- A profile edit by the old owner can still land between the installer
+  rewrite (step 5) and the profile times moving just after it, or while a
+  run that stopped between those two writes waits for its rerun. It never
+  overwrites anything the new owner saved, since any write by them moves the
+  time too, but the new owner may see the instructions change once in that
+  window.
 - Rows the old owner adds while a run of the accept is going (installing the
   agent in a new pod, or a hosted room opening) aren't handed over by that
   run: it reads the rows once. A later run reads them again and hands over

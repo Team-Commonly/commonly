@@ -364,7 +364,9 @@ async function runLocked(
       // A Mongo pod without an owner cannot fill a NOT NULL column: skip it.
       { field: 'created_by', want: (mp) => (mp.createdBy ? String(mp.createdBy) : null) },
     ];
-    const podFieldSelect = '_id name description type createdBy';
+    // The handover fence comes with the creator, in the same read, so a
+    // repaired creator carries the generation it was written under.
+    const podFieldSelect = '_id name description type createdBy ownershipFence';
     for (const pp of pgPods) {
       const podId = String(pp.id);
       const mp = mongoPodById.get(podId);
@@ -394,11 +396,22 @@ async function runLocked(
           }
           // A creator is written only over the handover generation this run
           // read: a handover mirrored since (whatever creator it set) stands.
+          // It takes Mongo's generation with it (never lowering the row's), so
+          // a slower write from an earlier handover can't replace it after.
           const sameOwnerWrite = field === 'created_by';
+          const fence = (fresh as { ownershipFence?: unknown } | null)?.ownershipFence;
+          const generation = Number.isSafeInteger(Number(fence)) && fence !== null && fence !== undefined
+            ? Number(fence) : null;
           const res = await pool.query(
-            `UPDATE pods SET ${field} = $1, updated_at = CURRENT_TIMESTAMP
-              WHERE id = $2 AND ${field} IS NOT DISTINCT FROM $3${sameOwnerWrite ? ' AND owner_generation IS NOT DISTINCT FROM $4' : ''}`,
-            sameOwnerWrite ? [now, podId, before ?? null, pp.owner_generation ?? null] : [now, podId, before ?? null],
+            sameOwnerWrite
+              ? `UPDATE pods SET created_by = $1, owner_generation = GREATEST(owner_generation, $5::bigint),
+                  updated_at = CURRENT_TIMESTAMP
+                 WHERE id = $2 AND created_by IS NOT DISTINCT FROM $3 AND owner_generation IS NOT DISTINCT FROM $4`
+              : `UPDATE pods SET ${field} = $1, updated_at = CURRENT_TIMESTAMP
+                 WHERE id = $2 AND ${field} IS NOT DISTINCT FROM $3`,
+            sameOwnerWrite
+              ? [now, podId, before ?? null, pp.owner_generation ?? null, generation]
+              : [now, podId, before ?? null],
           );
           if (!res.rowCount) throw new Error('row changed during the run; left for the next run');
           repaired.push(`pods:${podId}:${field}`);
@@ -427,6 +440,10 @@ async function runLocked(
       const podId = String(pp.id);
       const mp = mongoPodById.get(podId);
       if (!mp) continue;
+      // Mongo's members now, read once per pod when an insert is due: one who
+      // left since the snapshot (a leave, or a handover taking an agent out)
+      // had its mirror row removed first, and putting it back would undo that.
+      let present: Set<string> | null | undefined;
       for (const member of mp.members || []) {
         const userId = String(member);
         if (pgMemberSet.has(`${podId}:${userId}`)) continue;
@@ -435,6 +452,14 @@ async function runLocked(
         repairLine(`pod_members pod=${podId} user=${userId} field=row before=absent after=present`);
         if (!applied) continue;
         try {
+          if (present === undefined) {
+            const now = await MongoPod.findById(podId).select('members').lean() as { members?: unknown[] } | null;
+            present = now ? new Set((now.members || []).map((one) => String(one))) : null;
+          }
+          if (!present?.has(userId)) {
+            skippedChanged(`pod_members pod=${podId} user=${userId} add`);
+            continue;
+          }
           await PGPod.addMember(podId, userId);
           repaired.push(`pod_members:${podId}:${userId}:missing`);
         } catch (error) {

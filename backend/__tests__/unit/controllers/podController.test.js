@@ -275,6 +275,54 @@ describe('podController', () => {
     expect(User.findById).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['an admin\'s', { id: 'global-admin', role: 'admin' }],
+    ['the creator\'s', { id: 'creator', role: 'user' }],
+  ])('%s delete whose claim missed on another delete\'s claim that let go before the read claims again', async (_who, user) => {
+    const pod = { _id: 'p1', createdBy: 'creator' };
+    Pod.findById
+      .mockResolvedValueOnce(pod)
+      // The read after the miss: no claim on it now, and the same creator.
+      .mockReturnValueOnce({ select: () => ({ lean: async () => ({ _id: 'p1', createdBy: 'creator' }) }) });
+    // The first claim misses (another delete held it); the second lands.
+    Pod.findOneAndUpdate
+      .mockReturnValueOnce({ lean: jest.fn().mockResolvedValue(null) })
+      .mockReturnValueOnce({ lean: jest.fn().mockResolvedValue({ _id: 'p1' }) });
+    Pod.updateOne.mockResolvedValue({ matchedCount: 1 });
+    Pod.exists.mockResolvedValue({ _id: 'p1' });
+    Pod.deleteOne.mockResolvedValue({ deletedCount: 1 });
+    Message.deleteMany.mockResolvedValue({ deletedCount: 0 });
+    Post.deleteMany.mockResolvedValue({ deletedCount: 0 });
+    Summary.deleteMany.mockResolvedValue({ deletedCount: 0 });
+    PodAsset.deleteMany.mockResolvedValue({ deletedCount: 0 });
+    Integration.deleteMany.mockResolvedValue({ deletedCount: 0 });
+    AgentInstallation.deleteMany.mockResolvedValue({ deletedCount: 0 });
+    AgentProfile.deleteMany.mockResolvedValue({ deletedCount: 0 });
+    const req = { params: { id: 'p1' }, userId: user.id, user };
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn(), send: jest.fn() };
+
+    await podController.deletePod(req, res);
+
+    expect(Pod.findOneAndUpdate).toHaveBeenCalledTimes(2);
+    expect(res.status).not.toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({ msg: 'Pod deleted' });
+  });
+
+  it('a creator\'s delete whose claim missed on a new creator answers that the pod changed hands', async () => {
+    Pod.findById
+      .mockResolvedValueOnce({ _id: 'p1', createdBy: 'creator' })
+      .mockReturnValueOnce({ select: () => ({ lean: async () => ({ _id: 'p1', createdBy: 'someone-else' }) }) });
+    Pod.findOneAndUpdate.mockReturnValueOnce({ lean: jest.fn().mockResolvedValue(null) });
+    const req = { params: { id: 'p1' }, userId: 'creator', user: { id: 'creator', role: 'user' } };
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn(), send: jest.fn() };
+
+    await podController.deletePod(req, res);
+
+    expect(Pod.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'pod_changed' }));
+  });
+
   it('removeMember denies removal when user is not creator', async () => {
     Pod.findById.mockResolvedValue({
       createdBy: 'creator',

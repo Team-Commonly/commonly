@@ -942,6 +942,9 @@ exports.removeMember = async (req: any, res: any) => {
   }
 };
 
+/** How many times a pod delete tries its claim when the claim that refused it is gone by the read after. */
+const DELETE_CLAIM_TRIES = 3;
+
 // Delete a pod (only creator can delete)
 exports.deletePod = async (req: any, res: any) => {
   try {
@@ -972,15 +975,27 @@ exports.deletePod = async (req: any, res: any) => {
     // write once its claim is running out (renewals that kept failing), since
     // another delete can take it over then. A cascade that fails lets go, and
     // a stop answers with what the pod is now.
+    // A claim that misses is read back to say why. One whose reason is gone
+    // by the read (another delete's claim that let go in between, with the
+    // creator unchanged) is tried again, a few times, rather than reported as
+    // a handover.
     const sameCreator = isGlobalAdmin ? undefined : { createdBy: pod.createdBy };
-    const hold = await claimPodForDelete(pod._id, sameCreator || {});
-    if (!hold) {
-      const now = await Pod.findById(pod._id).select('_id +deletingAt').lean() as { deletingAt?: Date } | null;
+    let hold: Awaited<ReturnType<typeof claimPodForDelete>> = null;
+    for (let tries = 1; !hold; tries += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      hold = await claimPodForDelete(pod._id, sameCreator || {});
+      if (hold) break;
+      // eslint-disable-next-line no-await-in-loop
+      const now = await Pod.findById(pod._id).select('_id createdBy +deletingAt').lean() as
+        { createdBy?: unknown; deletingAt?: Date } | null;
       if (!now) return res.status(404).json({ msg: 'Pod not found' });
-      if (now.deletingAt && now.deletingAt > liveDeleteClaim().$gt) {
+      const claimLive = Boolean(now.deletingAt && now.deletingAt > liveDeleteClaim().$gt);
+      if (!claimLive && sameCreator && String(now.createdBy) !== String(pod.createdBy)) {
+        return res.status(409).json({ msg: 'This pod changed hands, so it wasn\'t deleted.', code: 'pod_changed' });
+      }
+      if (claimLive || tries >= DELETE_CLAIM_TRIES) {
         return res.status(409).json({ msg: 'This pod is already being deleted.', code: 'pod_being_deleted' });
       }
-      return res.status(409).json({ msg: 'This pod changed hands, so it wasn\'t deleted.', code: 'pod_changed' });
     }
     try {
       await deletePodCascade(req.params.id, { onlyWhile: sameCreator, stillHeld: hold.whileHeld });

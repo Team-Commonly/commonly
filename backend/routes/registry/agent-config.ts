@@ -57,6 +57,9 @@ const { configRunsInProcess, hostedEngineInEffect, readHostedConfig } = require(
 const { logInstallRefusal } = require('../../services/installRefusalLog');
 const { isHostedInstallation, resumeCapRefusal } = require('../../services/hostedRuntimeService');
 
+/** A profile this request was to write changed since it read it (writeProfiles). */
+class ProfileChanged extends Error {}
+
 const agentConfigRouter = express.Router();
 
 /**
@@ -127,6 +130,46 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     if (!membership && !isCreator && !isInstanceAdmin) {
       return res.status(403).json({ error: 'Access denied' });
     }
+
+    // F659: each profile's write time, read before the installer check below.
+    // This request writes a profile only while its time is still the one read
+    // here (writeProfiles). A handover moves every profile's time once it has
+    // rewritten who installed the rows, so a request that passed the check
+    // before that rewrite writes no profile after it, and one that reads after
+    // it fails the check.
+    const profileTimes = new Map<string, number>((await AgentProfile.find(
+      { agentId: buildAgentProfileId(name, normalizedInstanceId) },
+    ).select('podId updatedAt').lean() as Array<{ podId: unknown; updatedAt?: Date }>)
+      .map((profile) => [String(profile.podId), profile.updatedAt ? new Date(profile.updatedAt).getTime() : 0]));
+
+    const profileAgentId = buildAgentProfileId(name, normalizedInstanceId);
+    // Writes these pods' profiles one at a time, each only while its write
+    // time is still the one read above (or the one this request's own earlier
+    // write left), and stops at the first that changed (ProfileChanged). The
+    // profiles written before that stay: they were written while the time
+    // still held, so before any handover's rewrite reached them.
+    const writeProfiles = async (podIds: unknown[], set: Record<string, unknown>): Promise<void> => {
+      for (const id of podIds) {
+        const key = String(id);
+        const read = profileTimes.get(key);
+        if (read === undefined) {
+          // No profile when the request read: one made since is another write's.
+          // eslint-disable-next-line no-await-in-loop
+          if (await AgentProfile.exists({ agentId: profileAgentId, podId: id })) throw new ProfileChanged();
+          // eslint-disable-next-line no-continue
+          continue;
+        }
+        const stamp = Math.max(Date.now(), read + 1);
+        // eslint-disable-next-line no-await-in-loop
+        const written = await AgentProfile.updateOne(
+          { agentId: profileAgentId, podId: id, updatedAt: read ? new Date(read) : { $in: [null] } },
+          { $set: { ...set, updatedAt: new Date(stamp) } },
+          { runValidators: true, timestamps: false },
+        );
+        if (!written.matchedCount) throw new ProfileChanged();
+        profileTimes.set(key, stamp);
+      }
+    };
 
     const installation = await AgentInstallation.findOne({
       agentName: name.toLowerCase(),
@@ -588,11 +631,14 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
           // it, so a settings save read before it can't put those settings
           // back. The new installer's edits read the row after it. A save by
           // the last owner that reads the row between the two still lands,
-          // and the installer rewrite clears its settings again.
+          // and the installer rewrite clears its settings again. The install
+          // generation too: an uninstall and reinstall since (even by the
+          // same installer) is a new row, and the undo writes below match
+          // only the generation read, so a save that landed on it could
+          // never be taken back.
           targetInstallation.$where = {
             ...(targetInstallation.$where || {}),
-            installedBy: { $eq: targetInstallation.installedBy },
-            ownershipFence: targetInstallation.ownershipFence ?? { $in: [null] },
+            ...asThisWriteLeftIt(targetInstallation),
           };
           applyInstallationSettings(targetInstallation);
           if (keptPaused.has(String(targetInstallation._id))) targetInstallation.status = statusBefore;
@@ -660,11 +706,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       if (effectiveDisplayName) {
         const dmPodIds = await relabelIdentityDmRows(name.toLowerCase(), normalizedInstanceId, effectiveDisplayName);
         if (dmPodIds.length) {
-          await AgentProfile.updateMany(
-            { agentId: buildAgentProfileId(name, normalizedInstanceId), podId: { $in: dmPodIds } },
-            { $set: { name: effectiveDisplayName } },
-            { runValidators: true },
-          );
+          await writeProfiles(dmPodIds, { name: effectiveDisplayName });
         }
       }
       // A DM's row is its opener's, so the save above skipped it, and pausing an
@@ -685,11 +727,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
           dmPodIds = await setIdentityDmRowsStatus(name.toLowerCase(), normalizedInstanceId, status, userId);
         }
         if (dmPodIds.length) {
-          await AgentProfile.updateMany(
-            { agentId: buildAgentProfileId(name, normalizedInstanceId), podId: { $in: dmPodIds } },
-            { $set: { status } },
-            { runValidators: true },
-          );
+          await writeProfiles(dmPodIds, { status });
         }
       }
       // The card's sentence is the shared User's, so it follows only when this
@@ -715,29 +753,41 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         if (persona !== undefined) updates.persona = persona;
         if (normalizedToolPolicy !== null) updates.toolPolicy = normalizedToolPolicy;
         if (normalizedContextPolicy !== null) updates.contextPolicy = normalizedContextPolicy;
+        // F659: the profiles are another collection, so the save's filter
+        // doesn't reach them. Asked again just before they're written: a
+        // handover that moved a row this request saved (its installer or
+        // fence), or a reinstall since, leaves the profiles to whoever holds
+        // the rows now. Narrows the race to this read and the write after
+        // it; it doesn't close it (docs/architecture/ownership-transfer.md).
+        if (installationsToUpdate.length) {
+          const unchanged = await AgentInstallation.countDocuments({
+            $or: installationsToUpdate.map((entry: any) => ({ _id: { $eq: entry._id }, ...asThisWriteLeftIt(entry) })),
+          });
+          if (unchanged !== installationsToUpdate.length) {
+            return res.status(409).json({
+              code: 'installation_changed',
+              error: 'This agent changed hands or was reinstalled while saving. Reload and try again.',
+            });
+          }
+        }
         // A pod whose row kept its status gets the rest of the write.
         const { status: statusUpdate, ...otherUpdates } = updates;
         const statusPodIds = statusUpdate === undefined ? writablePodIds
           : writablePodIds.filter((id) => !keptPausedPodIds.has(String(id)));
-        await AgentProfile.updateMany(
-          {
-            agentId: buildAgentProfileId(name, normalizedInstanceId),
-            podId: { $in: statusPodIds },
-          },
-          { $set: updates },
-          { runValidators: true },
-        );
+        await writeProfiles(statusPodIds, updates);
         const keptPodIds = writablePodIds.filter((id) => !statusPodIds.includes(id));
         if (keptPodIds.length && Object.keys(otherUpdates).length) {
-          await AgentProfile.updateMany(
-            { agentId: buildAgentProfileId(name, normalizedInstanceId), podId: { $in: keptPodIds } },
-            { $set: otherUpdates },
-            { runValidators: true },
-          );
+          await writeProfiles(keptPodIds, otherUpdates);
         }
 
       }
     } catch (projectionError) {
+      if (projectionError instanceof ProfileChanged) {
+        return res.status(409).json({
+          code: 'installation_changed',
+          error: 'This agent changed hands or its settings changed while saving. Reload and try again.',
+        });
+      }
       if (displayName !== undefined) {
         // A retry with the same name repairs any rows saved before this error.
         // The collision resolver accepts the same User principal, and every

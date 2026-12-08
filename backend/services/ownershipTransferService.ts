@@ -122,6 +122,24 @@ const stampFence = async (
   { timestamps: false },
 )).matchedCount > 0;
 
+/**
+ * Moves the write time (`updatedAt`) of every profile of the agent, and
+ * nothing else: the server's clock, or one past the stored time if that is
+ * later, so it always changes. A profile write that matches the time it read
+ * (agent-config) then misses.
+ */
+const touchAgentProfiles = async (agentName: string, instanceId: string): Promise<void> => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const AgentProfile = require('../models/AgentProfile');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { buildAgentProfileId } = require('../routes/registry/helpers');
+  await AgentProfile.updateMany(
+    { agentId: buildAgentProfileId(agentName, instanceId) },
+    [{ $set: { updatedAt: { $max: ['$$NOW', { $add: ['$updatedAt', 1] }] } } }],
+    { timestamps: false },
+  );
+};
+
 /** A run whose fence was raised past it: it lost its record, or a retirement holds the agent. */
 const fenceLost = async (transfer: Transfer): Promise<never> => {
   if (!(await transfers.holdsAccepting(transfer.id, transfer.acceptLease))) {
@@ -851,6 +869,14 @@ const acceptAgent = async (transfer: Transfer) => {
     },
     { $set: { installedBy: to, ownershipFence: generation }, $unset: OWNER_RUNTIME_SECRETS },
   )).modifiedCount : 0;
+  // Then every profile of the agent is marked written, after the rewrite and
+  // on every run: a settings request reads the profiles' write times before
+  // it checks who installed the row (agent-config), and writes a profile only
+  // while its time is still the one it read. So a request by the last owner
+  // that passed the installer check before this rewrite writes no profile
+  // once this lands, and one that reads after it is refused as a non-installer.
+  // The server's clock, never below the stored time, so the time always moves.
+  await touchAgentProfiles(name, instance);
   // The late keys end only while this run still holds the record: a run that
   // outlived its lease would otherwise end a user token the recipient made
   // after another run finished.
@@ -957,6 +983,9 @@ const endLastOwnersDms = async (agentUserId: unknown, dmRows: AgentRow[], to: st
   return { dmsKept: kept.length, dmsEnded, dmsLeft };
 };
 
+/** How many times a pod's move is tried when the reason it missed is gone by the read after. */
+const POD_MOVE_TRIES = 3;
+
 /** Carries out a pod's accept. Safe to run again: a pod already the recipient's only mirrors. */
 const acceptPod = async (transfer: Transfer) => {
   const from = String(transfer.fromUserId);
@@ -975,25 +1004,34 @@ const acceptPod = async (transfer: Transfer) => {
   // stamp goes only when its delete lets go, after its cascade has stopped,
   // or with the pod (podDeletionService). A delete that stopped without
   // letting go keeps the pod from moving until a delete of it ends.
-  const moved = await Pod.updateOne(
-    {
-      _id: transfer.podId, createdBy: from, members: to, ownershipFence: generation,
-      deletingAt: null,
-    },
-    { $set: { createdBy: to } },
-  );
-  if (!moved.modifiedCount) {
+  // A miss is read back to say why. One whose reason is gone by the read (a
+  // delete's stamp that went as its delete let go, with the pod still the
+  // owner's and the recipient still in it) is tried again rather than ended,
+  // a few times; past that the run lets go and the record stays for the next
+  // Accept or the hourly job.
+  for (let tries = 1; ; tries += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const moved = await Pod.updateOne(
+      {
+        _id: transfer.podId, createdBy: from, members: to, ownershipFence: generation,
+        deletingAt: null,
+      },
+      { $set: { createdBy: to } },
+    );
+    if (moved.modifiedCount) break;
+    // eslint-disable-next-line no-await-in-loop
     const pod = await Pod.findById(transfer.podId).select('_id createdBy members +deletingAt').lean();
     if (!pod) return fail(404, 'pod_not_found', 'Pod not found');
+    // eslint-disable-next-line no-await-in-loop
     if (!(await Pod.exists({ _id: transfer.podId, ownershipFence: generation }))) return fenceLost(transfer);
     // A run that moved the pod and stopped before the end left it the
     // recipient's: this run finishes it, even if the recipient has since
     // started a delete. Only a pod still waiting to move is refused for one.
-    if (!sameId(pod.createdBy, to)) {
-      if (pod.deletingAt) return fail(409, 'pod_being_deleted', 'This pod is being deleted');
-      if (!isListedPodMember(pod, to)) return fail(409, 'recipient_not_eligible', 'You\'re no longer a member of this pod');
-      return fail(409, 'owner_changed', 'The pod\'s owner changed since this was offered');
-    }
+    if (sameId(pod.createdBy, to)) break;
+    if (pod.deletingAt) return fail(409, 'pod_being_deleted', 'This pod is being deleted');
+    if (!isListedPodMember(pod, to)) return fail(409, 'recipient_not_eligible', 'You\'re no longer a member of this pod');
+    if (!sameId(pod.createdBy, from)) return fail(409, 'owner_changed', 'The pod\'s owner changed since this was offered');
+    if (tries >= POD_MOVE_TRIES) throw new AcceptPaused();
   }
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const mirrored = await require('./pgMirrorWrite').mirrorPodOwnerChanged(String(transfer.podId), to, generation);
@@ -1052,6 +1090,7 @@ const carryOut = async (transfer: Transfer, actorId: unknown) => {
     if (!held) return answerAfterLostLease(transfer);
     await audit('accept_incomplete', transfer, actorId);
     if (error instanceof AcceptPaused) {
+      if (transfer.kind === 'pod') return fail(409, 'pod_busy', 'This pod is being changed right now. Try again in a moment.');
       return fail(409, 'agent_busy', 'This agent is being changed right now. Try again in a moment.');
     }
     throw error;
@@ -1178,7 +1217,9 @@ const closeCardsOfEndedOffers = async (): Promise<void> => {
 };
 
 const finishUnshownOffers = async (now: Date): Promise<void> => {
-  const unshown: Transfer[] = await transfers.listUnshown(new Date(now.getTime() - NOTICE_GRACE_MS));
+  // An offer past its date isn't shown: its expiry ends it, and one whose
+  // expiry write failed this pass stays pending for the next pass to end.
+  const unshown: Transfer[] = await transfers.listUnshown(new Date(now.getTime() - NOTICE_GRACE_MS), undefined, now);
   for (const transfer of unshown) {
     try {
       // Tried now, so an offer that fails again goes behind the rest next pass.

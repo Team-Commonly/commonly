@@ -604,6 +604,43 @@ real('pgMirrorRepairService on real PostgreSQL and MongoDB', () => {
     ]));
   });
 
+  it('writes a repaired creator with Mongo\'s handover generation, so a slower earlier handover\'s write can\'t replace it', async () => {
+    const id = (x) => String(x._id);
+    // The mirror holds alice under generation 1. Mongo says owner, handed
+    // over under generation 3; the mirror write of generation 2 (to alice)
+    // timed out and is still on its way.
+    await pg.query('UPDATE pods SET owner_generation = 1 WHERE id = $1', [id(podA)]);
+    await Pod.updateOne({ _id: podA._id }, { $set: { ownershipFence: 3 } });
+    await run({ apply: true });
+    const repaired = (await pg.query('SELECT created_by, owner_generation FROM pods WHERE id = $1', [id(podA)])).rows[0];
+    expect(repaired).toEqual({ created_by: id(owner), owner_generation: '3' });
+    // The late write from generation 2 lands after the repair, and changes nothing.
+    expect(await PGPod.updateCreator(id(podA), id(alice), 2)).toBeUndefined();
+    expect((await pg.query('SELECT created_by FROM pods WHERE id = $1', [id(podA)])).rows[0].created_by).toBe(id(owner));
+  });
+
+  it('keeps a pod\'s generation when Mongo has none, and never lowers it', async () => {
+    const id = (x) => String(x._id);
+    await pg.query('UPDATE pods SET owner_generation = 5 WHERE id = $1', [id(podA)]);
+    await run({ apply: true });
+    const row = (await pg.query('SELECT created_by, owner_generation FROM pods WHERE id = $1', [id(podA)])).rows[0];
+    expect(row).toEqual({ created_by: id(owner), owner_generation: '5' });
+  });
+
+  it('doesn\'t put back a member who left Mongo after the snapshot', async () => {
+    const id = (x) => String(x._id);
+    // The snapshot has alice in pod A, and the mirror lacks her row: she left
+    // in between, the mirror row going first.
+    const stale = await Pod.find({}).select('_id name description type createdBy members').lean();
+    await Pod.updateOne({ _id: podA._id }, { $pull: { members: alice._id } });
+    jest.spyOn(Pod, 'find').mockImplementationOnce(() => ({ select: () => ({ lean: async () => stale }) }));
+    const report = await run({ apply: true });
+    expect(report.counts.members_missing).toBe(1);
+    expect((await pg.query('SELECT 1 FROM pod_members WHERE pod_id = $1 AND user_id = $2', [id(podA), id(alice)])).rows)
+      .toEqual([]);
+    expect(lines.some(([, l]) => l.includes(`skip pod_members pod=${id(podA)} user=${id(alice)} add`))).toBe(true);
+  });
+
   it('pages with a 10 s timeout by default', () => {
     expect(repairModule.PAGE_TIMEOUT_MS).toBe(10000);
   });

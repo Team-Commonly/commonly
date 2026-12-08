@@ -344,16 +344,19 @@ export const listDueFor = async (targetKey: string, now: Date): Promise<Ownershi
 
 /**
  * Pending records whose Activity row was never written, started before
- * `before`. The ones the sweep tried longest ago, or never, come first, so
- * offers it can't show or check never keep the rest out.
+ * `before` and not yet past their date at `openAt`. The ones the sweep tried
+ * longest ago, or never, come first, so offers it can't show or check never
+ * keep the rest out. One past its date is the expiry's to end, never shown,
+ * even when that expiry failed.
  */
-export const listUnshown = async (before: Date, limit = 100): Promise<OwnershipTransferRecord[]> => {
+export const listUnshown = async (before: Date, limit = 100, openAt: Date = new Date()): Promise<OwnershipTransferRecord[]> => {
   const pool = loadPool();
   if (!pool) return [];
   const { rows } = await pool.query(
     `SELECT * FROM ownership_transfers WHERE status = 'pending' AND notice_shown_at IS NULL AND created_at < $1
+       AND expires_at > $3
      ORDER BY COALESCE(notice_attempted_at, created_at), created_at LIMIT $2`,
-    [before, limit],
+    [before, limit, openAt],
   );
   return rows.map(toRecord);
 };

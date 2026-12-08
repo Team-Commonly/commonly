@@ -190,6 +190,30 @@ describe('account deletion hands on the pods the person created (F659)', () => {
     expect(offered).toEqual([String(first.gone), String(second.gone)].sort());
   });
 
+  it('an offer that stalls on every round never keeps a later account\'s offer waiting past the next round', async () => {
+    const first = await deletionWithAnInstall();
+    const second = await deletionWithAnInstall();
+    const bound = accountDeletionService.podOfferBound.ms;
+    accountDeletionService.podOfferBound.ms = 100;
+    const realOffer = ownershipTransferService.offerOrphanedPods;
+    // The first account's offer never settles, round after round.
+    const offer = jest.spyOn(ownershipTransferService, 'offerOrphanedPods').mockImplementation(async (userId) => (
+      String(userId) === String(first.gone) ? new Promise(() => {}) : realOffer(userId)));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await sweepAccountDeletions();
+      // The first round's bound went to the first account.
+      expect(offer.mock.calls.map(([userId]) => String(userId))).toEqual([String(first.gone)]);
+      await sweepAccountDeletions();
+    } finally {
+      accountDeletionService.podOfferBound.ms = bound;
+    }
+    // The second round tried the second account first, and offered its pod.
+    expect(String(offer.mock.calls[1][0])).toBe(String(second.gone));
+    const offered = (await transferRecords()).map((record) => String(record.fromUserId));
+    expect(offered).toEqual([String(second.gone)]);
+  });
+
   it.each([
     ['fails', () => Promise.reject(new Error('store down'))],
     ['stalls', () => new Promise(() => {})],

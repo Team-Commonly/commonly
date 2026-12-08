@@ -84,17 +84,18 @@ real('handover records on real PostgreSQL (F659)', () => {
       'SELECT expires_at > clock_timestamp() AS ahead FROM ownership_transfers WHERE id = $1', [id],
     ).then(({ rows }) => rows[0].ahead);
     // Another transaction locks the row and changes nothing, so Postgres
-    // re-checks nothing when it lets go. Its key-share lock blocks the claim's
-    // row lock but not a plain write, so the deadline is set once the holder
-    // has the row: setup time doesn't eat the window.
+    // re-checks nothing when it lets go. Its FOR UPDATE lock blocks the
+    // claim's row lock and a plain UPDATE of the row alike, so a claim made
+    // of one UPDATE also waits here and fails only at the result below. The
+    // deadline is set first, since the lock holds off that write too.
+    await database.pool.query("UPDATE ownership_transfers SET expires_at = clock_timestamp() + interval '3 seconds' WHERE id = $1", [record.id]);
     const holder = await database.pool.connect();
     let claim;
     let committed = false;
     try {
       await holder.query('BEGIN');
       const { rows: [{ pid: holderPid }] } = await holder.query('SELECT pg_backend_pid() AS pid');
-      await holder.query('SELECT id FROM ownership_transfers WHERE id = $1 FOR KEY SHARE', [record.id]);
-      await database.pool.query("UPDATE ownership_transfers SET expires_at = clock_timestamp() + interval '3 seconds' WHERE id = $1", [record.id]);
+      await holder.query('SELECT id FROM ownership_transfers WHERE id = $1 FOR UPDATE', [record.id]);
       claim = repo.claimAccepting(record.id);
       // Postgres reports the claim waiting on the holder's lock while the
       // deadline is still ahead, so the claim reached the row in time.
@@ -264,6 +265,25 @@ real('handover records on real PostgreSQL (F659)', () => {
     expect(await repo.markNoticeShown(record.id)).toBe(true);
     expect(await repo.markNoticeShown(record.id)).toBe(false);
     expect(await repo.listUnshown(later)).toHaveLength(0);
+  });
+
+  it('a sweep that tried an offer and failed reaches the next one first, and leaves out one past its date', async () => {
+    const older = await offer(repo, 'cy');
+    const newer = await offer(repo, 'dan', {
+      targetKey: 'pod:aaaaaaaaaaaaaaaaaaaaaa82', podId: 'aaaaaaaaaaaaaaaaaaaaaa82', noticePodId: 'aaaaaaaaaaaaaaaaaaaaaa82',
+    });
+    await database.pool.query("UPDATE ownership_transfers SET created_at = now() - interval '1 hour' WHERE id = $1", [older.id]);
+    await database.pool.query("UPDATE ownership_transfers SET created_at = now() - interval '30 minutes' WHERE id = $1", [newer.id]);
+    const later = new Date(Date.now() + 60_000);
+    // Never tried: the older first.
+    expect((await repo.listUnshown(later, 1)).map((r) => r.id)).toEqual([older.id]);
+    // The sweep tried it and failed: a limit of one now reaches the other.
+    await repo.noteNoticeAttempt(older.id);
+    expect((await repo.listUnshown(later, 1)).map((r) => r.id)).toEqual([newer.id]);
+    expect((await repo.listUnshown(later)).map((r) => r.id)).toEqual([newer.id, older.id]);
+    // One past its date is the expiry's, not shown.
+    await database.pool.query("UPDATE ownership_transfers SET expires_at = now() - interval '1 second' WHERE id = $1", [newer.id]);
+    expect((await repo.listUnshown(later, 100, new Date())).map((r) => r.id)).toEqual([older.id]);
   });
 
   it('due, and the open lists for a person', async () => {

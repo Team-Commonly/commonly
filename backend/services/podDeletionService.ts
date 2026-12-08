@@ -515,6 +515,46 @@ const runParts = async (parts: Part[], podId: string, copy?: PodRowCopy): Promis
 };
 
 /**
+ * F659: the pod's Postgres row goes in a transaction that commits only once
+ * Mongo's delete (`mongoDelete`, guarded by the caller) has removed the pod,
+ * and rolls back when it removed nothing. So a delete whose guard refuses at
+ * the end (the pod changed hands, or its claim ran out while the Postgres
+ * delete waited) leaves the mirror row and its members as they were. If only
+ * the commit fails, Mongo's pod is gone and the row is deleted on its own,
+ * best effort. A pool without transactions deletes the row first, as before.
+ */
+const withMirrorRowGone = async (
+  podId: string,
+  mongoDelete: () => Promise<{ deletedCount?: number } | null | undefined>,
+): Promise<{ deletedCount?: number } | null | undefined> => {
+  if (!PGPod) return mongoDelete();
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { pool } = require('../config/db-pg');
+  if (typeof pool?.connect !== 'function') {
+    await PGPod.delete(podId);
+    return mongoDelete();
+  }
+  const client = await pool.connect();
+  let gone: { deletedCount?: number } | null | undefined;
+  try {
+    await client.query('BEGIN');
+    await client.query('DELETE FROM pods WHERE id = $1', [podId]);
+    gone = await mongoDelete();
+    await client.query(gone?.deletedCount ? 'COMMIT' : 'ROLLBACK');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    if (!gone?.deletedCount) throw error;
+    console.error('[pod-delete] the mirror row of pod %s stayed after its pod went; deleting it again:', podId,
+      (error as Error)?.message);
+    await PGPod.delete(podId).catch((again: Error) => console.error('[pod-delete] mirror row of pod %s not deleted:',
+      podId, again?.message));
+  } finally {
+    client.release();
+  }
+  return gone;
+};
+
+/**
  * Deletes a pod and what's keyed to it. The rows go in passes, each removing
  * whatever is there, until a pass finds nothing: a write admitted before the
  * delete that lands during it is removed by the next pass, not left behind.
@@ -626,10 +666,9 @@ export const deletePodCascade = async (
   // person it went to keeps the pod (its emptied rows are not brought back).
   // So does one whose claim ran out: an accept may be moving it.
   await holdOrStop();
-  if (PGPod) {
-    await PGPod.delete(podId);
-  }
-  const gone = await guarded(async (held) => Pod.deleteOne({ _id: podId, ...(onlyWhile || {}), ...held }));
+  const gone = await withMirrorRowGone(podId, () => guarded(
+    async (held) => Pod.deleteOne({ _id: podId, ...(onlyWhile || {}), ...held }),
+  ));
   if ((onlyWhile || stillHeld) && !gone?.deletedCount && await Pod.exists({ _id: podId })) {
     // The pod stayed: say which check it failed, and stop either way.
     await holdOrStop();

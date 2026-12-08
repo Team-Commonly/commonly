@@ -449,13 +449,32 @@ export const sweepAccountDeletions = async (): Promise<void> => {
       }
     }
     // F659: the pod offers, once every receipt's cleanup has run, within one
-    // bound for the round. Receipts the bound doesn't reach are offered on a
-    // later round; the rotation above moves them forward.
+    // bound for the round. They go in their own order, least recently tried
+    // (or never) first, and each is stamped as it starts: the cleanup order
+    // above comes back the same every round, so an offer that keeps using the
+    // whole bound would otherwise hold back every receipt after it for good.
+    // Receipts the bound doesn't reach are offered first on a later round. A
+    // stamp or a read that fails leaves the cleanup order for this round.
     const offersEnd = Date.now() + podOfferBound.ms;
-    for (const receipt of receipts) {
+    let offerOrder: Array<{ _id: unknown }> = receipts;
+    try {
+      offerOrder = await AccountDeletion.find({ _id: { $in: receipts.map((receipt) => receipt._id) } })
+        .sort({ podOffersTriedAt: 1, _id: 1 }).select('_id').lean();
+    } catch (error) {
+      console.error('[account-deletion] reading the pod offer order failed; this round offers in cleanup order:',
+        (error as Error)?.message);
+    }
+    for (const receipt of offerOrder) {
       if (Date.now() >= offersEnd) break;
       // eslint-disable-next-line no-await-in-loop
       await renewLease();
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await AccountDeletion.updateOne({ _id: receipt._id }, { $set: { podOffersTriedAt: new Date() } });
+      } catch (error) {
+        console.error('[account-deletion] stamping the pod offer try failed for user=%s:', String(receipt._id),
+          (error as Error)?.message);
+      }
       // eslint-disable-next-line no-await-in-loop
       await offerTheirPods(String(receipt._id), offersEnd);
     }
