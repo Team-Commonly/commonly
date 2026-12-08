@@ -1274,7 +1274,9 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
 
       const late = await shareAt(alice, claude, pod, 'files', seen);
       expect(late.status).toBe(409);
-      expect(late.body).toEqual({ code: 'work_sharing_changed', mode: 'off', version: off.body.version });
+      expect(late.body).toEqual({
+        code: 'work_sharing_changed', mode: 'off', toAgents: false, version: off.body.version,
+      });
       expect(await modeOf(claude, pod)).toBe('off');
       expect(mockEmit).not.toHaveBeenCalled();
     });

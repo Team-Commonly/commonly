@@ -25,6 +25,16 @@ interface SharedPod {
   uncertain?: boolean;
   /** Which consent the list saw. A save sends it back, and one sent against an older version is refused. */
   version?: string;
+  /** ADR-038 §9 (F767): other agents in the pod are told too, if their owners said so as well. Only under branch or files. */
+  toAgents: boolean;
+  /** How many other agents are installed in the pod. */
+  otherAgents: number;
+}
+
+/** What a save asks the server to store for one pod. */
+interface Choice {
+  mode: WorkMode;
+  toAgents: boolean;
 }
 
 const statusOf = (error: unknown): number | undefined => (error as { response?: { status?: number } })?.response?.status;
@@ -41,6 +51,8 @@ const rowsFrom = (data: { pods?: unknown } | undefined): SharedPod[] => (Array.i
     memberCount: Number(pod.memberCount) || 0,
     eligible: pod.eligible === true,
     mode: isMode(pod.mode) ? pod.mode : 'off',
+    toAgents: pod.toAgents === true,
+    otherAgents: Number(pod.otherAgents) || 0,
     ...(typeof pod.version === 'string' ? { version: pod.version } : {}),
   }));
 
@@ -49,7 +61,7 @@ const rowsFrom = (data: { pods?: unknown } | undefined): SharedPod[] => (Array.i
 const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refreshKey?: number }> = ({
   agentName, instanceId, refreshKey = 0,
 }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const identity = `${agentName}:${instanceId}`;
   // `failed`: the owner's list couldn't be read (anything but a 403), so the
   // section says so and offers a retry instead of disappearing.
@@ -173,7 +185,7 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
   // was not fenced, so no version this read shows can say it won't still land.
   // The row stays unconfirmed at the version read here, and a later read
   // settles it once that moves. Off is still sent, fenced on that version.
-  const reread = async (pod: SharedPod, requested: string, mode: WorkMode, unsure?: string) => {
+  const reread = async (pod: SharedPod, requested: string, want: Choice, unsure?: string) => {
     try {
       const { data } = await axios.get(`${base}?instanceId=${encodeURIComponent(instanceId)}`);
       if (identityRef.current !== requested) return;
@@ -185,7 +197,7 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
         : rows.filter((row) => row.podId !== pod.podId)));
       if (!settled) setError(t('agentSettings.workSharing.unconfirmed', { pod: pod.podName }));
       // It landed after all (or the same choice did): nothing failed.
-      else if (unsure && fresh?.mode === mode) setError(null);
+      else if (unsure && fresh?.mode === want.mode && fresh.toAgents === want.toAgents) setError(null);
     } catch {
       if (identityRef.current !== requested) return;
       updateRows(requested, (rows) => rows.map((row) => (row.podId === pod.podId ? { ...row, uncertain: true } : row)));
@@ -193,20 +205,42 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
     }
   };
 
-  const choose = async (pod: SharedPod, mode: WorkMode) => {
-    if ((mode === pod.mode && !pod.uncertain) || busyRef.current.has(pod.podId)) return;
-    const requested = identity;
-    // Turning it on, or adding file names, is when the owner learns who sees
-    // what. Narrowing or turning it off only shows less, so it never asks.
+  // The confirm for a save that widens what anyone sees: the pod's members
+  // (a wider mode), or other agents in the pod (turning `toAgents` on). Null
+  // when the save only narrows or turns something off, which never asks.
+  const confirmFor = (pod: SharedPod, next: Choice): string | null => {
     // A row whose stored choice is unknown counts as Off: a reinstall resets
     // it, so anything but Off may be turning it on.
-    if (WIDTH[mode] > WIDTH[pod.uncertain ? 'off' : pod.mode]) {
-      const confirmed = await confirm({
-        message: t(mode === 'files' ? 'agentSettings.workSharing.confirmFiles' : 'agentSettings.workSharing.confirmBranch', {
-          count: pod.memberCount, pod: pod.podName,
-        }),
-        confirmLabel: t('agentSettings.workSharing.turnOn'),
-      });
+    const was: Choice = pod.uncertain ? { mode: 'off', toAgents: false } : pod;
+    const parts: string[] = [];
+    const widens = WIDTH[next.mode] > WIDTH[was.mode];
+    if (widens) {
+      parts.push(t(next.mode === 'files' ? 'agentSettings.workSharing.confirmFiles' : 'agentSettings.workSharing.confirmBranch', {
+        count: pod.memberCount, pod: pod.podName,
+      }));
+    }
+    if (next.toAgents && !was.toAgents) {
+      parts.push(t(next.mode === 'files' ? 'agentSettings.workSharing.confirmAgentsFiles' : 'agentSettings.workSharing.confirmAgentsBranch', {
+        count: pod.otherAgents, pod: pod.podName,
+      }));
+    } else if (widens && next.toAgents && next.mode === 'files') {
+      // Already telling agents, now under files: they start getting file names too.
+      parts.push(t('agentSettings.workSharing.confirmAgentsWiden'));
+    }
+    // Chinese sentences run on without a space.
+    return parts.length ? parts.join(i18n.language?.startsWith('zh') ? '' : ' ') : null;
+  };
+
+  const save = async (pod: SharedPod, next: Choice) => {
+    if (busyRef.current.has(pod.podId)) return;
+    if (!pod.uncertain && next.mode === pod.mode && next.toAgents === pod.toAgents) return;
+    const requested = identity;
+    // Turning it on, or adding file names, or telling other agents, is when
+    // the owner learns who sees what. Narrowing or turning it off only shows
+    // less, so it never asks.
+    const message = confirmFor(pod, next);
+    if (message) {
+      const confirmed = await confirm({ message, confirmLabel: t('agentSettings.workSharing.turnOn') });
       if (!confirmed || identityRef.current !== requested || busyRef.current.has(pod.podId)) return;
     }
     busyRef.current.add(pod.podId);
@@ -215,9 +249,13 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
     setBusyPods([...busyRef.current]);
     setError(null);
     const sent = pod.version;
+    const { mode } = next;
+    // Off always takes the agents' switch with it, and it's always sent, so the
+    // server never keeps a value the page didn't mean.
+    const toAgents = mode !== 'off' && next.toAgents;
     try {
       const { data } = await axios.put(`${base}/pods/${encodeURIComponent(pod.podId)}`, {
-        mode, instanceId, ...(sent ? { expectedVersion: sent } : {}),
+        mode, toAgents, instanceId, ...(sent ? { expectedVersion: sent } : {}),
       });
       if (identityRef.current !== requested) return;
       const saved = isMode(data?.mode) ? data.mode : mode;
@@ -225,17 +263,24 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
       // changed since the list was read.
       const eligible = typeof data?.eligible === 'boolean' ? { eligible: data.eligible as boolean } : {};
       const version = typeof data?.version === 'string' ? { version: data.version as string } : {};
+      // Only an answer that says so shows the agents' switch on: a server that
+      // doesn't know it stored nothing.
+      const told = saved !== 'off' && data?.toAgents === true;
       updateRows(requested, (rows) => rows.map((row) => (row.podId === pod.podId
-        ? { ...row, mode: saved, uncertain: false, ...eligible, ...version } : row)));
+        ? { ...row, mode: saved, toAgents: told, uncertain: false, ...eligible, ...version } : row)));
     } catch (requestError) {
       if (identityRef.current !== requested) return;
       const status = statusOf(requestError);
       const code = codeOf(requestError);
-      const body = (requestError as { response?: { data?: { mode?: unknown; version?: unknown } } })?.response?.data;
-      if (status === 409 && code === 'work_sharing_changed' && isMode(body?.mode) && typeof body?.version === 'string') {
+      const body = (requestError as { response?: { data?: { mode?: unknown; version?: unknown; toAgents?: unknown } } })?.response?.data;
+      // The answer has to say what is stored for the agents' switch too, or
+      // the row is read again below.
+      const nowTold = body?.mode === 'off' ? false : body?.toAgents;
+      if (status === 409 && code === 'work_sharing_changed' && isMode(body?.mode) && typeof body?.version === 'string'
+        && typeof nowTold === 'boolean') {
         // Another choice landed first (or a reinstall turned it off), so this
         // one was refused as late. The answer says what is stored now.
-        const now = { mode: body.mode as WorkMode, version: body.version as string };
+        const now = { mode: body.mode as WorkMode, version: body.version as string, toAgents: nowTold };
         updateRows(requested, (rows) => rows.map((row) => (row.podId === pod.podId
           ? { ...row, ...now, uncertain: false } : row)));
         setError(t('agentSettings.workSharing.changed', { pod: pod.podName }));
@@ -251,6 +296,9 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
         setError(t('agentSettings.workSharing.refusedGone', { pod: pod.podName }));
       } else if (status === 403) {
         setError(t('agentSettings.workSharing.refusedOwner'));
+      } else if (status === 400) {
+        // Refused before anything was stored: the row stays as it was.
+        setError(t('agentSettings.workSharing.saveFailed'));
       } else {
         // Nothing here says what is stored now. A reinstall during the save
         // (409) stored nothing but reset the choice to Off; a 500 can come
@@ -261,7 +309,7 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
         setError(reinstalled
           ? t('agentSettings.workSharing.refusedReinstalled', { pod: pod.podName })
           : t('agentSettings.workSharing.saveFailed'));
-        await reread(pod, requested, mode, reinstalled ? undefined : sent || UNVERSIONED);
+        await reread(pod, requested, { mode, toAgents }, reinstalled ? undefined : sent || UNVERSIONED);
       }
     } finally {
       if (identityRef.current === requested) {
@@ -272,6 +320,13 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
       }
     }
   };
+
+  // A mode keeps the agents' switch as it is, except Off, which turns it off.
+  // A row whose stored choice is unknown counts it as off.
+  const choose = (pod: SharedPod, mode: WorkMode) => save(pod, {
+    mode, toAgents: mode !== 'off' && !pod.uncertain && pod.toAgents,
+  });
+  const tellAgents = (pod: SharedPod, toAgents: boolean) => save(pod, { mode: pod.mode, toAgents });
 
   // With no pods left (the last one refused the save as gone), the section
   // still shows while there's a line saying why.
@@ -316,6 +371,16 @@ const V2AgentWorkSharing: React.FC<{ agentName: string; instanceId: string; refr
                 ))}
               </span>
             </span>
+            {/* ADR-038 §9: only under branch or files, and never while the stored choice is unknown. */}
+            {!pod.uncertain && pod.mode !== 'off' && (
+              <label className="v2-agent-work-sharing__agents">
+                <input type="checkbox" role="switch" checked={pod.toAgents}
+                  disabled={busyPods.includes(pod.podId) || (!pod.toAgents && !pod.eligible)}
+                  onChange={(event) => { void tellAgents(pod, event.target.checked); }} />
+                <span className={`tg${pod.toAgents ? ' on' : ''}`} aria-hidden="true" />
+                <span>{t('agentSettings.workSharing.toAgents')}</span>
+              </label>
+            )}
             {/* Its own line under the row, so a long reason never squeezes the pod's name. */}
             {!pod.eligible && <span className="v2-agent-work-sharing__note">{t('agentSettings.workSharing.notPrivate')}</span>}
           </div>

@@ -230,6 +230,51 @@ interface EventDoc {
 
 type DigestScope = { agentName: string; instanceId: string; podId: unknown };
 
+/**
+ * ADR-038 §9 (F767): the payload an event leaves the server with, carrying its
+ * peer-work frame when the stored row holds the cue marker. The frame is built
+ * here, at delivery, from the consent standing now, and is never written back,
+ * so a held or queued row can't deliver a peer's withdrawn work and the admin
+ * events list never shows it. Every seam that hands an event's content to a
+ * runtime goes through this: the claim (CAP poll, inbox, WebSocket replay,
+ * `/bot/events`), the native turn, the webhook POST and the WebSocket push of
+ * a native event. An unmarked event costs nothing, and any failure delivers
+ * the payload unchanged.
+ *
+ * Takes plain fields, never a Mongoose document, and returns a new payload
+ * object only when it adds a frame.
+ */
+const deliveredPayloads = async (
+  events: Array<Pick<EventDoc, 'podId' | 'agentName' | 'instanceId' | 'type' | 'deliveryMode' | 'payload'>>,
+): Promise<Array<Record<string, unknown> | undefined>> => {
+  if (!events.some((event) => event?.payload?.workCue)) return events.map((event) => event?.payload);
+  try {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { workCuePayloads } = require('./agentWorkState') as {
+      workCuePayloads: (rows: unknown[]) => Promise<Array<Record<string, unknown> | undefined>>;
+    };
+    return await workCuePayloads(events.map((event) => ({
+      podId: event.podId,
+      agentName: event.agentName,
+      instanceId: event.instanceId,
+      type: event.type,
+      deliveryMode: event.deliveryMode,
+      payload: event.payload,
+    })));
+  } catch (err) {
+    console.warn('[work-cue] delivered without a frame:', (err as Error).message);
+    return events.map((event) => event?.payload);
+  }
+};
+
+/** Lean events with their delivery payloads (deliveredPayloads); unmarked ones are returned as they are. */
+const withWorkCues = async <E extends EventDoc>(events: E[]): Promise<E[]> => {
+  const payloads = await deliveredPayloads(events);
+  return events.map((event, index) => (
+    payloads[index] === event.payload ? event : { ...event, payload: payloads[index] }
+  ));
+};
+
 interface InstallationDoc {
   _id?: unknown;
   agentName?: string;
@@ -464,6 +509,8 @@ const deliverEventViaWebhook = async (installation: InstallationDoc, event: Even
     console.warn('[webhook] digest attachment failed:', err.message);
   });
 
+  // The peer-work frame (ADR-038 §9) for the POST only; the row keeps none.
+  const [deliveredPayload] = await deliveredPayloads([event]);
   const payload = JSON.stringify({
     _id: event._id,
     type: event.type,
@@ -471,7 +518,7 @@ const deliverEventViaWebhook = async (installation: InstallationDoc, event: Even
     agentName: event.agentName,
     instanceId: event.instanceId,
     createdAt: event.createdAt,
-    payload: event.payload,
+    payload: deliveredPayload,
   });
 
   const signature = webhookSecret
@@ -873,6 +920,11 @@ class AgentEventService {
   // Test seam: unit tests drive the real webhook delivery, not a copy of it.
   static deliverEventViaWebhook(installation: InstallationDoc, event: EventDoc): Promise<void> {
     return deliverEventViaWebhook(installation, event);
+  }
+
+  /** Lean events as a runtime receives them: with the ADR-038 §9 frame where marked (never stored). */
+  static withWorkCues<E extends EventDoc>(events: E[]): Promise<E[]> {
+    return withWorkCues(events);
   }
 
   static normalizeDeliveryMeta(input: unknown = {}): DeliveryMeta | null {
@@ -2526,14 +2578,24 @@ class AgentEventService {
         } catch (digestErr) {
           console.warn('[native-runtime] digest lookup failed:', (digestErr as Error).message);
         }
-        const baseContent = String(turnPayload?.content || turnPayload?.prompt || turnPayload?.text || '');
+        // The peer-work frame (ADR-038 §9), built now, after any lane wait,
+        // for this turn only; the stored row keeps none.
+        const [cuedPayload] = await deliveredPayloads([{
+          podId: event.podId,
+          agentName: event.agentName || agentName,
+          instanceId: event.instanceId || instanceId,
+          type: event.type || type,
+          deliveryMode: event.deliveryMode,
+          payload: turnPayload,
+        }]);
+        const baseContent = String(cuedPayload?.content || cuedPayload?.prompt || cuedPayload?.text || '');
         const summary = digest.length || folded?.unreadCount
           ? digestConversationFrame(digest, (folded?.unreadCount || 0) + olderDigest, folded?.conversations)
           : null;
         const payload = summary ? {
-          ...turnPayload,
+          ...cuedPayload,
           content: `${baseContent}\n\n${summary}`,
-        } : turnPayload;
+        } : cuedPayload;
         // Draining, or the runner lease lapsed while this turn waited for its
         // lane (F52): give the turn back. Checked with no await before runAgent.
         // If even the requeue fails it stays delivered for the stuck sweep,
@@ -3276,7 +3338,9 @@ class AgentEventService {
       }
       return { ...event, payload: enrichedPayload };
     });
-    return { events, inboxCount: includeInboxCount ? inboxCount : events.length };
+    // ADR-038 §9: the peer-work frame, one build per pod on this page.
+    const delivered = await withWorkCues(events);
+    return { events: delivered, inboxCount: includeInboxCount ? inboxCount : delivered.length };
   }
 
   // Keep a live wrapper's delivery from aging into the GC requeue while its

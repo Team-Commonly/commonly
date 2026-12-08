@@ -39,8 +39,8 @@ describe('where the agent is working, shared per pod', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     client.get.mockResolvedValue({ data: { pods: [POD, PUBLIC_POD] } });
-    client.put.mockImplementation(async (_url: string, body: { mode: string }) => ({
-      data: { ...POD, mode: body.mode },
+    client.put.mockImplementation(async (_url: string, body: { mode: string; toAgents?: boolean }) => ({
+      data: { ...POD, mode: body.mode, toAgents: body.toAgents === true },
     }));
   });
 
@@ -65,7 +65,7 @@ describe('where the agent is working, shared per pod', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Turn on' }));
 
     await waitFor(() => expect(client.put).toHaveBeenCalledWith(
-      '/api/registry/agents/codex/work-sharing/pods/pod-1', { mode: 'branch', instanceId: 'laptop' },
+      '/api/registry/agents/codex/work-sharing/pods/pod-1', { mode: 'branch', toAgents: false, instanceId: 'laptop' },
     ));
     await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
   });
@@ -94,11 +94,11 @@ describe('where the agent is working, shared per pod', () => {
 
     fireEvent.click(choice(row, 'Branch only'));
     await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(
-      '/api/registry/agents/codex/work-sharing/pods/pod-1', { mode: 'branch', instanceId: 'laptop' },
+      '/api/registry/agents/codex/work-sharing/pods/pod-1', { mode: 'branch', toAgents: false, instanceId: 'laptop' },
     ));
     fireEvent.click(choice(row, 'Off'));
     await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(
-      '/api/registry/agents/codex/work-sharing/pods/pod-1', { mode: 'off', instanceId: 'laptop' },
+      '/api/registry/agents/codex/work-sharing/pods/pod-1', { mode: 'off', toAgents: false, instanceId: 'laptop' },
     ));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(client.put).toHaveBeenCalledTimes(3);
@@ -243,7 +243,7 @@ describe('where the agent is working, shared per pod', () => {
 
     fireEvent.click(choice(row, 'Off'));
     await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(
-      '/api/registry/agents/codex/work-sharing/pods/pod-1', { mode: 'off', instanceId: 'laptop' },
+      '/api/registry/agents/codex/work-sharing/pods/pod-1', { mode: 'off', toAgents: false, instanceId: 'laptop' },
     ));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     await waitFor(() => expect(choice(row, 'Off')).toBeChecked());
@@ -291,11 +291,11 @@ describe('where the agent is working, shared per pod', () => {
       renderSharing();
       const row = await rowFor('Launch');
       await turnOnBranch(row);
-      await waitFor(() => expect(client.put).toHaveBeenCalledWith(url, { mode: 'branch', instanceId: 'laptop', expectedVersion: '3.7' }));
+      await waitFor(() => expect(client.put).toHaveBeenCalledWith(url, { mode: 'branch', toAgents: false, instanceId: 'laptop', expectedVersion: '3.7' }));
       await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
 
       fireEvent.click(choice(row, 'Off'));
-      await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(url, { mode: 'off', instanceId: 'laptop', expectedVersion: '3.8' }));
+      await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(url, { mode: 'off', toAgents: false, instanceId: 'laptop', expectedVersion: '3.8' }));
     });
 
     it('a lost save whose second read is at the same version shows no choice as stored; Off still goes, on that version', async () => {
@@ -314,7 +314,7 @@ describe('where the agent is working, shared per pod', () => {
       // no question, so it either stands or says what landed.
       client.put.mockResolvedValueOnce({ data: { ...POD, mode: 'off', version: '1.5' } });
       fireEvent.click(choice(row, 'Off'));
-      await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(url, { mode: 'off', instanceId: 'laptop', expectedVersion: '1.4' }));
+      await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(url, { mode: 'off', toAgents: false, instanceId: 'laptop', expectedVersion: '1.4' }));
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
       await waitFor(() => expect(choice(row, 'Off')).toBeChecked());
     });
@@ -328,7 +328,7 @@ describe('where the agent is working, shared per pod', () => {
       await waitFor(() => expect(choice(row, 'Off')).not.toBeChecked());
 
       client.put.mockRejectedValueOnce(Object.assign(new Error('refused'), {
-        response: { status: 409, data: { code: 'work_sharing_changed', mode: 'branch', version: '1.5' } },
+        response: { status: 409, data: { code: 'work_sharing_changed', mode: 'branch', toAgents: false, version: '1.5' } },
       }));
       fireEvent.click(choice(row, 'Off'));
       await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
@@ -337,7 +337,7 @@ describe('where the agent is working, shared per pod', () => {
 
       client.put.mockResolvedValueOnce({ data: { ...POD, mode: 'off', version: '1.6' } });
       fireEvent.click(choice(row, 'Off'));
-      await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(url, { mode: 'off', instanceId: 'laptop', expectedVersion: '1.5' }));
+      await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(url, { mode: 'off', toAgents: false, instanceId: 'laptop', expectedVersion: '1.5' }));
       await waitFor(() => expect(choice(row, 'Off')).toBeChecked());
     });
 
@@ -352,7 +352,7 @@ describe('where the agent is working, shared per pod', () => {
       await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
       await waitFor(() => expect(choice(row, 'Off')).not.toBeChecked());
       expect(screen.getByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.unconfirmed', { pod: 'Launch' }));
-      expect(client.put).toHaveBeenCalledWith(url, { mode: 'branch', instanceId: 'laptop' });
+      expect(client.put).toHaveBeenCalledWith(url, { mode: 'branch', toAgents: false, instanceId: 'laptop' });
     });
 
     // Mid-rollout: the list came from a server that gave no version, and the
@@ -370,13 +370,13 @@ describe('where the agent is working, shared per pod', () => {
       await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
       await waitFor(() => expect(screen.getByRole('alert'))
         .toHaveTextContent(i18n.t('agentSettings.workSharing.unconfirmed', { pod: 'Launch' })));
-      expect(client.put).toHaveBeenCalledWith(url, { mode: 'branch', instanceId: 'laptop' });
+      expect(client.put).toHaveBeenCalledWith(url, { mode: 'branch', toAgents: false, instanceId: 'laptop' });
       expect(choice(row, 'Off')).not.toBeChecked();
       expect(choice(row, 'Branch only')).not.toBeChecked();
 
       client.put.mockResolvedValueOnce({ data: { ...POD, mode: 'off', version: '1.5' } });
       fireEvent.click(choice(row, 'Off'));
-      await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(url, { mode: 'off', instanceId: 'laptop', expectedVersion: '1.4' }));
+      await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(url, { mode: 'off', toAgents: false, instanceId: 'laptop', expectedVersion: '1.4' }));
       await waitFor(() => expect(choice(row, 'Off')).toBeChecked());
     });
 
@@ -455,7 +455,7 @@ describe('where the agent is working, shared per pod', () => {
 
     fireEvent.click(choice(other, 'Off'));
     await waitFor(() => expect(client.put).toHaveBeenCalledTimes(2));
-    expect(client.put).toHaveBeenLastCalledWith('/api/registry/agents/codex/work-sharing/pods/pod-3', { mode: 'off', instanceId: 'laptop' });
+    expect(client.put).toHaveBeenLastCalledWith('/api/registry/agents/codex/work-sharing/pods/pod-3', { mode: 'off', toAgents: false, instanceId: 'laptop' });
 
     finish({ data: { ...POD, mode: 'off' } });
     await waitFor(() => expect(choice(row, 'Off')).toBeChecked());
@@ -716,6 +716,237 @@ describe('where the agent is working, shared per pod', () => {
     await waitFor(() => expect(container).toBeEmptyDOMElement());
   });
 
+  // ADR-038 §9 (F767): the owner can also let other agents in the pod be told
+  // this agent's work. Only agents whose owners did the same get anything.
+  describe('telling other agents in the pod', () => {
+    const url = '/api/registry/agents/codex/work-sharing/pods/pod-1';
+    const LABEL = 'Also tell other agents in this pod';
+    const pods = (pod: Record<string, unknown>) => ({
+      data: { pods: [{ ...POD, otherAgents: 3, version: '2.0', ...pod }, PUBLIC_POD] },
+    });
+    const agentsSwitch = (row: HTMLElement) => within(row).getByRole('switch', { name: LABEL }) as HTMLInputElement;
+
+    it('shows only under branch or files', async () => {
+      client.get.mockResolvedValue({
+        data: {
+          pods: [
+            { ...POD, otherAgents: 3 },
+            { ...POD, podId: 'pod-3', podName: 'Branchy', mode: 'branch' },
+            { ...POD, podId: 'pod-4', podName: 'Filey', mode: 'files', toAgents: true },
+          ],
+        },
+      });
+      renderSharing();
+      expect(within(await rowFor('Launch')).queryByRole('switch')).not.toBeInTheDocument();
+      expect(agentsSwitch(await rowFor('Branchy'))).not.toBeChecked();
+      expect(agentsSwitch(await rowFor('Filey'))).toBeChecked();
+    });
+
+    it('turning it on asks first, naming the pod and how many other agents are in it, and differs by mode', async () => {
+      client.get.mockResolvedValue({
+        data: {
+          pods: [
+            { ...POD, otherAgents: 3, mode: 'files' },
+            { ...POD, podId: 'pod-3', podName: 'Branchy', otherAgents: 1, mode: 'branch' },
+          ],
+        },
+      });
+      renderSharing();
+      fireEvent.click(agentsSwitch(await rowFor('Launch')));
+      const files = await screen.findByRole('alertdialog');
+      expect(files).toHaveTextContent('3 other agents are in Launch.');
+      expect(files).toHaveTextContent('Any whose owner turned this on too will see your name, this agent\'s branch');
+      expect(files).toHaveTextContent('the names of files they both changed. They won\'t see any other file names.');
+      expect(files).toHaveTextContent("other companies' AI models");
+      expect(files).toHaveTextContent("turning this off later can't take back what they've already seen.");
+      expect(files).not.toHaveTextContent('nothing about its files');
+      fireEvent.click(within(files).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+
+      fireEvent.click(agentsSwitch(await rowFor('Branchy')));
+      const branch = await screen.findByRole('alertdialog');
+      expect(branch).toHaveTextContent('1 other agent is in Branchy.');
+      expect(branch).toHaveTextContent('will see your name and the branch this agent is working on, but nothing about its files.');
+      // Branch mode stores no paths, so no count either.
+      expect(branch).not.toHaveTextContent('how many files');
+      expect(branch).not.toHaveTextContent('both changed');
+      expect(branch).toHaveTextContent("other companies' AI models");
+      expect(branch).toHaveTextContent("can't take back what it's already seen");
+    });
+
+    it('a pod with no other agents yet still asks, and says so', async () => {
+      client.get.mockResolvedValue(pods({ mode: 'branch', otherAgents: 0 }));
+      renderSharing();
+      fireEvent.click(agentsSwitch(await rowFor('Launch')));
+      expect(await screen.findByRole('alertdialog')).toHaveTextContent('No other agents are in Launch yet.');
+    });
+
+    it('a cancelled confirm sends nothing and leaves it off', async () => {
+      client.get.mockResolvedValue(pods({ mode: 'branch' }));
+      renderSharing();
+      const row = await rowFor('Launch');
+      fireEvent.click(agentsSwitch(row));
+      fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+      expect(client.put).not.toHaveBeenCalled();
+      expect(agentsSwitch(row)).not.toBeChecked();
+    });
+
+    it('a confirmed one sends the mode, toAgents and the version, and shows it on', async () => {
+      client.get.mockResolvedValue(pods({ mode: 'files' }));
+      client.put.mockResolvedValueOnce({ data: { ...POD, mode: 'files', toAgents: true, version: '2.1' } });
+      renderSharing();
+      const row = await rowFor('Launch');
+      fireEvent.click(agentsSwitch(row));
+      fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Turn on' }));
+      await waitFor(() => expect(client.put).toHaveBeenCalledWith(url, {
+        mode: 'files', toAgents: true, instanceId: 'laptop', expectedVersion: '2.0',
+      }));
+      await waitFor(() => expect(agentsSwitch(row)).toBeChecked());
+    });
+
+    it('turning it off sends false without asking', async () => {
+      client.get.mockResolvedValue(pods({ mode: 'branch', toAgents: true }));
+      renderSharing();
+      const row = await rowFor('Launch');
+      fireEvent.click(agentsSwitch(row));
+      await waitFor(() => expect(client.put).toHaveBeenCalledWith(url, {
+        mode: 'branch', toAgents: false, instanceId: 'laptop', expectedVersion: '2.0',
+      }));
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      await waitFor(() => expect(agentsSwitch(row)).not.toBeChecked());
+    });
+
+    it('setting the mode to off sends toAgents false and hides the switch', async () => {
+      client.get.mockResolvedValue(pods({ mode: 'files', toAgents: true }));
+      renderSharing();
+      const row = await rowFor('Launch');
+      fireEvent.click(choice(row, 'Off'));
+      await waitFor(() => expect(client.put).toHaveBeenCalledWith(url, {
+        mode: 'off', toAgents: false, instanceId: 'laptop', expectedVersion: '2.0',
+      }));
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      await waitFor(() => expect(within(row).queryByRole('switch')).not.toBeInTheDocument());
+    });
+
+    it('moving between branch and files keeps it, and widening to files says agents get file names too', async () => {
+      client.get.mockResolvedValue(pods({ mode: 'files', toAgents: true }));
+      renderSharing();
+      const row = await rowFor('Launch');
+      fireEvent.click(choice(row, 'Branch only'));
+      await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(url, {
+        mode: 'branch', toAgents: true, instanceId: 'laptop', expectedVersion: '2.0',
+      }));
+      await waitFor(() => expect(choice(row, 'Branch only')).toBeChecked());
+      expect(agentsSwitch(row)).toBeChecked();
+
+      fireEvent.click(choice(row, 'Branch and files'));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).toHaveTextContent('The 4 members of Launch will see the repo, branch and changed file names');
+      expect(dialog).toHaveTextContent('Other agents in this pod whose owners turned this on too will now also see how many files this agent changed and the names of files they both changed.');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Turn on' }));
+      await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(url, expect.objectContaining({ mode: 'files', toAgents: true })));
+      await waitFor(() => expect(agentsSwitch(row)).toBeChecked());
+    });
+
+    it('a pod that went public can turn it off but not on', async () => {
+      client.get.mockResolvedValue({
+        data: {
+          pods: [
+            { ...PUBLIC_POD, mode: 'branch', toAgents: true },
+            { ...PUBLIC_POD, podId: 'pod-5', podName: 'Plaza', mode: 'branch' },
+          ],
+        },
+      });
+      renderSharing();
+      expect(agentsSwitch(await rowFor('Lobby'))).not.toBeDisabled();
+      expect(agentsSwitch(await rowFor('Plaza'))).toBeDisabled();
+    });
+
+    it('a 409 for a choice that landed first shows what is stored now, switch included', async () => {
+      client.get.mockResolvedValue(pods({ mode: 'branch' }));
+      client.put.mockRejectedValueOnce(Object.assign(new Error('refused'), {
+        response: { status: 409, data: { code: 'work_sharing_changed', mode: 'files', toAgents: true, version: '2.4' } },
+      }));
+      renderSharing();
+      const row = await rowFor('Launch');
+      fireEvent.click(agentsSwitch(row));
+      fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Turn on' }));
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.changed', { pod: 'Launch' }));
+      await waitFor(() => expect(choice(row, 'Branch and files')).toBeChecked());
+      expect(agentsSwitch(row)).toBeChecked();
+      // The next save goes on the version the refusal named.
+      fireEvent.click(agentsSwitch(row));
+      await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(url, {
+        mode: 'files', toAgents: false, instanceId: 'laptop', expectedVersion: '2.4',
+      }));
+    });
+
+    it('a 409 that doesn\'t say what is stored for the switch reads the pod again', async () => {
+      client.get.mockResolvedValue(pods({ mode: 'branch' }));
+      client.put.mockRejectedValueOnce(Object.assign(new Error('refused'), {
+        response: { status: 409, data: { code: 'work_sharing_changed', mode: 'branch', version: '2.4' } },
+      }));
+      renderSharing();
+      const row = await rowFor('Launch');
+      client.get.mockResolvedValue(pods({ mode: 'branch', toAgents: true, version: '2.4' }));
+      fireEvent.click(agentsSwitch(row));
+      fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Turn on' }));
+
+      await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(agentsSwitch(row)).toBeChecked());
+      expect(choice(row, 'Branch only')).toBeChecked();
+    });
+
+    it('a save whose outcome is unknown reads again; at the same version nothing shows as stored and the switch hides', async () => {
+      client.get.mockResolvedValue(pods({ mode: 'branch' }));
+      client.put.mockRejectedValueOnce(new Error('Network Error'));
+      renderSharing();
+      const row = await rowFor('Launch');
+      fireEvent.click(agentsSwitch(row));
+      fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Turn on' }));
+
+      await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+      expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.unconfirmed', { pod: 'Launch' }));
+      expect(choice(row, 'Branch only')).not.toBeChecked();
+      expect(within(row).queryByRole('switch')).not.toBeInTheDocument();
+
+      // Choosing a mode again asks first (the stored choice counts as off) and
+      // doesn't carry the unconfirmed switch with it.
+      fireEvent.click(choice(row, 'Branch only'));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).not.toHaveTextContent('other agents');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Turn on' }));
+      await waitFor(() => expect(client.put).toHaveBeenLastCalledWith(url, {
+        mode: 'branch', toAgents: false, instanceId: 'laptop', expectedVersion: '2.0',
+      }));
+    });
+
+    it('a 400 keeps the row as it was and says the save failed', async () => {
+      client.get.mockResolvedValue(pods({ mode: 'branch' }));
+      client.put.mockRejectedValueOnce(refusal(400, 'invalid_to_agents'));
+      renderSharing();
+      const row = await rowFor('Launch');
+      fireEvent.click(agentsSwitch(row));
+      fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Turn on' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(i18n.t('agentSettings.workSharing.saveFailed'));
+      expect(agentsSwitch(row)).not.toBeChecked();
+      expect(client.get).toHaveBeenCalledTimes(1);
+    });
+
+    it('a server that doesn\'t answer with the switch shows it off', async () => {
+      client.get.mockResolvedValue(pods({ mode: 'branch' }));
+      client.put.mockResolvedValueOnce({ data: { ...POD, mode: 'branch', version: '2.1' } });
+      renderSharing();
+      const row = await rowFor('Launch');
+      fireEvent.click(agentsSwitch(row));
+      fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Turn on' }));
+      await waitFor(() => expect(client.put).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(agentsSwitch(row)).not.toBeChecked());
+    });
+  });
+
   it('reads Chinese under zh-CN', async () => {
     await i18n.changeLanguage('zh-CN');
     try {
@@ -723,6 +954,39 @@ describe('where the agent is working, shared per pod', () => {
       const row = await rowFor('Launch');
       expect(within(row).getByText('4位成员')).toBeInTheDocument();
       expect(choice(row, '关闭')).toBeChecked();
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+
+  it('the switch and its confirm read Chinese under zh-CN', async () => {
+    client.get.mockResolvedValue({
+      data: {
+        pods: [
+          { ...POD, otherAgents: 3, mode: 'files' },
+          { ...POD, podId: 'pod-3', podName: '设计组', otherAgents: 2, mode: 'branch' },
+        ],
+      },
+    });
+    await i18n.changeLanguage('zh-CN');
+    try {
+      renderSharing();
+      const row = await rowFor('Launch');
+      fireEvent.click(within(row).getByRole('switch', { name: '也告诉这个 Pod 里的其他智能体' }));
+      const files = await screen.findByRole('alertdialog');
+      expect(files).toHaveTextContent('Launch 里还有3个其他智能体。');
+      expect(files).toHaveTextContent('会看到你的名字、这个智能体的分支');
+      expect(files).toHaveTextContent('以及双方都改动过的文件名');
+      expect(files).toHaveTextContent('其他公司的 AI 模型');
+      fireEvent.click(within(files).getByRole('button', { name: '取消' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+
+      fireEvent.click(within(await rowFor('设计组')).getByRole('switch'));
+      const branch = await screen.findByRole('alertdialog');
+      expect(branch).toHaveTextContent('设计组里还有2个其他智能体。');
+      expect(branch).toHaveTextContent('会看到你的名字和这个智能体正在处理的分支，但看不到任何文件信息');
+      expect(branch).not.toHaveTextContent('改动了几个文件');
+      expect(within(branch).getByRole('button', { name: '开启共享' })).toBeInTheDocument();
     } finally {
       await i18n.changeLanguage('en');
     }

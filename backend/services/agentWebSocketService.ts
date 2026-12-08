@@ -587,10 +587,19 @@ class AgentWebSocketService {
       // its wire shape identical to list(): every driver reads its nonce from
       // payload.deliveryId, never from a transport-only top-level field.
       const { deliveryId, ...wireEvent } = event;
-      target.socket.emit('event', {
-        ...wireEvent,
-        payload: { ...wireEvent.payload, deliveryId },
+      const emit = (sent: typeof wireEvent) => target.socket.emit('event', {
+        ...sent,
+        payload: { ...sent.payload, deliveryId },
       });
+      // ADR-038 §9: a marked event goes out with its peer-work frame, built
+      // now and never stored. An unmarked one is sent at once, as before.
+      if ((wireEvent.payload as { workCue?: unknown } | undefined)?.workCue) {
+        void Promise.resolve(AgentEventService.withWorkCues([wireEvent]))
+          .then(([sent]: Array<typeof wireEvent>) => emit(sent))
+          .catch(() => emit(wireEvent));
+      } else {
+        emit(wireEvent);
+      }
     } else {
       // A queued event has no delivery nonce until list() atomically claims
       // it. Do not broadcast the raw pending record: a socket that processes

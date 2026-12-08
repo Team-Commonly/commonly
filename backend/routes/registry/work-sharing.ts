@@ -15,7 +15,8 @@ import AgentRuntimeObservation from '../../models/AgentRuntimeObservation';
 import { cloudflareIpRateLimitKeyGenerator } from '../../middleware/ipRateLimit';
 import { IDENTITY_COLLATION, OLDEST_FIRST, installationIdentityFilter } from '../../services/agentInstallationIdentity';
 import { ownsRuntimeIdentity } from '../../services/runtimeIdentityOwnership';
-import { isWorkMode, podCarriesWork } from '../../services/agentWorkState';
+import { isWorkMode, podCarriesWork, sharesWork } from '../../services/agentWorkState';
+import { seatEnvironmentKey } from '../../services/seatEnvironmentProjection';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const auth = require('../../middleware/auth');
@@ -62,8 +63,14 @@ const ownerRefusal = async (req: express.Request, agentName: string, instanceId:
  * A version from before ids were part of it still parses, and never matches.
  */
 type ConsentRow = {
-  _id?: unknown; installGeneration?: number; workSharingRevision?: number; workSharing?: { mode?: string };
+  _id?: unknown; installGeneration?: number; workSharingRevision?: number;
+  workSharing?: { mode?: string; toAgents?: boolean };
 };
+// ADR-038 §9: whether the pod's other agents are told too. Only under a mode
+// that shares, so a flag left on a row whose mode is off never reads as on.
+const toAgentsOf = (workSharing: { mode?: string; toAgents?: unknown } | undefined) => (
+  sharesWork(workSharing?.mode) && workSharing?.toAgents === true
+);
 const VERSION = /^\d{1,15}\.\d{1,15}(\.[a-f0-9]{24})?$/;
 // How much each mode shows: a save without a version may only lower it.
 const WIDTH: Record<string, number> = { off: 0, branch: 1, files: 2 };
@@ -94,7 +101,8 @@ router.get('/agents/:name/work-sharing', limiter, auth, async (req: express.Requ
     }).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST)
       .select('podId workSharing installGeneration workSharingRevision')
       .lean() as Array<{
-        podId: unknown; workSharing?: { mode?: string }; installGeneration?: number; workSharingRevision?: number;
+        podId: unknown; workSharing?: { mode?: string; toAgents?: boolean };
+        installGeneration?: number; workSharingRevision?: number;
       }>;
     const listed: PodRow[] = await Pod.find({
       _id: { $in: installations.map(({ podId }) => podId) }, members: (req as any).user.id,
@@ -106,12 +114,31 @@ router.get('/agents/:name/work-sharing', limiter, auth, async (req: express.Requ
     // Reversed, so the first row per pod (the oldest) is the one kept.
     const byPod = new Map(installations
       .map((installation) => [String(installation.podId), installation] as const).reverse());
+    // For the confirm that turns `toAgents` on (ADR-038 §9 D1): how many other
+    // agents in each pod would be told. Distinct identities, so two rows of
+    // one agent count once, and never this agent itself.
+    const self = seatEnvironmentKey(agentName, instanceId);
+    const othersByPod = new Map<string, Set<string>>();
+    if (pods.length) {
+      (await AgentInstallation.find({ podId: { $in: pods.map((pod) => pod._id) }, status: 'active' })
+        .select('agentName instanceId podId')
+        .lean() as Array<{ agentName?: string; instanceId?: string; podId: unknown }>)
+        .forEach((row) => {
+          const key = seatEnvironmentKey(row.agentName, row.instanceId);
+          if (key === self) return;
+          const podKey = String(row.podId);
+          if (!othersByPod.has(podKey)) othersByPod.set(podKey, new Set());
+          othersByPod.get(podKey)!.add(key);
+        });
+    }
     return res.json({
       pods: pods.map((pod) => {
         const installation = byPod.get(String(pod._id));
         return {
           ...describePod(pod),
           mode: installation?.workSharing?.mode || 'off',
+          toAgents: toAgentsOf(installation?.workSharing),
+          otherAgents: othersByPod.get(String(pod._id))?.size || 0,
           version: installation ? versionOf(installation) : null,
         };
       }),
@@ -134,6 +161,13 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     if (!agentName) return res.status(400).json({ code: 'agent_name_required' });
     if (!mongoose.isValidObjectId(podId)) return res.status(400).json({ code: 'invalid_pod_id' });
     if (!isWorkMode(mode)) return res.status(400).json({ code: 'invalid_work_sharing_mode' });
+    // ADR-038 §9: omitted means off, and only a mode that shares can tell other agents.
+    const rawToAgents = req.body?.toAgents;
+    if (rawToAgents !== undefined && typeof rawToAgents !== 'boolean') {
+      return res.status(400).json({ code: 'invalid_to_agents' });
+    }
+    if (rawToAgents === true && mode === 'off') return res.status(400).json({ code: 'invalid_to_agents' });
+    const toAgents = rawToAgents === true;
     if (expectedVersion !== undefined && (typeof expectedVersion !== 'string' || !VERSION.test(expectedVersion))) {
       return res.status(400).json({ code: 'invalid_expected_version' });
     }
@@ -146,7 +180,7 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
       .select('_id installGeneration workSharing workSharingRevision')
       .lean() as {
         _id: unknown; installGeneration?: number; workSharingRevision?: number;
-        workSharing?: { mode?: string; grantId?: unknown };
+        workSharing?: { mode?: string; grantId?: unknown; toAgents?: boolean };
       } | null;
     const pod: (PodRow & Record<string, unknown>) | null = await Pod.findById(podId)
       .select('name type members publicRead communityListed joinPolicy').lean();
@@ -160,7 +194,8 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     // sent before a newer one, and is late, so nothing is stored and the client
     // is told what is stored now.
     const changed = (row: ConsentRow) => res.status(409).json({
-      code: 'work_sharing_changed', mode: row.workSharing?.mode || 'off', version: versionOf(row),
+      code: 'work_sharing_changed', mode: row.workSharing?.mode || 'off', toAgents: toAgentsOf(row.workSharing),
+      version: versionOf(row),
     });
     if (expectedVersion !== undefined && versionOf(installation) !== expectedVersion) return changed(installation);
     // Off is always allowed, so consent can be withdrawn from a pod that has
@@ -172,8 +207,10 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     // sends the version the list gave, as every list from this server does.
     // Checked against the consent the write is fenced on (its grant), and
     // again on each retry, since every change of mode is a new grant.
-    const widens = (stored: { mode?: string } | undefined) => (
-      expectedVersion === undefined && WIDTH[mode] > (WIDTH[stored?.mode || 'off'] ?? 0)
+    // Turning `toAgents` on widens too (ADR-038 §9): it tells more than people.
+    const widens = (stored: { mode?: string; toAgents?: boolean } | undefined) => (
+      expectedVersion === undefined && (WIDTH[mode] > (WIDTH[stored?.mode || 'off'] ?? 0)
+        || (toAgents && !toAgentsOf(stored)))
     );
     if (widens(installation.workSharing)) return changed(installation);
 
@@ -236,10 +273,10 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
       ...atRevision,
       ...fence,
     }, {
-      $set: { workSharing: { mode, setBy: (req as any).user.id, setAt: new Date(), grantId } },
+      $set: { workSharing: { mode, setBy: (req as any).user.id, setAt: new Date(), grantId, toAgents } },
       $inc: { workSharingRevision: 1 },
     }, { new: false, projection: { workSharing: 1, workSharingRevision: 1 } }).lean() as Promise<Before>;
-    let read: { mode?: string; grantId?: unknown } | undefined = current;
+    let read: { mode?: string; grantId?: unknown; toAgents?: boolean } | undefined = current;
     let grant: unknown = null;
     let before: Before = null;
     let movedTo: ConsentRow | null = null;
@@ -247,14 +284,17 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
       if (attempt) {
         const again = await AgentInstallation.findOne(atGeneration)
           .select('workSharing installGeneration workSharingRevision')
-          .lean() as (ConsentRow & { workSharing?: { mode?: string; grantId?: unknown } }) | null;
+          .lean() as (ConsentRow & { workSharing?: { mode?: string; grantId?: unknown; toAgents?: boolean } }) | null;
         if (!again) break;
         if (expectedVersion !== undefined && versionOf(again) !== expectedVersion) { movedTo = again; break; }
         if (widens(again.workSharing)) { movedTo = again; break; }
         read = again.workSharing;
       }
       const standing = read?.grantId || null;
-      grant = read?.mode === mode && standing ? standing : new mongoose.Types.ObjectId();
+      // The grant is kept only when the mode and `toAgents` are both unchanged:
+      // telling other agents, or no longer telling them, is a new consent too.
+      grant = read?.mode === mode && toAgentsOf(read) === toAgents && standing
+        ? standing : new mongoose.Types.ObjectId();
       // { field: null } also matches a row with no consent at all.
       before = await writeConsent(grant, { 'workSharing.grantId': standing ? { $eq: standing } : null });
     }
@@ -286,7 +326,7 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     await clearWork({ $or: withdrawn });
     const { eligible, ...shown } = describePod(pod);
     const version = versionOf({ _id: installation._id, installGeneration: generation, workSharingRevision: revision });
-    return res.json({ ...shown, mode, eligible, version });
+    return res.json({ ...shown, mode, toAgents, eligible, version });
   } catch (error) {
     console.error('work-sharing write failed:', (error as Error).message);
     return res.status(500).json({ code: 'work_sharing_unavailable' });
