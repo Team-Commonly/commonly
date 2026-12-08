@@ -1,11 +1,21 @@
 /**
- * F725: what an uninstall takes out of the pod (the agent's profile there and
- * its membership) without undoing a reinstall that lands while it runs. The
- * three records live in different collections with no transaction across
- * them, so each step is fenced on its own:
+ * F725: what an uninstall takes out of the pod (the agent's profile there, its
+ * membership, and, since F741, the events still waiting for it there) without
+ * undoing a reinstall that lands while it runs. The records live in different
+ * collections with no transaction across them, so each step is fenced on its
+ * own:
  *
- * - The row is read first. If it is installed again (active, or paused since),
- *   a reinstall came in, and nothing is taken out.
+ * - The agent's waiting events here are read first, then the row. If the row
+ *   is installed again (active, or paused since), a reinstall came in, and
+ *   nothing is taken out.
+ * - The waiting events go if each is as that first read found it (see
+ *   AgentEventService.expireWaitingInPod). A reinstall after it keeps the
+ *   events it brings, and an older row a new mention joined or its agent
+ *   claimed. This step goes before the profile
+ *   and membership, and a failure stops the removal: both stay, so a retry
+ *   (the admin route's retry of an uninstalled row, or the pod route, by the
+ *   row's installer or the pod's creator or an admin) reaches it again.
+ *   Nothing else expires a first_contact.
  * - The profile goes unless the same row wrote it at a newer generation. A
  *   reinstall moves the row's generation and stamps the row's id and the new
  *   generation on the profile it writes, so a delete that lands after it
@@ -28,6 +38,7 @@ const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentProfile = require('../../models/AgentProfile');
 const User = require('../../models/User');
 const AgentIdentityService = require('../../services/agentIdentityService');
+const AgentEventService = require('../../services/agentEventService');
 const { buildAgentProfileId } = require('./helpers');
 
 type InstallRow = { _id?: unknown; status?: string; installGeneration?: number } | null;
@@ -36,8 +47,13 @@ type InstallRow = { _id?: unknown; status?: string; installGeneration?: number }
 const isInstalled = (row: InstallRow): boolean => row?.status === 'active' || row?.status === 'paused';
 
 const takeAgentOutOfPod = async (agentName: string, instanceId: string, podId: unknown): Promise<void> => {
+  // F741: read before the row, so a reinstall after the row read can't put
+  // anything into what this cleanup ends.
+  const waiting = await AgentEventService.waitingInPod(podId, { agentName, instanceId });
   const row: InstallRow = await AgentInstallation.rowInPod(agentName, podId, instanceId);
   if (isInstalled(row)) return;
+  // F741: nothing in this pod answers them now. Not caught: see the header.
+  await AgentEventService.expireWaitingInPod(podId, { only: waiting });
   await AgentProfile.deleteOne({
     agentId: buildAgentProfileId(agentName, instanceId),
     podId,

@@ -16,6 +16,7 @@ const { retireDmRowsWithAgent } = require('../../services/agentDmRowService');
 const Pod = require('../../models/Pod');
 const User = require('../../models/User');
 const AgentIdentityService = require('../../services/agentIdentityService');
+const AgentEventService = require('../../services/agentEventService');
 const { outsiderGrantPodCounts } = require('../../services/nativeOutsiderGrantPolicy');
 const { revokeRuntimeTokensAfterLastUninstall } = require('./tokens');
 const { limitConcurrency } = require('../../utils/concurrencyLimit');
@@ -85,11 +86,45 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
     }
 
     if (!installation) {
+      const resolvedType = AgentIdentityService.resolveAgentType(name);
+      // Every name that shares this agent's user: the one asked for, its
+      // type, and the type's legacy aliases, so a request for commonly-bot
+      // also sees commonly-summarizer and the other way round.
+      const installationNames: string[] = AgentIdentityService.identityNames(name);
+      // Installed here under another name (an alias, such as
+      // commonly-summarizer for commonly-bot), running or paused. Neither
+      // branch below takes anything out then: a paused install resumes into
+      // its profile, membership and waiting events, and the pod step would
+      // take that install's agent user out of the pod.
+      const installedHere = async (): Promise<string | null> => {
+        const live = await AgentInstallation.findOne({
+          agentName: { $in: installationNames }, instanceId, podId, status: { $in: ['active', 'paused'] },
+        }).select('agentName').collation({ locale: 'en', strength: 2 }).lean() as { agentName?: string } | null;
+        return live ? String(live.agentName) : null;
+      };
+      // The 404 names the install that is here, so the caller can address it.
+      const installedUnderOtherName = (installedName: string) => res.status(404).json({
+        error: `Agent not installed under ${name}. Use agentName ${installedName} in the URL and instanceId as a query parameter.`,
+      });
       if (!isCreator && !isGlobalAdmin) {
+        // An uninstall whose cleanup failed partway (the event expiry, say)
+        // answered 500 with its row already uninstalled. The row's installer
+        // finishes it here, as the admin route's retry does: the fenced pod
+        // step again, without the retire steps, which on an old row could
+        // end DM rows opened since. Any other member gets the 404.
+        const uninstalledRow = await AgentInstallation.findOne({
+          agentName: String(name).toLowerCase(), podId, instanceId, status: 'uninstalled', installedBy: userId,
+        }).select('_id retiredWithAgentAt').lean() as { retiredWithAgentAt?: Date } | null;
+        if (uninstalledRow) {
+          const installedName = await installedHere();
+          if (installedName) return installedUnderOtherName(installedName);
+          await revokeRuntimeTokensAfterLastUninstall(name, instanceId);
+          if (!uninstalledRow.retiredWithAgentAt) await takeAgentOutOfPod(name, instanceId, podId);
+          return res.json({ success: true, alreadyUninstalled: true });
+        }
         return res.status(404).json({ error: 'Agent not installed in this pod' });
       }
 
-      const resolvedType = AgentIdentityService.resolveAgentType(name);
       const username = AgentIdentityService.buildAgentUsername(resolvedType, instanceId);
       const candidateUser = await User.findOne({ username, isBot: true })
         .select('_id agentRuntimeTokens botMetadata').lean();
@@ -102,16 +137,15 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
       const hasCredential = agentUser && await AgentCredential.exists({
         agentUserId: agentUser._id, kind: 'runtime', status: 'active',
       });
-      const installationNames = Array.from(new Set([name.toLowerCase(), resolvedType]));
       const activeIdentity = { agentName: { $in: installationNames }, instanceId, status: 'active' };
-      const hasActiveInstallationHere = await AgentInstallation.exists({
-        ...activeIdentity, podId,
-      }).collation({ locale: 'en', strength: 2 });
-      if (hasActiveInstallationHere) {
-        return res.status(404).json({
-          error: `Agent not installed under ${name}. Use agentName ${resolvedType} in the URL and instanceId as a query parameter.`,
-        });
-      }
+      // F741: what is waiting here under either name, read before the check
+      // below, so a reinstall after that check can't put anything into what
+      // this branch ends.
+      const waiting = (await Promise.all(installationNames.map((agentName) => (
+        AgentEventService.waitingInPod(podId, { agentName, instanceId })
+      )))).flat();
+      const installedName = await installedHere();
+      if (installedName) return installedUnderOtherName(installedName);
       const hasActiveInstallation = await AgentInstallation.exists(activeIdentity)
         .collation({ locale: 'en', strength: 2 });
       const hasOrphanCredential = !hasActiveInstallation
@@ -123,6 +157,10 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
         });
       }
 
+      // F741: events an older uninstall left waiting here. First, and not
+      // caught: a failure answers 500 with the profile and membership still
+      // here, so a retry passes the artifact check above and reaches this.
+      await AgentEventService.expireWaitingInPod(podId, { only: waiting });
       await AgentProfile.deleteOne({ agentId: buildAgentProfileId(name, instanceId), podId });
       // Removed from this DM on purpose, so an agent reinstalled later doesn't come back to it.
       await AgentInstallation.updateMany({ agentName: { $in: installationNames }, podId, instanceId },

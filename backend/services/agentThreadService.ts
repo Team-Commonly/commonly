@@ -123,6 +123,16 @@ class AgentThreadService {
       }
     }
 
+    // F718/F719: a pod being deleted takes no new writes, an agent's comment
+    // included (podWriteFence), so a deleted pod's backup holds every comment
+    // the delete removes. A post with no pod has no delete to wait for.
+    const commentPodId = (post as unknown as Record<string, unknown>).podId;
+    if (commentPodId) {
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const { refuseIfPodClosed } = require('./podWriteFence');
+      await refuseIfPodClosed(commentPodId);
+    }
+
     const comment = {
       userId: agentUser._id,
       text: sanitized,

@@ -69,6 +69,11 @@ jest.mock('../../../services/attentionItemService', () => ({
   resolve: (...args) => mockResolveAttention(...args),
 }));
 
+// F722: every install path records its installer before the install write.
+const mockRecordInstaller = jest.fn().mockResolvedValue(undefined);
+jest.mock('../../../repositories/agentInstallerRepository', () => ({
+  recordInstaller: (...args) => mockRecordInstaller(...args),
+}));
 const { resolveApproval } = require('../../../services/approvalActionService');
 const { podHasOutsiderWritableGrant } = require('../../../services/nativeOutsiderGrantPolicy');
 
@@ -221,6 +226,9 @@ describe('approved create_pod execution — D2: user authority owns', () => {
     // newly approved pod must default to off rather than inherit the source
     // pod's every-message setting.
     expect(mockInstallUpsert.mock.calls[0][1].$set.config.wakeOnMessage).toBeUndefined();
+    // F722: the owner goes in the installer ledger before the install write.
+    expect(mockRecordInstaller).toHaveBeenCalledWith('guide', 'udefault', OWNER);
+    expect(mockRecordInstaller.mock.invocationCallOrder[0]).toBeLessThan(mockInstallUpsert.mock.invocationCallOrder[0]);
     expect(mockInstallUpsert.mock.calls[0][1].$set.config.runtime).toEqual({ runtimeType: 'native' });
     expect(mockPodUpdateOne).toHaveBeenCalledWith(
       { _id: 'newpod-1', members: { $ne: 'guide-bot-1' } },
@@ -397,9 +405,28 @@ describe('approved connect_local_agent execution — the seat, never the token',
       agentName: 'sams-claude',
       connectPath: '/v2/agents/byo?pod=pod-1&name=sams-claude&from=card',
     }));
+    // F722: the owner goes in the installer ledger before the install write.
+    expect(mockRecordInstaller).toHaveBeenCalledWith('sams-claude', 'default', OWNER);
+    expect(mockRecordInstaller.mock.invocationCallOrder[0]).toBeLessThan(mockInstallUpsert.mock.invocationCallOrder[0]);
     // D1: the executor never mints or returns a credential — the token step
     // stays a human-in-browser act on the connect page.
     expect(JSON.stringify(resolved.executionResult)).not.toMatch(/token/i);
+  });
+
+  test('a ledger write that fails installs nothing and reports the failure on the card', async () => {
+    mockApprovalFindById.mockResolvedValue(seatRow());
+    const resolved = seatRow({ status: 'resolved', decision: 'approved' });
+    mockApprovalFindOneAndUpdate.mockResolvedValue(resolved);
+    mockInstallFindOne.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    mockRegistryGetByName.mockResolvedValue(null);
+    mockRegistryCreate.mockResolvedValue({ latestVersion: '1.0.0' });
+    mockRecordInstaller.mockRejectedValueOnce(new Error('postgres is down'));
+
+    const res = await resolveApproval({ approvalId: 'appr-1', callerUserId: OWNER, decision: 'approved' });
+
+    expect(res.status).toBe(200);
+    expect(resolved.executionError).toContain('postgres is down');
+    expect(mockInstallUpsert).not.toHaveBeenCalled();
   });
 
   // QA BYO walk 2: the page re-asked what the card had settled. from=card says
