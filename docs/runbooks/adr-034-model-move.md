@@ -201,14 +201,18 @@ no `Digest sent but a stalled-connect line could not be marked`, and no `[waitin
 The fifteenth is `AuditLog` (table `audit_logs`, migration `0040`, `STORE_MODE_AUDIT_LOG`), the append-only
 record of security-relevant actions. Its writers (`services/auditService.ts`, `services/agentConnectCodeService.ts`,
 four in `routes/pods.ts`, two in `routes/admin/pods.ts`, one in `routes/registry/owned-entry.ts`) call
-`recordAudit`, which is the helper's `create`. Nothing in the backend reads, updates or deletes an audit row, it
-has no TTL index, populate or aggregate, and nothing reaches its collection by name. `userId` is an ObjectId in
-Mongo and hex text in Postgres. The schema defaults its six optional fields to null, so a pg-read of a
-document the schema wrote returns them as null; a document written around the schema reads back without them,
-and `verify` treats both the same, since `toRow` maps a missing field to null. **Before its step 1, step 0 also
-counts documents whose `userId` is set and is not an ObjectId** (`{ userId: { $ne: null, $not: { $type:
-'objectId' } } }`, and the same with `$type: 'array'`), which must be 0: the row keeps the id as hex text, and
-the read back turns it into an ObjectId. Its watch must see each kind of writer once, on staging by hand if no
+`recordAudit`, which is the helper's `create`. No application code reads, updates or deletes an audit row (the
+store's own `repair` and `verify` read documents, and `repair` clears their `pgPending` markers), it has no TTL
+index, populate or aggregate, and nothing reaches its collection by name. `userId` is an ObjectId in Mongo and hex
+text in Postgres. A pg-read returns the six optional fields (`fileName`, `target`, `detail`, `userId`, `ip`,
+`userAgent`) as null when unset, both for a document the schema wrote, which holds them as null, and for one
+written around the schema, which lacks them; `verify` treats both the same, since `toRow` maps a missing field
+to null. Postgres text can't hold NUL, so `toRow` stores one as U+FFFD; a pod name with NUL passes the route's
+checks, and its copy would otherwise fail every time. **Before its step 1, step 0 also counts documents whose
+`userId` can't become hex text and back**, with two queries that must each return 0: `{ userId: { $ne: null,
+$not: { $type: 'objectId' } } }` (a scalar that isn't an ObjectId) and `{ userId: { $type: 'array' } }` (any
+array, which the first misses when an element is an ObjectId, since `$type` matches array elements). The row
+keeps the id as hex text, and the read back turns it into an ObjectId. Its watch must see each kind of writer once, on staging by hand if no
 real one runs in the hour: an attachment URL mint, a connect-code redemption, a pod's visibility, join-policy,
 run-cap or name change, an admin's pod change and an owned registry entry's change. Look for
 `mismatch`/`repair` lines for `model=AuditLog`, and no rise in the callers' own failure lines

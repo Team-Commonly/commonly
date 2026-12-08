@@ -619,6 +619,8 @@ Postgres call. In `dual` and `pg-read` it is the helper's `create`, which is
 marker; a copy that fails after the insert still resolves, with the marker
 left for `repair`. Each caller already logs a failed audit write and carries
 on, and that is unchanged. `pg` refuses before any write until step 4.
+Postgres text can't hold NUL, which Mongo stores, so the row holds a NUL in
+any text field as U+FFFD; a pod name with one passes the route's checks.
 
 ## Verification
 

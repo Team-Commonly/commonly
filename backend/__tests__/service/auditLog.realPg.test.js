@@ -52,6 +52,19 @@ real('AuditLog on real PostgreSQL (ADR-034 step 2)', () => {
     expect(rows.map((r) => r.indexname)).toEqual(['audit_logs_action', 'audit_logs_created_at', 'audit_logs_pkey']);
   });
 
+  it('dual: a NUL in a pod name copies as U+FFFD, which Postgres accepts, and verify agrees', async () => {
+    process.env[ENV] = 'dual';
+    await recordAudit({ action: 'pod.renamed', detail: 'name=A\u0000B previous=Old' });
+    const doc = await AuditLog.findOne({ action: 'pod.renamed' }).lean();
+    expect(doc.detail).toBe('name=A\u0000B previous=Old');
+    expect(doc.pgPending).toBeUndefined();
+    const { rows } = await database.pool.query('SELECT detail FROM audit_logs WHERE id = $1', [String(doc._id)]);
+    expect(rows).toEqual([{ detail: 'name=A\uFFFDB previous=Old' }]);
+    expect(await auditLogStore().verify()).toMatchObject({
+      mongo: 1, pg: 1, missing: 0, differs: 0, extra: 0,
+    });
+  });
+
   it('dual: each insert lands once in both stores, verify finds them equal, and pg-read reads one back', async () => {
     process.env[ENV] = 'dual';
     const userId = new Types.ObjectId();

@@ -15,8 +15,15 @@ const lazyPool = {
   },
 };
 
-/** A free-form text field as stored: a string, or null when absent. */
-const text = (value: unknown): string | null => (value == null ? null : String(value));
+/**
+ * A free-form text field as stored: a string, or null when absent. Postgres
+ * TEXT can't hold NUL (U+0000) and Mongo can, and a pod or registry name with
+ * one reaches `detail` through checks that pass it. Its copy would fail every
+ * time and hold `verify` short of step 4, so NUL is stored as U+FFFD, the
+ * replacement character. `verify` compares `toRow` output, so it agrees.
+ */
+// eslint-disable-next-line no-control-regex -- NUL is the character being replaced
+const text = (value: unknown): string | null => (value == null ? null : String(value).replace(/\u0000/g, '\uFFFD'));
 
 let store: DualStore | undefined;
 

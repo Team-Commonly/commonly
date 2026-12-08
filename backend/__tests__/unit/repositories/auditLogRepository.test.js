@@ -152,6 +152,29 @@ describe('audit log repository (ADR-034 step 2)', () => {
       });
     });
 
+    // Postgres TEXT refuses NUL, so the fake adapter does too, as Postgres
+    // words it. A pod name with one passes the route's checks.
+    it('a NUL in a free-form field is stored in Postgres as U+FFFD, kept in Mongo, and verify agrees', async () => {
+      const { upsert } = mockPg.current;
+      mockPg.current.upsert = (row, version) => (
+        Object.values(row).some((value) => typeof value === 'string' && value.includes('\u0000'))
+          ? Promise.reject(new Error('invalid byte sequence for encoding "UTF8": 0x00'))
+          : upsert(row, version));
+      await recordAudit(fields({ detail: 'name=A\u0000B previous=Old', userAgent: 'agent\u0000x' }));
+      const doc = await AuditLog.findOne({ action: 'pod.renamed' }).lean();
+      expect(doc.detail).toBe('name=A\u0000B previous=Old');
+      expect(doc.userAgent).toBe('agent\u0000x');
+      expect(doc.pgPending).toBeUndefined();
+      expect(mockPg.current.rows.get(String(doc._id)).row).toMatchObject({
+        detail: 'name=A\uFFFDB previous=Old', user_agent: 'agent\uFFFDx',
+      });
+      const verified = await auditLogStore().verify();
+      expect(verified).toMatchObject({
+        mongo: 1, pg: 1, missing: 0, differs: 0, extra: 0,
+      });
+      expect(verified.checksumPg).toBe(verified.checksumMongo);
+    });
+
     it('each insert is its own document and its own copy', async () => {
       await Promise.all([1, 2, 3].map((n) => recordAudit(fields({ detail: `change ${n}` }))));
       expect(await AuditLog.countDocuments({})).toBe(3);
