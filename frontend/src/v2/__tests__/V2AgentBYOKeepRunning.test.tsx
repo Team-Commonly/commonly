@@ -576,6 +576,81 @@ describe('Keep an agent running on this computer', () => {
     }
   });
 
+  // A move places the key's instance even when the roster reads the agent's
+  // seat as the person's own stale wrapper. A wrapper Reconnect places nothing
+  // and lists every computer, but a move binds the instance its key was issued
+  // for, so an older computer still isn't offered (`!movingAgent` in
+  // placesNothing). The roster read answers after the key is issued, so the
+  // page issues a key rather than offering Reconnect.
+  test('on a second instance\'s link, a move offers only a computer that keeps a key per instance, even when the seat reads as a stale wrapper', async () => {
+    jest.useFakeTimers();
+    setUserAgent(MAC);
+    const listOk = axios.get.getMockImplementation();
+    let answerRoster;
+    axios.get.mockImplementation((url) => {
+      if (url === '/api/pods') {
+        return Promise.resolve({ data: [{ _id: 'a1', name: 'Workspace', type: 'chat', joinPolicy: 'invite-only', publicRead: false, communityListed: false, createdBy: { _id: 'u1' } }] });
+      }
+      if (url === '/api/registry/pods/a1/agents') return new Promise((resolve) => { answerRoster = resolve; });
+      if (url === '/api/users/me/agent-connection' && connected) {
+        return Promise.resolve({ data: {
+          issued: true, connected: true, lastUsedAt: new Date(Date.now() + 1000).toISOString(),
+          connectedAgent: { agentName: 'sam-claude', instanceId: 'two', podId: 'a1' },
+        } });
+      }
+      return listOk(url);
+    });
+    axios.post.mockResolvedValue({ data: { token: 'cm_agent_test_token' } });
+    const path = '/v2/agents/byo?pod=a1&name=sam-claude&instanceId=two';
+    window.history.pushState({}, '', path);
+    try {
+      render(
+        <AuthContext.Provider value={authValue}>
+          <MemoryRouter initialEntries={[path]}><V2AgentBYO /></MemoryRouter>
+        </AuthContext.Provider>,
+      );
+      const install = await screen.findByRole('button', { name: /^Get my connect command/ }, { timeout: 5000 });
+      await waitFor(() => expect(install).toBeEnabled());
+      fireEvent.click(install);
+      await screen.findByTestId('byo-listen');
+      const issuedFor = axios.post.mock.calls.find(([url]) => /runtime-tokens/.test(url));
+      expect(issuedFor?.[1]).toMatchObject({ instanceId: 'two' });
+      // The roster answers now: the seat is the person's own wrapper, stale.
+      await act(async () => { jest.advanceTimersByTime(300); });
+      expect(answerRoster).toBeDefined();
+      await act(async () => {
+        answerRoster({ data: { agents: [{ name: 'sam-claude', instanceId: 'two', installedBy: 'u1',
+          runtime: { runtimeType: 'wrapper' }, connection: { state: 'stale', lastSeenAt: null } }] } });
+      });
+      await goGreen();
+      await act(async () => { fireEvent.click(within(screen.getByTestId('byo-keep-running')).getByRole('button', { name: 'Copy' })); });
+      await arrive([{ harness: 'claude', installed: true, version: '2.1', models: null, efforts: [], signedIn: true }],
+        {
+          cliVersion: '0.1.328',
+          before: [{ id: 'm0', machineId: 'mach-old', name: 'Old iMac', status: 'online', agentStates: [], cliVersion: '0.1.300' }],
+        });
+      await act(async () => {
+        fireEvent.click(within(screen.getByTestId('byo-keep-running-added')).getByTestId('byo-result-on-my-computer'));
+      });
+      await waitFor(() => expect(screen.getByTestId('byo-machine-moving')).toBeInTheDocument());
+      // The older computer, listed first, isn't offered: the binding below goes to mach-a.
+      expect(screen.queryByRole('option', { name: /Old iMac/ })).toBeNull();
+      axios.post.mockReset();
+      axios.post.mockImplementation((url) => (url === '/api/registry/install'
+        ? Promise.reject({ response: { data: { error: 'Agent sam-claude is already installed in this pod' } } })
+        : Promise.resolve({ data: {} })));
+      await act(async () => { jest.advanceTimersByTime(500); });
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { fireEvent.click(screen.getByText('Add to this computer')); });
+      await act(async () => { await Promise.resolve(); });
+      const sent = (target) => axios.post.mock.calls.find(([url]) => url === target)?.[1];
+      expect(sent('/api/agent-binding/request')).toMatchObject({ agentName: 'sam-claude', instanceId: 'two', machineId: 'mach-a' });
+    } finally {
+      window.history.pushState({}, '', '/');
+      axios.post.mockReset();
+    }
+  });
+
   // The move button itself counts only computers that can take the key's
   // instance (Opus gate on #4472): a persona's key with only an older computer
   // on file offers no move, rather than a move whose picker comes up empty.
