@@ -4,10 +4,14 @@
  * - `soul` and `runtime_meta` are agent-wide: always the envelope.
  * - Every other writable section goes to the scope's own place:
  *   pod scope → the agent's sections row in that pod (PodAsset, note.kind 'envelope');
- *   owner scope in the owner's DM → the envelope's held sections;
+ *   owner scope in the owner's DM → `sections.owner_dm` on the envelope,
+ *     owner-private: read only in the owner's DM, never as held memory a pod
+ *     reads, and cleared with the sole owner's account;
  *   owner scope with no pod (identity in several pods, old client) →
  *     `sections.nopod` on the envelope, read back only by a call with no pod
  *     and in the owner's DM, never in a pod;
+ *   owner scope for an identity in no pod at all → the envelope's held
+ *     sections, as before pods had memory;
  *   none (public or listed pod) → refused with 409 `memory_off_in_pod`.
  */
 import { readScopedEnvelope, writeScopedEnvelope, type MemoryIdentity, type MemoryScope } from './agentMemoryScope';
@@ -20,14 +24,22 @@ export const AGENT_WIDE_SECTIONS: ReadonlySet<string> = new Set(['soul', 'runtim
 export type CapTarget =
   | { kind: 'envelope' }
   | { kind: 'nopod' }
+  | { kind: 'ownerdm' }
   | { kind: 'pod'; podId: string }
   | { kind: 'none' };
 
 export const capTargetFor = (scope: MemoryScope): CapTarget => {
   if (scope.kind === 'none') return { kind: 'none' };
   if (scope.kind === 'pod') return { kind: 'pod', podId: scope.podId };
-  return scope.noPodOnly ? { kind: 'nopod' } : { kind: 'envelope' };
+  if (scope.noPodOnly) return { kind: 'nopod' };
+  // The owner's own DM. Never the held sections: §A10 reads those as the
+  // identity's only pod's, so a note kept there would reach that pod once the
+  // DM is gone.
+  return scope.podId ? { kind: 'ownerdm' } : { kind: 'envelope' };
 };
+
+/** Where an owner-private CAP target keeps its sections on the envelope. */
+const SUBDOC: Record<'nopod' | 'ownerdm', string> = { nopod: 'nopod', ownerdm: 'owner_dm' };
 
 /** Split a sections payload into what's agent-wide and what belongs to the scope. */
 export const splitSections = (sections: Record<string, unknown> | undefined) => {
@@ -54,9 +66,9 @@ export const readTarget = async (identity: MemoryIdentity, target: CapTarget): P
   }
   if (target.kind === 'none') return { sections: {}, content: '' };
   const envelope = await AgentMemory.findOne(normalize(identity)).select('content sections lastSyncKey').lean();
-  if (target.kind === 'nopod') {
-    const nopod = (envelope?.sections?.nopod || {}) as Record<string, any>;
-    const { content = '', syncKey = null, ...sections } = nopod;
+  if (target.kind === 'nopod' || target.kind === 'ownerdm') {
+    const stored = (envelope?.sections?.[SUBDOC[target.kind]] || {}) as Record<string, any>;
+    const { content = '', syncKey = null, ...sections } = stored;
     return { sections, content, lastSyncKey: syncKey };
   }
   const { soul: _soul, runtime_meta: _meta, ...held } = (envelope?.sections || {}) as Record<string, any>;
@@ -81,15 +93,23 @@ export const writeTarget = async (
   const { agentName, instanceId } = normalize(identity);
   const $set: Record<string, unknown> = {};
   const $unset: Record<string, ''> = {};
-  if (target.kind === 'nopod') {
-    Object.entries(set).forEach(([key, value]) => {
-      if (key === 'sections') {
-        // A full sync replaces the no-pod sections, keeping nothing else of theirs.
-        $set['sections.nopod'] = { ...(value as Record<string, unknown>), content: set.content ?? '' };
-      } else if (key.startsWith('sections.')) $set[`sections.nopod.${key.slice('sections.'.length)}`] = value;
-      else if (key === 'content' && set.sections === undefined) $set['sections.nopod.content'] = value;
-      else if (key === 'lastSyncKey') $set['sections.nopod.syncKey'] = value;
-    });
+  if (target.kind === 'nopod' || target.kind === 'ownerdm') {
+    const at = `sections.${SUBDOC[target.kind]}`;
+    if (set.sections !== undefined) {
+      // A full sync replaces this scope's sections, keeping nothing else of
+      // theirs. One path, so its sync key can't conflict with it.
+      $set[at] = {
+        ...(set.sections as Record<string, unknown>),
+        content: set.content ?? '',
+        ...(set.lastSyncKey !== undefined ? { syncKey: set.lastSyncKey } : {}),
+      };
+    } else {
+      Object.entries(set).forEach(([key, value]) => {
+        if (key.startsWith('sections.')) $set[`${at}.${key.slice('sections.'.length)}`] = value;
+        else if (key === 'content') $set[`${at}.content`] = value;
+        else if (key === 'lastSyncKey') $set[`${at}.syncKey`] = value;
+      });
+    }
     $set.schemaVersion = 2;
   } else {
     Object.entries(set).forEach(([key, value]) => {

@@ -16,11 +16,19 @@
  * - A note is placeable when the moment it was written falls inside native
  *   runs (AgentRun rows) of that agent in exactly one pod. Runs in two pods,
  *   or none, leave it over. An identity installed in one pod places every note
- *   there; one in no pod places none.
+ *   there, unless it has a run in any other pod (then its notes may have come
+ *   from there, so none is placed); one in no pod places none.
+ * - A note is placed only into a pod that exists and keeps notes: never into
+ *   a public or listed pod (ADR-003 §A1), where anyone who joins could read
+ *   it. A note placed in an agent-room carries that room's one person
+ *   (`dmPersonId`, label 'private'), so the room's turns read it, the owner's
+ *   own DM included, and that person's account deletion removes it. A room
+ *   with no one person to name holds its notes.
  * - A placed note becomes an 'agent-note' row in its pod, pending, cause
  *   unknown. Every note left over goes to the envelope's `owner_notes`, read
  *   only in the owner's own DM and shown on the owner screen under "From
- *   before pods had memory".
+ *   before pods had memory". The report and apply count the notes held, by
+ *   reason.
  * - `soul`, `runtime_meta`, `relationships` and `dedup_state` aren't touched.
  *
  * `report` and `export` hold only `readOnlyDb(...)`, which exposes find,
@@ -189,14 +197,63 @@ const identityFilter = (envelope) => {
   };
 };
 
-/** Where each of an envelope's legacy notes goes: a pod id, or null for owner_notes. */
-const placeEnvelope = async (db, envelope) => {
-  const notes = legacyNotesOf(envelope);
-  const podIds = (await db.collection('agentinstallations').distinct('podId', identityFilter(envelope), { collation: COLLATION }))
-    .filter(Boolean);
-  if (podIds.length <= 1) {
-    return { podCount: podIds.length, notes: notes.map((note) => ({ ...note, podId: podIds[0] || null })) };
+const DM_TYPES = new Set(['agent-room', 'agent-dm']);
+
+/**
+ * Whether a pod keeps pod-local notes: agentMemoryScope.podLocalNotesAllowed,
+ * restated for a script with no build step (a test holds the two equal). A DM
+ * keeps them by type; any other pod unless strangers can read it, which the
+ * app decides by `publicRead === true` (the Community listing needs it too, so
+ * `communityListed` alone exposes nothing).
+ */
+const notesAllowedIn = (pod) => Boolean(pod)
+  && (DM_TYPES.has(String(pod.type || '')) || pod.publicRead !== true);
+
+const HELD_REASONS = ['podPublicOrListed', 'podGone', 'ranInAnotherPod', 'dmPersonUnknown'];
+const HELD_LABELS = {
+  podPublicOrListed: 'the pod is public or listed',
+  podGone: 'the pod is gone',
+  ranInAnotherPod: 'the agent ran in another pod',
+  dmPersonUnknown: 'the DM has no one person to name',
+};
+const emptyHeld = () => Object.fromEntries(HELD_REASONS.map((reason) => [reason, 0]));
+
+/** The one person in an agent-room, or null when there isn't exactly one. */
+const personInRoom = async (db, pod) => {
+  const ids = (pod.members || []).filter(Boolean);
+  if (!ids.length) return null;
+  const people = await db.collection('users').find({ _id: { $in: ids }, isBot: { $ne: true } }, { projection: { _id: 1 } }).toArray();
+  return people.length === 1 ? people[0]._id : null;
+};
+
+/** Each candidate pod checked: where a note may go, or why it is held. */
+const settlePods = async (db, podIds) => {
+  const unique = [...new Map(podIds.map((id) => [String(id), id])).values()];
+  const pods = unique.length
+    ? await db.collection('pods').find({ _id: { $in: unique } }, {
+      projection: {
+        type: 1, members: 1, publicRead: 1, communityListed: 1,
+      },
+    }).toArray()
+    : [];
+  const byId = new Map(pods.map((pod) => [String(pod._id), pod]));
+  const settled = new Map();
+  // eslint-disable-next-line no-restricted-syntax
+  for (const id of unique) {
+    const pod = byId.get(String(id));
+    if (!pod) settled.set(String(id), { held: 'podGone' });
+    else if (!notesAllowedIn(pod)) settled.set(String(id), { held: 'podPublicOrListed' });
+    else if (pod.type === 'agent-room') {
+      // eslint-disable-next-line no-await-in-loop
+      const person = await personInRoom(db, pod);
+      settled.set(String(id), person ? { podId: pod._id, dmPersonId: person } : { held: 'dmPersonUnknown' });
+    } else settled.set(String(id), { podId: pod._id, dmPersonId: null });
   }
+  return settled;
+};
+
+/** The pod each note's runs put it in, by the run rule, or null. */
+const runRuleFor = async (db, envelope, notes) => {
   const runRows = await db.collection('agentruns').find(
     { agentName: envelope.agentName, instanceId: envelope.instanceId || 'default' },
     { projection: { podId: 1, startedAt: 1, completedAt: 1 }, collation: COLLATION },
@@ -208,11 +265,65 @@ const placeEnvelope = async (db, envelope) => {
   }).filter(Boolean);
   const byKey = new Map(spans.map((span) => [String(span.podId), span.podId]));
   const keyed = spans.map((span) => ({ ...span, podId: String(span.podId) }));
+  return notes.map((note) => {
+    const pod = podForNote(note, keyed);
+    return pod ? byKey.get(pod) : null;
+  });
+};
+
+/**
+ * Where each of an envelope's legacy notes goes: `podId` (with `dmPersonId`
+ * in an agent-room), or `podId` null for owner_notes, with `held` naming why
+ * when a pod was in view but placement there isn't certain or allowed.
+ */
+const placeEnvelope = async (db, envelope) => {
+  const notes = legacyNotesOf(envelope);
+  const podIds = (await db.collection('agentinstallations').distinct('podId', identityFilter(envelope), { collation: COLLATION }))
+    .filter(Boolean);
+  let candidates;
+  if (podIds.length === 0) {
+    candidates = notes.map(() => null);
+  } else if (podIds.length === 1) {
+    // Installed in one pod now isn't proof the notes came from it: a deleted
+    // pod takes its rows with it. A run anywhere else means they may not have.
+    const elsewhere = await db.collection('agentruns').findOne(
+      {
+        agentName: envelope.agentName,
+        instanceId: envelope.instanceId || 'default',
+        podId: { $nin: [podIds[0], String(podIds[0]), null] },
+      },
+      { projection: { _id: 1 }, collation: COLLATION },
+    );
+    if (elsewhere) {
+      return {
+        podCount: 1,
+        notes: notes.map((note) => ({
+          ...note, podId: null, dmPersonId: null, held: 'ranInAnotherPod',
+        })),
+      };
+    }
+    candidates = notes.map(() => podIds[0]);
+  } else {
+    candidates = await runRuleFor(db, envelope, notes);
+  }
+  const settled = await settlePods(db, candidates.filter(Boolean));
   return {
     podCount: podIds.length,
-    notes: notes.map((note) => {
-      const pod = podForNote(note, keyed);
-      return { ...note, podId: pod ? byKey.get(pod) : null };
+    notes: notes.map((note, index) => {
+      const candidate = candidates[index];
+      if (!candidate) {
+        return {
+          ...note, podId: null, dmPersonId: null, held: null,
+        };
+      }
+      const where = settled.get(String(candidate));
+      return where.held
+        ? {
+          ...note, podId: null, dmPersonId: null, held: where.held,
+        }
+        : {
+          ...note, podId: where.podId, dmPersonId: where.dmPersonId, held: null,
+        };
     }),
   };
 };
@@ -238,6 +349,7 @@ const buildReport = async (db) => {
     twoOrMorePods: { allPlaceable: 0, somePlaceable: 0, nonePlaceable: 0 },
     notesAll: emptySectionCounts(),
     notesTwoOrMorePods: emptySectionCounts(),
+    held: emptyHeld(),
   };
   await eachLegacyEnvelope(db, async (envelope) => {
     report.identitiesWithLegacyNotes += 1;
@@ -249,6 +361,7 @@ const buildReport = async (db) => {
     notes.forEach((note) => {
       const key = note.podId ? 'placeable' : 'leftOver';
       if (note.podId) placed += 1;
+      if (note.held) report.held[note.held] += 1;
       report.notesAll[note.section][key] += 1;
       if (podCount > 1) report.notesTwoOrMorePods[note.section][key] += 1;
     });
@@ -282,6 +395,8 @@ const formatReport = (report) => {
   };
   table('notes, identities in 2+ pods:', report.notesTwoOrMorePods);
   table('notes, all identities (one pod = placeable, no pod = left over):', report.notesAll);
+  lines.push('notes held for the owner although a pod was in view:');
+  HELD_REASONS.forEach((reason) => lines.push(`  held, ${HELD_LABELS[reason]}: ${report.held[reason]}`));
   return lines.join('\n');
 };
 
@@ -349,10 +464,10 @@ const placedRow = (envelope, note, now) => ({
   note: {
     kind: 'note',
     status: 'pending',
-    label: 'stays',
+    label: note.dmPersonId ? 'private' : 'stays',
     causedBy: null,
     causedByKind: 'unknown',
-    dmPersonId: null,
+    dmPersonId: note.dmPersonId || null,
     via: 'placement',
     placementKey: note.key,
     history: [{ at: now, action: 'placed', by: null }],
@@ -391,6 +506,7 @@ const applyPlacement = async (db, { exportFile, exportSha, now = new Date() }) =
     envelopesPlaced: 0,
     envelopesSkippedChanged: 0,
     notesToPods: emptySectionCounts(),
+    held: emptyHeld(),
   };
   const memories = db.collection('agentmemories');
   const assets = db.collection('podassets');
@@ -439,7 +555,10 @@ const applyPlacement = async (db, { exportFile, exportSha, now = new Date() }) =
       continue; // eslint-disable-line no-continue
     }
     result.envelopesPlaced += 1;
-    notes.forEach((note) => { result.notesToPods[note.section][note.podId ? 'placeable' : 'leftOver'] += 1; });
+    notes.forEach((note) => {
+      result.notesToPods[note.section][note.podId ? 'placeable' : 'leftOver'] += 1;
+      if (note.held) result.held[note.held] += 1;
+    });
   }
   return result;
 };
@@ -449,6 +568,8 @@ const formatApply = (result) => [
   `envelopes placed: ${result.envelopesPlaced}`,
   `envelopes skipped, changed since the export: ${result.envelopesSkippedChanged}`,
   ...SECTIONS.map((section) => `  ${section === 'cycles' ? 'cycles (no podId)' : section}: to pods ${result.notesToPods[section].placeable}, to owner_notes ${result.notesToPods[section].leftOver}`),
+  'notes held for the owner although a pod was in view:',
+  ...HELD_REASONS.map((reason) => `  held, ${HELD_LABELS[reason]}: ${result.held[reason]}`),
 ].join('\n');
 
 // ── entry point ──────────────────────────────────────────────────────────────
@@ -504,6 +625,7 @@ module.exports = {
   formatApply,
   formatReport,
   legacyNotesOf,
+  notesAllowedIn,
   placementWriter,
   PlacementRefused,
   podForNote,

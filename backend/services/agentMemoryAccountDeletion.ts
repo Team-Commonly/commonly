@@ -53,9 +53,10 @@ export const deleteAgentNotesFor = async (userId: string): Promise<void> => {
       // eslint-disable-next-line no-await-in-loop
       await AgentMemory.updateOne(
         { agentName: String(identity.agentName).toLowerCase(), instanceId: identity.instanceId },
-        // Both are owner-private (ADR-003 §A1): the owner's DM notes, and what
-        // a client in several pods saved with no pod.
-        { $unset: { 'sections.owner_notes': '', 'sections.nopod': '' } },
+        // All three are owner-private (ADR-003 §A1): the owner's DM notes, what
+        // a CAP driver saved in the owner's DM, and what a client in several
+        // pods saved with no pod.
+        { $unset: { 'sections.owner_notes': '', 'sections.owner_dm': '', 'sections.nopod': '' } },
       );
     }
   }

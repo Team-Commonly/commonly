@@ -262,6 +262,19 @@ describe('native memory is scoped to the pod', () => {
       }
     });
 
+    it('a native (and hosted: same tool) note in the owner\'s DM never reaches the pod left once the DMs are gone', async () => {
+      // eslint-disable-next-line global-require
+      const { deletePodCascade } = require('../../services/podDeletionService');
+      await write(anaRoom, 'ana-native-dm-secret', { computerRequesterId: String(ana._id) });
+      await deletePodCascade(String(anaRoom._id));
+      await deletePodCascade(String(benRoom._id));
+      await deletePodCascade(String(podB._id));
+      const inA = JSON.stringify(await read(podA));
+      // Held memory from before pods had memory is now the one pod's; the DM note isn't.
+      expect(inA).toMatch(/LEGACY/);
+      expect(inA).not.toMatch(/ana-native-dm-secret/);
+    });
+
     it('a note in another person\'s DM stays in that DM, private and marked with that person', async () => {
       await write(benRoom, 'ben dm note', { computerRequesterId: String(ben._id) });
       const row = await PodAsset.findOne({ type: 'agent-note' }).lean();

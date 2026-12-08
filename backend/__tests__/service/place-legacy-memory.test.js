@@ -15,11 +15,15 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { MongoClient, ObjectId } = require('mongodb');
 const {
-  applyPlacement, buildReport, exportEnvelopes, formatReport, placementWriter, PlacementRefused, readOnlyDb,
-  ReadOnlyViolation, run,
+  applyPlacement, buildReport, exportEnvelopes, formatApply, formatReport, notesAllowedIn, placementWriter,
+  PlacementRefused, readOnlyDb, ReadOnlyViolation, run,
 } = require('../../scripts/place-legacy-memory');
+const {
+  composeScopedMemory, loadPodForMemory, podLocalNotesAllowed, scopeForPod,
+} = require('../../services/agentMemoryScope');
+const { deleteAgentNotesFor } = require('../../services/agentMemoryAccountDeletion');
 
-const COLLECTIONS = ['agentmemories', 'agentinstallations', 'agentruns', 'podassets'];
+const COLLECTIONS = ['agentmemories', 'agentinstallations', 'agentruns', 'podassets', 'pods', 'users'];
 const iso = (s) => new Date(s);
 const oid = () => new ObjectId(); // the script's driver's ObjectId
 
@@ -56,6 +60,10 @@ describe('place-legacy-memory', () => {
   beforeEach(async () => {
     await clearMongoDb();
     await Promise.all(COLLECTIONS.map((name) => db.collection(name).deleteMany({})));
+    // Placement reads each pod it would place into; these are private team pods.
+    await db.collection('pods').insertMany([P1, P2, P3].map((_id) => ({
+      _id, name: 'p', type: 'team', members: [], publicRead: false, communityListed: false, joinPolicy: 'invite-only',
+    })));
     const install = (agentName, instanceId, podId) => ({ agentName, instanceId, podId, status: 'active' });
     await db.collection('agentinstallations').insertMany([
       install('solo', 'default', P1),
@@ -137,6 +145,9 @@ describe('place-legacy-memory', () => {
         daily: { placeable: 2, leftOver: 0 },
         cycles: { placeable: 0, leftOver: 1 },
         shared: { placeable: 1, leftOver: 0 },
+      },
+      held: {
+        podPublicOrListed: 0, podGone: 0, ranInAnotherPod: 0, dmPersonUnknown: 0,
       },
     });
   });
@@ -289,6 +300,162 @@ describe('place-legacy-memory', () => {
       expect(() => writer.collection('podassets').deleteMany({ type: 'agent-note' })).toThrow(ReadOnlyViolation);
       expect(() => writer.collection('agentinstallations').updateOne({ _id: 1 }, {})).toThrow(ReadOnlyViolation);
       expect(() => writer.collection('pods').insertOne({})).toThrow(ReadOnlyViolation);
+    });
+  });
+
+  describe('placement is certain or it holds (ADR-003 §A1 rule 4, §A10)', () => {
+    const PUB = oid();
+    const LST = oid();
+    const PRV = oid();
+    const OTHER = oid();
+    const BEN_ROOM = oid();
+    const ANA_ROOM = oid();
+    const ANA = oid();
+    const BEN = oid();
+    const BOT = oid();
+    let dir;
+
+    beforeEach(async () => {
+      await Promise.all(COLLECTIONS.map((name) => db.collection(name).deleteMany({})));
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'f775-certain-'));
+      const team = (_id, fields) => ({
+        _id, name: 'p', type: 'team', members: [ANA, BEN, BOT], publicRead: false, communityListed: false, joinPolicy: 'invite-only', ...fields,
+      });
+      await db.collection('pods').insertMany([
+        team(PUB, { publicRead: true, joinPolicy: 'open' }),
+        team(LST, { publicRead: true, communityListed: true, joinPolicy: 'open' }),
+        team(PRV),
+        team(OTHER),
+        { _id: BEN_ROOM, name: 'ben dm', type: 'agent-room', members: [BEN, BOT] },
+        { _id: ANA_ROOM, name: 'ana dm', type: 'agent-room', members: [ANA, BOT] },
+      ]);
+      await db.collection('users').insertMany([
+        { _id: ANA, username: 'ana-u', email: 'a@t.co' }, { _id: BEN, username: 'ben-u', email: 'b@t.co' },
+        { _id: BOT, username: 'bot-u', email: 'bot@t.co', isBot: true },
+      ]);
+      const install = (agentName, podId, installedBy = ANA) => ({
+        agentName, instanceId: 'default', podId, installedBy, status: 'active', version: '1.0.0',
+      });
+      await db.collection('agentinstallations').insertMany([
+        install('pubsolo', PUB),
+        install('lstsolo', LST),
+        install('ranelse', PRV),
+        install('dmsolo', BEN_ROOM, BEN),
+        install('ownerdm', PRV), install('ownerdm', ANA_ROOM),
+        install('multipub', PRV), install('multipub', PUB),
+      ]);
+      const runIn = (agentName, podId, start, end) => ({
+        agentName, instanceId: 'default', podId, startedAt: iso(start), completedAt: iso(end),
+      });
+      await db.collection('agentruns').insertMany([
+        runIn('ranelse', OTHER, '2026-06-01T00:00:00Z', '2026-06-01T00:01:00Z'),
+        runIn('ownerdm', ANA_ROOM, '2026-10-01T10:00:00Z', '2026-10-01T10:01:00Z'),
+        runIn('multipub', PUB, '2026-10-01T10:00:00Z', '2026-10-01T10:01:00Z'),
+      ]);
+      const legacy = (agentName, text) => ({
+        agentName, instanceId: 'default', sections: { long_term: { content: `[2026-10-01T10:00:30.000Z] ${text}` } },
+      });
+      await db.collection('agentmemories').insertMany([
+        legacy('pubsolo', 'SECRET-public'),
+        legacy('lstsolo', 'SECRET-listed'),
+        legacy('ranelse', 'SECRET-ran elsewhere'),
+        legacy('dmsolo', 'SECRET-ben dm'),
+        legacy('ownerdm', 'SECRET-ana dm'),
+        legacy('multipub', 'SECRET-run in public'),
+      ]);
+    });
+    afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+    const applied = async () => {
+      const out = path.join(dir, 'export.json');
+      const printed = await run(db, ['export', '--out', out]);
+      const sha = /export sha256: ([0-9a-f]{64})/.exec(printed)[1];
+      return applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
+    };
+    const ownerNotesOf = async (agentName) => ((await db.collection('agentmemories').findOne({ agentName }))
+      ?.sections?.owner_notes?.entries || []).map((entry) => entry.content);
+    const rowsOf = (agentName) => db.collection('podassets').find({ type: 'agent-note', 'metadata.agentName': agentName }).toArray();
+
+    it('never places into a public or listed pod, sole pod or by the run rule; holds the notes and says how many', async () => {
+      const report = await buildReport(readOnlyDb(db));
+      expect(report.held).toMatchObject({ podPublicOrListed: 3 });
+      expect(formatReport(report)).toMatch(/held, the pod is public or listed: 3/);
+
+      const result = await applied();
+      expect(result.held).toMatchObject({ podPublicOrListed: 3 });
+      expect(formatApply(result)).toMatch(/held, the pod is public or listed: 3/);
+      for (const [agentName, text] of [['pubsolo', 'SECRET-public'], ['lstsolo', 'SECRET-listed'], ['multipub', 'SECRET-run in public']]) {
+        // eslint-disable-next-line no-await-in-loop
+        expect(await rowsOf(agentName)).toHaveLength(0);
+        // eslint-disable-next-line no-await-in-loop
+        expect(await ownerNotesOf(agentName)).toEqual([text]);
+      }
+      expect(await db.collection('podassets').countDocuments({ podId: { $in: [PUB, LST] } })).toBe(0);
+    });
+
+    it('holds every note of an identity in one pod that ran in another pod', async () => {
+      const report = await buildReport(readOnlyDb(db));
+      expect(report.held).toMatchObject({ ranInAnotherPod: 1 });
+      expect(formatReport(report)).toMatch(/held, the agent ran in another pod: 1/);
+      await applied();
+      expect(await rowsOf('ranelse')).toHaveLength(0);
+      expect(await ownerNotesOf('ranelse')).toEqual(['SECRET-ran elsewhere']);
+    });
+
+    it('a note placed in a DM carries that DM\'s person: read in the DM, gone with their account', async () => {
+      await applied();
+      const [benRow] = await rowsOf('dmsolo');
+      expect(String(benRow.podId)).toBe(String(BEN_ROOM));
+      expect(benRow.note).toMatchObject({ label: 'private', status: 'pending', via: 'placement' });
+      expect(String(benRow.note.dmPersonId)).toBe(String(BEN));
+      const [anaRow] = await rowsOf('ownerdm');
+      expect(String(anaRow.podId)).toBe(String(ANA_ROOM));
+      expect(String(anaRow.note.dmPersonId)).toBe(String(ANA));
+
+      // Each DM's turns read their placed note, the owner's own DM included.
+      const read = async (agentName, podId) => {
+        const identity = { agentName, instanceId: 'default' };
+        const scope = await scopeForPod(identity, await loadPodForMemory(String(podId)));
+        return { scope: scope.kind, composed: JSON.stringify(await composeScopedMemory(identity, scope)) };
+      };
+      expect(await read('ownerdm', ANA_ROOM)).toEqual({ scope: 'owner', composed: expect.stringContaining('SECRET-ana dm') });
+      expect((await read('ownerdm', PRV)).composed).not.toContain('SECRET-ana dm');
+      expect((await read('dmsolo', BEN_ROOM)).composed).toContain('SECRET-ben dm');
+
+      await deleteAgentNotesFor(String(BEN));
+      await deleteAgentNotesFor(String(ANA));
+      expect(await rowsOf('dmsolo')).toHaveLength(0);
+      expect(await rowsOf('ownerdm')).toHaveLength(0);
+    });
+
+    it('a DM with no one person to name holds its notes', async () => {
+      await db.collection('pods').updateOne({ _id: BEN_ROOM }, { $set: { members: [BEN, ANA, BOT] } });
+      const result = await applied();
+      expect(result.held).toMatchObject({ dmPersonUnknown: 1 });
+      expect(await rowsOf('dmsolo')).toHaveLength(0);
+      expect(await ownerNotesOf('dmsolo')).toEqual(['SECRET-ben dm']);
+    });
+
+    it('a pod that is gone holds its notes', async () => {
+      await db.collection('pods').deleteOne({ _id: PRV });
+      await db.collection('agentinstallations').deleteMany({ agentName: 'ranelse' });
+      await db.collection('agentinstallations').insertOne({ agentName: 'ranelse', instanceId: 'default', podId: PRV, status: 'active' });
+      await db.collection('agentruns').deleteMany({ agentName: 'ranelse' });
+      const result = await applied();
+      expect(result.held).toMatchObject({ podGone: 1 });
+      expect(await ownerNotesOf('ranelse')).toEqual(['SECRET-ran elsewhere']);
+    });
+
+    it('reads a pod the way the backend does', () => {
+      const shapes = [];
+      ['team', 'chat', 'agent-room', 'agent-dm', 'agent-admin'].forEach((type) => {
+        [undefined, false, true].forEach((publicRead) => {
+          [undefined, false, true].forEach((communityListed) => {
+            shapes.push({ type, publicRead, communityListed });
+          });
+        });
+      });
+      shapes.forEach((pod) => expect([pod, notesAllowedIn(pod)]).toEqual([pod, podLocalNotesAllowed(pod)]));
     });
   });
 });

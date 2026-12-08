@@ -10,12 +10,17 @@
  *   sections a CAP driver writes with a `podId` (note.kind 'envelope').
  * - Agent-wide: `soul` and `runtime_meta` on the `AgentMemory` envelope.
  * - Held for the owner: the envelope's other sections. They hold everything
- *   written before F775 and every CAP write that names no pod, and they are
- *   read as the identity's only pod's while it has exactly one pod, in the
- *   owner's own DM, and by a CAP read that names no pod (§A10, §A11).
- * - Owner-private: `owner_notes` on the envelope, what a native turn saved in
- *   the owner's own DM.
+ *   written before F775, and what an identity in no pod at all writes. They
+ *   are read as the identity's only pod's while it has exactly one pod, in the
+ *   owner's own DM, and by a CAP read that names no pod (§A10, §A11). Nothing
+ *   a pod or the owner's DM saves lands here.
+ * - Owner-private, read only in the owner's own DM and cleared with a sole
+ *   owner's account: `owner_notes` (what a native turn saved there, and what
+ *   placement couldn't place), `owner_dm` (what a CAP driver saved there) and
+ *   `nopod` (what a client in several pods saved naming no pod, also read by
+ *   a call that names no pod).
  */
+import { createHash } from 'crypto';
 import { Types } from 'mongoose';
 import { confirmedPrivateFields, exposedToStrangers, type PodPrivacyFields } from './podPrivacy';
 import { installationIdentityFilter, IDENTITY_COLLATION } from './agentInstallationIdentity';
@@ -265,6 +270,19 @@ export const readScopedEnvelope = async (
 );
 
 /**
+ * The id of an identity's sections row in a pod, the same for every writer, so
+ * two first writes at once land on one row through the `_id` index, whether or
+ * not the model's unique partial index has been built yet.
+ */
+export const scopedEnvelopeRowId = (identity: MemoryIdentity, podId: string): Types.ObjectId => {
+  const { agentName, instanceId } = normalizeIdentity(identity);
+  return new Types.ObjectId(createHash('sha256')
+    .update(`agent-note-envelope|${String(podId)}|${agentName}|${instanceId}`).digest('hex').slice(0, 24));
+};
+
+const isDuplicateKey = (error: unknown): boolean => (error as { code?: number })?.code === 11000;
+
+/**
  * Write a CAP driver's sections for one pod. `update` holds the values the
  * routes would $set on an envelope: `sections.<key>`, `content`, `lastSyncKey`
  * and `sections` (whole, for a full sync); they land under `note.*` here.
@@ -284,8 +302,8 @@ export const writeScopedEnvelope = async (
     else if (key === 'lastSyncKey') set['note.syncKey'] = value;
   }
   const { agentName, instanceId } = normalizeIdentity(identity);
-  await PodAsset.updateOne(
-    { ...identityRowFilter(identity, podId), 'note.kind': 'envelope' },
+  const upsert = () => PodAsset.updateOne(
+    { _id: scopedEnvelopeRowId(identity, podId), ...identityRowFilter(identity, podId), 'note.kind': 'envelope' },
     {
       $set: { ...set, 'note.runtime': runtime, 'note.via': via },
       $setOnInsert: {
@@ -302,6 +320,14 @@ export const writeScopedEnvelope = async (
     },
     { upsert: true },
   );
+  try {
+    await upsert();
+  } catch (error) {
+    // The other first write inserted the row between our match and insert:
+    // the second try matches it.
+    if (!isDuplicateKey(error)) throw error;
+    await upsert();
+  }
 };
 
 // ── Reads composed for a scope ───────────────────────────────────────────────
@@ -381,11 +407,20 @@ export const composeScopedMemory = async (
     return { scope: scopeOut, content: typeof nopod.content === 'string' ? nopod.content : '', sections, notes: [], ownerNotes: [] };
   }
   if (scope.kind === 'owner') {
+    // What a CAP driver saved in this DM wins over held memory, as a pod's own
+    // sections do in a pod.
+    const ownerDm = (base?.owner_dm || {}) as Sections;
     const sections = {
-      ...pickAgentWide(base), ...pickHeld(nopod), ...pickHeld(base), ...pickPodEntries(base, scope.podId, true),
+      ...pickAgentWide(base), ...pickHeld(nopod), ...pickHeld(base), ...pickHeld(ownerDm),
+      ...pickPodEntries(base, scope.podId, true),
     };
+    const ownDmContent = ownerDm.long_term !== undefined || ownerDm.content
+      ? String(ownerDm.content || ownerDm.long_term?.content || '') : null;
     const ownerNotes = base?.owner_notes?.entries || [];
-    return { scope: scopeOut, content: envelope?.content || '', sections, notes: [], ownerNotes };
+    // Notes kept as rows of this DM pod (placed there from before pods had
+    // memory, or written while the room wasn't the owner's) are this DM's too.
+    const notes = scope.podId ? await readPodNotes(identity, scope.podId) : [];
+    return { scope: scopeOut, content: ownDmContent ?? envelope?.content ?? '', sections, notes, ownerNotes };
   }
   const legacyHere = scope.legacyHere ?? (await legacyHomeOf(identity)) === scope.podId;
   const scoped = await readScopedEnvelope(identity, scope.podId);
