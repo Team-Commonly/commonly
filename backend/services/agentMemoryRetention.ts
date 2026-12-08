@@ -12,6 +12,8 @@
 // Anything else keeps the memory: someone else involved ('stays'), or
 // something we can't check ('unclear'). Runtime-side files (a runtime's own
 // MEMORY.md, files on someone's computer) are out of reach either way.
+// Account deletion acts on it (deleteMemoryThatGoes); the backfill of earlier
+// deletions only counts it.
 import User from '../models/User';
 import { IDENTITY_COLLATION } from './agentInstallationIdentity';
 import { installersOf, identitiesInstalledBy } from '../repositories/agentInstallerRepository';
@@ -70,17 +72,19 @@ const timeOf = (value: unknown): number => {
 };
 
 type MemoryRow = {
+  _id?: unknown;
   createdAt?: unknown;
+  updatedAt?: unknown;
   sections?: {
     system_exchanges?: { entries?: { surfacePodId?: unknown }[] };
     cycles?: { entries?: { podId?: unknown }[] };
   };
 };
 
-/** Whether this identity's memory goes with `personId`'s account. Read-only. */
-export const memoryVerdict = async (
+/** The verdict, and the memory records it was reached on, as they were read. */
+const judge = async (
   identity: AgentIdentity, personId: string, podCheck: PodCheck,
-): Promise<MemoryVerdict> => {
+): Promise<MemoryVerdict & { memories: MemoryRow[] }> => {
   const instanceId = identity.instanceId || 'default';
   const names = namesOf(identity.agentName);
   const person = String(personId);
@@ -94,7 +98,7 @@ export const memoryVerdict = async (
     installersOf(names, instanceId),
     AgentMemory.find({ agentName: { $in: names }, ...instanceFilter(instanceId) })
       .collation(IDENTITY_COLLATION)
-      .select('createdAt sections.system_exchanges.entries.surfacePodId sections.cycles.entries.podId')
+      .select('_id createdAt updatedAt sections.system_exchanges.entries.surfacePodId sections.cycles.entries.podId')
       .lean() as Promise<MemoryRow[]>,
     AgentInstallation.find({ agentName: { $in: names }, ...instanceFilter(instanceId) })
       .collation(IDENTITY_COLLATION).select('podId installedBy createdAt').lean() as Promise<
@@ -142,9 +146,45 @@ export const memoryVerdict = async (
     else if (verdict === 'gone') block('a pod that is gone');
   }
 
-  if (!blockers.length) return { verdict: 'goes', blockers };
+  if (!blockers.length) return { verdict: 'goes', blockers, memories };
   const stays = blockers.some((kind) => (STAYS_BECAUSE as readonly string[]).includes(kind));
-  return { verdict: stays ? 'stays' : 'unclear', blockers };
+  return { verdict: stays ? 'stays' : 'unclear', blockers, memories };
+};
+
+/** Whether this identity's memory goes with `personId`'s account. Read-only. */
+export const memoryVerdict = async (
+  identity: AgentIdentity, personId: string, podCheck: PodCheck,
+): Promise<MemoryVerdict> => {
+  const { verdict, blockers } = await judge(identity, personId, podCheck);
+  return { verdict, blockers };
+};
+
+/**
+ * What deleteMemoryThatGoes did: deleted every memory record the identity
+ * has, kept them (the verdict isn't 'goes'), or deleted what it judged and
+ * found a record written since, which it leaves for another look.
+ */
+export type MemoryOutcome = 'deleted' | 'kept' | 'changed';
+
+/**
+ * Deletes the identity's memory when the verdict is 'goes'. Only the records
+ * as judged go: one written after the read (a later updatedAt, or a record
+ * that's new) stays, and the outcome says so, so the caller can judge again.
+ */
+export const deleteMemoryThatGoes = async (
+  identity: AgentIdentity, personId: string, podCheck: PodCheck,
+): Promise<MemoryOutcome> => {
+  const { verdict, memories } = await judge(identity, personId, podCheck);
+  if (verdict !== 'goes') return 'kept';
+  const asJudged = memories.map((memory) => ({
+    _id: memory._id,
+    updatedAt: memory.updatedAt instanceof Date ? memory.updatedAt : { $exists: false },
+  }));
+  if (asJudged.length) await AgentMemory.deleteMany({ $or: asJudged });
+  const left = await AgentMemory.exists({
+    agentName: { $in: namesOf(identity.agentName) }, ...instanceFilter(identity.instanceId || 'default'),
+  }).collation(IDENTITY_COLLATION);
+  return left ? 'changed' : 'deleted';
 };
 
 /**

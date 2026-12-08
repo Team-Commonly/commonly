@@ -18,8 +18,11 @@ import { deleteOpeningsFor } from '../repositories/recordChainRepository';
 import { deleteByoEventsFor } from './byoTelemetry';
 import { deleteUiEventsFor } from './usageEvents';
 import {
-  candidatePodIdsOf, deleteSoloPod, soloCloseWindow, soloPodSettle,
+  candidatePodIdsOf, deleteSoloPod, soloCloseWindow, soloPodSettle, soloVerdictById,
 } from './soloPodService';
+import {
+  deleteMemoryThatGoes, identitiesWithMemoryInstalledBy, type PodCheck,
+} from './agentMemoryRetention';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { pool } = require('../config/db-pg');
@@ -223,8 +226,12 @@ const deleteSoloPods = async (userId: string): Promise<void> => {
   let checkAt: number | null = null;
   for (const podId of podIds) {
     try {
+      // F722: written down before the pod goes, so the memory pass can tell a
+      // pod this deletion took from one that went some other way.
+      const beforeDelete = () => AccountDeletion.updateOne({ _id: userId },
+        { $addToSet: { soloPodsDeleted: podId } });
       // eslint-disable-next-line no-await-in-loop
-      if (await deleteSoloPod(podId, userId) === 'waiting') {
+      if (await deleteSoloPod(podId, userId, { beforeDelete }) === 'waiting') {
         // eslint-disable-next-line no-await-in-loop
         const closed = await Pod.findById(podId).select('soloCheck.at soloCheck.closing').lean() as
           { soloCheck?: { at?: Date; closing?: Date } } | null;
@@ -258,6 +265,36 @@ const deleteSoloPods = async (userId: string): Promise<void> => {
   if (failed) throw new Error(`${failed} of their pods not deleted yet`);
   await AccountDeletion.updateOne({ _id: userId, soloPodIds: { $size: 0 } },
     { $set: { soloPodsDeletedAt: new Date() } });
+};
+
+/**
+ * F722: the memory Commonly keeps for an agent goes with the person when we
+ * can tell the agent only ever worked with them (agentMemoryRetention): the
+ * installer ledger covers its whole life and names only them, and every pod
+ * its memory is tied to was theirs alone. The agent's identity stays.
+ *
+ * Only in the sweep, only on receipts written since F722 (memoryDue), and only
+ * once the pods are done (soloPodsDeletedAt) and the runtimes paused. A pod this
+ * deletion deleted counts as theirs alone, one still standing is judged as it
+ * is now, and one that went any other way can't be checked, so the memory
+ * stays. A record written while this ran leaves the pass for a later round,
+ * which judges again; otherwise it runs once.
+ */
+const deleteMemoryOnlyTheyUsed = async (userId: string): Promise<void> => {
+  const receipt = await AccountDeletion.findById(userId)
+    .select('memoryDue memoryCheckedAt soloPodsDeletedAt soloPodsDeleted').lean();
+  if (!receipt?.memoryDue || receipt.memoryCheckedAt || !receipt.soloPodsDeletedAt) return;
+  const deletedHere = new Set((receipt.soloPodsDeleted || []).map(String));
+  const podCheck: PodCheck = async (podId) => {
+    const verdict = await soloVerdictById(podId, userId);
+    return verdict === 'gone' && deletedHere.has(String(podId)) ? 'solo' : verdict;
+  };
+  let changed = false;
+  for (const identity of await identitiesWithMemoryInstalledBy(userId)) {
+    // eslint-disable-next-line no-await-in-loop
+    if (await deleteMemoryThatGoes(identity, userId, podCheck) === 'changed') changed = true;
+  }
+  if (!changed) await AccountDeletion.updateOne({ _id: userId }, { $set: { memoryCheckedAt: new Date() } });
 };
 
 const anonymizeChatAuthor = async (userId: string): Promise<void> => {
@@ -326,7 +363,7 @@ const establishCleanupReceipt = async (user: IUser, releaseOnBillingFailure = tr
     // recovery in the sweep tries again with every membership still in place.
     const soloPodIds = await candidatePodIdsOf(userId);
     await AccountDeletion.updateOne({ _id: userId },
-      { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, soloPodIds } }, { upsert: true });
+      { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, memoryDue: true, soloPodIds } }, { upsert: true });
   }
 };
 
@@ -414,6 +451,8 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         // Before revokeOwnedAccess removes their memberships (deleteSoloPods).
         soloPodsStep,
         () => revokeOwnedAccess(userId),
+        // After the pods are done and the runtimes are paused (F722).
+        () => deleteMemoryOnlyTheyUsed(userId),
         () => anonymizeChatAuthor(userId),
         // Receipts stay, so this round also catches a late line: an agent that
         // outlives its owner keeps botMetadata.ownerUserId, and that must stay,
@@ -577,6 +616,8 @@ export const deleteOwnAccount = async (
     console.warn('[account-deletion] solo pods not deleted yet:', (error as Error)?.name || 'Error');
   }
   await revokeOwnedAccess(userId);
+  // Agent memory is left to the sweep (deleteMemoryOnlyTheyUsed): it waits
+  // for the pods, which are usually still waiting here.
 
   await deleteOwnedUploads(userId);
 

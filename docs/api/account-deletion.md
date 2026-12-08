@@ -40,8 +40,9 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   Owned `AgentCredential` records and their descendants are revoked; machine
   registrations are removed. Agent credentials owned by other humans remain.
 - Active runtime installations made by the human are paused. Their records,
-  independent agent `User` identities, memory and pod memberships survive
-  (ADR-001). Installations made by other humans remain active. Legacy agent
+  independent agent `User` identities and pod memberships survive (ADR-001).
+  So does each agent's memory, unless we can tell the agent only ever worked
+  with them (F722, below). Installations made by other humans remain active. Legacy agent
   tokens that carry no human ownership are not reclassified as the human's token.
 - **Pods with nothing from anyone else are deleted (F718)**, usually their
   private workspace and their DMs with agents. What's protected is another
@@ -328,9 +329,25 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   is tied to passes the solo test: the pods its memory entries name (in every
   envelope under any of the identity's names, since an alias and its canonical
   name can each hold one), and every pod an install row names. Someone else involved means `stays`, and anything
-  it can't check means `unclear`. Both keep the memory. Today the rule only
-  feeds the backfill's dry-run count. Account deletion still keeps every
-  agent's identity and memory.
+  it can't check means `unclear`. Both keep the memory. The backfill only
+  counts it, so earlier deletions keep every agent's memory.
+- **Deleting the memory (F722).** Account deletion acts on the rule, never on
+  the agent's identity, which always stays. Receipts written since F722 carry
+  `memoryDue`. Their solo-pod pass writes each pod down in `soloPodsDeleted`
+  just before its record goes (`deleteSoloPod`'s `beforeDelete`; a write that
+  fails opens the pod again and nothing goes). Once the pods are done
+  (`soloPodsDeletedAt`) and the person's runtimes are paused, the memory pass
+  judges every identity with memory that an install row or the ledger names
+  them for. For the pod test, a pod on `soloPodsDeleted` that's gone counts as
+  solo, a pod still standing is judged as it is now, and a pod that went any
+  other way is `gone`, which keeps the memory. A `goes` verdict deletes the
+  identity's memory records under every name, as they were read
+  (`deleteMemoryThatGoes`, matching each record's `updatedAt`). A record
+  written since stays, and the pass leaves `memoryCheckedAt` unset so the next
+  sweep judges again; otherwise it runs once. The deletion screen says so: "If
+  we can tell an agent only ever worked with you, it loses the memory Commonly
+  keeps for it." Runtime-side files, such as a runtime's own `MEMORY.md` or
+  files on someone's computer, are out of reach.
 
 ## Failures and retries
 
