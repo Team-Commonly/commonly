@@ -82,7 +82,9 @@ node dist/scripts/backfill-solo-pods.js --apply --plan <durable>/plan.json --bac
 The script refuses (and deletes nothing) without a backup directory that is
 readable by its owner alone and writable. It can't tell whether the directory
 will outlive the container; the check in step 0 can. Every apply uses the
-plan from step 1; never a new dry run's.
+plan from step 1; never a new dry run's. It also refuses when `PG_POOL_MAX`
+is under 2: the lock below holds one connection for the whole run, and each
+pod's delete needs another.
 
 **One apply at a time.** Each `--apply` holds a Postgres advisory lock for the
 whole run, and a second one, from this runner or any other, refuses before it

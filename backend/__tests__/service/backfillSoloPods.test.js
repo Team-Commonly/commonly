@@ -572,6 +572,25 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       expect(await exists(workspace)).toBe(true);
     });
 
+    test('a pool too small to hold the lock and a delete at once is refused before any pod', async () => {
+      const { APPLY_CONNECTIONS } = require('../../scripts/backfill-solo-pods');
+      const { planPath, backupDir, workspace } = await ready();
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        // The size a pg pool reports (pool.options.max, from PG_POOL_MAX).
+        dbPg.pool.options = { max: APPLY_CONNECTIONS - 1 };
+        const refused = await runBackfill({ apply: true, planPath, backupDir }).catch((error) => error);
+        expect(refused.message).toContain(`refusing to apply: the Postgres pool allows ${APPLY_CONNECTIONS - 1} `);
+        expect(refused.message).toContain(`Set PG_POOL_MAX to ${APPLY_CONNECTIONS} or more`);
+        expect(await exists(workspace)).toBe(true);
+        expect(fs.readdirSync(backupDir)).toEqual([]);
+        dbPg.pool.options = { max: APPLY_CONNECTIONS };
+        expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ deleted: 1 });
+      } finally {
+        delete dbPg.pool.options;
+      }
+    });
+
     test('no step runs without PostgreSQL: no plan, no copy, no delete', async () => {
       const { planPath, backupDir, workspace } = await ready();
       const pool = dbPg.pool;
@@ -727,12 +746,47 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
         kind: 'solo-pod-backfill-backup', podId: 'x', personId: 'y', runStartedAt: 'yesterday', takenAt: 'x',
       })}\n`, /names a run time that isn't one/],
       ['a first line longer than any header', `${'x'.repeat(70 * 1024)}\n`, /longer than any header/],
+      // Only a header with no run time at all is an older script's.
+      ['a run time of null', `${JSON.stringify({
+        kind: 'solo-pod-backfill-backup', podId: 'x', personId: 'y', runStartedAt: null, takenAt: 'x',
+      })}\n`, /names a run time that isn't one/],
     ])('%s stops the apply before it copies or deletes anything', async (_what, text, refusal) => {
       const { planPath, backupDir, workspace } = await ready();
       fs.writeFileSync(path.join(backupDir, `${workspace._id}-1-0000ffff.jsonl`), text, { mode: 0o600 });
       await expect(runBackfill({ apply: true, planPath, backupDir })).rejects.toThrow(refusal);
       expect(await exists(workspace)).toBe(true);
       expect(fs.readdirSync(backupDir)).toHaveLength(1);
+    });
+
+    test('a read that returns less than asked is read on, not taken for the end of the file', async () => {
+      const { planPath, backupDir, workspace, ada } = await ready();
+      const name = `${workspace._id}-1-0000abab.jsonl`;
+      // An earlier run took the lock an hour after this database's clock reads now.
+      const ahead = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+      earlierRunFile(backupDir, workspace, ada, ahead, name);
+      const realOpen = fs.openSync;
+      const realRead = fs.readSync;
+      let plantedFd = null;
+      jest.spyOn(fs, 'openSync').mockImplementation((file, ...rest) => {
+        const fd = realOpen(file, ...rest);
+        if (String(file).endsWith(name)) plantedFd = fd;
+        return fd;
+      });
+      // As a network filesystem may: every read of that file returns at most
+      // 10 bytes, short of its first newline.
+      let reads = 0;
+      jest.spyOn(fs, 'readSync').mockImplementation((fd, buffer, offset, length, position) => {
+        if (fd !== plantedFd) return realRead(fd, buffer, offset, length, position);
+        reads += 1;
+        return realRead(fd, buffer, offset, Math.min(length, 10), position);
+      });
+      const refused = await runBackfill({ apply: true, planPath, backupDir }).catch((error) => error);
+      jest.restoreAllMocks();
+      expect(reads).toBeGreaterThan(1);
+      expect(refused.message).toMatch(/^refusing to apply: the database clock reads /);
+      expect(refused.message).toContain(`, not later than ${ahead}, when the run that wrote ${name} `);
+      expect(await exists(workspace)).toBe(true);
+      expect(fs.readdirSync(backupDir)).toEqual([name]);
     });
 
     test('a backup directory that can\'t be listed stops the apply before it copies or deletes anything', async () => {

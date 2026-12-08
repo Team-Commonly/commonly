@@ -434,16 +434,23 @@ const isRunTime = (at: unknown): at is string => typeof at === 'string' && !Numb
  * other than a backup's. Anything else throws, so the clock check fails
  * closed: a file it can't open or read, a first line too long for any
  * header, or a whole first line that doesn't parse (a torn write leaves a
- * prefix of the header, never a full line of something else).
+ * prefix of the header, never a full line of something else). A read can
+ * return fewer bytes than asked without the file ending (a network
+ * filesystem), so it reads on until a newline, the end of the file (a read
+ * of nothing) or the buffer's end.
  */
 const backupHeader = (path: string, head: Buffer): Record<string, unknown> | null => {
   const fd = fs.openSync(path, 'r');
   try {
-    const read = fs.readSync(fd, head, 0, head.length, 0);
-    const end = head.subarray(0, read).indexOf(0x0a);
-    if (end < 0) {
-      if (read < head.length) return null;
-      throw new Error('its first line is longer than any header');
+    let read = 0;
+    let end = -1;
+    while (end < 0) {
+      if (read === head.length) throw new Error('its first line is longer than any header');
+      const got = fs.readSync(fd, head, read, head.length - read, read);
+      if (got === 0) return null;
+      const newline = head.subarray(read, read + got).indexOf(0x0a);
+      if (newline >= 0) end = read + newline;
+      read += got;
     }
     const header = EJSON.parse(head.subarray(0, end).toString('utf8')) as unknown;
     if (!header || typeof header !== 'object') return null;
@@ -481,9 +488,10 @@ export const clockRefusal = (backupDir: string, runStartedAt: string): string | 
       return `the first line of ${name} can't be read (${(error as Error).message}), so this run can't tell `
         + 'whether the database clock went back. Make it readable, or have someone look at it, then run this again';
     }
-    const at = header?.runStartedAt;
-    // An older script's file names no run time; the runbook settles those by hand.
-    if (at === undefined || at === null) continue;
+    // An older script's header has no run time at all; the runbook settles
+    // those by hand. One that names it, even as null, has to name a time.
+    if (!header || !Object.prototype.hasOwnProperty.call(header, 'runStartedAt')) continue;
+    const at = header.runStartedAt;
     if (!isRunTime(at)) {
       return `the first line of ${name} names a run time that isn't one, so this run can't tell whether the `
         + 'database clock went back. Have someone look at it, then run this again';
@@ -623,6 +631,22 @@ export type RunOptions = { apply: boolean; outPath?: string; planPath?: string; 
  */
 export const APPLY_LOCK_KEYS = [313, 719];
 
+/**
+ * Connections an apply holds at once: the apply lock's, for the whole run,
+ * and one pod delete's transaction (pods go one at a time). With fewer, every
+ * pod's solo check waits on a connection the lock holds, and times out.
+ */
+export const APPLY_CONNECTIONS = 2;
+
+/** Why the pool can't run an apply, or null. A pool that doesn't say its size isn't refused. */
+const poolRefusal = (pool: unknown): string | null => {
+  const max = Number((pool as { options?: { max?: unknown } }).options?.max);
+  if (!Number.isFinite(max) || max >= APPLY_CONNECTIONS) return null;
+  return `the Postgres pool allows ${max} connection(s) and an apply needs ${APPLY_CONNECTIONS}: one holds the `
+    + 'apply lock for the whole run, and each pod\'s delete takes another. '
+    + `Set PG_POOL_MAX to ${APPLY_CONNECTIONS} or more, then run this again`;
+};
+
 /** Runs `run` holding the apply lock, with the database's time once it is held; refuses if another apply holds it. */
 const withApplyLock = async <T>(run: (startedAt: string) => Promise<T>): Promise<T> => {
   // No 'error' listener on this client, on purpose. It sits idle while the run
@@ -666,7 +690,7 @@ export const runBackfill = async (options: RunOptions): Promise<BackfillPlan | A
   if (apply) {
     if (!planPath) throw new Error('--apply needs --plan <file from the dry run>');
     const plan = readJson(planPath) as BackfillPlan;
-    const refusal = applyRefusal(plan, backupDir);
+    const refusal = applyRefusal(plan, backupDir) || poolRefusal(requirePgPool());
     if (refusal) throw new Error(`refusing to apply: ${refusal}`);
     return withApplyLock(async (runStartedAt) => {
       const clock = clockRefusal(backupDir as string, runStartedAt);
