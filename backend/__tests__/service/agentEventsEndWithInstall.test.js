@@ -542,6 +542,19 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
       expect(waiting.map((row) => String(row._id))).toEqual([String(id)]);
     });
 
+    test('reads one instance of an agent, so expiring its rows leaves another instance\'s pending', async () => {
+      const mine = await seed('scout', pod._id);
+      const sibling = await seed('scout', pod._id, { instanceId: 'worker-2' });
+
+      expect((await read()).map((row) => String(row._id))).toEqual([String(mine)]);
+      const unnamed = await AgentEventService.waitingInPod(pod._id, { agentName: 'scout' });
+      expect(unnamed.map((row) => String(row._id))).toEqual([String(mine)]);
+
+      expect(await AgentEventService.expireWaitingInPod(pod._id, { only: await read() })).toBe(1);
+      expect(await statusOf(mine)).toBe('expired');
+      expect(await statusOf(sibling)).toBe('pending');
+    });
+
     test('a pod id that is not one reads and expires nothing', async () => {
       const id = await seed('scout', pod._id);
       for (const bad of [{ $ne: null }, 'not-an-id', new mongoose.Types.ObjectId()]) {
