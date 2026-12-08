@@ -46,12 +46,19 @@ if (process.env.PG_HOST) {
  * read and handed over again. If the call throws, the rows it carried stay.
  * Rows come whole: an integration's config and ingest tokens and an
  * install's config and runtime tokens included, so a copy that keeps them
- * somewhere drops those fields first. Calls never overlap.
+ * somewhere drops those fields first. Calls never overlap. Postgres rows are
+ * handed over inside their transaction, with the pod's rows locked, so a copy
+ * should return quickly and must not use the database itself.
  */
 export type PodRowCopy = (part: string, rows: Record<string, unknown>[]) => Promise<void>;
 
 const OBJECT_ID = /^[0-9a-f]{24}$/i;
 const COPY_BATCH = 500;
+// Each batch's delete repeats every row it matches whole, and a command can't
+// pass 16 MB, so a batch also stops at this many bytes of rows (one row at the
+// least). A single row within 16 KB or so of Mongo's 16 MB document limit can't
+// be matched whole: its delete fails, and the pod stays.
+const COPY_BATCH_BYTES = 4 * 1024 * 1024;
 // A pass that removes anything is followed by another, until one removes
 // nothing. A pod still receiving rows after this many passes is left to the
 // caller's retry (or, without requireAll, deleted with what it has).
@@ -64,6 +71,24 @@ const sameRow = (row: Record<string, unknown>) => ({
   _id: row._id,
   $expr: { $eq: ['$$ROOT', { $literal: row }] },
 });
+
+/** Up to COPY_BATCH rows, or COPY_BATCH_BYTES of them, in _id order; read through the driver. */
+const readBatch = async (collection: any, conditions: Record<string, unknown>): Promise<Record<string, unknown>[]> => {
+  const cursor = collection.find(conditions).sort({ _id: 1 }).batchSize(50);
+  const rows: Record<string, unknown>[] = [];
+  let bytes = 0;
+  try {
+    for await (const row of cursor) {
+      rows.push(row);
+      // The driver Mongoose reads with, so the sizes are of the rows it returned.
+      bytes += mongoose.mongo.BSON.calculateObjectSize(row);
+      if (rows.length >= COPY_BATCH || bytes >= COPY_BATCH_BYTES) break;
+    }
+  } finally {
+    await cursor.close();
+  }
+  return rows;
+};
 
 /**
  * Removes one model's rows that match `filter`; returns how many went.
@@ -86,7 +111,7 @@ const removeRows = async (
   let stalls = 0;
   for (;;) {
     // eslint-disable-next-line no-await-in-loop
-    const rows = await model.collection.find(conditions).sort({ _id: 1 }).limit(COPY_BATCH).toArray();
+    const rows = await readBatch(model.collection, conditions);
     if (!rows.length) return removed;
     // eslint-disable-next-line no-await-in-loop
     await copy(part, rows);
@@ -112,28 +137,43 @@ const removeUploads = async (podId: string, copy?: PodRowCopy): Promise<number> 
   if (!OBJECT_ID.test(String(podId))) return 0;
   const id = new mongoose.Types.ObjectId(String(podId));
   const store = getObjectStore();
-  const files = (copy
-    ? await File.collection.find({ podId: id }).sort({ _id: 1 }).toArray()
-    : await File.find({ podId: id }).select('_id fileName').lean()) as Record<string, any>[];
-  if (copy && files.length) await copy('File', files);
-  let failed = 0;
   let removed = 0;
-  for (const file of files) {
-    try {
+  let stalls = 0;
+  // Without a copy, one round, as always. With one, rounds until none are left,
+  // so a row changed after its copy is copied again here, not left for a pass
+  // that might not come after its bytes went.
+  for (;;) {
+    const files = (copy
       // eslint-disable-next-line no-await-in-loop
-      await store.delete(file.fileName);
+      ? await readBatch(File.collection, { podId: id })
       // eslint-disable-next-line no-await-in-loop
-      const result = copy
-        ? await File.collection.deleteOne(sameRow(file))
-        : await File.deleteOne({ _id: file._id, podId: id });
-      removed += result?.deletedCount ?? 0;
-    } catch (err) {
-      failed += 1;
-      console.error(`[pod-delete] upload ${file.fileName} of pod ${id} not deleted:`, (err as Error).message);
+      : await File.find({ podId: id }).select('_id fileName').lean()) as Record<string, any>[];
+    if (copy && !files.length) return removed;
+    // eslint-disable-next-line no-await-in-loop
+    if (copy) await copy('File', files);
+    let failed = 0;
+    let round = 0;
+    for (const file of files) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await store.delete(file.fileName);
+        const result = copy
+          // eslint-disable-next-line no-await-in-loop
+          ? await File.collection.deleteOne(sameRow(file))
+          // eslint-disable-next-line no-await-in-loop
+          : await File.deleteOne({ _id: file._id, podId: id });
+        round += result?.deletedCount ?? 0;
+      } catch (err) {
+        failed += 1;
+        console.error(`[pod-delete] upload ${file.fileName} of pod ${id} not deleted:`, (err as Error).message);
+      }
     }
+    removed += round;
+    if (failed) throw new Error(`${failed} of the pod's uploads weren't deleted`);
+    if (!copy) return removed;
+    stalls = round ? 0 : stalls + 1;
+    if (stalls >= MAX_STALLS) throw new Error('File: its rows kept changing while they were copied');
   }
-  if (failed) throw new Error(`${failed} of the pod's uploads weren't deleted`);
-  return removed;
 };
 
 /**
@@ -161,11 +201,13 @@ const drainPostgres = async (
   try {
     await client.query('BEGIN');
     if (withPodRow) {
-      await client.query('SELECT id FROM pods WHERE id = $1 FOR UPDATE', [podId]);
-      // A message insert's trigger takes the pod's revision counter before its
-      // check reaches the pod row. Locked here first, a late insert waits on the
-      // counter holding nothing this pass needs, instead of deadlocking with it.
+      // A message insert takes the pod's revision counter (its trigger) and
+      // only then the pod row (its key check), so this takes them in the same
+      // order: a late insert either finishes first, and its message is locked
+      // and copied below, or waits on the counter holding nothing this pass
+      // needs. A member insert takes only the pod row.
       await client.query('SELECT pod_id FROM pod_message_revisions WHERE pod_id = $1 FOR UPDATE', [podId]);
+      await client.query('SELECT id FROM pods WHERE id = $1 FOR UPDATE', [podId]);
     }
     const locked = await client.query('SELECT id FROM messages WHERE pod_id = $1 ORDER BY id FOR UPDATE', [podId]);
     const lockedIds = locked.rows.map((row: { id: number }) => row.id);

@@ -18,6 +18,8 @@ const Pod = require('../../models/Pod');
 const Message = require('../../models/Message');
 const Post = require('../../models/Post');
 const AgentEvent = require('../../models/AgentEvent');
+const File = require('../../models/File');
+const { getObjectStore } = require('../../services/objectStore');
 const { deletePodCascade } = require('../../services/podDeletionService');
 const { deleteSoloPod, soloPodSettle, SoloPodChangedError } = require('../../services/soloPodService');
 
@@ -97,7 +99,8 @@ describe("a pod's delete takes what lands while it runs, and copies what it remo
         expect(copied('Message')).toEqual(idsOf([...early, late[0]]));
         expect(copied('Post')).toEqual(idsOf([post]));
         expect(copied('AgentEvent')).toEqual(idsOf([event, late[1]]));
-        expect(calls[calls.length - 1]).toEqual({ part: 'Pod', rows: [expect.objectContaining({ _id: String(pod._id) })] });
+        expect(calls[calls.length - 1])
+        .toEqual({ part: 'Pod', rows: [expect.objectContaining({ _id: String(pod._id) })] });
         expect(await Message.countDocuments({ podId: pod._id })).toBe(0);
         expect(await Post.countDocuments({ podId: pod._id })).toBe(0);
         expect(await AgentEvent.countDocuments({ podId: pod._id })).toBe(0);
@@ -120,6 +123,50 @@ describe("a pod's delete takes what lands while it runs, and copies what it remo
       expect(versions).toEqual(['as first copied', 'edited after the copy']);
       expect(await Message.exists({ _id: message._id })).toBeNull();
     });
+
+    test('rows too big for one delete command go in several batches, every one copied', async () => {
+      const pod = await makePod();
+      // 40 rows of half a megabyte: one batch's delete, which repeats each row
+      // whole, would pass the 16 MB command limit.
+      const big = 'x'.repeat(512 * 1024);
+      const docs = Array.from({ length: 40 }, (_, i) => ({
+        _id: new mongoose.Types.ObjectId(),
+        podId: pod._id,
+        userId: personId,
+        content: `${i}${big}`,
+        createdAt: new Date(),
+      }));
+      await Message.collection.insertMany(docs);
+      const { copy, calls, copied } = recorder();
+
+      await deletePodCascade(String(pod._id), { copy });
+
+      expect(copied('Message')).toEqual(idsOf(docs));
+      expect(calls.filter((call) => call.part === 'Message').length).toBeGreaterThan(1);
+      expect(await Message.countDocuments({ podId: pod._id })).toBe(0);
+    });
+
+    test('an upload whose row changed after its copy is copied again and goes, with nothing else in the pod',
+      async () => {
+        const pod = await makePod();
+        const fileName = `user-${personId}-${new mongoose.Types.ObjectId()}.png`;
+        await getObjectStore().put(fileName, Buffer.from('png'), 'image/png');
+        const file = await File.create({
+          fileName, originalName: 'a.png', contentType: 'image/png', size: 3, uploadedBy: personId, podId: pod._id,
+        });
+        const { copy, calls } = recorder({
+          File: async () => { await File.updateOne({ _id: file._id }, { $set: { originalName: 'renamed.png' } }); },
+        });
+
+        await deletePodCascade(String(pod._id), { copy });
+
+        const names = calls.filter((call) => call.part === 'File').flatMap((call) => call.rows)
+          .map((row) => row.originalName);
+        expect(names).toEqual(['a.png', 'renamed.png']);
+        expect(await File.exists({ _id: file._id })).toBeNull();
+        expect(await getObjectStore().get(fileName)).toBeFalsy();
+        expect(await Pod.exists({ _id: pod._id })).toBeNull();
+      });
 
     test('a copy that fails keeps the rows it carried, and the pod', async () => {
       const pod = await makePod();
@@ -169,7 +216,8 @@ describe("a pod's delete takes what lands while it runs, and copies what it remo
         Pod: async () => { await Pod.updateOne({ _id: pod._id }, { $set: { description: 'edited after the copy' } }); },
       });
 
-      await expect(deleteSoloPod(String(pod._id), String(personId), { copy })).rejects.toBeInstanceOf(SoloPodChangedError);
+      await expect(deleteSoloPod(String(pod._id), String(personId), { copy }))
+        .rejects.toBeInstanceOf(SoloPodChangedError);
 
       const after = await Pod.findById(pod._id).lean();
       expect(after.description).toBe('edited after the copy');

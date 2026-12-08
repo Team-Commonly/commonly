@@ -212,8 +212,14 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     state, and the pod's members and revision counter. Row locks keep a write
     from slipping in uncopied. The pod's messages are locked first, so a
     reaction or a thread state written to one of them waits and then fails.
-    The last pass also locks the pod row and its revision counter, so a new
-    message or member waits and then fails the same way.
+    The last pass also locks the pod's revision counter and then its row (the
+    order a message insert takes them), so a new message or member waits and
+    then fails the same way. The copy runs while those locks are held, so it
+    should be quick and must not use the database itself.
+    Mongo rows are handed over in batches of up to 500 rows or 4 MB, because
+    each batch's delete repeats its rows whole and a command can't pass 16 MB.
+    A single row within about 16 KB of Mongo's 16 MB document limit can't be
+    matched whole: its delete fails, and the pod stays.
     Not rows, so never copied: uploaded files' and QR images' bytes, and what
     the delete changes outside the pod's rows (installs marked uninstalled,
     child pods unlinked, an agent's hosted-room and DM rows retired, runtime
