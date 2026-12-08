@@ -8,6 +8,7 @@ on:
       - 'cli/src/lib/adapters/seat-model.js'
       - 'cli/src/lib/sandbox/**'
       - 'cli/src/lib/provider-proxy.js'
+      - 'packages/provider-proxy/**'
       - 'cli/src/lib/instance-proxy.js'
       - 'cli/src/lib/upstream-refusal.js'
       - 'cli/src/lib/mcp*.js'

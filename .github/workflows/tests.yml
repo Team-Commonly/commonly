@@ -279,6 +279,9 @@ jobs:
       # The seats package is bundled into the CLI, but its node:test suite sits
       # outside the CLI's jest roots, so no other step runs it. No dependencies.
       - run: cd packages/seats && npm test
+      # The provider proxy is its own package (F745), bundled into the CLI too.
+      # Its node:test suite has no dependencies either.
+      - run: cd packages/provider-proxy && npm test
       - run: cd workers/agent-runtime && npm run typecheck && npm test
 
   # F540: Ubuntu 26.04 starts bubblewrap's namespace but refuses the private

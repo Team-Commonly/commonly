@@ -61,6 +61,12 @@ const mockGet = ({ configured, status }) => {
 // "Run it here" button that is not a mode toggle (no aria-pressed).
 const actButton = () => screen.queryAllByRole('button', { name: /^run it here$/i })
   .find((b) => !b.hasAttribute('aria-pressed')) ?? null;
+// Run waits for the page's name lookup, in hosted mode too (F749): on a
+// connect link the field holds the link's agent until the lookup answers.
+const pressRun = async () => {
+  await waitFor(() => expect(actButton()).toBeEnabled());
+  fireEvent.click(actButton());
+};
 
 const renderPage = () => render(
   <AuthContext.Provider value={authValue}>
@@ -156,7 +162,7 @@ describe('V2AgentBYO — Run it here', () => {
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     expect(screen.getAllByText(/beta: 200 turns a day/i)).toHaveLength(1);
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
-    fireEvent.click(actButton());
+    await pressRun();
 
     await screen.findByTestId('byo-hosted-result');
     const installCall = axios.post.mock.calls.find(([url]) => url === '/api/registry/install');
@@ -318,11 +324,15 @@ describe('V2AgentBYO — Run it here', () => {
   });
 
   test('a hosted offer link offers no act until the instance says it can host', async () => {
-    let answerAvailability;
+    // Availability waits for the instance's answer. The page asks again once
+    // it has one (the pod read re-runs), and that request is answered too.
+    const waiting = [];
+    let answered = null;
+    const answerAvailability = (answer) => { answered = answer; waiting.splice(0).forEach((resolve) => resolve(answer)); };
     axios.get.mockImplementation((url) => {
     if (url.startsWith('/api/registry/agents/next-free-name?')) return Promise.resolve({ data: { name: new URLSearchParams(url.split('?')[1]).get('base') } });
       if (url.startsWith('/api/hosted/availability')) {
-        return new Promise((resolve) => { answerAvailability = resolve; });
+        return answered ? Promise.resolve(answered) : new Promise((resolve) => { waiting.push(resolve); });
       }
       if (url === '/api/pods') return Promise.resolve({ data: pods });
       return Promise.resolve({ data: {} });
@@ -365,7 +375,7 @@ describe('V2AgentBYO — Run it here', () => {
     // A persona link says what to hire, not where it runs.
     expect(screen.getByTestId('byo-mode-hosted')).toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
-    fireEvent.click(actButton());
+    await pressRun();
     await screen.findByTestId('byo-hosted-result');
     const installCall = axios.post.mock.calls.find(([url]) => url === '/api/registry/install');
     expect(installCall[1]).toMatchObject({
@@ -383,7 +393,7 @@ describe('V2AgentBYO — Run it here', () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
-    fireEvent.click(actButton());
+    await pressRun();
     await screen.findByTestId('byo-hosted-starting');
 
     await act(async () => { jest.advanceTimersByTime(4000); });
@@ -403,7 +413,7 @@ describe('V2AgentBYO — Run it here', () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
-    fireEvent.click(actButton());
+    await pressRun();
 
     expect(await screen.findByTestId('byo-hosted-running')).toBeInTheDocument();
     expect(screen.queryByTestId('byo-hosted-starting')).not.toBeInTheDocument();
@@ -417,7 +427,7 @@ describe('V2AgentBYO — Run it here', () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
-    fireEvent.click(actButton());
+    await pressRun();
 
     // No timer advanced: the first check runs on its own.
     expect(await screen.findByTestId('byo-hosted-running')).toBeInTheDocument();
@@ -431,7 +441,7 @@ describe('V2AgentBYO — Run it here', () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
-    fireEvent.click(actButton());
+    await pressRun();
     await screen.findByTestId('byo-hosted-starting');
 
     await act(async () => { jest.advanceTimersByTime(4000); });
@@ -455,7 +465,7 @@ describe('V2AgentBYO — Run it here', () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
-    fireEvent.click(actButton());
+    await pressRun();
     await screen.findByText(/Commonly already runs an agent called .+ Choose a different name\./);
     expect(screen.queryByText(/server text about runtime tokens/)).not.toBeInTheDocument();
     expect(screen.queryByText(/the agent you run yourself/i)).not.toBeInTheDocument();
@@ -472,7 +482,7 @@ describe('V2AgentBYO — Run it here', () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
-    fireEvent.click(actButton());
+    await pressRun();
     await screen.findByText(/already have a hosted agent \(beta allows 1\)/i);
     expect(axios.post.mock.calls.some(([url]) => url === '/api/hosted/provision')).toBe(false);
   });
@@ -488,7 +498,7 @@ describe('V2AgentBYO — Run it here', () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
-    fireEvent.click(actButton());
+    await pressRun();
     await screen.findByText(/maya-agent already holds your hosted agent slot \(beta allows 1\)/i);
     expect(axios.post.mock.calls.some(([url]) => url === '/api/hosted/provision')).toBe(false);
   });

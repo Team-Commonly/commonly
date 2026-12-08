@@ -9,6 +9,8 @@ const Summary = require('../models/Summary');
 const PodAsset = require('../models/PodAsset');
 const Integration = require('../models/Integration');
 const ExternalLink = require('../models/ExternalLink');
+const File = require('../models/File');
+import mongoose from 'mongoose';
 import { getObjectStore } from './objectStore';
 const { AgentInstallation } = require('../models/AgentRegistry');
 const AgentProfile = require('../models/AgentProfile');
@@ -27,6 +29,34 @@ if (process.env.PG_HOST) {
   // eslint-disable-next-line global-require
   PGMessage = require('../models/pg/Message');
 }
+
+/**
+ * F726: the files uploaded into a pod go with it, whoever uploaded them (an
+ * agent's upload included), on every pod delete. The bytes go first and then
+ * the File row, so a file whose bytes couldn't be deleted keeps the row that
+ * names them. Each failure is logged, and the part fails after trying every
+ * file. Under `requireAll` the solo-pod sweep retries and finds the row; a
+ * plain pod delete drops the part, as it does any other, and the row stays.
+ */
+const deletePodUploads = async (podId: string): Promise<void> => {
+  if (!/^[0-9a-f]{24}$/i.test(String(podId))) return;
+  const id = new mongoose.Types.ObjectId(String(podId));
+  const store = getObjectStore();
+  const files = await File.find({ podId: id }).select('_id fileName').lean() as { _id: unknown; fileName: string }[];
+  let failed = 0;
+  for (const file of files) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await store.delete(file.fileName);
+      // eslint-disable-next-line no-await-in-loop
+      await File.deleteOne({ _id: file._id, podId: id });
+    } catch (err) {
+      failed += 1;
+      console.error(`[pod-delete] upload ${file.fileName} of pod ${id} not deleted:`, (err as Error).message);
+    }
+  }
+  if (failed) throw new Error(`${failed} of the pod's uploads weren't deleted`);
+};
 
 /**
  * `requireAll` (account deletion's solo pods): when any of the parts deleted
@@ -87,6 +117,7 @@ export const deletePodCascade = async (
     AttentionItem.deleteMany({ podId, 'source.type': { $ne: 'spend_cap' } }),
     handBackRepository.deleteForPod(String(podId)),
     ...(/^[0-9a-f]{24}$/i.test(String(podId)) ? [getObjectStore().deletePrefix(`qr/${podId}/`)] : []),
+    deletePodUploads(podId),
   ]);
   const failed = settled.filter((result) => result.status === 'rejected').length;
   if (requireAll && failed) throw new Error(`${failed} of the pod's deletions failed`);

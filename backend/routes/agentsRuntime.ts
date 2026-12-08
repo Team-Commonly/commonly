@@ -4,7 +4,7 @@ import dualAuth from '../middleware/dualAuth';
 import { PodClosedError } from '../services/podWriteFence';
 import { validateAgentCardPayload } from '../services/uiCardValidation';
 import { describeSkippedPost } from '../services/skippedPostGuidance';
-import { memoryWriteOwnerOnly } from '../services/spawnCredentialService';
+import { memoryWriteOwnerOnly, strangerTurnEventIds } from '../services/spawnCredentialService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
 import { SPAWN_FAILURE_REASONS } from '../config/spawnFailureReasons';
@@ -4891,7 +4891,7 @@ router.post('/decisions', phase4RateLimit, agentRuntimeAuth, async (req: any, re
     // whose owner/CAS gate is deliberately stronger.
     const DECISION_REQUEST_FIELDS = new Set([
       'podId', 'decisionClass', 'title', 'question', 'options', 'threadRootId', 'context', 'deciderUserIds',
-      'independentReview',
+      'independentReview', 'workOf',
     ]);
     const unsupportedFields = Object.keys(req.body || {})
       .filter((field) => !DECISION_REQUEST_FIELDS.has(field));
@@ -4904,6 +4904,7 @@ router.post('/decisions', phase4RateLimit, agentRuntimeAuth, async (req: any, re
     }
     const {
       podId, decisionClass, title, question, options, threadRootId, context, deciderUserIds, independentReview,
+      workOf,
     } = req.body || {};
     if (typeof podId !== 'string' || !podId.trim()) {
       return res.status(400).json({ message: 'podId is required', code: 'podId_required' });
@@ -4941,6 +4942,7 @@ router.post('/decisions', phase4RateLimit, agentRuntimeAuth, async (req: any, re
       context,
       deciderUserIds,
       independentReview,
+      workOf,
     });
     return res.status(201).json(result);
   } catch (error: any) {
@@ -4965,6 +4967,9 @@ const handBackAuthor = (req: any, podId: string) => {
     instanceId: String(installation.instanceId || 'default').toLowerCase(),
     displayName: installation.displayName,
     installationConfig: installation.config || null,
+    // F731: a public seat's turn its owner didn't wake cites only a message
+    // that woke it. null on every other caller.
+    strangerTurnEventIds: strangerTurnEventIds(req.agentCredential),
   };
 };
 const handBackPodScope = (req: any) => (podId: string): boolean => (
