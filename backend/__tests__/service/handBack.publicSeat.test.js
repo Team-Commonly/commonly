@@ -321,9 +321,24 @@ describe("a public seat's hand-back reaches a reviewer who isn't the owner (F731
       const { id, decisionId } = await refusedPlan('9111');
       const token = await turnFor(await delivered(decisionId));
 
+      // What a refused redo must leave as it found: the records, the cards
+      // and Needs-you rows, the agents' queued events, the pod posts and the
+      // emails.
+      const counts = async () => ({
+        handBacks: (await pool.query('SELECT id FROM hand_backs')).rows.length,
+        decisions: await DecisionRequest.countDocuments(),
+        attention: await AttentionItem.countDocuments(),
+        events: await AgentEvent.countDocuments(),
+        agentPosts: AgentMessageService.postMessage.mock.calls.length,
+        messages: PGMessage.create.mock.calls.length,
+        emails: mockEmails.length,
+      });
+      const before = await counts();
       const toDave = await redo(token, id, dave);
       expect(toDave.status).toBe(400);
       expect(toDave.body.code).toBe('invalid_supersedes');
+      expect(await counts()).toEqual(before);
+      expect(await repo.findById(id)).toMatchObject({ status: 'plan_refused', reviewerUserId: String(bob._id) });
       const toBob = await redo(token, id, bob);
       expect(toBob.status).toBe(201);
       expect(await repo.findById(toBob.body.handBack.id)).toMatchObject({
