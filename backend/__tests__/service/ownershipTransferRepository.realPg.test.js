@@ -1,6 +1,6 @@
 /* eslint-disable import/no-unresolved, import/extensions -- TypeScript modules expose CJS exports. */
 /**
- * F659: the handover record store (migration 0036) on real PostgreSQL. The
+ * F659: the handover record store (migration 0037) on real PostgreSQL. The
  * service suites run it on pg-mem; this reads the same SQL on the real planner:
  * the partial unique index that lets one open record hold a target, the
  * compare-and-set transitions, the accept lease and the run it names, and the
@@ -35,7 +35,7 @@ real('handover records on real PostgreSQL (F659)', () => {
     if (database) await database.close();
   });
 
-  it('0036 is a no-op on a second run', async () => {
+  it('0037 is a no-op on a second run', async () => {
     await expect(runPgMigrations(database.pool)).resolves.not.toThrow();
   });
 

@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const { recordInstaller } = require('../repositories/agentInstallerRepository');
 const Pod = require('../models/Pod');
 const { defaultWorkspacePodFor } = require('../config/defaultWorkspacePod');
 const { mirrorMemberAdded, mirrorUser } = require('../services/pgMirrorWrite');
@@ -273,6 +274,8 @@ const finishWorkspaceOnboarding = async (pod: any, userId: any, locale: string =
       const { createHash } = require('crypto');
       const scoutInstanceId = `u${createHash('sha256').update(String(userId)).digest('hex').slice(0, 10)}`;
 
+      // F722: the installer ledger first, so no install lands that it missed.
+      await recordInstaller(scoutApp.agentName, scoutInstanceId, userId);
       await AgentInstallation.findOneAndUpdate(
         { agentName: scoutApp.agentName, podId: pod._id, instanceId: scoutInstanceId },
         {

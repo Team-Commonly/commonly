@@ -81,6 +81,21 @@ describe('reopenIfClosed', () => {
     expect((await Pod.findById(room._id).lean()).closedAt).toBeUndefined();
   });
 
+  test('a closed room whose agent left stays closed on its person\'s write (F758)', async () => {
+    const { human, agent, room } = await make();
+    await svc.closeAgentRoom(String(room._id), String(human._id));
+    // As an ownership transfer leaves it: the agent pulled from the members.
+    await Pod.updateOne({ _id: room._id }, { $pull: { members: agent._id } });
+
+    await svc.reopenIfClosed(room._id);
+
+    expect((await Pod.findById(room._id).lean()).closedAt).toBeInstanceOf(Date);
+    // With its agent back, the same write reopens it.
+    await Pod.updateOne({ _id: room._id }, { $addToSet: { members: agent._id } });
+    await svc.reopenIfClosed(room._id);
+    expect((await Pod.findById(room._id).lean()).closedAt).toBeUndefined();
+  });
+
   test('never touches another pod type, and never throws', async () => {
     const { human } = await make();
     const chat = await Pod.create({ name: 'team', type: 'chat', createdBy: human._id, members: [human._id], closedAt: new Date() });

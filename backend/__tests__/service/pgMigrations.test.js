@@ -23,7 +23,8 @@ const SHIPPED = ['0001_legacy_schema.sql', '0002_record_chains.sql', '0003_self_
   '0026_agent_provider_keys.sql', '0027_hosted_mcp_dcr_registrations.sql',
   '0028_waitlist_requests.sql', '0029_hand_backs.sql', '0030_message_actor.sql', '0031_daemon_setup_codes.sql',
   '0032_hand_back_overdue.sql', '0034_stalled_connect_episodes.sql',
-  '0035_message_mention_targets.sql', '0036_ownership_transfers.sql'];
+  '0035_message_mention_targets.sql', '0036_agent_installers.sql',
+  '0037_ownership_transfers.sql'];
 // The three tables 0003 took over from runtime DDL, and every column each must
 // end with (0004 adds tool_calls' provider columns). Shared by the fresh and the
 // retrofit case: both must reach it.

@@ -23,6 +23,10 @@ const AgentMessageService = require('../../services/agentMessageService');
 
 jest.mock('../../services/agentEventService', () => ({
   enqueue: jest.fn(async () => ({ _id: 'stub-event' })),
+  // F741: the uninstall cleanup expires the pod's waiting events, and a
+  // failure there now stops it, so the stub answers as the service would.
+  waitingInPod: jest.fn(async () => []),
+  expireWaitingInPod: jest.fn(async () => 0),
 }));
 
 const registryRoutes = require('../../routes/registry');

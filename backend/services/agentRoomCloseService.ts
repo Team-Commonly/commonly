@@ -60,13 +60,21 @@ export const reopenAgentRoom = async (podId: string, userId: string): Promise<{ 
  * Reopen on any write. The filter keys on _id and only matches a closed room,
  * so on every other pod this is one indexed no-op update. Never throws: a
  * failed reopen must not refuse the message that triggered it.
+ *
+ * F758: only a room that still holds its agent. An agent-room holds exactly its
+ * person and its agent (ADR-001 §3.10), so a second member is the agent. One
+ * whose agent has left (an ownership transfer closes the room and pulls the
+ * agent from its members) holds only its person, and a write there must not
+ * bring it back to their list with nobody to answer. Its URL still opens, and
+ * its person can still reopen it by hand (reopenAgentRoom doesn't ask for a
+ * second member).
  */
 export const reopenIfClosed = async (podId: unknown): Promise<void> => {
   const id = podIdOrNull(podId);
   if (!id) return;
   try {
     await Pod.updateOne(
-      { _id: { $eq: id }, type: 'agent-room', closedAt: { $ne: null } },
+      { _id: { $eq: id }, type: 'agent-room', closedAt: { $ne: null }, 'members.1': { $exists: true } },
       { $unset: { closedAt: 1 } },
     );
   } catch (err) {

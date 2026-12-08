@@ -64,6 +64,12 @@ jest.mock('../../../models/User', () => ({
     lean: jest.fn().mockResolvedValue([]),
   })),
 }));
+// F719: a pod being deleted refuses an agent's post (podWriteFence); these
+// pods are open.
+jest.mock('../../../services/podWriteFence', () => ({
+  refuseIfPodClosed: async () => {},
+  PodClosedError: class PodClosedError extends Error {},
+}));
 jest.mock('../../../models/Pod', () => ({
   findById: jest.fn(() => ({
     select: jest.fn().mockReturnThis(),

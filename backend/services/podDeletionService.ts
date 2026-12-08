@@ -355,6 +355,18 @@ const LEFTOVER_PARTS: Part[] = [
   },
 ];
 
+// F741: a plain delete keeps the pod's agent events (only `withLeftovers`
+// removes them), and nothing is left in the pod to answer the waiting ones.
+// They're expired, not deleted, so they stay on record (F381). What it expires
+// counts as a pass's work, so an event that lands during the delete is expired
+// by the next pass. The service is required when the part runs, so a failure
+// to load fails this part alone, like any other.
+const EXPIRE_WAITING_EVENTS: Part = {
+  part: 'AgentEvent expiry',
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  run: async (podId) => require('./agentEventService').expireWaitingInPod(podId),
+};
+
 type Settled = { status: 'fulfilled'; value: number } | { status: 'rejected'; reason: unknown };
 
 /** Side by side without a copy; one at a time with one, so copy calls never overlap. */
@@ -383,7 +395,8 @@ const runParts = async (parts: Part[], podId: string, copy?: PodRowCopy): Promis
  * whole cascade. Without it a failed part is dropped, as a pod delete always
  * has. `copy` (F755) hands every row to the caller before it's removed (see
  * PodRowCopy) and implies requireAll: a part whose copy failed keeps its rows,
- * and so does the pod. `withLeftovers` adds LEFTOVER_PARTS.
+ * and so does the pod. `withLeftovers` adds LEFTOVER_PARTS; without it, the
+ * pod's waiting agent events are expired in each pass instead (F741).
  *
  * Not rows, so not copied: uploaded files' and QR images' bytes, and the
  * changes the delete makes outside the pod's rows (installs marked
@@ -423,7 +436,7 @@ export const deletePodCascade = async (
   // A hierarchy link is not ownership. Keep children and their contents.
   await Pod.updateMany({ parentPod: podId }, { $unset: { parentPod: 1 } });
 
-  const parts = [...CASCADE_PARTS, ...(withLeftovers ? LEFTOVER_PARTS : [])];
+  const parts = [...CASCADE_PARTS, ...(withLeftovers ? LEFTOVER_PARTS : [EXPIRE_WAITING_EVENTS])];
   const failed = new Set<string>();
   for (let pass = 1; ; pass += 1) {
     // Messages first and on their own, as always: a failure here stops the delete.

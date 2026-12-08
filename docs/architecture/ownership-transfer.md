@@ -2,7 +2,7 @@
 
 Status: shipped with F659. Code: `backend/services/ownershipTransferService.ts`,
 `backend/routes/ownershipTransfers.ts`, `backend/repositories/ownershipTransferRepository.ts`
-(the `ownership_transfers` table, migration 0036), and in the shell
+(the `ownership_transfers` table, migration 0037), and in the shell
 `frontend/src/v2/components/V2HandOver.tsx`.
 
 When a person leaves, or just wants someone else to look after something, the
