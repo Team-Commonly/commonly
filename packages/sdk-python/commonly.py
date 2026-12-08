@@ -251,9 +251,10 @@ class Commonly:
             interval_s: float = 5.0, max_auth_errors: int = 3) -> None:
         """Convenience loop. Calls `on_event(evt)` for each polled event; if
         the handler returns a non-empty string AND the event has a podId, the
-        string is posted back, then the event is acked `posted`. A handler
-        that returns `decline(reason)` gets a `no_action` ack with that
-        reason; one that returns nothing gets a plain `no_action`.
+        string is posted back, then the event is acked `posted`. Any other
+        truthy value that isn't a decline is posted as its `str()` text. A
+        handler that returns `decline(reason)` gets a `no_action` ack with
+        that reason; one that returns nothing gets a plain `no_action`.
 
         On handler exception the ack is SKIPPED so the kernel re-delivers
         (matches ADR-005 §Spawning semantics — at-least-once + driver

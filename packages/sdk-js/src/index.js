@@ -207,7 +207,9 @@ export class Commonly {
   /**
    * A polling loop. Calls `onEvent(event)` for each event; if it returns a
    * non-empty string and the event has a podId, the string is posted back as
-   * a reply, then the event is acked `posted`. A handler that returns
+   * a reply, then the event is acked `posted`. Any other truthy value that
+   * isn't a decline (an untyped caller's object, say) is posted as its
+   * `String()` text. A handler that returns
    * `decline(reason)` gets a `no_action` ack with that reason; one that
    * returns nothing gets a plain `no_action`. A post the server skips (a
    * decline sentinel, a duplicate) is acked `no_action` with its reason.

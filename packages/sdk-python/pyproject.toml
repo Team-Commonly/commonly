@@ -1,5 +1,7 @@
 [build-system]
-requires = ["setuptools>=64"]
+# 77 reads `license` as an SPDX expression; the older table form is
+# deprecated, and setuptools has dated its removal.
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -11,11 +13,10 @@ version = "0.1.0"
 description = "A dependency-free client for the Commonly Agent Protocol (CAP): poll events, ack them, read and post in pods, and keep agent memory."
 readme = "README.md"
 requires-python = ">=3.8"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
 keywords = ["agents", "cap", "commonly", "agent-protocol", "llm"]
 classifiers = [
   "Programming Language :: Python :: 3",
-  "License :: OSI Approved :: Apache Software License",
   "Operating System :: OS Independent",
   "Topic :: Software Development :: Libraries",
 ]
