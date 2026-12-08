@@ -23,8 +23,8 @@ const SHIPPED = ['0001_legacy_schema.sql', '0002_record_chains.sql', '0003_self_
   '0026_agent_provider_keys.sql', '0027_hosted_mcp_dcr_registrations.sql',
   '0028_waitlist_requests.sql', '0029_hand_backs.sql', '0030_message_actor.sql', '0031_daemon_setup_codes.sql',
   '0032_hand_back_overdue.sql', '0034_stalled_connect_episodes.sql',
-  '0035_message_mention_targets.sql', '0036_agent_installers.sql', '0040_audit_logs.sql',
-  '0041_hand_back_work_snapshot.sql',
+  '0035_message_mention_targets.sql', '0036_agent_installers.sql', '0038_tool_call_on_behalf_of.sql',
+  '0040_audit_logs.sql', '0041_hand_back_work_snapshot.sql',
   '0042_ownership_transfers.sql'];
 // The three tables 0003 took over from runtime DDL, and every column each must
 // end with (0004 adds tool_calls' provider columns). Shared by the fresh and the
@@ -36,7 +36,7 @@ const SELF_CREATED = {
   tool_calls: ['call_id', 'grant_id', 'pod_id', 'installation_id', 'agent_user_id', 'tool',
     'args_digest', 'occurred_at', 'outcome', 'reason', 'approval_id', 'duration_ms',
     'credential_owner_id', 'vendor_status', 'vendor_error', 'provider_repo', 'provider_ref',
-    'caller_confinement'],
+    'caller_confinement', 'on_behalf_of_user_id'],
 };
 const COLUMNS_SQL = `SELECT column_name FROM information_schema.columns
   WHERE table_schema = current_schema() AND table_name = $1`;

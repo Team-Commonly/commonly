@@ -219,17 +219,31 @@ export interface HostedBrokerProjection {
  *    a tool the grant does not name). Filtering here keeps the model from
  *    seeing a tool that would only be refused; it is not what enforces it.
  *
- * If two live grants in the pod cover the same tool, the deterministically
- * first one (by `grantId`) supplies the plain name and the others are skipped
- * with a warning: the capability is still reachable, and silently overwriting
- * the map would hand the call to whichever grant happened to load last.
+ * If two live grants in the pod cover the same tool, one supplies the plain
+ * name and the others are skipped with a warning: the capability is still
+ * reachable, and silently overwriting the map would hand the call to whichever
+ * grant happened to load last. A grant the asking person gave comes first
+ * (F658), so their own connection runs their request; otherwise, and between
+ * two of theirs, the order is by `grantId`.
+ *
+ * "The asker's grant" is only ever one of this run's own candidates: a grant
+ * whose audience is this agent and whose target is this pod or this agent's
+ * seat (`selectLiveGrantsForIdentities`). A grant the asker gave another agent,
+ * or one for another pod, is never in that set, so it can't be borrowed.
  */
 export const hostedBrokerToolsForRun = async (
-  { identityId, podId, limitedUse = false }: {
+  {
+    identityId, podId, limitedUse = false, askerUserId,
+  }: {
     identityId: string;
     podId: string;
     /** The run is on the no-training model route, so Limited-Use tools may be offered (F92). */
     limitedUse?: boolean;
+    /**
+     * F658: the person whose message started this run, server-derived from
+     * its claim. Only orders the run's own grants; it adds none.
+     */
+    askerUserId?: string | null;
   },
 ): Promise<HostedBrokerProjection> => {
   const tools: Record<string, unknown>[] = [];
@@ -249,7 +263,10 @@ export const hostedBrokerToolsForRun = async (
 
   const definitions = allToolDefinitions();
   const readable = definitions.filter((definition) => definition.requiredWriteMode === 'read');
-  const ordered = [...grants].sort((a, b) => String(a.grantId).localeCompare(String(b.grantId)));
+  const asker = askerUserId ? String(askerUserId) : '';
+  const askersFirst = (grant: LiveGrant): number => (asker && String(grant.ownerId || '') === asker ? 0 : 1);
+  const ordered = [...grants].sort((a, b) => askersFirst(a) - askersFirst(b)
+    || String(a.grantId).localeCompare(String(b.grantId)));
 
   for (const grant of ordered) {
     const allowed = new Set((grant.tools || []).map(String));
@@ -344,7 +361,9 @@ interface HostedBrokerCall {
  * JSON for the same outcome.
  */
 export const dispatchHostedBrokerTool = async (
-  { projection, name, args, agentUserId, agentName, instanceId, noOutboundRelay, runId, runPodId }: {
+  {
+    projection, name, args, agentUserId, agentName, instanceId, noOutboundRelay, runId, runPodId, onBehalfOfUserId,
+  }: {
     projection: HostedBrokerProjection;
     name: string;
     args: unknown;
@@ -354,6 +373,8 @@ export const dispatchHostedBrokerTool = async (
     noOutboundRelay?: boolean;
     runId?: string;
     runPodId?: string;
+    /** F658: the run's asker, from the runtime's own claim; recorded on the call. */
+    onBehalfOfUserId?: string | null;
   },
 ): Promise<HostedBrokerCall | null> => {
   const mapped = projection.dispatch.get(name);
@@ -372,6 +393,7 @@ export const dispatchHostedBrokerTool = async (
       noOutboundRelay,
       runId,
       runPodId,
+      ...(onBehalfOfUserId ? { onBehalfOfUserId: String(onBehalfOfUserId) } : {}),
       // A hosted turn has no shell, web or file tools: there is nothing for a
       // sandbox to confine, so the seat-confinement refusal does not apply
       // (TASK-175). This is the only caller that sets it.

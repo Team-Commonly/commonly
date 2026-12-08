@@ -147,6 +147,15 @@ export interface BrokerCallInput {
   /** Server-owned origin for approval cards posted into another pod. */
   runId?: string;
   runPodId?: string;
+  /**
+   * F658: the person the agent is acting for. Set only by the native runtime's
+   * in-process dispatch, from the author of the message its run claimed
+   * (`messageActorService.personWhoAsked`); never a request-body field, and no
+   * route passes one. It decides nothing here: the grant and the connection
+   * owner still decide the call. It is recorded on the trail row, on the
+   * parked envelope and on the record's agent actor (`actor.onBehalfOf`).
+   */
+  onBehalfOfUserId?: string;
 }
 
 interface BrokerCallResult {
@@ -1679,6 +1688,7 @@ const recordCall = async (
     providerRepo: overrides?.providerRepo,
     approvalId: overrides?.approvalId,
     callerConfinement: overrides?.callerConfinement,
+    onBehalfOfUserId: input.onBehalfOfUserId,
   });
   // The trail row has committed; the record mirrors it (ADR-033 B1, B2, B5).
   recordBrokerCall({
@@ -1690,6 +1700,7 @@ const recordCall = async (
     outcome,
     approvalId: overrides?.approvalId,
     credentialOwnerId: overrides?.credentialOwnerId,
+    onBehalfOfUserId: input.onBehalfOfUserId,
   });
   return callId;
 };
@@ -1932,6 +1943,8 @@ export const callTool = async (input: BrokerCallInput): Promise<BrokerCallResult
             // How this caller was judged, so the approved call is judged
             // again against it (TASK-783).
             callerConfinement,
+            // F658: who asked, so the rows the decision writes name them too.
+            ...(input.onBehalfOfUserId ? { onBehalfOfUserId: input.onBehalfOfUserId } : {}),
           },
         });
       } catch (error) {
@@ -2096,6 +2109,8 @@ interface ApprovedToolCallInput {
   /** The parked row's runtime identity, for judging the seat again. */
   agentName?: string;
   instanceId?: string;
+  /** F658: the envelope's `onBehalfOfUserId`, server-written at park time; recorded only. */
+  onBehalfOfUserId?: string;
 }
 
 /**
@@ -2213,7 +2228,8 @@ export const executeApprovedToolCall = async (
     let recorded: { callId: string; outcome: 'ok' | 'failed'; trailUnwritten?: UnwrittenTrailRow };
     try {
       recorded = await recordExecutionResult(
-        { grantId: input.grantId, agentUserId: input.agentUserId, tool: input.tool, args: input.args },
+        { grantId: input.grantId, agentUserId: input.agentUserId, tool: input.tool, args: input.args,
+          onBehalfOfUserId: input.onBehalfOfUserId },
         grant,
         result,
         startedAt,
@@ -2223,7 +2239,8 @@ export const executeApprovedToolCall = async (
       console.error(`[broker] approved call ran but its trail row failed approval=${input.approvalId}:`,
         (trailError as Error).name);
       const facts = trailFacts(
-        { grantId: input.grantId, agentUserId: input.agentUserId, tool: input.tool, args: input.args },
+        { grantId: input.grantId, agentUserId: input.agentUserId, tool: input.tool, args: input.args,
+          onBehalfOfUserId: input.onBehalfOfUserId },
         grant,
         startedAt,
       );
@@ -2251,7 +2268,8 @@ export const executeApprovedToolCall = async (
     const outcome = executionErrorOutcome(error);
     try {
       await recordCall(
-        { grantId: input.grantId, agentUserId: input.agentUserId, tool: input.tool, args: input.args },
+        { grantId: input.grantId, agentUserId: input.agentUserId, tool: input.tool, args: input.args,
+          onBehalfOfUserId: input.onBehalfOfUserId },
         grant,
         outcome,
         startedAt,

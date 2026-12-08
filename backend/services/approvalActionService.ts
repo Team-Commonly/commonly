@@ -1060,6 +1060,7 @@ const recordToolCallDecision = async (
     await ToolCall.create({
       podId: String(row.podId),
       credentialOwnerId: toolCall.credentialOwnerId,
+      onBehalfOfUserId: toolCall.onBehalfOfUserId,
       ...brokerRow,
       callId,
       grantId: toolCall.grantId,
@@ -1562,6 +1563,7 @@ const executeApprovedToolCall = async (
     callerConfinement: toolCall.callerConfinement,
     agentName: caller.agentName,
     instanceId: caller.instanceId,
+    onBehalfOfUserId: toolCall.onBehalfOfUserId,
   });
   return response;
 };

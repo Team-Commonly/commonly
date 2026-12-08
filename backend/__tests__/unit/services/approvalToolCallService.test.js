@@ -383,6 +383,37 @@ test('does not execute on declined', async () => {
   });
 });
 
+// F658: the person the agent acted for rides the parked envelope, so every row
+// the decision writes names them: the approved run, and a decline or expiry.
+test('an approved call hands the broker the asker its park carried', async () => {
+  const pending = row({ toolCall: { ...toolCall, onBehalfOfUserId: OTHER } });
+  const resolved = row({ status: 'resolved', decision: 'approved' });
+  mockApproval.findById.mockResolvedValue(pending);
+  mockApproval.findOneAndUpdate.mockResolvedValue(resolved);
+  broker.executeApprovedToolCall.mockResolvedValue({ callId: 'tool_call_second', outcome: 'ok', result: { id: 9 } });
+  await service.resolveApproval({ approvalId: pending._id, callerUserId: OWNER, decision: 'approved' });
+  expect(broker.executeApprovedToolCall).toHaveBeenCalledWith(expect.objectContaining({ onBehalfOfUserId: OTHER }));
+});
+
+test('a declined call names the asker on the row the decision writes, and one with no asker names no one', async () => {
+  const pending = row({ toolCall: { ...toolCall, onBehalfOfUserId: OTHER } });
+  mockApproval.findById.mockResolvedValue(pending);
+  mockApproval.findOneAndUpdate.mockResolvedValue(row({
+    status: 'resolved', decision: 'declined', toolCall: { ...toolCall, onBehalfOfUserId: OTHER, canonicalArgs: undefined },
+  }));
+  await service.resolveApproval({ approvalId: pending._id, callerUserId: OWNER, decision: 'declined' });
+  expect(mockToolCall.create).toHaveBeenLastCalledWith(expect.objectContaining({
+    outcome: 'refused', reason: 'approval_declined', onBehalfOfUserId: OTHER,
+  }));
+
+  mockApproval.findById.mockResolvedValue(row());
+  mockApproval.findOneAndUpdate.mockResolvedValue(row({
+    status: 'resolved', decision: 'declined', toolCall: { ...toolCall, canonicalArgs: undefined },
+  }));
+  await service.resolveApproval({ approvalId: 'approval-1', callerUserId: OWNER, decision: 'declined' });
+  expect(mockToolCall.create.mock.calls.at(-1)[0].onBehalfOfUserId).toBeUndefined();
+});
+
 test('a late decide before any sweep answers 409 and leaves no args', async () => {
   const pending = row({ expiresAt: new Date(Date.now() - 1) });
   const expired = row({ status: 'expired', toolCall: { ...toolCall, canonicalArgs: undefined } });

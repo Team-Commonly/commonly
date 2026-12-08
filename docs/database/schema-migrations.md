@@ -628,6 +628,54 @@ on, and that is unchanged. `pg` refuses before any write until step 4.
 Postgres text can't hold NUL, which Mongo stores, so the row holds a NUL in
 any text field as U+FFFD; a pod name with one passes the route's checks.
 
+## Tool-call on-behalf-of column (0038)
+
+`0038_tool_call_on_behalf_of.sql` adds a nullable `on_behalf_of_user_id` to
+`tool_calls`. It holds the person a brokered call acted for (F658): the author
+of the message a native run claimed, by the same rule the message columns use
+(`messageActorService.personWhoAsked`: a person, in this pod, not the agent).
+So a post and a tool call made in one run name the same person. The native
+runtime reads it once per run and passes it to the dispatch. No route and no
+request field can set it (`BrokerCallInput.onBehalfOfUserId`).
+
+It decides nothing about the call. The grant and its connection owner still
+do, and every hosted write still parks for that owner, whoever asked
+(ADR-020 D1). It does two things:
+
+- **It orders the run's own grants.** When two live grants cover a tool, a
+  grant the asker gave comes first (`hostedBrokerToolsForRun`), so their own
+  connection runs their request. Only this run's candidates are ordered: a
+  grant whose audience is this agent and whose target is this pod or this
+  agent's seat. A grant the asker gave another agent, or one for another pod,
+  is never in that set, so it can't be borrowed.
+- **It is recorded.** It goes on every row the call writes. The parked
+  envelope (`ApprovalAction.toolCall.onBehalfOfUserId`) carries it, so the rows
+  the decision writes name the person too: the approved run, a decline, an
+  expiry. On pods with the record on, the agent's actor on the call's lines
+  carries `actor.onBehalfOf {id, role: 'requester'}` (ADR-033).
+
+A run that no person started (a heartbeat, a schedule, another agent) stores
+NULL, and so does every older row. **External runtimes store NULL too**: a
+call from an agent running outside Commonly carries no trigger the server
+knows. Tying their calls to the event that woke them is a protocol change,
+tracked as F756.
+
+It is a person id, and no read path sends it: the grant trail route
+(`GET /api/grants/:grantId/calls`) builds each line field by field and leaves
+it out. The owner-scoped read of a parked card returns the envelope, so the
+connection owner deciding a call can see who asked.
+
+**Rollback across 0038.** An image without this file fails boot on the extra
+`schema_migrations` row, as with 0030. Before rolling back, run against its
+database:
+
+```sql
+ALTER TABLE tool_calls DROP COLUMN IF EXISTS on_behalf_of_user_id;
+DELETE FROM schema_migrations WHERE version = '0038_tool_call_on_behalf_of.sql';
+```
+
+The older image's INSERT names its columns, so it never writes this one.
+
 ## Verification
 
 The pg-mem suite executes ordering, retrofit, history and repeat-boot checks.
