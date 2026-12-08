@@ -81,6 +81,33 @@ export const soloPodSettle = { ms: 15 * 60 * 1000 };
 const CLOSE_MARGIN_MS = 5 * 60 * 1000;
 
 /**
+ * When the wait of a close starts: when it took effect. `at` is read on the
+ * app's clock before the close is written, and `closing` is stamped by the
+ * database, whose clock the write fence reads, when the write applies. The
+ * later of the two, so neither clock alone shortens the wait.
+ */
+const settleStart = (at: Date, closing?: Date): number => (
+  closing instanceof Date ? Math.max(at.getTime(), closing.getTime()) : at.getTime()
+);
+
+/**
+ * When a close made at `at` (stamped `closing` by the database) can be
+ * finished: once its wait is over, and before a later check stops reusing it
+ * (that check closes the pod again and waits again), with time to spare before
+ * the fence lets the flag go. Both ends count from when the close took effect,
+ * so the window is never empty, however far apart the two stamps are. The
+ * delete itself checks the flag on the database's clock (deleteSoloPod), so a
+ * window the app's clock places late is refused there, never honoured. With
+ * the database's clock more than the margin (5 minutes) ahead of the app's, a
+ * pass late in the window can reuse a close that check then refuses: the pod
+ * opens again undeleted and counts as failed, and a later pass closes it anew.
+ */
+export const soloCloseWindow = (at: Date, closing?: Date): { from: Date; until: Date } => ({
+  from: new Date(settleStart(at, closing) + soloPodSettle.ms),
+  until: new Date(settleStart(at, closing) + POD_CLOSING_TTL_MS / 2 - CLOSE_MARGIN_MS),
+});
+
+/**
  * 'solo', 'shared' or 'unclear', and for the last two the kind of record that
  * decided it ('members', 'messages', 'tasks', …). Only 'solo' is deleted.
  */
@@ -261,6 +288,33 @@ export class SoloPodChangedError extends Error {
 export type SoloPodOutcome = 'deleted' | 'kept' | 'waiting';
 
 /**
+ * This person's close as it stands, whatever its age, or null: at the pod's
+ * current version, with its token and the database's stamp. A close that
+ * fails this (the pod changed since, say) can't be finished by any pass.
+ */
+type StandingClose = { at: Date; closing: Date; token: string };
+
+export const standingClose = (pod: PodRow, personId: string): StandingClose | null => {
+  const mark = pod.soloCheck;
+  const version = typeof pod.__v === 'number' ? pod.__v : null;
+  if (!(mark?.at instanceof Date) || !(mark.closing instanceof Date)) return null;
+  if (typeof mark.closingToken !== 'string') return null;
+  if (String(mark.personId) !== String(personId) || (mark.version ?? null) !== version) return null;
+  return { at: mark.at, closing: mark.closing, token: mark.closingToken };
+};
+
+/**
+ * The close a pass for this person can still finish, or null: a standing one
+ * inside its window's end. deleteSoloPod reuses exactly these; any other close
+ * is replaced by a fresh one that waits again.
+ */
+export const reusableClose = (pod: PodRow, personId: string, now: number = Date.now()): StandingClose | null => {
+  const close = standingClose(pod, personId);
+  if (!close || now >= soloCloseWindow(close.at, close.closing).until.getTime()) return null;
+  return close;
+};
+
+/**
  * Deletes one pod from a person's list, if it's still theirs alone. 'deleted'
  * and 'kept' mean there's nothing left to do; 'waiting' means call again on a
  * later pass. Throws while work remains, so the caller keeps the pod on its
@@ -316,14 +370,11 @@ export const deleteSoloPod = async (
       }
       return 'kept';
     }
-    const markedAt = mark?.at instanceof Date ? mark.at : null;
-    const closingToken = typeof mark?.closingToken === 'string' ? mark.closingToken : null;
     // This person's close, at this version, still up and young enough to finish in time.
-    const closedForThis = markedAt && closingToken && mark?.closing instanceof Date
-      && String(mark.personId) === String(personId) && (mark.version ?? null) === version
-      && Date.now() - markedAt.getTime() < POD_CLOSING_TTL_MS / 2 - CLOSE_MARGIN_MS;
-    let since = closedForThis ? markedAt : null;
-    let token = closedForThis ? closingToken : null;
+    const reused = reusableClose(pod, personId);
+    const closedForThis = Boolean(reused);
+    let since = reused ? reused.at : null;
+    let token = reused ? reused.token : null;
     if (!since || !token) {
       since = new Date();
       token = new mongoose.Types.ObjectId().toString();
@@ -342,8 +393,14 @@ export const deleteSoloPod = async (
       }, { timestamps: false });
       if (closed.matchedCount !== 1) throw new SoloPodChangedError();
     }
-    // A close made this pass is scanned again below, after this check.
-    if ((closedForThis ? scanStartedAt : Date.now()) - since.getTime() < soloPodSettle.ms) return 'waiting';
+    // A close reused from an earlier pass waits from when it took effect, the
+    // later of its two stamps. A close made this pass always waits for a later
+    // pass, which reads the database's stamp: timed from this pass's own clock
+    // alone, a slow close write could end the wait before the close applied.
+    // Only a wait of zero (as in tests) goes on now, and is scanned again below.
+    if (reused ? scanStartedAt - settleStart(reused.at, reused.closing) < soloPodSettle.ms : soloPodSettle.ms > 0) {
+      return 'waiting';
+    }
     // The final scan runs after the close and the wait. The check above did,
     // unless this pass made the close (a wait of zero, as in tests).
     if (!closedForThis && (await soloVerdict(pod, personId)).verdict !== 'solo') {

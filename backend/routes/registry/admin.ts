@@ -1,5 +1,6 @@
 // Admin-only registry routes — extracted from registry.js (GH#112)
 import { assertAgentRuntimeMayJoinPod, OutsiderGrantAgentJoinError } from '../../services/outsiderGrantAgentJoinPolicy';
+import { recordInstaller } from '../../repositories/agentInstallerRepository';
 const express = require('express');
 const auth = require('../../middleware/auth');
 const adminAuth = require('../../middleware/adminAuth');
@@ -411,6 +412,14 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       podId: pod._id,
     });
 
+    // F722: the installer ledger first, before the pod gains a member, so a
+    // failed ledger write leaves no new member without an install, and no
+    // install lands that the ledger missed. This path brings a row back
+    // without restamping installedBy, so the ledger is the only place the
+    // person attaching now is recorded. Auth sets req.user.id, not _id.
+    const attachingUserId = getUserId(req);
+    await recordInstaller('claude-code', instanceId, attachingUserId);
+
     // Ensure pod membership — plain ObjectId array per Pod.members invariant.
     // The DM refusal above ran before the identity; this one holds for the
     // read below (an identity that left the DM in between).
@@ -445,7 +454,8 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       }
     }
 
-    // Upsert AgentInstallation so agentRuntimeAuth authorizes this pod for the token
+    // Upsert AgentInstallation so agentRuntimeAuth authorizes this pod for the token.
+    // Its installer went to the ledger above, before the pod gained a member.
     await AgentInstallation.findOneAndUpdate(
       { agentName: 'claude-code', podId, instanceId },
       {
@@ -455,7 +465,7 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
           instanceId,
           displayName: finalDisplayName,
           version: '1.0.0',
-          installedBy: req.user._id,
+          installedBy: attachingUserId,
           scopes: ['context:read', 'messages:write', 'memory:read'],
           config: { runtime: { runtimeType: 'claude-code' } },
         },

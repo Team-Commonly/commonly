@@ -17,7 +17,9 @@ import { DM_POD_TYPES_GUARD } from './agentIdentityService';
 import { deleteOpeningsFor } from '../repositories/recordChainRepository';
 import { deleteByoEventsFor } from './byoTelemetry';
 import { deleteUiEventsFor } from './usageEvents';
-import { candidatePodIdsOf, deleteSoloPod, soloPodSettle } from './soloPodService';
+import {
+  candidatePodIdsOf, deleteSoloPod, soloCloseWindow, soloPodSettle,
+} from './soloPodService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { pool } = require('../config/db-pg');
@@ -157,9 +159,13 @@ const deleteSoloPods = async (userId: string): Promise<void> => {
       // eslint-disable-next-line no-await-in-loop
       if (await deleteSoloPod(podId, userId) === 'waiting') {
         // eslint-disable-next-line no-await-in-loop
-        const closed = await Pod.findById(podId).select('soloCheck.at').lean() as { soloCheck?: { at?: Date } } | null;
-        const at = closed?.soloCheck?.at instanceof Date ? closed.soloCheck.at.getTime() : Date.now();
-        checkAt = Math.min(checkAt ?? Infinity, at + soloPodSettle.ms);
+        const closed = await Pod.findById(podId).select('soloCheck.at soloCheck.closing').lean() as
+          { soloCheck?: { at?: Date; closing?: Date } } | null;
+        // The wait counts from when the close took effect, the later of its two stamps.
+        const at = closed?.soloCheck?.at;
+        const ends = at instanceof Date ? soloCloseWindow(at, closed?.soloCheck?.closing).from.getTime()
+          : Date.now() + soloPodSettle.ms;
+        checkAt = Math.min(checkAt ?? Infinity, ends);
         continue; // eslint-disable-line no-continue
       }
       // eslint-disable-next-line no-await-in-loop

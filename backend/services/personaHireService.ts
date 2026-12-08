@@ -16,6 +16,7 @@
 const { createHash } = require('crypto');
 // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
 const { assertAgentRuntimeMayJoinPod } = require('./outsiderGrantAgentJoinPolicy');
+const { recordInstaller } = require('../repositories/agentInstallerRepository');
 // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
 const { configRunsInProcess } = require('./hostedEngine');
 // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
@@ -94,6 +95,8 @@ export const hirePersona = async ({ agentName, userId, podId }: HireArgs): Promi
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
     await require('../routes/registry/tokens').revokeRuntimeTokensAfterLastUninstall(key, instanceId);
   }
+  // F722: the installer ledger first, so no install lands that it missed.
+  await recordInstaller(key, instanceId, userId);
   const previousRow = await AgentInstallation.findOneAndUpdate(
     { agentName: key, podId, instanceId },
     {

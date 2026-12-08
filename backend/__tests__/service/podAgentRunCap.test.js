@@ -101,7 +101,7 @@ describe('a pod\'s own run cap', () => {
   it('reads no pod for a pod id that is an object, not an id', async () => {
     await expect(AgentMessageService.postMessage({
       agentName: 'builder', instanceId: 'default', podId: { $ne: null }, content: 'Hello.',
-    })).rejects.toMatchObject({ code: 'pod_not_found' });
+    })).rejects.toMatchObject({ code: 'pod_gone', statusCode: 404 });
   });
 
   it('refuses a stored cap outside 3..50 at the model', async () => {

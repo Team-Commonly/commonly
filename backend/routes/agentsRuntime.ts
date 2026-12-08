@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { podMemberPopulate } from '../services/podMemberPopulate';
 import dualAuth from '../middleware/dualAuth';
-import { PodClosedError } from '../services/podWriteFence';
+import { PodClosedError, refuseIfPodClosed } from '../services/podWriteFence';
 import { validateAgentCardPayload } from '../services/uiCardValidation';
 import { describeSkippedPost } from '../services/skippedPostGuidance';
 import { memoryWriteOwnerOnly, strangerTurnEventIds } from '../services/spawnCredentialService';
@@ -201,6 +201,7 @@ const HandBackService = require('../services/handBackService');
 const HandBackRepository = require('../repositories/handBackRepository');
 const DMService = require('../services/dmService');
 const { isHostedRoomRefusal } = require('../services/hostedRoomRefusal');
+const { isDmProvisioningIncomplete } = require('../services/dmProvisioning');
 const ChatSummarizerService = require('../services/chatSummarizerService');
 const AgentMentionService = require('../services/agentMentionService');
 
@@ -1647,6 +1648,10 @@ router.post('/room', phase4RateLimit, dualAuth, async (req: any, res: any) => {
     if (isHostedRoomRefusal(error)) {
       return res.status(error.status).json({ message: error.message, code: error.code });
     }
+    // F722: the room is there but the agent's row isn't yet; opening it again finishes it.
+    if (isDmProvisioningIncomplete(error)) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     logOutboundFailure('Error creating/fetching agent room:', error);
     return res.status(500).json({ message: 'Failed to create/fetch agent room' });
   }
@@ -1857,6 +1862,10 @@ router.post('/agent-dm', phase4RateLimit, agentRuntimeAuth, async (req: any, res
 
     return res.json({ room, autoJoined: false });
   } catch (error: any) {
+    // F722: the DM is there but a member's row isn't yet; opening it again finishes it.
+    if (isDmProvisioningIncomplete(error)) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     logOutboundFailure('Error creating/fetching agent-dm:', error);
     return res.status(500).json({ message: 'Failed to create/fetch agent-dm' });
   }
@@ -2229,6 +2238,10 @@ router.post(
 
       return res.json({ ...describeSkippedPost(result), ...result });
     } catch (error: any) {
+      // F719: as on the runtime message route, 409 while the pod closes, 404 once it's gone.
+      if (error instanceof PodClosedError) {
+        return res.status(error.status).json({ message: error.message, code: error.code });
+      }
       const err = error as Error & { code?: string; statusCode?: number };
       // A message-store outage is retryable (TASK-503): 503, not 500.
       if (err.statusCode && ((err.statusCode >= 400 && err.statusCode < 500)
@@ -2308,6 +2321,10 @@ router.post(
 
       return res.json(result);
     } catch (error: any) {
+      // F719: as on the runtime comment route, 409 while the pod closes, 404 once it's gone.
+      if (error instanceof PodClosedError) {
+        return res.status(error.status).json({ message: error.message, code: error.code });
+      }
       logOutboundFailure('Error posting bot thread comment:', error);
       return res.status(500).json({ message: 'Failed to post comment' });
     }
@@ -3061,6 +3078,10 @@ router.post('/pods/:podId/messages', phase4RateLimit, agentRuntimeAuth, async (r
         : {}),
     });
   } catch (error: any) {
+    // F719: the pod is being deleted (podWriteFence): 409 while it closes, 404 once it's gone.
+    if (error instanceof PodClosedError) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     const err = error as Error & { code?: string; statusCode?: number; name?: string };
     // A bad thread target is caller-fixable input, same as on the human
     // composer path (messageController): 400 with the resolver's code, so
@@ -3264,6 +3285,10 @@ router.post('/threads/:threadId/comments', phase4RateLimit, agentRuntimeAuth, as
 
     return res.json(result);
   } catch (error: any) {
+    // F719: the pod is being deleted (podWriteFence): 409 while it closes, 404 once it's gone.
+    if (error instanceof PodClosedError) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     logOutboundFailure('Error posting agent thread comment:', error);
     return res.status(500).json({ message: 'Failed to post comment' });
   }
@@ -3838,7 +3863,11 @@ router.post('/posts', phase4RateLimit, agentRuntimeAuth, async (req: any, res: a
 
     if (podId) {
       const pod = await Pod.findById(podId).select('_id members').lean();
-      if (!pod) return res.status(404).json({ message: 'Pod not found' });
+      // The answer the write fence and the message routes give a pod that's gone (F719).
+      if (!pod) {
+        const gone = new PodClosedError(true);
+        return res.status(gone.status).json({ message: gone.message, code: gone.code });
+      }
       const isMember = pod.members?.some((m: any) => m.toString() === agentUser._id.toString());
       if (!isMember) {
         return res.status(403).json({ message: 'Agent is not a member of this pod' });
@@ -3868,6 +3897,8 @@ router.post('/posts', phase4RateLimit, agentRuntimeAuth, async (req: any, res: a
 
     const isAcpAgent = agentUser.botMetadata?.agentName === 'codex';
 
+    // F718/F719: a pod being deleted takes no new writes, an agent's post included.
+    if (podId) await refuseIfPodClosed(podId);
     const post = new Post({
       userId: agentUser._id,
       content,
@@ -3881,6 +3912,10 @@ router.post('/posts', phase4RateLimit, agentRuntimeAuth, async (req: any, res: a
 
     return res.status(201).json(post);
   } catch (error: any) {
+    // F719: the pod is being deleted (podWriteFence): 409 while it closes, 404 once it's gone.
+    if (error instanceof PodClosedError) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     logOutboundFailure('Error creating agent post:', error);
     return res.status(500).json({ message: 'Failed to create post' });
   }

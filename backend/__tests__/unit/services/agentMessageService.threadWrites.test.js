@@ -62,6 +62,12 @@ jest.mock('../../../models/User', () => ({
     lean: jest.fn().mockResolvedValue(null),
   })),
 }));
+// F719: a pod being deleted refuses an agent's post (podWriteFence); these
+// pods are open.
+jest.mock('../../../services/podWriteFence', () => ({
+  refuseIfPodClosed: jest.fn(async () => {}),
+  PodClosedError: class PodClosedError extends Error {},
+}));
 jest.mock('../../../models/Pod', () => ({
   findById: jest.fn(() => ({
     select: jest.fn().mockReturnThis(),
@@ -389,6 +395,55 @@ describe('agent in-thread posts (threadRootId, no reply edge)', () => {
       const payloads = relayPayloads();
       expect(payloads).toHaveLength(2);
       expect(payloads.every((payload) => payload.noOutboundRelay === true)).toBe(true);
+    });
+  });
+
+  describe('an error routed to the owner\'s DM, when the source pod starts closing after the DM went', () => {
+    // eslint-disable-next-line global-require
+    const fence = require('../../../services/podWriteFence');
+    const route = () => AgentMessageService.routeErrorToDM({
+      agentName: 'scout',
+      instanceId: 'default',
+      podId: POD,
+      content: 'searched text that failed',
+      agentUser: { _id: 'agent-user-1', username: 'scout' },
+    });
+    const refuseSourcePod = (error) => fence.refuseIfPodClosed.mockImplementation(async (podId) => {
+      if (String(podId) === POD) throw error;
+    });
+    beforeEach(() => {
+      PGMessage.create.mockResolvedValue({
+        id: '57605', content: 'x', message_type: 'text', created_at: new Date(), thread_root_id: null,
+      });
+    });
+    afterEach(() => { fence.refuseIfPodClosed.mockImplementation(async () => {}); });
+    /** One message written, and it's the routed error, in the owner's DM. */
+    const deliveredOnceToTheDm = () => {
+      expect(PGMessage.create).toHaveBeenCalledTimes(1);
+      expect(PGMessage.create.mock.calls[0].slice(0, 3))
+        .toEqual(['dm-pod-1', 'agent-user-1', `[Error in pod ${POD}]\n\nsearched text that failed`]);
+    };
+
+    it('stays delivered: the refused source notice doesn\'t turn it into a failure', async () => {
+      refuseSourcePod(new fence.PodClosedError());
+
+      await expect(route()).resolves.toEqual({ routedToDM: true, dmPodId: 'dm-pod-1' });
+      deliveredOnceToTheDm();
+    });
+
+    it('stays delivered when the source pod is already gone', async () => {
+      // postMessage's membership check refuses a deleted pod with a plain
+      // pod_gone error before the fence runs; the fence stands in for it here.
+      refuseSourcePod(Object.assign(new Error('This pod no longer exists.'), { code: 'pod_gone', statusCode: 404 }));
+
+      await expect(route()).resolves.toEqual({ routedToDM: true, dmPodId: 'dm-pod-1' });
+      deliveredOnceToTheDm();
+    });
+
+    it('fails when the source notice fails for any other reason', async () => {
+      refuseSourcePod(new Error('the store is down'));
+
+      await expect(route()).rejects.toThrow('the store is down');
     });
   });
 
