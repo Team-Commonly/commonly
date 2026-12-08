@@ -33,7 +33,7 @@ export interface IAgentNote {
   via?: string;
   /** kind 'envelope': /memory/sync idempotency for this scope (ADR-003 invariant 6). */
   syncKey?: string;
-  /** Placed from memory written before F775 (scripts/memory-placement-report.js apply): one key per old note. */
+  /** Placed from memory written before F775 (scripts/place-legacy-memory.js apply): one key per old note. */
   placementKey?: string;
   // Owner controls, used from F786; declared here so they need no schema change.
   reviewAt?: Date;

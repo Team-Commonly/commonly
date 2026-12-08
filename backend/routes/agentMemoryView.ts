@@ -5,8 +5,9 @@
  * an owner or admin can see what their agent actually remembers.
  *
  * Access:
- *   - admin (role === 'admin') → any agent
  *   - owner (every retained installation belongs to the viewer) → their agent
+ *   - admin (role === 'admin') who isn't its owner → any agent, agent-wide
+ *     memory and counts only, read-only beyond soul
  *   - everyone else → 403
  *
  * Returns snippets, never full raw content — "a fraction of memory". Internal
@@ -145,28 +146,32 @@ const memoryOwnerAccess = async (req: AuthReq, res: Res) => {
   const agentName = String(req.params?.agentName || '').trim().toLowerCase();
   const instanceId = String(req.params?.instanceId || 'default').trim() || 'default';
   if (!agentName) { res.status(404).json({ error: 'Not found' }); return null; }
-  const isAdmin = (await User.findById(userId).select('role').lean())?.role === 'admin';
-  if (!isAdmin) {
-    // Memory is one envelope per identity, not per pod installation. A paused
-    // install must not grant access to another installer's active agent memory.
-    const ownership = await ownsIdentityCountingPaused(userId, agentName, instanceId);
-    if (!ownership.owned) {
-      res.status(403).json({ error: 'Forbidden' }); return null;
-    }
+  // Memory is one envelope per identity, not per pod installation. A paused
+  // install must not grant access to another installer's active agent memory.
+  // An admin who owns the agent reads it as its owner; any other admin gets
+  // the admin view (agent-wide memory only).
+  const ownership = await ownsIdentityCountingPaused(userId, agentName, instanceId);
+  if (ownership.owned) return { agentName, instanceId, role: 'owner' } as const;
+  if ((await User.findById(userId).select('role').lean())?.role === 'admin') {
+    return { agentName, instanceId, role: 'admin' } as const;
   }
-  return { agentName, instanceId, role: isAdmin ? 'admin' : 'owner' } as const;
+  res.status(403).json({ error: 'Forbidden' }); return null;
 };
 
 // Full text is limited to the owner's durable document sections. Runtime and
-// dedup bookkeeping stay out of the human editor even for an admin.
+// dedup bookkeeping stay out of the human editor even for an admin. An admin
+// who doesn't own the agent gets agent-wide memory (soul) only: held memory
+// (long_term, shared and the envelope's content) may hold any pod's
+// conversation, and there is no admin bypass (ADR-003 §A8).
 router.get('/:agentName/:instanceId/editable', auth, async (req: AuthReq, res: Res) => {
   try {
     const access = await memoryOwnerAccess(req, res);
     if (!access) return;
-    const { agentName, instanceId } = access;
+    const { agentName, instanceId, role } = access;
+    const visible = EDITABLE_SECTIONS.filter((key) => role === 'owner' || AGENT_WIDE_VIEW_SECTIONS.has(key));
     const record = await AgentMemory.findOne({ agentName, instanceId })
-      .select('content sections.soul sections.long_term sections.shared').lean();
-    const sections = Object.fromEntries(EDITABLE_SECTIONS.map((key) => {
+      .select(role === 'owner' ? 'content sections.soul sections.long_term sections.shared' : 'sections.soul').lean();
+    const sections = Object.fromEntries(visible.map((key) => {
       const section = record?.sections?.[key];
       return [key, { content: section?.content ?? (key === 'long_term' ? record?.content || '' : ''),
         updatedAt: section?.updatedAt || null,
@@ -183,10 +188,13 @@ router.patch('/:agentName/:instanceId/editable/:section', auth, async (req: Auth
   try {
     const access = await memoryOwnerAccess(req, res);
     if (!access) return;
-    const { agentName, instanceId } = access;
+    const { agentName, instanceId, role } = access;
     const identity = { agentName, instanceId };
     const section = String((req.params as any).section || '');
     if (!editableSection(section)) { res.status(404).json({ error: 'Section not found' }); return; }
+    if (role !== 'owner' && !AGENT_WIDE_VIEW_SECTIONS.has(section)) {
+      res.status(403).json({ error: 'Only the agent\'s owner can edit this memory' }); return;
+    }
     const { expectedUpdatedAt, copyFrom } = req.body || {};
     let { content } = req.body || {};
     if (copyFrom !== undefined) {
@@ -197,6 +205,10 @@ router.patch('/:agentName/:instanceId/editable/:section', auth, async (req: Auth
       }
       const sourceAccess = await memoryOwnerAccess({ ...req, params: copyFrom }, res);
       if (!sourceAccess) return;
+      // A copy reads the source's held text, which only its owner may read.
+      if (sourceAccess.role !== 'owner') {
+        res.status(403).json({ error: 'Only the source agent\'s owner can copy its memory' }); return;
+      }
       const source = await AgentMemory.findOne({ agentName: sourceAccess.agentName, instanceId: sourceAccess.instanceId })
         .select('content sections.long_term').lean();
       content = source?.sections?.long_term?.content ?? source?.content ?? '';
@@ -327,7 +339,7 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
     for (const [key, value] of Object.entries(raw)) {
       if (INTERNAL_SECTIONS.has(key)) continue;
       // F775: shown in their own groups below.
-      if (key === 'owner_notes' || key === 'nopod' || key === 'system_exchanges') continue;
+      if (key === 'owner_notes' || key === 'nopod' || key === 'owner_dm' || key === 'system_exchanges') continue;
 
       if (key === 'daily' && Array.isArray(value)) {
         const notes = value
@@ -414,6 +426,16 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
         totalEntries += notes.length;
       }
     }
+    // What a CAP driver saved in the owner's own DM: owner-private, and not from before pods had memory.
+    const ownerDm = (raw.owner_dm || {}) as Record<string, any>;
+    const ownerDmText = String(ownerDm.long_term?.content ?? ownerDm.content ?? '');
+    if (role === 'owner' && ownerDmText.trim()) {
+      const notes = indexMarkdown(ownerDmText);
+      if (notes.length) {
+        sections.push({ key: 'owner_dm', label: 'Saved in your DM', kind: 'doc', updatedAt: isoOrNull(ownerDm.long_term?.updatedAt), notes });
+        totalEntries += notes.length;
+      }
+    }
     // An admin sees agent-wide memory only: held memory may hold any pod's conversation.
     const visibleSections = role === 'owner'
       ? sections
@@ -430,7 +452,10 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
       pods,
       podNotes,
       ownerNotes,
-      fromBefore: { sections: visibleSections.filter((section) => !AGENT_WIDE_VIEW_SECTIONS.has(section.key)), notes: placedHeld },
+      fromBefore: {
+        sections: visibleSections.filter((section) => !AGENT_WIDE_VIEW_SECTIONS.has(section.key) && section.key !== 'owner_dm'),
+        notes: placedHeld,
+      },
       memoryOffPods,
     });
   } catch (err) {

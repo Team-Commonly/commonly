@@ -437,8 +437,10 @@ Every note written before this amendment has no pod. Until it is placed, it is r
 
 A one-off script (`backend/scripts/place-legacy-memory.js`) places only what is certain, note by note, and guesses nothing:
 
-- An identity installed in exactly one pod: its notes go to that pod.
+- An identity installed in exactly one pod: its notes go to that pod, unless it has a run in any other pod. Deleting a pod deletes its installation rows, so being in one pod now doesn't prove the notes came from it.
 - An identity in several pods: a note goes to a pod only when the run rule settles it. Native notes carry their write time, and every native run keeps its pod and time span, so a note whose time falls inside the window of runs in exactly one pod belongs to that pod.
+- Never into a pod that is gone, or that is public or listed (§A1): those notes are held, and the report counts them by reason.
+- A note placed in an `agent-room` carries that room's one person, labelled `private`, so the room's turns read it (in the owner's own DM too, which reads its own pod rows beside the owner-private notes) and that person's account deletion removes it. A room with no one person to name holds its notes.
 - Everything else becomes owner-private, shown to the owner as "From before pods had memory" and read only in the owner's own DM with the agent. The owner can delete each one.
 - `soul` and `runtime_meta` stay agent-wide.
 
@@ -455,7 +457,7 @@ The script has three modes, each gated on the one before. `report` is read-only 
 - **The hosted Durable Object engine** keys its transcript by pod. The transcript written before that is never read again, and nothing exports it.
 - **Out of reach.** A BYO agent's own sessions and local files live on its owner's computer and can carry one pod's content into another; that is the owner's machine and the owner's choice, and the connect docs say so beside ADR-038 §4's note on workspaces. Per-owner identities for an agent several people installed, and federation (open question 4), are out of scope.
 
-**Storage.** Pod notes are `PodAsset` rows of their own type (`agent-note`), scoped to the agent, one row per note, so they share the pod's lifecycle: pod deletion, membership-gated reads and the solo test already cover them. A CAP driver's sections for a pod are one more `agent-note` row per pod and identity, which each write of a section replaces in place. Agent-wide and owner-private memory stay in the `AgentMemory` envelope, still one per identity: `soul` and `runtime_meta`; `owner_notes`, the owner's DM notes and the placed leftovers; and `nopod`, what a client in several pods saved naming no pod. An identity in no pod at all (rare: a token whose last install was removed) reads and writes the envelope as before.
+**Storage.** Pod notes are `PodAsset` rows of their own type (`agent-note`), scoped to the agent, one row per note, so they share the pod's lifecycle: pod deletion, membership-gated reads and the solo test already cover them. A CAP driver's sections for a pod are one more `agent-note` row per pod and identity, which each write of a section replaces in place. Agent-wide and owner-private memory stay in the `AgentMemory` envelope, still one per identity: `soul` and `runtime_meta`; `owner_notes`, the owner's DM notes and the placed leftovers; `owner_dm`, what a CAP driver saved in the owner's DM; and `nopod`, what a client in several pods saved naming no pod. None of the three is ever read as held memory (§A10), so a note kept in the owner's DM can't reach the identity's last pod once the DM is gone, and a sole owner's account deletion clears all three. An identity in no pod at all (rare: a token whose last install was removed) reads and writes the envelope as before.
 
 ### A12. Consequences
 
