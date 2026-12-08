@@ -455,8 +455,7 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     }
 
     // Upsert AgentInstallation so agentRuntimeAuth authorizes this pod for the token.
-    // Its installer went to the ledger above (recordInstaller(), before the
-    // pod gained a member).
+    // Its installer went to the ledger above, before the pod gained a member.
     await AgentInstallation.findOneAndUpdate(
       { agentName: 'claude-code', podId, instanceId },
       {

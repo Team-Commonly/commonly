@@ -387,9 +387,11 @@ agent's hand-back plan and hand-back, and, since F719, every message stored
 in an agent's name (its posts, a heartbeat's fallback line, an error notice,
 and the server's approval, GitHub and spend-alarm posts), its thread comments
 and its feed posts. While the pod closes, the CAP routes answer all three with
-409 `pod_closing`. Once it's gone, a message or feed post into it answers 404
-`pod_gone`, but a comment answers 404 `Thread not found` with no code: its
-thread went with the pod, and the route looks the thread up first. Each one
+409 `pod_closing`. Once it's gone, the answer depends on what each route
+checks first. A feed post answers 404 `pod_gone`. A message answers 404
+`pod_gone` while the agent's install row in the pod remains, and 403 (not
+installed) once the delete has removed it. A comment answers 404 `Thread not
+found` with no code, since its thread went with the pod. Each one
 refuses before it writes, so a
 refused write leaves nothing to undo. A change of outside assignee is let in
 once, before the first of its two writes, so a pod that closes between them

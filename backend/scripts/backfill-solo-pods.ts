@@ -426,11 +426,18 @@ export const applyPlan = async (plan: BackfillPlan, backupDir: string): Promise<
     // this pass: a long pass could otherwise name a time after that close
     // stops being reused, and its pod would close and wait all over again.
     // Pods closed later in the pass may still wait then; the run after takes them.
-    const closes = await Pod.find({ _id: { $in: waitingPods } }).select('soloCheck.at').lean() as
-      { soloCheck?: { at?: unknown } }[];
-    const times = closes.map((pod) => pod.soloCheck?.at).filter((at): at is Date => at instanceof Date)
-      .map((at) => at.getTime());
-    const window = soloCloseWindow(new Date(times.length ? Math.min(...times) : Date.now()));
+    // A failed read only loses the hint, never the report.
+    let earliest = Date.now();
+    try {
+      const closes = await Pod.find({ _id: { $in: waitingPods } }).select('soloCheck.at').lean() as
+        { soloCheck?: { at?: unknown } }[];
+      const times = closes.map((pod) => pod.soloCheck?.at).filter((at): at is Date => at instanceof Date)
+        .map((at) => at.getTime());
+      if (times.length) earliest = Math.min(...times);
+    } catch (error) {
+      console.log(`[backfill-solo-pods] couldn't read when the waiting pods closed: ${(error as Error).message}`);
+    }
+    const window = soloCloseWindow(new Date(earliest));
     console.log(`[backfill-solo-pods] ${report.waiting} pod(s) waiting: run the same --apply again after `
       + `${window.from.toISOString()} and before ${window.until.toISOString()}`);
   }

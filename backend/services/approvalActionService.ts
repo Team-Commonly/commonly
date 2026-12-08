@@ -873,7 +873,7 @@ export const proposeAction = async (options: ProposeOptions): Promise<ProposeRes
     });
   } catch (error) {
     postThrew = true;
-    // A thrown 4xx (pod_not_found, dm_membership_refused) is a refusal that
+    // A thrown 4xx (pod_gone, dm_membership_refused) is a refusal that
     // will repeat, not a store failure (F180).
     const thrown = error as Error & { code?: string; statusCode?: number };
     const status = Number(thrown?.statusCode);

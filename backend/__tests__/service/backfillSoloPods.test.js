@@ -846,5 +846,24 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       // That close is still the pod's: run in the window, the next pass reuses it.
       expect((await Pod.findById(workspace._id).lean()).soloCheck.at.getTime()).toBe(closedAt.getTime());
     });
+
+    test('a failed read of when the waiting pods closed loses only the hint, not the run\'s report', async () => {
+      soloPodSettle.ms = SETTLE;
+      const { planPath, backupDir } = await ready();
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      const realFind = Pod.find.bind(Pod);
+      // Only the window read asks for pods by a list of ids.
+      jest.spyOn(Pod, 'find').mockImplementation((filter, ...rest) => {
+        if (filter?._id?.$in) throw new Error('the read timed out');
+        return realFind(filter, ...rest);
+      });
+
+      expect(await runBackfill({ apply: true, planPath, backupDir }))
+        .toEqual({ planned: 1, deleted: 0, kept: 0, waiting: 1, alreadyGone: 0, failed: 0, backups: 0 });
+      const printed = log.mock.calls.flat().join('\n');
+      expect(printed).toMatch(/couldn't read when the waiting pods closed: the read timed out/);
+      expect(printed).toContain('[backfill-solo-pods] {"planned":1,"deleted":0,"kept":0,"waiting":1');
+      expect(printed).toMatch(/1 pod\(s\) waiting: run the same --apply again after \d{4}-.* and before \d{4}-/);
+    });
   });
 });

@@ -295,6 +295,11 @@ describe('the installer ledger (F722)', () => {
     });
 
     expect(found.sort()).toEqual([
+      // The Claude Code session attach records its installer before the pod
+      // gains a member, further up than this scan looks; the attach tests
+      // above check the ledger names the admin attaching.
+      'routes/registry/admin.ts: reactivate',
+      'routes/registry/admin.ts: upsert',
       // Brings back stale native rows with the installer they already had.
       // (reviveDmRows in the model does the same for DM rows retired with
       // their agent, through the model it's handed.)

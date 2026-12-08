@@ -12,7 +12,13 @@ jest.mock('../../../models/Pod', () => {
 });
 jest.mock('../../../models/pg/Pod', () => null);
 jest.mock('../../../models/AgentRegistry', () => ({
-  AgentInstallation: { findOne: () => ({ sort: () => ({ lean: async () => null }) }), exists: async () => null, install: jest.fn() },
+  // A new room's row goes in with insertIfMissing (F719), never install().
+  AgentInstallation: {
+    findOne: () => ({ sort: () => ({ lean: async () => null }) }),
+    exists: async () => null,
+    install: jest.fn(),
+    insertIfMissing: jest.fn(async () => true),
+  },
 }));
 const DMService = require('../../../services/dmService');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
@@ -27,14 +33,16 @@ test.each([
   mockUser.value = { username: 'codex-nova', botMetadata: { agentName: 'codex', instanceId: 'nova', displayName } };
   const room = await DMService.getOrCreateAgentRoom('agent-1', 'person-1', { agentName: 'codex', instanceId: 'nova' });
   expect(room.name).toBe(expected);
-  expect(AgentInstallation.install).toHaveBeenLastCalledWith('codex', 'room-1', expect.objectContaining({ displayName: expected }));
+  expect(AgentInstallation.insertIfMissing).toHaveBeenLastCalledWith('codex', 'room-1', expect.objectContaining({ displayName: expected }));
+  expect(AgentInstallation.install).not.toHaveBeenCalled();
 });
 
 test('a retired openclaw agent\'s room gets the clean name and no installation row', async () => {
-  AgentInstallation.install.mockClear();
+  AgentInstallation.insertIfMissing.mockClear();
   mockUser.value = { username: 'openclaw-nova', botMetadata: { agentName: 'openclaw', instanceId: 'nova', displayName: 'openclaw (nova)' } };
   const room = await DMService.getOrCreateAgentRoom('agent-1', 'person-1', { agentName: 'openclaw', instanceId: 'nova' });
   expect(room.name).toBe('nova');
+  expect(AgentInstallation.insertIfMissing).not.toHaveBeenCalled();
   expect(AgentInstallation.install).not.toHaveBeenCalled();
 });
 

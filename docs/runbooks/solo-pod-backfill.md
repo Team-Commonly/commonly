@@ -146,7 +146,11 @@ in the copy. Keep it with the ops record until the lead says it can go,
 somewhere a reboot doesn't wipe and never in a repository. There is no
 restore script. Each file is JSON (ids and dates as strings), enough to
 rebuild a pod's rows by hand if one was deleted wrongly; its uploads' bytes
-can't come back.
+can't come back. The copy holds rows the delete removes, not the changes it
+makes elsewhere (`podDeletionService`): pods under the deleted one lose their
+`parentPod`, its agents' hosted-room and DM rows in other pods are retired,
+and an agent whose last install was in the pod has its runtime tokens
+revoked. Rebuilding a pod means redoing those by hand too.
 
 Each pod logs one line:
 

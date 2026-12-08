@@ -2129,12 +2129,15 @@ class AgentMessageService {
           noOutboundRelay,
         });
       } catch (noticeError) {
-        // F719: the source pod started closing after the DM was delivered. The
-        // notice is for that pod's readers, and it's about to go, so the DM
-        // stands as delivered. Any other failure still fails the routing.
+        // F719: the source pod started closing, or is gone, after the DM was
+        // delivered. The notice is for that pod's readers, so the DM stands
+        // as delivered. A closing pod refuses with PodClosedError; a deleted
+        // one can refuse earlier, at the membership check, with pod_gone.
+        // Any other failure still fails the routing.
         // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
         const { PodClosedError } = require('./podWriteFence');
-        if (!(noticeError instanceof PodClosedError)) throw noticeError;
+        const gone = (noticeError as { code?: string } | null)?.code === 'pod_gone';
+        if (!(noticeError instanceof PodClosedError) && !gone) throw noticeError;
       }
     }
 

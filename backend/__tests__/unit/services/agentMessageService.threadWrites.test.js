@@ -424,6 +424,14 @@ describe('agent in-thread posts (threadRootId, no reply edge)', () => {
       await expect(route()).resolves.toEqual({ routedToDM: true, dmPodId: 'dm-pod-1' });
     });
 
+    it('stays delivered when the source pod is already gone', async () => {
+      // postMessage's membership check refuses a deleted pod with a plain
+      // pod_gone error before the fence runs; the fence stands in for it here.
+      refuseSourcePod(Object.assign(new Error('This pod no longer exists.'), { code: 'pod_gone', statusCode: 404 }));
+
+      await expect(route()).resolves.toEqual({ routedToDM: true, dmPodId: 'dm-pod-1' });
+    });
+
     it('fails when the source notice fails for any other reason', async () => {
       refuseSourcePod(new Error('the store is down'));
 
