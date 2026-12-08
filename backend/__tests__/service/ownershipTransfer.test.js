@@ -2041,6 +2041,36 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(room.members.map(String)).toContain(String(ana._id));
     });
 
+    test('a room closed before the handover, opened again by a message as the handover reaches it, ends closed without the agent', async () => {
+      const { ana, ben, seat, dm } = await scene();
+      await Pod.updateOne({ _id: dm._id }, { $set: { closedAt: new Date(Date.now() - 60_000) } });
+      const offered = await offerTo(ana, seat, ben);
+      const { reopenIfClosed } = require('../../services/agentRoomCloseService');
+      const realUpdateMany = Pod.updateMany;
+      let wrote = false;
+      // Ana writes in her closed room right as the handover's room write lands.
+      const spy = jest.spyOn(Pod, 'updateMany').mockImplementation(async function writeAfterClose(...args) {
+        const result = await realUpdateMany.apply(Pod, args);
+        if (!wrote && args[1]?.$set?.closedAt) {
+          wrote = true;
+          await reopenIfClosed(dm._id);
+        }
+        return result;
+      });
+      let res;
+      try {
+        res = await post(ben, `/${offered.id}/accept`);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(wrote).toBe(true);
+      expect(res.status).toBe(200);
+      const room = await Pod.findById(dm._id).lean();
+      expect(room.closedAt).toBeInstanceOf(Date);
+      expect(room.members.map(String)).not.toContain(String(seat.bot._id));
+      expect(room.members.map(String)).toContain(String(ana._id));
+    });
+
     test('the sweep takes the accepts tried longest ago first, so ones that keep failing never crowd out the rest', async () => {
       const ago = (minutes) => new Date(Date.now() - minutes * 60_000);
       const make = (n) => transferRepo.create({

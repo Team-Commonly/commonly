@@ -81,14 +81,20 @@ export const podOfferBound = { ms: 30_000 };
 /**
  * F659: each pod they created is offered to the earliest-joined person still
  * in it, who must accept; a pod with nobody left waits for an admin. Only the
- * sweep runs this, as its last step for the receipt: after the membership pull
- * and after every required cleanup step, so an offer that stalls or fails holds
- * none of them back, and the direct request never waits on it. An offer that
- * fails or runs out of time is logged and never fails the deletion. A pending
- * offer is kept and a second one for the same pod is refused, so the next round
- * offers only the pods still without one.
+ * sweep runs this, as its last step for the receipt: after every required
+ * cleanup step, so an offer that stalls or fails holds none of them back, and
+ * the direct request never waits on it. It offers nothing while the person is
+ * still a member of a pod that isn't a DM: the membership pull failed or
+ * hasn't run, and the next round offers once it has. An offer that fails or
+ * runs out of time is logged and never fails the deletion. A pending offer is
+ * kept and a second one for the same pod is refused, so the next round offers
+ * only the pods still without one.
  */
 const offerTheirPods = async (userId: string): Promise<void> => {
+  if (await Pod.exists({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] } })) {
+    console.warn('[account-deletion] pod handover offers wait for user=%s to leave their pods', userId);
+    return;
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   const outOfTime = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error('pod offers ran out of time')), podOfferBound.ms);

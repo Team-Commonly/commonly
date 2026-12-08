@@ -333,11 +333,12 @@ is passed over, so the next round offers it to the next person; a failed offer
 (`offer_failed`) is not a decline, and that person is offered it again. A pod
 with nobody left to offer it to waits for an instance admin. Running it again
 leaves an open offer alone.
-The account-deletion sweep makes the offers, within a minute of the
-deletion, as its last step for that person: after it has pulled them from the
-pods' members and finished every required cleanup step, so a slow or failing
-offer holds none of those back, and the deletion request itself never waits on
-it. A round gives the offers 30 seconds. An offer that fails or runs out of
+The account-deletion sweep makes the offers on one of its rounds after the
+deletion, as its last step for that person: after every required cleanup step,
+so a slow or failing offer holds none of those back, and the deletion request
+itself never waits on it. It offers nothing while the person is still a member
+of a pod that isn't a DM (a failed membership pull); a later round offers once
+the pull has landed. A round gives the offers 30 seconds. An offer that fails or runs out of
 time is logged and never fails the deletion: that pod's record ends (or is
 never written), the other pods are still offered, and the next round offers it
 again.

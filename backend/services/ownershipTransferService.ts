@@ -924,19 +924,22 @@ const endLastOwnersDms = async (agentUserId: unknown, dmRows: AgentRow[], to: st
   // The mirror goes first: once Mongo drops the agent, a run that carries on
   // after a failure no longer finds these pods by membership.
   await mirrorLeave(agentUserId, leftIds);
-  // A room closes in the same write that takes the agent out. A person's
-  // message between two writes would open a closed room again while the agent
-  // was still in it (a room reopens on a write only while it has two members).
+  // A room closes in the same write that takes the agent out, a room that was
+  // closed already included. A person's message between two writes would
+  // open the room again while the agent was still in it (a room reopens on a
+  // write only while it has two members), and a later write that only took
+  // the agent out would leave it open with nobody to answer. A room closed
+  // before keeps closed; its closedAt becomes this handover's.
   const rooms = left.filter((pod) => pod.type === 'agent-room').map((pod) => pod._id);
   const roomsLeft = rooms.length ? (await Pod.updateMany(
-    { _id: { $in: rooms }, closedAt: { $in: [null] } },
+    { _id: { $in: rooms }, members: agentUserId },
     { $set: { closedAt: new Date() }, $pull: { members: agentUserId } },
   )).modifiedCount : 0;
   // An agent pair is found by its key, not its members: drop the key so the
   // pair's next DM is a fresh pod.
   const pairs = left.filter((pod) => pod.type === 'agent-dm').map((pod) => pod._id);
   if (pairs.length) await Pod.updateMany({ _id: { $in: pairs } }, { $unset: { agentDmPairKey: 1 } });
-  // The rest, and any room that was closed already.
+  // The agent pairs.
   const dmsLeft = roomsLeft + (leftIds.length ? (await Pod.updateMany(
     { _id: { $in: leftIds }, members: agentUserId }, { $pull: { members: agentUserId } },
   )).modifiedCount : 0);

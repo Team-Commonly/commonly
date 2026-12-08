@@ -26,6 +26,7 @@ const Pod = require('../../models/Pod');
 const AccountDeletion = require('../../models/AccountDeletion');
 const transferRepo = require('../../repositories/ownershipTransferRepository');
 const AttentionItem = require('../../models/AttentionItem');
+const Integration = require('../../models/Integration');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const ownershipTransferService = require('../../services/ownershipTransferService');
 const accountDeletionService = require('../../services/accountDeletionService');
@@ -93,6 +94,40 @@ describe('account deletion hands on the pods the person created (F659)', () => {
     await AccountDeletion.create({ _id: gone });
     return { gone, cy, pod, install };
   };
+
+  it('a round whose membership pull fails offers nothing, still runs the other steps, and a later round offers', async () => {
+    const { gone, cy, pod } = await deletionWithAnInstall();
+    const realUpdateMany = Pod.updateMany.bind(Pod);
+    let pullFailed = false;
+    // Only the pull of the person from their pods fails, once.
+    jest.spyOn(Pod, 'updateMany').mockImplementation((filter, update, ...rest) => {
+      if (!pullFailed && update?.$pull?.members && String(update.$pull.members) === String(gone)) {
+        pullFailed = true;
+        return Promise.reject(new Error('store down'));
+      }
+      return realUpdateMany(filter, update, ...rest);
+    });
+    const offer = jest.spyOn(ownershipTransferService, 'offerOrphanedPods');
+    const connections = jest.spyOn(Integration, 'find');
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(sweepAccountDeletions()).rejects.toThrow();
+
+    expect(pullFailed).toBe(true);
+    expect((await Pod.findById(pod._id).lean()).members.map(String)).toEqual([String(gone), String(cy._id)]);
+    expect(offer).not.toHaveBeenCalled();
+    expect(await transferRecords()).toHaveLength(0);
+    // The step just before the offers (their connections) still ran this round.
+    expect(connections).toHaveBeenCalledWith(expect.objectContaining({ createdBy: String(gone) }));
+
+    await sweepAccountDeletions();
+
+    expect((await Pod.findById(pod._id).lean()).members.map(String)).toEqual([String(cy._id)]);
+    const offers = await transferRecords();
+    expect(offers).toHaveLength(1);
+    expect(String(offers[0].toUserId)).toBe(String(cy._id));
+  });
 
   it('an offer that throws holds back no cleanup, and the next round offers the pod', async () => {
     const { gone, cy, pod, install } = await deletionWithAnInstall();
