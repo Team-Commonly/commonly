@@ -664,10 +664,12 @@ call from an agent running outside Commonly carries no trigger the server
 knows. Tying their calls to the event that woke them is a protocol change,
 tracked as F756.
 
-It is a person id, and no read path sends it. The grant trail route
-(`GET /api/grants/:grantId/calls`) builds each line field by field and leaves
-it out. The owner-scoped read of a parked card returns the envelope without
-it (`buildOwnerCardPayload`).
+It is a person id, and no trail or card read sends it. The grant trail
+route (`GET /api/grants/:grantId/calls`) builds each line field by field and
+leaves it out. The owner-scoped read of a parked card returns the envelope
+without it (`buildOwnerCardPayload`). On the record it goes out as
+`actor.onBehalfOf.id`, under the record's per-viewer redaction
+(`recordRedaction.ts`), like `actor.owner`.
 
 The asker rule checks that the author is a person and the message is in this
 pod. It does not check that the author is still a member. That matches the
