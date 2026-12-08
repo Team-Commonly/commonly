@@ -191,7 +191,7 @@ export const failedTurnsFrom = (output, { since } = {}) => {
     });
   }
   if (/the model provider refused the content of event/.test(text)) turns.push({ failureClass: 'content_refused', upstreamStatus: null });
-  // The host proxy's two refusals (packages/seats/src/wire/provider-proxy.js):
+  // The host proxy's two refusals (packages/provider-proxy/src/index.js):
   // a completion for a model the turn didn't pin is the model route's; any
   // other refusal names a method and a path the proxy doesn't serve, which
   // is the harness calling a route the CLI's provider spec lacks.

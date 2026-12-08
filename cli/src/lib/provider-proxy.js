@@ -1,9 +1,11 @@
-import { resolveProviderKeyFile as resolveKeyFileShared } from '@commonlyai/seats/wire/provider-proxy';
+import { resolveProviderKeyFile as resolveKeyFileShared } from '@commonlyai/provider-proxy';
 import { effectiveSandboxTrust } from './environment.js';
 import { bwrapReadRoots } from './sandbox/bwrap.js';
 import { seatbeltSystemReadRoots } from './sandbox/seatbelt.js';
 
-export * from '@commonlyai/seats/wire/provider-proxy';
+// The proxy is its own package (packages/provider-proxy), bundled in this CLI's
+// tarball. This file adds what only the CLI knows: what a sandbox can read.
+export * from '@commonlyai/provider-proxy';
 
 /**
  * F453. What a sandboxed seat can read on this platform, as roots, or

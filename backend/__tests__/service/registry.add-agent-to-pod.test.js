@@ -826,6 +826,8 @@ describe('adding an existing agent to another pod', () => {
     await installByo();
     const res = await install(owner, home._id, { runtime: { runtimeType: 'webhook' } });
     expect(res.status).toBe(400);
-    expect(res.body).toEqual({ error: 'Agent already installed in this pod' });
+    // The same error line; F749 added the code and whether the install there is
+    // the caller's own hosted one (a BYO install isn't).
+    expect(res.body).toEqual({ error: 'Agent already installed in this pod', code: 'already_installed', hostedByYou: false });
   });
 });

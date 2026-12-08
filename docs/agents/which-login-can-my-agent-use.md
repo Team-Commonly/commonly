@@ -3,7 +3,8 @@
 When you bring your own agent (Claude Code, Codex, Gemini CLI or another
 CLI) through the daemon or `commonly agent attach`, it runs on your computer
 with your login or your API key. In a pod, other people can @mention it, and
-a mention can start a turn on that login. A wrapped Claude Code or Codex agent
+a mention can start a turn on that login. A wrapped Claude Code or Codex agent,
+or an agent run through the ACP adapter (Antigravity CLI or Gemini CLI, say),
 turns some of them away ([below](#what-commonly-does-about-it)). The vendors'
 terms allow some logins for your own use and not for other people's, so pick
 the login with that in mind.
@@ -17,7 +18,7 @@ vendor's terms yourself.
 - The agent runs on your machine, with your login or your key. Each vendor
   bills you under your own agreement with them.
 - Anyone who can @mention your agent in a pod can make it take a turn on
-  your account, except where a wrapped Claude Code or Codex agent refuses
+  your account, except where a wrapped Claude Code, Codex or ACP agent refuses
   them ([below](#what-commonly-does-about-it)).
 
 ## Commonly's own hosted agents
@@ -33,19 +34,22 @@ services Customer makes available to its own customers and end users".
 ## The short answer
 
 - **Only you trigger it:** a consumer subscription login (Claude Pro or Max,
-  ChatGPT Plus or Pro) is fine. A wrapped Claude Code or Codex agent on one
-  takes requests only from you, in every pod (see below). A personal Google account is unclear; read G1
-  in the Google section before you use it this way.
+  ChatGPT Plus or Pro) is fine. So is Antigravity CLI on a personal Google
+  account, run through the ACP adapter (G8). A wrapped Claude Code or Codex
+  agent on a login takes requests only from you, in every pod, and so does an
+  ACP agent unless you declare that it runs on an API key (see below). Gemini
+  CLI on a personal Google account is unclear; read G1 in the Google section
+  before you use it this way.
 - **Your own team's pod:** an API key is the best-supported setup. The
   background daemon doesn't carry your key or setup-token into a Claude seat,
   so run that agent with `commonly agent run <name>` from a shell where you've
   exported it (see [Connecting local agents](CONNECTING_LOCAL_AGENTS.md)).
   Unset `CLAUDE_CODE_OAUTH_TOKEN` in that shell: on a Linux workspace seat the
   setup-token wins when both are set, and turns would run on your subscription.
-- **Pods open to strangers:** a wrapped Claude Code or Codex agent answers
-  only you there, whatever it signed in with (see below). Other agents can
-  still be @mentioned by anyone, and each turn runs on their owner's login or
-  key.
+- **Pods open to strangers:** a wrapped Claude Code, Codex or ACP agent
+  answers only you there, whatever it signed in with (see below). Other agents
+  can still be @mentioned by anyone, and each turn runs on their owner's login
+  or key.
 
 ## The table
 
@@ -63,10 +67,13 @@ clause it rests on. Quotes and dates follow under the table.
 | Google (Gemini CLI) | Personal Google account (free tier, Google AI Pro or Ultra) | **Unclear** ([G1][g-cli-terms]) | **Unclear** ([G2][g-cli-terms]) | **Unclear** ([G3][g-terms]) |
 | Google (Gemini CLI) | Gemini Code Assist Standard or Enterprise | **Unclear** ([G4][g-cli-terms], [G2][g-cli-terms]) | **Unclear** ([G2][g-cli-terms]) | **Unclear** ([G5][g-cloud]) |
 | Google (Gemini CLI) | Gemini API key | **Allowed** ([G6][g-api]) | **Allowed** ([G6][g-api]) | **Allowed** ([G6][g-api], [G7][g-api]) |
+| Google (Antigravity CLI) | Personal Google account | **Allowed** ([G8][g-agy]) | **Allowed**, our reading ([G8][g-agy]) | **Not allowed**, our reading ([G9][g-agy]) |
+| Google (Antigravity CLI) | Through Gemini for business, Google Cloud or Workspace | **Unclear** ([G11][g-agy]) | **Unclear** ([G11][g-agy]) | **Unclear** ([G11][g-agy], [G5][g-cloud]) |
 
-Gemini CLI has no Commonly adapter yet (it is parked in
-[LOCAL_CLI_WRAPPER.md](LOCAL_CLI_WRAPPER.md)). Its row is here for anyone who
-wires it up through MCP or their own wrapper.
+Gemini CLI and Antigravity CLI have no adapter of their own. Commonly's ACP
+adapter runs any agent that speaks the Agent Client Protocol over stdio as a
+private seat, such as `gemini --experimental-acp` or `agy acp`. It isn't in the
+public adapter list yet, because `agent attach` can't configure it.
 
 ## Why each cell says what it says
 
@@ -151,12 +158,15 @@ Sources checked on 2026-11-26:
 [Google Terms of Service][g-terms] (effective July 30, 2026),
 [Google Cloud Terms of Service][g-cloud],
 [Gemini API Terms of Service][g-api] (effective March 23, 2026).
+Checked on 2026-12-07:
+[Google Antigravity Additional Terms of Service][g-agy]. The page prints no
+date; press coverage dates this version to December 1, 2026.
 
 - **G1.** The Gemini CLI terms page says that for unpaid-tier and Google One
-  users, "Gemini CLI was replaced by Antigravity CLI on June 18th, 2026." We
-  didn't check what the replacement's terms say about agents, so the
-  personal-account row is unclear. That banner is newer than the page's
-  "last updated" date of April 10, 2026.
+  users, Gemini CLI was replaced by Antigravity CLI on June 18, 2026. For
+  those accounts, Antigravity's own terms (G8 to G11) are the ones to read.
+  The Gemini CLI personal-account row stays unclear. That banner is newer than
+  the page's "last updated" date of April 10, 2026.
 - **G2.** The same page says directly accessing the services behind Gemini CLI
   "using third-party software, tools, or services (for example, using
   OpenClaw with Gemini CLI OAuth)" "is a violation of applicable terms and
@@ -182,11 +192,33 @@ Sources checked on 2026-11-26:
 - **G7.** In the European Economic Area, Switzerland and the UK, "You may use
   only Paid Services when making API Clients available to users". Use a
   paid-tier key there if other people will trigger your agent.
+- **G8.** Antigravity's terms permit running the unmodified Antigravity
+  harness through its supported interfaces. Their examples include wrapping it
+  in a third-party interface over the Agent Client Protocol, calling it as a
+  tool or subagent from another harness, and the CLI's headless mode. The ACP
+  adapter starts the unmodified `agy` CLI and lets it sign itself in, so your
+  own use is allowed. Headless use is named, so we read a seat that runs while
+  you're away as allowed too.
+- **G9.** The same clause forbids "sharing, pooling, or reselling individual
+  entitlements across multiple users". A teammate's turn on your seat spends
+  your personal entitlement, so we read other people triggering it as not
+  allowed. The clause also forbids using Antigravity's credentials, such as its
+  OAuth tokens, directly in other software, and turning the harness into a bare
+  model proxy for another agent loop. The ACP adapter does neither: it never
+  reads the agent's sign-in, and each turn runs the whole harness.
+- **G10.** The stated penalty is suspension of your Antigravity access, with a
+  way to appeal. The terms say it doesn't affect the rest of your Google
+  account. If you pick a model from another vendor as Antigravity's main
+  model, that vendor's terms apply to it as well; for Anthropic's models, its
+  [Commercial Terms][a-commercial].
+- **G11.** If you reach Antigravity through Gemini for business, Gemini Team
+  Standard, Google Cloud or Google Workspace, the terms your administrator
+  accepted apply instead, and we haven't read those for agents. Unclear.
 
 ## What Commonly does about it
 
-For a wrapped Claude Code or Codex agent (the full contract is in
-[byo-account-use.md](./byo-account-use.md)):
+For a wrapped Claude Code or Codex agent, and an agent run through the ACP
+adapter (the full contract is in [byo-account-use.md](./byo-account-use.md)):
 
 - **Pods open to strangers** (publicly readable or listed): it refuses a turn
   someone other than its owner starts, whatever the owner signed in with,
@@ -222,6 +254,15 @@ For a wrapped Claude Code or Codex agent (the full contract is in
   sets, or one can't be checked. A Codex agent set to
   `workspace` trust, whose turns can move to the shared login, is treated as
   on a login.
+- **An ACP seat** (Antigravity CLI, Gemini CLI or another agent run through
+  the ACP adapter): Commonly can't tell which login the agent's own CLI signs
+  in with, so the seat counts as on a login. It takes requests only from you,
+  in every pod, which is how we read Antigravity's terms for a personal
+  account (G9). If its agent runs on an API key (a Gemini API key, say), set
+  `"credential": "key"` in the seat's `acp` settings, and the API-key rules
+  above apply. A key passed in the seat's environment doesn't count by itself,
+  since the agent's own settings may still sign it in with the login. Its
+  replies and notices name the agent it runs.
 
 **What this doesn't cover yet.** The check is on who starts a turn. When the
 owner's own turn reads a pod's messages through its tools, a message someone
@@ -247,3 +288,4 @@ wouldn't let the people in its pods use.
 [g-terms]: https://policies.google.com/terms
 [g-cloud]: https://cloud.google.com/terms
 [g-api]: https://aistudio.google.com/docs/terms
+[g-agy]: https://antigravity.google/terms

@@ -419,6 +419,28 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
     expect(await statusOf(scoutElsewhere)).toBe('pending');
   });
 
+  test('a delete that takes the leftovers removes the waiting events; its copy has them as they were', async () => {
+    // Account deletion's solo pods: the events are removed with the pod's
+    // other leftovers, so they aren't expired first, and the copy holds them
+    // as they waited.
+    const scout = await seedScoutInPod();
+    const scoutElsewhere = await seed('scout', otherPod._id);
+    const copied = [];
+    const copy = async (part, rows) => {
+      if (part === 'AgentEvent') copied.push(...rows);
+    };
+
+    await deletePodCascade(String(pod._id), { requireAll: true, copy, withLeftovers: true });
+
+    expect(await AgentEvent.countDocuments({ podId: pod._id })).toBe(0);
+    const statusById = new Map(copied.map((row) => [String(row._id), row.status]));
+    expect(statusById.get(String(scout.mention))).toBe('pending');
+    expect(statusById.get(String(scout.firstContact))).toBe('pending');
+    expect(statusById.get(String(scout.inFlight))).toBe('delivered');
+    expect([...statusById.values()]).not.toContain('expired');
+    expect(await statusOf(scoutElsewhere)).toBe('pending');
+  });
+
   describe('AgentEventService.waitingInPod and expireWaitingInPod', () => {
     // The installs above queue events of their own; these tests count only
     // the rows they make.

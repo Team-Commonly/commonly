@@ -162,6 +162,23 @@ describe('PG Message model', () => {
     expect(msg).toHaveProperty('messageType');
   });
 
+  // F734: a ruling quoted its card cut mid-word ("…since it touches sandbo").
+  it('quotes the message a reply answers cut at a word, with an ellipsis', async () => {
+    const card = 'Which merged PR should Codex review first?\n\nWhich of this week\'s merged PRs should '
+      + 'Codex review first? Recommendation: #4349, since it touches sandbox code and is the riskiest.'
+      + '\n\nOptions:\n- #4349 Windows sandbox\n- #4350 Docs';
+    pool.query.mockResolvedValueOnce({
+      rows: [{
+        id: '2', pod_id: 'p', user_id: 'u', content: '#4349 Windows sandbox', message_type: 'text',
+        created_at: new Date(), username: 'name',
+        reply_msg_id: '1', reply_content: card, reply_user_id: 'a', reply_username: 'claude',
+      }],
+    });
+    const msg = await Message.findById('2');
+    expect(msg.replyTo.content).toBe('Which merged PR should Codex review first?\n\nWhich of this week\'s merged '
+      + 'PRs should Codex review first? Recommendation: #4349, since it touches…');
+  });
+
   it('checks for a later scoped reply without paging the pod history', async () => {
     const after = new Date('2026-09-06T08:00:00.000Z');
     pool.query.mockResolvedValueOnce({ rows: [{ found: 1 }] });

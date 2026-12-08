@@ -68,6 +68,18 @@ describe('an agent label collides only where both agents show (F730)', () => {
     expect(own.botMetadata.displayName).toBe('Codex');
   });
 
+  test('a user token issued for a new identity labels it with the pod it is issued into', async () => {
+    // Provision and reprovision reach the identity through this issuer before the agent joins.
+    const { issueUserTokenForInstallation } = require('../../routes/registry/tokens');
+    await install('claude-code', podA);
+    await issueUserTokenForInstallation({
+      agentName: 'f643-claude', instanceId: 'default', displayName: 'Claude Code', podId: podA._id,
+      scopes: ['agent:context:read'],
+    });
+    const issued = await User.findOne({ isBot: true, 'botMetadata.agentName': 'f643-claude' }).lean();
+    expect(issued.botMetadata.displayName).toBe('Claude Code (Default)');
+  });
+
   test('an agent relabelled on a refresh is checked against the pods it already belongs to', async () => {
     await install('claude-code', podA);
     // An existing member of pod A with no stored label (the refresh branch writes one).

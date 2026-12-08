@@ -34,7 +34,8 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   find bytes even if their metadata save failed.
   Ownership comes from `File.uploadedBy`; `MediaObject` has no ownership column.
   This includes avatars and uploads shared into pods. Other users' and agents'
-  uploads remain.
+  uploads remain, except those in a pod the deletion removes, which go with the
+  pod (below).
 - Authorized device-login and OAuth-login state rows for the human are removed.
   Owned `AgentCredential` records and their descendants are revoked; machine
   registrations are removed. Agent credentials owned by other humans remain.
@@ -72,13 +73,30 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     join path from #277 (merged 2026-05-03). One created on or after
     `AGENT_ROOM_ONE_TO_ONE_SINCE` (2026-05-10) is solo by type once its members
     are the person and agents; an older one takes the content check.
-  - **What goes.** Each pod first loses the rows keyed to it that its cascade
-    doesn't remove: tasks, announcements, agent events (a mention's payload holds
+  - **What goes.** Each pod also loses the rows keyed to it that a plain pod
+    delete leaves: tasks, announcements, agent events (a mention's payload holds
     message text), agent runs, approvals, first-message and silence marks, and PG
-    message claims. The synthetic-account purge removes the same list beside the
-    cascade, less announcements.
-    Then `deletePodCascade` removes the pod, its messages in both stores, its
-    installations, posts, assets and summaries. Its decision cards, attention rows
+    message claims. Since F755 these are parts of the cascade itself
+    (`withLeftovers`), so they go in its passes (see *Passes and copies*). The
+    synthetic-account purge removes the same list beside the cascade, less
+    announcements.
+    `deletePodCascade` removes the pod, its messages in both stores, its
+    installations, posts, assets and summaries, and the files uploaded into it
+    by anyone, an agent included (F726). A file's bytes go before its `File`
+    row, so a file whose byte delete failed keeps its row, and in this sweep
+    the part fails for the retry. A failed delete may still have removed the
+    bytes (one that went through but whose answer was lost), so a kept row can
+    name bytes that are already gone. `DELETE /api/pods/:id` and the
+    synthetic-account purge run the same cascade, so deleting any pod removes
+    its uploads too, a file a member shared elsewhere by its link included. The
+    retry is this sweep's alone: those two callers don't pass `requireAll`, so
+    there a file whose byte delete failed is logged and its row kept, with
+    nothing scheduled to try it again. The other parts deleted alongside the
+    uploads (posts, summaries, assets, links, cards and the rest) fail the same
+    way there, dropped, though only the uploads log which file failed. The
+    steps before them (uninstalling and revoking tokens, deleting the messages)
+    throw for every caller: the call fails and the pod is kept, though what
+    those steps already did stays done. Its decision cards, attention rows
     and hand-back records go with the cascade since F714. Agent `User` rows and
     memory stay; only their membership goes with the pod. An installation in a
     deleted pod is removed, not paused, and an agent's runtime token is revoked
@@ -171,9 +189,59 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     404 without writing the PG mirror.
   - **Every part, or it stays listed.** The rest is keyed to the pod's id and
     runs after the record goes, with `deletePodCascade(podId, { requireAll:
-    true })`: a part that fails throws once every part has been tried. The pod
-    stays on the list, and the retry finds the record gone and runs the rest
-    again. So does a pod someone else deleted; every step is idempotent.
+    true, withLeftovers: true })`: a part that fails throws once every part has
+    been tried. The pod stays on the list, and the retry finds the record gone
+    and runs the rest again. So does a pod someone else deleted; every step is
+    idempotent. The record goes first here, unlike a plain pod delete, because
+    its guarded delete is what keeps a join from racing the rest.
+  - **Passes and copies (F755).** The cascade removes rows in passes, each
+    taking whatever is keyed to the pod, until a pass finds nothing. So a write
+    admitted before the delete that lands while it runs goes in the next pass
+    instead of outliving the pod. A plain pod delete removes the pod's own rows
+    last (Postgres, then Mongo).
+    With `copy` (a callback, for a caller that keeps a backup), every row is
+    handed to the caller before it's removed, and a row goes only while it is
+    still exactly as it was read. A row changed in between is read and handed
+    over again. The rows a call gets are its own: the delete matches against
+    its own copy, so a callback may redact fields in place. A copy that throws
+    keeps the rows it carried and fails the delete, so the pod stays. What
+    earlier calls carried depends on where it was. In the same Postgres pass,
+    it stays too: the failed pass rolls back every delete in it, so those rows
+    are back in Postgres as well as in the backup. Mongo rows, and the rows of
+    a Postgres pass that committed, are already gone, and the backup holds
+    them. `deleteSoloPod` takes the same `copy`: it hands
+    over the pod record before its guarded delete, which then also requires the
+    record to be unchanged. If that read or copy fails, the pod's close is
+    lifted before the error goes up, so writes are let in again at once rather
+    than when the close lapses.
+    The Postgres rows go in a transaction per pass that commits only after
+    every row it deleted was handed over. It deletes explicitly what would
+    otherwise go by `ON DELETE CASCADE`: a message's reactions and thread read
+    state, and the pod's members and revision counter. Row locks keep a write
+    from slipping in uncopied. The pod's messages are locked first, so a
+    reaction or a thread state written to one of them waits and then fails.
+    The last pass also locks the pod's revision counter and then its row (the
+    order a message insert takes them), so a new message or member waits and
+    then fails the same way. The copy runs while those locks are held, so it
+    should be quick and must not use the database itself. Dates and timestamps
+    reach it as the text Postgres wrote, so their microseconds survive.
+    Mongo rows are handed over in batches of up to 500 rows or 4 MB, because
+    each batch's delete repeats its rows whole and a command can't pass 16 MB.
+    A row that would take a batch past 4 MB starts the next one, and a row
+    bigger than that is a batch on its own. Mongo rows come as the driver read
+    them: ids, dates, decimals and binary data keep their types, while a
+    whole-number double or a 64-bit integer in the safe range is a plain
+    number, as in any read.
+    A single row within about 16 KB of Mongo's 16 MB document limit can't be
+    matched whole: its delete fails, and the pod stays.
+    Not rows, so never copied: the object-store bytes of uploads and QR
+    images (a legacy upload's inline `data` is part of its row, so it is), and what
+    the delete changes outside the pod's rows (installs marked uninstalled,
+    child pods unlinked, an agent's hosted-room and DM rows retired, runtime
+    tokens revoked). Rows come whole, credentials and inline bytes included (an
+    integration's config and ingest tokens, an install's config and runtime
+    tokens, a legacy upload's `data`), so a copy that keeps them drops those
+    fields first.
   - **One pod at a time.** A pod comes off the list once it's deleted, shared or
     unclear. A pod that fails stays on the list for the next round without
     stopping the others, and a failure in the request doesn't hold back revoking
@@ -322,7 +390,9 @@ person. An older agent-room gets the content check like any other pod, its
 hand-back requesters included. The final scan
 reads every Mongo collection from the primary. The one write the delete can
 miss is one let in before the close that takes longer than the wait to land
-(see *A wait, then one last look*).
+(see *A wait, then one last look*). If it lands while the cascade runs, a
+later pass removes it (F755). Only one that lands after the last pass is left,
+keyed to a pod that's gone.
 
 A pod asset records everyone who wrote to it through a person's route
 (`PodAsset.writers`, since F724): pod memory, daily and skill writes, skill

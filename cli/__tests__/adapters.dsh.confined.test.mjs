@@ -19,7 +19,7 @@ import dsh, {
   developerToolsDir, DSH_PUBLIC_DISABLED_PLUGINS, DSH_PUBLIC_GUARD_SERVICE, isConfinedDsh, isPublicDsh, PUBLIC_TURN_DIR, seatHome, WITHHELD_TOOLS_MCP_ENV,
   systemToolsFirst, TESTED_DSH_VERSIONS,
 } from '../src/lib/adapters/dsh.js';
-import { PUBLIC_SEAT_WITHHELD_TOOLS, publicSeatWithheldTools } from '../src/lib/public-withheld-tools.js';
+import { HAND_BACK_TOOLS, PUBLIC_SEAT_WITHHELD_TOOLS, publicSeatWithheldTools } from '../src/lib/public-withheld-tools.js';
 import { buildSeatbeltProfile } from '../src/lib/sandbox/seatbelt.js';
 import { OWN_PROCESS_GROUP } from '@commonlyai/seats/process-group';
 import { superviseRun } from '@commonlyai/seats/supervisor';
@@ -398,11 +398,13 @@ describe('F115: a public dsh turn offers the model only the Commonly tools a pub
       const [guard, mcp] = inserts;
       expect(guard.name).toMatch(/commonly-public-guard\.mjs$/);
       expect(guard.name.startsWith(ctx.cwd)).toBe(false);
-      expect(guard.config).toEqual({ withheld: [...PUBLIC_SEAT_WITHHELD_TOOLS] });
+      // F731: an unguarded turn withholds the hand-back tools too.
+      expect(guard.config).toEqual({ withheld: [...PUBLIC_SEAT_WITHHELD_TOOLS, ...HAND_BACK_TOOLS] });
       expect(mcp.inject).toEqual([DSH_PUBLIC_GUARD_SERVICE]);
       expect(mcp.config.env.COMMONLY_MCP_PUBLIC_SEAT).toBe('1');
       // F468: the server is told what to keep off the list; the guard still refuses at the call.
-      expect(mcp.config.env.COMMONLY_MCP_WITHHELD_TOOLS).toBe(PUBLIC_SEAT_WITHHELD_TOOLS.join(','));
+      expect(mcp.config.env.COMMONLY_MCP_WITHHELD_TOOLS)
+        .toBe([...PUBLIC_SEAT_WITHHELD_TOOLS, ...HAND_BACK_TOOLS].join(','));
       // The last row is the MCP, which the stub reads.
       expect(rows.at(-1).insert[0].id).toBe('mcp-commonly');
     });

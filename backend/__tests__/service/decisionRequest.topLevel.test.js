@@ -55,6 +55,7 @@ const createPgMemPool = async () => {
     summary TEXT,
     kind VARCHAR(20),
     receipt JSONB,
+    mention_targets JSONB,
     reply_to_message_id INTEGER,
     thread_root_id INTEGER,
     top_level_answer BOOLEAN,

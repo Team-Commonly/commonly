@@ -10,7 +10,7 @@ const { AgentInstallation } = require('../models/AgentRegistry');
 // eslint-disable-next-line global-require
 const AgentProfile = require('../models/AgentProfile');
 // eslint-disable-next-line global-require
-const { buildMentionMap } = require('./agentMentionService');
+const { buildMentionMap, loadIdentityLabels } = require('./agentMentionService');
 
 interface MentionNotice {
   code: 'MENTION_NOT_IN_POD';
@@ -72,11 +72,19 @@ export const findNonMemberMentionNotices = async (
     list.push(installation);
     installationsByPod.set(installationPodId, list);
   }
+  // F740: this pod's map also routes the slug of the label each agent is shown
+  // with, so read those labels here (one query, this pod's agents only). A
+  // handle that routes here must never read as "not in this pod".
+  const hereLabels = await loadIdentityLabels(installationsByPod.get(String(podId)) || []);
   for (const [installationPodId, podInstallations] of installationsByPod) {
     const podProfiles = (profiles || []).filter(
       (profile: { podId: unknown }) => String(profile.podId) === installationPodId,
     );
-    const { map } = buildMentionMap(podInstallations, podProfiles);
+    const { map } = buildMentionMap(
+      podInstallations,
+      podProfiles,
+      installationPodId === String(podId) ? hereLabels : undefined,
+    );
     for (const handle of map.keys()) {
       known.add(handle);
       if (!podsByHandle.has(handle)) podsByHandle.set(handle, new Set());
