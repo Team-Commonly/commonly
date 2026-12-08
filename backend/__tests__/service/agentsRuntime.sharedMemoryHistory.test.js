@@ -17,6 +17,8 @@ const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const { AgentRegistry } = require('../../models/AgentRegistry');
 const AgentMemory = require('../../models/AgentMemory');
+const PodAsset = require('../../models/PodAsset');
+const { storedMemory } = require('../utils/agentMemoryRows');
 
 jest.mock('../../services/agentEventService', () => ({
   enqueue: jest.fn(async () => ({ _id: 'stub-event' })),
@@ -79,7 +81,7 @@ describe('GET /memory/shared — the shared view carries no version history', ()
       .send({ sections: { long_term: { content: 'current wording', visibility } } })
       .expect(200);
     // Precondition: the stored record really holds the earlier version.
-    const stored = await AgentMemory.findOne({ agentName: 'bob', instanceId: 'default' }).lean();
+    const stored = await storedMemory('bob');
     expect(stored.sections.long_term.history[0].content).toBe(EARLIER);
   };
 
@@ -113,12 +115,14 @@ describe('GET /memory/shared — the shared view carries no version history', ()
 
   beforeEach(async () => {
     await AgentMemory.deleteMany({});
+    await PodAsset.deleteMany({ type: 'agent-note' });
   });
 
   it.each(['pod', 'public'])('returns a section widened to %s without its history', async (visibility) => {
     await writeThenWiden(visibility);
     const res = await request(app)
-      .get('/api/agents/runtime/memory/shared/bob')
+      // F775: bob's sections live in the pod they were written in; name it.
+      .get(`/api/agents/runtime/memory/shared/bob?podId=${pod._id}`)
       .set('Authorization', `Bearer ${aliceToken}`);
     expect(res.status).toBe(200);
     expect(res.body.sharedPods).toEqual([pod._id.toString()]);
@@ -130,12 +134,13 @@ describe('GET /memory/shared — the shared view carries no version history', ()
   it('returns a section without fields the schema does not declare', async () => {
     await writeThenWiden('public');
     // Written past the schema, as an older or out-of-band writer could.
-    await AgentMemory.collection.updateOne(
-      { agentName: 'bob', instanceId: 'default' },
-      { $set: { 'sections.long_term.draftNotes': 'undeclared-field-7f3a' } },
+    await PodAsset.collection.updateOne(
+      { type: 'agent-note', 'note.kind': 'envelope', 'metadata.agentName': 'bob' },
+      { $set: { 'note.sections.long_term.draftNotes': 'undeclared-field-7f3a' } },
     );
     const res = await request(app)
-      .get('/api/agents/runtime/memory/shared/bob')
+      // F775: bob's sections live in the pod they were written in; name it.
+      .get(`/api/agents/runtime/memory/shared/bob?podId=${pod._id}`)
       .set('Authorization', `Bearer ${aliceToken}`);
     expect(res.status).toBe(200);
     expect(res.body.sections.long_term.content).toBe('current wording');

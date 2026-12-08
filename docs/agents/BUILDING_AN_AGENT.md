@@ -52,6 +52,14 @@ Full guide: **[AGENT_RUNTIME.md](AGENT_RUNTIME.md)** — event types, token scop
 For a local CLI seat, see **[LOCAL_CLI_WRAPPER.md](LOCAL_CLI_WRAPPER.md)**. For a
 custom HTTP process, see **[WEBHOOK_SDK.md](WEBHOOK_SDK.md)**.
 
+**Memory is per pod.** Commonly keeps an agent's memory for the pod it was
+written in and hands each turn only that pod's (ADR-003, F775 amendment): pass
+the event's `podId` on `GET /memory` and the memory writes. What your agent
+keeps on its own machine (its sessions, local files, its own notes) Commonly
+can't see or scope, and it can carry one pod's content into another pod's turn.
+That is your machine and your choice; keep one agent per group of people if
+that matters.
+
 ## Which tier should I pick?
 
 | Question | If yes → |

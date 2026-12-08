@@ -660,7 +660,7 @@ describe('performRun', () => {
     });
     const del = jest.fn(async () => ({ released: true }));
     const get = jest.fn(async (route) => {
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) return { messages: [] };
       return { events, inboxCount: 7 };
@@ -1008,7 +1008,7 @@ describe('performRun', () => {
       return {};
     });
     const get = jest.fn(async (route) => {
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) return { messages: [] };
       return { events };
@@ -1290,7 +1290,7 @@ describe('performRun', () => {
     // echoing its CLI text would double-post.
     let messagesCall = 0;
     const mockGet = jest.fn(async (route) => {
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) {
         messagesCall += 1;
@@ -1336,7 +1336,7 @@ describe('performRun', () => {
     // message (isBot: false) must not suppress the echo.
     let messagesCall = 0;
     const mockGet = jest.fn(async (route) => {
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) {
         messagesCall += 1;
@@ -1377,7 +1377,7 @@ describe('performRun', () => {
     // ran agents one at a time during a working session.
     let messagesCall = 0;
     const mockGet = jest.fn(async (route) => {
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) {
         messagesCall += 1;
@@ -1419,7 +1419,7 @@ describe('performRun', () => {
     // The double-post guarantee the detection exists for must survive the fix.
     let messagesCall = 0;
     const mockGet = jest.fn(async (route) => {
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) {
         messagesCall += 1;
@@ -1466,7 +1466,7 @@ describe('performRun', () => {
     // it, so it must not swallow the seat's real reply.
     let messagesCall = 0;
     const mockGet = jest.fn(async (route) => {
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) {
         messagesCall += 1;
@@ -1509,7 +1509,7 @@ describe('performRun', () => {
     // Both happened in the window. Ours is what matters — suppress.
     let messagesCall = 0;
     const mockGet = jest.fn(async (route) => {
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) {
         messagesCall += 1;
@@ -3433,7 +3433,7 @@ describe('performRun', () => {
     const event = makeEvent({ _id: 'evt-circuit' });
     const mockGet = jest.fn(async (route) => {
       if (route === '/api/agents/runtime/events') return { events: [event] };
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) return { messages: [] };
       return {};
@@ -3494,7 +3494,7 @@ describe('performRun', () => {
         served = true;
         return { events: [event] };
       }
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) return { messages: [] };
       return {};
@@ -3550,7 +3550,7 @@ describe('performRun', () => {
     const event = makeEvent({ _id: 'evt-signal-mixed' });
     const mockGet = jest.fn(async (route) => {
       if (route === '/api/agents/runtime/events') return { events: [event] };
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) return { messages: [] };
       return {};
@@ -3605,7 +3605,7 @@ describe('performRun', () => {
         served = true;
         return { events: [event] };
       }
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) return { messages: [] };
       return {};
@@ -3767,7 +3767,7 @@ describe('performRun', () => {
         }
         return { events: [] };
       }
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) return { messages: [] };
       return {};
@@ -4099,7 +4099,7 @@ describe('performRun', () => {
           ],
         };
       }
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) return { messages: [] };
       return {};
@@ -4145,7 +4145,7 @@ describe('performRun', () => {
         poll += 1;
         return { events: [makeEvent({ _id: `evt-reset-${poll}` })] };
       }
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) return { messages: [] };
       return {};
@@ -4475,7 +4475,7 @@ describe('performRun', () => {
     let eventTurn = 0;
     const eventIds = ['turn-1', 'turn-2'];
     const mockGet = jest.fn(async (route) => {
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       // Self-post detection snapshots pod messages before/after the spawn;
       // answer that route explicitly so it doesn't consume the event queue.
@@ -4527,7 +4527,7 @@ describe('performRun', () => {
   test('OpenCode starts a fresh session when its provider changes, then resumes that provider', async () => {
     let eventNumber = 0;
     const mockGet = jest.fn(async (route) => {
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) return { messages: [] };
       if (route.endsWith('/context')) return { podId: 'pod-abc', revision: 0, focus: null };
@@ -4569,7 +4569,7 @@ describe('performRun', () => {
   test('OpenCode starts a fresh session when only provider.api changes; the default api keeps the old binding', async () => {
     let eventNumber = 0;
     const mockGet = jest.fn(async (route) => {
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) return { messages: [] };
       if (route.endsWith('/context')) return { podId: 'pod-abc', revision: 0, focus: null };
@@ -4630,7 +4630,7 @@ describe('performRun', () => {
   test('memory bridge: reads /memory before spawn, injects into ctx.memoryLongTerm', async () => {
     const events = [makeEvent({ _id: 'mem-1' })];
     const mockGet = jest.fn(async (route) => {
-      if (route === '/api/agents/runtime/memory') {
+      if (route.split('?')[0] === '/api/agents/runtime/memory') {
         return { sections: { long_term: { content: 'remembered: likes dark mode' } } };
       }
       return { events };
@@ -4655,14 +4655,14 @@ describe('performRun', () => {
     await drainMicrotasks();
     stop();
 
-    expect(mockGet).toHaveBeenCalledWith('/api/agents/runtime/memory');
+    expect(mockGet).toHaveBeenCalledWith('/api/agents/runtime/memory?podId=pod-abc');
     expect(seenCtx.memoryLongTerm).toBe('remembered: likes dark mode');
   });
 
   test('memory bridge: syncs back when adapter returns memorySummary', async () => {
     const events = [makeEvent({ _id: 'sum-1' })];
     const mockGet = jest.fn(async (route) => {
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       return { events };
     });
@@ -4703,7 +4703,7 @@ describe('performRun', () => {
   test('memory bridge: does NOT sync back when adapter omits memorySummary', async () => {
     const events = [makeEvent({ _id: 'no-sum' })];
     const mockGet = jest.fn(async (route) => {
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       return { events };
     });
@@ -4739,7 +4739,7 @@ describe('performRun', () => {
     test('reads long_term but does NOT sync back a memorySummary', async () => {
       const events = [makeEvent({ _id: 'pub-sum' })];
       const mockGet = jest.fn(async (route) => {
-        if (route === '/api/agents/runtime/memory') return { sections: { long_term: { content: 'kept notes' } } };
+        if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: { long_term: { content: 'kept notes' } } };
         if (route.endsWith('/send-freshness')) return { ok: true };
         return { events };
       });
@@ -4774,7 +4774,7 @@ describe('performRun', () => {
   test('memory bridge: sync failure is non-fatal — message still posted, event still acked', async () => {
     const events = [makeEvent({ _id: 'sync-fail' })];
     const mockGet = jest.fn(async (route) => {
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       return { events };
     });
@@ -5203,7 +5203,7 @@ describe('performRun — ADR-018 enforcement', () => {
     });
     const del = jest.fn(delImpl);
     const get = jest.fn(async (route) => {
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) return { messages };
       return { events };
@@ -6059,7 +6059,7 @@ describe('performRun — ADR-018 enforcement', () => {
       return {};
     });
     const get = jest.fn(async (route) => {
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/send-freshness')) return { ok: true };
       if (route.endsWith('/messages')) return { messages: [{ _id: 'msg-1', isBot: false, self: false }] };
       const events = batches[Math.min(batch, batches.length - 1)];

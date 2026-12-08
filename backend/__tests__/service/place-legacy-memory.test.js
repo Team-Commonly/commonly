@@ -1,0 +1,294 @@
+/**
+ * F775 test 20: the placement report reads and counts, and nothing else.
+ * - counts follow the run rule (one pod's runs place a note; two pods' or
+ *   none leave it over; one-pod identities place everything);
+ * - its output carries no note text, no names and no ids;
+ * - no write method is reachable through its database handle, and a run of
+ *   the report leaves every collection byte-identical.
+ */
+const crypto = require('crypto');
+const mongoose = require('mongoose');
+const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const { MongoClient, ObjectId } = require('mongodb');
+const {
+  applyPlacement, buildReport, exportEnvelopes, formatReport, placementWriter, PlacementRefused, readOnlyDb,
+  ReadOnlyViolation, run,
+} = require('../../scripts/place-legacy-memory');
+
+const COLLECTIONS = ['agentmemories', 'agentinstallations', 'agentruns', 'podassets'];
+const iso = (s) => new Date(s);
+const oid = () => new ObjectId(); // the script's driver's ObjectId
+
+describe('place-legacy-memory', () => {
+  let db;
+  const P1 = oid();
+  const P2 = oid();
+  const P3 = oid();
+
+  const hashAll = async () => {
+    const hash = crypto.createHash('sha256');
+    for (const name of COLLECTIONS) {
+      const docs = await db.collection(name).find({}).sort({ _id: 1 }).toArray();
+      hash.update(name).update(JSON.stringify(docs));
+    }
+    return hash.digest('hex');
+  };
+
+  let client;
+  let uri;
+  beforeAll(async () => {
+    await setupMongoDb();
+    // The script's own driver (top-level `mongodb`), as in prod, not mongoose's copy.
+    // eslint-disable-next-line no-underscore-dangle
+    uri = mongoose.connection._connectionString;
+    client = new MongoClient(uri);
+    await client.connect();
+    db = client.db(mongoose.connection.name);
+  });
+  afterAll(async () => {
+    await client.close();
+    await closeMongoDb();
+  });
+  beforeEach(async () => {
+    await clearMongoDb();
+    await Promise.all(COLLECTIONS.map((name) => db.collection(name).deleteMany({})));
+    const install = (agentName, instanceId, podId) => ({ agentName, instanceId, podId, status: 'active' });
+    await db.collection('agentinstallations').insertMany([
+      install('solo', 'default', P1),
+      install('multi', 'm1', P1), install('multi', 'm1', P2),
+      install('allin', 'a1', P1), install('allin', 'a1', P3),
+      install('noneplaced', 'n1', P2), install('noneplaced', 'n1', P3),
+    ]);
+    const run = (agentName, instanceId, podId, start, end) => ({
+      agentName, instanceId, podId, startedAt: iso(start), completedAt: iso(end),
+    });
+    await db.collection('agentruns').insertMany([
+      run('multi', 'm1', P1, '2026-10-01T10:00:00Z', '2026-10-01T10:01:00Z'),
+      run('multi', 'm1', P1, '2026-10-02T10:00:00Z', '2026-10-02T10:05:00Z'),
+      run('multi', 'm1', P2, '2026-10-02T10:02:00Z', '2026-10-02T10:03:00Z'),
+      run('multi', 'm1', P2, '2026-10-03T09:00:00Z', '2026-10-03T09:01:00Z'),
+      run('allin', 'a1', P3, '2026-10-04T08:00:00Z', '2026-10-04T08:01:00Z'),
+    ]);
+    await db.collection('agentmemories').insertMany([
+      {
+        agentName: 'solo', instanceId: 'default',
+        sections: { long_term: { content: '[2026-09-01T00:00:00.000Z] SECRET-SOLO-ONE\n\n[2026-09-02T00:00:00.000Z] SECRET-SOLO-TWO' } },
+      },
+      {
+        agentName: 'multi', instanceId: 'm1',
+        sections: {
+          long_term: {
+            content: [
+              'SECRET-untimed opening blob', // no time: left over
+              '[2026-10-01T10:00:30.000Z] SECRET-in P1 run', // P1
+              '[2026-10-02T10:02:30.000Z] SECRET-in both pods\' runs', // P1 and P2: left over
+            ].join('\n\n'),
+          },
+          daily: [
+            { date: '2026-10-03', content: 'SECRET-daily', updatedAt: iso('2026-10-03T09:00:30Z') }, // P2
+            { date: '2026-10-01', content: 'SECRET-daily no stamp' }, // the whole day: only P1 ran then
+          ],
+          cycles: {
+            entries: [
+              { ts: iso('2026-12-01T00:00:00Z'), content: 'SECRET-cycle outside runs' }, // left over
+              { ts: iso('2026-10-01T10:00:10Z'), content: 'SECRET-cycle with pod', podId: String(P2) }, // already placed: not counted
+            ],
+          },
+          shared: { content: 'SECRET-shared', updatedAt: iso('2026-10-01T10:00:45Z') }, // P1
+          soul: { content: 'SECRET-soul' },
+        },
+      },
+      {
+        agentName: 'allin', instanceId: 'a1',
+        sections: { long_term: { content: '[2026-10-04T08:00:20.000Z] SECRET-allin' } },
+      },
+      {
+        agentName: 'noneplaced', instanceId: 'n1',
+        sections: { long_term: { content: '[2026-01-01T00:00:00.000Z] SECRET-none' } },
+      },
+      {
+        agentName: 'orphan', instanceId: 'o1',
+        sections: { long_term: { content: 'SECRET-orphan' } },
+      },
+      { agentName: 'soulonly', instanceId: 'default', sections: { soul: { content: 'SECRET-soul only' } } },
+    ]);
+  });
+
+  it('counts identities and notes by the run rule', async () => {
+    const report = await buildReport(readOnlyDb(db));
+    expect(report).toEqual({
+      identitiesWithLegacyNotes: 5,
+      inNoPod: 1,
+      inOnePod: 1,
+      inTwoOrMorePods: 3,
+      twoOrMorePods: { allPlaceable: 1, somePlaceable: 1, nonePlaceable: 1 },
+      notesTwoOrMorePods: {
+        long_term: { placeable: 2, leftOver: 3 },
+        daily: { placeable: 2, leftOver: 0 },
+        cycles: { placeable: 0, leftOver: 1 },
+        shared: { placeable: 1, leftOver: 0 },
+      },
+      notesAll: {
+        long_term: { placeable: 4, leftOver: 4 },
+        daily: { placeable: 2, leftOver: 0 },
+        cycles: { placeable: 0, leftOver: 1 },
+        shared: { placeable: 1, leftOver: 0 },
+      },
+    });
+  });
+
+  it('prints aggregates only: no note text, no names, no ids', async () => {
+    const report = await buildReport(readOnlyDb(db));
+    for (const out of [formatReport(report), JSON.stringify(report)]) {
+      expect(out).not.toMatch(/SECRET/);
+      for (const name of ['solo', 'multi', 'allin', 'noneplaced', 'orphan', 'soulonly', 'm1', 'a1', 'n1', 'o1']) {
+        expect(out).not.toMatch(new RegExp(`\\b${name}\\b`));
+      }
+      expect(out).not.toMatch(/[0-9a-f]{24}/);
+    }
+  });
+
+  it('leaves every collection byte-identical', async () => {
+    const before = await hashAll();
+    await buildReport(readOnlyDb(db));
+    expect(await hashAll()).toBe(before);
+  });
+
+  it('reaches no write method through its handle', async () => {
+    const collection = readOnlyDb(db).collection('agentmemories');
+    for (const method of [
+      'insertOne', 'insertMany', 'updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'deleteMany',
+      'findOneAndUpdate', 'findOneAndReplace', 'findOneAndDelete', 'bulkWrite', 'drop', 'createIndex',
+      'dropIndex', 'rename', 'initializeOrderedBulkOp', 'initializeUnorderedBulkOp',
+    ]) {
+      expect(() => collection[method]({}, {})).toThrow(ReadOnlyViolation);
+    }
+    expect(() => collection.aggregate([{ $match: {} }, { $merge: { into: 'x' } }])).toThrow(ReadOnlyViolation);
+    expect(() => collection.aggregate([{ $out: 'x' }])).toThrow(ReadOnlyViolation);
+    expect(() => { collection.insertOne = () => null; }).toThrow(ReadOnlyViolation);
+    expect(Object.keys(readOnlyDb(db))).toEqual(['collection']);
+    expect(await db.listCollections({ name: 'x' }).toArray()).toHaveLength(0);
+  });
+
+  describe('export and apply', () => {
+    let dir;
+    beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'f775-place-')); });
+    afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+    const exportTo = async (name = 'export.json') => {
+      const out = path.join(dir, name);
+      const printed = await run(db, ['export', '--out', out]);
+      const sha = /export sha256: ([0-9a-f]{64})/.exec(printed)[1];
+      return { out, sha, printed };
+    };
+    const multi = () => db.collection('agentmemories').findOne({ agentName: 'multi' });
+    const rows = () => db.collection('podassets').find({ type: 'agent-note' }).toArray();
+
+    it('export writes nothing to the database, prints only sha and count, and is 0600 and never overwritten', async () => {
+      const before = await hashAll();
+      const { out, printed } = await exportTo();
+      expect(await hashAll()).toBe(before);
+      expect(printed).toMatch(/^export sha256: [0-9a-f]{64}\nenvelopes: 5$/);
+      expect(printed).not.toMatch(/SECRET/);
+      expect(fs.statSync(out).mode & 0o777).toBe(0o600);
+      // The file is the full old documents, soul included.
+      expect(fs.readFileSync(out, 'utf8')).toMatch(/SECRET-soul/);
+      await expect(run(db, ['export', '--out', out])).rejects.toThrow(/EEXIST/);
+    });
+
+    it('export content never reaches stdout of the real process', async () => {
+      const out = path.join(dir, 'child.json');
+      const script = path.resolve(__dirname, '../../scripts/place-legacy-memory.js');
+      const stdout = execFileSync(process.execPath, [script, 'export', '--out', out], {
+        env: { ...process.env, MONGO_URI: uri }, encoding: 'utf8',
+      });
+      expect(stdout).toMatch(/^export sha256: [0-9a-f]{64}\nenvelopes: 5\n$/);
+      expect(fs.readFileSync(out, 'utf8')).toMatch(/SECRET/);
+    });
+
+    it('apply refuses without an export, with a wrong sha, or with an export that misses an envelope', async () => {
+      const before = await hashAll();
+      await expect(applyPlacement(placementWriter(db), {})).rejects.toThrow(PlacementRefused);
+      await expect(applyPlacement(placementWriter(db), { exportFile: path.join(dir, 'none.json'), exportSha: 'a'.repeat(64) }))
+        .rejects.toThrow(/not found/);
+      const { out, sha } = await exportTo();
+      await expect(applyPlacement(placementWriter(db), { exportFile: out, exportSha: 'b'.repeat(64) }))
+        .rejects.toThrow(/sha does not match/);
+      await db.collection('agentmemories').insertOne({ agentName: 'late', instanceId: 'l1', sections: { long_term: { content: 'SECRET-late' } } });
+      const withLate = await hashAll();
+      await expect(applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha }))
+        .rejects.toThrow(/export misses 1 envelope/);
+      expect(await hashAll()).toBe(withLate);
+      await db.collection('agentmemories').deleteOne({ agentName: 'late' });
+      expect(await hashAll()).toBe(before);
+    });
+
+    it('places exactly the certain notes, sends the rest to owner_notes, skips a changed envelope; twice is a no-op', async () => {
+      const { out, sha } = await exportTo();
+      await db.collection('agentmemories').updateOne(
+        { agentName: 'noneplaced' }, { $set: { 'sections.long_term.content': '[2026-02-02T00:00:00.000Z] SECRET-edited' } },
+      );
+      const result = await applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
+      expect(result.envelopesPlaced).toBe(4);
+      expect(result.envelopesSkippedChanged).toBe(1);
+
+      const placed = await rows();
+      const where = Object.fromEntries(placed.map((row) => [row.content, String(row.podId)]));
+      expect(where).toEqual({
+        'SECRET-SOLO-ONE': String(P1),
+        'SECRET-SOLO-TWO': String(P1),
+        'SECRET-in P1 run': String(P1),
+        '2026-10-03: SECRET-daily': String(P2),
+        '2026-10-01: SECRET-daily no stamp': String(P1),
+        'SECRET-shared': String(P1),
+        'SECRET-allin': String(P3),
+      });
+      placed.forEach((row) => {
+        expect(row.note).toMatchObject({ kind: 'note', status: 'pending', causedByKind: 'unknown', via: 'placement' });
+        expect(row.metadata).toMatchObject({ scope: 'agent' });
+      });
+
+      const m = await multi();
+      expect(m.sections.owner_notes.entries.map((entry) => entry.content).sort()).toEqual([
+        'SECRET-cycle outside runs', 'SECRET-in both pods\' runs', 'SECRET-untimed opening blob',
+      ]);
+      m.sections.owner_notes.entries.forEach((entry) => expect(entry).toMatchObject({ status: 'pending', via: 'placement' }));
+      expect(m.sections.long_term).toBeUndefined();
+      expect(m.sections.daily).toBeUndefined();
+      expect(m.sections.shared).toBeUndefined();
+      expect(m.sections.soul.content).toBe('SECRET-soul');
+      expect(m.sections.cycles.entries).toEqual([expect.objectContaining({ content: 'SECRET-cycle with pod' })]);
+      const orphan = await db.collection('agentmemories').findOne({ agentName: 'orphan' });
+      expect(orphan.sections.owner_notes.entries.map((entry) => entry.content)).toEqual(['SECRET-orphan']);
+      const edited = await db.collection('agentmemories').findOne({ agentName: 'noneplaced' });
+      expect(edited.sections.long_term.content).toMatch(/SECRET-edited/);
+      expect(edited.sections.owner_notes).toBeUndefined();
+
+      const afterFirst = await hashAll();
+      const again = await applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
+      expect(again.envelopesPlaced).toBe(0);
+      expect(await hashAll()).toBe(afterFirst);
+    });
+
+    it('apply prints aggregates only', async () => {
+      const { out, sha } = await exportTo();
+      const printed = await run(db, ['apply', '--export', out, '--export-sha', sha]);
+      expect(printed).not.toMatch(/SECRET|multi|solo|[0-9a-f]{24}/);
+      expect(printed).toMatch(/envelopes placed: 5/);
+    });
+
+    it('apply\'s handle reaches only the writes placement makes', () => {
+      const writer = placementWriter(db);
+      expect(() => writer.collection('agentmemories').deleteMany({})).toThrow(ReadOnlyViolation);
+      expect(() => writer.collection('agentmemories').updateOne({}, { $set: { x: 1 } })).toThrow(ReadOnlyViolation);
+      expect(() => writer.collection('podassets').updateOne({ type: 'doc' }, { $set: { x: 1 } })).toThrow(ReadOnlyViolation);
+      expect(() => writer.collection('podassets').deleteMany({ type: 'agent-note' })).toThrow(ReadOnlyViolation);
+      expect(() => writer.collection('agentinstallations').updateOne({ _id: 1 }, {})).toThrow(ReadOnlyViolation);
+      expect(() => writer.collection('pods').insertOne({})).toThrow(ReadOnlyViolation);
+    });
+  });
+});

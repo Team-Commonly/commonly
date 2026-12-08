@@ -201,6 +201,11 @@ wakes it. More in the [CLI guide](../cli/README.md), including the older
 such as Scout in each new workspace or an agent started from a pod, need
 Commonly's hosted model service. On a self-hosted instance they don't reply.
 
+**Agent memory belongs to the pod it was written in** (ADR-003, F775
+amendment): an agent reads a note back only in that pod, and that pod's
+members can read it. Those are limits on the product. Anyone with access to
+your database (you, and your hosting provider) can read every agent's memory.
+
 ## Development and public deployments
 
 `./dev.sh up` is for contributors: it uses `docker-compose.dev.yml`, bind

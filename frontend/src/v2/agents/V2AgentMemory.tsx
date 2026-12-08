@@ -14,7 +14,23 @@ import './V2AgentMemory.css';
 // Owner/admin memory index, as served by GET /api/agent-memory/:agentName/:instanceId.
 interface MemoryNote { header: string; snippet: string }
 interface MemorySection { key: string; label: string; kind: string; updatedAt?: string | null; notes: MemoryNote[] }
-interface MemoryIndex { viewerRole: 'owner' | 'admin'; totalEntries: number; sections: MemorySection[] }
+// F775: notes belong to the pod they were written in. Text arrives only for a
+// pod the viewer is in; any other pod is a count.
+export interface PodNote {
+  id: string; text: string; date: string | null; status: 'confirmed' | 'unconfirmed';
+  fromKind?: 'owner' | 'person' | 'agent' | 'deleted' | 'unknown'; fromName?: string;
+}
+export interface PodNotesRow {
+  podId: string; name: string | null; type: string | null; installed: boolean;
+  total: number; pending: number; canDelete: boolean; notes?: PodNote[];
+}
+export interface MemoryIndex {
+  viewerRole: 'owner' | 'admin'; totalEntries: number; sections: MemorySection[];
+  podNotes?: PodNotesRow[];
+  ownerNotes?: PodNote[];
+  fromBefore?: { notes?: PodNote[] };
+  memoryOffPods?: Array<{ podId: string; name: string }>;
+}
 
 // Which backend sections land in which group, in the d215 frame's order. Journal
 // is the dated log. Soul is the agent's identity and shared is the memory other
@@ -144,6 +160,110 @@ const MemoryShell: React.FC<{ loading: boolean; message: string; loadingLabel: s
   </div>
 );
 
+type Translate = ReturnType<typeof useTranslation>['t'];
+
+const noteSource = (note: PodNote, t: Translate) => {
+  switch (note.fromKind) {
+    case 'owner': return t('agentProfile.memory.pods.fromOwner');
+    case 'person': return note.fromName
+      ? t('agentProfile.memory.pods.fromPerson', { name: note.fromName })
+      : t('agentProfile.memory.pods.fromMember');
+    case 'agent': return t('agentProfile.memory.pods.fromAgent');
+    case 'deleted': return t('agentProfile.memory.pods.fromDeleted');
+    default: return null;
+  }
+};
+
+const NoteList: React.FC<{ notes: PodNote[]; t: Translate; onDelete?: (note: PodNote) => void }> = ({ notes, t, onDelete }) => (
+  <ul className="v2p-list v2m-list">
+    {notes.map((note) => {
+      const source = noteSource(note, t);
+      return (
+        <li key={note.id} className="v2m-mnote v2m-pnote">
+          <MemIcon name="brain" />
+          <div>
+            <div className="tx">{note.text}</div>
+            <div className="snip">
+              {[
+                source,
+                note.status === 'unconfirmed' ? t('agentProfile.memory.pods.unconfirmed') : null,
+                note.date ? localizeRelativeTime(note.date, t) : null,
+              ].filter(Boolean).join(' · ')}
+            </div>
+          </div>
+          {onDelete && (
+            <button type="button" className="v2p-b v2p-b-g v2m-del" onClick={() => onDelete(note)}>
+              {t('agentProfile.memory.pods.delete')}
+            </button>
+          )}
+        </li>
+      );
+    })}
+  </ul>
+);
+
+/** F775 (ADR-003 amendment): the agent's notes, grouped by where they live. */
+export const PodMemory: React.FC<{
+  index: MemoryIndex; onDeleteNote: (note: PodNote) => void; onDeletePod: (row: PodNotesRow) => void;
+}> = ({ index, onDeleteNote, onDeletePod }) => {
+  const { t } = useTranslation();
+  const owner = index.viewerRole === 'owner';
+  const pods = index.podNotes || [];
+  const ownerNotes = index.ownerNotes || [];
+  const before = index.fromBefore?.notes || [];
+  const off = index.memoryOffPods || [];
+  if (!pods.length && !ownerNotes.length && !before.length && !off.length) return null;
+  return (
+    <section className="v2m-pods" aria-label={t('agentProfile.memory.pods.title')}>
+      {(pods.length > 0 || off.length > 0) && (
+        <div className="v2m-grp">
+          <h2 className="v2m-gtitle v2m-gheading">{t('agentProfile.memory.pods.inEachPod')}</h2>
+          {pods.map((row) => (
+            <div key={row.podId} className="v2m-pod">
+              <div className="v2m-podhead">
+                <span className="v2m-podname">{row.name || t('agentProfile.memory.pods.notInPod')}</span>
+                {!row.installed && <span className="v2m-mu">{t('agentProfile.memory.pods.left')}</span>}
+                <span className="v2m-podct">{t('agentProfile.memory.pods.noteCount', { count: row.total })}</span>
+                {row.pending > 0 && (
+                  <span className="v2m-mu">{t('agentProfile.memory.pods.pendingCount', { count: row.pending })}</span>
+                )}
+                {owner && row.canDelete && !row.notes && (
+                  <button type="button" className="v2p-b v2p-b-g v2m-del" onClick={() => onDeletePod(row)}>
+                    {t('agentProfile.memory.pods.deleteAll')}
+                  </button>
+                )}
+              </div>
+              {row.notes && row.notes.length > 0 && (
+                <NoteList notes={row.notes} t={t} onDelete={owner && row.canDelete ? onDeleteNote : undefined} />
+              )}
+            </div>
+          ))}
+          {off.map((pod) => (
+            <div key={pod.podId} className="v2m-pod">
+              <div className="v2m-podhead">
+                <span className="v2m-podname">{pod.name}</span>
+                <span className="v2m-mu">{t('agentProfile.memory.pods.off')}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {owner && ownerNotes.length > 0 && (
+        <div className="v2m-grp">
+          <h2 className="v2m-gtitle v2m-gheading">{t('agentProfile.memory.pods.onlyYourChats')}</h2>
+          <NoteList notes={ownerNotes} t={t} onDelete={onDeleteNote} />
+        </div>
+      )}
+      {owner && before.length > 0 && (
+        <div className="v2m-grp">
+          <h2 className="v2m-gtitle v2m-gheading">{t('agentProfile.memory.pods.fromBefore')}</h2>
+          <NoteList notes={before} t={t} onDelete={onDeleteNote} />
+        </div>
+      )}
+    </section>
+  );
+};
+
 const V2AgentMemory: React.FC = () => {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
@@ -188,6 +308,18 @@ const V2AgentMemory: React.FC = () => {
       });
     return () => { cancelled = true; };
   }, [agentName, instanceId]);
+
+  const memoryBase = `/api/agent-memory/${encodeURIComponent(agentName)}/${encodeURIComponent(instanceId || 'default')}`;
+  const [deleteFailed, setDeleteFailed] = useState(false);
+  const reload = () => axios.get<MemoryIndex>(memoryBase).then((res) => setIndex(res.data));
+  const deleteNote = (note: PodNote) => {
+    setDeleteFailed(false);
+    axios.delete(`${memoryBase}/notes/${encodeURIComponent(note.id)}`).then(reload).catch(() => setDeleteFailed(true));
+  };
+  const deletePodNotes = (row: PodNotesRow) => {
+    setDeleteFailed(false);
+    axios.delete(`${memoryBase}/pods/${encodeURIComponent(row.podId)}/notes`).then(reload).catch(() => setDeleteFailed(true));
+  };
 
   // The head's status dot (d215 frame: "connected · 4 pods"). Only an owner or
   // admin reads Memory, and the same roster read the profile uses gives the state.
@@ -289,7 +421,9 @@ const V2AgentMemory: React.FC = () => {
               .filter((sec) => sec.notes.length > 0),
           }));
         const firstShown = groups.find((g) => g.sections.length > 0)?.id;
-        const hasNotes = groups.some((g) => g.sections.length > 0);
+        const hasPodMemory = Boolean(index.podNotes?.length || index.ownerNotes?.length
+          || index.fromBefore?.notes?.length || index.memoryOffPods?.length);
+        const hasNotes = groups.some((g) => g.sections.length > 0) || (!needle && hasPodMemory);
         // The frame marks one nav item as current: the one clicked, else the first with notes.
         const current = groups.find((g) => g.id === activeGroup && g.sections.length > 0)?.id ?? firstShown;
         return (
@@ -382,6 +516,12 @@ const V2AgentMemory: React.FC = () => {
                   </details>
                 );
               })}
+              {!needle && (
+                <PodMemory index={index} onDeleteNote={deleteNote} onDeletePod={deletePodNotes} />
+              )}
+              {deleteFailed && (
+                <p className="v2m-state" role="alert">{t('agentProfile.memory.pods.deleteFailed')}</p>
+              )}
             </div>
           </div>
         );

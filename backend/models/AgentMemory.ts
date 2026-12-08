@@ -100,6 +100,28 @@ export interface ICyclesSection {
   updatedAt: Date;
 }
 
+// F775 (ADR-003 amendment §A1): notes a native turn saved in its owner's own
+// DM with the agent. Owner-private: read only in that DM and on the owner's
+// memory screen, never in a pod and never by a CAP read that names no pod.
+// Each entry carries the cause the server saw.
+export interface IOwnerNoteEntry {
+  id: string;
+  ts: Date;
+  content: string;
+  status: 'current' | 'pending';
+  causedByKind: 'owner' | 'person' | 'agent' | 'unknown';
+  runtime?: string;
+  via?: string;
+}
+
+export interface IOwnerNotesSection {
+  entries: IOwnerNoteEntry[];        // oldest first; capped at OWNER_NOTES_CAP
+  visibility: 'private';
+  updatedAt: Date;
+}
+
+export const OWNER_NOTES_CAP = 500;
+
 export interface IAgentMemorySections {
   soul?: IMemorySection;
   long_term?: IMemorySection;
@@ -114,6 +136,13 @@ export interface IAgentMemorySections {
   // ADR-012 §10.1: agent-writable journal at heartbeat cadence. Append-only
   // from the agent's tool surface (whole-array overwrite is rejected).
   cycles?: ICyclesSection;
+  // F775: platform-written only (agentMemoryScope.appendOwnerNote); not in
+  // AGENT_WRITABLE_SECTIONS, so PUT /memory and /memory/sync refuse it.
+  owner_notes?: IOwnerNotesSection;
+  // F775 §A11: what a CAP client writes with no pod while its identity is in
+  // several pods (sections shaped as above, plus `content` and `syncKey`).
+  // Read back only by a call with no pod and in the owner's own DM.
+  nopod?: Record<string, unknown>;
 }
 
 interface IAgentMemory extends Document {
@@ -289,6 +318,28 @@ const cyclesSectionSchema = new Schema<ICyclesSection>(
   { _id: false },
 );
 
+const ownerNoteEntrySchema = new Schema<IOwnerNoteEntry>(
+  {
+    id: { type: String, required: true },
+    ts: { type: Date, required: true },
+    content: { type: String, required: true },
+    status: { type: String, enum: ['current', 'pending'], required: true },
+    causedByKind: { type: String, enum: ['owner', 'person', 'agent', 'unknown'], required: true },
+    runtime: { type: String },
+    via: { type: String },
+  },
+  { _id: false },
+);
+
+const ownerNotesSectionSchema = new Schema<IOwnerNotesSection>(
+  {
+    entries: { type: [ownerNoteEntrySchema], default: [] },
+    visibility: { type: String, enum: ['private'], default: 'private' },
+    updatedAt: { type: Date, default: Date.now },
+  },
+  { _id: false },
+);
+
 const agentMemorySectionsSchema = new Schema<IAgentMemorySections>(
   {
     soul: { type: memorySectionSchema, default: undefined },
@@ -300,6 +351,8 @@ const agentMemorySectionsSchema = new Schema<IAgentMemorySections>(
     runtime_meta: { type: memorySectionSchema, default: undefined },
     system_exchanges: { type: systemExchangesSectionSchema, default: undefined },
     cycles: { type: cyclesSectionSchema, default: undefined },
+    owner_notes: { type: ownerNotesSectionSchema, default: undefined },
+    nopod: { type: Schema.Types.Mixed, default: undefined },
   },
   { _id: false },
 );

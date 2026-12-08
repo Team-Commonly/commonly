@@ -73,7 +73,10 @@ import {
   availableByoHandoffName,
   type ByoHandoffAdapter,
 } from './byoHandoffService';
-import { appendLongTermMemory } from './agentMemoryService';
+import {
+  appendOwnerNote, appendPodNote, causeOfTurn, composeScopedMemory, labelNotes, renderNotes, scopeForPod,
+  type MemoryScope,
+} from './agentMemoryScope';
 import { cloudRuntimeMayRun, CLOUD_RUN_REFUSED_REASON } from './cloudRuntimeOwnership';
 
 // --- public surface --------------------------------------------------------
@@ -606,7 +609,9 @@ export const TOOLS = [
     function: {
       name: 'commonly_read_memory',
       description:
-        "Read the agent's long-term memory for this instance. Returns the full memory content.",
+        'Read your notes for this pod: the ones saved here, your identity, and, in your owner\'s own DM '
+        + 'with you, the notes kept only for them. Notes from other pods are never included. Each note '
+        + 'says who it came from and whether your owner has confirmed it.',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -615,7 +620,9 @@ export const TOOLS = [
     function: {
       name: 'commonly_write_memory',
       description:
-        "Append a note to the agent's long-term memory. The note is added to existing memory with a timestamp.",
+        'Save a note for this pod, with a timestamp. It is read again only in this pod (in your owner\'s '
+        + 'own DM with you, only there), never in another pod. A note saved on someone other than your '
+        + 'owner\'s word stays unconfirmed until your owner confirms it.',
       parameters: {
         type: 'object',
         properties: {
@@ -1025,8 +1032,12 @@ export const toolsForConfig = (
   cfg: { tools?: unknown } | null | undefined,
   inPodOnly = false,
   {
-    webTainted = false, computerReadSeen = false, podBridged = false, brokerCallSeen = false,
-  }: { webTainted?: boolean; computerReadSeen?: boolean; podBridged?: boolean; brokerCallSeen?: boolean } = {},
+    webTainted = false, computerReadSeen = false, podBridged = false, brokerCallSeen = false, memoryOff = false,
+  }: {
+    webTainted?: boolean; computerReadSeen?: boolean; podBridged?: boolean; brokerCallSeen?: boolean;
+    /** F775: the pod is public-read or listed, so no notes are read or written in it. */
+    memoryOff?: boolean;
+  } = {},
 ): readonly (typeof TOOLS)[number][] => {
   const declared = Array.isArray(cfg?.tools) ? (cfg?.tools as string[]) : null;
   return TOOLS.filter((t) => (declared
@@ -1036,8 +1047,14 @@ export const toolsForConfig = (
     && (!inPodOnly || keptInPod(t.function.name, brokerCallSeen))
     && !withdrawnAfterBroker(t.function.name, brokerCallSeen)
     && (!webTainted || allowedAfterTaint(t.function.name, computerReadSeen))
-    && (!podBridged || !WEB_LOOKUP_TOOLS.has(t.function.name)));
+    && (!podBridged || !WEB_LOOKUP_TOOLS.has(t.function.name))
+    && (!memoryOff || !MEMORY_TOOLS.has(t.function.name)));
 };
+
+/** F775: the tools that read or write the agent's notes, withheld where notes are off. */
+export const MEMORY_TOOLS: ReadonlySet<string> = new Set(['commonly_read_memory', 'commonly_write_memory']);
+/** F775: said when a memory tool is called where notes are off (it isn't offered there). */
+export const MEMORY_OFF_LINE = 'Notes are off in this pod because it is public or listed. Nothing was read or saved.';
 
 // --- tool dispatcher -------------------------------------------------------
 
@@ -1051,6 +1068,13 @@ interface DispatchContext {
   installationConfig: PlainConfig;
   /** The human who wrote this turn's message, from the kernel event. */
   computerRequesterId?: string;
+  /**
+   * F775: where this turn's notes are read and written, decided once from the
+   * pod and the event. Absent means it couldn't be read, and memory is off.
+   */
+  memoryScope?: MemoryScope;
+  /** The run's trigger type, so a note's cause names a heartbeat as the agent's own. */
+  triggerType?: string;
   inPodOnly?: boolean;
   /** Opened on the turn's first commonly_run_code call; closed when the turn ends. */
   sandbox?: TurnSandbox | OpenShellTurnSandbox;
@@ -1147,6 +1171,21 @@ interface DispatchContext {
    */
   triggerThreadRootId?: number;
 }
+
+/**
+ * F775: one line telling the turn where its notes live. Nothing when the
+ * agent has no memory tools at all.
+ */
+export const memoryCueFor = (scope: MemoryScope | undefined, memoryToolsConfigured: boolean): string => {
+  if (!memoryToolsConfigured) return '';
+  if (!scope || scope.kind === 'none') {
+    return '[Memory] Notes are off in this pod because it is public or listed: nothing you read or save here is kept.';
+  }
+  if (scope.kind === 'owner') {
+    return '[Memory] This is your owner\'s own DM with you. Notes you save here are read only here.';
+  }
+  return '[Memory] Notes you save in this pod are read only in this pod, never in another one.';
+};
 
 /** The thread root a trigger event was posted in, or undefined at the pod root. */
 export const threadRootOfTrigger = (payload: unknown): number | undefined => {
@@ -1516,12 +1555,23 @@ export async function dispatchTool(
       }
 
       case 'commonly_read_memory': {
-        const AgentMemory = require('../models/AgentMemory');
-        const doc = await AgentMemory.findOne({
-          agentName: ctx.agentName,
-          instanceId: ctx.instanceId,
-        }).lean();
-        return { content: { content: doc?.sections?.long_term?.content ?? doc?.content ?? '' } };
+        const scope = ctx.memoryScope;
+        if (!scope || scope.kind === 'none') {
+          return { content: { ok: false, error: MEMORY_OFF_LINE }, error: 'memory_off_in_pod' };
+        }
+        const identity = { agentName: ctx.agentName, instanceId: ctx.instanceId };
+        const composed = await composeScopedMemory(identity, scope);
+        const notes = await labelNotes(composed);
+        const held = composed.sections.long_term?.content;
+        return {
+          content: {
+            scope: scope.kind === 'owner' ? 'owner-private' : 'pod',
+            // `content` keeps its old meaning, the text to read, now this pod's only.
+            content: [typeof held === 'string' ? held : '', renderNotes(notes)]
+              .filter((text) => text.trim()).join('\n\n'),
+            notes,
+          },
+        };
       }
 
       case 'commonly_write_memory': {
@@ -1529,12 +1579,32 @@ export async function dispatchTool(
         if (!content) {
           return { content: { ok: false, error: 'content is required' }, error: 'missing_content' };
         }
-        await appendLongTermMemory({
-          agentName: ctx.agentName,
-          instanceId: ctx.instanceId,
-          content,
-        });
-        return { content: { ok: true, written: true } };
+        const scope = ctx.memoryScope;
+        if (!scope || scope.kind === 'none') {
+          return { content: { ok: false, error: MEMORY_OFF_LINE }, error: 'memory_off_in_pod' };
+        }
+        const identity = { agentName: ctx.agentName, instanceId: ctx.instanceId };
+        const cause = await causeOfTurn(identity, { requesterId: ctx.computerRequesterId, triggerType: ctx.triggerType });
+        const saved = scope.kind === 'owner'
+          ? await appendOwnerNote({ identity, content, cause, runtime: 'native', via: 'native-tool' })
+          : await appendPodNote({
+            identity,
+            podId: scope.podId,
+            content,
+            cause,
+            runtime: 'native',
+            via: 'native-tool',
+            dmPersonId: scope.dmPersonId,
+            agentUserId: ctx.ownUserId,
+          });
+        return {
+          content: {
+            ok: true,
+            written: true,
+            scope: scope.kind === 'owner' ? 'owner-private' : 'pod',
+            status: saved.status === 'current' ? 'confirmed' : 'unconfirmed',
+          },
+        };
       }
 
       case 'commonly_post_message': {
@@ -3132,9 +3202,12 @@ export async function runAgent(
   let podType: string | null = null;
   // F124: the pod's conventions, from the same row. Empty when it has none.
   let conventionsFrame = '';
+  // F775: the same row decides where this turn's notes live. Null leaves memory off.
+  let memoryPod: any = null;
   try {
     const Pod = require('../models/Pod');
     const pod = await Pod.findById(installation.podId).lean();
+    memoryPod = pod || null;
     if (pod?.name) podName = String(pod.name);
     if (pod?.type) podType = String(pod.type);
     if (pod) {
@@ -3243,7 +3316,15 @@ export async function runAgent(
       : undefined,
     answeringThreadRootId: await settleAnswerThread(trigger, podType, podId),
     triggerThreadRootId: threadRootOfTrigger(trigger.payload),
+    triggerType,
   };
+  // F775: decided once per turn. A failed read leaves memory off, never wider.
+  try {
+    dispatchCtx.memoryScope = await scopeForPod({ agentName, instanceId }, memoryPod, { podId });
+  } catch (err) {
+    console.warn('[native-runtime] memory scope unavailable:', (err as Error).name || 'Error');
+  }
+  const memoryOff = !dispatchCtx.memoryScope || dispatchCtx.memoryScope.kind === 'none';
 
   // F56: read once. Neither the reply nor the failed-turn line is an answer to an
   // agent, a sweep or a wake that only quotes a person.
@@ -3338,6 +3419,14 @@ export async function runAgent(
     userMessage = `${memoryShown}\n\n${userMessage}`;
   }
   if (conventionsFrame) userMessage = `${conventionsFrame}\n\n${userMessage}`;
+  // F775: memory is cued inline (models skip metadata), and only where offered.
+  // The first round's grant read, taken here so the cue matches what round one offers.
+  let firstRoundInPodOnly: boolean | null = await inPodOnlyNow();
+  const memoryCue = memoryCueFor(
+    dispatchCtx.memoryScope,
+    toolsForConfig(cfg, firstRoundInPodOnly).some((t) => MEMORY_TOOLS.has(t.function.name)),
+  );
+  if (memoryCue) userMessage = `${memoryCue}\n\n${userMessage}`;
   // F46: when the person writing owns an agent that has never connected, Scout's
   // turn carries its start command, so the answer can't leave them stuck.
   if (agentName === 'scout' && dispatchCtx.computerRequesterId) {
@@ -3777,7 +3866,8 @@ export async function runAgent(
       }
 
       const turnStart = Date.now();
-      const inPodOnly = await inPodOnlyNow();
+      const inPodOnly = firstRoundInPodOnly ?? await inPodOnlyNow();
+      firstRoundInPodOnly = null;
       let llmResponse: LiteLLMResponse;
       let responseHeaders: Record<string, unknown> = {};
       // The allowlist is enforced at dispatch too, not only in what the model
@@ -3805,6 +3895,7 @@ export async function runAgent(
           computerReadSeen: dispatchCtx.computerReadSeen,
           podBridged,
           brokerCallSeen: Boolean(dispatchCtx.brokerCallSeen),
+          memoryOff,
         })
           .filter((tool) => !recoveryRound || tool.function.name === 'commonly_post_message'),
         ...(webTainted || recoveryRound ? [] : offeredBroker.tools),
@@ -4480,6 +4571,7 @@ export async function runAgent(
         webTainted: Boolean(dispatchCtx.webTainted),
         computerReadSeen: Boolean(dispatchCtx.computerReadSeen),
         podBridged,
+        memoryOff,
       }).map((tool) => tool.function.name) : [];
       const proposeOffered = floorTools.includes('commonly_propose_action');
       if (proposeOffered && await connectIntentFloor({

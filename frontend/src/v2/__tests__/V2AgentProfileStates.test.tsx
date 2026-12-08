@@ -139,7 +139,7 @@ describe('V2AgentProfile (d215 s-agent-profile)', () => {
     expect(within(lane(/^Skills/)).getByText('visual-review')).toBeInTheDocument();
     expect(within(lane(/^Skills/)).queryByText('review')).toBeNull();
     expect(screen.getByTestId('agent-profile-memory')).toHaveTextContent(
-      '8 memories, carried into every pod and runtime it joins. Last saved 3h ago.',
+      '8 memories, each kept in the pod it was written in. Last saved 3h ago.',
     );
     expect(screen.queryByRole('link', { name: 'Open memory' })).toBeNull();
     const activity = within(lane(/^Recent activity/)).getAllByRole('listitem');
