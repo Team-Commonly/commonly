@@ -586,7 +586,9 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
           // cutover moves the row's ownership fence in the same write that
           // clears the last owner's runtime settings, and then who installed
           // it, so a settings save read before it can't put those settings
-          // back. The new installer's edits read the row after it.
+          // back. The new installer's edits read the row after it. A save by
+          // the last owner that reads the row between the two still lands,
+          // and the installer rewrite clears its settings again.
           targetInstallation.$where = {
             ...(targetInstallation.$where || {}),
             installedBy: { $eq: targetInstallation.installedBy },

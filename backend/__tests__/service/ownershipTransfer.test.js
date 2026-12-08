@@ -782,6 +782,93 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(bens.status).toBe(200);
     });
 
+    test('a settings save read before the endpoint is cleared and written after it is refused by the fence alone', async () => {
+      const { ana, ben, seat, podA } = await scene();
+      await withAnasEndpoint(seat, podA);
+      const offered = await offerTo(ana, seat, ben);
+      let reachMove;
+      const moveReached = new Promise((resolve) => { reachMove = resolve; });
+      let releaseMove;
+      const moveReleased = new Promise((resolve) => { releaseMove = resolve; });
+      const realUpdateOne = User.updateOne;
+      let held = false;
+      // The Accept stops just before the owner moves: the endpoint is cleared
+      // and the fence moved, and the row still names Ana as its installer.
+      const moves = jest.spyOn(User, 'updateOne').mockImplementation(async function holdMove(...args) {
+        if (!held && String(args[1]?.$set?.['botMetadata.ownerUserId'] || '') === String(ben._id)) {
+          held = true;
+          reachMove();
+          await moveReleased;
+        }
+        return realUpdateOne.apply(User, args);
+      });
+      const { save } = AgentInstallation.prototype;
+      let acceptance;
+      // Ana's save has read the row (old fence) and writes once the Accept is held.
+      const saves = jest.spyOn(AgentInstallation.prototype, 'save').mockImplementation(async function writeInWindow(...args) {
+        if (!acceptance && String(this.podId) === String(podA._id)) {
+          acceptance = post(ben, `/${offered.id}/accept`);
+          // An Accept that ends before the owner move must not hang the save.
+          await Promise.race([moveReached, acceptance]);
+          try {
+            return await save.apply(this, args);
+          } finally {
+            releaseMove();
+          }
+        }
+        return save.apply(this, args);
+      });
+      let res;
+      let accepted;
+      try {
+        res = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(ana))
+          .send({ instanceId: seat.instanceId, config: { environment: { model: 'sonnet' } } });
+        accepted = await acceptance;
+      } finally {
+        releaseMove();
+        saves.mockRestore();
+        moves.mockRestore();
+      }
+      // The Accept was held at the owner move while the save wrote: still Ana's
+      // installer then, so only the fence refused it.
+      expect(held).toBe(true);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('installation_changed');
+      expect(accepted.status).toBe(200);
+      const row = await AgentInstallation.findOne({ podId: podA._id, agentName: seat.name }).lean();
+      expect(String(row.installedBy)).toBe(String(ben._id));
+      expect(row.config?.runtime?.webhookUrl).toBeUndefined();
+    });
+
+    test('a settings save that lands after the endpoint is cleared, before the rows name the recipient, doesn\'t survive the handover', async () => {
+      const { ana, ben, seat, podA } = await scene();
+      await withAnasEndpoint(seat, podA);
+      const offered = await offerTo(ana, seat, ben);
+      const realUpdateOne = User.updateOne;
+      let saved;
+      // The endpoint is cleared and the owner is about to move: Ana's save
+      // reads the row now (still hers, under this run's fence) and writes.
+      const moves = jest.spyOn(User, 'updateOne').mockImplementation(async function saveFirst(...args) {
+        if (!saved && String(args[1]?.$set?.['botMetadata.ownerUserId'] || '') === String(ben._id)) {
+          saved = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(ana))
+            .send({ instanceId: seat.instanceId, config: { runtime: { webhookUrl: 'https://ana.example.com/late' } } });
+        }
+        return realUpdateOne.apply(User, args);
+      });
+      let accepted;
+      try {
+        accepted = await post(ben, `/${offered.id}/accept`);
+      } finally {
+        moves.mockRestore();
+      }
+      expect(saved.status).toBe(200);
+      expect(accepted.status).toBe(200);
+      const row = await AgentInstallation.findOne({ podId: podA._id, agentName: seat.name }).lean();
+      expect(String(row.installedBy)).toBe(String(ben._id));
+      expect(row.config?.runtime?.webhookUrl).toBeUndefined();
+      expect(row.config?.runtime?.webhookSecret).toBeUndefined();
+    });
+
     test('an undo after the token check fails doesn\'t undo a handover that landed since', async () => {
       const { ana, ben, seat, podA } = await scene();
       const admin = await person('admin', { role: 'admin' });

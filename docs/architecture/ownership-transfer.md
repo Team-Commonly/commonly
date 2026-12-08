@@ -210,7 +210,9 @@ offer.
      agent-config route) lands only on a row with the installer and fence it
      read. So a save that read a row before this write can't put the old
      endpoint back: it answers 409 `installation_changed`, and the new
-     installer's edits, which read the row after, go through. That route's
+     installer's edits, which read the row after, go through. A save by the
+     old owner that reads the row after this write, while they are still its
+     installer, lands; step 5 clears the same settings again. That route's
      undo writes (the take-back after a refused key check, and putting a
      resumed row back) land only on a row still as that request left it
      (installer, fence and install generation), so a handover or a reinstall
@@ -252,7 +254,12 @@ offer.
    new owner: the pod rows, and the DMs that carry on (a hosted room names the
    agent's owner). A hosted agent's turns and caps then count against the new
    owner. The rewrite is a compare-and-set on who installed each row, so a
-   late run never hands back a row that changed since it read them.
+   late run never hands back a row that changed since it read them. The same
+   write clears the runtime endpoint and keys again (step 3's list): until it
+   lands, the old owner is still the installer and can save settings, so
+   anything there can only be theirs. That also covers a rerun, which skips
+   step 3. A row the new owner has edited since no longer names the old owner,
+   so it's left as it is.
 6. The keys the old owner made during the handover end, on every run that
    still holds the record. Until step 5, the old owner still passes the key
    routes' installer check, so they can make a key after the revoke in step 3.

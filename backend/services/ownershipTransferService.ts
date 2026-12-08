@@ -839,14 +839,18 @@ const acceptAgent = async (transfer: Transfer) => {
   // since it read them. Each row rewritten carries this run's generation, and
   // the rewrite matches only rows no later run has stamped: after a later
   // handover takes the agent back to the last owner, a run that stalled here
-  // can't hand those rows to this recipient again.
+  // can't hand those rows to this recipient again. The same write clears the
+  // runtime endpoint and keys again: until it lands, the last owner is still
+  // the installer and can save settings, so a save after configCleared (or
+  // during a rerun that skipped it) can only have written theirs. A row the
+  // recipient has edited since no longer names the last owner and is left.
   const ownRows = rows.filter((row) => sameId(row.installedBy, from)).map((row) => row._id);
   const rewritten = ownRows.length ? (await AgentInstallation.updateMany(
     {
       _id: { $in: ownRows }, installedBy: from, status: { $ne: 'uninstalled' },
       ownershipFence: { $not: { $gt: generation } },
     },
-    { $set: { installedBy: to, ownershipFence: generation } },
+    { $set: { installedBy: to, ownershipFence: generation }, $unset: OWNER_RUNTIME_SECRETS },
   )).modifiedCount : 0;
   // The late keys end only while this run still holds the record: a run that
   // outlived its lease would otherwise end a user token the recipient made
