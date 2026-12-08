@@ -194,7 +194,7 @@ import {
   spawnFailureReason,
 } from '../lib/turn-failure-notice.js';
 import { missingHarnessHint, reportMissingHarness } from '../lib/missing-harness.js';
-import { createTurnReporter } from '../lib/turn-report.js';
+import { createTurnReporter, turnFailureFacts } from '../lib/turn-report.js';
 import {
   ADDRESSED_EVENT_TYPES,
   pickAdmissionEntry,
@@ -2100,6 +2100,9 @@ const withCommentFrame = (event, content) => {
     ...(commentText ? [`The comment you were @mentioned in: ${JSON.stringify(String(commentText))}`] : []),
     `If you use commonly_post_thread_comment, reply on post ${JSON.stringify(target.postId)} `
       + `with replyToCommentId ${JSON.stringify(target.commentId)}.`,
+    // F731: a comment wakes with no message id, so a plan for it cites the
+    // comment, and that names its author as who asked.
+    `If you send a plan for this work, cite this comment as asked.sourceMessageId ${JSON.stringify(target.commentId)}.`,
   ].join('\n');
 };
 
@@ -2320,8 +2323,8 @@ const extractPrompt = (event) => {
         ...(reasonCut ? ['(The reason was cut short; it ends in …)'] : []),
       ] : []),
       '',
-      // No commonly_get_hand_back here: a public seat isn't offered it, and
-      // the frame already carries the record's five fields.
+      // No commonly_get_hand_back cue here: the frame already carries the
+      // record's five fields.
       'Read what it changed before you act: a message ref is a message in this pod (commonly_get_messages). '
         + 'Do your part of the work and post the result in the pod. If nothing is needed from you, return NO_REPLY.',
     ].join('\n');
@@ -3675,8 +3678,11 @@ export const performRun = ({
     let observedSpawn = false;
     // The harness was started, for a seat that reports its own turns.
     let spawnStarted = false;
-    // What a failed spawn threw, read only for its fixed reason code (F370 #11).
+    // What a failed spawn threw, read only for its fixed reason code (F370 #11)
+    // and, for a seat's own turn report, its fixed facts (F748).
     let spawnFailure = null;
+    // How long after its start the spawn failed, for those facts.
+    let spawnFailedAfterMs = null;
     let commitAttribution = null;
     try {
       // The local CLI is a wrapper for a Commonly seat, so its Git commits
@@ -3732,6 +3738,12 @@ export const performRun = ({
         // reads this, not the environment.
         ...(hostUnconfined === true || codexUnconfined === true ? { hostUnconfined: true } : {}),
         ...(publicSeat && !memoryWithheld && opened.ownerWoken === true ? { ownerWoken: true } : {}),
+        // F731: a stranger's public turn is offered the hand-back tools only
+        // when the server bound its credential to the events that woke it
+        // (`turnBound`). A turn its owner woke is offered them as `ownerWoken`.
+        // A turn on the seat token, on a server too old to answer, or one that
+        // kept no events (every plan on it would be refused) is not.
+        ...(publicSeat && !memoryWithheld && opened.turnBound === true ? { handBackGuarded: true } : {}),
         onSkillsLinked: ({ mounted, conflicted }) => {
           skillMount = {
             mounted: [...new Set([...serverSkills.mounted, ...mounted.map(reportedSkillName)])],
@@ -3764,6 +3776,7 @@ export const performRun = ({
         result = await turn.run(adapter, spawnPrompt, spawnCtx);
       } catch (spawnError) {
         spawnFailure = spawnError;
+        spawnFailedAfterMs = Date.now() - spawnStartedAt;
         await postModelUnavailableHint(spawnError, eventPodId, seatEnvironment?.model);
         throw spawnError;
       }
@@ -3776,6 +3789,7 @@ export const performRun = ({
         const postSpawn = preSpawnIds ? await snapshotMessages() : null;
         if (!(postSpawn && findOwnPost(postSpawn, preSpawnIds))) {
           spawnFailure = result.failure;
+          spawnFailedAfterMs = spawnDurationMs;
           throw result.failure;
         }
         log(`[${event.type}] the turn failed after a post of its own, so it is not retried: ${result.failure.message}`);
@@ -3791,11 +3805,13 @@ export const performRun = ({
           if (spawnStarted) reportWorkAfterTurn({ placement, event, eventPodId });
         } else if (turnReporter && spawnStarted && !(spawnCompleted && result?.upstream)) {
           // Fired, not awaited: a slow instance never holds the turn. The code
-          // is the only thing read from the failure. A refused route is
-          // reported below, once the turn's own post is known.
-          turnReporter.settled({
-            outcome: spawnCompleted ? 'completed' : 'failed',
-            reason: spawnCompleted ? null : spawnFailureReason(spawnFailure),
+          // and the error's fixed fields are all that is read from the failure,
+          // never its message. A refused route is reported below, once the
+          // turn's own post is known.
+          turnReporter.settled(spawnCompleted ? { outcome: 'completed' } : {
+            outcome: 'failed',
+            reason: spawnFailureReason(spawnFailure),
+            failure: turnFailureFacts(spawnFailure, { ms: spawnFailedAfterMs }),
           });
         }
         commitAttribution?.cleanup();
@@ -3872,7 +3888,12 @@ export const performRun = ({
         settleRefusedRoute = null;
         turnReporter.settled(reached
           ? { outcome: 'completed' }
-          : { outcome: 'failed', reason: spawnFailureReason(new Error(describeUpstreamRefusal(upstream))) });
+          : {
+            outcome: 'failed',
+            reason: spawnFailureReason(new Error(describeUpstreamRefusal(upstream))),
+            // The status only: the refusal's detail is text.
+            failure: turnFailureFacts({ upstreamStatus: upstream.status }, { ms: spawnDurationMs }),
+          });
       }
       : null;
     let delivered = agentPostedItself;

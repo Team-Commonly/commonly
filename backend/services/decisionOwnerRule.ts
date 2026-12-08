@@ -23,6 +23,11 @@
  *   after a solo ask doesn't strand the owner's row, and an owner left alone
  *   after the teammate leaves may rule.
  *
+ * F732: a card can sign off another agent's work (`workOf` on the ask). Its
+ * owners are then that agent's, named in the snapshot (`owners.agentName`,
+ * `owners.instanceId`), so the work agent's owner can't rule and the asking
+ * agent's owner, a second person, can.
+ *
  * Advisory cards (strategy, implementation, prioritisation, without the flag)
  * are untouched: an owner may still answer their own agent's question.
  */
@@ -40,7 +45,10 @@ type CardLike = {
   instanceId?: unknown;
   independentReview?: boolean;
   subject?: { type?: string } | null;
-  owners?: { installedBy?: unknown; ownerUserId?: unknown; soloAtAsk?: boolean; at?: unknown } | null;
+  owners?: {
+    installedBy?: unknown; ownerUserId?: unknown; soloAtAsk?: boolean; at?: unknown;
+    agentName?: unknown; instanceId?: unknown;
+  } | null;
 } | null | undefined;
 
 const idOrNull = (value: unknown): string | null => (value ? String(value) : null);
@@ -53,14 +61,22 @@ export const isApprovalCard = (card: CardLike): boolean => (
 /**
  * The owner snapshot a card stores at ask time. `soloAtAsk`: the owners were
  * the pod's only people then, so they got the card's rows and keep the right.
+ * `workOf` (F732): the agent whose work the card signs off when it isn't the
+ * asker, recorded beside its owners.
  */
-export const ownerSnapshot = (owners: AgentOwners, personIds: string[]): {
+export const ownerSnapshot = (
+  owners: AgentOwners,
+  personIds: string[],
+  workOf?: { agentName: string; instanceId: string } | null,
+): {
   installedBy: string | null; ownerUserId: string | null; soloAtAsk: boolean; at: Date;
+  agentName?: string; instanceId?: string;
 } => ({
   installedBy: owners.installedBy,
   ownerUserId: owners.ownerUserId,
   soloAtAsk: Boolean(owners.installedBy || owners.ownerUserId) && everyPersonIsOwner(personIds, owners),
   at: new Date(),
+  ...(workOf ? { agentName: workOf.agentName, instanceId: workOf.instanceId } : {}),
 });
 
 /** The card's owners: its snapshot, or for an older card, a live lookup that throws on a failed read. */

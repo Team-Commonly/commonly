@@ -27,6 +27,7 @@ on:
       - 'cli/package.json'
       - 'cli/package-lock.json'
       - 'packages/seats/**'
+      - 'packages/provider-proxy/**'
       - 'cli/scripts/windows-byo-smoke.mjs'
       - 'cli/scripts/npm-served-wait.mjs'
       - 'cli/scripts/windows-byo-verdict.mjs'

@@ -997,7 +997,7 @@ const validateProviderEnvironment = async (environment, workspacePath, options =
   if (!validation.ok) {
     throw new Error(`Invalid OpenCode provider configuration: ${validation.errors.join('; ')}`);
   }
-  return resolveProviderKeyFile(environment.provider, workspacePath, undefined, { environment, ...options });
+  return resolveProviderKeyFile(environment.provider, workspacePath, 'OpenCode', { environment, ...options });
 };
 
 const STALE_SESSION_PATTERN = /session not found/i;
@@ -1565,6 +1565,7 @@ export default {
         providerProxy = await startProviderProxy({
           provider,
           wire: provider.api || 'openai-chat',
+          adapterLabel: 'OpenCode',
           keyFile: providerKeyFile, keyMaterial: ctx.providerKey,
           tokenFile: join(tempDir, 'provider-proxy-token'),
           ...(sandboxMode === 'bwrap' ? {

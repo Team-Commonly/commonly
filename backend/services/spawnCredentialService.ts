@@ -102,6 +102,12 @@ type MintSpawnCredentialResult =
       maxExpiresAt: Date;
       spawnId: string;
       ownerWoken: boolean;
+      // F731: a stranger's turn on a public seat that kept the events that
+      // woke it, so its hand-back plans can cite their messages. The CLI
+      // offers a public seat the hand-back tools only when this, or
+      // ownerWoken, is true. A turn that kept none would have every plan
+      // refused, so it is false.
+      turnBound: boolean;
     }
   | { ok: false; code: 'child_cannot_mint' | 'invalid_spawn_id' | 'invalid_ttl' };
 
@@ -126,6 +132,29 @@ export const isSpawnCredential = (row: { scopes?: string[] } | null | undefined)
 /** A public seat's child on a turn its owner didn't wake. Every other caller writes as it always has. */
 export const memoryWriteOwnerOnly = (row: { scopes?: string[] } | null | undefined): boolean => (
   Array.isArray(row?.scopes) && row!.scopes!.includes(PUBLIC_SEAT_SCOPE) && !row!.scopes!.includes(OWNER_WOKEN_SCOPE)
+);
+
+// F731: the events a stranger's turn may cite, kept on its child at the mint.
+// Ids that aren't event ids, or too many to be one batch, keep none, so a plan
+// on that turn can cite nothing and is refused.
+const OBJECT_ID = /^[a-f\d]{24}$/i;
+const MAX_TURN_EVENTS = 200;
+const turnEventIdsFrom = (eventIds: unknown): string[] => (
+  Array.isArray(eventIds) && eventIds.length <= MAX_TURN_EVENTS
+  && eventIds.every((id) => typeof id === 'string' && OBJECT_ID.test(id))
+    ? [...new Set(eventIds as string[])]
+    : []
+);
+
+/**
+ * The events that woke this credential's turn, when it is a public seat's
+ * child on a turn its owner didn't wake; null for every other caller. A child
+ * minted before F731 kept none, so it reads as an empty list.
+ */
+export const strangerTurnEventIds = (
+  row: { scopes?: string[]; turnEventIds?: string[] | null } | null | undefined,
+): string[] | null => (
+  memoryWriteOwnerOnly(row) ? (row!.turnEventIds || []).map(String) : null
 );
 
 /**
@@ -203,6 +232,9 @@ export async function mintSpawnCredential(
 
   const publicSeat = input.publicSeat === true;
   const ownerWoken = publicSeat && await turnWokenByOwner({ ...input.identity, eventIds: input.eventIds });
+  // F731: a stranger's turn keeps the events that woke it, and its plans may
+  // cite only their messages (handBackService).
+  const turnEventIds = publicSeat && !ownerWoken ? turnEventIdsFrom(input.eventIds) : null;
 
   const token = `cm_agent_${randomSecret(32)}`;
   const now = Date.now();
@@ -222,6 +254,7 @@ export async function mintSpawnCredential(
       ...(publicSeat ? [PUBLIC_SEAT_SCOPE] : []),
       ...(ownerWoken ? [OWNER_WOKEN_SCOPE] : []),
     ],
+    ...(turnEventIds ? { turnEventIds } : {}),
     expiresAt,
     maxExpiresAt,
   });
@@ -234,6 +267,7 @@ export async function mintSpawnCredential(
     maxExpiresAt,
     spawnId,
     ownerWoken,
+    turnBound: Boolean(turnEventIds?.length),
   };
 }
 

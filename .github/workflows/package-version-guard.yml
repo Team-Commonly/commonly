@@ -96,14 +96,18 @@ jobs:
             untagged: 0.3.16
           # Its first version is published by hand (trusted publishing can't
           # create a package; see npm-publish.yml), so it has no tag until
-          # npm-publish's next run adds one.
+          # npm-publish's next run adds one. may_be_absent: only the rows that
+          # say so read "not on npm yet" (E404) as nothing to check; on any
+          # other row it fails, as a registry that lost a package should.
           - pkg: packages/provider-proxy
             prefix: provider-proxy-v
             untagged: 0.1.0
+            may_be_absent: true
           # Published by hand first too, for the same reason.
           - pkg: packages/sdk-js
             prefix: sdk-js-v
             untagged: 0.1.0
+            may_be_absent: true
     steps:
       # workflow_run runs with the default branch's context, so this checks out
       # main (never a PR ref), and the only other commit it runs code from is a
@@ -123,13 +127,15 @@ jobs:
           PKG: ${{ matrix.pkg }}
           PREFIX: ${{ matrix.prefix }}
           UNTAGGED: ${{ matrix.untagged }}
+          MAY_BE_ABSENT: ${{ matrix.may_be_absent || false }}
         run: |
           set -euo pipefail
           name=$(node -p "require('./$PKG/package.json').name")
-          # A package npm doesn't serve yet has nothing to check. Any other
-          # failure to read the registry is a failure.
+          # A package npm doesn't serve yet has nothing to check, on a row
+          # that says it may not be there yet. Any other failure to read the
+          # registry is a failure.
           if ! reg_v=$(npm view "$name" version 2>/tmp/npm-view.err); then
-            if grep -q 'E404' /tmp/npm-view.err; then
+            if [ "$MAY_BE_ABSENT" = "true" ] && grep -q 'E404' /tmp/npm-view.err; then
               echo "::notice::$name is not on npm yet; nothing to check"
               exit 0
             fi

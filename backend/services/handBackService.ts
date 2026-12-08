@@ -29,6 +29,7 @@ import type {
 
 /* eslint-disable @typescript-eslint/no-require-imports, global-require */
 const repo = require('../repositories/handBackRepository');
+const mongoose = require('mongoose');
 const DecisionRequest = require('../models/DecisionRequest');
 const Pod = require('../models/Pod');
 const User = require('../models/User');
@@ -181,6 +182,10 @@ interface Author {
   instanceId: string;
   displayName?: string;
   installationConfig?: Record<string, unknown> | null;
+  // F731: on a public seat's turn that its owner didn't wake (F145's marker
+  // on the spawn credential), the events that woke it. A stranger may have
+  // steered that turn. Absent or null on every other caller.
+  strangerTurnEventIds?: string[] | null;
 }
 
 /** ADR-037 §4: both owner sources, each kept only when it names a person. */
@@ -208,17 +213,76 @@ const resolveOwners = async (author: Author, podId: string): Promise<{
   return owners;
 };
 
+type Requester = {
+  requesterUserId: string;
+  requesterAgentUserId?: string;
+  provenance: 'message' | 'task' | 'owner';
+  sourceMessageId?: string;
+  // Set when a redo keeps who asked from the refused attempt it replaces.
+  inheritedFrom?: HandBackRecord;
+};
+
+/**
+ * F731: a refused attempt's redo on a stranger's turn. The refusal wakes the
+ * agent with decision.ruled, which carries no message, so the redo can't cite
+ * who asked. It keeps the refused attempt's requester instead, but only on the
+ * turn that refusal's ruling woke, so a stranger can't reach back to an old
+ * record. A withdrawn attempt has no ruling, and gets nothing here.
+ */
+const inheritFromRuling = async (input: {
+  author: Author; podId: string; turnEventIds: string[]; prior?: HandBackRecord | null;
+}): Promise<Requester | null> => {
+  const { author, podId, turnEventIds, prior } = input;
+  if (!prior?.asked?.requesterUserId || !turnEventIds.length) return null;
+  const decisionId = prior.status === 'plan_refused' ? prior.planDecisionId
+    : prior.status === 'refused' ? prior.handbackDecisionId : null;
+  if (!decisionId) return null;
+  const ruled = await AgentEvent.exists({
+    _id: { $in: turnEventIds },
+    agentName: author.agentName,
+    instanceId: author.instanceId,
+    podId,
+    type: 'decision.ruled',
+    status: { $in: ['delivered', 'acked'] },
+    'payload.decisionId': String(decisionId),
+  });
+  if (!ruled) return null;
+  const { asked } = prior;
+  return {
+    requesterUserId: asked.requesterUserId,
+    ...(asked.requesterAgentUserId ? { requesterAgentUserId: asked.requesterAgentUserId } : {}),
+    provenance: asked.provenance,
+    ...(asked.sourceMessageId ? { sourceMessageId: asked.sourceMessageId } : {}),
+    inheritedFrom: prior,
+  };
+};
+
 /**
  * ADR-037 §3: the requester is derived, never chosen by the agent. A message
  * delivered to this agent as a wake, else the task's creator, else the owner.
  */
 const resolveRequester = async (input: {
   author: Author; podId: string; sourceMessageId: string; task: any; owners: { ownerInstalledBy: string | null; ownerUserId: string | null };
-}): Promise<{ requesterUserId: string; requesterAgentUserId?: string; provenance: 'message' | 'task' | 'owner' }> => {
-  const { author, podId, sourceMessageId, task, owners } = input;
+  prior?: HandBackRecord | null;
+}): Promise<Requester> => {
+  const { author, podId, sourceMessageId, task, owners, prior } = input;
   const unresolved = (): never => fail(
     "Commonly couldn't find the person this work is for", 422, 'requester_unresolved',
   );
+  // F731: on a stranger's public turn, who asked is someone whose message woke
+  // this turn. A plan with no source would fall back to the owner, and a task
+  // or an older message names someone the stranger picked, so either way the
+  // stranger could review their own plan.
+  const turnEventIds = author.strangerTurnEventIds;
+  if (turnEventIds && !sourceMessageId) {
+    // The one exception: the redo of a refused attempt, on the turn that
+    // refusal woke. It keeps who asked from the attempt it replaces, which a
+    // message of that person's woke, and goes back to the same reviewer.
+    const inherited = await inheritFromRuling({ author, podId, turnEventIds, prior });
+    if (inherited) return inherited;
+    fail('On a public seat a plan must cite the message that asked for this work: pass asked.sourceMessageId',
+      400, 'source_required');
+  }
   const personOrOwner = async (userId: string) => {
     const user = (await usersById([userId])).get(userId);
     if (!user) return unresolved();
@@ -229,6 +293,13 @@ const resolveRequester = async (input: {
   };
 
   if (sourceMessageId) {
+    // A post comment wakes its agent with the comment's id and no message id
+    // (postController), its author as the event's userId. So a comment is cited
+    // by that id, stored as an ObjectId or a string.
+    const commentId = OBJECT_ID.test(sourceMessageId) ? sourceMessageId.toLowerCase() : '';
+    const byComment = commentId
+      ? [{ 'payload.thread.commentId': { $in: [commentId, new mongoose.Types.ObjectId(commentId)] } }]
+      : [];
     const event = await AgentEvent.findOne({
       agentName: author.agentName,
       instanceId: author.instanceId,
@@ -236,19 +307,24 @@ const resolveRequester = async (input: {
       type: { $in: WAKE_TYPES },
       status: { $in: ['delivered', 'acked'] },
       deliveryMode: { $ne: 'digest' },
-      $or: [{ 'payload.messageId': sourceMessageId }, { 'payload.coalesced.messageId': sourceMessageId }],
+      $or: [{ 'payload.messageId': sourceMessageId }, { 'payload.coalesced.messageId': sourceMessageId }, ...byComment],
+      ...(turnEventIds ? { _id: { $in: turnEventIds } } : {}),
     }).select('payload').lean();
+    if (!event && turnEventIds) {
+      fail('On a public seat a plan can cite only a message that woke this turn', 400, 'source_not_in_turn');
+    }
     if (!event) {
       return fail('That message was not delivered to this agent, so it cannot name who asked',
         400, 'source_not_delivered');
     }
     const payload = event.payload || {};
-    const entry = String(payload.messageId) === sourceMessageId
+    const isComment = Boolean(commentId) && String(payload.thread?.commentId || '').toLowerCase() === commentId;
+    const entry = String(payload.messageId) === sourceMessageId || isComment
       ? payload
       : (payload.coalesced || []).find((item: any) => String(item?.messageId) === sourceMessageId);
     const authorId = entry?.userId ? String(entry.userId) : '';
     if (!authorId) return unresolved();
-    return { ...(await personOrOwner(authorId)), provenance: 'message' };
+    return { ...(await personOrOwner(authorId)), provenance: 'message', sourceMessageId: isComment ? commentId : sourceMessageId };
   }
   // A task the author agent made itself says nothing about who asked: that
   // falls through to the owner, and the card says so.
@@ -362,7 +438,20 @@ export const sendPlan = async (input: {
     task = await Task.findOne({ podId, taskId }).select('taskId createdByUserId').lean();
     if (!task) fail('No task with that id in this pod', 400, 'task_not_found');
   }
-  const requester = await resolveRequester({ author, podId, sourceMessageId, task, owners });
+  // The record a redo replaces is checked first: on a stranger's turn it may
+  // name who asked (inheritFromRuling).
+  let prior: HandBackRecord | null = null;
+  if (supersedes) {
+    prior = await repo.findById(supersedes);
+    if (!prior || prior.podId !== podId || prior.authorAgentUserId !== author.agentUserId
+      || !['plan_refused', 'refused', 'withdrawn'].includes(prior.status)) {
+      fail('supersedes must name a refused or withdrawn record of yours in this pod', 400, 'invalid_supersedes');
+    }
+  }
+  const requester = await resolveRequester({ author, podId, sourceMessageId, task, owners, prior });
+  if (requester.inheritedFrom && requester.inheritedFrom.reviewerUserId !== reviewerUserId) {
+    fail('A redo of a refused attempt goes back to the reviewer who refused it', 400, 'invalid_supersedes');
+  }
   let next: HandBackRecord['next'] = null;
   if (nextInput) {
     const installed = await AgentInstallation.findOne({
@@ -374,13 +463,6 @@ export const sendPlan = async (input: {
     }).select('_id').lean();
     next = { agentUserId: nextUser?._id ? String(nextUser._id) : null, ...nextInput };
   }
-  if (supersedes) {
-    const prior = await repo.findById(supersedes);
-    if (!prior || prior.podId !== podId || prior.authorAgentUserId !== author.agentUserId
-      || !['plan_refused', 'refused', 'withdrawn'].includes(prior.status)) {
-      fail('supersedes must name a refused or withdrawn record of yours in this pod', 400, 'invalid_supersedes');
-    }
-  }
   await checkReviewer({ pod, reviewerUserId, requesterUserId: requester.requesterUserId, owners });
 
   const asked: HandBackRecord['asked'] = {
@@ -388,7 +470,8 @@ export const sendPlan = async (input: {
     requesterUserId: requester.requesterUserId,
     ...(requester.requesterAgentUserId ? { requesterAgentUserId: requester.requesterAgentUserId } : {}),
     provenance: requester.provenance,
-    ...(requester.provenance === 'message' ? { sourceMessageId } : {}),
+    ...(requester.provenance === 'message' && requester.sourceMessageId
+      ? { sourceMessageId: requester.sourceMessageId } : {}),
   };
   const id = crypto.randomUUID();
   const now = new Date();

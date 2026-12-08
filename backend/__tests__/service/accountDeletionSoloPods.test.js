@@ -36,6 +36,7 @@ const Post = require('../../models/Post');
 const PodAsset = require('../../models/PodAsset');
 const Task = require('../../models/Task');
 const File = require('../../models/File');
+const { getObjectStore } = require('../../services/objectStore');
 const Announcement = require('../../models/Announcement');
 const ExternalLink = require('../../models/ExternalLink');
 const DecisionRequest = require('../../models/DecisionRequest');
@@ -459,6 +460,33 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
     const receipt = await AccountDeletion.findById(human._id).lean();
     expect(receipt.soloPodIds).toEqual([]);
     expect(receipt.soloPodsDeletedAt).toBeInstanceOf(Date);
+  });
+
+  // F726: an agent's upload is set aside by the solo check, so it used to
+  // outlive the pod it was uploaded into.
+  test("an agent's upload into their workspace goes with it; the same agent's upload elsewhere stays", async () => {
+    const human = await person();
+    const other = await person();
+    const scout = await agent();
+    const workspace = await pod(human, [human, scout]);
+    const theirs = await pod(other, [other, scout]);
+    const upload = async (where, fileName) => {
+      await getObjectStore().put(fileName, Buffer.from('notes'), 'text/plain');
+      await File.create({
+        fileName, originalName: 'notes.txt', contentType: 'text/plain', size: 5,
+        uploadedBy: scout._id, podId: where._id,
+      });
+    };
+    await upload(workspace, `user-${scout._id}-workspace.txt`);
+    await upload(theirs, `user-${scout._id}-theirs.txt`);
+
+    await deleteAccount(human).expect(204);
+
+    expect(await Pod.findById(workspace._id)).toBeNull();
+    expect(await File.exists({ podId: workspace._id })).toBeNull();
+    expect(await getObjectStore().get(`user-${scout._id}-workspace.txt`)).toBeNull();
+    expect(await File.exists({ podId: theirs._id })).not.toBeNull();
+    expect(await getObjectStore().get(`user-${scout._id}-theirs.txt`)).not.toBeNull();
   });
 
   // With no wait (as in these cases), one pass closes and deletes, and its

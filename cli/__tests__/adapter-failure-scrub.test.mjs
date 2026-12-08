@@ -219,6 +219,19 @@ describe('the error the adapters raise — adapterFailure', () => {
 
     expect(err.message).toBe(`codex: ${'x'.repeat(20)}`);
   });
+
+  // F748: a seat's turn report carries the number, never the message.
+  test('marks the status it read as the upstream\'s, and sets none when it read none', () => {
+    expect(adapterFailure('codex', 'unexpected status 403 Forbidden: no').upstreamStatus).toBe(403);
+    expect(adapterFailure('codex', 'boom', { exitCode: 1 })).not.toHaveProperty('upstreamStatus');
+  });
+
+  test('carries the exit code as a FIELD, and none when the caller had none', () => {
+    expect(adapterFailure('codex', 'boom', { exitCode: 101 }).exitCode).toBe(101);
+    expect(adapterFailure('codex', 'boom', { exitCode: 0 }).exitCode).toBe(0);
+    expect(adapterFailure('codex', 'boom')).not.toHaveProperty('exitCode');
+    expect(adapterFailure('codex', 'boom', { exitCode: '1' })).not.toHaveProperty('exitCode');
+  });
 });
 
 describe('claude adapter — the tail goes through the reader', () => {

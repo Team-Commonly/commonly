@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startProviderProxy } from '../src/wire/provider-proxy.js';
+import { startProviderProxy } from '../src/index.js';
 import { startFakeProvider } from '../test-support/fake-provider.js';
 
 const PIN = 'deepseek-flash-1017';
@@ -11,7 +11,7 @@ const KEY = 'test-provider-key-aaaaaaaaaaaaaaaa';
 
 // `pinnedModel: null` runs the proxy with no pin at all.
 const withProxy = async ({ provider: providerOptions = {}, pinnedModel = PIN } = {}, fn) => {
-  const dir = mkdtempSync(join(tmpdir(), 'seats-pin-'));
+  const dir = mkdtempSync(join(tmpdir(), 'provider-proxy-pin-'));
   const provider = await startFakeProvider({ model: PIN, ...providerOptions });
   const proxy = await startProviderProxy({
     provider: { baseURL: provider.baseURL }, keyMaterial: KEY,
@@ -126,7 +126,7 @@ test('without a pin the proxy is unchanged: any model passes and nothing is chec
 });
 
 test('a pin must be a non-empty string', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'seats-pin-'));
+  const dir = mkdtempSync(join(tmpdir(), 'provider-proxy-pin-'));
   try {
     writeFileSync(join(dir, 'unused'), '');
     await assert.rejects(startProviderProxy({

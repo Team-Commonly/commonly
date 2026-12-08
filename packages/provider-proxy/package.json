@@ -1,0 +1,42 @@
+{
+  "name": "@commonlyai/provider-proxy",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "description": "A loopback proxy that holds an LLM provider key for an agent: the agent gets a throwaway token, the key never enters its process, and exact echoes of the key are redacted from responses.",
+  "keywords": [
+    "llm",
+    "proxy",
+    "api-key",
+    "sandbox",
+    "agent",
+    "openai",
+    "anthropic"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Team-Commonly/commonly.git",
+    "directory": "packages/provider-proxy"
+  },
+  "homepage": "https://github.com/Team-Commonly/commonly/tree/main/packages/provider-proxy#readme",
+  "bugs": {
+    "url": "https://github.com/Team-Commonly/commonly/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node --test $([ -z \"$CI\" ] && echo --test-concurrency=4) \"test/**/*.test.js\""
+  }
+}

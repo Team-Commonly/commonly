@@ -5,6 +5,7 @@ on:
     paths:
       - 'cli/src/lib/adapters/opencode.js'
       - 'cli/src/lib/provider-proxy.js'
+      - 'packages/provider-proxy/**'
       - 'cli/src/lib/instance-proxy.js'
       - 'cli/src/lib/sandbox/bwrap.js'
       - 'cli/src/lib/sandbox/opencode-loopback.mjs'
@@ -35,8 +36,8 @@ jobs:
               apt-get install -y -qq bubblewrap iproute2 >/dev/null
               mkdir -p /work/packages
               cp -R /source/cli /source/commonly-mcp /source/scripts /work/
-              # cli links file:../packages/seats, so npm ci needs the link target.
-              cp -R /source/packages/seats /work/packages/
+              # cli links file:../packages/seats and file:../packages/provider-proxy, so npm ci needs both link targets.
+              cp -R /source/packages/seats /source/packages/provider-proxy /work/packages/
               rm -rf /work/cli/node_modules /work/commonly-mcp/node_modules
               npm ci --prefix /work/cli --silent
               npm ci --prefix /work/commonly-mcp --silent
