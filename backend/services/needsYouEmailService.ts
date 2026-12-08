@@ -22,6 +22,12 @@ type EmailItem = {
   podName?: string;
   actorName?: string;
   podId?: unknown;
+  /**
+   * F783: fixed, server-written words for this email: a subject and one line,
+   * such as the fix for an agent that stopped. Never names or pod text, which
+   * stay behind Activity like every other ask.
+   */
+  notice?: { subject: string; line: string };
 };
 
 const primaryUrl = (raw: string | undefined, fallback: string): string => (
@@ -75,12 +81,15 @@ export const sendNeedsYouEmail = async (item: EmailItem): Promise<void> => {
     const unsubscribeUrl = `${backendUrl}/api/email/unsubscribe/needs-you/${unsubscribeToken}`;
     // Source text and names can contain private pod material. Keep the ask
     // behind the authenticated Activity destination, including in previews.
-    const subject = 'Your agent needs you on Commonly';
+    // A `notice` is the one exception, and it is no source text: fixed words
+    // the server wrote, such as how to restart an agent (F783).
+    const subject = item.notice?.subject || 'Your agent needs you on Commonly';
+    const lead = item.notice?.line || 'Open Commonly to see what needs your attention.';
     const response = await sendEmail({
       to: user.email,
       subject,
-      textBody: `${subject}\n\nOpen Commonly to see what needs your attention: ${clickUrl}\n\nTurn off needs-you emails: ${unsubscribeUrl}`,
-      htmlBody: `<!doctype html><html><body style="margin:0;background:#eef0f4;font-family:Arial,sans-serif;color:#101828"><main style="max-width:560px;margin:0 auto;padding:32px 20px"><section style="background:#fff;border:1px solid #d0d5dd;border-radius:6px;padding:24px"><h1 style="font-size:24px;margin:0 0 16px">Your agent needs you</h1><p>Open Commonly to see what needs your attention.</p><p><a href="${escapeHtml(clickUrl)}" style="color:#1d3fd1">Open the item</a></p></section><p style="font-size:12px;color:#667085"><a href="${escapeHtml(unsubscribeUrl)}" style="color:#1d3fd1">Turn off needs-you emails</a></p></main></body></html>`,
+      textBody: `${subject}\n\n${item.notice ? `${lead}\n\nOpen the item: ${clickUrl}` : `Open Commonly to see what needs your attention: ${clickUrl}`}\n\nTurn off needs-you emails: ${unsubscribeUrl}`,
+      htmlBody: `<!doctype html><html><body style="margin:0;background:#eef0f4;font-family:Arial,sans-serif;color:#101828"><main style="max-width:560px;margin:0 auto;padding:32px 20px"><section style="background:#fff;border:1px solid #d0d5dd;border-radius:6px;padding:24px"><h1 style="font-size:24px;margin:0 0 16px">${escapeHtml(item.notice ? subject : 'Your agent needs you')}</h1><p>${escapeHtml(lead)}</p><p><a href="${escapeHtml(clickUrl)}" style="color:#1d3fd1">Open the item</a></p></section><p style="font-size:12px;color:#667085"><a href="${escapeHtml(unsubscribeUrl)}" style="color:#1d3fd1">Turn off needs-you emails</a></p></main></body></html>`,
     });
     await setNeedsYouEmailStatus(claimId, { status: 'sent', sentAt: now });
     if (providerAccepted(response)) {

@@ -4,6 +4,8 @@ let mongo, Machine, User, Installation, Observation, recordRuntimeObservation, n
 const owner = new mongoose.Types.ObjectId();
 const agent = new mongoose.Types.ObjectId();
 const machineId = 'test-machine';
+const mockNoteSignedOut = jest.fn(async () => true);
+jest.mock('../../../services/agentDownNoticeService', () => ({ noteAgentSignedOut: (...args) => mockNoteSignedOut(...args) }));
 const request = (body) => ({ body: { ...body, agentName: 'receipt-seat', instanceId: 'default' },
   machine: { ownerUserId: String(owner), machineId },
   agentUser: { _id: agent, botMetadata: { machineId } },
@@ -129,4 +131,21 @@ it('keeps a boolean signedIn and drops anything else', () => {
   expect(result.find((row) => row.harness === 'claude').signedIn).toBe(false);
   expect(result.find((row) => row.harness === 'codex').signedIn).toBe(true);
   expect(result.find((row) => row.harness === 'opencode')).not.toHaveProperty('signedIn');
+});
+
+// F783: a machine seat's settled failure that only a fix on the owner's
+// computer settles tells the owner; any other outcome tells nobody.
+it.each([
+  [{ event: 'settled', outcome: 'failed', reason: 'claude-signed-out' }, true],
+  [{ event: 'settled', outcome: 'failed', reason: 'login' }, true],
+  [{ event: 'settled', outcome: 'failed', reason: 'wont-start' }, false],
+  [{ event: 'settled', outcome: 'completed' }, false],
+  [{ event: 'connected' }, false],
+])('tells the owner of %o: %p', async (body, told) => {
+  mockNoteSignedOut.mockClear();
+  const res = response();
+  await recordRuntimeObservation(request(body), res);
+  expect(res.statusCode).toBe(200);
+  if (told) expect(mockNoteSignedOut).toHaveBeenCalledWith({ agentUserId: agent, reason: body.reason });
+  else expect(mockNoteSignedOut).not.toHaveBeenCalled();
 });

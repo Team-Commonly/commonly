@@ -28,7 +28,7 @@ const { isListedPodMember } = require('../utils/isPodMember');
 const { isApprovalCard, excludedOwners, cardOwners } = require('./decisionOwnerRule');
 
 type SourceType = 'message' | 'approval' | 'approval_action' | 'decision_request' | 'task' | 'initiative'
-  | 'hosted_mcp' | 'stalled_connect' | 'hand_back' | 'spend_cap';
+  | 'hosted_mcp' | 'stalled_connect' | 'hand_back' | 'spend_cap' | 'agent_down';
 type Kind = 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
 type MentionOptions = {
   isAlreadyAcknowledged?: (recipientUserId: unknown, legacyMentionId: string) => boolean;
@@ -45,6 +45,8 @@ type DecisionRecordOptions = RecordOptions & {
 type NeedsYouEmail = {
   _id: unknown; recipientUserId: unknown; title: string; detail: string;
   podName: string; actorName: string; podId: unknown;
+  /** Fixed, server-written words for the email itself (F783); never names or pod text. */
+  notice?: { subject: string; line: string };
 };
 
 const compact = (value: unknown, max = 220): string => String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -118,6 +120,7 @@ const recordForRecipients = async (
           reviewOnCard: payload.reviewOnCard,
           options: payload.options,
           sourceCreatedAt: payload.sourceCreatedAt,
+          ...(payload.agentDownReason ? { agentDownReason: payload.agentDownReason } : {}),
           status: 'open',
         },
       },
@@ -607,6 +610,95 @@ export const recordSpendCapHit = async (input: {
   await Promise.all(emails.map(async (email) => {
     if (await AttentionItem.exists({ _id: email._id, status: 'open' })) await sendNeedsYouEmail(email);
   }));
+};
+
+/**
+ * F783: tell an agent's owner it stopped (agentDownNoticeService). One row per
+ * agent per UTC day for its owner, source id `<agentUserId>:<day>`: a second
+ * hit that day finds the row and writes and emails nothing, and a row the
+ * owner already closed today stays closed. Only the newest day's row stays
+ * open, read across every row, so an agent down all week leaves one row and a
+ * write that lands after midnight for the day before closes itself. The email
+ * goes out only once the row is known to stay open, with the fixed words the
+ * caller gives. Returns whether this call wrote the row. Throws rather than
+ * logs; the caller logs.
+ */
+export const recordAgentDown = async (input: {
+  recipientUserId: unknown;
+  podId: unknown;
+  podName?: string;
+  agentUserId: unknown;
+  actorName?: string;
+  reason: 'dark' | 'signed-out';
+  day: string;
+  at: Date;
+  title: string;
+  detail: string;
+  i18n?: AttentionText;
+  notice?: { subject: string; line: string };
+}): Promise<boolean> => {
+  const agentId = String(input.agentUserId);
+  const sourceId = sourceKey('agent_down', `${agentId}:${input.day}`);
+  const emails = await recordForRecipients([{ _id: input.recipientUserId }], {
+    kind: 'blocked',
+    sourceType: 'agent_down',
+    sourceId,
+    podId: input.podId,
+    podName: input.podName,
+    title: compact(input.title, 200),
+    detail: compact(input.detail, 1000),
+    i18n: input.i18n,
+    actorName: input.actorName,
+    actorUserId: input.agentUserId,
+    sourceCreatedAt: input.at,
+    agentDownReason: input.reason,
+    emailRecipientId: String(input.recipientUserId),
+    deferEmail: true,
+  });
+  if (!emails.length) return false;
+  await closeEarlierAgentDownDays(input.recipientUserId, agentId);
+  await Promise.all(emails.map(async (email) => {
+    if (await AttentionItem.exists({ _id: email._id, status: 'open' })) {
+      await sendNeedsYouEmail({ ...email, ...(input.notice ? { notice: input.notice } : {}) });
+    }
+  }));
+  return true;
+};
+
+// Only the newest day of an agent's agent-down rows stays open (ISO days sort
+// as text), read across handled rows too, as closeEarlierSpendCapDays does.
+const closeEarlierAgentDownDays = async (recipientUserId: unknown, agentId: string): Promise<void> => {
+  if (!/^[a-f0-9]{24}$/i.test(agentId)) return;
+  const rows = await AttentionItem.find({
+    recipientUserId,
+    'source.type': 'agent_down',
+    'source.id': { $regex: new RegExp(`^${agentId}:[^:]+$`) },
+  }).select('_id source.id status').lean() as Array<{ _id: unknown; source?: { id?: string }; status?: string }>;
+  const dayOf = (row: { source?: { id?: string } }) => String(row.source?.id || '').slice(agentId.length + 1);
+  const newest = rows.reduce((max, row) => (dayOf(row) > max ? dayOf(row) : max), '');
+  const older = rows.filter((row) => row.status === 'open' && dayOf(row) < newest).map((row) => row._id);
+  if (!older.length) return;
+  await AttentionItem.updateMany(
+    { _id: { $in: older }, status: 'open' },
+    { $set: { status: 'resolved', resolvedAt: new Date() } },
+  );
+};
+
+/** The open agent-down rows, oldest first, for the pass that closes them (F783). */
+export const openAgentDownRows = async (limit = 200): Promise<Array<{
+  _id: unknown; actorUserId?: unknown; podId?: unknown; agentDownReason?: 'dark' | 'signed-out';
+  sourceCreatedAt?: Date; createdAt?: Date;
+}>> => AttentionItem.find({ kind: 'blocked', status: 'open', 'source.type': 'agent_down' })
+  .select('_id actorUserId podId agentDownReason sourceCreatedAt createdAt')
+  .sort({ createdAt: 1 }).limit(limit).lean();
+
+/** The agent this row was about is back: the owner did what it asked (F783). */
+export const resolveAgentDownRow = async (id: unknown): Promise<boolean> => {
+  const result = await AttentionItem.updateOne(
+    { _id: id, 'source.type': 'agent_down', status: 'open' },
+    { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'actioned' } },
+  );
+  return Boolean(result?.modifiedCount);
 };
 
 /**
@@ -1565,6 +1657,6 @@ export const hasEverHadAttention = async (recipientUserId: unknown): Promise<boo
 // excluding true decisions and approvals.
 export const acknowledgeMention = acknowledgeAttention;
 
-export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
+export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, resolveAgentDownRow, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };
+module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, resolveAgentDownRow, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };

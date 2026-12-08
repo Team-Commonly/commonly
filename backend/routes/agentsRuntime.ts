@@ -7,7 +7,7 @@ import { describeSkippedPost } from '../services/skippedPostGuidance';
 import { memoryWriteOwnerOnly, strangerTurnEventIds } from '../services/spawnCredentialService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
-import { SPAWN_FAILURE_REASONS } from '../config/spawnFailureReasons';
+import { SPAWN_FAILURE_REASONS, OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
 import { TURN_FAILURE_PROVIDER_CODES } from '../config/turnFailureProviderCodes';
 export {};
 
@@ -728,6 +728,12 @@ router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, 
         },
       },
     });
+    if (body.outcome === 'failed' && OWNER_FIX_FAILURE_REASONS.includes(body.reason)) {
+      // F783: tell the owner outside the app; never on the seat's path.
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      require('../services/agentDownNoticeService').noteAgentSignedOut({ agentUserId: req.agentUser._id, reason: body.reason })
+        .catch((error: Error) => console.warn('[agent-down] owner notice failed:', error.message));
+    }
     return res.json({ recorded: true });
   } catch (error) {
     console.error('Turn report failed:', (error as Error).message);

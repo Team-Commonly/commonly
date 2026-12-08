@@ -16,6 +16,8 @@ jest.mock('../../../middleware/agentRuntimeAuth', () => (req, res, next) => {
   next();
 });
 jest.mock('../../../models/User', () => ({ updateOne: (...args) => mockUpdateOne(...args) }));
+const mockNoteSignedOut = jest.fn(async () => true);
+jest.mock('../../../services/agentDownNoticeService', () => ({ noteAgentSignedOut: (...args) => mockNoteSignedOut(...args) }));
 
 const app = express();
 app.use(express.json());
@@ -40,6 +42,26 @@ describe('POST /api/agents/runtime/turn-report', () => {
         harness: 'codex', version: '0.149.1', outcome: 'failed', reason: 'codex-version', at: expect.any(Date),
       } } },
     );
+  });
+
+  // F783: the owner hears of a failure only a fix on their computer settles.
+  test.each(['claude-signed-out', 'login'])('a %s failure tells the seat\'s owner', async (reason) => {
+    const response = await post({ harness: 'claude', version: null, outcome: 'failed', reason });
+    expect(response.status).toBe(200);
+    expect(mockNoteSignedOut).toHaveBeenCalledWith({ agentUserId: 'seat-1', reason });
+  });
+
+  test.each([
+    ['failed', 'codex-version'], ['failed', 'wont-start'], ['failed', null], ['completed', null],
+  ])('a %s turn with reason %s tells nobody', async (outcome, reason) => {
+    await post({ harness: 'codex', version: null, outcome, reason });
+    expect(mockNoteSignedOut).not.toHaveBeenCalled();
+  });
+
+  test('a failed owner notice never fails the report', async () => {
+    mockNoteSignedOut.mockRejectedValueOnce(new Error('mongo down'));
+    const response = await post({ harness: 'claude', version: null, outcome: 'failed', reason: 'login' });
+    expect(response.status).toBe(200);
   });
 
   test('a failure no code names is recorded with no reason', async () => {

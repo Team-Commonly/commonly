@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import AgentRuntimeObservation, { SPAWN_FAILURE_REASONS } from '../models/AgentRuntimeObservation';
+import { OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
 import { machineRunnerContext } from './agentProviderKey';
 import { normalizeWorkReport, workSharingForReport } from './agentWorkState';
 import { AgentInstallation } from '../models/AgentRegistry';
@@ -47,6 +48,12 @@ export const recordRuntimeObservation = async (req: Request, res: Response): Pro
     // A new wrapper process starts with no work record (ADR-038 §3).
     ...(body.event === 'connected' ? { $unset: { work: 1 } } : { $setOnInsert: { connectedAt: now } }),
   }, { upsert: true });
+  if (body.event === 'settled' && body.outcome === 'failed' && OWNER_FIX_FAILURE_REASONS.includes(body.reason)) {
+    // F783: tell the owner outside the app; never on the runner's path.
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    require('./agentDownNoticeService').noteAgentSignedOut({ agentUserId: target.bot._id, reason: body.reason })
+      .catch((error: Error) => console.warn('[agent-down] owner notice failed:', error.message));
+  }
   return res.json({ recorded: true });
 };
 

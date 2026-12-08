@@ -1,0 +1,234 @@
+import { textRef } from './attentionText';
+import { resolveAgentOwners, displayOwnerId, isOwner } from './agentOwnerService';
+import { recordAgentDown, openAgentDownRows, resolveAgentDownRow } from './attentionItemService';
+import { agentReach } from './neverConnectedMentionService';
+import { OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
+
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const User = require('../models/User');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const Pod = require('../models/Pod');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { AgentInstallation } = require('../models/AgentRegistry');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const AgentRuntimeObservation = require('../models/AgentRuntimeObservation');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const AgentIdentityService = require('./agentIdentityService');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { isListedPodMember } = require('../utils/isPodMember');
+
+/**
+ * F783: the room hears when an agent stops, and its owner reads it on the
+ * health page, but nothing reached the owner outside the app. This tells the
+ * person who runs an agent, through their Needs you row and its email, when
+ *
+ *   - someone else is waiting on it while it has stopped checking in
+ *     (`deriveAgentState` → gone-dark: a person's @mention of it in a pod), or
+ *   - a turn failed because its CLI is signed out.
+ *
+ * At most once a day per agent: the row's source id is the agent and the UTC
+ * day, so a second hit that day finds the row and sends nothing. The email
+ * carries one fixed line with the fix and no names (the Needs you email keeps
+ * pod material behind the signed-in Activity page); the row in Activity names
+ * the agent, the pod and who is waiting. The row closes when the agent is
+ * back (`sweepAgentDownRows`).
+ *
+ * The owner is the one the pod already shows (agentOwnerService): the installer
+ * here, else the identity's owner, people only. An official agent has none.
+ * Nobody is told about their own wait.
+ */
+
+export type AgentDownReason = 'dark' | 'signed-out';
+/** The day a hit counts toward, so the row is one per agent per UTC day. */
+export const utcDay = (at: Date): string => at.toISOString().slice(0, 10);
+
+// The email's own words: fixed, server-written, no pod material.
+export const EMAIL_NOTICE = {
+  dark: {
+    subject: 'Your agent looks offline while someone waits',
+    line: 'Someone is waiting on one of your agents, and it has stopped checking in. Start it again on the computer it runs on.',
+  },
+  claude: {
+    subject: 'Your agent\'s Claude Code is signed out',
+    line: 'A turn failed because Claude Code isn\'t signed in on the computer your agent runs on. Open Claude Code there and sign in (/login).',
+  },
+  login: {
+    subject: 'Your agent\'s login isn\'t working',
+    line: 'A turn failed because the key or login on the computer your agent runs on isn\'t working. Fix it there and start the agent again.',
+  },
+} as const;
+
+type AgentRow = {
+  _id: unknown; username?: string; isBot?: boolean;
+  botMetadata?: { agentName?: string; instanceId?: string; displayName?: string; officialAgent?: boolean; ownerUserId?: unknown };
+};
+
+const labelOf = (agent: AgentRow): string => (
+  AgentIdentityService.resolveAgentDisplayLabel(agent, agent.botMetadata?.agentName || agent.username || 'Your agent')
+);
+
+/** The owner the pod shows for this agent, when they are a member of it. */
+const ownerIn = async (podId: unknown, agent: AgentRow): Promise<{ ownerId: string; podName: string; owners: unknown } | null> => {
+  if (agent.botMetadata?.officialAgent) return null;
+  const owners = await resolveAgentOwners({
+    podId, agentUser: { ...agent, isBot: true } as never, agentName: agent.botMetadata?.agentName, instanceId: agent.botMetadata?.instanceId,
+  });
+  const ownerId = displayOwnerId(owners);
+  if (!ownerId) return null;
+  const pod = await Pod.findById(podId).select('_id name members').lean();
+  if (!pod || !isListedPodMember(pod, ownerId)) return null;
+  return { ownerId: String(ownerId), podName: String(pod.name || 'Pod'), owners };
+};
+
+/**
+ * Someone other than its owner is waiting on an agent that has stopped
+ * checking in. The caller has already settled both: the reach is gone-dark
+ * and the sender is a person. Returns whether a row was written.
+ */
+export async function noteAgentDark({
+  podId, agent, senderId, now = new Date(),
+}: { podId: unknown; agent: AgentRow; senderId: unknown; now?: Date }): Promise<boolean> {
+  const owner = await ownerIn(podId, agent);
+  if (!owner) return false;
+  if (senderId && isOwner(owner.owners as never, senderId)) return false;
+  const sender = senderId
+    ? await User.findById(senderId).select('displayName username').lean() as { displayName?: string; username?: string } | null
+    : null;
+  const who = String(sender?.displayName || sender?.username || '').trim();
+  const name = labelOf(agent);
+  const fix = 'Start it again on the computer it runs on: open the Pod and click the agent, and its panel has the command.';
+  const detail = who
+    ? `${who} is waiting on ${name} in ${owner.podName}, and it has stopped checking in. ${fix}`
+    : `Someone is waiting on ${name} in ${owner.podName}, and it has stopped checking in. ${fix}`;
+  return recordAgentDown({
+    recipientUserId: owner.ownerId,
+    podId,
+    podName: owner.podName,
+    agentUserId: agent._id,
+    actorName: name,
+    reason: 'dark',
+    day: utcDay(now),
+    at: now,
+    title: `${name} looks offline while someone waits`,
+    detail,
+    i18n: {
+      title: textRef('agentDark', { name }),
+      detail: who
+        ? textRef('agentDarkDetail', { who, name, pod: owner.podName })
+        : textRef('agentDarkDetailUnnamed', { name, pod: owner.podName }),
+    },
+    notice: EMAIL_NOTICE.dark,
+  });
+}
+
+export const isSignedOutReason = (reason: unknown): boolean => OWNER_FIX_FAILURE_REASONS.includes(String(reason));
+
+/**
+ * A turn failed because the agent's CLI is signed out, or its key or login was
+ * refused. The row goes in the newest pod the agent is installed in whose
+ * owner is a member. The words match the seat's own notice in the room
+ * (cli/src/lib/turn-failure-notice.js): a 401 names no CLI, since a key and a
+ * login fail the same way.
+ */
+export async function noteAgentSignedOut({
+  agentUserId, reason, now = new Date(),
+}: { agentUserId: unknown; reason: unknown; now?: Date }): Promise<boolean> {
+  if (!isSignedOutReason(reason)) return false;
+  const agent = await User.findById(agentUserId).select('username isBot botMetadata').lean() as AgentRow | null;
+  if (!agent?.isBot || !agent.botMetadata?.agentName) return false;
+  const installs = await AgentInstallation.find({
+    agentName: String(agent.botMetadata.agentName).toLowerCase(),
+    instanceId: agent.botMetadata.instanceId || 'default',
+    status: 'active',
+  }).select('podId').sort({ updatedAt: -1 }).limit(10).lean() as Array<{ podId: unknown }>;
+  let owner: { ownerId: string; podName: string } | null = null;
+  let podId: unknown = null;
+  for (const install of installs) {
+    // eslint-disable-next-line no-await-in-loop -- bounded at 10, first match wins
+    owner = await ownerIn(install.podId, agent);
+    if (owner) { podId = install.podId; break; }
+  }
+  if (!owner) return false;
+  const claude = reason === 'claude-signed-out';
+  const name = labelOf(agent);
+  const title = claude ? `${name} is signed out of Claude Code` : `${name}'s key or login isn't working`;
+  const detail = claude
+    ? `${name} couldn't answer because Claude Code isn't signed in on the computer it runs on. Open Claude Code there and sign in (/login).`
+    : `${name} couldn't answer because the key or login on the computer it runs on isn't working. Fix it there and start ${name} again.`;
+  return recordAgentDown({
+    recipientUserId: owner.ownerId,
+    podId,
+    podName: owner.podName,
+    agentUserId: agent._id,
+    actorName: name,
+    reason: 'signed-out',
+    day: utcDay(now),
+    at: now,
+    title,
+    detail,
+    i18n: {
+      title: textRef(claude ? 'agentSignedOut' : 'agentLoginFailed', { name }),
+      detail: textRef(claude ? 'agentSignedOutDetail' : 'agentLoginFailedDetail', { name }),
+    },
+    notice: claude ? EMAIL_NOTICE.claude : EMAIL_NOTICE.login,
+  });
+}
+
+const SWEEP_LIMIT = 200;
+
+/**
+ * Closes the rows whose agent is back, as acted on: a dark agent listening
+ * again in the row's pod, a signed-out one with a turn that completed after
+ * the row. Runs with the five-minute passes. A dark row whose agent is no
+ * longer in that pod closes too, since nobody can wait on it there. A read
+ * that fails leaves the row for the next pass.
+ */
+export async function sweepAgentDownRows(
+  { now = new Date() }: { now?: Date } = {},
+): Promise<{ checked: number; resolved: number }> {
+  const rows = await openAgentDownRows(SWEEP_LIMIT);
+  let resolved = 0;
+  for (const row of rows) {
+    try {
+      // eslint-disable-next-line no-await-in-loop -- bounded by SWEEP_LIMIT
+      const agent = await User.findById(row.actorUserId).select('+lastTurn username botMetadata').lean() as (AgentRow & {
+        lastTurn?: { outcome?: string; at?: Date } | null;
+      }) | null;
+      const since = new Date(row.sourceCreatedAt || row.createdAt || 0).getTime();
+      let back = false;
+      if (!agent?.botMetadata?.agentName) {
+        back = true;
+      } else if (row.agentDownReason === 'dark') {
+        // eslint-disable-next-line no-await-in-loop
+        const reach = await agentReach({
+          podId: String(row.podId),
+          agentName: String(agent.botMetadata.agentName).toLowerCase(),
+          instanceId: agent.botMetadata.instanceId || 'default',
+          now,
+        });
+        back = !reach || reach.state !== 'gone-dark';
+      } else {
+        const turnAt = agent.lastTurn?.outcome === 'completed' && agent.lastTurn.at ? new Date(agent.lastTurn.at).getTime() : 0;
+        back = turnAt > since;
+        if (!back) {
+          // eslint-disable-next-line no-await-in-loop
+          const seen = await AgentRuntimeObservation.findOne({ agentUserId: row.actorUserId })
+            .select('lastSpawnOutcome lastTurnAt').lean() as { lastSpawnOutcome?: string; lastTurnAt?: Date } | null;
+          back = seen?.lastSpawnOutcome === 'completed' && Boolean(seen.lastTurnAt)
+            && new Date(seen.lastTurnAt as Date).getTime() > since;
+        }
+      }
+      // eslint-disable-next-line no-await-in-loop
+      if (back && await resolveAgentDownRow(row._id)) resolved += 1;
+    } catch (error) {
+      console.warn('[agent-down] row check failed; the next pass retries:', (error as Error).message);
+    }
+  }
+  return { checked: rows.length, resolved };
+}
+
+export default {
+  noteAgentDark, noteAgentSignedOut, sweepAgentDownRows, isSignedOutReason, utcDay, EMAIL_NOTICE,
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+module.exports = exports.default; Object.assign(module.exports, exports);

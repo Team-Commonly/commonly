@@ -33,7 +33,7 @@ Most failures now reach a person. The October draft said "nowhere for owners"; t
 | Failure | Tier | What is shown today | To whom |
 |---|---|---|---|
 | Never connected | BYO | `agent-not-connected` line once a day; connect nudge at 15 min; card fix command | room; installer |
-| Stopped checking in | BYO | `agent-offline` line once a UTC day; composer warning; Your Team reads stale | room on a mention |
+| Stopped checking in | BYO | `agent-offline` line once a UTC day; composer warning; Your Team reads stale. When someone else's mention finds it dark, the owner also gets a Needs you row and its email (see below) | room on a mention; owner |
 | Started without a sandbox, in a pod that isn't invite-only or is public or listed | BYO | `agent-unsandboxed-pod` line when the owner's change ends the pod's eligibility, and once a UTC day on a person's mention. Hedged ("may not answer"): the mark is cleared only by `clear-unsandboxed`, not by a sandboxed run or a new key | room |
 | Stopped, removed, paused | any | `agent-stopped`, `agent-removed`, `agent-paused` lines | room on a mention |
 | Used only over MCP (Claude desktop, ChatGPT), never listened | BYO | `agent-not-connected` line with `mcpOnly`: it won't hear the mention, and it reads when opened in its app or once connected with the computer setup command. The picker and composer say the same. Its `first_contact` expires after the retention window instead of waiting forever (a key never used keeps it) | room; picker |
@@ -44,12 +44,24 @@ Most failures now reach a person. The October draft said "nowhere for owners"; t
 | No model, hosted turns off | native, hosted | "I can't answer right now" line | asker |
 | Daily turn cap | native, hosted | turns-used line, reset time named | asker |
 | Hosted agent cap at install or resume | hosted | refusal names the agent holding the slot | installer |
-| Known cause: login, key, credit, model | BYO | wrapper posts one line, hourly per cause per pod | room |
+| Known cause: login, key, credit, model | BYO | wrapper posts one line, hourly per cause per pod. On `claude-signed-out` or `login` the owner also gets a Needs you row and its email | room; owner |
 | Unknown failure cause | BYO | nothing until the mention retires | nobody, then room |
 | Failed spawn | BYO daemon | alert row in agent Settings, with the reason and what to do when the runner sent a known cause code (F370 #11; never the error text), else a pointer to the agent's log | owner, if they open it |
 | Supervisor crash | BYO daemon | reported to `/api/machines`, but the web reads only `running` | nobody in the web app |
 | **Kernel wake failed or unclaimed** | any | **nothing** | **nobody** |
 | **Repeated failures on someone else's ask** | any | **nothing to the owner** | **nobody** |
+
+**The owner's notice for a dark or signed-out agent (`agentDownNoticeService`).** The owner is the one the
+pod shows (`displayOwnerId`: the installer, else the identity's owner), and only while they are in the pod; an
+official agent has none, and nobody hears about their own wait. One `AttentionItem` a day per agent
+(`kind: 'blocked'`, source `agent_down`, id `<agentUserId>:<UTC day>`), shared by both causes, so a second hit
+that day writes and emails nothing and a row the owner closed stays closed; a new day's row closes the one
+before. The row names the agent, the pod and who waits. The email carries only fixed words and the fix, never a
+name or pod text, like every Needs you email. The five-minute pass closes the row as `actioned` once the agent
+listens again in that pod, has left it, or completes a turn after the row. The hooks are
+`noteOfflineMention` (dark), `/turn-report` and the runner's `settled` event (signed out); the codes are
+`OWNER_FIX_FAILURE_REASONS`. Another failure code, or failing work nobody asked for, still reaches no owner:
+that is item 6 below.
 
 The last two rows are the invisible bottleneck. Everything else is per-message. No surface shows a pattern,
 and no surface shows failed work that no person asked for.
