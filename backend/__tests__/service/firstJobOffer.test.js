@@ -122,6 +122,8 @@ describe('the first daily job', () => {
     'Each month, update the release docs',
     '每周一汇总一下项目的问题',
     '每月整理一次客户反馈',
+    'Monday mornings, review the open PRs',
+    'Review the open PRs on Friday evenings',
   ])('a one-off, weekly or monthly request is not daily work: %s', (request) => {
     expect(asksForDailyWork(request)).toBe(false);
   });
@@ -130,6 +132,7 @@ describe('the first daily job', () => {
     'Every morning, summarize the new GitHub issues for my team',
     'Triage new support tickets daily',
     'review prs everyday',
+    'Check my inbox mornings and flag customer emails',
     'Each evening, check the deployments and report failures',
     'Check my inbox every weekday and flag customer emails',
     '每天早上整理新的客户反馈，发一份汇总',

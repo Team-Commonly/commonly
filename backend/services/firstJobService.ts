@@ -51,7 +51,9 @@ const isPgMessageId = (id: unknown): boolean => /^\d{1,10}$/.test(String(id ?? '
 // daily, and a weekly one seven times a week, so the request has to ask for
 // the work daily. An adjective ("the daily standup notes") can still pass;
 // one job per person and a one-click stop bound that.
-const EN_DAILY = new RegExp('\\b(daily|nightly|everyday|weekdays|mornings|evenings'
+// "Mornings" alone is daily; "Monday mornings" is weekly.
+const EN_DAILY = new RegExp('\\b(daily|nightly|everyday|weekdays'
+  + '|(?<!(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\s+)(mornings|evenings)'
   + '|(every|each)\\s+(day|morning|afternoon|evening|night|weekday))\\b', 'i');
 const ZH_DAILY = /(每天|每日|每晚|每早|每个工作日|天天)/u;
 
