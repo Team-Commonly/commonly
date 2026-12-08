@@ -95,7 +95,6 @@ const RELEASED_BINDING = {
 
 /** How long an accepting run holds its record before another may carry it on. */
 export const ACCEPT_LEASE_MS = 2 * 60 * 1000;
-/** How long a pod delete's claim holds the pod against a handover. */
 /** How long an admin's retirement holds the agent against a handover. */
 const RETIRE_HOLD_MS = ACCEPT_LEASE_MS;
 
@@ -970,15 +969,16 @@ const acceptPod = async (transfer: Transfer) => {
     if (!(await Pod.exists({ _id: transfer.podId }))) return fail(404, 'pod_not_found', 'Pod not found');
     return fenceLost(transfer);
   }
-  // Never while a delete holds the pod: its cascade would empty the
-  // recipient's pod. A delete renews its claim while it runs, so one older
-  // than POD_DELETE_CLAIM_MS is from a delete that stopped (podDeletionService).
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-  const deleteClaimed = require('./podDeletionService').liveDeleteClaim();
+  // Never while a delete has its stamp on the pod, even one past its hold:
+  // its cascade could still be writing (a process that stalled with its
+  // renewals failing), and every write would land on the recipient's pod. A
+  // stamp goes only when its delete lets go, after its cascade has stopped,
+  // or with the pod (podDeletionService). A delete that stopped without
+  // letting go keeps the pod from moving until a delete of it ends.
   const moved = await Pod.updateOne(
     {
       _id: transfer.podId, createdBy: from, members: to, ownershipFence: generation,
-      deletingAt: { $not: deleteClaimed },
+      deletingAt: null,
     },
     { $set: { createdBy: to } },
   );
@@ -990,7 +990,7 @@ const acceptPod = async (transfer: Transfer) => {
     // recipient's: this run finishes it, even if the recipient has since
     // started a delete. Only a pod still waiting to move is refused for one.
     if (!sameId(pod.createdBy, to)) {
-      if (pod.deletingAt && pod.deletingAt > deleteClaimed.$gt) return fail(409, 'pod_being_deleted', 'This pod is being deleted');
+      if (pod.deletingAt) return fail(409, 'pod_being_deleted', 'This pod is being deleted');
       if (!isListedPodMember(pod, to)) return fail(409, 'recipient_not_eligible', 'You\'re no longer a member of this pod');
       return fail(409, 'owner_changed', 'The pod\'s owner changed since this was offered');
     }

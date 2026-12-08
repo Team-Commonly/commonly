@@ -42,11 +42,14 @@ if (process.env.PG_HOST) {
  * F659: how long a pod's delete claim (`Pod.deletingAt`) holds without being
  * renewed. A delete renews its claim while its cascade runs
  * (claimPodForDelete), so a claim older than this is from a delete that
- * stopped. A handover's accept refuses while a claim holds.
+ * stopped or stalled, and another delete may take it over. A handover's
+ * accept refuses while any stamp is on the pod, in force or not: a stamp
+ * goes only with the pod, or when the delete that wrote it lets go after its
+ * cascade has stopped.
  */
 export const POD_DELETE_CLAIM_MS = 10 * 60 * 1000;
 /** The claim's hold, and how often a running delete renews it. Tunable for tests only. */
-export const deleteClaimTiming = { holdMs: POD_DELETE_CLAIM_MS, renewMs: POD_DELETE_CLAIM_MS / 4 };
+export const deleteClaimTiming = { holdMs: POD_DELETE_CLAIM_MS, renewMs: POD_DELETE_CLAIM_MS / 8 };
 
 /** A filter for a delete claim still in force. */
 export const liveDeleteClaim = () => ({ $gt: new Date(Date.now() - deleteClaimTiming.holdMs) });
@@ -55,12 +58,17 @@ export const liveDeleteClaim = () => ({ $gt: new Date(Date.now() - deleteClaimTi
  * A filter for a claim with at least half its hold left. A running delete
  * checks its own claim with this, so the writes after a check run while an
  * accept still can't land, unless they outlast that half with every renewal
- * failing. A renewed claim is never older than a quarter of its hold.
+ * failing. While renewals succeed, a claim is never older than an eighth of
+ * its hold plus one renewal's time, so a few can fail in a row first.
  */
 const claimWithHeadroom = () => ({ $gt: new Date(Date.now() - deleteClaimTiming.holdMs / 2) });
 
 export interface PodDeleteClaim {
-  /** Stops renewing, then lets go of the claim, only while it's still this delete's. */
+  /**
+   * Stops renewing, then lets go of the claim, only while it's still this
+   * delete's. A stamp this delete took over goes back on, since the delete
+   * that wrote it may still be writing.
+   */
   release: () => Promise<void>;
   /** Stops renewing: the pod is gone. */
   end: () => Promise<void>;
@@ -86,11 +94,16 @@ export const claimPodForDelete = async (
   podId: unknown, match: Record<string, unknown>,
 ): Promise<PodDeleteClaim | null> => {
   let at = new Date();
-  const claim = await Pod.updateOne(
+  const before = await Pod.findOneAndUpdate(
     { _id: podId, ...match, deletingAt: { $not: liveDeleteClaim() } },
     { $set: { deletingAt: at } },
-  );
-  if (!claim?.matchedCount) return null;
+    { new: false, projection: { deletingAt: 1 } },
+  ).lean() as { deletingAt?: Date } | null;
+  if (!before) return null;
+  // A stamp past its hold, from a delete that stopped or stalled: this one
+  // puts it back if it lets go, so only the delete that wrote a stamp clears
+  // it, and only once its own cascade has stopped.
+  const tookOver = before.deletingAt instanceof Date ? before.deletingAt : null;
   // The claim is ours under its stamp, or under one a renewal wrote whose
   // answer was lost (the write failed in flight but may have landed).
   let unconfirmed: Date[] = [];
@@ -110,7 +123,12 @@ export const claimPodForDelete = async (
     inTurn(async () => {
       const next = new Date();
       try {
-        const renewed = await Pod.updateOne({ _id: podId, deletingAt: ours() }, { $set: { deletingAt: next } });
+        // Only a claim still in force: one that ran out stays out, so the
+        // cascade's next check stops it rather than a late renewal reviving it.
+        const renewed = await Pod.updateOne(
+          { _id: podId, deletingAt: { ...ours(), ...liveDeleteClaim() } },
+          { $set: { deletingAt: next } },
+        );
         if (renewed?.matchedCount) {
           at = next;
           unconfirmed = [];
@@ -132,7 +150,10 @@ export const claimPodForDelete = async (
     end,
     release: async () => {
       await end();
-      await Pod.updateOne({ _id: podId, deletingAt: ours() }, { $unset: { deletingAt: 1 } });
+      await Pod.updateOne(
+        { _id: podId, deletingAt: ours() },
+        tookOver ? { $set: { deletingAt: tookOver } } : { $unset: { deletingAt: 1 } },
+      );
     },
     whileHeld: (write) => inTurn(() => write({ deletingAt: { ...ours(), ...claimWithHeadroom() } })),
   };

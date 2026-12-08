@@ -964,13 +964,14 @@ exports.deletePod = async (req: any, res: any) => {
     // read above still holds it, and never while another delete's claim
     // holds. A handover that landed since makes the claim fail here, with
     // every row still in place; one that starts after the claim is refused
-    // while it holds, and the claim is renewed for as long as the cascade
-    // runs. The cascade's last step keeps the record of a pod that changed
+    // while the claim's stamp is on the pod, in force or not, and the stamp
+    // goes only once this delete has stopped writing (it lets go) or with the
+    // pod. The cascade's last step keeps the record of a pod that changed
     // hands anyway. An admin's delete doesn't ask who created the pod, in the
     // claim or at the end. Every delete, an admin's too, stops before its next
     // write once its claim is running out (renewals that kept failing), since
-    // an accept can move the pod then. A cascade that fails lets go, and a
-    // stop answers with what the pod is now.
+    // another delete can take it over then. A cascade that fails lets go, and
+    // a stop answers with what the pod is now.
     const sameCreator = isGlobalAdmin ? undefined : { createdBy: pod.createdBy };
     const hold = await claimPodForDelete(pod._id, sameCreator || {});
     if (!hold) {

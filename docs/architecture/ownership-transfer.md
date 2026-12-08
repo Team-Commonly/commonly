@@ -363,29 +363,47 @@ Three pod writes that depend on who the creator is meet a handover this way:
   is live. A handover that landed first makes the claim
   fail with 409 `pod_changed`, and nothing is deleted; a second delete while
   a claim is live answers 409 `pod_being_deleted` and leaves that claim as it
-  is. The delete renews its claim every 2.5 minutes while its cascade runs, so
-  a slow cascade keeps it; a claim not renewed for 10 minutes (a delete that
-  stopped) is over. While a claim is live, the accept refuses with
-  `pod_being_deleted`. Before its first write, before each pass and on its
-  last write, the cascade checks two things: the pod's creator is still the
-  one the delete checked (an admin's delete skips this), and its own claim
-  is still in force with at least half its hold left. If a check fails, the
-  delete stops before its next write and answers with what the pod is now:
-  409 `pod_changed` when it has a new creator, 200 when another delete has
-  since removed it, and otherwise 409 `pod_delete_interrupted` (its renewals
-  kept failing), which a second delete finishes. Whatever the delete had
-  already done before it stopped stays done: the pod's agent installs
-  uninstalled and their tokens revoked, its child pods unlinked, and the
-  rows its passes so far removed. A check passes only with half the hold
-  left, so an accept can't land during the writes after it unless they
-  outlast that half (five minutes) with every renewal failing. Renewals and
-  these checks take turns, so a renewal never moves the stamp between a
-  check's filter and its answer. A renewal whose answer was lost may still
-  have landed, so its stamp counts as the delete's own until the next
-  renewal is confirmed. A cascade that fails releases its claim. An accept whose move had already
-  landed (a rerun after a run stopped partway) finishes, even with a delete
-  claim on the pod, rather than cancelling. The delete route takes the same
-  rate limits as the pod's other lifecycle writes.
+  is. The delete renews its claim every 75 seconds while its cascade runs, so
+  a slow cascade keeps it. A claim not renewed for 10 minutes is from a delete
+  that stopped or stalled, and another delete can take it over.
+  - **The pod can't move while any delete's stamp is on it.** The accept
+    refuses with `pod_being_deleted` while `Pod.deletingAt` is set, in force
+    or not, and that refusal ends the handover as any refusal does. A stamp
+    goes in only two ways: with the pod, or when the delete that wrote it lets
+    go, which it does only once its cascade has stopped. A delete that takes
+    over a stalled one's stamp puts that stamp back when it lets go, since the
+    stalled one may still be writing. A delete that stopped without letting go
+    (its process ended) keeps the pod from being handed over until a delete
+    of it finishes, and so does a stamp a failed takeover put back after its
+    writer had stopped: offers of that pod can still be made, and each is
+    refused at Accept. So no write of a pod delete (`DELETE /api/pods/:id`)
+    ever lands on a pod after it changed hands. The cascades that account
+    deletion and the synthetic-account purge run don't stamp: the first
+    removes only pods no one else is in, and the second only synthetic
+    accounts' pods.
+  - **Before its first write, before each pass and on its last write, the
+    cascade checks two things:** the pod's creator is still the one the delete
+    checked (an admin's delete skips this), and its own claim is still in
+    force with at least half its hold left. A renewal renews only a claim
+    still in force, so one that ran out stays out. If a check fails, the
+    delete stops before its next write, lets go, and answers with what the
+    pod is now: 409 `pod_changed` when it has a new creator, 200 when another
+    delete has since removed it, and otherwise 409 `pod_delete_interrupted`
+    (its renewals kept failing), which a second delete finishes.
+  - **What a stopped delete had already done stays done:** the pod's agent
+    installs uninstalled and their tokens revoked, the agents' hosted-pod and
+    DM rows retired, its child pods unlinked, and the rows its passes so far
+    removed. The pod was still the deleter's when each of those landed.
+  - **Renewals and these checks take turns,** so a renewal never moves the
+    stamp between a check's filter and its answer. A renewal whose answer was
+    lost may still have landed, so its stamp counts as the delete's own until
+    the next renewal is confirmed.
+  - **An accept whose move had already landed** (a rerun after a run stopped
+    partway) finishes, even with a delete stamp on the pod, rather than
+    cancelling: the pod was already the recipient's.
+
+  The delete route takes the same rate limits as the pod's other lifecycle
+  writes.
 
 ## Account deletion
 
