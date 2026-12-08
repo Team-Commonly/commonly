@@ -478,8 +478,10 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   claim there, and is settled as that claim would have been. One that arrives after the last answer
   failed, while no webhook owes the claim, goes on like any new claim, so a
   replay's 2xx after it doesn't always settle it. A replay that starts once the last answer
-  carrying the claim has failed owes it, so its 410 acks it `no_action` and
-  its failure hands it back. One that started while an answer carrying it
+  carrying the claim has failed owes it while the claim is still unsettled,
+  with no re-offer since, so its 410 acks it `no_action` and its failure
+  hands it back. One that starts after a re-offer owes nothing, since the
+  re-offer went on as a new claim. One that started while an answer carrying it
   was still being written owes nothing: its 410 or failure records nothing,
   even if it arrives after the write failed, and the claim stays unsettled.
   The next poll that returns an unsettled claim settles it, and otherwise
