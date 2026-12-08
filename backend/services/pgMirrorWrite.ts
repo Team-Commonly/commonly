@@ -127,10 +127,19 @@ export const mirrorPodRenamed = (
  * reads the old `created_by` as a new mismatch and pages SRE. `generation` is
  * the handover run's, so the mirror keeps the latest handover's creator
  * whatever order the writes land in.
+ *
+ * `updateCreator` writes no row in two cases, and they answer differently. A
+ * pod the mirror holds under a later handover's generation is already newer
+ * than this write, so there is nothing to do: `true`. A pod the mirror doesn't
+ * have at all was not mirrored: `false`, and the nightly repair copies it.
  */
 export const mirrorPodOwnerChanged = (podId: string, createdBy: string, generation: number): Promise<boolean> => attempt(
   `owner pod=${podId}`,
-  () => pgPod().updateCreator(podId, createdBy, generation),
+  async () => {
+    const PGPod = pgPod();
+    if (await PGPod.updateCreator(podId, createdBy, generation)) return;
+    if (!(await PGPod.findById(podId))) throw new Error('the mirror has no row for this pod');
+  },
 );
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports

@@ -120,6 +120,49 @@ real('handover records on real PostgreSQL (F659)', () => {
     expect((await repo.findById(record.id)).status).toBe('pending');
   });
 
+  it('a claim that waited behind the row lock starts its lease when it claims, so a takeover doesn\'t find it stale', async () => {
+    const record = await offer(repo, 'cy');
+    const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+    const holder = await database.pool.connect();
+    let claim;
+    let committed = false;
+    let released;
+    try {
+      await holder.query('BEGIN');
+      const { rows: [{ pid: holderPid }] } = await holder.query('SELECT pg_backend_pid() AS pid');
+      await holder.query('SELECT id FROM ownership_transfers WHERE id = $1 FOR UPDATE', [record.id]);
+      claim = repo.claimAccepting(record.id);
+      // Wait until Postgres reports the claim blocked on the holder's lock.
+      let blocked = false;
+      for (let i = 0; i < 200 && !blocked; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const { rowCount } = await database.pool.query(
+          "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))",
+          [holderPid],
+        );
+        blocked = rowCount === 1;
+        // eslint-disable-next-line no-await-in-loop
+        if (!blocked) await sleep(25);
+      }
+      expect(blocked).toBe(true);
+      // The claim stays blocked a while, then the lock goes.
+      await sleep(1000);
+      released = new Date();
+      await holder.query('COMMIT');
+      committed = true;
+    } finally {
+      if (!committed) await holder.query('ROLLBACK').catch(() => undefined);
+      holder.release();
+    }
+    const claimed = await claim;
+    expect(claimed.status).toBe('accepting');
+    // Stamped after the wait, on the clock a takeover's cutoff comes from.
+    expect(claimed.updatedAt.getTime()).toBeGreaterThanOrEqual(released.getTime());
+    // A takeover whose cutoff is the moment the lock went finds the lease live.
+    expect(await repo.leaseAccepting(record.id, released)).toBeNull();
+    expect(await repo.holdsAccepting(record.id, claimed.acceptLease)).toBe(true);
+  });
+
   it('finds who declined a system offer of the target', async () => {
     const first = await offer(repo, 'cy');
     await repo.transition(first.id, ['pending'], 'declined');

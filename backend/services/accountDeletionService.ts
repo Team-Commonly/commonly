@@ -75,6 +75,36 @@ export class AccountDeletionError extends Error {
   }
 }
 
+/** F659: how long one sweep round gives the pod offers before it moves on. */
+export const podOfferBound = { ms: 30_000 };
+
+/**
+ * F659: each pod they created is offered to the earliest-joined person still
+ * in it, who must accept; a pod with nobody left waits for an admin. Only the
+ * sweep runs this, as its last step for the receipt: after the membership pull
+ * and after every required cleanup step, so an offer that stalls or fails holds
+ * none of them back, and the direct request never waits on it. An offer that
+ * fails or runs out of time is logged and never fails the deletion. A pending
+ * offer is kept and a second one for the same pod is refused, so the next round
+ * offers only the pods still without one.
+ */
+const offerTheirPods = async (userId: string): Promise<void> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const outOfTime = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('pod offers ran out of time')), podOfferBound.ms);
+    timer.unref?.();
+  });
+  try {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    await Promise.race([require('./ownershipTransferService').offerOrphanedPods(userId), outOfTime]);
+  } catch (error) {
+    console.error('[account-deletion] pod handover offer failed for user=%s; the next round tries again:',
+      userId, (error as Error)?.message);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 const revokeOwnedAccess = async (userId: string): Promise<void> => {
   disconnectUserSessionSockets(userId);
   await User.updateOne({ _id: userId }, {
@@ -98,16 +128,6 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
   for (const pod of leftPods) {
     // eslint-disable-next-line no-await-in-loop, global-require, @typescript-eslint/no-require-imports
     await require('./attentionItemService').recomputeDecisionRowsForPod(pod._id);
-  }
-  // F659: each pod they created is offered to the earliest-joined person
-  // still in it, who must accept; a pod with nobody left waits for an admin.
-  // Never fails the deletion: a pending offer is kept, so the next sweep round
-  // retries only the pods still without one.
-  try {
-    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-    await require('./ownershipTransferService').offerOrphanedPods(userId);
-  } catch (error) {
-    console.error('[account-deletion] pod handover offer failed for user=%s:', userId, (error as Error)?.message);
   }
   // Every grant they own ends, pod grants in every pod (DM rooms included: the
   // membership kept there is history, not a live share) and seat grants (F664).
@@ -379,6 +399,8 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         // This also catches a connection created after the receipt by a
         // request that was already past auth when the account was marked.
         () => removeOwnedConnections(userId),
+        // Last: nothing above waits on it (offerTheirPods).
+        () => offerTheirPods(userId),
       ];
       let failed = false;
       let soloPodsFailed = false;

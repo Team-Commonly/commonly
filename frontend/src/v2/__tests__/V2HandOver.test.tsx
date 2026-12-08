@@ -3,6 +3,7 @@ import {
   act, fireEvent, render, screen, waitFor, within,
 } from '@testing-library/react';
 import V2HandOverBody, { V2AgentHandOverRow } from '../components/V2HandOver';
+import { appDateLocale } from '../utils/appLocale';
 import i18n, { i18nReady } from '../../i18n';
 
 // F659: the owner hands an agent or a pod to someone, who becomes the owner
@@ -24,7 +25,8 @@ const CY = { id: 'u-cy', name: 'Cy', username: 'cy' };
 const EXPIRES = new Date(2026, 11, 14, 12, 0, 0);
 const PENDING = { id: 'x-1', to: { id: BEN.id, name: BEN.name }, expiresAt: EXPIRES.toISOString() };
 // The same call the component makes, so the host's locale data can't split them.
-const dayIn = (locale: string) => EXPIRES.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
+// The component's own locale rule: Chinese is zh-CN, English the host default.
+const dayIn = (language: string) => EXPIRES.toLocaleDateString(appDateLocale(language), { month: 'short', day: 'numeric' });
 const agentTarget = { kind: 'agent' as const, agentName: 'claude', instanceId: 'default', label: 'Scout' };
 const podTarget = { kind: 'pod' as const, podId: 'pod-1', label: 'Launch' };
 const refusal = (status: number, error?: string) => Object.assign(new Error('refused'), {
@@ -61,7 +63,7 @@ describe('handing an agent or a pod to someone (F659)', () => {
     await waitFor(() => expect(client.post).toHaveBeenCalledWith('/api/ownership-transfers', {
       kind: 'agent', agentName: 'claude', instanceId: 'default', toUserId: CY.id,
     }));
-    expect(await screen.findByTestId('hand-over-waiting')).toHaveTextContent(`Waiting for Ben Ito to accept. The offer expires on ${dayIn('en-US')}.`);
+    expect(await screen.findByTestId('hand-over-waiting')).toHaveTextContent(`Waiting for Ben Ito to accept. The offer expires on ${dayIn('en')}.`);
     fireEvent.click(screen.getByRole('button', { name: 'Take it back' }));
     await waitFor(() => expect(client.post).toHaveBeenCalledWith('/api/ownership-transfers/x-1/cancel'));
     expect(await screen.findByLabelText('Who gets it')).toBeInTheDocument();
@@ -149,7 +151,7 @@ describe('handing an agent or a pod to someone (F659)', () => {
     const hidden = { ...PENDING, to: null };
     client.get.mockResolvedValue({ data: { candidates: [], blocked: 'owner_not_in_every_pod', pending: hidden } });
     const { unmount } = render(<V2HandOverBody target={agentTarget} />);
-    expect(await screen.findByTestId('hand-over-waiting')).toHaveTextContent(`Waiting for someone to accept. The offer expires on ${dayIn('en-US')}.`);
+    expect(await screen.findByTestId('hand-over-waiting')).toHaveTextContent(`Waiting for someone to accept. The offer expires on ${dayIn('en')}.`);
     expect(screen.getByRole('button', { name: 'Take it back' })).toBeTruthy();
     unmount();
     await act(async () => { await i18n.changeLanguage('zh-CN'); });

@@ -816,7 +816,22 @@ exports.leavePod = async (req: any, res: any) => {
     );
     pod.updatedAt = Date.now();
 
-    await pod.save();
+    // F659: the save lands only while the pod's creator is still the one read
+    // above. A handover can make the leaver the creator in between, and this
+    // save would then drop them from their own pod.
+    pod.$where = { createdBy: pod.createdBy };
+    try {
+      await pod.save();
+    } catch (saveError: any) {
+      // Mongoose reports a save whose filter no longer matches as either name.
+      if (!['DocumentNotFoundError', 'VersionError'].includes(saveError?.name)) throw saveError;
+      const now = await Pod.findById(pod._id).select('createdBy').lean();
+      if (!now) return res.status(404).json({ msg: 'Pod not found' });
+      if (String(now.createdBy) === String(req.userId)) {
+        return res.status(409).json({ msg: 'A pod creator cannot leave their own pod.', code: 'creator_cannot_leave' });
+      }
+      return res.status(409).json({ msg: 'This pod changed while you were leaving. Try again.', code: 'pod_changed' });
+    }
     // F183: drop the PG `pod_members` mirror row too. Best-effort; never fails the leave.
     await mirrorMemberRemoved(String(pod._id), String(req.userId));
     // F660: their pod grants end with the membership. Never throws.
@@ -882,7 +897,18 @@ exports.removeMember = async (req: any, res: any) => {
     );
     pod.updatedAt = Date.now();
 
-    await pod.save();
+    // F659: only while the requester is still the creator. A handover in
+    // between can make the member the creator, or end the requester's right
+    // to remove anyone.
+    pod.$where = { createdBy: pod.createdBy };
+    try {
+      await pod.save();
+    } catch (saveError: any) {
+      // Mongoose reports a save whose filter no longer matches as either name.
+      if (!['DocumentNotFoundError', 'VersionError'].includes(saveError?.name)) throw saveError;
+      if (!(await Pod.exists({ _id: pod._id }))) return res.status(404).json({ msg: 'Pod not found' });
+      return res.status(409).json({ msg: 'This pod changed hands while removing the member. Try again.', code: 'pod_changed' });
+    }
 
     // Best-effort cleanup in PostgreSQL if available
     if (process.env.PG_HOST && PGPod) {
@@ -932,7 +958,26 @@ exports.deletePod = async (req: any, res: any) => {
       return res.status(401).json({ msg: 'Not authorized to delete this pod' });
     }
 
-    await deletePodCascade(req.params.id);
+    // F659: the delete claims the pod before anything goes, while the creator
+    // checked above still holds it. A handover that landed since makes the
+    // claim fail here, with every row still in place; one that starts after
+    // the claim is refused while it stands. A cascade that fails lets go.
+    const claimedAt = new Date();
+    const claim = await Pod.updateOne(
+      { _id: pod._id, ...(isGlobalAdmin ? {} : { createdBy: pod.createdBy }) },
+      { $set: { deletingAt: claimedAt } },
+    );
+    if (!claim?.matchedCount) {
+      if (!(await Pod.exists({ _id: pod._id }))) return res.status(404).json({ msg: 'Pod not found' });
+      return res.status(409).json({ msg: 'This pod changed hands, so it wasn\'t deleted.', code: 'pod_changed' });
+    }
+    try {
+      await deletePodCascade(req.params.id);
+    } catch (cascadeError) {
+      await Pod.updateOne({ _id: pod._id, deletingAt: claimedAt }, { $unset: { deletingAt: 1 } })
+        .catch((unsetError: Error) => console.error('[pod-delete] the delete claim stays until it runs out:', unsetError.message));
+      throw cascadeError;
+    }
 
     res.json({ msg: 'Pod deleted' });
   } catch (err: any) {

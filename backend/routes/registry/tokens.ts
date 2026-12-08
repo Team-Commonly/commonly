@@ -289,6 +289,57 @@ export const revokeEveryIdentityToken = async (agentName: string, instanceId: st
   names.forEach((name) => agentWebSocketService.disconnectIdentity(name, instanceId));
 };
 
+type IdentityTokensRead = {
+  agentUserId: unknown;
+  runtime: RuntimeTokensRead;
+  userTokenHash: string | null;
+};
+
+/**
+ * Every bearer an identity holds, as it stands now, for
+ * revokeIdentityTokensRead to end (F659). A caller that checks its right to
+ * end them after this read, and finds it still holds, ends only keys that
+ * were there while it had that right: a key made after the read (a new
+ * owner's, once a handover lands) is never among them, however long the
+ * revoke waits after the check. A user token authenticates by its digest
+ * alone, so the digest read is the one to end.
+ */
+export const readIdentityTokens = async (agentName: string, instanceId: string): Promise<IdentityTokensRead> => {
+  const resolvedType = AgentIdentityService.resolveAgentType(agentName);
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const User = require('../../models/User');
+  const username = AgentIdentityService.buildAgentUsername(resolvedType, instanceId);
+  const agentUser = await User.findOne({ username, isBot: true }).select('+apiTokenHash');
+  const hashes = new Set<string>();
+  const ledgerIds = new Map<string, unknown>();
+  for (const name of identityNames(agentName)) {
+    // eslint-disable-next-line no-await-in-loop
+    const read = await readRuntimeTokens({ agentUser, agentName: name, instanceId });
+    read.hashes.forEach((tokenHash) => hashes.add(tokenHash));
+    read.ledgerIds.forEach((id) => ledgerIds.set(String(id), id));
+  }
+  return {
+    agentUserId: agentUser?._id ?? null,
+    runtime: { hashes: [...hashes], ledgerIds: [...ledgerIds.values()] },
+    userTokenHash: typeof agentUser?.apiTokenHash === 'string' ? agentUser.apiTokenHash : null,
+  };
+};
+
+/** Ends exactly the keys readIdentityTokens saw, wherever they authenticate. */
+export const revokeIdentityTokensRead = async (read: IdentityTokensRead): Promise<void> => {
+  await revokeRuntimeTokensRead({ agentUser: null, agentName: '', instanceId: '' }, read.runtime);
+  if (read.agentUserId && read.userTokenHash) {
+    await revokeAgentUserToken(read.agentUserId, { tokenHash: read.userTokenHash });
+  }
+};
+
+/** Drops the identity's live sockets under every name; each reconnects only with a key that still works. */
+export const disconnectIdentity = (agentName: string, instanceId: string): void => {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const agentWebSocketService = require('../../services/agentWebSocketService');
+  identityNames(agentName).forEach((name) => agentWebSocketService.disconnectIdentity(name, instanceId));
+};
+
 /** A portable identity keeps its User and memory, but no bearer after its last uninstall. */
 export const revokeRuntimeTokensAfterLastUninstall = async (agentName: string, instanceId: string): Promise<void> => {
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -694,9 +745,12 @@ const issueUserTokenForInstallation = async ({
     // scopes' revision moves in the same write. An edit that read while this
     // one's hold had run out took this one's put-back value as its own; once
     // this one settles, that read is stale, and its write must not land on the
-    // scopes this one put in force.
+    // scopes this one put in force. It also names the token this edit wrote
+    // on: a revoke leaves the marker behind, so once a different token is
+    // stored the marker alone would let this edit report scopes that aren't
+    // the new token's.
     const settle = () => User.updateOne(
-      { _id: agentUser._id, 'apiTokenScopesPending.rev': revision },
+      { ...sameToken, 'apiTokenScopesPending.rev': revision },
       { $unset: { apiTokenScopesPending: 1 }, $set: { apiTokenScopesRev: randomSecret(12) } },
     );
     // The put-back takes a fresh revision, so a request that read the scopes
@@ -759,6 +813,9 @@ module.exports = {
   revokeRuntimeTokensRead,
   revokeRuntimeTokensAfterLastUninstall,
   revokeEveryIdentityToken,
+  readIdentityTokens,
+  revokeIdentityTokensRead,
+  disconnectIdentity,
   revokeAgentUserToken,
   issueRuntimeTokenForAgent,
   InProcessAgentTokenRefused,

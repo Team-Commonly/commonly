@@ -1,7 +1,9 @@
 // F659: deleting an account offers each pod the person created to the
-// earliest-joined person still in it. The sweep pulls the person from the
-// pods' members first, so the offer never goes back to them, and an offer
-// that throws never fails the deletion: the steps after it still run.
+// earliest-joined person still in it. The sweep makes the offers as its last
+// step for the receipt, after the membership pull and every required cleanup
+// step, so an offer that throws or stalls holds none of them back and never
+// fails the deletion; a stalled one is given up at its bound, and the next
+// round offers the pod.
 //
 // Pod, User, AttentionItem, AgentInstallation and AccountDeletion run on
 // memory Mongo; the handover records on an in-memory Postgres holding only
@@ -26,7 +28,9 @@ const transferRepo = require('../../repositories/ownershipTransferRepository');
 const AttentionItem = require('../../models/AttentionItem');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const ownershipTransferService = require('../../services/ownershipTransferService');
-const { sweepAccountDeletions } = require('../../services/accountDeletionService');
+const accountDeletionService = require('../../services/accountDeletionService');
+
+const { sweepAccountDeletions } = accountDeletionService;
 
 describe('account deletion hands on the pods the person created (F659)', () => {
   let seq = 0;
@@ -53,12 +57,22 @@ describe('account deletion hands on the pods the person created (F659)', () => {
 
   it('pulls the person from the pod, then offers it to the earliest-joined person still in it', async () => {
     const gone = new mongoose.Types.ObjectId();
-    const cy = await person('cy');
+    // Dan's account is older, but Cy joined the pod first: join order decides.
     const dan = await person('dan');
+    const cy = await person('cy');
     const pod = await Pod.create({ name: 'Team', type: 'chat', createdBy: gone, members: [gone, cy._id, dan._id] });
     await AccountDeletion.create({ _id: gone });
+    const membersWhenOffered = [];
+    const realOffer = ownershipTransferService.offerOrphanedPods;
+    jest.spyOn(ownershipTransferService, 'offerOrphanedPods').mockImplementation(async (userId) => {
+      membersWhenOffered.push((await Pod.findById(pod._id).lean()).members.map(String));
+      return realOffer(userId);
+    });
 
     await sweepAccountDeletions();
+
+    // The person was already out of the pod when the offer was made.
+    expect(membersWhenOffered).toEqual([[String(cy._id), String(dan._id)]]);
 
     expect((await Pod.findById(pod._id).lean()).members.map(String)).toEqual([String(cy._id), String(dan._id)]);
     const offers = await transferRecords();
@@ -69,7 +83,7 @@ describe('account deletion hands on the pods the person created (F659)', () => {
     expect(await AttentionItem.countDocuments({ recipientUserId: cy._id, 'source.type': 'ownership_transfer' })).toBe(1);
   });
 
-  it('an offer that throws doesn\'t fail the deletion, and the steps after it still run', async () => {
+  const deletionWithAnInstall = async () => {
     const gone = new mongoose.Types.ObjectId();
     const cy = await person('cy');
     const pod = await Pod.create({ name: 'Team', type: 'chat', createdBy: gone, members: [gone, cy._id] });
@@ -77,14 +91,49 @@ describe('account deletion hands on the pods the person created (F659)', () => {
       agentName: 'claude', instanceId: 'default', podId: pod._id, installedBy: gone, status: 'active', version: '1.0.0',
     });
     await AccountDeletion.create({ _id: gone });
-    const offer = jest.spyOn(ownershipTransferService, 'offerOrphanedPods').mockRejectedValueOnce(new Error('store down'));
+    return { gone, cy, pod, install };
+  };
 
+  it('an offer that throws holds back no cleanup, and the next round offers the pod', async () => {
+    const { gone, cy, pod, install } = await deletionWithAnInstall();
+    const offer = jest.spyOn(ownershipTransferService, 'offerOrphanedPods').mockRejectedValueOnce(new Error('store down'));
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    // Logged, and the deletion doesn't fail.
     await expect(sweepAccountDeletions()).resolves.toBeUndefined();
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('pod handover offer failed'), String(gone), 'store down');
 
     expect(offer).toHaveBeenCalledWith(String(gone));
     expect((await Pod.findById(pod._id).lean()).members.map(String)).toEqual([String(cy._id)]);
-    // The installs they made are paused, a step that runs after the offer.
     expect((await AgentInstallation.findById(install._id).lean()).status).toBe('paused');
     expect(await transferRecords()).toHaveLength(0);
+
+    await sweepAccountDeletions();
+    const offers = await transferRecords();
+    expect(offers).toHaveLength(1);
+    expect(String(offers[0].toUserId)).toBe(String(cy._id));
+  });
+
+  it('an offer that stalls holds back no cleanup: the round gives up at its bound and the next round offers the pod', async () => {
+    const { gone, cy, pod, install } = await deletionWithAnInstall();
+    const bound = accountDeletionService.podOfferBound.ms;
+    accountDeletionService.podOfferBound.ms = 50;
+    // Never settles, as a write stuck behind a lock.
+    const offer = jest.spyOn(ownershipTransferService, 'offerOrphanedPods').mockReturnValueOnce(new Promise(() => {}));
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(sweepAccountDeletions()).resolves.toBeUndefined();
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining('pod handover offer failed'), String(gone), 'pod offers ran out of time');
+    } finally {
+      accountDeletionService.podOfferBound.ms = bound;
+    }
+
+    expect(offer).toHaveBeenCalledWith(String(gone));
+    expect((await Pod.findById(pod._id).lean()).members.map(String)).toEqual([String(cy._id)]);
+    expect((await AgentInstallation.findById(install._id).lean()).status).toBe('paused');
+    expect(await transferRecords()).toHaveLength(0);
+
+    await sweepAccountDeletions();
+    expect(await transferRecords()).toHaveLength(1);
   });
 });

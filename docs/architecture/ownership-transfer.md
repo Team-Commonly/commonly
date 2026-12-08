@@ -145,10 +145,16 @@ left the pod is refused with `not_member`.
    finishes, cancels or lets go of the record. Each claim, and each takeover
    of a stalled one, also takes a generation from one Postgres sequence
    (`accept_generation`). Before its checks the run stamps that generation on
-   the agent (`User.ownershipFence`, hidden), only ever raising it, and every
-   later step and the move itself require the stamp to still be its own. So a
-   run that stalls is stopped by the next one's stamp, even when it stalls
-   between its last check and its write. If it has also lost the record, it
+   the agent (`User.ownershipFence`, hidden), only ever raising it. The move
+   itself and the binding release are compare-and-sets on that stamp, and
+   every other step checks it before it writes. So a run that stalls before
+   the move is stopped by the next one's stamp, even when it stalls between
+   its last check and the write; for the other steps the check narrows the
+   race (see "Not covered in v1"). The run reads the agent's owner, rows
+   and pods only after its stamp lands: a run it took over has then either
+   moved the agent already, and this one finishes the handover, or moves
+   nothing. (A run that read first could refuse on the old owner, and cancel,
+   after the earlier run had moved the agent.) If it has also lost the record, it
    answers with what the record says now, as in step 7; otherwise it lets go
    and answers `409 agent_busy`, and the next Accept or the hourly job carries
    the handover on.
@@ -170,7 +176,12 @@ left the pod is refused with `not_member`.
      owner until step 5; step 6 covers those. An agent that ran on the old
      owner's computer is offline until the new owner connects it from theirs.
      A native or hosted agent keeps running in-process.
-   - Every runtime credential for the identity is revoked.
+   - The identity's keys are read (every runtime credential and the agent's
+     user token), the run checks again that it holds the record and the agent
+     is still the old owner's, and exactly the keys it read are revoked. A key
+     made after the read is never among them, however long the revoke waits
+     after the check. Its live connections drop only while the agent is still
+     the old owner's and this run's.
    - The old owner's connector grants to it end (`RoomGrant` reason
      `ownership_transferred`).
    - The runtime endpoint and keys on every non-DM row are cleared:
@@ -297,6 +308,21 @@ earlier handover can't put back a creator a later handover wrote. The old owner
 stays a member and can leave. A pod already the recipient's (a rerun) only
 mirrors.
 
+Three pod writes that depend on who the creator is meet a handover this way:
+
+- **Leaving and removing a member.** Each saves only while the creator is still
+  the one it checked, so an accept that lands between the check and the save
+  makes it answer 409 (`creator_cannot_leave` or `pod_changed`), and the new
+  creator stays in their pod. A leave that saves first makes the accept refuse
+  with `recipient_not_eligible`.
+- **Deleting the pod.** The delete claims the pod (`Pod.deletingAt`) before
+  anything goes, with a compare-and-set on the creator it checked (an admin's
+  delete skips that part). A handover that landed first makes the claim fail
+  with 409 `pod_changed`, and nothing is deleted. While a claim under 10
+  minutes old stands, the accept refuses with `pod_being_deleted`. A cascade
+  that fails releases its claim, and one that stopped is outlived by the
+  10 minutes.
+
 ## Account deletion
 
 When a person deletes their account, each pod they created (not a DM or an
@@ -307,9 +333,14 @@ is passed over, so the next round offers it to the next person; a failed offer
 (`offer_failed`) is not a decline, and that person is offered it again. A pod
 with nobody left to offer it to waits for an instance admin. Running it again
 leaves an open offer alone.
-The sweep pulls the person from the pods' members first, and an offer that
-fails never fails the deletion: that pod's record ends (or is never written),
-the other pods are still offered, and the next round offers it again.
+The account-deletion sweep makes the offers, within a minute of the
+deletion, as its last step for that person: after it has pulled them from the
+pods' members and finished every required cleanup step, so a slow or failing
+offer holds none of those back, and the deletion request itself never waits on
+it. A round gives the offers 30 seconds. An offer that fails or runs out of
+time is logged and never fails the deletion: that pod's record ends (or is
+never written), the other pods are still offered, and the next round offers it
+again.
 
 An instance admin can also retire an agent whose owner is gone
 (`POST /api/ownership-transfers/retire-agent`): the computer binding is
@@ -322,13 +353,19 @@ credentials.
 A retirement and an accept of the same agent never interleave. The retirement
 takes a generation from the accepts' sequence and, in one compare-and-set on
 the owner it read, stamps it on the agent with a hold (`User.retiringUntil`,
-hidden) of the accept lease's 2 minutes. A retirement that finds an accept
-under way is refused, with `accept_in_progress` while the owner is unchanged
-and `owner_changed` once it has moved. An accept that starts while the hold
-stands doesn't stamp the agent: it lets go of the record and answers `409
-agent_busy`, and carries on once the retirement is done. The retirement checks
-that its hold still stands before it revokes any credential
-(`retire_interrupted` otherwise), and lifts the hold when it ends.
+hidden) of the accept lease's 2 minutes. Its generation is above every accept
+run already under way, so it usually wins: such a run finds the stamp at its
+next look, lets go of the record and answers `409 agent_busy`. Only an accept
+run that took its generation after the retirement did refuses it, with
+`accept_in_progress` while the owner is unchanged and `owner_changed` once it
+has moved. An accept that starts while the hold stands doesn't stamp the
+agent either: it lets go and answers `agent_busy`, and carries on once the
+retirement is done. The retirement checks
+that its hold still stands after it reads the agent's keys and before it
+revokes them (`retire_interrupted` otherwise), then revokes exactly the keys it
+read: a retirement that stalls past its hold never ends a key a new owner made
+after the read. It drops the agent's live connections only while the agent is
+still its own, and lifts the hold when it ends.
 
 ## Not covered in v1
 
@@ -344,8 +381,9 @@ that its hold still stands before it revokes any credential
   recipient to accept; Take it back explains.
 - The checks before each step and each key write narrow a race to the time
   between a check and its write; they don't close it. A run that stalls longer
-  than its lease inside step 3 can still revoke a credential the new owner made
-  in between. A rotation whose last look passed just before the whole
+  than its lease inside step 3 can still clear an endpoint on a pod row, or end
+  a DM, that the new owner set up in between. Its key revoke can't: it ends
+  only the keys it read before its last check. A rotation whose last look passed just before the whole
   handover ran ends only the keys it read before that look, which were the old
   owner's. Its issue decides from the agent row its revoke loaded again. When
   the new owner's key was stored by then, it mints nothing and answers

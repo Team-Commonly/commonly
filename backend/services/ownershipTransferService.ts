@@ -75,6 +75,8 @@ const Pod = require('../models/Pod');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AuditLog = require('../models/AuditLog');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const AccountDeletion = require('../models/AccountDeletion');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { AgentInstallation } = require('../models/AgentRegistry');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AgentIdentityService = require('./agentIdentityService');
@@ -93,6 +95,8 @@ const RELEASED_BINDING = {
 
 /** How long an accepting run holds its record before another may carry it on. */
 export const ACCEPT_LEASE_MS = 2 * 60 * 1000;
+/** How long a pod delete's claim holds the pod against a handover. */
+const POD_DELETE_CLAIM_MS = 10 * 60 * 1000;
 /** How long an admin's retirement holds the agent against a handover. */
 const RETIRE_HOLD_MS = ACCEPT_LEASE_MS;
 
@@ -157,11 +161,18 @@ const nameOf = (user: { displayName?: string; username?: string } | null | undef
   String(user?.displayName?.trim() || user?.username || '')
 );
 
-/** No account, or one with a deletion request. */
+/**
+ * No account, or one whose deletion can no longer be taken back. The request
+ * marker alone isn't enough: it goes on before billing is settled, and a
+ * billing failure takes it off again with the account intact. The cleanup
+ * receipt is written only once that step has passed.
+ */
 const personGone = async (userId: unknown): Promise<boolean> => {
   if (!validId(userId)) return true;
   const user = await User.findById(userId).select('_id accountDeletionRequestedAt').lean();
-  return !user || Boolean(user.accountDeletionRequestedAt);
+  if (!user) return true;
+  if (!user.accountDeletionRequestedAt) return false;
+  return Boolean(await AccountDeletion.exists({ _id: user._id }));
 };
 
 const isAdmin = async (userId: unknown): Promise<boolean> => {
@@ -694,16 +705,23 @@ const endLateKeys = async (transfer: Transfer, botId: unknown, from: string): Pr
  * that end the last owner's access are skipped (they ran before the move).
  */
 const acceptAgent = async (transfer: Transfer) => {
-  const { bot, rows, podRows, ownerId } = await agentContext(String(transfer.agentName), String(transfer.instanceId));
   const from = String(transfer.fromUserId);
   const to = String(transfer.toUserId);
-  // This run's fence goes on the agent before anything is read for a decision:
-  // a later run that refuses (and cancels) has stamped first, so this run's
-  // move can't land after it. Refused while a retirement holds the agent.
+  // This run's fence goes on the agent before anything is read for a decision.
+  // The first read only finds the agent; its owner, rows and pods are read
+  // again once the stamp has landed. A run this one took over either moved the
+  // agent before the stamp, and this run sees it moved and finishes the
+  // handover, or tries after it and moves nothing. A run that read first could
+  // refuse on the old owner, and cancel, after the earlier run had moved it.
+  // Refused while a retirement holds the agent.
   const generation = transfer.acceptGeneration;
-  if (generation === null || !(await stampFence(User, bot._id, generation, { retiringUntil: { $not: { $gt: new Date() } } }))) {
+  const { bot: found } = await agentContext(String(transfer.agentName), String(transfer.instanceId));
+  if (generation === null || !(await stampFence(User, found._id, generation, { retiringUntil: { $not: { $gt: new Date() } } }))) {
     return fenceLost(transfer);
   }
+  const {
+    name, instance, bot, rows, podRows, ownerId,
+  } = await agentContext(String(transfer.agentName), String(transfer.instanceId));
   const ours = { _id: bot._id, ownershipFence: generation };
   const resumed = Boolean(bot.botMetadata?.ownerUserId) && sameId(bot.botMetadata?.ownerUserId, to);
   let moved = resumed;
@@ -755,7 +773,16 @@ const acceptAgent = async (transfer: Transfer) => {
       ['bindingReleased', async () => (await User.updateOne(lastOwners, { $set: RELEASED_BINDING })).matchedCount > 0],
       ['keysRevoked', async () => {
         // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-        await require('../routes/registry/tokens').revokeEveryIdentityToken(String(transfer.agentName), String(transfer.instanceId));
+        const tokens = require('../routes/registry/tokens');
+        // Read, then checked, then ended: the keys ended are the ones there
+        // while the agent was still the last owner's and this run's, so a run
+        // that stalls after the check never ends a key the recipient made
+        // once another run moved the agent. Keys the last owner makes after
+        // the read end with the late keys below.
+        const read = await tokens.readIdentityTokens(name, instance);
+        if (!(await stillTheirs())) return false;
+        await tokens.revokeIdentityTokensRead(read);
+        if (await User.exists(lastOwners)) tokens.disconnectIdentity(name, instance);
         return true;
       }],
       // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
@@ -800,10 +827,17 @@ const acceptAgent = async (transfer: Transfer) => {
   // still installed name the recipient: their pod rows, and the DMs that carry
   // on (the ones the recipient is in; the rest ended above). Compare-and-set on
   // who installed each row, so a late run never hands back a row that changed
-  // since it read them.
+  // since it read them. Each row rewritten carries this run's generation, and
+  // the rewrite matches only rows no later run has stamped: after a later
+  // handover takes the agent back to the last owner, a run that stalled here
+  // can't hand those rows to this recipient again.
   const ownRows = rows.filter((row) => sameId(row.installedBy, from)).map((row) => row._id);
   const rewritten = ownRows.length ? (await AgentInstallation.updateMany(
-    { _id: { $in: ownRows }, installedBy: from, status: { $ne: 'uninstalled' } }, { $set: { installedBy: to } },
+    {
+      _id: { $in: ownRows }, installedBy: from, status: { $ne: 'uninstalled' },
+      ownershipFence: { $not: { $gt: generation } },
+    },
+    { $set: { installedBy: to, ownershipFence: generation } },
   )).modifiedCount : 0;
   // The late keys end only while this run still holds the record: a run that
   // outlived its lease would otherwise end a user token the recipient made
@@ -821,11 +855,9 @@ const acceptAgent = async (transfer: Transfer) => {
  * owner into the last owner's channel. The next one is made fresh; the old one
  * stays with its people as history.
  */
-/** Takes the agent out of these pods, in Mongo (what runtime auth reads) and,
- * best effort, the Postgres mirror. */
-const leavePods = async (agentUserId: unknown, podIds: unknown[]): Promise<number> => {
-  if (!podIds.length) return 0;
-  const left = await Pod.updateMany({ _id: { $in: podIds } }, { $pull: { members: agentUserId } });
+/** Best effort: the Postgres mirror drops the agent from these pods. */
+const mirrorLeave = async (agentUserId: unknown, podIds: unknown[]): Promise<void> => {
+  if (!podIds.length) return;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
     const PGPod = require('../models/pg/Pod');
@@ -835,6 +867,14 @@ const leavePods = async (agentUserId: unknown, podIds: unknown[]): Promise<numbe
   } catch (error) {
     console.error('[ownership] the Postgres mirror kept the agent in a pod it left:', (error as Error).message);
   }
+};
+
+/** Takes the agent out of these pods, in Mongo (what runtime auth reads) and,
+ * best effort, the Postgres mirror. */
+const leavePods = async (agentUserId: unknown, podIds: unknown[]): Promise<number> => {
+  if (!podIds.length) return 0;
+  const left = await Pod.updateMany({ _id: { $in: podIds } }, { $pull: { members: agentUserId } });
+  await mirrorLeave(agentUserId, podIds);
   return left.modifiedCount;
 };
 
@@ -880,13 +920,26 @@ const endLastOwnersDms = async (agentUserId: unknown, dmRows: AgentRow[], to: st
     { _id: { $in: ended.map((row) => row._id) } }, { $set: { status: 'uninstalled' }, $unset: OWNER_RUNTIME_SECRETS },
   )).modifiedCount : 0;
   const left = pods.filter((pod) => !keeps(pod));
+  const leftIds = left.map((pod) => pod._id);
+  // The mirror goes first: once Mongo drops the agent, a run that carries on
+  // after a failure no longer finds these pods by membership.
+  await mirrorLeave(agentUserId, leftIds);
+  // A room closes in the same write that takes the agent out. A person's
+  // message between two writes would open a closed room again while the agent
+  // was still in it (a room reopens on a write only while it has two members).
   const rooms = left.filter((pod) => pod.type === 'agent-room').map((pod) => pod._id);
-  if (rooms.length) await Pod.updateMany({ _id: { $in: rooms }, closedAt: { $in: [null] } }, { $set: { closedAt: new Date() } });
+  const roomsLeft = rooms.length ? (await Pod.updateMany(
+    { _id: { $in: rooms }, closedAt: { $in: [null] } },
+    { $set: { closedAt: new Date() }, $pull: { members: agentUserId } },
+  )).modifiedCount : 0;
   // An agent pair is found by its key, not its members: drop the key so the
   // pair's next DM is a fresh pod.
   const pairs = left.filter((pod) => pod.type === 'agent-dm').map((pod) => pod._id);
   if (pairs.length) await Pod.updateMany({ _id: { $in: pairs } }, { $unset: { agentDmPairKey: 1 } });
-  const dmsLeft = await leavePods(agentUserId, left.map((pod) => pod._id));
+  // The rest, and any room that was closed already.
+  const dmsLeft = roomsLeft + (leftIds.length ? (await Pod.updateMany(
+    { _id: { $in: leftIds }, members: agentUserId }, { $pull: { members: agentUserId } },
+  )).modifiedCount : 0);
   return { dmsKept: kept.length, dmsEnded, dmsLeft };
 };
 
@@ -902,13 +955,21 @@ const acceptPod = async (transfer: Transfer) => {
     if (!(await Pod.exists({ _id: transfer.podId }))) return fail(404, 'pod_not_found', 'Pod not found');
     return fenceLost(transfer);
   }
+  // Never while a delete holds the pod: its cascade would empty the
+  // recipient's pod. A claim older than POD_DELETE_CLAIM_MS is from a delete
+  // that stopped, and no longer holds it.
+  const deleteClaimed = { $gt: new Date(Date.now() - POD_DELETE_CLAIM_MS) };
   const moved = await Pod.updateOne(
-    { _id: transfer.podId, createdBy: from, members: to, ownershipFence: generation },
+    {
+      _id: transfer.podId, createdBy: from, members: to, ownershipFence: generation,
+      deletingAt: { $not: deleteClaimed },
+    },
     { $set: { createdBy: to } },
   );
   if (!moved.modifiedCount) {
-    const pod = await Pod.findById(transfer.podId).select('_id createdBy members').lean();
+    const pod = await Pod.findById(transfer.podId).select('_id createdBy members +deletingAt').lean();
     if (!pod) return fail(404, 'pod_not_found', 'Pod not found');
+    if (pod.deletingAt && pod.deletingAt > deleteClaimed.$gt) return fail(409, 'pod_being_deleted', 'This pod is being deleted');
     if (!(await Pod.exists({ _id: transfer.podId, ownershipFence: generation }))) return fenceLost(transfer);
     if (!sameId(pod.createdBy, to)) {
       if (!isListedPodMember(pod, to)) return fail(409, 'recipient_not_eligible', 'You\'re no longer a member of this pod');
@@ -1088,6 +1149,27 @@ const finishUnshownOffers = async (now: Date): Promise<void> => {
       // eslint-disable-next-line no-await-in-loop
       await writeOffer(transfer);
     } catch (error) {
+      // An offer whose row an earlier pass wrote (only its stamp failed) was
+      // delivered: it stays open, and is stamped now. It ends only once its row
+      // is confirmed absent; a look that fails leaves it for the next pass.
+      let shown: boolean;
+      try {
+        // eslint-disable-next-line no-await-in-loop, @typescript-eslint/no-require-imports, global-require
+        shown = Boolean(await require('../models/AttentionItem').exists({
+          recipientUserId: transfer.toUserId, 'source.type': 'ownership_transfer', 'source.id': String(transfer.id),
+        }));
+      } catch (lookError) {
+        console.error('[ownership] offer=%s: no row written and none found; the next pass tries again:',
+          transfer.id, (lookError as Error).message);
+        // eslint-disable-next-line no-continue
+        continue;
+      }
+      if (shown) {
+        // eslint-disable-next-line no-await-in-loop
+        await stampShown(transfer);
+        // eslint-disable-next-line no-continue
+        continue;
+      }
       console.error('[ownership] offer=%s still has no row; ending it:', transfer.id, (error as Error).message);
       try {
         // eslint-disable-next-line no-await-in-loop
@@ -1268,13 +1350,21 @@ export const retireOrphanedAgent = async (input: { actorId: string; agentName: s
   const ours = { _id: bot._id, ownershipFence: generation };
   try {
     await User.updateOne(ours, { $set: RELEASED_BINDING });
-    // The keys end only while the hold still stands: past it, a handover may
-    // have moved the agent, and its new owner's keys would end too.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    const tokens = require('../routes/registry/tokens');
+    // The keys are read, then the hold is checked, then exactly those keys
+    // end. Past the hold, a handover may move the agent and its new owner may
+    // make keys; a hold that still stands after the read means no handover
+    // had stamped by then, so every key read is the last owner's. However
+    // long the revoke then waits, a key made after the read is never ended.
+    const read = await tokens.readIdentityTokens(name, instance);
     if (!(await User.exists({ ...ours, retiringUntil: { $gt: new Date() } }))) {
       return fail(409, 'retire_interrupted', 'Retiring this agent took too long, so its keys were left alone. Try again.');
     }
-    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-    await require('../routes/registry/tokens').revokeEveryIdentityToken(name, instance);
+    await tokens.revokeIdentityTokensRead(read);
+    // Its sockets drop only while it is still this retirement's: a new owner's
+    // connection is left alone.
+    if (await User.exists(ours)) tokens.disconnectIdentity(name, instance);
   } finally {
     await User.updateOne(ours, { $unset: { retiringUntil: 1 } }, { timestamps: false }).catch((error: Error) => {
       console.error('[ownership] ending the retirement hold failed; it runs out on its own:', error.message);

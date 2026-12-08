@@ -566,6 +566,9 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       // A save that fails partway puts back every row this request had
       // already resumed before the error goes on: those rows skipped the late
       // installer check below, and a retry sees them paused and asks again.
+      // Only the rows this request saved: a row it never reached may have
+      // been resumed since by another request, and that resume stands.
+      const savedIds = new Set<string>();
       try {
         for (const targetInstallation of installationsToUpdate) {
           const statusBefore = targetInstallation.status;
@@ -574,14 +577,38 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
           if (effectiveDisplayName) targetInstallation.displayName = effectiveDisplayName;
           // eslint-disable-next-line no-await-in-loop
           await targetInstallation.save();
+          savedIds.add(String(targetInstallation._id));
         }
       } catch (saveError) {
-        await pauseAgain(rowsResuming).catch((pauseError: Error) => {
+        const resumedHere = rowsResuming.filter(({ previous }: any) => savedIds.has(String(previous._id)));
+        await pauseAgain(resumedHere).catch((pauseError: Error) => {
           console.error('[agent-config] putting resumed rows back after a failed save failed:', pauseError.message);
         });
         throw saveError;
       }
-      if (rowsToRestore.length && await holdsToken()) {
+      // When the token question can't be answered once saved, the rows that
+      // entered in process go back as they were, and every row this request
+      // resumed goes back to how it stood, before the error goes on: the row
+      // wasn't shown to be allowed in process, and the late installer check
+      // below never ran.
+      let heldAfterSave = false;
+      if (rowsToRestore.length) {
+        try {
+          heldAfterSave = await holdsToken();
+        } catch (lookupError) {
+          // Both run whatever the other does, and the lookup's error is the one that goes on.
+          await Promise.allSettled([
+            Promise.all(rowsToRestore.map(({ key, previous }: any) => takeBackInstallation(key, previous))),
+            pauseAgain(rowsResuming),
+          ]).then((settled) => settled.forEach((result) => {
+            if (result.status === 'rejected') {
+              console.error('[agent-config] putting rows back after the token check failed failed:', (result.reason as Error)?.message);
+            }
+          }));
+          throw lookupError;
+        }
+      }
+      if (heldAfterSave) {
         await Promise.all(rowsToRestore.map(({ key, previous }: any) => takeBackInstallation(key, previous)));
         return refuseTokenHeld();
       }

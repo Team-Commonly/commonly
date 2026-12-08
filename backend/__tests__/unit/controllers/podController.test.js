@@ -239,6 +239,7 @@ describe('podController', () => {
 
   it('deletePod allows global admin to delete pod they did not create', async () => {
     Pod.findById.mockResolvedValue({ createdBy: 'creator' });
+    Pod.updateOne.mockResolvedValue({ matchedCount: 1 });
     Pod.deleteOne.mockResolvedValue({ deletedCount: 1 });
     Message.deleteMany.mockResolvedValue({ deletedCount: 2 });
     Post.deleteMany.mockResolvedValue({ deletedCount: 0 });
@@ -257,6 +258,9 @@ describe('podController', () => {
 
     await podController.deletePod(req, res);
 
+    // An admin's claim doesn't ask who created the pod.
+    expect(Pod.updateOne.mock.calls[0][0]).not.toHaveProperty('createdBy');
+    expect(Pod.updateOne.mock.calls[0][1]).toEqual({ $set: { deletingAt: expect.any(Date) } });
     expect(Message.deleteMany).toHaveBeenCalledWith({ podId: 'p1' });
     expect(Pod.deleteOne).toHaveBeenCalledWith({ _id: 'p1' });
     expect(res.json).toHaveBeenCalledWith({ msg: 'Pod deleted' });

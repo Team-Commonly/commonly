@@ -168,6 +168,36 @@ real('Postgres migrations: real DDL, rollback and competing boots', () => {
     });
   });
 
+  it('upgrades a populated pre-0037 database: its pods and owners stay, and old pods get no handover generation', async () => {
+    // The files the runner reads, in its order: everything before 0037, then 0037.
+    const shipped = path.join(__dirname, '../../config/migrations');
+    const all = fs.readdirSync(shipped).filter((name) => name.endsWith('.sql')).sort();
+    const transfers = all.find((name) => name.startsWith('0037_'));
+    const before = all.slice(0, all.indexOf(transfers));
+    before.forEach((name) => fs.copyFileSync(path.join(shipped, name), path.join(directory, name)));
+    expect(await runPgMigrations(pool, directory)).toEqual(before);
+    expect(await columnsOf(pool, 'pods')).not.toContain('owner_generation');
+    await pool.query(`
+      INSERT INTO users (_id, username) VALUES ('owner', 'ana');
+      INSERT INTO pods (id, name, type, created_by) VALUES ('pod-old', 'Team', 'chat', 'owner');
+      INSERT INTO pod_members (pod_id, user_id) VALUES ('pod-old', 'owner');
+    `);
+    const pod = (await pool.query("SELECT * FROM pods WHERE id = 'pod-old'")).rows[0];
+    const owner = (await pool.query("SELECT * FROM users WHERE _id = 'owner'")).rows[0];
+    fs.copyFileSync(path.join(shipped, transfers), path.join(directory, transfers));
+    expect(await runPgMigrations(pool, directory)).toEqual([transfers]);
+    expect((await pool.query("SELECT * FROM pods WHERE id = 'pod-old'")).rows).toEqual([{ ...pod, owner_generation: null }]);
+    expect((await pool.query("SELECT * FROM users WHERE _id = 'owner'")).rows).toEqual([owner]);
+    expect((await pool.query("SELECT user_id FROM pod_members WHERE pod_id = 'pod-old'")).rows).toEqual([{ user_id: 'owner' }]);
+    expect((await pool.query('SELECT count(*)::int AS n FROM ownership_transfers')).rows).toEqual([{ n: 0 }]);
+    // The first handover's write lands on the old pod: a null generation is below every handover's.
+    const { rows: [{ g }] } = await pool.query("SELECT nextval('ownership_accept_generations') AS g");
+    const moved = await pool.query(`UPDATE pods SET created_by = 'next', owner_generation = $1
+      WHERE id = 'pod-old' AND (owner_generation IS NULL OR owner_generation <= $1) RETURNING created_by`, [g]);
+    expect(moved.rows).toEqual([{ created_by: 'next' }]);
+    expect(await runPgMigrations(pool, directory)).toEqual([]);
+  });
+
   it('rolls back both DDL and completion on failure, then retries only the failed migration', async () => {
     write('0001_first.sql', 'CREATE TABLE example (id INTEGER PRIMARY KEY); INSERT INTO example VALUES (7);');
     write('0002_upgrade.sql', 'ALTER TABLE example ADD COLUMN label TEXT; INSERT INTO missing_table VALUES (1);');

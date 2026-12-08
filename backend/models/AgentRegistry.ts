@@ -225,6 +225,12 @@ export interface IAgentInstallationRegistry extends Document {
   retiredWithAgentAt?: Date;
   lastFoundWorkAt?: Date | null;
   installedBy: Types.ObjectId;
+  /**
+   * F659: the generation of the last handover run that rewrote installedBy.
+   * A rewrite matches only while no later run has stamped the row, so a run
+   * that stalled can't hand a row back after a later handover moved it.
+   */
+  ownershipFence?: number;
   skillLoad?: { at: Date; mounted: string[]; conflicted: string[]; status?: 'available' | 'unavailable' };
   /** The last push-webhook delivery outcome, for the URL hashed in urlHash; see agentStateService. */
   webhookDelivery?: {
@@ -295,6 +301,7 @@ const AgentInstallationSchema = new Schema<IAgentInstallationRegistry>(
     // CAS throttle for the kernel's unclaimed-work nudge, per seat and pod.
     lastFoundWorkAt: { type: Date, default: null },
     installedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    ownershipFence: { type: Number },
     skillLoad: {
       type: new Schema({ at: Date, mounted: [String], conflicted: [String], status: { type: String, enum: ['available', 'unavailable'] } }, { _id: false }),
       default: undefined,

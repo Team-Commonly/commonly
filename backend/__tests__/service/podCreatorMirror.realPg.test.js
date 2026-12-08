@@ -20,6 +20,7 @@ const LATER_OWNER = 'bbbbbbbbbbbbbbbbbbbbbb03';
 real('a pod\'s new creator on real PostgreSQL (F659)', () => {
   let database;
   let PGPod;
+  let mirror;
   const addPod = (id) => database.pool.query(
     "INSERT INTO pods (id, name, type, created_by) VALUES ($1, 'Team', 'chat', $2)",
     [id, OLD_OWNER],
@@ -30,10 +31,13 @@ real('a pod\'s new creator on real PostgreSQL (F659)', () => {
     database = await createRealPgSchema();
     mockDbPg.pool = database.pool;
     await runPgMigrations(database.pool);
-    jest.isolateModules(() => {
-      // eslint-disable-next-line global-require -- loaded after the pool holder is filled
-      PGPod = require('../../models/pg/Pod');
-    });
+    // A fresh registry each time, not an isolated one: the mirror write loads
+    // the PG model lazily, at call time, and must get this test's pool.
+    jest.resetModules();
+    // eslint-disable-next-line global-require -- loaded after the pool holder is filled
+    PGPod = require('../../models/pg/Pod');
+    // eslint-disable-next-line global-require -- same: reads the filled pool holder
+    mirror = require('../../services/pgMirrorWrite');
   });
   afterEach(async () => {
     if (database) await database.close();
@@ -62,5 +66,27 @@ real('a pod\'s new creator on real PostgreSQL (F659)', () => {
     expect(await PGPod.updateCreator(POD, LATER_OWNER, 8)).toMatchObject({ created_by: LATER_OWNER });
     expect(await PGPod.updateCreator(POD, OLD_OWNER, 9)).toMatchObject({ created_by: OLD_OWNER });
     expect(await creatorOf(POD)).toBe(OLD_OWNER);
+  });
+
+  describe('the mirror write a handover makes', () => {
+    let warn;
+    beforeEach(() => { warn = jest.spyOn(console, 'warn').mockImplementation(() => {}); });
+    afterEach(() => warn.mockRestore());
+
+    it('reports a pod the mirror doesn\'t have as not mirrored, and writes no row', async () => {
+      expect(await mirror.mirrorPodOwnerChanged(POD, NEW_OWNER, 1)).toBe(false);
+      expect((await database.pool.query('SELECT 1 FROM pods WHERE id = $1', [POD])).rowCount).toBe(0);
+      expect(warn).toHaveBeenCalledWith(expect.any(String), `owner pod=${POD}`, expect.stringMatching(/no row/));
+    });
+
+    it('reports a write a later handover superseded as mirrored, and keeps the later creator', async () => {
+      await addPod(POD);
+      expect(await mirror.mirrorPodOwnerChanged(POD, LATER_OWNER, 8)).toBe(true);
+      expect(await mirror.mirrorPodOwnerChanged(POD, NEW_OWNER, 5)).toBe(true);
+      expect(await creatorOf(POD)).toBe(LATER_OWNER);
+      expect((await database.pool.query('SELECT owner_generation FROM pods WHERE id = $1', [POD])).rows[0].owner_generation)
+        .toBe('8');
+      expect(warn).not.toHaveBeenCalled();
+    });
   });
 });

@@ -193,19 +193,27 @@ const newLease = (): string => randomBytes(12).toString('hex');
  * database's own clock (`clock_timestamp()`), never the time the app read. A
  * claim that waited, whether before its query reached the database or behind
  * another transaction's lock on the row (one that changed nothing, so Postgres
- * re-checks nothing), can't claim an offer that ended while it waited. `now`
- * only stamps `updated_at`. The record's `acceptLease` names the run.
+ * re-checks nothing), can't claim an offer that ended while it waited. The
+ * record's `acceptLease` names the run.
+ *
+ * `updated_at` is the lease's start, and a takeover (`leaseAccepting`) compares
+ * it with a cutoff the app works out from its own clock. So the stamp is read
+ * from the same clock, once the row is locked: a claim that waited for a
+ * connection or behind the lock is stamped with when it claimed, not when it
+ * was called, and its lease isn't stale before it has run its full length.
+ * `now` overrides the stamp, so a test can backdate a claim.
  */
-export const claimAccepting = async (id: string, now: Date = new Date()): Promise<OwnershipTransferRecord | null> => {
+export const claimAccepting = async (id: string, now?: Date): Promise<OwnershipTransferRecord | null> => {
   const client = await requirePool().connect();
   try {
     await client.query('BEGIN');
     await client.query('SELECT id FROM ownership_transfers WHERE id = $1 FOR UPDATE', [id]);
+    const stamp = now ?? new Date();
     const { rows } = await client.query(
       `UPDATE ownership_transfers SET status = 'accepting', updated_at = $2, accept_lease = $3,
          accept_generation = nextval('ownership_accept_generations'), accept_attempted_at = $2
        WHERE id = $1 AND status = 'pending' AND expires_at > clock_timestamp() RETURNING *`,
-      [id, now, newLease()],
+      [id, stamp, newLease()],
     );
     await client.query('COMMIT');
     return rows[0] ? toRecord(rows[0]) : null;

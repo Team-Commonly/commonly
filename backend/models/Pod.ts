@@ -104,6 +104,9 @@ export interface IPod extends Document {
   // F659: the generation of the last handover run that took this pod. Raised
   // only; a handover moves the creator only while it is that run's own.
   ownershipFence?: number;
+  // F659: set by a pod delete before its cascade starts, while the creator it
+  // checked still holds the pod. A handover refuses while it is fresh.
+  deletingAt?: Date;
   messages: Types.ObjectId[];
   announcements: Types.ObjectId[];
   externalLinks: Types.ObjectId[];
@@ -200,6 +203,7 @@ const PodSchema = new Schema<IPod>(
     agentDmPairKey: { type: String, trim: true },
     closedAt: { type: Date, default: undefined },
     ownershipFence: { type: Number, select: false, default: undefined },
+    deletingAt: { type: Date, select: false, default: undefined },
     messages: [{ type: Schema.Types.ObjectId, ref: 'Message' }],
     announcements: [{ type: Schema.Types.ObjectId, ref: 'Announcement' }],
     externalLinks: [{ type: Schema.Types.ObjectId, ref: 'ExternalLink' }],

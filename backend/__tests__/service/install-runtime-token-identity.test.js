@@ -1169,6 +1169,30 @@ describe('installing an in-process runtime on an identity that holds a token', (
       const row = await AgentInstallation.findOne({ agentName: 'undone-seat' }).lean();
       expect(row.config.runtime.runtimeType).toBe('webhook');
     });
+
+    it('puts a resumed row back to its stored status when the check after the save can\'t be read', async () => {
+      await inProcessRow('unread-seat', { status: 'paused' });
+      const realSave = AgentInstallation.prototype.save;
+      let saved = false;
+      jest.spyOn(AgentInstallation.prototype, 'save').mockImplementation(async function save(...args) {
+        const out = await realSave.apply(this, args);
+        saved = true;
+        return out;
+      });
+      // The token lookup answers before the save and fails once it has landed.
+      const realExists = User.exists;
+      jest.spyOn(User, 'exists').mockImplementation((...args) => (saved
+        ? Promise.reject(new Error('lookup failed'))
+        : realExists.apply(User, args)));
+
+      const res = await patchAgent(ownerToken, firstPod._id, 'unread-seat', { status: 'active' });
+
+      expect(saved).toBe(true);
+      expect(res.status).toBe(500);
+      User.exists.mockRestore();
+      const row = await AgentInstallation.findOne({ agentName: 'unread-seat' }).lean();
+      expect(row.status).toBe('paused');
+    });
   });
 
   describe('the token issuers', () => {

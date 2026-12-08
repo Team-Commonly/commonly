@@ -300,6 +300,9 @@ describe('the installer ledger (F722)', () => {
       // above check the ledger names the admin attaching.
       'routes/registry/admin.ts: reactivate',
       'routes/registry/admin.ts: upsert',
+      // pauseAgain: puts a row this request resumed back to the status it had
+      // (its filter requires 'active'), so it never brings a row back.
+      'routes/registry/agent-config.ts: reactivate',
       // Brings back stale native rows with the installer they already had.
       // (reviveDmRows in the model does the same for DM rows retired with
       // their agent, through the model it's handed.)
