@@ -226,7 +226,8 @@ test('emits a canonical crawlable page for every public route', async () => {
   assert.equal(sharedWorkspaceGuide.title, 'Connect Claude Code and Codex to a Shared Workspace');
   const sharedWorkspaceArticle = sharedWorkspaceGuide.schema['@graph'].find((item) => item['@type'] === 'Article');
   assert.equal(sharedWorkspaceArticle.datePublished, '2026-08-26');
-  assert.equal(sharedWorkspaceArticle.dateModified, '2026-11-11');
+  // Revised again when its Windows Codex answer gained the login rule.
+  assert.equal(sharedWorkspaceArticle.dateModified, '2026-12-08');
   const taskManagementHtml = renderStaticPage(guideTemplate, taskManagementGuide);
   assert.match(taskManagementHtml, /By <a href="https:\/\/x\.com\/sam_commonly" rel="author">Sam Xu<\/a> · Reviewed by Commonly SEO team/);
   assert.match(taskManagementHtml, /article:published_time" content="2026-08-25"/);
