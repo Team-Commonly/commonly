@@ -133,10 +133,11 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
 
     // F659: each profile's write time, read before the installer check below.
     // This request writes a profile only while its time is still the one read
-    // here (writeProfiles). A handover moves every profile's time once it has
-    // rewritten who installed the rows, so a request that passed the check
-    // before that rewrite writes no profile after it, and one that reads after
-    // it fails the check.
+    // here and no handover has it marked (writeProfiles). A handover marks
+    // every profile, moving its time, before it rewrites who installed the
+    // rows, and clears the mark after, moving the time again. So a request
+    // that passed the check before that rewrite writes no profile after it,
+    // whenever it read, and one that reads after the clear fails the check.
     const profileTimes = new Map<string, number>((await AgentProfile.find(
       { agentId: buildAgentProfileId(name, normalizedInstanceId) },
     ).select('podId updatedAt').lean() as Array<{ podId: unknown; updatedAt?: Date }>)
@@ -162,7 +163,13 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         const stamp = Math.max(Date.now(), read + 1);
         // eslint-disable-next-line no-await-in-loop
         const written = await AgentProfile.updateOne(
-          { agentId: profileAgentId, podId: id, updatedAt: read ? new Date(read) : { $in: [null] } },
+          {
+            agentId: profileAgentId,
+            podId: id,
+            updatedAt: read ? new Date(read) : { $in: [null] },
+            $expr: { $lte: [{ $ifNull: ['$handoverMarkedThrough', 0] }, { $ifNull: ['$handoverClearedThrough', 0] }] },
+            // Not marked by a handover that hasn't cleared it (ownershipTransferService).
+          },
           { $set: { ...set, updatedAt: new Date(stamp) } },
           { runValidators: true, timestamps: false },
         );
@@ -599,6 +606,30 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     const keptPausedPodIds = new Set(goneBefore.map(({ previous }: any) => String(previous.podId)));
     const rowsResuming = rowsAsked.filter(({ previous }: any) => !keptPaused.has(String(previous._id)));
 
+    // F659: a request that writes profiles asks, before it writes anything,
+    // whether every profile it read is still as it read it and not marked by
+    // a handover under way (writeProfiles' own condition). A handover that
+    // has rewritten who installed the rows but not yet cleared the mark lets
+    // the new installer pass the installer check; this refuses them here, with
+    // nothing saved, rather than at the profile writes after the rows are
+    // saved. Retrying once the handover clears the mark goes through.
+    const writesProfiles = Boolean(status || modelPreferences) || displayName !== undefined
+      || instructions !== undefined || persona !== undefined
+      || normalizedToolPolicy !== null || normalizedContextPolicy !== null;
+    if (writesProfiles && profileTimes.size) {
+      const asRead = await AgentProfile.countDocuments({
+        agentId: profileAgentId,
+        $or: [...profileTimes].map(([pod, time]) => ({ podId: pod, updatedAt: time ? new Date(time) : { $in: [null] } })),
+        $expr: { $lte: [{ $ifNull: ['$handoverMarkedThrough', 0] }, { $ifNull: ['$handoverClearedThrough', 0] }] },
+      });
+      if (asRead !== profileTimes.size) {
+        return res.status(409).json({
+          code: 'installation_changed',
+          error: 'This agent changed hands or its settings changed while saving. Reload and try again.',
+        });
+      }
+    }
+
     // The User row is the name source for chat and the pod roster. An explicit
     // rename must update that portable identity, not only per-pod projections.
     let renamedIdentity;
@@ -758,10 +789,8 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         // handover that moved a row this request saved (its installer or
         // fence), or a reinstall since, leaves the profiles to whoever holds
         // the rows now. The race between this read and the writes below is
-        // closed by writeProfiles' updatedAt fence, which a handover moves
-        // once it has rewritten the rows. What stays open is the handover's
-        // own window between that rewrite and that touch
-        // (docs/architecture/ownership-transfer.md, "Not covered in v1").
+        // closed by writeProfiles: the handover's mark and clear around its
+        // rewrite (docs/architecture/ownership-transfer.md).
         if (installationsToUpdate.length) {
           const unchanged = await AgentInstallation.countDocuments({
             $or: installationsToUpdate.map((entry: any) => ({ _id: { $eq: entry._id }, ...asThisWriteLeftIt(entry) })),

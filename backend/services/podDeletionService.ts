@@ -516,10 +516,12 @@ const runParts = async (parts: Part[], podId: string, copy?: PodRowCopy): Promis
 
 /**
  * F659: the pod's Postgres row goes in a transaction that commits only once
- * Mongo's delete (`mongoDelete`, guarded by the caller) has removed the pod,
- * and rolls back when it removed nothing. So a delete whose guard refuses at
- * the end (the pod changed hands, or its claim ran out while the Postgres
- * delete waited) leaves the mirror row and its members as they were. If only
+ * Mongo no longer has the pod: its delete (`mongoDelete`, guarded by the
+ * caller) removed it, or the caller removed it before the cascade (the
+ * solo-pod close). It rolls back only when the pod is still there, so a
+ * delete whose guard refuses at the end (the pod changed hands, or its claim
+ * ran out while the Postgres delete waited) leaves the mirror row and its
+ * members as they were. If only
  * the commit fails, Mongo's pod is gone and the row is deleted on its own,
  * best effort. A pool without transactions deletes the row first, as before.
  */
@@ -536,14 +538,19 @@ const withMirrorRowGone = async (
   }
   const client = await pool.connect();
   let gone: { deletedCount?: number } | null | undefined;
+  let absent = false;
   try {
     await client.query('BEGIN');
     await client.query('DELETE FROM pods WHERE id = $1', [podId]);
     gone = await mongoDelete();
-    await client.query(gone?.deletedCount ? 'COMMIT' : 'ROLLBACK');
+    // A pod Mongo no longer has is gone either way: one this delete removed,
+    // or one its caller removed first (the solo-pod close deletes the pod,
+    // then runs this cascade). Only a pod still there keeps its mirror row.
+    absent = Boolean(gone?.deletedCount) || !(await Pod.exists({ _id: podId }));
+    await client.query(absent ? 'COMMIT' : 'ROLLBACK');
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
-    if (!gone?.deletedCount) throw error;
+    if (!absent) throw error;
     console.error('[pod-delete] the mirror row of pod %s stayed after its pod went; deleting it again:', podId,
       (error as Error)?.message);
     await PGPod.delete(podId).catch((again: Error) => console.error('[pod-delete] mirror row of pod %s not deleted:',

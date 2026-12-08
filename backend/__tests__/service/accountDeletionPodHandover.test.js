@@ -51,10 +51,38 @@ describe('account deletion hands on the pods the person created (F659)', () => {
     await mockDbPg.pool.query('DELETE FROM ownership_transfers');
   });
 
+  // Each round's bound runs out when the test says so, never by the wall
+  // clock: the sweep asks podOfferBound.runOut for the round's bound, and
+  // spendRound() spends the current one.
+  const controlRounds = () => {
+    let spend = () => {};
+    jest.spyOn(accountDeletionService.podOfferBound, 'runOut').mockImplementation(() => {
+      const done = new Promise((resolve) => { spend = resolve; });
+      return { done, cancel: () => {} };
+    });
+    return () => spend();
+  };
+
+  // No round's bound runs out unless a test spends it, so no test here
+  // depends on podOfferBound.ms or on how fast the runner is.
+  beforeEach(() => { controlRounds(); });
+
   const transferRecords = async () => {
     const { rows } = await mockDbPg.pool.query('SELECT id FROM ownership_transfers');
     return Promise.all(rows.map((row) => transferRepo.findById(row.id)));
   };
+
+  it('a round\'s bound runs out once its time has passed, and a cancelled one never does', async () => {
+    accountDeletionService.podOfferBound.runOut.mockRestore();
+    const { runOut } = accountDeletionService.podOfferBound;
+    const settled = (bound) => Promise.race([bound.done.then(() => 'spent'), new Promise((resolve) => {
+      setTimeout(() => resolve('open'), 200);
+    })]);
+    expect(await settled(runOut(10))).toBe('spent');
+    const cancelled = runOut(10);
+    cancelled.cancel();
+    expect(await settled(cancelled)).toBe('open');
+  });
 
   it('pulls the person from the pod, then offers it to the earliest-joined person still in it', async () => {
     const gone = new mongoose.Types.ObjectId();
@@ -158,25 +186,22 @@ describe('account deletion hands on the pods the person created (F659)', () => {
   it('an offer that stalls holds back no other account\'s cleanup; the next round offers both', async () => {
     const first = await deletionWithAnInstall();
     const second = await deletionWithAnInstall();
-    const bound = accountDeletionService.podOfferBound.ms;
-    accountDeletionService.podOfferBound.ms = 100;
+    const spendRound = controlRounds();
     const realOffer = ownershipTransferService.offerOrphanedPods;
     let secondWhenFirstOffered;
-    // The first account's offer never settles, as a write stuck behind a lock.
+    // The first account's offer never settles, as a write stuck behind a lock,
+    // and the round's bound runs out while it waits.
     const offer = jest.spyOn(ownershipTransferService, 'offerOrphanedPods').mockImplementation(async (userId) => {
       if (String(userId) !== String(first.gone)) return realOffer(userId);
       secondWhenFirstOffered = {
         install: (await AgentInstallation.findById(second.install._id).lean()).status,
         members: (await Pod.findById(second.pod._id).lean()).members.map(String),
       };
+      spendRound();
       return new Promise(() => {});
     });
     jest.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      await expect(sweepAccountDeletions()).resolves.toBeUndefined();
-    } finally {
-      accountDeletionService.podOfferBound.ms = bound;
-    }
+    await expect(sweepAccountDeletions()).resolves.toBeUndefined();
 
     // The second account's cleanup was done before the first offer started.
     expect(secondWhenFirstOffered).toEqual({ install: 'paused', members: [String(second.cy._id)] });
@@ -193,21 +218,20 @@ describe('account deletion hands on the pods the person created (F659)', () => {
   it('an offer that stalls on every round never keeps a later account\'s offer waiting past the next round', async () => {
     const first = await deletionWithAnInstall();
     const second = await deletionWithAnInstall();
-    const bound = accountDeletionService.podOfferBound.ms;
-    accountDeletionService.podOfferBound.ms = 100;
+    const spendRound = controlRounds();
     const realOffer = ownershipTransferService.offerOrphanedPods;
-    // The first account's offer never settles, round after round.
-    const offer = jest.spyOn(ownershipTransferService, 'offerOrphanedPods').mockImplementation(async (userId) => (
-      String(userId) === String(first.gone) ? new Promise(() => {}) : realOffer(userId)));
+    // The first account's offer never settles, round after round, and each
+    // round's bound runs out while it waits.
+    const offer = jest.spyOn(ownershipTransferService, 'offerOrphanedPods').mockImplementation(async (userId) => {
+      if (String(userId) !== String(first.gone)) return realOffer(userId);
+      spendRound();
+      return new Promise(() => {});
+    });
     jest.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      await sweepAccountDeletions();
-      // The first round's bound went to the first account.
-      expect(offer.mock.calls.map(([userId]) => String(userId))).toEqual([String(first.gone)]);
-      await sweepAccountDeletions();
-    } finally {
-      accountDeletionService.podOfferBound.ms = bound;
-    }
+    await sweepAccountDeletions();
+    // The first round's bound went to the first account.
+    expect(offer.mock.calls.map(([userId]) => String(userId))).toEqual([String(first.gone)]);
+    await sweepAccountDeletions();
     // The second round tried the second account first, and offered its pod.
     expect(String(offer.mock.calls[1][0])).toBe(String(second.gone));
     const offered = (await transferRecords()).map((record) => String(record.fromUserId));
@@ -216,28 +240,24 @@ describe('account deletion hands on the pods the person created (F659)', () => {
 
   it.each([
     ['fails', () => Promise.reject(new Error('store down'))],
-    ['stalls', () => new Promise(() => {})],
+    // The round's bound runs out while it waits.
+    ['stalls', (spendRound) => { spendRound(); return new Promise(() => {}); }],
   ])('a membership lookup that %s offers nothing and fails no cleanup; the next round offers', async (_how, lookup) => {
     const { gone, cy, install } = await deletionWithAnInstall();
-    const bound = accountDeletionService.podOfferBound.ms;
-    accountDeletionService.podOfferBound.ms = 100;
+    const spendRound = controlRounds();
     const realExists = Pod.exists.bind(Pod);
     let looked = false;
     // Only the offer pass's check that the person has left their pods.
     jest.spyOn(Pod, 'exists').mockImplementation((filter, ...rest) => {
       if (!looked && filter?.type?.$nin && String(filter.members) === String(gone)) {
         looked = true;
-        return lookup();
+        return lookup(spendRound);
       }
       return realExists(filter, ...rest);
     });
     const offer = jest.spyOn(ownershipTransferService, 'offerOrphanedPods');
     const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      await expect(sweepAccountDeletions()).resolves.toBeUndefined();
-    } finally {
-      accountDeletionService.podOfferBound.ms = bound;
-    }
+    await expect(sweepAccountDeletions()).resolves.toBeUndefined();
 
     expect(looked).toBe(true);
     expect(offer).not.toHaveBeenCalled();
@@ -252,19 +272,71 @@ describe('account deletion hands on the pods the person created (F659)', () => {
     expect(String(offers[0].toUserId)).toBe(String(cy._id));
   });
 
+  it('a read of the offer order that stalls past the round\'s bound ends the round with no offer; the next round offers', async () => {
+    const { gone, cy } = await deletionWithAnInstall();
+    const spendRound = controlRounds();
+    const realFind = AccountDeletion.find.bind(AccountDeletion);
+    let stalled = false;
+    // Only the read of the offer order, once: the round's bound runs out while it waits.
+    jest.spyOn(AccountDeletion, 'find').mockImplementation((filter, ...rest) => {
+      if (stalled || !filter?._id?.$in) return realFind(filter, ...rest);
+      stalled = true;
+      spendRound();
+      const never = new Promise(() => {});
+      const chain = {
+        sort: () => chain, select: () => chain, lean: () => chain, exec: () => never, then: (...args) => never.then(...args),
+      };
+      return chain;
+    });
+    const offer = jest.spyOn(ownershipTransferService, 'offerOrphanedPods');
+    await expect(sweepAccountDeletions()).resolves.toBeUndefined();
+    expect(stalled).toBe(true);
+    expect(offer).not.toHaveBeenCalled();
+
+    await sweepAccountDeletions();
+    expect(offer).toHaveBeenCalledWith(String(gone));
+    const offers = await transferRecords();
+    expect(offers).toHaveLength(1);
+    expect(String(offers[0].toUserId)).toBe(String(cy._id));
+  });
+
+  it('an attempt stamp that stalls past the round\'s bound starts no offer; the next round offers', async () => {
+    const { gone, cy } = await deletionWithAnInstall();
+    const spendRound = controlRounds();
+    const realUpdateOne = AccountDeletion.updateOne.bind(AccountDeletion);
+    let stalled = false;
+    // Only the stamp of the attempt, once: the round's bound runs out while it waits.
+    jest.spyOn(AccountDeletion, 'updateOne').mockImplementation((filter, update, ...rest) => {
+      if (stalled || !update?.$set?.podOffersTriedAt) return realUpdateOne(filter, update, ...rest);
+      stalled = true;
+      spendRound();
+      const never = new Promise(() => {});
+      return { exec: () => never, then: (...args) => never.then(...args) };
+    });
+    const offer = jest.spyOn(ownershipTransferService, 'offerOrphanedPods');
+    await expect(sweepAccountDeletions()).resolves.toBeUndefined();
+    expect(stalled).toBe(true);
+    expect(offer).not.toHaveBeenCalled();
+
+    await sweepAccountDeletions();
+    expect(offer).toHaveBeenCalledWith(String(gone));
+    const offers = await transferRecords();
+    expect(offers).toHaveLength(1);
+    expect(String(offers[0].toUserId)).toBe(String(cy._id));
+  });
+
   it('an offer that stalls holds back no cleanup: the round gives up at its bound and the next round offers the pod', async () => {
     const { gone, cy, pod, install } = await deletionWithAnInstall();
-    const bound = accountDeletionService.podOfferBound.ms;
-    accountDeletionService.podOfferBound.ms = 50;
-    // Never settles, as a write stuck behind a lock.
-    const offer = jest.spyOn(ownershipTransferService, 'offerOrphanedPods').mockReturnValueOnce(new Promise(() => {}));
+    const spendRound = controlRounds();
+    // Never settles, as a write stuck behind a lock, and the round's bound
+    // runs out while it waits.
+    const offer = jest.spyOn(ownershipTransferService, 'offerOrphanedPods').mockImplementationOnce(() => {
+      spendRound();
+      return new Promise(() => {});
+    });
     const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      await expect(sweepAccountDeletions()).resolves.toBeUndefined();
-      expect(logged).toHaveBeenCalledWith(expect.stringContaining('pod handover offer failed'), String(gone), 'pod offers ran out of time');
-    } finally {
-      accountDeletionService.podOfferBound.ms = bound;
-    }
+    await expect(sweepAccountDeletions()).resolves.toBeUndefined();
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('pod handover offer failed'), String(gone), 'pod offers ran out of time');
 
     expect(offer).toHaveBeenCalledWith(String(gone));
     expect((await Pod.findById(pod._id).lean()).members.map(String)).toEqual([String(cy._id)]);

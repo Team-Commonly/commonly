@@ -82,6 +82,20 @@ real('a pod delete refused at its last write keeps the Postgres mirror (F659)', 
     expect(await mirrored(podId)).toEqual({ pod: 1, members: [PERSON, OTHER] });
   });
 
+  it('removes the row and its members when Mongo\'s pod was already deleted (a solo pod\'s close)', async () => {
+    const pod = await Pod.create({ name: 'Solo', type: 'chat', createdBy: PERSON, members: [PERSON] });
+    const podId = String(pod._id);
+    await pool.query("INSERT INTO pods (id, name, type, created_by) VALUES ($1, 'Solo', 'chat', $2)", [podId, PERSON]);
+    await pool.query('INSERT INTO pod_members (pod_id, user_id) VALUES ($1, $2)', [podId, PERSON]);
+    // The solo-pod close deletes Mongo's pod itself, then runs the cascade
+    // with no copy (soloPodService.deleteSoloPod).
+    await Pod.deleteOne({ _id: podId });
+
+    await deletePodCascade(podId, { requireAll: true, withLeftovers: true });
+
+    expect(await mirrored(podId)).toEqual({ pod: 0, members: [] });
+  });
+
   it('removes the row and its members with the pod when the guard holds', async () => {
     const podId = await claimedPod();
 

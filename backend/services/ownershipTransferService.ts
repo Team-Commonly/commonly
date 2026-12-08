@@ -123,19 +123,39 @@ const stampFence = async (
 )).matchedCount > 0;
 
 /**
- * Moves the write time (`updatedAt`) of every profile of the agent, and
- * nothing else: the server's clock, or one past the stored time if that is
- * later, so it always changes. A profile write that matches the time it read
- * (agent-config) then misses.
+ * Marks (`handoverMarkedThrough`) or clears (`handoverClearedThrough`) every
+ * profile of the agent for this run's generation, never lowering either
+ * number, and moves each profile's write time (`updatedAt`): the server's
+ * clock, or one past the stored time if that is later, so it always changes.
+ * A profile write (agent-config) matches the time it read and lands only
+ * while the profile is not marked through a later run than it is cleared
+ * through. Marked before the installer rewrite and cleared after it, so a
+ * save by the last owner that read the profiles at any point before the
+ * rewrite writes none after it, and a handover that stops in between leaves
+ * every profile refused until a rerun clears it.
  */
-const touchAgentProfiles = async (agentName: string, instanceId: string): Promise<void> => {
+const stampAgentProfiles = async (
+  agentName: string,
+  instanceId: string,
+  field: 'handoverMarkedThrough' | 'handoverClearedThrough',
+  generation: number,
+): Promise<void> => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const AgentProfile = require('../models/AgentProfile');
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { buildAgentProfileId } = require('../routes/registry/helpers');
+  // Every key a profile of this agent can be under: its current name and
+  // each older one (an install under an older name keeps its profile there).
+  const agentIds = AgentIdentityService.identityNames(agentName)
+    .map((known: string) => buildAgentProfileId(known, instanceId));
   await AgentProfile.updateMany(
-    { agentId: buildAgentProfileId(agentName, instanceId) },
-    [{ $set: { updatedAt: { $max: ['$$NOW', { $add: ['$updatedAt', 1] }] } } }],
+    { agentId: { $in: agentIds } },
+    [{
+      $set: {
+        [field]: { $max: [{ $ifNull: [`$${field}`, 0] }, generation] },
+        updatedAt: { $max: ['$$NOW', { $add: ['$updatedAt', 1] }] },
+      },
+    }],
     { timestamps: false },
   );
 };
@@ -847,6 +867,13 @@ const acceptAgent = async (transfer: Transfer) => {
       }
     }
   }
+  // Every profile is marked before the rewrite, on every run, and the check
+  // below comes after the mark: a save by the last owner that read the
+  // profiles before the mark misses on their write time, and one that read
+  // them after it misses on the mark until the clear below, which moves the
+  // time again. A run that marks after a later run has cleared stops at the
+  // check, and its mark (an earlier generation) leaves nothing marked.
+  await stampAgentProfiles(name, instance, 'handoverMarkedThrough', generation);
   // A run a later one took over leaves the rows to it.
   if (!(await User.exists(ours))) return fenceLost(transfer);
   // From here the agent is the recipient's. The last owner's rows that are
@@ -869,14 +896,14 @@ const acceptAgent = async (transfer: Transfer) => {
     },
     { $set: { installedBy: to, ownershipFence: generation }, $unset: OWNER_RUNTIME_SECRETS },
   )).modifiedCount : 0;
-  // Then every profile of the agent is marked written, after the rewrite and
-  // on every run: a settings request reads the profiles' write times before
-  // it checks who installed the row (agent-config), and writes a profile only
-  // while its time is still the one it read. So a request by the last owner
-  // that passed the installer check before this rewrite writes no profile
-  // once this lands, and one that reads after it is refused as a non-installer.
-  // The server's clock, never below the stored time, so the time always moves.
-  await touchAgentProfiles(name, instance);
+  // Then every profile is cleared, after the rewrite and on every run, moving
+  // its write time again. A settings request reads the profiles' write times
+  // before it checks who installed the row (agent-config), so one by the last
+  // owner that read before this clear passed its installer check before the
+  // rewrite and misses on the time; one that reads after it is refused as a
+  // non-installer. A run that stops before this line leaves the profiles
+  // marked, and every profile write refused, until a rerun gets here.
+  await stampAgentProfiles(name, instance, 'handoverClearedThrough', generation);
   // The late keys end only while this run still holds the record: a run that
   // outlived its lease would otherwise end a user token the recipient made
   // after another run finished.
@@ -1220,7 +1247,24 @@ const finishUnshownOffers = async (now: Date): Promise<void> => {
   // An offer past its date isn't shown: its expiry ends it, and one whose
   // expiry write failed this pass stays pending for the next pass to end.
   const unshown: Transfer[] = await transfers.listUnshown(new Date(now.getTime() - NOTICE_GRACE_MS), undefined, now);
-  for (const transfer of unshown) {
+  for (const listed of unshown) {
+    // Read again just before its card: an offer that ended, or whose date
+    // passed while an earlier card was written, is left to its expiry, so no
+    // one gets a card they could only be refused on.
+    let transfer: Transfer | null;
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      transfer = await transfers.findById(listed.id);
+    } catch (error) {
+      console.error('[ownership] reading offer=%s again failed; the next pass tries again:', listed.id, (error as Error).message);
+      // eslint-disable-next-line no-continue
+      continue;
+    }
+    if (!transfer || transfer.status !== 'pending'
+      || new Date(transfer.expiresAt).getTime() <= Math.max(now.getTime(), Date.now())) {
+      // eslint-disable-next-line no-continue
+      continue;
+    }
     try {
       // Tried now, so an offer that fails again goes behind the rest next pass.
       // eslint-disable-next-line no-await-in-loop
@@ -1460,6 +1504,12 @@ export const retireOrphanedAgent = async (input: { actorId: string; agentName: s
     // Its sockets drop only while it is still this retirement's: a new owner's
     // connection is left alone.
     if (await User.exists(ours)) tokens.disconnectIdentity(name, instance);
+    // A handover that stopped between marking the profiles and clearing them,
+    // and was then refused (this hold raised the fence past it), would leave
+    // them refused for good. Retiring clears through its own generation, and
+    // only while the agent is still this retirement's. It runs only once the
+    // owner on record is gone, so no owner present loses a save to it.
+    if (await User.exists(ours)) await stampAgentProfiles(name, instance, 'handoverClearedThrough', generation);
   } finally {
     await User.updateOne(ours, { $unset: { retiringUntil: 1 } }, { timestamps: false }).catch((error: Error) => {
       console.error('[ownership] ending the retirement hold failed; it runs out on its own:', error.message);

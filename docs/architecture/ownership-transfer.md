@@ -236,20 +236,36 @@ offer.
      profile's write time (`updatedAt`) before its installer check, and
      writes a profile only while that time is unchanged, matching the exact
      value read (or the one its own earlier write left), so replicas' clocks
-     don't matter. Step 5 moves every profile's time once it has rewritten
-     who installed the rows. So a request by the old owner that passed the
-     installer check before that rewrite writes no profile after it, whether
-     or not the new owner has saved since, and one that reads after it fails
-     the installer check. A request that finds a profile changed stops there
-     and answers 409 `installation_changed`; the profiles it wrote before
-     that stay, having been written while their time still held. Two saves
-     by the same owner at once can meet this too: the later one has already
-     saved its installation rows when it finds a profile the other just
-     wrote, so it answers 409 and, until saved again, the rows hold its values
-     and that profile the other's. Saving again finishes it, since a new
-     request reads the profiles' current times. Before any
-     profile, the route also checks that every row it saved still has the
-     installer, fence and generation it saved.
+     don't matter, and only while no handover has the profile marked. Step 5
+     marks every profile before it rewrites who installed the rows and clears
+     the mark after, and each of those writes moves the profile's time. So a
+     request by the old owner that passed the installer check before that
+     rewrite writes no profile after it, whenever it read: one that read
+     before the mark misses on the time, one that read while it was marked
+     misses on the mark and then on the time the clear moved, and one that
+     reads after the clear fails the installer check. This holds whether or
+     not the new owner has saved since. The mark keys cover every name the
+     agent has had (`identityNames`), so a profile kept under an older name
+     is marked too.
+     Before it writes anything (the rename, the rows, any profile), a
+     request that writes profiles also checks that every profile it read
+     still has the time it read and isn't marked, and answers 409
+     `installation_changed` if not. So the new owner, who passes the
+     installer check once the rewrite has landed, is refused while the mark
+     is still on, with nothing saved, and the same save goes through once
+     the handover clears it. A request that still finds a profile changed at
+     its profile writes (a handover or another save landed after that check)
+     stops there and answers 409 `installation_changed`, with its rows
+     already saved; the profiles it wrote before that stay, having been
+     written while their time still held. Two saves by the same owner at
+     once can meet this: the later one, if its check ran before the other's
+     profile write, has already saved its rows when it finds that profile
+     changed, and until saved again the rows hold its values and that
+     profile the other's. Saving again finishes it, since a new request
+     reads the profiles' current times. Before its main profile writes
+     (after the DM relabel and DM status writes, which come first), the
+     route also checks that every row it saved still has the installer,
+     fence and generation it saved.
    - The agent's DMs. Every DM row loses the old owner's endpoint and keys too.
      The rooms the recipient is in carry on: they hold the recipient's own
      conversation. Every other DM ends: the old owner's room, anyone else's,
@@ -293,10 +309,26 @@ offer.
    lands, the old owner is still the installer and can save settings, so
    anything there can only be theirs. That also covers a rerun, which skips
    step 3. A row the new owner has edited since no longer names the old owner,
-   so it's left as it is. Then, on every run, every profile of the agent gets
-   a new write time (the database's clock, never below the stored time), so a
-   settings request that read the profiles before the rewrite writes none
-   after it (step 3's profile note).
+   so it's left as it is. Around the rewrite, on every run, every profile of
+   the agent is marked and then cleared (step 3's profile note). Before the
+   rewrite each gets `handoverMarkedThrough` set to the run's generation,
+   and after it `handoverClearedThrough`; neither is ever lowered, and both
+   writes give the profile a new write time (the database's clock, never
+   below the stored time). A profile counts as marked while it is marked
+   through a later run than it is cleared through. Two numbers rather than
+   one flag: a run that marks after a later run already cleared (it stalled
+   past its last check) leaves nothing marked. The run checks that it still
+   holds the agent after marking, so such a run stops there.
+   This fails closed. A run that stops between the mark and the clear
+   leaves every profile refused, the new owner's edits included (409
+   `installation_changed`), until a rerun of the accept (a second Accept, or
+   the hourly pass) marks and clears through its own generation. Retiring
+   the agent also clears through the retirement's generation, so a handover
+   that a retirement stopped doesn't leave the profiles refused for good. A
+   retirement runs only once the owner on record is gone. Only the settings
+   route checks the mark; the other profile writes (install's upsert, the
+   heartbeat template, the stats counters) are not owner edits, ignore it,
+   and are never refused by it.
 6. The keys the old owner made during the handover end, on every run that
    still holds the record. Until step 5, the old owner still passes the key
    routes' installer check, so they can make a key after the revoke in step 3.
@@ -446,9 +478,11 @@ Three pod writes that depend on who the creator is meet a handover this way:
     delete has since removed it, and otherwise 409 `pod_delete_interrupted`
     (its renewals kept failing), which a second delete finishes.
   - **The pod's Postgres row goes in a transaction** that commits only once
-    Mongo's guarded delete has removed the pod, and rolls back when that
-    delete is refused. So a delete stopped at its last write keeps the mirror
-    row and its members with the pod that stays.
+    Mongo no longer has the pod, and rolls back when the guarded delete is
+    refused and the pod is still there. So a delete stopped at its last write
+    keeps the mirror row and its members with the pod that stays, and a
+    caller that removed the Mongo pod itself first (closing a solo pod during
+    account deletion) still has its mirror row removed.
   - **What a stopped delete had already done stays done:** the pod's agent
     installs uninstalled and their tokens revoked, the agents' hosted-pod and
     DM rows retired, its child pods unlinked, and the rows its passes so far
@@ -484,11 +518,20 @@ request itself never waits on it. It offers nothing while the person is still
 a member of a pod that isn't a DM (the membership pull failed or hasn't run);
 a later round offers once it has. The pass gets 30 seconds a round, for all
 the round's receipts together, and the receipts it doesn't reach are offered
-on a later round. The membership check and the offers share that deadline.
+on a later round. The membership check and the offers share that deadline,
+and no offer starts once it has passed: the round stops on the same timer
+that ends the wait for a stalled offer, not on a second reading of the clock.
 The offers go in their own order, least recently tried first, and each
 receipt is stamped as its offers start (`AccountDeletion.podOffersTriedAt`),
 so an offer that keeps using the whole 30 seconds never holds back the
-receipts after it for more than a round.
+receipts after it for more than a round. If reading that order fails, the
+round offers in cleanup order. If one receipt's stamp fails, that is logged
+and the round keeps its order; the receipt keeps its older stamp. So the
+guarantee holds only while stamps can be written: a receipt whose stamp
+keeps failing and whose offer keeps using the whole bound stays first, and
+the receipts after it wait for as long as that lasts. The order read and
+each stamp are bounded by the round's 30 seconds too, and no offer starts
+once they have run out.
 Running out stops the round's wait, not the work: an offer still under way can
 be made after the round moved on, and the next round leaves that open offer
 alone. A failure (the membership check, or one pod's offer) is logged and
@@ -547,12 +590,6 @@ still its own, and lifts the hold when it ends.
   token they read or stored, so neither ends a key the new owner made after
   it. Hosted provision and deprovision check who installed the agent once,
   before they act.
-- A profile edit by the old owner can still land between the installer
-  rewrite (step 5) and the profile times moving just after it, or while a
-  run that stopped between those two writes waits for its rerun. It never
-  overwrites anything the new owner saved, since any write by them moves the
-  time too, but the new owner may see the instructions change once in that
-  window.
 - Rows the old owner adds while a run of the accept is going (installing the
   agent in a new pod, or a hosted room opening) aren't handed over by that
   run: it reads the rows once. A later run reads them again and hands over

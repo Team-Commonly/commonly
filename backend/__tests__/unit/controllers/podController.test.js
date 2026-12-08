@@ -321,6 +321,11 @@ describe('podController', () => {
     expect(Pod.findOneAndUpdate).toHaveBeenCalledTimes(1);
     expect(res.status).toHaveBeenCalledWith(409);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'pod_changed' }));
+    // Refused before anything of the pod was deleted.
+    for (const model of [Pod, Message, Post, Summary, PodAsset, Integration, AgentInstallation, AgentProfile]) {
+      expect(model.deleteOne?.mock?.calls || []).toEqual([]);
+      expect(model.deleteMany?.mock?.calls || []).toEqual([]);
+    }
   });
 
   it('removeMember denies removal when user is not creator', async () => {
