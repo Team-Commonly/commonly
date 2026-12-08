@@ -103,15 +103,17 @@ the same Mongo write:** each write bumps a per-document version and sets `pgPend
 conditional update that matches that version, so an earlier write finishing late can never clear a later
 write's marker. A crash between the two leaves the marker set, so nothing depends on recording the
 failure after the fact. **A delete is two-phase:** it first marks the document deleted and pending in
-Mongo, then deletes the Postgres row, and only then removes the Mongo document. A delete that crashes
-halfway is therefore still a flagged document. **Amended 2026-11-26: a delete keeps its version in
+Mongo, then writes the Postgres row's tombstone (amendment below), and only then removes the Mongo
+document. A delete that crashes halfway is therefore still a flagged document. **Amended 2026-11-26: a delete keeps its version in
 Postgres.** A plain delete removed the version with the document and the row, so a late copy of the old
 document could land after it. A store whose callers delete now opts in with `deletes: 'tombstone'`, and the
 helper refuses deletes outside `mongo` without it. The Postgres row stays as a tombstone at the delete's
 version, every payload column NULL, written through the same version-guarded upsert as every copy, so a
 late copy at a lower version is a no-op under the row lock and a dead row holds no unique key. Mongo
-deletes stay real and two-phase. Ids are never reused: Mongo mints them, and a tombstone store refuses a
-caller-supplied `_id` outside `mongo`. `releaseKeys` frees a marked document's unique fields for the mark
+deletes stay real and two-phase. Outside `mongo` an id is never reused: Mongo mints them, and a tombstone
+store refuses a caller-supplied `_id`. A `mongo`-mode period after a rollback can reuse one, since nothing
+checks there. `--verify` reports it while the tombstone stands, and the runbook's reset section clears it;
+once the new document's own writes pass the tombstone's version, its copy replaces the tombstone. `releaseKeys` frees a marked document's unique fields for the mark
 window, so Mongo takes a re-insert under the same key at once; if the delete's Postgres write failed, the
 new document's copy stays flagged until repair writes the old row's tombstone. A soft delete in Mongo was
 rejected: every caller's reads would change in prod, and each unique index would need a drop-and-recreate
