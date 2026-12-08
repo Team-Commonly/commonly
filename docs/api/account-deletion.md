@@ -225,7 +225,10 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     Mongo rows are handed over in batches of up to 500 rows or 4 MB, because
     each batch's delete repeats its rows whole and a command can't pass 16 MB.
     A row that would take a batch past 4 MB starts the next one, and a row
-    bigger than that is a batch on its own. Mongo rows keep their BSON types.
+    bigger than that is a batch on its own. Mongo rows come as the driver read
+    them: ids, dates, decimals and binary data keep their types, while a
+    whole-number double or a 64-bit integer in the safe range is a plain
+    number, as in any read.
     A single row within about 16 KB of Mongo's 16 MB document limit can't be
     matched whole: its delete fails, and the pod stays.
     Not rows, so never copied: the object-store bytes of uploads and QR

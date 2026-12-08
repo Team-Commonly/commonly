@@ -168,7 +168,7 @@ describe("a pod's delete takes what lands while it runs, and copies what it remo
         expect(await Pod.exists({ _id: pod._id })).toBeNull();
       });
 
-    test("a copy that redacts the rows it's handed in place still removes them, and gets BSON types", async () => {
+    test("a copy that redacts the rows it's handed in place still removes them, ids and dates typed", async () => {
       const pod = await makePod();
       const posts = await Promise.all(['one', 'two'].map((content) => Post.create({
         podId: pod._id, userId: personId, content,

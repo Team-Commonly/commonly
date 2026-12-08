@@ -49,8 +49,11 @@ if (process.env.PG_HOST) {
  * or drop fields in place. Rows come whole: an integration's config and
  * ingest tokens, an install's config and runtime tokens, and a legacy
  * upload's inline bytes included, so a copy that keeps them somewhere drops
- * those fields first. Mongo rows keep their BSON types; a Postgres date or
- * timestamp comes as the text Postgres wrote, microseconds included. Calls
+ * those fields first. Mongo rows come as the driver read them: ids, dates,
+ * decimals and binary data keep their types, while a whole-number double or a
+ * 64-bit integer in the safe range is a plain number, as in any read. A
+ * Postgres date or timestamp comes as the text Postgres wrote, microseconds
+ * included. Calls
  * never overlap. Postgres rows are handed over inside their transaction, with
  * the pod's rows locked, so a copy should return quickly and must not use the
  * database itself.
@@ -72,8 +75,9 @@ const MAX_PASSES = 10;
 const MAX_STALLS = 3;
 
 /**
- * What a copy is handed: its own rows, BSON types kept, so nothing it changes
- * in them reaches the rows the delete matches against.
+ * What a copy is handed: its own rows, with the types the driver read them
+ * as, so nothing it changes in them reaches the rows the delete matches
+ * against.
  */
 export const forCopy = (rows: Record<string, unknown>[]): Record<string, unknown>[] => rows
   .map((row) => mongoose.mongo.BSON.deserialize(mongoose.mongo.BSON.serialize(row)));

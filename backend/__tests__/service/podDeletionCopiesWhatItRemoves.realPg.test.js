@@ -141,23 +141,35 @@ real("a pod's delete copies every Postgres row it removes (F755)", () => {
     return { client, pid };
   };
   afterEach(() => {
+    jest.restoreAllMocks();
     writers.forEach((client) => client.release());
     writers = [];
   });
 
-  // Starts the write and reports what holds it up: the states of the sessions
-  // Postgres says it is waiting on, once it waits on any (the delete's
-  // transaction, between its statements, is 'idle in transaction'), or
-  // 'written' if it got through.
+  // The Postgres session of each connection the delete takes, in order; the
+  // last one is the pass running now. Taken after the writer's, and only for
+  // `await pool.connect()` (the delete's form); pool.query passes through.
+  const deleteSessions = () => {
+    const pids = [];
+    const realConnect = pool.connect.bind(pool);
+    jest.spyOn(pool, 'connect').mockImplementation((...args) => {
+      if (typeof args[0] === 'function') return realConnect(...args);
+      return realConnect().then(async (client) => {
+        pids.push((await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid);
+        return client;
+      });
+    });
+    return pids;
+  };
+
+  // Starts the write and reports what holds it up: the sessions Postgres says
+  // it is waiting on, once it waits on any, or 'written' if it got through.
   const startWrite = async ({ client, pid }, sql, params) => {
     const write = client.query(sql, params).then(() => 'written', (error) => error.code);
     for (let tries = 0; tries < 250; tries += 1) {
       // eslint-disable-next-line no-await-in-loop
-      const { rows: [{ states }] } = await pool.query(
-        `SELECT coalesce(array_agg(state ORDER BY state), '{}') AS states FROM pg_stat_activity
-          WHERE pid = ANY(pg_blocking_pids($1))`, [pid],
-      );
-      if (states.length) return { write, heldBy: states };
+      const { rows: [{ blockers }] } = await pool.query('SELECT pg_blocking_pids($1) AS blockers', [pid]);
+      if (blockers.length) return { write, heldBy: blockers };
       // eslint-disable-next-line no-await-in-loop
       const settled = await Promise.race([write, new Promise((resolve) => { setTimeout(() => resolve(null), 20); })]);
       if (settled) return { write, heldBy: settled };
@@ -186,9 +198,12 @@ real("a pod's delete copies every Postgres row it removes (F755)", () => {
   test('a reaction added while the messages are copied waits, then fails, instead of going uncopied', async () => {
     const pod = await seed({ shared: true });
     const late = await writer();
+    const sessions = deleteSessions();
     let held;
+    let deleting;
     const { copy, copiedRows } = recorder({
       message_reactions: async () => {
+        deleting = sessions.at(-1);
         held = await startWrite(late,
           "INSERT INTO message_reactions (message_id, user_id, emoji) VALUES ($1, $2, 'late')", [pod.root, OTHER]);
       },
@@ -196,7 +211,8 @@ real("a pod's delete copies every Postgres row it removes (F755)", () => {
 
     await deletePodCascade(pod.id, { copy, withLeftovers: true });
 
-    expect(held.heldBy).toEqual(['idle in transaction']);
+    expect(deleting).toEqual(expect.any(Number));
+    expect(held.heldBy).toEqual([deleting]);
     expect(await held.write).toBe('23503');
     expect(copiedRows('message_reactions').map((row) => row.emoji).sort()).toEqual(['party', 'thumbs']);
     expect((await pool.query('SELECT count(*)::int AS n FROM message_reactions')).rows[0].n).toBe(0);
@@ -207,9 +223,12 @@ real("a pod's delete copies every Postgres row it removes (F755)", () => {
   test('a message sent during the last pass waits, then fails, instead of going uncopied', async () => {
     const pod = await seed({ shared: true });
     const late = await writer();
+    const sessions = deleteSessions();
     let held;
+    let deleting;
     const { copy } = recorder({
       pod_members: async () => {
+        deleting = sessions.at(-1);
         held = await startWrite(late, 'INSERT INTO messages (pod_id, user_id, content) VALUES ($1, $2, $3)',
           [pod.id, OTHER, 'too late']);
       },
@@ -217,7 +236,8 @@ real("a pod's delete copies every Postgres row it removes (F755)", () => {
 
     await deletePodCascade(pod.id, { copy, withLeftovers: true });
 
-    expect(held.heldBy).toEqual(['idle in transaction']);
+    expect(deleting).toEqual(expect.any(Number));
+    expect(held.heldBy).toEqual([deleting]);
     expect(await held.write).toBe('23503');
     expect((await pool.query('SELECT count(*)::int AS n FROM messages')).rows[0].n).toBe(0);
   });
@@ -227,9 +247,12 @@ real("a pod's delete copies every Postgres row it removes (F755)", () => {
   test('a member added during the last pass waits, then fails, instead of going uncopied', async () => {
     const pod = await seed({ shared: true });
     const late = await writer();
+    const sessions = deleteSessions();
     let held;
+    let deleting;
     const { copy, copiedRows } = recorder({
       pod_message_revisions: async () => {
+        deleting = sessions.at(-1);
         held = await startWrite(late, 'INSERT INTO pod_members (pod_id, user_id) VALUES ($1, $2)',
           [pod.id, 'bbbbbbbbbbbbbbbbbbbbbb03']);
       },
@@ -237,7 +260,8 @@ real("a pod's delete copies every Postgres row it removes (F755)", () => {
 
     await deletePodCascade(pod.id, { copy, withLeftovers: true });
 
-    expect(held.heldBy).toEqual(['idle in transaction']);
+    expect(deleting).toEqual(expect.any(Number));
+    expect(held.heldBy).toEqual([deleting]);
     expect(await held.write).toBe('23503');
     expect(copiedRows('pod_members').map((row) => row.user_id).sort()).toEqual([PERSON, OTHER]);
     expect((await pool.query('SELECT count(*)::int AS n FROM pod_members')).rows[0].n).toBe(0);
