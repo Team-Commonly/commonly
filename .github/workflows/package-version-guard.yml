@@ -41,6 +41,7 @@ on:
       - 'commonly-mcp/package.json'
       - 'commonly-mcp/server.json'
       - 'packages/provider-proxy/package.json'
+      - 'packages/cap-spec/package.json'
 
 permissions:
   contents: read
@@ -64,7 +65,7 @@ jobs:
           set -euo pipefail
           BASE="origin/${{ github.event.pull_request.base.ref }}"
           git fetch --no-tags origin "${{ github.event.pull_request.base.ref }}"
-          for f in cli/package.json commonly-mcp/package.json commonly-mcp/server.json packages/provider-proxy/package.json; do
+          for f in cli/package.json commonly-mcp/package.json commonly-mcp/server.json packages/provider-proxy/package.json packages/cap-spec/package.json; do
             # A package this PR adds sets its first version; that's not an edit.
             if ! git cat-file -e "$BASE:$f" 2>/dev/null; then
               echo "· $f: new in this PR"
@@ -100,6 +101,13 @@ jobs:
           # row it fails, as a registry that lost a package should.
           - pkg: packages/provider-proxy
             prefix: provider-proxy-v
+            untagged: 0.1.0
+            may_be_absent: true
+          # Same bootstrap as the provider proxy (F763). Its tarball also
+          # carries the spec and CAP.md, copied in from docs/ at prepack, so
+          # the check below packs them from the tagged commit's docs/.
+          - pkg: packages/cap-spec
+            prefix: cap-spec-v
             untagged: 0.1.0
             may_be_absent: true
     steps:
