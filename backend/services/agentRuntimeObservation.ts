@@ -195,7 +195,11 @@ const recordWorkReport = async (
     if (body.work === null) await fillHandBackSnapshots(null);
     return body.work === null ? res.json({ recorded: cleared }) : res.status(400).json({ code: 'invalid_work_report' });
   }
-  const { paths, pathsTruncated, ...rest } = report;
+  // `committedRead` is only for a hand-back's snapshot (ADR-038 §8): the live
+  // record keeps the fields it always had.
+  const {
+    paths, pathsTruncated, committedRead: _snapshotOnly, ...rest
+  } = report;
   const writeId = new mongoose.Types.ObjectId();
   const record = Object.fromEntries(Object.entries({
     ...rest,

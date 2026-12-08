@@ -805,51 +805,119 @@ const workSnapshotDue = async (record: HandBackRecord, now: Date): Promise<Recor
   }
 };
 
+type SnapshotInstall = {
+  _id?: unknown; status?: string; installGeneration?: number; agentName?: string; instanceId?: string;
+  workSharing?: { mode?: string; setBy?: unknown; grantId?: unknown; setAt?: unknown };
+};
+
 /**
- * F765 (ADR-038 §8): the people's read adds each record's stored snapshot, but
- * only for a member of a pod that still carries work (private, not a DM, the
- * same test as the live record; an admin's view of a pod they aren't in gets
- * none), and only while the install row it was taken under is still at the
- * generation it was taken at. An uninstall moves that generation and resets
- * consent, as Off does, so such a snapshot is never shown again and is
- * deleted here. The row's mode now decides too, so a save of Off or `branch`
- * whose cleanup failed or hasn't run yet still holds: off hides the snapshot
- * and deletes it, and `branch` shows it without paths. A failed read shows none.
+ * F765 (ADR-038 §8): where a stored snapshot stands against the install row it
+ * was taken under. `gone` can never show again (the row is gone, uninstalled
+ * or at a new generation, or sharing is off), so it is deleted. `replaced`
+ * was taken under a grant no longer standing; the change that replaced it
+ * moves it onto the new grant right after its own write, so only the sweep
+ * deletes one, once that change is old enough to have run. `paused` (the row
+ * isn't active) may show again. `stands` shows, subject to the reader.
+ */
+const snapshotStanding = (
+  stored: { generation: number | null; grant: string | null }, install: SnapshotInstall | undefined,
+): 'gone' | 'replaced' | 'paused' | 'stands' => {
+  if (!install || install.status === 'uninstalled'
+    || (Number(install.installGeneration) || 0) !== stored.generation) return 'gone';
+  if (!agentWorkState.sharesWork(install.workSharing?.mode)) return 'gone';
+  if (String(install.workSharing?.grantId ?? '') !== String(stored.grant ?? '')) return 'replaced';
+  if (install.status !== 'active') return 'paused';
+  return 'stands';
+};
+
+const snapshotInstalls = async (stored: Array<{ installationId: string | null }>) => {
+  const ids = [...new Set(stored.map((row) => row.installationId).filter((id) => mongoose.isValidObjectId(id)))];
+  if (!ids.length) return new Map<string, SnapshotInstall>();
+  return new Map<string, SnapshotInstall>(
+    (await AgentInstallation.find({ _id: { $in: ids } })
+      .select('status installGeneration agentName instanceId workSharing').lean())
+      .map((row: any) => [String(row._id), row]),
+  );
+};
+
+const purgeSnapshot = (stored: Parameters<typeof repo.purgeWorkSnapshot>[0]): void => {
+  repo.purgeWorkSnapshot(stored).catch((error: Error) => {
+    console.warn('[hand-back] a withdrawn snapshot was not deleted yet; the sweep retries:', error.message);
+  });
+};
+
+/**
+ * F765 (ADR-038 §8): the people's read adds each record's stored snapshot,
+ * under the live record's own rule (§4) and never wider: a person, not an
+ * agent, who is in `pod.members` of a pod that still carries work (private,
+ * not a DM; an admin's view of a pod they aren't in gets none); the install
+ * row it was taken under active at the same generation, under the same
+ * grant, with sharing on; and that consent still standing (its giver in the
+ * pod and owning the agent). The mode now decides the shape, so `branch`
+ * drops paths. A snapshot that can never show again is deleted here as well
+ * as by the sweep. A failed read shows none.
  */
 const withWorkSnapshots = async (
   pod: any, viewerUserId: string, records: HandBackRecord[],
 ): Promise<HandBackRecord[]> => {
   if (!records.length || !agentWorkState.podCarriesWork(pod) || !isListedPodMember(pod, viewerUserId)) return records;
   try {
-    const rows: Array<{ id: string; snapshot: any; installationId: string | null; generation: number | null }> = (
-      await repo.workSnapshotsFor(String(pod._id), records.map((record) => record.id)));
+    const rows = await repo.workSnapshotsFor(String(pod._id), records.map((record) => record.id));
     if (!rows.length) return records;
-    const ids = [...new Set(rows.map((row) => row.installationId).filter((id) => mongoose.isValidObjectId(id)))];
-    const installs = new Map<string, { status?: string; installGeneration?: number; workSharing?: { mode?: string } }>(
-      (await AgentInstallation.find({ _id: { $in: ids } }).select('status installGeneration workSharing.mode').lean())
-        .map((row: any) => [String(row._id), row]),
-    );
+    // An agent in the pod can read this route with a user token; agents never get work (§4).
+    const viewer = await User.findById(viewerUserId).select('isBot').lean() as { isBot?: boolean } | null;
+    if (!viewer || viewer.isBot) return records;
+    const installs = await snapshotInstalls(rows);
+    const memo = new Map<string, Promise<boolean>>();
     const shown = new Map<string, any>();
-    rows.forEach((row) => {
+    for (const row of rows) {
       const install = row.installationId ? installs.get(row.installationId) : undefined;
-      const mode = install?.workSharing?.mode;
-      if (install && install.status !== 'uninstalled' && (mode === 'files' || mode === 'branch')
-        && (Number(install.installGeneration) || 0) === row.generation) {
-        const { branch, headSha, observedAt } = row.snapshot || {};
-        shown.set(row.id, mode === 'files' || row.snapshot?.mode === 'branch'
-          ? row.snapshot
-          : { branch, headSha, mode: 'branch', observedAt });
-        return;
-      }
-      repo.purgeWorkSnapshot(row.id, row.installationId, row.generation).catch((error: Error) => {
-        console.warn('[hand-back] a withdrawn snapshot was not deleted yet:', error.message);
-      });
-    });
+      const standing = snapshotStanding(row, install);
+      if (standing === 'gone') purgeSnapshot(row);
+      if (standing !== 'stands' || !agentWorkState.consentStands(install!.workSharing, pod)) continue;
+      // eslint-disable-next-line no-await-in-loop
+      if (!await agentWorkState.giverOwnsAgent(install!.agentName, install!.instanceId, install!.workSharing, memo)) continue;
+      const { branch, headSha, observedAt } = row.snapshot || {};
+      shown.set(row.id, install!.workSharing?.mode === 'files' || row.snapshot?.mode === 'branch'
+        ? row.snapshot
+        : { branch, headSha, mode: 'branch', observedAt });
+    }
     return records.map((record) => (shown.has(record.id) ? { ...record, workSnapshot: shown.get(record.id) } : record));
   } catch (error) {
     console.warn('[hand-back] work snapshots not read:', (error as Error).message);
     return records;
   }
+};
+
+// A change of grant moves its snapshots right after its own write; one still
+// under a replaced grant this long after the change was missed, and goes.
+const REPLACED_SNAPSHOT_GRACE_MS = 10 * 60 * 1000;
+const SNAPSHOT_SWEEP_BATCH = 200;
+let snapshotSweepCursor: string | null = null;
+
+/**
+ * F765: the sweep's pass over stored snapshots, a batch per run in id order,
+ * so every snapshot is looked at in turn. It deletes the ones that can never
+ * show again, which is how an uninstall's snapshots go in a pod nobody reads.
+ */
+const sweepWorkSnapshots = async (now: Date): Promise<number> => {
+  const rows = await repo.listStoredWorkSnapshots(snapshotSweepCursor, SNAPSHOT_SWEEP_BATCH);
+  snapshotSweepCursor = rows.length === SNAPSHOT_SWEEP_BATCH ? rows[rows.length - 1].id : null;
+  if (!rows.length) return 0;
+  const installs = await snapshotInstalls(rows);
+  let purged = 0;
+  for (const row of rows) {
+    const install = row.installationId ? installs.get(row.installationId) : undefined;
+    const standing = snapshotStanding(row, install);
+    const setAt = new Date(install?.workSharing?.setAt as string).getTime();
+    const settled = Number.isFinite(setAt) && now.getTime() - setAt >= REPLACED_SNAPSHOT_GRACE_MS;
+    if (standing === 'gone' || (standing === 'replaced' && settled)) {
+      // eslint-disable-next-line no-await-in-loop
+      await repo.purgeWorkSnapshot(row);
+      purged += 1;
+    }
+  }
+  return purged;
 };
 
 /**
@@ -1463,6 +1531,11 @@ export const sweepHandBacks = async (now: Date = new Date()): Promise<{
     } catch (error) {
       console.warn('[hand-back] handback.received retry failed:', (error as Error).message);
     }
+  }
+  try {
+    await sweepWorkSnapshots(now);
+  } catch (error) {
+    console.warn('[hand-back] work snapshot pass failed:', (error as Error).message);
   }
   let overdue = 0;
   try {

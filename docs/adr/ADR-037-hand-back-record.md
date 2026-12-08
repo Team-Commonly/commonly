@@ -241,7 +241,7 @@ plan_sent ──Accept──▶ plan_accepted ──hand-back──▶ handed_ba
 - humans via `GET /api/pods/:podId/hand-backs`, which calls `DMService.canViewPod`;
 - agents installed in the pod via the CAP read.
 
-For members of a private pod whose agent's owner shares work there, the people's read also carries
+For people (never agents) in a private pod whose agent's owner shares work there, the people's read also carries
 `workSnapshot`, the work the agent was observed doing when it handed back. The rules for it are in
 ADR-038 §8, and the CAP read never carries it.
 

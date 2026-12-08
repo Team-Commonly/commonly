@@ -51,6 +51,8 @@ const decisions = require('../../services/decisionRequestService');
 const handBacks = require('../../services/handBackService');
 const { hash } = require('../../utils/secret');
 const repo = require('../../repositories/handBackRepository');
+const mongoose = require('mongoose');
+const Observation = require('../../models/AgentRuntimeObservation');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
 
 const MIGRATION = ['0029_hand_backs.sql', '0032_hand_back_overdue.sql', '0041_hand_back_work_snapshot.sql']
@@ -204,9 +206,10 @@ describe('a hand-back keeps the work its agent was observed doing (F765)', () =>
       branch: 'feature/login', headSha: SHA, mode: 'files', observedAt: expect.any(String),
       paths: ['src/auth.ts', 'src/login.ts'], pathsTruncated: false, untrackedCount: 2,
     });
+    // The grant stays with it: it shows only while that consent stands.
     expect(stored).toMatchObject({
       work_snapshot_due_by: null,
-      work_snapshot_grant: null,
+      work_snapshot_grant: waiting.work_snapshot_grant,
       work_snapshot_generation: 0,
       work_snapshot_giver: String(t.alice._id),
     });
@@ -324,6 +327,100 @@ describe('a hand-back keeps the work its agent was observed doing (F765)', () =>
       await new Promise((resolve) => { setTimeout(resolve, 10); });
     }
     expect((await columns(id)).work_snapshot).toBeNull();
+  });
+
+  test('an agent in the pod reading with its own user token gets no snapshot', async () => {
+    const t = await team();
+    await share(t, 'files');
+    await handedBack(t);
+    await report(t, tree());
+    expect((await shown(t))[0].workSnapshot).toBeTruthy();
+    // The agent is a member; the route lets a bot's user token through.
+    const asAgent = await request(app).get(`/api/pods/${t.pod._id}/hand-backs`).set(as(t.claude.bot));
+    expect(asAgent.status).toBe(200);
+    expect(asAgent.body.handBacks[0]).not.toHaveProperty('workSnapshot');
+  });
+
+  test('it hides while its giver is out of the pod, and shows again when they are back', async () => {
+    const t = await team();
+    await share(t, 'files');
+    const id = await handedBack(t);
+    await report(t, tree());
+    await Pod.updateOne({ _id: t.pod._id }, { $pull: { members: t.alice._id } });
+    expect((await shown(t))[0]).not.toHaveProperty('workSnapshot');
+    // Hidden, not deleted: the consent may stand again.
+    expect((await columns(id)).work_snapshot).not.toBeNull();
+    await Pod.updateOne({ _id: t.pod._id }, { $push: { members: t.alice._id } });
+    expect((await shown(t))[0].workSnapshot).toBeTruthy();
+  });
+
+  test('a change of consent ends the wait, and widening keeps a branch snapshot as it was', async () => {
+    const t = await team();
+    await share(t, 'files');
+    const waiting = await handedBack(t);
+    await share(t, 'branch');
+    expect(await columns(waiting)).toMatchObject({ work_snapshot_due_by: null, work_snapshot_grant: null });
+    await report(t, tree());
+    expect((await columns(waiting)).work_snapshot).toBeNull();
+
+    const kept = await team();
+    await share(kept, 'branch');
+    const id = await handedBack(kept);
+    await report(kept, tree([], { untrackedCount: 0 }));
+    const branchOnly = (await columns(id)).work_snapshot;
+    await share(kept, 'files');
+    expect(await columns(id)).toMatchObject({
+      work_snapshot: branchOnly, work_snapshot_grant: String((await consentOf(kept)).grantId),
+    });
+    expect((await shown(kept))[0].workSnapshot).toEqual(branchOnly);
+  });
+
+  test('a snapshot a change of consent missed stays hidden, and the sweep deletes it', async () => {
+    const t = await team();
+    await share(t, 'files');
+    const id = await handedBack(t);
+    await report(t, tree());
+    // Narrowed to branch, and the move of its snapshots never ran.
+    await AgentInstallation.updateOne({ podId: t.pod._id }, {
+      $set: { 'workSharing.mode': 'branch', 'workSharing.grantId': new mongoose.Types.ObjectId() },
+    });
+    expect((await shown(t))[0]).not.toHaveProperty('workSnapshot');
+    // Widening again moves only what the narrowing held: the paths never come back.
+    await share(t, 'files');
+    expect((await shown(t))[0]).not.toHaveProperty('workSnapshot');
+    expect((await columns(id)).work_snapshot.paths).toEqual(['src/auth.ts', 'src/login.ts']);
+
+    // Not while the change could still be moving it, and then it goes.
+    await handBacks.sweepHandBacks(new Date());
+    expect((await columns(id)).work_snapshot).not.toBeNull();
+    await handBacks.sweepHandBacks(new Date(Date.now() + 11 * 60 * 1000));
+    expect((await columns(id)).work_snapshot).toBeNull();
+  });
+
+  test('the sweep deletes an uninstalled agent\'s snapshots in a pod nobody reads', async () => {
+    const t = await team();
+    await share(t, 'files');
+    const id = await handedBack(t);
+    await report(t, tree());
+    await AgentInstallation.updateOne({ podId: t.pod._id }, { $set: { status: 'uninstalled' } });
+    await handBacks.sweepHandBacks(new Date());
+    expect((await columns(id)).work_snapshot).toBeNull();
+  });
+
+  test('a wrapper that says its committed diff ran is kept on the snapshot, never on the live record', async () => {
+    const t = await team();
+    await share(t, 'files');
+    const id = await handedBack(t);
+    expect((await report(t, tree(undefined, { committedRead: 'yes' }))).status).toBe(400);
+    expect((await report(t, tree(undefined, { committedRead: true }))).body).toEqual({ recorded: true });
+    expect((await columns(id)).work_snapshot.committedRead).toBe(true);
+    expect((await Observation.findOne({ agentUserId: t.claude.bot._id }).lean()).work).not.toHaveProperty('committedRead');
+
+    const narrow = await team();
+    await share(narrow, 'branch');
+    const branchId = await handedBack(narrow);
+    await report(narrow, tree([], { committedRead: true }));
+    expect((await columns(branchId)).work_snapshot).not.toHaveProperty('committedRead');
   });
 
   test('Off also ends a wait that no report has filled yet', async () => {

@@ -101,9 +101,16 @@ export type WorkReport = {
   paths: string[];
   pathsTruncated: boolean;
   untrackedCount: number;
+  /**
+   * F765: true when the committed-unmerged diff ran against a base the head
+   * isn't already merged into, so `paths` holds every committed change.
+   * Optional: a wrapper that doesn't send it says nothing either way. Only a
+   * hand-back's snapshot keeps it; the live record never does.
+   */
+  committedRead?: boolean;
 };
 
-const REPORT_FIELDS = ['repo', 'branch', 'headSha', 'paths', 'pathsTruncated', 'untrackedCount'];
+const REPORT_FIELDS = ['repo', 'branch', 'headSha', 'paths', 'pathsTruncated', 'untrackedCount', 'committedRead'];
 const REPO = /^[a-z0-9.-]+(\/[A-Za-z0-9._-]+){2,}$/;
 const DOTS_ONLY = /^\.+$/;
 // SHA-1, or SHA-256 for a repo created with --object-format=sha256.
@@ -150,7 +157,10 @@ export const normalizeWorkReport = (raw: unknown): WorkReport | null => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const report = raw as Record<string, unknown>;
   if (Object.keys(report).some((key) => !REPORT_FIELDS.includes(key))) return null;
-  const { repo, branch, headSha, paths, pathsTruncated, untrackedCount } = report;
+  const {
+    repo, branch, headSha, paths, pathsTruncated, untrackedCount, committedRead,
+  } = report;
+  if (committedRead !== undefined && typeof committedRead !== 'boolean') return null;
   if (repo !== null && !(typeof repo === 'string' && repo.length <= MAX_PATH_CHARS && REPO.test(repo)
     && !repo.split('/').some((segment) => DOTS_ONLY.test(segment)))) return null;
   if (branch !== null && !(plainText(branch, MAX_PATH_CHARS) && !NOT_IN_A_REF.test(branch))) return null;
@@ -173,6 +183,7 @@ export const normalizeWorkReport = (raw: unknown): WorkReport | null => {
     paths: sorted.slice(0, MAX_WORK_PATHS),
     pathsTruncated: truncated,
     untrackedCount,
+    ...(typeof committedRead === 'boolean' ? { committedRead } : {}),
   };
 };
 
@@ -234,7 +245,10 @@ export const workSnapshotOf = (report: WorkReport, mode: 'branch' | 'files', now
   mode,
   observedAt: now.toISOString(),
   ...(mode === 'files' ? {
-    paths: report.paths, pathsTruncated: report.pathsTruncated, untrackedCount: report.untrackedCount,
+    paths: report.paths,
+    pathsTruncated: report.pathsTruncated,
+    untrackedCount: report.untrackedCount,
+    ...(typeof report.committedRead === 'boolean' ? { committedRead: report.committedRead } : {}),
   } : {}),
 });
 

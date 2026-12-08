@@ -353,13 +353,21 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     if (replaced && String(replaced) !== String(grant)) withdrawn.push({ 'work.grantId': { $eq: replaced } });
     const bots = await clearWork({ $or: withdrawn });
     // F765 (ADR-038 §8): Off deletes the hand-back snapshots stored for this
-    // agent in this pod, and narrowing to branch takes their paths out. Every
-    // save of Off runs it, so a failure answers 500 and saving Off again
-    // finishes it.
-    if (mode !== 'files') {
+    // agent in this pod, on every save of Off, so a failure answers 500 and
+    // saving Off again finishes it. A change of grant ends their waits and
+    // moves the snapshots taken under the grant it replaced onto this one,
+    // without paths under branch. The read shows a snapshot only under the
+    // grant standing, so one this misses stays hidden and the sweep deletes it.
+    if (mode === 'off' || String(replaced ?? '') !== String(grant ?? '')) {
       // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
       const handBacks = require('../../repositories/handBackRepository');
-      await handBacks.withdrawWorkSnapshots(podId, bots.map(String), mode);
+      await handBacks.rewriteWorkSnapshots({
+        podId,
+        agentUserIds: bots.map(String),
+        mode,
+        replaced: replaced == null ? null : String(replaced),
+        grant: grant == null ? null : String(grant),
+      });
     }
     const { eligible, ...shown } = describePod(pod);
     const version = versionOf({ _id: installation._id, installGeneration: generation, workSharingRevision: revision });

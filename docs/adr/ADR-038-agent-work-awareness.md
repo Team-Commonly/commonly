@@ -17,7 +17,8 @@ each agent what its peers in the pod are changing) is Accepted and built** 2026-
 - seats that push through `commonly::<grant>` get no repo;
 - the two-step `branch`, then `files` consent is untested with users;
 - the cost of the reads on very large repos is unmeasured;
-- a hand-back's snapshot is the end of the turn it was filed in, so later work in that turn is in it (§8).
+- a hand-back's snapshot is the end of the turn it was filed in, so later work in that turn is in it (§8);
+- the hand-back card marks no claimed file until the wrapper says its committed diff ran (§8).
 
 **Number.** ADR-036 is claimed by open PR #4223 and ADR-037 by open PR #4377, so this takes 038.
 
@@ -551,9 +552,10 @@ moment is stored on the hand-back.
 **What is stored.** When an agent hands back while its owner shares `branch` or `files` with the pod,
 the hand-back is marked as waiting, with the consent's `grantId` and a deadline 20 minutes out. The
 first `work` report the server accepts for that agent in that pod under the same grant, before the
-deadline, is copied onto it:
+deadline, is copied onto it, and the grant stays with it:
 - `branch`, `headSha`, `mode` and the time it was taken;
-- under `files`, also `paths`, `pathsTruncated` and `untrackedCount`;
+- under `files`, also `paths`, `pathsTruncated`, `untrackedCount` and, when the wrapper sends it,
+  `committedRead` (below);
 - never the repo, never file contents.
 
 It's the next report and not the record standing when the hand-back is filed, because the wrapper
@@ -565,41 +567,64 @@ Later reports never change it. The wait ends with nothing stored when:
 - the deadline passes;
 - the consent changes.
 
-It lives in six nullable columns on `hand_backs` (migration 0041): the snapshot (JSONB), the deadline
-and the grant it waits for, then the installation row, its `installGeneration`, and the user who gave
-the consent. The deletion rules below key on those last three.
+It lives in six nullable columns on `hand_backs` (migration 0041): the snapshot (JSONB), the deadline,
+the grant (the one it waits for, then the one it was taken under), the installation row, its
+`installGeneration`, and the user who gave the consent.
 
-**Who sees it.** Only the people's read, `GET /api/pods/:podId/hand-backs`, and only when all of these
-hold:
-- the caller is in `pod.members`;
-- the pod still carries work: private and not a DM, the §4 test;
-- the installation row it was taken under is still active, at the same generation;
-- that row's mode now is `branch` or `files`. Under `branch` the read drops the paths.
+**Who sees it.** Only the people's read, `GET /api/pods/:podId/hand-backs`, under the live record's
+own rule (§4) and never wider. All of these must hold:
+- the caller is a person, not an agent, and is in `pod.members`. An agent can reach this route with
+  a user token, and agents never get work;
+- the pod still carries work: private and not a DM;
+- the installation row it was taken under is active, at the same generation, with sharing on;
+- that row's grant is still the one the snapshot is under;
+- the consent still stands: its giver is in the pod and owns the agent's runtime identity.
 
-That's never wider than the hand-back itself, and it follows the live record's narrower rule: an
-instance admin who isn't a member reads the hand-back (`canViewPod`) but not the snapshot. The agent's
-own read (`GET /api/agents/runtime/hand-backs/:id`) never carries it, and neither do the card's
-notifications.
+Under `branch` the read drops the paths. An instance admin who isn't a member reads the hand-back
+(`canViewPod`) but not the snapshot. The agent's own read (`GET /api/agents/runtime/hand-backs/:id`)
+never carries it, and neither do the card's notifications.
+
+**Every change of consent moves it or deletes it.**
+- Off deletes every snapshot and wait on that agent's hand-backs in the pod, on every save of Off, so
+  saving Off again finishes a cleanup that failed.
+- Any other change of grant ends the waits, and moves the snapshots taken under the grant it replaced
+  onto the new one: narrowing to `branch` takes their paths out on the way, and widening adds none.
+- A snapshot that a change missed stays under a grant that will never stand again, so the read
+  hides it. Paths taken out by narrowing can't come back by widening.
 
 **Deleted when:**
-- the owner turns sharing off for the pod: every snapshot and wait on that agent's hand-backs there;
-- the owner narrows to `branch`: the paths come out of those snapshots;
-- the agent is uninstalled from the pod: hidden at once, since uninstall moves the generation and
-  resets consent, and deleted by the next read;
+- the owner turns sharing off for the pod;
+- the agent is uninstalled from the pod. Uninstall moves the generation and resets consent, so the
+  snapshot is hidden at once;
 - the consent giver's account is deleted: every snapshot taken under their consent, from
-  `revokeOwnedAccess` on both deletion paths;
+  `revokeOwnedAccess` on both deletion paths, after the credentials go;
 - the pod is deleted: with its hand-backs;
 - a result whose card failed to post is undone back to `plan_accepted`: its wait goes with it.
 
-The read checks the mode now, so a save of off or `branch` whose cleanup failed still holds. Saving
-off again finishes the cleanup.
+The hand-back sweep (every 5 minutes) walks the stored snapshots a batch at a time and deletes the
+ones that can never show again: the row gone, uninstalled or at a new generation, sharing off, or a
+grant replaced more than 10 minutes ago. That margin lets a change move its own snapshots first.
+So an uninstalled agent's snapshots go even in a pod nobody opens. A snapshot hidden only because
+its giver left the pod, the pod opened up, or someone else holds the agent is kept, since its
+consent may stand again.
 
 **What the card shows.** The result card lists the snapshot under "Seen on its computer", below what
-the agent says it changed. A claimed file the snapshot doesn't list is marked, only under `files`
-and only when the list wasn't cut short. When there are untracked files, the mark says the file may
-be one of them, since those are counted, not listed. Commit, PR, message and link claims show
-unmarked. Nothing is marked the other way, a path changed but not claimed: the workspace is shared
-across every pod the agent serves (§4), so an unclaimed path is often another pod's work.
+the agent says it changed. A claimed file the snapshot doesn't list is marked, only when all of these
+hold:
+- the mode is `files` and the list wasn't cut short;
+- the wrapper said `committedRead: true`: its committed-unmerged diff ran against a base the head
+  isn't already merged into. Without a base, or with work already merged, a claimed commit's files
+  aren't in the list, and a mark would read as a false claim.
+
+When there are untracked files, the mark says the file may be one of them, since those are counted,
+not listed. Commit, PR, message and link claims show unmarked. Nothing is marked the other way, a
+path changed but not claimed: the workspace is shared across every pod the agent serves (§4), so an
+unclaimed path is often another pod's work.
+
+The server accepts `committedRead` from this change on and keeps it only on a snapshot; the live
+record never carries it. The wrapper doesn't send it yet. A server from before this change refuses a
+report with a field it doesn't know, so the wrapper sends it only once the server says it takes it,
+which is follow-up work. Until then the card shows the list without marks.
 
 **History.** One snapshot per hand-back, taken once. "Nothing keeps history" (§3) still holds
 everywhere else.
@@ -608,6 +633,7 @@ everywhere else.
 - A turn that keeps working after it hands back gets a snapshot with that later work in it.
 - A turn that runs on for more than 20 minutes after the hand-back stores nothing.
 - A listed path shows the file changed, not that the change is the one claimed.
+- No mark shows until the wrapper sends `committedRead`.
 
 ## 9. Telling each agent what its peers in the pod are changing
 

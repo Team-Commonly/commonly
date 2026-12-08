@@ -51,6 +51,8 @@ export interface V2HandBackObserved {
   paths?: string[];
   pathsTruncated?: boolean;
   untrackedCount?: number;
+  /** Its computer said the list holds every committed change; only then is a claim checked against it. */
+  committedRead?: boolean;
 }
 
 /** ADR-037: the hand-back record a card decides, as the shell shows it. */
@@ -191,10 +193,11 @@ const ChangedMessage: React.FC<{ id: string; note?: string; links: V2HandBackMes
 };
 
 // F765: a claimed file as its computer would list it: forward slashes, no
-// leading `./`, no trailing `:line`, relative to the repo.
+// leading `./`, no trailing `:12`, `:12-20` or `#L12-L20`, relative to the repo.
 const claimedPath = (ref: string): string => {
   const path = String(ref || '').trim().replace(/\\/g, '/')
-    .replace(/:\d+(?::\d+)?$/, '')
+    .replace(/#L\d+(?:-L?\d+)?$/i, '')
+    .replace(/:\d+(?:[-:]\d+)?$/, '')
     .replace(/^(?:\.\/)+/, '');
   // One pass from the end, not /\/+$/, which backtracks on a long run of slashes.
   let end = path.length;
@@ -202,14 +205,20 @@ const claimedPath = (ref: string): string => {
   return path.slice(0, end);
 };
 
+const ABSOLUTE = /^(?:\/|~\/|[A-Za-z]:\/)/;
+
 /**
  * F765: whether its computer reported this claimed file. A claim may be the
- * path, a longer path ending in it (an absolute one), or a folder holding one.
+ * path, a folder holding one, the path written as a diff writes it (`a/…`,
+ * `b/…`), or an absolute path ending in it. A relative path that only ends
+ * the same way (`lib/a.ts` for `a.ts`) is another file.
  */
 export const reportedClaim = (paths: string[], ref: string): boolean => {
   const claim = claimedPath(ref);
   if (!claim) return true;
-  return paths.some((path) => claim === path || claim.endsWith(`/${path}`) || path.startsWith(`${claim}/`));
+  const forms = /^[ab]\//.test(claim) ? [claim, claim.slice(2)] : [claim];
+  return paths.some((path) => forms.some((form) => form === path || path.startsWith(`${form}/`))
+    || (ABSOLUTE.test(claim) && claim.endsWith(`/${path}`)));
 };
 
 const ObservedWork: React.FC<{ observed: V2HandBackObserved }> = ({ observed }) => {
@@ -251,10 +260,12 @@ const ObservedWork: React.FC<{ observed: V2HandBackObserved }> = ({ observed }) 
 const HandBackFields: React.FC<{ handBack: V2HandBackView; links?: V2HandBackMessageLinks }> = ({ handBack, links = {} }) => {
   const { t } = useTranslation();
   const { asked, observed } = handBack;
-  // F765: a claimed file is checked only against a full list of paths. A
-  // commit, PR, message or link claim is never flagged.
-  const comparable = observed?.mode === 'files' && !observed.pathsTruncated && Array.isArray(observed.paths)
-    ? observed.paths : null;
+  // F765: a claimed file is checked only against a full list of paths: under
+  // `files`, not cut short, and with the committed changes read (a computer
+  // that couldn't read them, or an older one that doesn't say, never marks).
+  // A commit, PR, message or link claim is never flagged.
+  const comparable = observed?.mode === 'files' && !observed.pathsTruncated && observed.committedRead === true
+    && Array.isArray(observed.paths) ? observed.paths : null;
   const notReported = (item: { kind: string; ref: string }): boolean => (
     Boolean(comparable) && item.kind === 'file' && !isWebLink(item.ref) && !reportedClaim(comparable!, item.ref)
   );
@@ -836,6 +847,7 @@ interface HandBackRecordWire {
     paths?: unknown;
     pathsTruncated?: boolean;
     untrackedCount?: number;
+    committedRead?: boolean;
   } | null;
 }
 
@@ -853,6 +865,7 @@ const observedOf = (snapshot: HandBackRecordWire['workSnapshot']): V2HandBackObs
       observed.paths = snapshot.paths.filter((path): path is string => typeof path === 'string' && Boolean(path));
     }
     observed.pathsTruncated = snapshot.pathsTruncated === true;
+    if (snapshot.committedRead === true) observed.committedRead = true;
     if (Number.isInteger(snapshot.untrackedCount) && (snapshot.untrackedCount as number) > 0) {
       observed.untrackedCount = snapshot.untrackedCount;
     }
