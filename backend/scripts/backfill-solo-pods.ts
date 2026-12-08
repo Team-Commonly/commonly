@@ -327,9 +327,11 @@ export const podBackup = (
       appendDurably(fd, batch, size);
     } catch (error) {
       // Only this batch is cut: the batches before it may already be gone
-      // from the database. If the cut fails too, its bytes stay as the file's
-      // last line, which readBackup flags and drops, and nothing more is
-      // written to this file.
+      // from the database. If the cut fails too, nothing more is written to
+      // this file, and the batch stays as its last line: torn, which
+      // readBackup flags and drops, or whole, when its write landed and a
+      // later step failed, so it reads as a batch whose rows may still be
+      // stored.
       try {
         fs.ftruncateSync(fd, size);
         fs.fsyncSync(fd);

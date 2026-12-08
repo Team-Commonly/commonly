@@ -121,8 +121,9 @@ where it was:
   pod opens to writes again at once, and the next run closes it and waits
   again before deleting.
 - **A later Mongo batch.** The pod record is gone. The delete goes on to the
-  pod's other parts after one fails, so every batch that was copied, before
-  the failed one or after it, is gone and in the file. If the failed batch
+  pod's other parts after one of them fails (a failed message batch stops it
+  there), so every batch that was copied, before the failed one or after it,
+  is gone and in the file. If the failed batch
   can't be cut from the file either, the run writes nothing more to it, and
   the parts after it keep their rows. The retry finds the record gone, counts
   the pod `alreadyGone`, and copies what's left to a new file before sweeping
@@ -148,7 +149,9 @@ MongoDB extended JSON (relaxed), so ids, dates and binary data keep their
 types: read them with `EJSON.parse`, or with the script's `readBackup`.
 Postgres dates and timestamps are the text Postgres wrote. Every line ends in
 a newline. A last line without one is a batch whose write failed, and its
-rows weren't removed.
+rows weren't removed. A failed batch can also be whole on disk, when its write
+landed, the sync after it failed and so did the cut; it reads like any batch,
+and its rows may still be stored.
 
 **What's in it** is what the delete removes (`podDeletionService`). From Mongo:
 the pod and its messages, posts, summaries, assets, uploads' records (`File`),
