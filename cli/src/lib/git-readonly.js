@@ -544,7 +544,27 @@ export const readIsAncestor = async ({
   return error.code === 1 && !stderr.trim() ? { ok: true, ancestor: false } : { ok: false };
 };
 
+/**
+ * The commit a plain ref names, for ADR-038's committed read. The diff, the
+ * per-commit log and the ancestry check then all use this one commit, so a
+ * ref that moves between them can't give them different bases. Not a seat
+ * tool: a fixed argv and a plain ref name only.
+ * `{ ok: true, sha }`; `{ ok: true, sha: null }` when the ref doesn't exist
+ * (git's silent exit 1 under --quiet); `{ ok: false }` for anything else.
+ */
+export const readRefCommit = async ({
+  root, ref, git = 'git', baseEnv = process.env, timeoutMs = DEFAULT_TIMEOUT_MS, wrap = null,
+}) => {
+  if (typeof ref !== 'string' || !PLAIN_REF.test(ref) || ref.includes('..')) return { ok: false };
+  const { error, stdout, stderr } = await execGit(git, [...TOP_LEVEL, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`], {
+    root, baseEnv, timeoutMs, wrap,
+  });
+  if (error) return error.code === 1 && !stderr.trim() ? { ok: true, sha: null } : { ok: false };
+  const sha = stdout.trim();
+  return FULL_SHA.test(sha) ? { ok: true, sha } : { ok: false };
+};
+
 export default {
   READONLY_GIT_SUBCOMMANDS, DENIED_LONG_OPTIONS, DENIED_SHORT_OPTIONS, blobNamedById, readonlyGitArgv, readonlyGitEnv,
-  readBranchHead, readIsAncestor, readOriginUrl, runReadonlyGit,
+  readBranchHead, readIsAncestor, readOriginUrl, readRefCommit, runReadonlyGit,
 };

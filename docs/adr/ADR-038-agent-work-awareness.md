@@ -105,13 +105,22 @@ contain it. So:
 1. `status -z --porcelain=v2 --branch --ignore-submodules=all`. This returns branch, head SHA and
    uncommitted paths. `-z` keeps odd file names intact.
 2. `config --local --no-includes --get remote.origin.url`. This was the first argv outside the
-   five-subcommand allowlist. Item 4 is another.
+   five-subcommand allowlist. Item 4 and item 3's base lookup are others.
 3. `diff --name-only --no-renames -z <base>...HEAD`. This returns the paths committed on the branch
    but not yet merged, using local refs only. `--no-renames` (added 2026-12-08) lists both sides of
    a committed rename, as the status read lists both sides of an uncommitted one. `<base>` is
    `refs/remotes/origin/HEAD`, else `origin/main`, else `origin/master`. A base whose ref is missing
    (`ok: false`) means "try the next base", never "no repo", because "no repo" clears the record.
    With none of them, only uncommitted paths are sent.
+
+   The base is first resolved to one commit, with `rev-parse --verify --quiet <base>^{commit}`
+   (`readRefCommit`, a fixed argv that takes only a plain ref name), and the diff, the log below
+   and item 4 all use that commit. So a ref that moves during the read can't give them different
+   bases (added 2026-12-08). A missing ref is git's silent exit 1, and means "try the next base".
+   After the diff, `log --name-only --no-renames -z --format= <base>..HEAD`, through the same
+   runner, adds the paths each unmerged commit changed. The net diff leaves out a path one
+   unmerged commit changed and a later one changed back, though a claim may name the first commit
+   (added 2026-12-08).
 4. `merge-base --is-ancestor <head> <base>`, against the base the diff ran against (added
    2026-12-08). It asks whether the head is already merged into that base, which the diff can't
    say: a merged head's diff is empty whatever the branch committed. It reads nothing the diff
@@ -119,11 +128,12 @@ contain it. So:
    takes only a full commit id and a plain ref name, and it isn't a seat tool. git answers "not
    merged" with a silent exit 1, so an exit 1 that printed anything counts as no answer.
 
-   Only a head that isn't merged sends `committedRead: true`. Unless `pathsTruncated` is set, the
+   Only a head that isn't merged, with the log answered, sends `committedRead: true`. Unless
+   `pathsTruncated` is set, the
    paths then hold every path the branch's unmerged commits changed, both sides of a rename
    included, apart from the names §3 never sends, which a reader of the list must not expect to
-   find. With no base, a merged head, an unborn branch, or a check git can't answer, the report
-   sends `false` and goes as before. A `branch` read runs neither the diff nor this check, and
+   find. With no base, a merged head, an unborn branch, or a log or check git can't answer, the
+   report sends `false` and goes as before. A `branch` read runs neither the diff nor this check, and
    sends no `committedRead`. One limit remains: a commit that already reached the base while the
    branch carries newer unmerged commits is no longer in the diff, though `committedRead` is true.
 
