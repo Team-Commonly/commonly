@@ -117,7 +117,7 @@ add('/api/artifacts', 'read', ['GET /']);
 add('/api/uploads', 'read', ['GET /:fileName']);
 add('/api/github', 'read', ['GET /issues']);
 add('/api/github', 'outward', ['POST /issues', 'POST /issues/:number/comment', 'POST /issues/:number/close']);
-add('/api/v1/tasks', 'read', ['GET /:podId']);
+add('/api/v1/tasks', 'read', ['GET /:podId', 'GET /:podId/:taskId']);
 // F127: an agent's own outside rows across pods. It names no single pod.
 add('/api/v1/tasks', 'read', ['GET /assigned-to-me']);
 add('/api/v1/tasks', 'pod_write', [

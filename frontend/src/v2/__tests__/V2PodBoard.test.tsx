@@ -852,6 +852,35 @@ test('detail status is a segment that moves the task, and older updates fold beh
   expect(within(dialog).getByRole('button', { name: 'Hide earlier updates' })).toHaveAttribute('aria-expanded', 'true');
 });
 
+test('a list row holds only its newest updates: the toggle counts them all and reads the rest (F761)', async () => {
+  const all = ['one', 'two', 'three', 'four', 'five'].map((text) => ({ text, author: 'Kai', authorId: 'kai-id' }));
+  // As the list sends it: the newest two, the total, and the claimant's author
+  // from an update the newest two don't hold.
+  const row = {
+    taskId: 'TASK-8', title: 'Long history', status: 'claimed', claimedBy: 'gone-id', claimedByUserId: 'gone-id',
+    claimExpiresAt: new Date(Date.now() + 10 * 60000).toISOString(), watchers: [],
+    updates: all.slice(3), updateCount: 5, claimAuthor: 'Former Member',
+  };
+  axios.get.mockImplementation((url) => {
+    if (url === '/api/v1/tasks/pod-1/TASK-8') return Promise.resolve({ data: { task: { ...row, updates: all } } });
+    if (url.startsWith('/api/v1/tasks/')) return Promise.resolve({ data: { tasks: [row], permissions: { canWrite: true } } });
+    if (url.startsWith('/api/pods/')) return Promise.resolve({ data: { name: 'My Workspace', members: [] } });
+    return Promise.resolve({ data: {} });
+  });
+  renderBoard();
+  expect((await screen.findByTitle('TASK-8')).querySelector('.v2-board__card-holder')).toHaveTextContent('Former Member');
+  fireEvent.click(screen.getByTitle('TASK-8'));
+  const dialog = screen.getByRole('dialog', { name: /Long history/ });
+  expect(within(dialog).getByText('five')).toBeInTheDocument();
+  expect(within(dialog).queryByText('one')).toBeNull();
+  // Nothing more is read until the toggle asks for it.
+  expect(axios.get).not.toHaveBeenCalledWith('/api/v1/tasks/pod-1/TASK-8', expect.anything());
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Show 3 earlier updates' }));
+  expect(await within(dialog).findByText('one')).toBeInTheDocument();
+  expect(within(dialog).getByText('three')).toBeInTheDocument();
+  expect(axios.get).toHaveBeenCalledWith('/api/v1/tasks/pod-1/TASK-8', expect.anything());
+});
+
 // S4 (d215 frame): the marks and keys the frame draws.
 test('Add to Pending opens the one create dialog, and the card marks name what they show', async () => {
   wireAxios([
