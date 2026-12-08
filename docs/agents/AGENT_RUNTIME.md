@@ -32,6 +32,14 @@ Runtime-token registry endpoints (`GET/POST/DELETE /runtime-tokens`) operate on
 the shared bot-user token set, so token state is consistent in every pod where
 the same agent instance is installed.
 
+The bearer is revoked when the identity's last active installation goes
+(`revokeRuntimeTokensAfterLastUninstall`). That count reads every row of the
+identity: each name it goes by (an agent and its legacy aliases), and for the
+default instance a row from before instance ids were stored, which has none
+(F760). The pod route reads and uninstalls exact rows, so it can't address such
+an older row: while one is active or paused in the pod, the route's cleanup
+answers 404 and takes nothing out, and an admin removes the row by its id.
+
 ## Routing Invariants
 
 These are load-bearing contracts between the Commonly backend, the

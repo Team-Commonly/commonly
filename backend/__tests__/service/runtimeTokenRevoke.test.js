@@ -504,6 +504,46 @@ describe('revoking a runtime token kills it in every store', () => {
     expect((await Pod.findById(workspace._id)).members.map(String)).toContain(String(agentUser._id));
   });
 
+  // F760: a row from before instance ids were stored has no instanceId, and it
+  // is the default instance's. The count before a revoke read instanceId
+  // 'default' only, so uninstalling the agent elsewhere revoked its bearer
+  // while that row stayed active.
+  const makeLegacy = (installation) => AgentInstallation.collection.updateOne(
+    { _id: installation._id }, { $unset: { instanceId: '' } },
+  );
+
+  test.each([
+    ['the pod route', ({ workspace }) => request(app).delete(`/api/registry/agents/${AGENT}/pods/${workspace._id}`)],
+    ['the admin route', ({ workspaceInstall }) => request(app)
+      .delete(`/api/registry/admin/installations/${workspaceInstall._id}`)],
+  ])('%s keeps the bearer while an active row with no instanceId stands (F760)', async (_label, uninstall) => {
+    const seeded = await seed();
+    await makeLegacy(seeded.roomInstall);
+    const agentUser = await AgentIdentityService.getOrCreateAgentUser(AGENT, { instanceId: 'default' });
+    const { token } = await issueRuntimeTokenForAgent(agentUser, 'laptop', null, { ownerUserId: mockOwner.id });
+    expect((await probe(token)).status).toBe(200);
+
+    expect((await uninstall(seeded)).status).toBe(200);
+    expect((await probe(token)).status).toBe(200);
+    expect((await AgentInstallation.findById(seeded.roomInstall._id).lean()).status).toBe('active');
+  });
+
+  test('the pod creator\'s cleanup leaves an agent installed here on a row with no instanceId (F760)', async () => {
+    const { workspace, workspaceInstall } = await seed();
+    await makeLegacy(workspaceInstall);
+    const agentUser = await AgentIdentityService.getOrCreateAgentUser(AGENT, { instanceId: 'default' });
+    const { token } = await issueRuntimeTokenForAgent(agentUser, 'laptop', null, { ownerUserId: mockOwner.id });
+    workspace.members.push(agentUser._id);
+    await workspace.save();
+
+    const result = await request(app).delete(`/api/registry/agents/${AGENT}/pods/${workspace._id}`);
+    expect(result.status).toBe(404);
+    expect(result.body.error).toMatch(/older record/);
+    expect((await AgentInstallation.findById(workspaceInstall._id).lean()).status).toBe('active');
+    expect((await Pod.findById(workspace._id)).members.map(String)).toContain(String(agentUser._id));
+    expect((await probe(token)).status).toBe(200);
+  });
+
   test('admin repeat uninstall cleans credentials stranded by an older path', async () => {
     const { workspaceInstall } = await seed();
     const agentUser = await AgentIdentityService.getOrCreateAgentUser(AGENT, { instanceId: 'default' });
