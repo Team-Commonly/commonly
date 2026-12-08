@@ -9,6 +9,7 @@ on:
       - 'cli/src/lib/adapters/claude.js'
       - 'cli/src/lib/sandbox/**'
       - 'cli/src/lib/provider-proxy.js'
+      - 'packages/provider-proxy/**'
       - 'cli/src/lib/public-withheld-tools.js'
       - 'packages/seats/**'   # claude.js loads the proxy from it (cli depends on file:../packages/seats)
       - 'cli/__tests__/claude.bwrap-public.smoke.test.mjs'
@@ -35,8 +36,8 @@ jobs:
               npm install -g --silent @anthropic-ai/claude-code@2.1.318
               mkdir -p /work/packages
               cp -R /source/cli /work/
-              # cli links file:../packages/seats, so npm ci needs the link target.
-              cp -R /source/packages/seats /work/packages/
+              # cli links file:../packages/seats and file:../packages/provider-proxy, so npm ci needs both link targets.
+              cp -R /source/packages/seats /source/packages/provider-proxy /work/packages/
               rm -rf /work/cli/node_modules
               npm ci --prefix /work/cli --silent
               chown -R node:node /work

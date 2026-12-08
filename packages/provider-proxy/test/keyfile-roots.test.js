@@ -7,10 +7,10 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { keyFileReadableRoot, resolveProviderKeyFile } from '../src/wire/provider-proxy.js';
+import { keyFileReadableRoot, resolveProviderKeyFile } from '../src/index.js';
 
 const withKey = async (fn) => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'seats-keyroots-')));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'provider-proxy-keyroots-')));
   const keys = join(root, 'keys');
   const workspace = join(root, 'workspace');
   mkdirSync(keys);
@@ -57,7 +57,7 @@ test('inodes past 2^53 are compared exactly (macOS sealed volume)', { skip: !exi
 test('resolveProviderKeyFile refuses a key under readableRoots and names the root', () => withKey(async ({ keys, workspace, keyFile }) => {
   await assert.rejects(
     resolveProviderKeyFile({ keyFile }, workspace, 'T', { readableRoots: { subpaths: [keys], literals: [] } }),
-    { message: `T provider.keyFile ${keyFile} is inside the seat's sandbox; move it outside ${keys}` },
+    { message: `T provider.keyFile ${keyFile} is inside the agent's sandbox; move it outside ${keys}` },
   );
   assert.equal(await resolveProviderKeyFile({ keyFile }, workspace, 'T'), keyFile);
 }));
