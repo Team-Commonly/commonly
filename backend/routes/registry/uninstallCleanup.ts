@@ -28,7 +28,11 @@
  *   events are kept per name, and they go as above.
  * - After the membership is removed, the rows are read again, and an installed
  *   row (active or paused) under any of the names puts the agent back, even
- *   when the read of another name fails. The
+ *   when the read of another name fails. A failed read with none confirmed
+ *   puts it back too (over-delivery: see Bounds). And whenever the cleanup
+ *   finds the agent installed and takes nothing out, it makes sure the agent
+ *   is a member, so a retry restores a membership an earlier run removed
+ *   after a reinstall's add. The
  *   install route also adds the agent again once its row is active, so
  *   whichever of the two lands last, an active install keeps its membership.
  *
@@ -36,7 +40,8 @@
  * a new member), so a reinstall there that races this cleanup can still lose
  * the membership. And a put-back (here or the install route's second add)
  * that a further uninstall overtakes can leave the agent a member beside an
- * uninstalled row. It can't post there without an active installation. A
+ * uninstalled row, and so can a put-back after a failed read when nothing was
+ * reinstalled. It can't post there without an active installation. A
  * reinstall settles it, and until then the pod's creator or an admin can
  * remove the leftover member (the pod route's no-installation branch).
  */
@@ -71,12 +76,36 @@ const readInstalled = async (names: string[], podId: unknown, instanceId: string
   };
 };
 
+// The user every name of the agent shares in this instance.
+const agentUsername = (agentName: string, instanceId: string): string => (
+  AgentIdentityService.buildAgentUsername(AgentIdentityService.resolveAgentType(agentName), instanceId)
+);
+
+// Best effort: a membership write that fails is logged, never the request's
+// failure. ensureAgentInPod is a no-op for a member, and the DM guard refuses
+// a new member in a 1:1 DM (see Bounds).
+const putBack = async (agentName: string, instanceId: string, podId: unknown): Promise<void> => {
+  try {
+    const username = agentUsername(agentName, instanceId);
+    const agentUser = await User.findOne({ username });
+    if (agentUser) await AgentIdentityService.ensureAgentInPod(agentUser, podId);
+  } catch (identityError: unknown) {
+    console.warn('Failed to put a reinstalled agent back in its pod:', (identityError as Error).message);
+  }
+};
+
 const takeAgentOutOfPod = async (agentName: string, instanceId: string, podId: unknown): Promise<void> => {
   // F741: read before the row, so a reinstall after the row read can't put
   // anything into what this cleanup ends.
   const waiting = await AgentEventService.waitingInPod(podId, { agentName, instanceId });
   const row: InstallRow = await AgentInstallation.rowInPod(agentName, podId, instanceId);
-  if (isInstalled(row) || await AgentInstallation.installedInPod(agentName, podId, instanceId)) return;
+  if (isInstalled(row) || await AgentInstallation.installedInPod(agentName, podId, instanceId)) {
+    // A reinstall came in, so nothing is taken out. Its membership is made
+    // sure of: an earlier cleanup of this name can have removed it after the
+    // reinstall's own add, and this call (a retry) is the one left to restore it.
+    await putBack(agentName, instanceId, podId);
+    return;
+  }
   // F741: nothing in this pod answers them now. Not caught: see the header.
   await AgentEventService.expireWaitingInPod(podId, { only: waiting });
   await AgentProfile.deleteOne({
@@ -96,29 +125,30 @@ const takeAgentOutOfPod = async (agentName: string, instanceId: string, podId: u
   const otherNames = AgentIdentityService.identityNames(agentName)
     .filter((name: string) => name !== agentName.toLowerCase());
   const others = await readInstalled(otherNames, podId, instanceId);
-  if (others.installed) return;
+  if (others.installed) {
+    await putBack(agentName, instanceId, podId);
+    return;
+  }
   if (others.failures.length) throw others.failures[0];
-  let username: string;
   try {
-    username = AgentIdentityService.buildAgentUsername(AgentIdentityService.resolveAgentType(agentName), instanceId);
+    const username = agentUsername(agentName, instanceId);
     await AgentIdentityService.removeAgentFromPod(username, podId);
   } catch (identityError: unknown) {
     console.warn('Failed to remove agent user from pod:', (identityError as Error).message);
     return;
   }
   // The uninstall has done its part by now, so a failure from here on is
-  // logged rather than failing the request.
-  try {
-    // An install any read confirms puts the agent back, whatever another read
-    // did. With none confirmed, a failed read leaves the agent out (F725).
-    const now = await readInstalled(AgentIdentityService.identityNames(agentName), podId, instanceId);
-    now.failures.forEach((error) => console.warn('Failed to put a reinstalled agent back in its pod:', error?.message));
-    if (!now.installed) return;
-    const agentUser = await User.findOne({ username });
-    if (agentUser) await AgentIdentityService.ensureAgentInPod(agentUser, podId);
-  } catch (identityError: unknown) {
-    console.warn('Failed to put a reinstalled agent back in its pod:', (identityError as Error).message);
-  }
+  // logged rather than failing the request. An install any read confirms puts
+  // the agent back, whatever another read did. So does a read that fails: it
+  // may be the reinstall's own, and the agent left a member beside an
+  // uninstalled row is the lesser harm (see Bounds). Only reads that all
+  // answer "not installed" leave the agent out.
+  const now = await readInstalled(AgentIdentityService.identityNames(agentName), podId, instanceId);
+  now.failures.forEach((error) => console.warn(
+    'Failed to read whether a reinstalled agent is back; putting it back:', error?.message,
+  ));
+  if (!now.installed && !now.failures.length) return;
+  await putBack(agentName, instanceId, podId);
 };
 
 module.exports = { takeAgentOutOfPod };
