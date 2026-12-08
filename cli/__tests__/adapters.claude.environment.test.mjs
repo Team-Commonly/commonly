@@ -16,6 +16,7 @@ import { EventEmitter } from 'events';
 import os from 'os';
 import path from 'path';
 import fs from 'fs';
+import { HAND_BACK_TOOLS } from '../src/lib/public-withheld-tools.js';
 
 const onLinux = process.platform === 'linux';
 
@@ -1474,6 +1475,24 @@ describe('claude adapter — a workspace seat', () => {
     expect(args[args.lastIndexOf('-p') + 1]).toContain('commonly_save_my_memory');
     expect(opts.env.HOME).toBe(publicState);
     expect(opts.env.COMMONLY_HOST_SECRET).toBeUndefined();
+  });
+
+  // CodeRabbit on #4482: claude.spawn forwards handBackGuarded into the
+  // public policy's --disallowedTools on a Seatbelt turn.
+  test('F731: a public Seatbelt turn the server guards is offered the hand-back tools; an unguarded one is denied them', async () => {
+    const deniedFor = async (extra) => {
+      const { impl, calls } = makeSpawnImpl();
+      await workspaceSpawn(impl, { mode: 'workspace', trust: 'public' }, extra);
+      const { args } = calls[0];
+      return args.slice(args.indexOf('--disallowedTools') + 1);
+    };
+    const guarded = await deniedFor({ handBackGuarded: true });
+    const unguarded = await deniedFor({});
+    for (const tool of HAND_BACK_TOOLS) {
+      expect(guarded).not.toContain(`mcp__commonly__${tool}`);
+      expect(unguarded).toContain(`mcp__commonly__${tool}`);
+    }
+    expect(guarded).toContain('mcp__commonly__commonly_self_install_into_pod');
   });
 
   test('a workspace seat\'s turn that runs public gets no memory and no memory tool', async () => {

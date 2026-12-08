@@ -686,15 +686,18 @@ const MEMORY_TOOLS = Object.freeze(['commonly_read_agent_memory', 'commonly_writ
 // server that must withhold them itself: the microVM bridge runs it on the
 // host, outside Claude's deny list. The same sets buildPublicClaudePolicyArgs
 // denies below.
-const confinedWithheldTools = ({ trust, ownerWoken = false, memoryWithheld = false }) => [...new Set([
+const confinedWithheldTools = ({
+  trust, ownerWoken = false, handBackGuarded = false, memoryWithheld = false,
+}) => [...new Set([
   ...(trust === 'workspace'
     ? ['commonly_self_install_into_pod', ...PUBLIC_WITHHELD_TOOLS]
-    : publicSeatWithheldTools({ ownerWoken })),
+    : publicSeatWithheldTools({ ownerWoken, handBackGuarded })),
   ...(memoryWithheld ? MEMORY_TOOLS : []),
 ])];
 
 export const buildPublicClaudePolicyArgs = (mcpToolPatterns, {
-  trust, allow = [], memoryWithheld = false, ownerWoken = false, platform = process.platform, home: homeOverride = null,
+  trust, allow = [], memoryWithheld = false, ownerWoken = false, handBackGuarded = false,
+  platform = process.platform, home: homeOverride = null,
   noShell = false,
   // F122: a workspace seat's host read folders, already checked and resolved
   // (resolveHostReadDirectories). The jail is the boundary; this lets the
@@ -778,7 +781,7 @@ export const buildPublicClaudePolicyArgs = (mcpToolPatterns, {
   // the public ones pass none, so "not workspace" is public.
   const withheldTools = trust === 'workspace'
     ? PUBLIC_WITHHELD_TOOLS
-    : publicSeatWithheldTools({ ownerWoken });
+    : publicSeatWithheldTools({ ownerWoken, handBackGuarded });
   const withheldDenies = withheldTools
     .flatMap((tool) => mcpToolPatterns.map((pattern) => pattern.replace(/\*$/, tool)));
   // A tool can be denied for two reasons (a withheld turn's memory write is
@@ -1694,6 +1697,7 @@ const prepareArgv = async (innerArgv, ctx) => {
         ...(sandboxTrust === 'workspace' ? { trust: sandboxTrust, allow: grants } : {}),
         memoryWithheld: ctx.memoryWithheld === true,
         ownerWoken: ctx.ownerWoken,
+        handBackGuarded: ctx.handBackGuarded,
         platform: ctx._platform || process.platform,
         home: ctx._home || null,
         noShell: true,
@@ -1720,6 +1724,7 @@ const prepareArgv = async (innerArgv, ctx) => {
           ...(sandboxTrust === 'workspace' ? { trust: sandboxTrust, allow: grants } : {}),
           memoryWithheld: ctx.memoryWithheld === true,
           ownerWoken: ctx.ownerWoken,
+          handBackGuarded: ctx.handBackGuarded,
           platform: 'linux',
           home: GUEST_HOME,
         }),
@@ -1778,6 +1783,7 @@ const prepareArgv = async (innerArgv, ctx) => {
       ...innerArgv,
       ...buildPublicClaudePolicyArgs(allowedPatterns, {
         trust: sandboxTrust, allow: grants, memoryWithheld: ctx.memoryWithheld === true, ownerWoken: ctx.ownerWoken,
+        handBackGuarded: ctx.handBackGuarded,
         hostReads,
       }),
       ...(ctx.publicSkillArgs || []),
@@ -1860,13 +1866,16 @@ const prepareArgv = async (innerArgv, ctx) => {
           allow: grants,
           memoryWithheld: ctx.memoryWithheld === true,
           ownerWoken: ctx.ownerWoken,
+          handBackGuarded: ctx.handBackGuarded,
           // F493: the folders bwrap binds for this seat, checked the same way
           // wrapArgvWithBwrap checks them, so its Read tool can reach them.
           hostReads: resolveHostReadDirectories(workspaceReadOutside(env), homedir(), {
             fold: false, only: HOST_READ_DOT_ALLOW,
           }),
         }
-        : { memoryWithheld: ctx.memoryWithheld === true, ownerWoken: ctx.ownerWoken }),
+        : {
+          memoryWithheld: ctx.memoryWithheld === true, ownerWoken: ctx.ownerWoken, handBackGuarded: ctx.handBackGuarded,
+        }),
       ...(ctx.publicSkillArgs || []),
     ];
   } else if (allowedPatterns.length > 0) {
@@ -2382,6 +2391,7 @@ export default {
             COMMONLY_MCP_WITHHELD_TOOLS: confinedWithheldTools({
               trust: ctx.environment?.sandbox?.trust,
               ownerWoken: ctx.ownerWoken,
+              handBackGuarded: ctx.handBackGuarded,
               memoryWithheld: ctx.memoryWithheld === true,
             }).join(','),
           },

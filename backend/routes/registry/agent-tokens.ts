@@ -216,6 +216,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
     const agentUser = await AgentIdentityService.getOrCreateAgentUser(resolvedType, {
       instanceId: normalizedInstanceId,
       displayName: installation.displayName,
+      podId,
     });
     await AgentIdentityService.ensureAgentInPod(agentUser, podId);
 

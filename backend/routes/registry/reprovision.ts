@@ -94,6 +94,7 @@ const reprovisionInstallation = async ({
   const agentUser = await AgentIdentityService.getOrCreateAgentUser(name, {
     instanceId: normalizedInstanceId,
     displayName: installation.displayName,
+    podId,
   });
   await AgentIdentityService.ensureAgentInPod(agentUser, podId);
 

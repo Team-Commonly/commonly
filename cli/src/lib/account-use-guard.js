@@ -1,5 +1,5 @@
 /**
- * F662: whose account a wrapped Claude Code or Codex turn runs on.
+ * F662: whose account a wrapped Claude Code, Codex or ACP agent's turn runs on.
  *
  * Vendor terms ask each end user to use their own Claude or ChatGPT account. A
  * wrapped claude or codex agent runs every turn on its owner's own login or
@@ -19,12 +19,72 @@
  * batch). That fallback refuses an unknown requester only where the pod is
  * known open or direct, and defers (leaves the event to retry) when the pod
  * can't be read. Every other adapter is untouched.
+ *
+ * F742: an ACP seat runs whatever agent its `acp.command` names, signed in
+ * however that agent's own CLI is (Antigravity or Gemini CLI on its owner's
+ * Google login, say), and the adapter can't tell which. So it is bound like
+ * the other two, and counts as a login unless its settings declare an API key
+ * (`acp.credential`, read by the adapter's turnCredential).
  */
 
-export const ACCOUNT_BOUND_ADAPTERS = new Set(['claude', 'codex']);
+export const ACCOUNT_BOUND_ADAPTERS = new Set(['claude', 'codex', 'acp']);
 
 const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex' };
-export const accountToolName = (adapterName) => TOOL_NAMES[adapterName] || null;
+const ACP_FALLBACK_NAME = 'ACP agent';
+// Agents an ACP seat is known to run, by the name in its argv: the program,
+// or the package a launcher starts.
+const ACP_AGENT_NAMES = new Map([
+  ['gemini', 'Gemini CLI'], ['gemini-cli', 'Gemini CLI'],
+  ['agy', 'Antigravity'], ['antigravity', 'Antigravity'], ['antigravity-cli', 'Antigravity'],
+]);
+// Programs that start some other program, so their own name says nothing.
+const ACP_LAUNCHERS = new Set(['node', 'npx', 'bunx', 'bun', 'deno', 'pnpm', 'pnpx', 'yarn', 'uvx', 'python', 'python3', 'env', 'sh', 'bash']);
+// The last path segment, without a Windows extension, lowercased.
+const argvName = (part) => String(part).split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|js|mjs|cjs)$/i, '').toLowerCase();
+
+// Launcher flags that take no value in any launcher above, so the word after
+// one is still the program it starts. Any other flag may take that word as its
+// value (`node --require x.js main.js` runs main.js) or mean no program follows
+// at all (`node --eval=... gemini` runs the expression), so past one the
+// program is unknown.
+const LAUNCHER_BARE_FLAGS = new Set(['-y', '--yes', '-q', '--quiet', '--silent']);
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+// The program a launcher starts, or null when its argv doesn't say for sure.
+// Only these are skipped on the way: the flags above, and for `env` alone an
+// assignment (`NAME=value`). `--` ends the flags. Every other flag, a value
+// inline or not, leaves the program unknown. This only names the agent in the
+// seat's own lines; the owner-only rule never reads it.
+const launcherTarget = (launcher, args) => {
+  for (let i = 0; i < args.length; i += 1) {
+    const part = args[i];
+    if (typeof part !== 'string') return null;
+    if (part === '--') return typeof args[i + 1] === 'string' ? args[i + 1] : null;
+    const skipped = LAUNCHER_BARE_FLAGS.has(part) || (launcher === 'env' && ENV_ASSIGNMENT.test(part));
+    if (!skipped) return part.startsWith('-') ? null : part;
+  }
+  return null;
+};
+
+// The name an ACP seat's lines use for its agent: from its program, or, for a
+// launcher, from the program it starts, when its argv says which. Any later
+// argument (a flag's value, a model name) never names it. The seat's argv is
+// host-local text, so only a plain program name is ever repeated.
+const acpToolName = (command) => {
+  if (!Array.isArray(command) || typeof command[0] !== 'string') return ACP_FALLBACK_NAME;
+  const program = argvName(command[0]);
+  if (ACP_LAUNCHERS.has(program)) {
+    const target = launcherTarget(program, command.slice(1));
+    return (target !== null && ACP_AGENT_NAMES.get(argvName(target))) || ACP_FALLBACK_NAME;
+  }
+  return ACP_AGENT_NAMES.get(program)
+    || (/^[a-z0-9][a-z0-9._-]{0,39}$/.test(program) ? program : ACP_FALLBACK_NAME);
+};
+
+/** The tool a seat's lines name: for an ACP seat, read from its `environment.acp.command`. */
+export const accountToolName = (adapterName, environment = null) => (adapterName === 'acp'
+  ? acpToolName(environment?.acp?.command)
+  : TOOL_NAMES[adapterName] || null);
 
 export const podOpenToStrangers = (pod) => Boolean(pod && (pod.publicRead === true || pod.communityListed === true));
 
@@ -205,11 +265,21 @@ export const refuseLoginText = ({ tool, owner }) => {
     + `${who === 'the owner' ? 'The owner' : who} can move me to an API key so others can use me, or you can connect your own agent.`;
 };
 
-export const setupLine = ({ tool, open }) => (open
-  ? 'This pod is open to people outside your team, so this agent will answer only you here. '
-    + 'Others can bring their own agent on their own login or key.'
-  : `On your own login, ${tool} answers only you. On an API key, anyone in this pod can start a turn on it, `
-    + 'and in public or listed pods it still answers only you.');
+// `acpLogin`: an ACP seat that hasn't declared an API key, which counts as a
+// login (F742), so its owner is told how to open it to the pod.
+export const setupLine = ({ tool, open, acpLogin = false }) => {
+  if (open) {
+    return 'This pod is open to people outside your team, so this agent will answer only you here. '
+      + 'Others can bring their own agent on their own login or key.';
+  }
+  if (acpLogin) {
+    return `Commonly can't tell which login an ACP agent signs in with, so this ${tool} agent counts as your own login `
+      + 'and answers only you. If it runs on an API key, set "credential": "key" in its acp settings, and anyone in this '
+      + 'pod can start a turn on it; in public or listed pods it still answers only you.';
+  }
+  return `On your own login, ${tool} answers only you. On an API key, anyone in this pod can start a turn on it, `
+    + 'and in public or listed pods it still answers only you.';
+};
 
 /**
  * F685: the owner-only turn cue. The verdict keeps a stranger's request out
@@ -217,10 +287,13 @@ export const setupLine = ({ tool, open }) => (open
  * tools. On a login (`credential: 'login'`, F701) it is given in every pod,
  * DMs included, and with no pod facts. Otherwise only in an open pod: null in
  * a team pod, for a DM, and when the pod's facts are unknown. Always null for
- * any other adapter.
+ * any other adapter. `tool` names the seat's agent where the adapter alone
+ * can't (an ACP seat, F742).
  */
-export const ownerOnlyCue = ({ adapterName, facts, credential = null }) => {
-  const tool = ACCOUNT_BOUND_ADAPTERS.has(adapterName) ? accountToolName(adapterName) : null;
+export const ownerOnlyCue = ({
+  adapterName, facts, credential = null, tool: seatTool = null,
+}) => {
+  const tool = ACCOUNT_BOUND_ADAPTERS.has(adapterName) ? seatTool || accountToolName(adapterName) : null;
   if (!tool) return null;
   // F700: a seat on a personal login takes only its owner's requests in every
   // pod, so its turn is told so wherever it runs, DMs included.
@@ -240,11 +313,14 @@ export const ownerOnlyCue = ({ adapterName, facts, credential = null }) => {
 /**
  * The notice for a refused turn. A seat on a login (`facts.credential`, which
  * the run loop sets) says it takes only its owner's requests; a seat on a key
- * says why by the pod it ran in.
+ * says why by the pod it ran in. `tool` names the seat's agent where the
+ * adapter alone can't (an ACP seat, F742).
  */
-export const accountUseNoticeText = ({ verdict, adapterName, facts }) => {
+export const accountUseNoticeText = ({
+  verdict, adapterName, facts, tool: seatTool = null,
+}) => {
   if (verdict !== 'refuse') return null;
-  const tool = accountToolName(adapterName);
+  const tool = seatTool || accountToolName(adapterName);
   const owner = facts?.ownerName || null;
   if (facts?.credential === 'login') return refuseLoginText({ tool, owner });
   return isDirectPod(facts?.pod) ? refuseDmText({ tool, owner }) : refuseText({ tool, owner });

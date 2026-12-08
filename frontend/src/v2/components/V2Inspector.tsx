@@ -260,7 +260,13 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
       const { paths, with: peers } = record.overlap;
       const live = peers.filter((peer) => paths.some((path) => pathsOf(peer).includes(path)));
       const still = paths.filter((path) => live.some((peer) => pathsOf(peer).includes(path)));
-      map.set(key, { ...record, overlap: live.length && still.length ? { paths: still, with: live } : null });
+      // A live peer's own shared paths (F712) keep only those its shown record
+      // still holds, so its sentence never claims a path it isn't showing.
+      const narrowed = live.map(({ paths: own, ...peer }) => {
+        const kept = own?.filter((path) => still.includes(path) && pathsOf(peer).includes(path));
+        return kept?.length ? { ...peer, paths: kept } : peer;
+      });
+      map.set(key, { ...record, overlap: live.length && still.length ? { paths: still, with: narrowed } : null });
     });
     return map;
   }, [agentStates, workClock]);

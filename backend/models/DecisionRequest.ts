@@ -96,13 +96,19 @@ export interface IDecisionRequest extends Document {
    * every person in the pod is an owner (decisionOwnerRule).
    */
   independentReview?: boolean;
-  /** F655: the asking agent's owners when the card was asked; approval cards only. */
+  /**
+   * F655: the asking agent's owners when the card was asked; approval cards
+   * only. F732: when the card signs off another agent's work (`workOf`), that
+   * agent's owners, and the agent is named here.
+   */
   owners?: {
     installedBy: Types.ObjectId | null;
     ownerUserId: Types.ObjectId | null;
     /** The owners were the pod's only people when it was asked, so they got its rows and keep the right. */
     soloAtAsk?: boolean;
     at: Date;
+    agentName?: string;
+    instanceId?: string;
   };
   createdAt: Date;
   updatedAt: Date;
@@ -190,6 +196,9 @@ const DecisionRequestSchema = new Schema<IDecisionRequest>(
         ownerUserId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
         soloAtAsk: { type: Boolean, default: false },
         at: { type: Date, required: true },
+        // F732: the agent whose work the card signs off, when it isn't the asker.
+        agentName: { type: String },
+        instanceId: { type: String },
       }, { _id: false }),
       default: undefined,
     },

@@ -5,7 +5,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, dirname, join } from 'path';
 import { buildSeatbeltProfile } from '../src/lib/sandbox/seatbelt.js';
-import { PUBLIC_WITHHELD_TOOLS } from '../src/lib/public-withheld-tools.js';
+import { HAND_BACK_TOOLS, PUBLIC_WITHHELD_TOOLS } from '../src/lib/public-withheld-tools.js';
 import { BRIDGE_HEADERS_VAR, BRIDGE_PATH, BRIDGE_URL_VAR } from '../src/lib/adapters/codex-broker-bridge.mjs';
 
 const spawnSyncMock = jest.fn();
@@ -481,6 +481,61 @@ test('a warm public Qwen spawn grants only the selected MCP version directory', 
       expect(profileOptions.readOnlyDirectories).toContain(versionDir);
       expect(profileOptions.readOnlyDirectories).not.toContain(home);
       expect(buildSeatbeltProfile(profileOptions)).toContain(`(subpath "${realpathSync(versionDir)}")`);
+    } finally {
+      if (prior === undefined) delete process.env.COMMONLY_MCP_HOME;
+      else process.env.COMMONLY_MCP_HOME = prior;
+    }
+  });
+});
+
+// CodeRabbit on #4482: qwen.spawn forwards handBackGuarded to the server
+// entry's excludeTools; the CLI's --exclude-tools is built apart from it, and
+// the two must agree.
+test('F731: a public Qwen turn the server guards is offered the hand-back tools in both lists; an unguarded one in neither', async () => {
+  await withSeat(async (ctx, root) => {
+    const home = join(root, 'mcp-home');
+    const packageDir = join(home, '0.3.13', 'node_modules', '@commonlyai', 'mcp');
+    await mkdir(join(packageDir, 'src'), { recursive: true });
+    await writeFile(join(packageDir, 'package.json'), JSON.stringify({
+      name: '@commonlyai/mcp', version: '0.3.13', bin: { 'commonly-mcp': 'src/index.js' }, commonly: { readyFile: true },
+    }));
+    await writeFile(join(packageDir, 'src', 'index.js'), '#!/usr/bin/env node\n');
+    await writeFile(join(home, 'current'), '0.3.13\n');
+    await writeFile(join(home, '.warm.lock'), 'warming\n');
+    const prior = process.env.COMMONLY_MCP_HOME;
+    process.env.COMMONLY_MCP_HOME = home;
+    const lists = async (extra) => {
+      let config;
+      let launchArgs;
+      await qwen.spawn('hello', {
+        ...ctx,
+        ...extra,
+        environment: { model: 'test-model', ...ctx.environment, mcp: [{
+          name: 'commonly', transport: 'stdio', command: ['npx', '-y', '@commonlyai/mcp@latest'],
+        }] },
+        _wrapArgvWithSeatbelt: (argv) => argv,
+        _spawnImpl: (_cmd, args) => {
+          launchArgs = args;
+          config = JSON.parse(readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8'));
+          return fakeChild();
+        },
+      });
+      return {
+        server: config.mcpServers.commonly.excludeTools,
+        cli: launchArgs[launchArgs.indexOf('--exclude-tools') + 1].split(','),
+      };
+    };
+    try {
+      const guarded = await lists({ handBackGuarded: true });
+      const unguarded = await lists({});
+      for (const tool of HAND_BACK_TOOLS) {
+        expect(guarded.server).not.toContain(tool);
+        expect(guarded.cli).not.toContain(tool);
+        expect(guarded.cli).not.toContain(`mcp__commonly__${tool}`);
+        expect(unguarded.server).toContain(tool);
+        expect(unguarded.cli).toEqual(expect.arrayContaining([tool, `mcp__commonly__${tool}`]));
+      }
+      for (const tool of PUBLIC_WITHHELD_TOOLS) expect(guarded.cli).toContain(tool);
     } finally {
       if (prior === undefined) delete process.env.COMMONLY_MCP_HOME;
       else process.env.COMMONLY_MCP_HOME = prior;

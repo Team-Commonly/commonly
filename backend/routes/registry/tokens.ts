@@ -466,6 +466,7 @@ const issueUserTokenForInstallation = async ({
   const agentUser = await AgentIdentityService.getOrCreateAgentUser(agentName.toLowerCase(), {
     instanceId,
     displayName,
+    podId,
   });
   await AgentIdentityService.ensureAgentInPod(agentUser, podId);
   const normalizedScopes = normalizeScopes(scopes);
