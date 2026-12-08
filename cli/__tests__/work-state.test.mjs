@@ -13,6 +13,7 @@ import {
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
+  COMMITTED_READ_RETRY_MS,
   MAX_WORK_PATHS,
   WORK_SHARING_LEASE_MS,
   clearWorkSharing,
@@ -25,6 +26,7 @@ import {
   saveWorkSharing,
   workReadPlan,
 } from '../src/lib/work-state.js';
+import { readIsAncestor } from '../src/lib/git-readonly.js';
 
 const ENV = {
   ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
@@ -161,7 +163,7 @@ describe('reading a workspace (outside a sandbox)', () => {
     expect(result).toEqual({
       work: {
         repo: 'github.com/team/app', branch: 'feature/login', headSha: git(dir, 'rev-parse', 'HEAD'),
-        paths: ALL_PATHS, pathsTruncated: false, untrackedCount: 2,
+        paths: ALL_PATHS, pathsTruncated: false, untrackedCount: 2, committedRead: true,
       },
     });
   });
@@ -266,6 +268,97 @@ describe('reading a workspace (outside a sandbox)', () => {
     const local = await read(dir);
     expect(local.work.paths).toEqual(ALL_PATHS.filter((path) => path !== 'committed.ts'));
     expect(local.work.branch).toBe('feature/login');
+    // No base, so no committed diff ran: the paths may be missing a commit's.
+    expect(local.work.committedRead).toBe(false);
+  });
+
+  // committedRead says the paths hold every committed change, so a claimed
+  // file missing from them is worth a mark. It holds only when the diff ran
+  // against a base the head isn't merged into.
+  describe('committedRead', () => {
+    // A commit on top of `parent`, made without touching the working tree or
+    // the index, so the workspace keeps every local change.
+    const commitOn = (dir, parent) => git(
+      dir, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit-tree', `${parent}^{tree}`, '-p', parent, '-m', 'next',
+    );
+
+    test('a head already merged into its base sends false: the diff is empty whatever the branch committed', async () => {
+      const dir = workspace();
+      git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+      const { work } = await read(dir);
+      expect(work.paths).toEqual(ALL_PATHS.filter((path) => path !== 'committed.ts'));
+      expect(work.committedRead).toBe(false);
+      // Merged further on: the base moved past the head, which it holds.
+      git(dir, 'update-ref', 'refs/remotes/origin/main', commitOn(dir, 'HEAD'));
+      expect((await read(dir)).work.committedRead).toBe(false);
+    });
+
+    test('a base that moved on without the branch still sends true, with the branch\'s commits listed', async () => {
+      const dir = workspace();
+      git(dir, 'update-ref', 'refs/remotes/origin/main', commitOn(dir, 'refs/remotes/origin/main'));
+      const { work } = await read(dir);
+      expect(work.committedRead).toBe(true);
+      expect(work.paths).toEqual(ALL_PATHS);
+    });
+
+    test('an unborn branch sends false', async () => {
+      const fresh = join(root, 'fresh-files');
+      mkdirSync(fresh);
+      git(fresh, 'init', '-q', '-b', 'start');
+      expect((await read(fresh)).work).toEqual(expect.objectContaining({ headSha: null, committedRead: false }));
+    });
+
+    test('the check asks about the head the status read saw, against the base the diff used', async () => {
+      const dir = workspace();
+      git(dir, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
+      const logged = loggingGit();
+      const { work } = await read(dir, { git: logged.file });
+      const checks = logged.calls().filter((call) => / merge-base /.test(call));
+      expect(checks).toEqual([expect.stringMatching(new RegExp(` merge-base --is-ancestor ${work.headSha} origin/main$`))]);
+      expect(logged.calls().filter((call) => / diff /.test(call)).pop()).toMatch(/ origin\/main\.\.\./);
+    });
+
+    test('a check git can\'t answer sends false, and the rest of the report still goes', async () => {
+      const wrap = (argv) => (argv.includes('merge-base') ? ['sh', '-c', 'exit 2'] : argv);
+      const { work } = await read(workspace(), {
+        confined: true, wrap, git: 'git', platform: 'darwin',
+      });
+      expect(work.paths).toEqual(ALL_PATHS);
+      expect(work.committedRead).toBe(false);
+    });
+
+    test('a branch read sends no committedRead and runs no check', async () => {
+      const logged = loggingGit();
+      const { work } = await read(workspace(), { mode: 'branch', git: logged.file, checkSetup: async () => [] });
+      expect(work).not.toHaveProperty('committedRead');
+      expect(logged.calls().filter((call) => / merge-base /.test(call))).toEqual([]);
+    });
+
+    test('the check takes only a full commit id and a plain ref name, and runs no git for anything else', async () => {
+      const dir = workspace();
+      const head = git(dir, 'rev-parse', 'HEAD');
+      const wrap = jest.fn((argv) => argv);
+      const refused = [
+        { commit: head.slice(0, 12), base: 'origin/main' },
+        { commit: '--output=/tmp/x', base: 'origin/main' },
+        { commit: head, base: '--output=/tmp/x' },
+        { commit: head, base: '-x' },
+        { commit: head, base: 'origin/main..HEAD' },
+        { commit: head, base: 'HEAD@{1}' },
+        { commit: head, base: null },
+      ];
+      for (const args of refused) {
+        // eslint-disable-next-line no-await-in-loop
+        expect(await readIsAncestor({ root: dir, baseEnv: ENV, wrap, ...args })).toEqual({ ok: false });
+      }
+      expect(wrap).not.toHaveBeenCalled();
+      expect(await readIsAncestor({
+        root: dir, baseEnv: ENV, wrap, commit: head, base: 'refs/remotes/origin/main',
+      })).toEqual({ ok: true, ancestor: false });
+      expect(await readIsAncestor({
+        root: dir, baseEnv: ENV, wrap, commit: git(dir, 'rev-parse', 'refs/remotes/origin/main'), base: 'feature/login',
+      })).toEqual({ ok: true, ancestor: true });
+    });
   });
 
   test('an origin that is not on the allowlist gives a null repo, and one that runs a program sends nothing', async () => {
@@ -629,6 +722,95 @@ describe('the reporter', () => {
     broken.afterTurn(PLAN, '/ws');
     await broken.pending();
     expect(post).not.toHaveBeenCalled();
+  });
+
+  // A server from before committedRead refuses any report key it doesn't know,
+  // with the code it gives every bad report, and clears the stored record.
+  describe('committedRead with a server that may not take it', () => {
+    const WORK = {
+      repo: 'github.com/team/app', branch: 'main', headSha: null, paths: ['a.ts'], pathsTruncated: false, untrackedCount: 0,
+      committedRead: true,
+    };
+    const { committedRead, ...WITHOUT } = WORK;
+    const refusal = () => Object.assign(new Error('bad report'), { status: 400, body: { code: 'invalid_work_report' } });
+    const sent = (post) => post.mock.calls.map(([, body]) => body.work);
+    const turn = async (reporter) => {
+      reporter.afterTurn(PLAN, '/ws');
+      await reporter.pending();
+    };
+
+    test('an older server\'s refusal sends the report again without it, then leaves it out for an hour', async () => {
+      expect(committedRead).toBe(true);
+      let clock = 1_000_000;
+      const log = jest.fn();
+      const post = jest.fn(async (path, body) => {
+        if ('committedRead' in body.work) throw refusal();
+      });
+      const reporter = createWorkReporter({
+        post, read: async () => ({ work: WORK }), log, now: () => clock,
+      });
+      await turn(reporter);
+      expect(sent(post)).toEqual([WORK, WITHOUT]);
+      expect(log).toHaveBeenCalledWith(expect.stringMatching(/does not take committedRead/));
+
+      post.mockClear();
+      clock += COMMITTED_READ_RETRY_MS - 1;
+      await turn(reporter);
+      expect(sent(post)).toEqual([WITHOUT]);
+
+      // An hour on, the server may have been upgraded: it is tried again.
+      post.mockClear();
+      clock += 1;
+      await turn(reporter);
+      expect(sent(post)).toEqual([WORK, WITHOUT]);
+    });
+
+    test('a server that takes it gets it every time', async () => {
+      const post = jest.fn(async () => {});
+      const reporter = createWorkReporter({ post, read: async () => ({ work: WORK }) });
+      await turn(reporter);
+      await turn(reporter);
+      expect(sent(post)).toEqual([WORK, WORK]);
+    });
+
+    // Refused without it too, the report itself was bad, not the field.
+    test('a report refused with and without it keeps sending it', async () => {
+      const post = jest.fn(async () => { throw refusal(); });
+      const log = jest.fn();
+      const reporter = createWorkReporter({ post, read: async () => ({ work: WORK }), log });
+      await turn(reporter);
+      await turn(reporter);
+      expect(sent(post)).toEqual([WORK, WITHOUT, WORK, WITHOUT]);
+      expect(log).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['another status', { status: 403, body: { code: 'invalid_work_report' } }],
+      ['another code', { status: 400, body: { code: 'pod_mismatch' } }],
+      ['no answer', { code: 'ECONNRESET' }],
+    ])('%s is not retried, and the next turn still sends it', async (_label, fields) => {
+      const post = jest.fn(async () => { throw Object.assign(new Error('failed'), fields); });
+      const reporter = createWorkReporter({ post, read: async () => ({ work: WORK }) });
+      await turn(reporter);
+      await turn(reporter);
+      expect(sent(post)).toEqual([WORK, WORK]);
+    });
+
+    test('narrowed to branch during the read, it is dropped with the paths', async () => {
+      const post = jest.fn(async () => {});
+      const reporter = createWorkReporter({ post, read: async () => ({ work: WORK }), currentMode: () => 'branch' });
+      await turn(reporter);
+      expect(sent(post)).toEqual([{
+        ...WITHOUT, paths: [], pathsTruncated: false, untrackedCount: 0,
+      }]);
+    });
+
+    test('a clear carries nothing to leave out', async () => {
+      const post = jest.fn(async () => { throw refusal(); });
+      const reporter = createWorkReporter({ post, read: async () => ({ work: null }) });
+      await turn(reporter);
+      expect(sent(post)).toEqual([null]);
+    });
   });
 
   test('a skipped plan runs no read', () => {

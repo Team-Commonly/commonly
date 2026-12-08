@@ -71,7 +71,8 @@ through `runReadonlyGit`. The origin read can't, because `readonlyGitArgv` refus
 (`git-readonly.js:296-297`). It's a separate fixed argv that reuses the same `TOP_LEVEL` flags and
 `readonlyGitEnv`, which `git-readonly.js` exposes through a new export. `config` is never added to
 `READONLY_GIT_SUBCOMMANDS`, because the seat's own `workspace_git` tool shares that list and `config`
-has write forms. All three reads therefore get:
+has write forms. The ancestry check (item 4 below, added 2026-12-08) is a fixed argv on the same
+terms. Every read therefore gets:
 - system and global config are off, and `core.fsmonitor` is forced off;
 - git contacts no remote, and `GIT_CEILING_DIRECTORIES` sits at the workspace;
 - pathspecs exclude `.env*`, `.npmrc`, `.yarnrc*`, `.commonly` and `.codex`.
@@ -103,13 +104,22 @@ contain it. So:
 **The reads themselves:**
 1. `status -z --porcelain=v2 --branch --ignore-submodules=all`. This returns branch, head SHA and
    uncommitted paths. `-z` keeps odd file names intact.
-2. `config --local --no-includes --get remote.origin.url`. This is the one argv outside the
-   five-subcommand allowlist, and it's new.
+2. `config --local --no-includes --get remote.origin.url`. This was the first argv outside the
+   five-subcommand allowlist. Item 4 is another.
 3. `diff --name-only -z <base>...HEAD`. This returns the paths committed on the branch but not yet
    merged, using local refs only. `<base>` is `refs/remotes/origin/HEAD`, else `origin/main`, else
    `origin/master`. A base whose ref is missing (`ok: false`) means "try the next base", never
    "no repo", because "no repo" clears the record. With none of them, only uncommitted paths are
    sent.
+4. `merge-base --is-ancestor <head> <base>`, against the base the diff ran against (added
+   2026-12-08). It asks whether the head is already merged into that base, which the diff can't
+   say: a merged head's diff is empty whatever the branch committed. Only a head that isn't
+   merged sends `committedRead: true`, meaning the paths hold every committed change. With no
+   base, a merged head, an unborn branch, or a check git can't answer, it sends `false`, and the
+   rest of the report goes as before. It reads nothing the diff didn't, since the diff computes
+   the same merge base. It's a fixed argv (`readIsAncestor`) that takes only a full commit id and
+   a plain ref name, and it isn't a seat tool. A `branch` read runs neither the diff nor this, and
+   sends no `committedRead`.
 
 The parser stops at `runReadonlyGit`'s `[output truncated …]` trailer and never reads it as a path.
 
@@ -119,6 +129,14 @@ The parser stops at `runReadonlyGit`'s `[output truncated …]` trailer and neve
 the daemon's machine credential through `createMachineReportClient` (`cli/src/lib/own-key-launch.js`).
 It gains one event value, `work` (new), sent as its own request. An older backend answers 400, which
 the reporter already swallows, so it never costs the `settled` outcome.
+
+**`committedRead` against an older backend.** A backend from before the field refuses a report
+with a key it doesn't know, with the same 400 `invalid_work_report` it gives any bad report, and
+clears the stored record as it does. So the reporter sends that report again at once without the
+field. If that one lands, the field was the problem: the reporter leaves it out for an hour, then
+tries it again, so a long-running seat picks it up after a backend upgrade. If the report is
+refused without the field too, the report itself was bad, and nothing changes. Any other failure
+isn't retried.
 
 The route has so far carried only runner metadata. From now on it also carries consented workspace
 metadata, and the header comment on `AgentRuntimeObservation.ts` changes to say so.

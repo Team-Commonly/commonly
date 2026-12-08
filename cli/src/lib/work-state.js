@@ -11,6 +11,9 @@
  *    kept to `host/owner/name` by an allowlist.
  * 3. `diff --name-only -z <base>...HEAD` through runReadonlyGit: what the branch
  *    has committed and not merged, against the first local base that exists.
+ * 4. `merge-base --is-ancestor HEAD <base>` (readIsAncestor), against that same
+ *    base: whether the head is already merged into it. Only a head that isn't
+ *    sends `committedRead: true`, saying the paths hold every committed change.
  *
  * Where it runs:
  * - A confined seat on macOS wraps every git call in a Seatbelt of its own:
@@ -45,6 +48,7 @@ const loadGitModules = () => {
     import('./sandbox/workspace-git-config.js'),
   ]).then(([gitReadonly, seatbelt, gitConfig]) => ({
     readBranchHead: gitReadonly.readBranchHead,
+    readIsAncestor: gitReadonly.readIsAncestor,
     readOriginUrl: gitReadonly.readOriginUrl,
     readonlyGitEnv: gitReadonly.readonlyGitEnv,
     runReadonlyGit: gitReadonly.runReadonlyGit,
@@ -297,8 +301,8 @@ const readWorkStateInner = async ({
   root, mode, confined, git, baseEnv, deadline, wrap: wrapOverride, checkSetup: checkOverride, platform,
 }) => {
   const {
-    readBranchHead, readOriginUrl, readonlyGitEnv, runReadonlyGit, wrapArgvWithSeatbelt, codeRunningGitSetupAsync,
-    execFileRun,
+    readBranchHead, readIsAncestor, readOriginUrl, readonlyGitEnv, runReadonlyGit, wrapArgvWithSeatbelt,
+    codeRunningGitSetupAsync, execFileRun,
   } = await loadGitModules();
   const wrap = wrapOverride || wrapArgvWithSeatbelt;
   const checkSetup = checkOverride || codeRunningGitSetupAsync;
@@ -395,6 +399,11 @@ const readWorkStateInner = async ({
     };
 
     let committed = { paths: [], truncated: false };
+    // True only when the diff below ran against a base the head isn't merged
+    // into. With no base, or a head already merged (the diff is then empty
+    // whatever the branch committed), a claimed commit's files aren't in the
+    // paths, and the hand-back card must not mark them as missing.
+    let committedRead = false;
     if (parsed.headSha) {
       for (const base of MERGE_BASES) {
         // A base that doesn't exist is "try the next", never "no repo". Against
@@ -404,13 +413,22 @@ const readWorkStateInner = async ({
         const diff = await run('diff', ['--name-only', '-z', `${base}...${parsed.headSha}`]);
         if (diff.ok) {
           committed = parseNameOnly(diff.text);
+          // eslint-disable-next-line no-await-in-loop
+          const merged = await readIsAncestor({
+            root: workspace, commit: parsed.headSha, base, git: gitBinary, baseEnv, timeoutMs: left(), wrap: wrapCall,
+          });
+          committedRead = merged.ok && merged.ancestor === false;
           break;
         }
         if (deadline - Date.now() <= 0) return { skip: 'the read ran out of time' };
       }
     }
     const cleaned = cleanWorkPaths([...parsed.paths, ...committed.paths], parsed.truncated || committed.truncated);
-    return { work: { ...work, paths: cleaned.paths, pathsTruncated: cleaned.truncated } };
+    return {
+      work: {
+        ...work, paths: cleaned.paths, pathsTruncated: cleaned.truncated, committedRead,
+      },
+    };
   } finally {
     if (stateDir) rmSync(stateDir, { recursive: true, force: true });
   }
@@ -443,6 +461,18 @@ export const readWorkState = async ({
 };
 
 // ── The reporter ───────────────────────────────────────────────────────────
+// A server from before committedRead refuses a report with a key it doesn't
+// know (400 invalid_work_report), and clears the stored record as it does.
+// That report goes again at once without the field, and the field stays out
+// for this long before it is tried again, so a seat outlives a server upgrade.
+export const COMMITTED_READ_RETRY_MS = 60 * 60 * 1000;
+const refusedReport = (error) => error?.status === 400 && error?.body?.code === 'invalid_work_report';
+const withoutCommittedRead = (work) => {
+  const rest = { ...work };
+  delete rest.committedRead;
+  return rest;
+};
+
 /**
  * Fire-and-forget after each turn: `afterTurn` starts the read and returns at
  * once, so a slow read never holds the turn, its acks or the next poll. One
@@ -450,9 +480,31 @@ export const readWorkState = async ({
  * own. A refused or failed post is dropped: the server decides what lands.
  */
 export const createWorkReporter = ({
-  post, read = readWorkState, log = () => {}, currentMode = null,
+  post, read = readWorkState, log = () => {}, currentMode = null, now = Date.now,
 }) => {
   let inFlight = null;
+  let leaveOutCommittedReadUntil = 0;
+  const send = async (podId, work) => {
+    const report = (body) => post(WORK_EVENT_PATH, { event: 'work', podId, work: body });
+    if (!work || !Object.prototype.hasOwnProperty.call(work, 'committedRead')) {
+      await report(work);
+      return;
+    }
+    if (now() < leaveOutCommittedReadUntil) {
+      await report(withoutCommittedRead(work));
+      return;
+    }
+    try {
+      await report(work);
+    } catch (error) {
+      if (!refusedReport(error)) throw error;
+      // The same refusal for any bad report: only one that lands without the
+      // field says the field was what the server refused.
+      await report(withoutCommittedRead(work));
+      leaveOutCommittedReadUntil = now() + COMMITTED_READ_RETRY_MS;
+      log('the server does not take committedRead yet; work reports leave it out for an hour');
+    }
+  };
   return {
     afterTurn(plan, root, options = {}) {
       if (!plan || plan.skip || inFlight) return false;
@@ -480,9 +532,9 @@ export const createWorkReporter = ({
             }
             const work = result.work && mode !== 'files'
               ? {
-                ...result.work, paths: [], pathsTruncated: false, untrackedCount: 0,
+                ...withoutCommittedRead(result.work), paths: [], pathsTruncated: false, untrackedCount: 0,
               } : result.work;
-            await post(WORK_EVENT_PATH, { event: 'work', podId: plan.podId, work });
+            await send(plan.podId, work);
           } else if (result?.skip) {
             log(`work not reported: ${result.skip}`);
           }
