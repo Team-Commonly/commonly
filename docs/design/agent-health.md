@@ -152,12 +152,12 @@ ADR-026 machine report in Settings.
 5. **Scout speaks it.** `commonly_agent_status` returns `reach`, `turns` and reason enums. Prompt rules move
    from "check-ins" to those words. *A person sees:* "why is my agent quiet?" gets a cause and a next step,
    not "active". *Test:* service for the payload, plus a Scout model sample with the real tool result.
-6. **Owner notice.** A sweep writes one `AttentionItem` (`kind: 'blocked'`, new source `agent_health`,
-   `actorUserId` set to the agent) on entering `failing`, and resolves it on recovery. That `actorUserId` already
-   moves the Your Team card to Needs you, with no new surface. The `agent_down` notice above already covers
-   a person waiting on a dark agent and a refused login; this item is failing work nobody asked for, and it
-   should share that notice's daily row so an owner gets at most one email a day per agent. The episode start goes in the
-   source id, so no new store is needed. *A person sees:* an owner learns of failing
+6. **Owner notice.** The `agent_down` notice above already covers a person waiting on a dark agent and a refused
+   login. This item is the rest, failing work nobody asked for: a sweep writes the same row (`kind: 'blocked'`,
+   source `agent_down`, id `<agentUserId>:<UTC day>`, `actorUserId` set to the agent) on entering `failing`,
+   with its own `agentDownReason`, and resolves it on recovery. Sharing the daily row keeps an owner at one
+   email a day per agent, and the id needs no new store. That `actorUserId` already moves the Your Team card
+   to Needs you, with no new surface. *A person sees:* an owner learns of failing
    kernel wakes with nobody mentioning the agent. *Test:* service, including one row under racing sweeps, a
    resolve on recovery, and no `AgentEvent` enqueued.
 7. **Fix cards.** `connect_local_agent` already handles a reconnect. Add `start_hosted_agent`, whose executor
