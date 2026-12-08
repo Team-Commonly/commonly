@@ -675,6 +675,7 @@ export interface WaitingEvent {
   status: string;
   deliveryNonce: string | null;
   joined: number;
+  updatedAt: Date | null;
 }
 
 // Same guard as list(): only a real id reaches the query.
@@ -1280,8 +1281,8 @@ class AgentEventService {
    * F741. What `expireWaitingInPod` can end for one agent in one pod, read
    * before an uninstall's cleanup reads the install row: each waiting row
    * with what a later write would change, its status, its delivery nonce
-   * (a claim mints one) and how many messages have joined it (a join only
-   * ever pushes one on). The cleanup passes it back as `only`.
+   * (a claim mints one), how many messages have joined it (a join only ever
+   * pushes one on) and its updatedAt. The cleanup passes it back as `only`.
    */
   static async waitingInPod(
     podId: unknown,
@@ -1294,7 +1295,7 @@ class AgentEventService {
       status: { $in: WAITING_STATUSES },
       agentName: String(agentName).toLowerCase(),
       instanceId: String(instanceId || 'default'),
-    }).select('_id status deliveryNonce payload.coalesced').lean() as EventDoc[];
+    }).select('_id status deliveryNonce payload.coalesced updatedAt').lean() as EventDoc[];
     return rows.map((row) => {
       const joined = row.payload?.coalesced;
       return {
@@ -1302,6 +1303,7 @@ class AgentEventService {
         status: String(row.status),
         deliveryNonce: row.deliveryNonce ?? null,
         joined: Array.isArray(joined) ? joined.length : 0,
+        updatedAt: row.updatedAt ?? null,
       };
     });
   }
@@ -1319,15 +1321,17 @@ class AgentEventService {
    * record.
    *
    * An uninstall passes `only`, what `waitingInPod` read before the cleanup
-   * read the install row, and a row goes only if nothing has written it
-   * since: same status, same delivery nonce, no message joined. So a
-   * reinstall that lands after that read keeps the rows it makes and any
-   * older row a new mention joins or its agent claims. Each row is tested and
-   * written in one step, with no clock compared: a join that lands first
-   * leaves the row with one more joined message, and a join that lands after
-   * finds it no longer pending and makes a row of its own. A pod delete
-   * passes nothing, and every agent's waiting rows there go. Returns how many
-   * rows it expired.
+   * read the install row, and a row goes only if it is as that read found
+   * it: same status, same delivery nonce, no message joined, same updatedAt.
+   * So a reinstall that lands after that read keeps the rows it makes, and
+   * any older row a new mention joins or its agent claims. Those two need no
+   * clock: a join adds a joined message and a claim mints a nonce, whenever
+   * they are stamped. updatedAt, compared for equality, catches any other
+   * write (a board-wake fold, say) stamped in a later millisecond than the
+   * row's write before it. Each row is tested and written in one step: a join
+   * that lands after finds the row no longer pending and makes a row of its
+   * own. A pod delete passes nothing, and every agent's waiting rows there
+   * go. Returns how many rows it expired.
    */
   static async expireWaitingInPod(
     podId: unknown,
@@ -1354,6 +1358,7 @@ class AgentEventService {
           // An array never shrinks here, so no entry at this index means
           // nothing has joined since the read.
           [`payload.coalesced.${row.joined}`]: { $exists: false },
+          updatedAt: row.updatedAt,
         },
         update: expire,
       },

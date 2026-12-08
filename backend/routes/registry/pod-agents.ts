@@ -86,6 +86,19 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
     }
 
     if (!installation) {
+      const resolvedType = AgentIdentityService.resolveAgentType(name);
+      const installationNames = Array.from(new Set([name.toLowerCase(), resolvedType]));
+      // Installed here under the other name (an alias, such as
+      // commonly-summarizer for commonly-bot), running or paused. Neither
+      // branch below takes anything out then: a paused install resumes into
+      // its profile, membership and waiting events, and the pod step would
+      // take that install's agent user out of the pod.
+      const isInstalledHere = () => AgentInstallation.exists({
+        agentName: { $in: installationNames }, instanceId, podId, status: { $in: ['active', 'paused'] },
+      }).collation({ locale: 'en', strength: 2 });
+      const installedUnderOtherName = () => res.status(404).json({
+        error: `Agent not installed under ${name}. Use agentName ${resolvedType} in the URL and instanceId as a query parameter.`,
+      });
       if (!isCreator && !isGlobalAdmin) {
         // An uninstall whose cleanup failed partway (the event expiry, say)
         // answered 500 with its row already uninstalled. The row's installer
@@ -96,6 +109,7 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
           agentName: String(name).toLowerCase(), podId, instanceId, status: 'uninstalled', installedBy: userId,
         }).select('_id retiredWithAgentAt').lean() as { retiredWithAgentAt?: Date } | null;
         if (uninstalledRow) {
+          if (await isInstalledHere()) return installedUnderOtherName();
           await revokeRuntimeTokensAfterLastUninstall(name, instanceId);
           if (!uninstalledRow.retiredWithAgentAt) await takeAgentOutOfPod(name, instanceId, podId);
           return res.json({ success: true, alreadyUninstalled: true });
@@ -103,7 +117,6 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
         return res.status(404).json({ error: 'Agent not installed in this pod' });
       }
 
-      const resolvedType = AgentIdentityService.resolveAgentType(name);
       const username = AgentIdentityService.buildAgentUsername(resolvedType, instanceId);
       const candidateUser = await User.findOne({ username, isBot: true })
         .select('_id agentRuntimeTokens botMetadata').lean();
@@ -116,7 +129,6 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
       const hasCredential = agentUser && await AgentCredential.exists({
         agentUserId: agentUser._id, kind: 'runtime', status: 'active',
       });
-      const installationNames = Array.from(new Set([name.toLowerCase(), resolvedType]));
       const activeIdentity = { agentName: { $in: installationNames }, instanceId, status: 'active' };
       // F741: what is waiting here under either name, read before the check
       // below, so a reinstall after that check can't put anything into what
@@ -124,17 +136,7 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
       const waiting = (await Promise.all(installationNames.map((agentName) => (
         AgentEventService.waitingInPod(podId, { agentName, instanceId })
       )))).flat();
-      // Installed here under the other name, running or paused: a paused
-      // install resumes into its profile, membership and waiting events, so
-      // this branch takes none of them.
-      const isInstalledHere = await AgentInstallation.exists({
-        agentName: { $in: installationNames }, instanceId, podId, status: { $in: ['active', 'paused'] },
-      }).collation({ locale: 'en', strength: 2 });
-      if (isInstalledHere) {
-        return res.status(404).json({
-          error: `Agent not installed under ${name}. Use agentName ${resolvedType} in the URL and instanceId as a query parameter.`,
-        });
-      }
+      if (await isInstalledHere()) return installedUnderOtherName();
       const hasActiveInstallation = await AgentInstallation.exists(activeIdentity)
         .collation({ locale: 'en', strength: 2 });
       const hasOrphanCredential = !hasActiveInstallation

@@ -278,6 +278,34 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
     expect(await isMember('tracker')).toBe(false);
   });
 
+  // The installer's retry runs the pod step, which takes the agent user out
+  // of the pod. Under an alias that user is the other name's, so a live
+  // install under that name keeps its membership and events.
+  test('the installer\'s retry under an alias leaves a live install under the other name alone', async () => {
+    const member = await User.create({
+      username: 'f741-member', email: 'f741-member@test.com', password: 'password123',
+    });
+    await Pod.updateOne({ _id: pod._id }, { $push: { members: member._id } });
+    await AgentRegistry.create(registryRow('commonly-bot'));
+    expect((await install('commonly-bot')).status).toBe(200);
+    const live = await AgentInstallation.findOne({ agentName: 'commonly-bot', podId: pod._id }).lean();
+    const { _id: liveId, ...copy } = live;
+    await AgentInstallation.create({
+      ...copy, agentName: 'commonly-summarizer', status: 'uninstalled', installedBy: member._id,
+    });
+    const waiting = await seed('commonly-bot', pod._id, { type: 'first_contact' });
+    expect(await isMember('commonly-bot')).toBe(true);
+
+    const res = await request(app)
+      .delete(`/api/registry/agents/commonly-summarizer/pods/${pod._id}`)
+      .set('Authorization', `Bearer ${jwt.sign({ id: member._id.toString() }, JWT_SECRET)}`);
+
+    expect(res.status).toBe(404);
+    expect(await isMember('commonly-bot')).toBe(true);
+    expect(await statusOf(waiting)).toBe('pending');
+    expect((await AgentInstallation.findById(liveId).lean()).status).toBe('active');
+  });
+
   // An install answers to its alias too (commonly-summarizer is commonly-bot).
   // The pod route under the other name finds no row by its exact name, and
   // must still leave an installed agent's events alone, a paused one's
@@ -373,10 +401,11 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
       expect(await statusOf(after)).toBe('pending');
     });
 
-    // No clock is compared: a join stamped in the same millisecond as the
-    // read, or before it by a clock that runs behind, still keeps its row.
+    // A join needs no clock: one stamped with the very updatedAt the row
+    // already had (all in one millisecond), or a minute behind the read by a
+    // clock that runs behind, still keeps its row.
     test.each([
-      ['in the same millisecond as the read', 0],
+      ['with the updatedAt the row already had', null],
       ['by a clock a minute behind the read', -60_000],
     ])('a row a mention joined after the read stays when the join is stamped %s; an unchanged one goes', async (
       _label, skewMs,
@@ -385,7 +414,8 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
       const unchanged = await seed('scout', pod._id, { payload: mentionFrom('m-0') });
       const readAt = new Date();
       const waiting = await read();
-      const stamp = new Date(readAt.getTime() + skewMs);
+      const had = (await AgentEvent.findById(joined).lean()).updatedAt;
+      const stamp = skewMs === null ? had : new Date(readAt.getTime() + skewMs);
       await AgentEvent.collection.updateOne({ _id: joined }, {
         $push: { 'payload.coalesced': { messageId: 'm-2', userId: String(admin._id) } },
         $set: { updatedAt: stamp },
@@ -405,6 +435,18 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
 
       expect(await AgentEventService.expireWaitingInPod(pod._id, { only: waiting })).toBe(1);
       expect(await statusOf(id)).toBe('expired');
+    });
+
+    // A fold into a waiting board wake changes none of the counters; the
+    // write's own updatedAt keeps the row.
+    test('a row some other write touched after the read stays', async () => {
+      const folded = await seed('scout', pod._id, { payload: { content: 'board', boardChanges: 1 } });
+      await AgentEvent.collection.updateOne({ _id: folded }, { $set: { updatedAt: new Date(Date.now() - 60_000) } });
+      const waiting = await read();
+      await AgentEvent.updateOne({ _id: folded }, { $inc: { 'payload.boardChanges': 1 } });
+
+      expect(await AgentEventService.expireWaitingInPod(pod._id, { only: waiting })).toBe(0);
+      expect(await statusOf(folded)).toBe('pending');
     });
 
     test('a row its agent claimed after the read stays with it', async () => {

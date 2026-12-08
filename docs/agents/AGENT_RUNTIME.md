@@ -259,11 +259,12 @@ row, the profile and the pod, so each step is fenced on its own:
   nothing is taken out. A paused install resumes into the profile and
   membership it had;
 - the events that read found waiting (pending, or delivered and not acked)
-  are marked `expired` (F741), each only if nothing has written it since:
-  same status, same delivery nonce (a claim mints one), and no message
-  joined (a join only ever pushes onto `payload.coalesced`). No clock is
-  compared. So a reinstall after the row read keeps the events it brings,
-  and an older row a new mention joins or its agent claims. A poll lists only
+  are marked `expired` (F741), each only if it is as the read found it: same
+  status, same delivery nonce (a claim mints one), no message joined (a join
+  only ever pushes onto `payload.coalesced`), and the same `updatedAt`. So a
+  reinstall after the row read keeps the events it brings, and an older row
+  a new mention joins or its agent claims. Those two need no clock; the
+  `updatedAt` equality catches any other write, such as a board-wake fold. A poll lists only
   the pods its agent is installed in, so nothing else would drain them. A
   `folding` digest row is left to its fold. This step comes before the
   profile and membership go, and a failure stops the cleanup there, so a
@@ -292,11 +293,15 @@ brings the row back, and the 1:1 guard wouldn't let the agent in again. On the
 pod route the no-installation branch takes out what is left, for the pod's
 creator or a global admin. The installer of the uninstalled row reaches the
 same fenced pod step through that row, as the admin route's retry does,
-without the retire steps. Any other member gets a 404.
+without the retire steps, and gets the same 404 as the creator's branch
+while the agent is installed here under its other name. Any other member
+gets a 404.
 
 Bounds on the event fence (F741): a row claimed and then released unrun
-before the expiry is back to its old status, nonce and attempts, so it goes,
-but a release carries no new message.
+before the expiry is back to its old status and nonce, so it goes, but a
+release carries no new message. And a write that changes none of the
+counters (a board-wake fold) keeps the row only when it is stamped in a later
+millisecond than the row's previous write.
 
 Bounds: a 1:1 DM pod refuses a new member, so in a DM the agent can't be put
 back, and a reinstall racing the cleanup there can still lose the membership.

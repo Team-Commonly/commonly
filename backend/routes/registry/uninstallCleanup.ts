@@ -8,9 +8,10 @@
  * - The agent's waiting events here are read first, then the row. If the row
  *   is installed again (active, or paused since), a reinstall came in, and
  *   nothing is taken out.
- * - The waiting events go if nothing has written them since that first read.
- *   A reinstall after it keeps the events it brings, and an older row a new
- *   mention joined or its agent claimed. This step goes before the profile
+ * - The waiting events go if each is as that first read found it (see
+ *   AgentEventService.expireWaitingInPod). A reinstall after it keeps the
+ *   events it brings, and an older row a new mention joined or its agent
+ *   claimed. This step goes before the profile
  *   and membership, and a failure stops the removal: both stay, so a retry
  *   (the admin route's retry of an uninstalled row, or the pod route, by the
  *   row's installer or the pod's creator or an admin) reaches it again.
