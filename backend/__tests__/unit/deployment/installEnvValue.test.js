@@ -37,6 +37,10 @@ describe('install.sh env_value reads what Compose uses', () => {
     ['REGISTRATION_INVITE_ONLY=false   \n'],
     ['REGISTRATION_INVITE_ONLY= false # keep sign-ups open\n'],
     ['REGISTRATION_INVITE_ONLY="false"\n'],
+    // Compose passes the quoted spaces through; the backend trims them
+    // (parseBooleanEnv), so sign-ups are open and the report must say so.
+    ['REGISTRATION_INVITE_ONLY=" false "\n'],
+    ["REGISTRATION_INVITE_ONLY=' false'\n"],
     ['REGISTRATION_INVITE_ONLY=true\nREGISTRATION_INVITE_ONLY= false\n'],
   ])('%j reads as false', (envText) => {
     expect(read(envText, 'REGISTRATION_INVITE_ONLY')).toBe('false');

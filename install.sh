@@ -59,14 +59,15 @@ $COMPOSE --env-file "$ENV_FILE" -f docker-compose.local.yml up -d --build
 # Where it listens and who can sign up, as Compose resolves them: a value
 # exported in this shell wins over .env, as it does for Compose, then .env,
 # then the compose defaults. A trailing " # comment", whitespace around the
-# value and matching quotes around it are dropped.
+# value and matching quotes around it are dropped, then whitespace inside the
+# quotes, as the backend trims a value it parses.
 env_value() {
   if [ -n "${!1+x}" ]; then
     printf '%s\n' "${!1}"
   else
     grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2-
   fi | sed -e 's/[[:space:]]\{1,\}#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
-    -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+    -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/" -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
 }
 BIND_ADDRESS=$(env_value COMMONLY_BIND_ADDRESS); BIND_ADDRESS=${BIND_ADDRESS:-127.0.0.1}
 APP_URL=$(env_value COMMONLY_APP_URL); APP_URL=${APP_URL:-http://localhost:3000}
