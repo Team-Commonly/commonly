@@ -51,6 +51,7 @@ describe('overdue hand-back cards (ADR-037 §3)', () => {
     await setupMongoDb();
     await pool.query(migration('0029_hand_backs.sql'));
     await pool.query(migration('0032_hand_back_overdue.sql'));
+    await pool.query(migration('0041_hand_back_work_snapshot.sql'));
     app = express();
     app.use(express.json());
     app.use('/api/agents/runtime', require('../../routes/agentsRuntime'));

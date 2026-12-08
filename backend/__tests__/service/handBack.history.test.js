@@ -27,7 +27,9 @@ const Pod = require('../../models/Pod');
 const repo = require('../../repositories/handBackRepository');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
 
-const MIGRATION = fs.readFileSync(path.join(__dirname, '../../config/migrations/0029_hand_backs.sql'), 'utf8');
+// 0041 (F765) adds the work snapshot columns the hand-back writes clear.
+const MIGRATION = ['0029_hand_backs.sql', '0041_hand_back_work_snapshot.sql']
+  .map((file) => fs.readFileSync(path.join(__dirname, '../../config/migrations', file), 'utf8')).join('\n');
 
 describe('hand-back history chain (F687)', () => {
   let app;

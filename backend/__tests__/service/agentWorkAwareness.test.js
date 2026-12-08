@@ -1891,7 +1891,11 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       await AgentInstallation.updateOne({ podId: pod._id }, { $set: { workSharing: consent(alice) } });
 
       expect(await workSharingForReport(claude.name, 'default', String(pod._id)))
-        .toEqual({ mode: 'files', grantId: expect.any(String), revision: 0, installationId: expect.any(String) });
+        .toEqual({
+          mode: 'files', grantId: expect.any(String), revision: 0, installationId: expect.any(String),
+          // F765: the install generation and the consent's giver, for hand-back snapshots.
+          generation: 0, giver: expect.any(String),
+        });
       expect(await workSharingForReport(claude.name, 'default', { $ne: null })).toBeNull();
       expect(await workSharingForReport(claude.name, { $ne: 'nobody' }, String(pod._id))).toBeNull();
       expect(await workSharingForReport({ $ne: 'nobody' }, 'default', String(pod._id))).toBeNull();

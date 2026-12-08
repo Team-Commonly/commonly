@@ -70,6 +70,26 @@ export interface HandBackRecord {
   planOverdueTold: string[] | null;
   handbackOverdueAt: Date | null;
   handbackOverdueTold: string[] | null;
+  /**
+   * F765 (ADR-038 §8): never read from a row by `toRecord`. Only the people's
+   * pod read (handBackService.listForPod) sets it, after its own checks.
+   */
+  workSnapshot?: WorkSnapshot;
+}
+
+/**
+ * F765 (ADR-038 §8): the work a hand-back's agent was observed doing when it
+ * handed back, from its wrapper's next work report. Paths, their truncation
+ * and the untracked count only under `files`.
+ */
+export interface WorkSnapshot {
+  branch: string | null;
+  headSha: string | null;
+  mode: 'branch' | 'files';
+  observedAt: string;
+  paths?: string[];
+  pathsTruncated?: boolean;
+  untrackedCount?: number;
 }
 
 export type OverdueStage = 'plan' | 'result';
@@ -373,7 +393,7 @@ export const addOverdueTold = async (id: string, stage: OverdueStage, told: stri
 };
 
 // The columns a transition may set, and how each is written.
-const SETTABLE: Record<string, 'text' | 'json' | 'time'> = {
+const SETTABLE: Record<string, 'text' | 'json' | 'time' | 'int'> = {
   plan_decision_id: 'text',
   plan_ruling: 'json',
   plan_ruled_at: 'time',
@@ -386,6 +406,144 @@ const SETTABLE: Record<string, 'text' | 'json' | 'time'> = {
   ruled_at: 'time',
   withdrawn_by: 'json',
   withdrawn_at: 'time',
+  // F765: marked due at the hand-back, and all six cleared when it is undone.
+  work_snapshot: 'json',
+  work_snapshot_due_by: 'time',
+  work_snapshot_grant: 'text',
+  work_snapshot_installation: 'text',
+  work_snapshot_generation: 'int',
+  work_snapshot_giver: 'text',
+};
+
+/** Every F765 column, cleared. */
+const NO_WORK_SNAPSHOT = `work_snapshot = NULL, work_snapshot_due_by = NULL, work_snapshot_grant = NULL,
+  work_snapshot_installation = NULL, work_snapshot_generation = NULL, work_snapshot_giver = NULL`;
+
+/**
+ * F765 (ADR-038 §8): store the snapshot on every hand-back this agent filed in
+ * this pod that still waits for one under this grant, and clear their marks.
+ * The first report after the filing is the one kept: the mark is gone after
+ * it. `snapshot: null` (the report found no repo) clears the marks and stores
+ * nothing. A withdrawn record gets nothing. Returns how many records changed.
+ */
+export const fillWorkSnapshots = async (input: {
+  agentUserId: string; podId: string; grantId: string | null; now: Date; snapshot: WorkSnapshot | null;
+  installationId: string; generation: number; giver: string;
+}): Promise<number> => {
+  const pool = loadPool();
+  if (!pool) return 0;
+  const { snapshot } = input;
+  const values: unknown[] = [input.agentUserId, input.podId, input.now,
+    snapshot ? JSON.stringify(snapshot) : null,
+    snapshot ? input.installationId : null,
+    snapshot ? input.generation : null,
+    snapshot ? input.giver : null];
+  // A consent from before grant ids has none, and only matches a mark with none.
+  const grant = input.grantId == null ? 'work_snapshot_grant IS NULL' : `work_snapshot_grant = $${values.push(input.grantId)}`;
+  const result = await pool.query(
+    `UPDATE hand_backs SET work_snapshot = $4::jsonb, work_snapshot_due_by = NULL, work_snapshot_grant = NULL,
+       work_snapshot_installation = $5, work_snapshot_generation = $6, work_snapshot_giver = $7
+      WHERE author_agent_user_id = $1 AND pod_id = $2 AND ${grant}
+        AND work_snapshot_due_by > $3 AND status IN ('handed_back', 'accepted', 'refused')`,
+    values,
+  );
+  return result?.rowCount ?? 0;
+};
+
+/**
+ * F765: the owner turned work sharing off for these agents in this pod (Off
+ * deletes every snapshot and every mark), or narrowed it to `branch` (their
+ * paths, truncation and untracked counts go, and the rest stays).
+ */
+export const withdrawWorkSnapshots = async (
+  podId: string, agentUserIds: string[], mode: 'off' | 'branch',
+): Promise<number> => {
+  const pool = loadPool();
+  if (!pool || !agentUserIds.length) return 0;
+  if (mode === 'off') {
+    const result = await pool.query(
+      `UPDATE hand_backs SET ${NO_WORK_SNAPSHOT}
+        WHERE pod_id = $1 AND author_agent_user_id = ANY($2::text[])
+          AND (work_snapshot IS NOT NULL OR work_snapshot_due_by IS NOT NULL)`,
+      [podId, agentUserIds],
+    );
+    return result?.rowCount ?? 0;
+  }
+  // Each snapshot is rewritten without its file fields. The write lands only
+  // while the stored one is still a `files` snapshot, so one that Off cleared
+  // in between is never written back.
+  const { rows } = await pool.query(
+    `SELECT id, work_snapshot FROM hand_backs
+      WHERE pod_id = $1 AND author_agent_user_id = ANY($2::text[]) AND work_snapshot->>'mode' = 'files'`,
+    [podId, agentUserIds],
+  );
+  let narrowed = 0;
+  for (const row of rows) {
+    const stored = json(row.work_snapshot) as WorkSnapshot;
+    const kept: WorkSnapshot = {
+      branch: stored.branch ?? null, headSha: stored.headSha ?? null, mode: 'branch', observedAt: stored.observedAt,
+    };
+    // eslint-disable-next-line no-await-in-loop
+    const result = await pool.query(
+      `UPDATE hand_backs SET work_snapshot = $2::jsonb WHERE id = $1 AND work_snapshot->>'mode' = 'files'`,
+      [row.id, JSON.stringify(kept)],
+    );
+    narrowed += result?.rowCount ?? 0;
+  }
+  return narrowed;
+};
+
+/** F765: account deletion takes every snapshot stored under the person's consent. */
+export const clearWorkSnapshotsByGiver = async (userId: string): Promise<number> => {
+  const pool = loadPool();
+  if (!pool || typeof userId !== 'string' || !userId) return 0;
+  const result = await pool.query(
+    `UPDATE hand_backs SET ${NO_WORK_SNAPSHOT} WHERE work_snapshot_giver = $1`,
+    [userId],
+  );
+  return result?.rowCount ?? 0;
+};
+
+/** F765: the stored snapshots of these records in this pod, with the install row each was taken under. */
+export const workSnapshotsFor = async (podId: string, ids: string[]): Promise<Array<{
+  id: string; snapshot: WorkSnapshot; installationId: string | null; generation: number | null;
+}>> => {
+  const pool = loadPool();
+  const wanted = [...new Set(ids.filter((id) => typeof id === 'string' && id))];
+  if (!pool || !wanted.length) return [];
+  // An IN list, as findByIds: pg-mem finds nothing for ANY on the primary key.
+  const params = wanted.map((_, index) => `$${index + 2}`).join(', ');
+  const { rows } = await pool.query(
+    `SELECT id, work_snapshot, work_snapshot_installation, work_snapshot_generation FROM hand_backs
+      WHERE pod_id = $1 AND id IN (${params}) AND work_snapshot IS NOT NULL`,
+    [podId, ...wanted],
+  );
+  return rows.map((row: any) => ({
+    id: row.id,
+    snapshot: json(row.work_snapshot) as WorkSnapshot,
+    installationId: row.work_snapshot_installation ?? null,
+    generation: row.work_snapshot_generation ?? null,
+  }));
+};
+
+/**
+ * F765: delete a snapshot whose install row was uninstalled since (its
+ * generation moved), only while it is still the one that was read.
+ */
+export const purgeWorkSnapshot = async (
+  id: string, installationId: string | null, generation: number | null,
+): Promise<void> => {
+  const pool = loadPool();
+  if (!pool) return;
+  const values: unknown[] = [id];
+  const installation = installationId == null
+    ? 'work_snapshot_installation IS NULL' : `work_snapshot_installation = $${values.push(installationId)}`;
+  const atGeneration = generation == null
+    ? 'work_snapshot_generation IS NULL' : `work_snapshot_generation = $${values.push(generation)}`;
+  await pool.query(
+    `UPDATE hand_backs SET ${NO_WORK_SNAPSHOT} WHERE id = $1 AND ${installation} AND ${atGeneration}`,
+    values,
+  );
 };
 
 /**
@@ -468,10 +626,12 @@ export default {
   listForReconcile,
   listReceivedPending, listOverdue, stampOverdue, addOverdueTold, findAnyByIds,
   markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
+  fillWorkSnapshots, withdrawWorkSnapshots, clearWorkSnapshotsByGiver, workSnapshotsFor, purgeWorkSnapshot,
 };
 module.exports = {
   isAvailable, insertPlan, deleteUnposted, deleteForPod, findById, findByIds, findBySupersedes, listForPod,
   listForReconcile,
   listReceivedPending, listOverdue, stampOverdue, addOverdueTold, findAnyByIds,
   markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
+  fillWorkSnapshots, withdrawWorkSnapshots, clearWorkSnapshotsByGiver, workSnapshotsFor, purgeWorkSnapshot,
 };

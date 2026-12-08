@@ -268,16 +268,17 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     // After the consent write, so nothing that can fail runs before it: a
     // withdrawal takes effect even if this lookup then throws, and the read
     // hides the withdrawn grant's records either way.
-    const clearWork = async (grantFilter: Record<string, unknown>) => {
+    const clearWork = async (grantFilter: Record<string, unknown>): Promise<unknown[]> => {
       const bots = (await User.find({
         isBot: true,
         'botMetadata.agentName': { $in: AgentIdentityService.identityNames(agentName) },
         'botMetadata.instanceId': instanceId,
       }).collation(IDENTITY_COLLATION).select('_id').lean()).map((bot: { _id: unknown }) => bot._id);
-      if (!bots.length) return;
+      if (!bots.length) return bots;
       await AgentRuntimeObservation.updateMany({
         agentUserId: { $in: bots }, 'work.podId': { $eq: podId }, ...grantFilter,
       }, { $unset: { work: 1 } });
+      return bots;
     };
     type Before = { workSharing?: { grantId?: unknown }; workSharingRevision?: number } | null;
     // With a version, the write is also fenced on the revision this request
@@ -350,7 +351,16 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
       ],
     }];
     if (replaced && String(replaced) !== String(grant)) withdrawn.push({ 'work.grantId': { $eq: replaced } });
-    await clearWork({ $or: withdrawn });
+    const bots = await clearWork({ $or: withdrawn });
+    // F765 (ADR-038 §8): Off deletes the hand-back snapshots stored for this
+    // agent in this pod, and narrowing to branch takes their paths out. Every
+    // save of Off runs it, so a failure answers 500 and saving Off again
+    // finishes it.
+    if (mode !== 'files') {
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const handBacks = require('../../repositories/handBackRepository');
+      await handBacks.withdrawWorkSnapshots(podId, bots.map(String), mode);
+    }
     const { eligible, ...shown } = describePod(pod);
     const version = versionOf({ _id: installation._id, installGeneration: generation, workSharingRevision: revision });
     return res.json({ ...shown, mode, toAgents, eligible, version });

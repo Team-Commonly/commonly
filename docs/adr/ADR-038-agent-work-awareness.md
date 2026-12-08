@@ -4,8 +4,9 @@
 delegation, after two review rounds whose rulings are written below as decisions. **Phase 1 is
 built (F657):** the server half and the shell (the owner's per-pod control and the inspector line) on
 2026-12-06, and the wrapper's report from a daemon seat in `@commonlyai/cli` 0.1.426 on 2026-12-07.
-See the three "Built" notes at the end of §6. **§9 (telling each agent what its peers in the pod are changing) is
-Accepted and built** 2026-12-08 (F767).
+See the three "Built" notes at the end of §6. **§8 amends it on 2026-12-08 (F765):** a hand-back keeps
+the record its agent reported just after it handed back, the one place a record is kept. **§9 (telling
+each agent what its peers in the pod are changing) is Accepted and built** 2026-12-08 (F767).
 
 **Acknowledged unknowns** (detail in §6 and §7; accepting this ADR does not settle them):
 - overlap between a fork and its upstream is missed;
@@ -15,7 +16,8 @@ Accepted and built** 2026-12-08 (F767).
 - an agent serving two consented pods flickers between them;
 - seats that push through `commonly::<grant>` get no repo;
 - the two-step `branch`, then `files` consent is untested with users;
-- the cost of the reads on very large repos is unmeasured.
+- the cost of the reads on very large repos is unmeasured;
+- a hand-back's snapshot is the end of the turn it was filed in, so later work in that turn is in it (§8).
 
 **Number.** ADR-036 is claimed by open PR #4223 and ADR-037 by open PR #4377, so this takes 038.
 
@@ -29,6 +31,7 @@ Accepted and built** 2026-12-08 (F767).
 - ADR-028 D1 and D7, both **Proposed**: a *declared* work area on a claim, and an advisory-only
   ledger.
 - ADR-034 D4: no new Mongo model.
+- ADR-037: the hand-back record, which §8 stores one record on.
 
 **Scope boundary.** ADR-028 D1 proposes a work area an agent *declares* when it claims a task. This
 ADR is the *observed* counterpart: what the agent's workspace actually holds, read by its wrapper. It
@@ -196,7 +199,8 @@ rules.
 agent, keyed by `agentUserId`. ADR-034 D4 freezes new models, not fields, and this model is already on
 the freeze test's list, so the field moves to Postgres with the model when its wave comes.
 
-**Lifetime.** Each report overwrites the record, and nothing keeps history.
+**Lifetime.** Each report overwrites the record, and nothing keeps history. The one exception is §8: a
+hand-back keeps the record as it stood just after the agent handed back.
 
 *Cleared by:*
 - a `connected` event, when a new wrapper process starts;
@@ -533,6 +537,77 @@ for a malformed one). What it settles:
   with users. The F657 study isn't in this repo.
 - **Cost.** The added time of the three reads on very large repos hasn't been measured. The 5 s
   budget bounds it, and a read that times out sends nothing.
+
+## 8. A hand-back keeps the work its agent was observed doing (F765)
+
+**Amendment, accepted 2026-12-08** under the same delegation. Built in the same change.
+
+**Why.** A teammate ruling on a hand-back (ADR-037) reads what the agent says it changed and
+checked. The live record can't back that up. Each report overwrites it and it hides after 20
+minutes, so by the time someone rules, the record that matched the hand-back is usually gone, and a
+live read would compare the claim with whatever the agent is doing now. So the record from that
+moment is stored on the hand-back.
+
+**What is stored.** When an agent hands back while its owner shares `branch` or `files` with the pod,
+the hand-back is marked as waiting, with the consent's `grantId` and a deadline 20 minutes out. The
+first `work` report the server accepts for that agent in that pod under the same grant, before the
+deadline, is copied onto it:
+- `branch`, `headSha`, `mode` and the time it was taken;
+- under `files`, also `paths`, `pathsTruncated` and `untrackedCount`;
+- never the repo, never file contents.
+
+It's the next report and not the record standing when the hand-back is filed, because the wrapper
+reports when a turn ends and the hand-back is filed during the turn. The standing record is from
+before the work being handed back.
+
+Later reports never change it. The wait ends with nothing stored when:
+- the first report finds no repo;
+- the deadline passes;
+- the consent changes.
+
+It lives in six nullable columns on `hand_backs` (migration 0041): the snapshot (JSONB), the deadline
+and the grant it waits for, then the installation row, its `installGeneration`, and the user who gave
+the consent. The deletion rules below key on those last three.
+
+**Who sees it.** Only the people's read, `GET /api/pods/:podId/hand-backs`, and only when all of these
+hold:
+- the caller is in `pod.members`;
+- the pod still carries work: private and not a DM, the §4 test;
+- the installation row it was taken under is still active, at the same generation;
+- that row's mode now is `branch` or `files`. Under `branch` the read drops the paths.
+
+That's never wider than the hand-back itself, and it follows the live record's narrower rule: an
+instance admin who isn't a member reads the hand-back (`canViewPod`) but not the snapshot. The agent's
+own read (`GET /api/agents/runtime/hand-backs/:id`) never carries it, and neither do the card's
+notifications.
+
+**Deleted when:**
+- the owner turns sharing off for the pod: every snapshot and wait on that agent's hand-backs there;
+- the owner narrows to `branch`: the paths come out of those snapshots;
+- the agent is uninstalled from the pod: hidden at once, since uninstall moves the generation and
+  resets consent, and deleted by the next read;
+- the consent giver's account is deleted: every snapshot taken under their consent, from
+  `revokeOwnedAccess` on both deletion paths;
+- the pod is deleted: with its hand-backs;
+- a result whose card failed to post is undone back to `plan_accepted`: its wait goes with it.
+
+The read checks the mode now, so a save of off or `branch` whose cleanup failed still holds. Saving
+off again finishes the cleanup.
+
+**What the card shows.** The result card lists the snapshot under "Seen on its computer", below what
+the agent says it changed. A claimed file the snapshot doesn't list is marked, only under `files`
+and only when the list wasn't cut short. When there are untracked files, the mark says the file may
+be one of them, since those are counted, not listed. Commit, PR, message and link claims show
+unmarked. Nothing is marked the other way, a path changed but not claimed: the workspace is shared
+across every pod the agent serves (§4), so an unclaimed path is often another pod's work.
+
+**History.** One snapshot per hand-back, taken once. "Nothing keeps history" (§3) still holds
+everywhere else.
+
+**Unknowns.**
+- A turn that keeps working after it hands back gets a snapshot with that later work in it.
+- A turn that runs on for more than 20 minutes after the hand-back stores nothing.
+- A listed path shows the file changed, not that the change is the one claimed.
 
 ## 9. Telling each agent what its peers in the pod are changing
 

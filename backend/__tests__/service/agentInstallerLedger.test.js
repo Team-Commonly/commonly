@@ -54,6 +54,7 @@ describe('the installer ledger (F722)', () => {
     mockPg = await setupPgDb();
     if (process.env.INTEGRATION_TEST !== 'true') {
       await mockPg.query(fs.readFileSync(path.join(__dirname, '../../config/migrations/0029_hand_backs.sql'), 'utf8'));
+      await mockPg.query(fs.readFileSync(path.join(__dirname, '../../config/migrations/0041_hand_back_work_snapshot.sql'), 'utf8'));
     }
     app = express();
     app.use(express.json());

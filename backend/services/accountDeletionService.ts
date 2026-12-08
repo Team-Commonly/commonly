@@ -108,6 +108,10 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
     { installedBy: userId, status: 'active' },
     { $set: { status: 'paused' } },
   );
+  // F765 (ADR-038 §8): the hand-back snapshots of their agents' work, stored
+  // under their consent, go with them; the hand-backs stay.
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  await require('../repositories/handBackRepository').clearWorkSnapshotsByGiver(String(userId));
   await DeviceAuthorization.deleteMany({ userId });
   await OAuthLoginState.deleteMany({ userId });
 

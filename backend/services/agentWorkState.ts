@@ -187,7 +187,10 @@ type ConsentRow = { mode?: string; setBy?: unknown; grantId?: unknown; setAt?: u
  */
 export const workSharingForReport = async (
   agentName: unknown, instanceId: unknown, podId: unknown,
-): Promise<{ mode: 'branch' | 'files'; grantId: string | null; revision: number; installationId: string } | null> => {
+): Promise<{
+  mode: 'branch' | 'files'; grantId: string | null; revision: number; installationId: string;
+  generation: number; giver: string;
+} | null> => {
   // Only plain strings reach the queries. The route checks these as well, but
   // an operator object here would turn a lookup into a match-anything query.
   if (typeof agentName !== 'string' || !agentName || typeof instanceId !== 'string' || !instanceId
@@ -199,8 +202,10 @@ export const workSharingForReport = async (
     AgentInstallation.findOne({
       agentName: name, podId: podKey, status: 'active',
       ...(instance === 'default' ? { instanceId: { $in: ['default', null] } } : { instanceId: instance }),
-    }).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST).select('workSharing workSharingRevision')
-      .lean() as Promise<{ _id: unknown; workSharing?: ConsentRow; workSharingRevision?: number } | null>,
+    }).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST).select('workSharing workSharingRevision installGeneration')
+      .lean() as Promise<{
+        _id: unknown; workSharing?: ConsentRow; workSharingRevision?: number; installGeneration?: number;
+      } | null>,
     Pod.findById(podKey).select('type publicRead communityListed joinPolicy members').lean(),
   ]);
   if (!installation || !consentStands(installation.workSharing, pod as never)) return null;
@@ -212,8 +217,26 @@ export const workSharingForReport = async (
     // Read in the same document as the consent, so it is that consent's.
     revision: Number(installation.workSharingRevision) || 0,
     installationId: String(installation._id),
+    // F765: a hand-back snapshot shows only while this row stays at this
+    // generation, and goes with its giver's account.
+    generation: Number(installation.installGeneration) || 0,
+    giver: String(installation.workSharing!.setBy),
   };
 };
+
+/**
+ * F765 (ADR-038 §8): the part of a work report a hand-back keeps. Never the
+ * repo; paths, their truncation and the untracked count only under `files`.
+ */
+export const workSnapshotOf = (report: WorkReport, mode: 'branch' | 'files', now: Date) => ({
+  branch: report.branch,
+  headSha: report.headSha,
+  mode,
+  observedAt: now.toISOString(),
+  ...(mode === 'files' ? {
+    paths: report.paths, pathsTruncated: report.pathsTruncated, untrackedCount: report.untrackedCount,
+  } : {}),
+});
 
 type IdentityRow = { _id?: unknown; agentName?: unknown; instanceId?: unknown; podId?: unknown };
 type DecidingRow = { _id: unknown; agentName: string; instanceId?: string; podId: unknown; workSharing?: ConsentRow };

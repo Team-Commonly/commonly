@@ -1,0 +1,410 @@
+/**
+ * F765 (ADR-038 §8): a hand-back keeps the work its agent was observed doing.
+ *
+ * When an agent hands back while its owner shares work with the pod, the
+ * agent's next work report under that same consent is stored on the hand-back:
+ * branch, head and, under `files`, the changed paths. The people's read of the
+ * pod's hand-backs shows it to members of a pod that is still private, while
+ * the install it was taken under stands. Off deletes it, narrowing to `branch`
+ * takes the paths out, and an uninstall hides and deletes it.
+ *
+ * Real Mongo; the real runtime, hand-back, people's-read and work-sharing
+ * routes; the shipped hand_backs migrations on pg-mem. Only `auth` (a header
+ * naming the caller), the socket and the chat message store are stubbed.
+ */
+jest.mock('../../config/db-pg', () => {
+  // eslint-disable-next-line global-require
+  const { newDb } = require('pg-mem');
+  const { Pool } = newDb().adapters.createPg();
+  return { pool: new Pool() };
+});
+jest.mock('../../middleware/auth', () => {
+  const real = jest.requireActual('../../middleware/auth');
+  const mw = (req, res, next) => {
+    const id = req.headers['x-test-user'];
+    // An agent's bearer token goes through the real middleware.
+    if (!id) return real(req, res, next);
+    req.user = { id: String(id) };
+    req.userId = String(id);
+    return next();
+  };
+  mw.touchLastActive = real.touchLastActive || (() => {});
+  return mw;
+});
+jest.mock('../../config/socket', () => ({ getIO: () => ({ to: () => ({ emit: () => {} }) }) }));
+
+const fs = require('fs');
+const path = require('path');
+const express = require('express');
+const request = require('supertest');
+const { pool } = require('../../config/db-pg');
+const User = require('../../models/User');
+const Pod = require('../../models/Pod');
+const Machine = require('../../models/Machine');
+const AgentCredential = require('../../models/AgentCredential');
+const { AgentInstallation } = require('../../models/AgentRegistry');
+const PGPod = require('../../models/pg/Pod');
+const PGMessage = require('../../models/pg/Message');
+const AgentMessageService = require('../../services/agentMessageService');
+const threadRootResolver = require('../../services/threadRootResolver');
+const decisions = require('../../services/decisionRequestService');
+const handBacks = require('../../services/handBackService');
+const { hash } = require('../../utils/secret');
+const repo = require('../../repositories/handBackRepository');
+const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
+
+const MIGRATION = ['0029_hand_backs.sql', '0032_hand_back_overdue.sql', '0041_hand_back_work_snapshot.sql']
+  .map((file) => fs.readFileSync(path.join(__dirname, '../../config/migrations', file), 'utf8')).join('\n');
+const SHA = 'b'.repeat(40);
+
+describe('a hand-back keeps the work its agent was observed doing (F765)', () => {
+  let app;
+  let seq = 0;
+  let messageSeq = 5000;
+
+  beforeAll(async () => {
+    await setupMongoDb();
+    await pool.query(MIGRATION);
+    app = express();
+    app.use(express.json());
+    app.use('/api/agents/runtime', require('../../routes/agentsRuntime'));
+    app.use('/api/pods', require('../../routes/handBacks').podHandBacksRouter);
+    app.use('/api/registry', require('../../routes/registry/work-sharing'));
+    handBacks.registerHandBackSubject();
+  });
+  afterAll(async () => { await closeMongoDb(); });
+
+  beforeEach(() => {
+    jest.spyOn(AgentMessageService, 'postMessage').mockImplementation(async () => {
+      messageSeq += 1;
+      return { success: true, message: { id: String(messageSeq) } };
+    });
+    jest.spyOn(PGPod, 'findById').mockResolvedValue({ id: 'pg-pod' });
+    jest.spyOn(PGMessage, 'create').mockImplementation(async () => { messageSeq += 1; return { id: messageSeq }; });
+    jest.spyOn(PGMessage, 'findById').mockImplementation(async (id) => ({ id, content: 'ruling' }));
+    jest.spyOn(threadRootResolver, 'resolveThreadRoot').mockResolvedValue(1);
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await clearMongoDb();
+    await pool.query('DELETE FROM hand_backs');
+  });
+
+  const person = async (name, extra = {}) => {
+    seq += 1;
+    return User.create({
+      username: `${name}-${seq}`, email: `${name}-${seq}@example.com`, password: 'unused', ...extra,
+    });
+  };
+  /** An agent with a runtime token (hand-backs) and its owner's daemon key (work reports). */
+  const agent = async (owner, name) => {
+    seq += 1;
+    const machineId = `machine-${seq}`;
+    const raw = `cm_agent_${String(seq).padStart(4, '0')}${'f'.repeat(60)}`;
+    const daemon = `cm_daemon_${String(seq).padStart(4, '0')}${'d'.repeat(28)}`;
+    const bot = await User.create({
+      // Not "<name>-…": that reads as an instance id (agentTokenIdentity).
+      username: `bot${seq}${name}`, email: `${name}-${seq}@agents.example.com`, password: 'unused', isBot: true,
+      botMetadata: { agentName: name, instanceId: 'default', machineId, displayName: name },
+      agentRuntimeTokens: [{ tokenHash: hash(raw), label: 'test', createdAt: new Date() }],
+    });
+    await Machine.create({ ownerUserId: owner._id, machineId, name: `Mac ${seq}` });
+    await AgentCredential.create({
+      tokenHash: hash(daemon), kind: 'daemon', ownerUserId: owner._id, machineId,
+      scopes: ['machine:heartbeat', 'agents:adopt'],
+    });
+    return {
+      bot, name, raw, daemon, owner,
+    };
+  };
+
+  /**
+   * alice owns claude; bob reviews; all three are in a private pod. Each team's
+   * agent has its own name: two owners of one name own neither.
+   */
+  const team = async () => {
+    const alice = await person('alice');
+    const bob = await person('bob');
+    const claude = await agent(alice, `claude${seq}`);
+    const pod = await Pod.create({
+      name: `Repo work ${seq}`, type: 'team', createdBy: alice._id, members: [alice._id, bob._id, claude.bot._id],
+      publicRead: false, communityListed: false, joinPolicy: 'invite-only',
+    });
+    await AgentInstallation.create({
+      agentName: claude.name, instanceId: 'default', podId: pod._id, installedBy: alice._id,
+      version: '1.0.0', status: 'active', config: { runtime: { runtimeType: 'wrapper', adapter: 'claude-code' } },
+    });
+    return {
+      alice, bob, claude, pod,
+    };
+  };
+
+  const as = (user) => ({ 'x-test-user': String(user._id) });
+  const share = async (t, mode) => {
+    const listed = await request(app).get(`/api/registry/agents/${t.claude.name}/work-sharing`).set(as(t.alice));
+    const expectedVersion = (listed.body?.pods || []).find((row) => row.podId === String(t.pod._id))?.version;
+    const res = await request(app).put(`/api/registry/agents/${t.claude.name}/work-sharing/pods/${t.pod._id}`).set(as(t.alice))
+      .send({ mode, ...(expectedVersion ? { expectedVersion } : {}) });
+    if (res.status !== 200) throw new Error(`share ${mode}: ${res.status} ${JSON.stringify(res.body)}`);
+    return res;
+  };
+  const report = (t, work) => request(app)
+    .post('/api/agents/runtime/observation').set('Authorization', `Bearer ${t.claude.daemon}`)
+    .send({
+      agentName: t.claude.name, instanceId: 'default', event: 'work', podId: String(t.pod._id), work,
+    });
+  const tree = (paths = ['src/auth.ts', 'src/login.ts'], extra = {}) => ({
+    repo: 'github.com/team/app', branch: 'feature/login', headSha: SHA, paths, pathsTruncated: false,
+    untrackedCount: 2, ...extra,
+  });
+
+  const handedBack = async (t) => {
+    const plan = await request(app)
+      .post(`/api/agents/runtime/pods/${t.pod._id}/hand-backs`)
+      .set('Authorization', `Bearer ${t.claude.raw}`)
+      .send({ reviewerUserId: String(t.bob._id), asked: { text: 'Fix the login test' }, plan: 'Pin the clock.' });
+    if (plan.status !== 201) throw new Error(`plan-send: ${plan.status} ${JSON.stringify(plan.body)}`);
+    const { id, decisionId } = plan.body.handBack;
+    const accepted = await decisions.chooseDecision({
+      decisionId: String(decisionId), callerUserId: String(t.bob._id), value: 'Accept', reason: 'Go ahead',
+    });
+    expect(accepted.status).toBe(200);
+    const res = await request(app)
+      .post(`/api/agents/runtime/hand-backs/${id}/hand-back`)
+      .set('Authorization', `Bearer ${t.claude.raw}`)
+      .send({ changed: [{ kind: 'file', ref: 'src/auth.ts' }], checked: [], unverified: [] });
+    expect(res.status).toBeLessThan(300);
+    return id;
+  };
+  const columns = async (id) => (await pool.query(
+    `SELECT work_snapshot, work_snapshot_due_by, work_snapshot_grant, work_snapshot_installation,
+       work_snapshot_generation, work_snapshot_giver FROM hand_backs WHERE id = $1`,
+    [id],
+  )).rows[0];
+  const shown = async (t, viewer = t.bob) => {
+    const res = await request(app).get(`/api/pods/${t.pod._id}/hand-backs`).set(as(viewer));
+    expect(res.status).toBe(200);
+    return res.body.handBacks;
+  };
+  const consentOf = async (t) => (await AgentInstallation.findOne({ podId: t.pod._id }).lean()).workSharing;
+
+  test('the first report after the hand-back is kept: branch, head, paths and untracked count, never the repo', async () => {
+    const t = await team();
+    await share(t, 'files');
+    const id = await handedBack(t);
+    const waiting = await columns(id);
+    expect(waiting.work_snapshot).toBeNull();
+    expect(waiting.work_snapshot_due_by).toBeTruthy();
+    expect(waiting.work_snapshot_grant).toBe(String((await consentOf(t)).grantId));
+
+    expect((await report(t, tree())).body).toEqual({ recorded: true });
+    const stored = await columns(id);
+    expect(stored.work_snapshot).toEqual({
+      branch: 'feature/login', headSha: SHA, mode: 'files', observedAt: expect.any(String),
+      paths: ['src/auth.ts', 'src/login.ts'], pathsTruncated: false, untrackedCount: 2,
+    });
+    expect(stored).toMatchObject({
+      work_snapshot_due_by: null,
+      work_snapshot_grant: null,
+      work_snapshot_generation: 0,
+      work_snapshot_giver: String(t.alice._id),
+    });
+
+    // A later report changes the live record, never the snapshot.
+    expect((await report(t, tree(['README.md']))).body).toEqual({ recorded: true });
+    expect((await columns(id)).work_snapshot).toEqual(stored.work_snapshot);
+
+    // Members read it with the record, and never the columns behind it.
+    const [record] = await shown(t);
+    expect(record.workSnapshot).toEqual(stored.work_snapshot);
+    expect(Object.keys(record).filter((key) => /grant|giver|generation|installation/i.test(key))).toEqual([]);
+  });
+
+  test('the agent\'s own read of the record never carries it', async () => {
+    const t = await team();
+    await share(t, 'files');
+    const id = await handedBack(t);
+    await report(t, tree());
+    expect((await columns(id)).work_snapshot).not.toBeNull();
+    const res = await request(app).get(`/api/agents/runtime/hand-backs/${id}`).set('Authorization', `Bearer ${t.claude.raw}`);
+    expect(res.status).toBe(200);
+    expect(res.body.handBack).not.toHaveProperty('workSnapshot');
+  });
+
+  test('a hand-back filed while sharing is off waits for nothing, and a later report stores nothing', async () => {
+    const t = await team();
+    const id = await handedBack(t);
+    expect(await columns(id)).toMatchObject({ work_snapshot: null, work_snapshot_due_by: null });
+    await share(t, 'files');
+    expect((await report(t, tree())).body).toEqual({ recorded: true });
+    expect((await columns(id)).work_snapshot).toBeNull();
+    expect((await shown(t))[0]).not.toHaveProperty('workSnapshot');
+  });
+
+  test('a report under a newer consent, or after the window, stores nothing', async () => {
+    const t = await team();
+    await share(t, 'files');
+    const id = await handedBack(t);
+    // Off and on again: a new grant, so not the consent it was filed under.
+    await share(t, 'off');
+    await share(t, 'files');
+    expect((await report(t, tree())).body).toEqual({ recorded: true });
+    expect((await columns(id)).work_snapshot).toBeNull();
+
+    const late = await team();
+    await share(late, 'files');
+    const lateId = await handedBack(late);
+    await pool.query('UPDATE hand_backs SET work_snapshot_due_by = $2 WHERE id = $1', [lateId, new Date(Date.now() - 1000)]);
+    expect((await report(late, tree())).body).toEqual({ recorded: true });
+    expect((await columns(lateId)).work_snapshot).toBeNull();
+  });
+
+  test('a first report that finds no repo ends the wait', async () => {
+    const t = await team();
+    await share(t, 'files');
+    const id = await handedBack(t);
+    expect((await report(t, null)).status).toBe(200);
+    expect(await columns(id)).toMatchObject({ work_snapshot: null, work_snapshot_due_by: null });
+    await report(t, tree());
+    expect((await columns(id)).work_snapshot).toBeNull();
+  });
+
+  test('under branch, only the branch and head are kept', async () => {
+    const t = await team();
+    await share(t, 'branch');
+    const id = await handedBack(t);
+    await report(t, tree([], { untrackedCount: 0 }));
+    expect((await columns(id)).work_snapshot).toEqual({
+      branch: 'feature/login', headSha: SHA, mode: 'branch', observedAt: expect.any(String),
+    });
+  });
+
+  test('narrowing to branch takes the paths out, and Off deletes the snapshot', async () => {
+    const t = await team();
+    await share(t, 'files');
+    const id = await handedBack(t);
+    await report(t, tree());
+    const { observedAt } = (await columns(id)).work_snapshot;
+
+    await share(t, 'branch');
+    expect((await columns(id)).work_snapshot).toEqual({
+      branch: 'feature/login', headSha: SHA, mode: 'branch', observedAt,
+    });
+
+    await share(t, 'off');
+    expect(await columns(id)).toEqual({
+      work_snapshot: null,
+      work_snapshot_due_by: null,
+      work_snapshot_grant: null,
+      work_snapshot_installation: null,
+      work_snapshot_generation: null,
+      work_snapshot_giver: null,
+    });
+  });
+
+  test('a save of Off or branch holds on the read even when its cleanup never ran', async () => {
+    const t = await team();
+    await share(t, 'files');
+    const id = await handedBack(t);
+    await report(t, tree());
+    const { observedAt } = (await columns(id)).work_snapshot;
+
+    // The consent changed, but the snapshot columns were not touched.
+    await AgentInstallation.updateOne({ podId: t.pod._id }, { $set: { 'workSharing.mode': 'branch' } });
+    expect((await shown(t))[0].workSnapshot).toEqual({
+      branch: 'feature/login', headSha: SHA, mode: 'branch', observedAt,
+    });
+    expect((await columns(id)).work_snapshot.paths).toEqual(['src/auth.ts', 'src/login.ts']);
+
+    await AgentInstallation.updateOne({ podId: t.pod._id }, { $set: { 'workSharing.mode': 'off' } });
+    expect((await shown(t))[0]).not.toHaveProperty('workSnapshot');
+    for (let i = 0; i < 20 && (await columns(id)).work_snapshot; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => { setTimeout(resolve, 10); });
+    }
+    expect((await columns(id)).work_snapshot).toBeNull();
+  });
+
+  test('Off also ends a wait that no report has filled yet', async () => {
+    const t = await team();
+    await share(t, 'files');
+    const id = await handedBack(t);
+    await share(t, 'off');
+    expect(await columns(id)).toMatchObject({ work_snapshot_due_by: null, work_snapshot_grant: null });
+  });
+
+  test('it shows only to members of a pod that is still private', async () => {
+    const t = await team();
+    await share(t, 'files');
+    await handedBack(t);
+    await report(t, tree());
+    expect((await shown(t))[0].workSnapshot).toBeTruthy();
+
+    // An instance admin who isn't a member reads the pod's records (canViewPod), but no snapshot.
+    const admin = await person('admin', { role: 'admin' });
+    const asAdmin = await request(app).get(`/api/pods/${t.pod._id}/hand-backs`).set(as(admin));
+    expect(asAdmin.status).toBe(200);
+    expect(asAdmin.body.handBacks[0]).not.toHaveProperty('workSnapshot');
+
+    // A pod that opens hides it, and closing again shows it: hidden, not deleted.
+    await Pod.updateOne({ _id: t.pod._id }, { $set: { publicRead: true } });
+    expect((await shown(t))[0]).not.toHaveProperty('workSnapshot');
+    await Pod.updateOne({ _id: t.pod._id }, { $set: { publicRead: false } });
+    expect((await shown(t))[0].workSnapshot).toBeTruthy();
+  });
+
+  test('an uninstall hides it and deletes it, and a reinstall does not bring it back', async () => {
+    const t = await team();
+    await share(t, 'files');
+    const id = await handedBack(t);
+    await report(t, tree());
+    await AgentInstallation.updateOne({ podId: t.pod._id }, { $set: { status: 'uninstalled' } });
+    expect((await shown(t))[0]).not.toHaveProperty('workSnapshot');
+    // The read deletes it without waiting; give that write a moment.
+    for (let i = 0; i < 20 && (await columns(id)).work_snapshot; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => { setTimeout(resolve, 10); });
+    }
+    expect((await columns(id)).work_snapshot).toBeNull();
+    await AgentInstallation.updateOne({ podId: t.pod._id }, { $set: { status: 'active' } });
+    expect((await shown(t))[0]).not.toHaveProperty('workSnapshot');
+  });
+
+  test('the consent giver\'s account deletion clears the snapshots taken under their consent', async () => {
+    const t = await team();
+    await share(t, 'files');
+    const id = await handedBack(t);
+    await report(t, tree());
+    const other = await team();
+    await share(other, 'files');
+    const otherId = await handedBack(other);
+    await report(other, tree());
+
+    // What account deletion runs (accountDeletionService.revokeOwnedAccess).
+    expect(await repo.clearWorkSnapshotsByGiver(String(t.alice._id))).toBe(1);
+    expect((await columns(id)).work_snapshot).toBeNull();
+    expect((await columns(otherId)).work_snapshot).not.toBeNull();
+  });
+
+  test('a hand-back whose card failed and was undone loses its wait', async () => {
+    const t = await team();
+    await share(t, 'files');
+    const plan = await request(app)
+      .post(`/api/agents/runtime/pods/${t.pod._id}/hand-backs`)
+      .set('Authorization', `Bearer ${t.claude.raw}`)
+      .send({ reviewerUserId: String(t.bob._id), asked: { text: 'Fix the login test' }, plan: 'Pin the clock.' });
+    const { id, decisionId } = plan.body.handBack;
+    await decisions.chooseDecision({
+      decisionId: String(decisionId), callerUserId: String(t.bob._id), value: 'Accept', reason: 'Go ahead',
+    });
+    jest.spyOn(decisions, 'requestDecision').mockRejectedValueOnce(new Error('card post failed'));
+    const res = await request(app)
+      .post(`/api/agents/runtime/hand-backs/${id}/hand-back`)
+      .set('Authorization', `Bearer ${t.claude.raw}`)
+      .send({ changed: [{ kind: 'file', ref: 'src/auth.ts' }], checked: [], unverified: [] });
+    expect(res.status).toBe(500);
+    expect(await repo.findById(id)).toMatchObject({ status: 'plan_accepted' });
+    expect(await columns(id)).toMatchObject({ work_snapshot: null, work_snapshot_due_by: null, work_snapshot_grant: null });
+  });
+});

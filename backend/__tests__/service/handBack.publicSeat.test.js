@@ -50,7 +50,9 @@ const repo = require('../../repositories/handBackRepository');
 const { hash } = require('../../utils/secret');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
 
-const MIGRATION = fs.readFileSync(path.join(__dirname, '../../config/migrations/0029_hand_backs.sql'), 'utf8');
+// 0041 (F765) adds the work snapshot columns the hand-back writes clear.
+const MIGRATION = ['0029_hand_backs.sql', '0041_hand_back_work_snapshot.sql']
+  .map((file) => fs.readFileSync(path.join(__dirname, '../../config/migrations', file), 'utf8')).join('\n');
 const SEAT_TOKEN = `cm_agent_f731seat${'f'.repeat(50)}`;
 
 describe("a public seat's hand-back reaches a reviewer who isn't the owner (F731)", () => {

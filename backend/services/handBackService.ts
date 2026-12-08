@@ -37,6 +37,7 @@ const Task = require('../models/Task');
 const AgentEvent = require('../models/AgentEvent');
 const { AgentInstallation } = require('../models/AgentRegistry');
 const { isListedPodMember } = require('../utils/isPodMember');
+const agentWorkState = require('./agentWorkState');
 /* eslint-enable @typescript-eslint/no-require-imports, global-require */
 
 export const SUBJECT_TYPE = 'hand_back';
@@ -773,9 +774,83 @@ const cardBySubject = async (id: string, stage: 'plan' | 'result', attempt?: str
 /** Undo a result submission whose card was never posted: only that attempt, and only while it has no card. */
 const undoSubmission = (id: string, attempt: Date) => repo.transition({
   id, from: 'handed_back', to: 'plan_accepted',
-  set: { changed: null, checked: null, unverified: null, handed_back_at: null },
+  set: {
+    changed: null, checked: null, unverified: null, handed_back_at: null,
+    // F765: the attempt's snapshot, or its wait for one, goes with it.
+    work_snapshot: null, work_snapshot_due_by: null, work_snapshot_grant: null,
+    work_snapshot_installation: null, work_snapshot_generation: null, work_snapshot_giver: null,
+  },
   where: { handback_decision_id: null, handed_back_at: attempt }, now: new Date(),
 });
+
+/**
+ * F765 (ADR-038 §8): a hand-back waits for a snapshot of its agent's work only
+ * when the agent's owner shares work with the pod at the moment it is filed.
+ * The wrapper reports after the turn settles, so the hand-back is marked and
+ * the agent's next report under the same grant, within the record window,
+ * fills it (agentRuntimeObservation). A failed consent read marks nothing, so
+ * the hand-back is filed without a snapshot.
+ */
+const workSnapshotDue = async (record: HandBackRecord, now: Date): Promise<Record<string, unknown>> => {
+  try {
+    const consent = await agentWorkState.workSharingForReport(record.agentName, record.instanceId, record.podId);
+    if (!consent) return {};
+    return {
+      work_snapshot_due_by: new Date(now.getTime() + agentWorkState.WORK_RECORD_TTL_MS),
+      work_snapshot_grant: consent.grantId,
+    };
+  } catch (error) {
+    console.warn('[hand-back] work sharing not read; no snapshot for this hand-back:', (error as Error).message);
+    return {};
+  }
+};
+
+/**
+ * F765 (ADR-038 §8): the people's read adds each record's stored snapshot, but
+ * only for a member of a pod that still carries work (private, not a DM, the
+ * same test as the live record; an admin's view of a pod they aren't in gets
+ * none), and only while the install row it was taken under is still at the
+ * generation it was taken at. An uninstall moves that generation and resets
+ * consent, as Off does, so such a snapshot is never shown again and is
+ * deleted here. The row's mode now decides too, so a save of Off or `branch`
+ * whose cleanup failed or hasn't run yet still holds: off hides the snapshot
+ * and deletes it, and `branch` shows it without paths. A failed read shows none.
+ */
+const withWorkSnapshots = async (
+  pod: any, viewerUserId: string, records: HandBackRecord[],
+): Promise<HandBackRecord[]> => {
+  if (!records.length || !agentWorkState.podCarriesWork(pod) || !isListedPodMember(pod, viewerUserId)) return records;
+  try {
+    const rows: Array<{ id: string; snapshot: any; installationId: string | null; generation: number | null }> = (
+      await repo.workSnapshotsFor(String(pod._id), records.map((record) => record.id)));
+    if (!rows.length) return records;
+    const ids = [...new Set(rows.map((row) => row.installationId).filter((id) => mongoose.isValidObjectId(id)))];
+    const installs = new Map<string, { status?: string; installGeneration?: number; workSharing?: { mode?: string } }>(
+      (await AgentInstallation.find({ _id: { $in: ids } }).select('status installGeneration workSharing.mode').lean())
+        .map((row: any) => [String(row._id), row]),
+    );
+    const shown = new Map<string, any>();
+    rows.forEach((row) => {
+      const install = row.installationId ? installs.get(row.installationId) : undefined;
+      const mode = install?.workSharing?.mode;
+      if (install && install.status !== 'uninstalled' && (mode === 'files' || mode === 'branch')
+        && (Number(install.installGeneration) || 0) === row.generation) {
+        const { branch, headSha, observedAt } = row.snapshot || {};
+        shown.set(row.id, mode === 'files' || row.snapshot?.mode === 'branch'
+          ? row.snapshot
+          : { branch, headSha, mode: 'branch', observedAt });
+        return;
+      }
+      repo.purgeWorkSnapshot(row.id, row.installationId, row.generation).catch((error: Error) => {
+        console.warn('[hand-back] a withdrawn snapshot was not deleted yet:', error.message);
+      });
+    });
+    return records.map((record) => (shown.has(record.id) ? { ...record, workSnapshot: shown.get(record.id) } : record));
+  } catch (error) {
+    console.warn('[hand-back] work snapshots not read:', (error as Error).message);
+    return records;
+  }
+};
 
 /**
  * A record waiting on a card whose id it never stored: the card post or the
@@ -876,10 +951,17 @@ export const handBack = async (input: {
   // F718: a pod being deleted takes no new writes (podWriteFence).
   await refuseIfPodClosed(record.podId);
   const now = new Date();
+  const snapshotDue = await workSnapshotDue(record, now);
   // Write-once: the result fields are set by the one transition out of
   // plan_accepted. A second hand-back loses this compare-and-set.
   const moved = await repo.transition({
-    id: record.id, from: 'plan_accepted', to: 'handed_back', set: { changed, checked, unverified, handed_back_at: now }, now,
+    id: record.id,
+    from: 'plan_accepted',
+    to: 'handed_back',
+    set: {
+      changed, checked, unverified, handed_back_at: now, ...snapshotDue,
+    },
+    now,
   });
   if (!moved) fail('Someone else changed this record first', 409, 'stale_state');
   const rec = moved as HandBackRecord;
@@ -994,7 +1076,8 @@ const expandChains = async (podId: string, seed: HandBackRecord[]): Promise<Hand
 export const listForPod = async (podId: string, viewerUserId: string, ids?: string[], options: { chain?: boolean } = {}): Promise<{
   handBacks: HandBackRecord[]; people: Record<string, string>; names: Record<string, string>;
 }> => {
-  const pod = await Pod.findById(podId).select('_id type members').lean();
+  // The privacy fields are for the work snapshots (F765).
+  const pod = await Pod.findById(podId).select('_id type members publicRead communityListed joinPolicy').lean();
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const DMService = require('./dmService');
   if (!pod || !(await DMService.canViewPod(viewerUserId, pod))) {
@@ -1016,7 +1099,7 @@ export const listForPod = async (podId: string, viewerUserId: string, ids?: stri
       ? resolveAgentDisplayLabel(user, handle)
       : String(user.displayName || handle);
   });
-  return { handBacks: records, people, names };
+  return { handBacks: await withWorkSnapshots(pod, viewerUserId, records), people, names };
 };
 
 /**
