@@ -184,11 +184,14 @@ describe('BYO listener snippet', () => {
   // (adapters/claude.js proxies ANTHROPIC_API_KEY there); the Windows case,
   // where the key is dropped, is in the Windows block below. Claude Code
   // only: nothing here has checked how another harness bills.
-  test('Claude Code on a Mac: says teammates\' turns count toward your Claude plan, and how to bill a key instead', async () => {
+  // On the sign-in the seat answers only its owner (account-use-guard.js),
+  // so the note never says a teammate's @mention runs on the owner's plan.
+  test('Claude Code on a Mac: says it answers only you on your sign-in, and that a key lets your team @mention it', async () => {
     await issueToken();
     const note = screen.getByTestId('byo-listen-plan-note');
-    expect(note).toHaveTextContent(/When teammates @mention \S+, its replies run on this computer’s Claude Code sign-in and count toward your Claude plan\./);
-    expect(note).toHaveTextContent(/set ANTHROPIC_API_KEY before you run the command/);
+    expect(note).toHaveTextContent(/On this computer’s Claude Code sign-in, \S+ answers only you, and its replies count toward your Claude plan\. A teammate who @mentions it gets a one-line notice\./);
+    expect(note).toHaveTextContent(/To let your team @mention it, set ANTHROPIC_API_KEY before you run the command\. Every turn then runs on that key, and in public or listed pods it still answers only you\./);
+    expect(note).not.toHaveTextContent(/When teammates @mention|bill an API key instead/);
   });
 
   test('Codex: no Claude plan note', async () => {
@@ -359,7 +362,7 @@ describe('BYO listener snippet', () => {
       // The --unsandboxed seat drops ANTHROPIC_API_KEY from its environment
       // (adapters/claude.js PUBLIC_SAFE_ENV_WIN32), so the key sentence would
       // be false here: the plan line stays, the key line does not.
-      expect(screen.getByTestId('byo-listen-plan-note')).toHaveTextContent(/count toward your Claude plan\.$/);
+      expect(screen.getByTestId('byo-listen-plan-note')).toHaveTextContent(/answers only you, and its replies count toward your Claude plan\. A teammate who @mentions it gets a one-line notice\.$/);
       expect(screen.getByTestId('byo-listen-plan-note')).not.toHaveTextContent(/ANTHROPIC_API_KEY/);
       expect(note).not.toHaveTextContent(/WSL|Codex/);
       // PowerShell, not Terminal, on Windows.

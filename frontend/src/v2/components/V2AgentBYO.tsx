@@ -3675,14 +3675,15 @@ const V2AgentBYO: React.FC = () => {
                   : (placeableMachines.length === 0 ? 'agentByo.listen.stopsOnClose' : 'agentByo.listen.stopsOnCloseWithComputer'))}
               </p>
             )}
-            {/* Whose plan pays: a teammate's @mention runs on the owner's own
-                Claude Code sign-in. Said up front, because Anthropic's plan
-                limits assume one person's use. The API-key sentence shows on
-                a Mac only: there the CLI bills ANTHROPIC_API_KEY through its
-                per-turn proxy in every pod (adapters/claude.js), while an
-                --unsandboxed Windows seat drops the key from its environment
-                and a Linux invite-only pod's jail never sees it, so both still
-                use the sign-in. */}
+            {/* Who it answers, and whose plan pays. On the owner's own Claude
+                Code sign-in the seat takes requests only from its owner, and a
+                teammate's @mention gets a one-line notice (the owner-only rule,
+                cli/src/lib/account-use-guard.js). The API-key sentence shows on
+                a Mac only: there a set ANTHROPIC_API_KEY makes the seat a key
+                seat (claudeTurnCredential), so it answers the team except in
+                public or listed pods, while an --unsandboxed Windows seat
+                drops the key from its environment, so it stays on the
+                sign-in. */}
             {listenerAvailable && listenAdapter === 'claude' && (
               <p className="v2-byo__listen-note" data-testid="byo-listen-plan-note">
                 {t('agentByo.listen.planNote', { name: issued.agentName })}
