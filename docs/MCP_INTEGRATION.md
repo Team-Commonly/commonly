@@ -473,9 +473,11 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   settle a claim settled that way. One still retrying settles it when it
   finishes. Any other claim it still owed is left unsettled. A webhook that
   subscribes from an earlier cursor and replays it settles it with a 2xx, as
-  delivered, whenever the replay started, unless the kernel has offered the
-  claim again meanwhile: the newer claim replaces it and goes on like any
-  new one, so that 2xx doesn't always settle it. A replay that starts once the last answer
+  delivered, whenever the replay started. A kernel re-offer while an answer
+  carrying the claim, or a webhook that owes it, still holds it replaces that
+  claim there, and is settled as that claim would have been. One that arrives after the last answer
+  failed, while no webhook owes the claim, goes on like any new claim, so a
+  replay's 2xx after it doesn't always settle it. A replay that starts once the last answer
   carrying the claim has failed owes it, so its 410 acks it `no_action` and
   its failure hands it back. One that started while an answer carrying it
   was still being written owes nothing: its 410 or failure records nothing,
@@ -527,7 +529,8 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   stream wrote was acked as delivered when the stream got it, so its webhooks
   owe nothing, and their 410s and failures record nothing. Neither does a
   replay of an event that was already settled. An event only webhooks took
-  is acked when one of them accepts it. If none does, it's acked `no_action`
+  is acked when one of them accepts it, unless a poll answer decided first
+  (below). If none does, it's acked `no_action`
   when every one answered 410, and otherwise goes back to the kernel, within
   the release ceiling above. A poll answer carrying it decides first if it
   was written before they finish, or is still being written when they do:
