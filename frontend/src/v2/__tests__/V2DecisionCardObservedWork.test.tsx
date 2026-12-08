@@ -125,7 +125,7 @@ describe('a hand-back card shows the work its computer reported (F765)', () => {
   });
 
   test('a claim matches the path, a folder holding one, a diff\'s a/ b/ form, or an absolute path ending in it', () => {
-    const paths = ['src/auth.ts', 'docs/guide/intro.md', 'a.ts'];
+    const paths = ['src/auth.ts', 'notes/guide/intro.md', 'a.ts'];
     expect(reportedClaim(paths, 'src/auth.ts')).toBe(true);
     expect(reportedClaim(paths, './src/auth.ts')).toBe(true);
     expect(reportedClaim(paths, 'src\\auth.ts')).toBe(true);
@@ -135,7 +135,7 @@ describe('a hand-back card shows the work its computer reported (F765)', () => {
     expect(reportedClaim(paths, 'b/src/auth.ts')).toBe(true);
     expect(reportedClaim(paths, '/home/dev/app/src/auth.ts')).toBe(true);
     expect(reportedClaim(paths, 'C:\\code\\app\\src\\auth.ts')).toBe(true);
-    expect(reportedClaim(paths, 'docs/guide/')).toBe(true);
+    expect(reportedClaim(paths, 'notes/guide/')).toBe(true);
     expect(reportedClaim(paths, 'src/session.ts')).toBe(false);
     // A name that merely ends the same way is not the same file.
     expect(reportedClaim(paths, 'src/oauth.ts')).toBe(false);
