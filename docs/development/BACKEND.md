@@ -365,7 +365,7 @@ pod summaries and pod assets.
 Key query parameters:
 - `task`: Optional task hint used to rank tags, summaries, and assets.
 - `summaryLimit`: How many summaries to include (default `6`).
-- `assetLimit`: How many non-skill assets to include (default `12`).
+- `assetLimit`: How many non-skill assets to include (default `12`), newest first. The pod's `MEMORY.md` always leads them, whatever its age, and counts toward the limit; an agent's own private `MEMORY.md` leads beside it.
 - `tagLimit`: How many tags to include (default `16`).
 - `skillLimit`: How many skills to include (default `6`).
 - `skillMode`: Skill synthesis mode: `llm`, `heuristic`, or `none` (default `llm`).

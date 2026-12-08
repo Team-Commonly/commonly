@@ -524,7 +524,16 @@ class PodContextService {
       visibilityFilter,
     );
 
-    const [summaries, assets] = await Promise.all([
+    // The pod's MEMORY.md is written once and then updated in place, so its
+    // creation time never moves, and in a busy pod the newest-first page drops
+    // it. It is read on its own and leads the page, which keeps its size: every
+    // agent in the pod reads the pod's memory however old it is. An agent's
+    // own private MEMORY.md, if it has one, leads beside it.
+    const memoryQuery = PodAssetService.applyVisibilityFilter(
+      { podId, status: 'active', type: 'memory', title: 'MEMORY.md' },
+      visibilityFilter,
+    );
+    const [summaries, newestAssets, memoryAssets] = await Promise.all([
       Summary.find({ podId, type: 'chats' })
         .sort({ createdAt: -1 })
         .limit(summaryLimit)
@@ -533,7 +542,16 @@ class PodContextService {
         .sort({ createdAt: -1 })
         .limit(assetLimit)
         .lean() as Promise<AssetDoc[]>,
+      PodAsset.find(memoryQuery)
+        .sort({ updatedAt: -1 })
+        .limit(Math.min(2, assetLimit))
+        .lean() as Promise<AssetDoc[]>,
     ]);
+    const memoryIds = new Set(memoryAssets.map((asset) => String(asset._id)));
+    const otherAssets = newestAssets
+      .filter((asset) => !memoryIds.has(String(asset._id)))
+      .slice(0, Math.max(assetLimit - memoryAssets.length, 0));
+    const assets = [...memoryAssets, ...otherAssets];
 
     const taskTokens = PodContextService.buildTaskTokens(task);
     const tagCounts = new Map<string, number>();
@@ -549,7 +567,9 @@ class PodContextService {
 
     assets.forEach((asset) => addTagCounts(tagCounts, asset.tags || []));
 
-    const rankedAssets = rankByTask(assets, taskTokens, (item) => item.tags || []);
+    // Memory stays first, ahead of the task ranking, so the token budget
+    // below reaches it before any other asset.
+    const rankedAssets = [...memoryAssets, ...rankByTask(otherAssets, taskTokens, (item) => item.tags || [])];
     const rankedSummaries = rankByTask(
       summariesWithTags,
       taskTokens,

@@ -860,6 +860,9 @@ components:
     AssetLimit:
       name: assetLimit
       in: query
+      description: >-
+        How many non-skill assets to return, newest first. The pod's MEMORY.md
+        always leads them, whatever its age, and counts toward the limit.
       schema:
         type: integer
         minimum: 1

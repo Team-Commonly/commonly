@@ -45,6 +45,10 @@ function mockPodAssetFind({ assets, skills }) {
     if (query?.type === 'skill') {
       return buildFindChain(skills);
     }
+    // The pod MEMORY.md read (its own query); these cases have none.
+    if (query?.title === 'MEMORY.md') {
+      return buildFindChain([]);
+    }
     return buildFindChain(assets);
   });
 }
