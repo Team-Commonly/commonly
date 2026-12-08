@@ -81,12 +81,23 @@ export const soloPodSettle = { ms: 15 * 60 * 1000 };
 const CLOSE_MARGIN_MS = 5 * 60 * 1000;
 
 /**
- * When a close made at `at` can be finished: once its wait is over, and
- * before a later check stops reusing it (that check closes the pod again and
- * waits again), with time to spare before the fence lets the flag go.
+ * When the wait of a close starts: when it took effect. `at` is read on the
+ * app's clock before the close is written, and `closing` is stamped by the
+ * database, whose clock the write fence reads, when the write applies. The
+ * later of the two, so neither clock alone shortens the wait.
  */
-export const soloCloseWindow = (at: Date): { from: Date; until: Date } => ({
-  from: new Date(at.getTime() + soloPodSettle.ms),
+const settleStart = (at: Date, closing?: Date): number => (
+  closing instanceof Date ? Math.max(at.getTime(), closing.getTime()) : at.getTime()
+);
+
+/**
+ * When a close made at `at` (stamped `closing` by the database) can be
+ * finished: once its wait is over, and before a later check stops reusing it
+ * (that check closes the pod again and waits again), with time to spare before
+ * the fence lets the flag go.
+ */
+export const soloCloseWindow = (at: Date, closing?: Date): { from: Date; until: Date } => ({
+  from: new Date(settleStart(at, closing) + soloPodSettle.ms),
   until: new Date(at.getTime() + POD_CLOSING_TTL_MS / 2 - CLOSE_MARGIN_MS),
 });
 
@@ -352,8 +363,10 @@ export const deleteSoloPod = async (
       }, { timestamps: false });
       if (closed.matchedCount !== 1) throw new SoloPodChangedError();
     }
-    // A close made this pass is scanned again below, after this check.
-    if ((closedForThis ? scanStartedAt : Date.now()) - since.getTime() < soloPodSettle.ms) return 'waiting';
+    // A close made this pass is scanned again below, after this check. A close
+    // reused from an earlier pass waits from when it took effect.
+    const settledFrom = closedForThis ? settleStart(since, mark?.closing as Date) : since.getTime();
+    if ((closedForThis ? scanStartedAt : Date.now()) - settledFrom < soloPodSettle.ms) return 'waiting';
     // The final scan runs after the close and the wait. The check above did,
     // unless this pass made the close (a wait of zero, as in tests).
     if (!closedForThis && (await soloVerdict(pod, personId)).verdict !== 'solo') {

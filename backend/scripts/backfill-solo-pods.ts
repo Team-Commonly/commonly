@@ -14,7 +14,8 @@
  *     solo, and the same --apply run again after the wait deletes the ones
  *     that still are. Each run that leaves pods waiting prints when to run
  *     again: after the earliest one's wait and before its close stops being
- *     reused. Run it until nothing is waiting. The delete hands every row it
+ *     reused, passing over a close whose window has already ended. Run it
+ *     until nothing is waiting. The delete hands every row it
  *     removes to a new 0600 file in the backup directory first (podBackup),
  *     and a batch whose copy fails keeps its rows.
  *
@@ -221,12 +222,23 @@ const OWNER_ONLY = 0o600;
 const POD_ID = /^[0-9a-f]{24}$/i;
 const BACKUP_KIND = 'solo-pod-backfill-backup';
 // Settings that can hold a credential, dropped from a batch before it's
-// written. The pod's content doesn't depend on them, and a backup file must
-// never hold a live secret. The delete matches rows against its own copy, so
-// dropping them here changes nothing it removes.
+// written: a backup file must never hold a live secret. The delete matches
+// rows against its own copy, so dropping them here changes nothing it removes.
 const WITHHELD: Record<string, string[]> = {
   Integration: ['config', 'ingestTokens'],
   AgentInstallation: ['config', 'runtimeTokens'],
+};
+// What an integration's config holds that is pod content: its message buffer,
+// the lines the connector took in and hasn't summarized yet. With live relay
+// off, a buffered line is in no pod message, so the copy keeps each line's
+// message fields and nothing else from the config.
+const BUFFERED_LINE_FIELDS = ['messageId', 'authorId', 'authorName', 'content', 'timestamp', 'attachments', 'reactions'];
+const bufferedLines = (row: Record<string, unknown>): Record<string, unknown>[] | null => {
+  const buffer = (row.config as { messageBuffer?: unknown } | undefined)?.messageBuffer;
+  if (!Array.isArray(buffer) || !buffer.length) return null;
+  return buffer.map((line) => Object.fromEntries(BUFFERED_LINE_FIELDS
+    .filter((field) => (line as Record<string, unknown>)?.[field] !== undefined)
+    .map((field) => [field, (line as Record<string, unknown>)[field]])));
 };
 const { EJSON } = mongoose.mongo.BSON;
 const asLine = (value: unknown) => Buffer.from(`${EJSON.stringify(value)}\n`);
@@ -284,7 +296,11 @@ export const podBackup = (
   const copy: PodRowCopy = async (part, rows) => {
     if (torn) throw new Error('the backup file holds a failed batch that could not be cut, so nothing more is copied');
     const dropped = WITHHELD[part] || [];
-    rows.forEach((row) => dropped.forEach((field) => { delete row[field]; }));
+    rows.forEach((row) => {
+      const lines = part === 'Integration' ? bufferedLines(row) : null;
+      dropped.forEach((field) => { delete row[field]; });
+      if (lines) row.config = { messageBuffer: lines };
+    });
     const batch = asLine({ part, rows });
     if (fd === null) {
       const header = asLine({
@@ -446,27 +462,33 @@ export const applyPlan = async (plan: BackfillPlan, backupDir: string): Promise<
   if (waitingPods.length) {
     // When to run again, from the earliest close still waiting, not the end of
     // this pass: a long pass could otherwise name a time after that close
-    // stops being reused, and its pod would close and wait all over again.
-    // Pods closed later in the pass may still wait then; the run after takes them.
+    // stops being reused, and its pod would close and wait all over again. A
+    // close whose window has already ended by now is left out, so the time
+    // named is one a run can still use. Pods closed later in the pass may still
+    // wait then; the run after takes them.
     // A failed read only loses the hint, never the report, and with no close
     // time read there is no window to name: a guessed one could be wrong.
-    let earliest: number | null = null;
+    let windows: { from: Date; until: Date }[] = [];
     try {
-      const closes = await Pod.find({ _id: { $in: waitingPods } }).select('soloCheck.at').lean() as
-        { soloCheck?: { at?: unknown } }[];
-      const times = closes.map((pod) => pod.soloCheck?.at).filter((at): at is Date => at instanceof Date)
-        .map((at) => at.getTime());
-      if (times.length) earliest = Math.min(...times);
+      const closes = await Pod.find({ _id: { $in: waitingPods } }).select('soloCheck.at soloCheck.closing').lean() as
+        { soloCheck?: { at?: unknown; closing?: unknown } }[];
+      windows = closes.filter((pod) => pod.soloCheck?.at instanceof Date).map((pod) => soloCloseWindow(
+        pod.soloCheck?.at as Date, pod.soloCheck?.closing instanceof Date ? pod.soloCheck.closing : undefined,
+      ));
     } catch (error) {
       console.log(`[backfill-solo-pods] couldn't read when the waiting pods closed: ${(error as Error).message}`);
     }
-    if (earliest === null) {
+    const open = windows.filter((window) => window.until.getTime() > Date.now());
+    if (!windows.length) {
       console.log(`[backfill-solo-pods] ${report.waiting} pod(s) waiting: run the same --apply again once `
         + 'their wait has passed. No window is named, since when they closed was not read.');
+    } else if (!open.length) {
+      console.log(`[backfill-solo-pods] ${report.waiting} pod(s) waiting, and every one's close ran out before `
+        + 'this run ended: the next --apply closes them again, and the one after its wait deletes them.');
     } else {
-      const window = soloCloseWindow(new Date(earliest));
+      const next = open.reduce((a, b) => (b.from.getTime() < a.from.getTime() ? b : a));
       console.log(`[backfill-solo-pods] ${report.waiting} pod(s) waiting: run the same --apply again after `
-        + `${window.from.toISOString()} and before ${window.until.toISOString()}`);
+        + `${next.from.toISOString()} and before ${next.until.toISOString()}`);
     }
   }
   return report;

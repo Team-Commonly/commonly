@@ -513,6 +513,10 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       fs.writeFileSync(planPath, JSON.stringify(plan), { mode: 0o600 });
       return { plan, planPath, backupDir: backupDirIn() };
     };
+    /** Moves a pod's close back in time, as time passing would: the app's mark and the database's stamp alike. */
+    const closedAgo = (where, ms) => Pod.updateOne({ _id: where._id }, {
+      $set: { 'soloCheck.at': new Date(Date.now() - ms), 'soloCheck.closing': new Date(Date.now() - ms) },
+    }, { timestamps: false });
     const ready = async () => {
       const ada = await person();
       const scout = await agent();
@@ -565,8 +569,20 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
     test('deletes each planned pod from both stores, copying its rows first, without any credential', async () => {
       const { planPath, backupDir, workspace, ada } = await ready();
       await Announcement.collection.insertOne({ podId: workspace._id, createdBy: ada._id, title: 'Mine' });
+      // A line the connector took in with live relay off: it's in no pod
+      // message, only in the buffer, beside the connector's credentials.
+      const bufferedAt = new Date('2026-11-01T10:00:00Z');
       await Integration.collection.insertOne({
-        podId: workspace._id, type: 'discord', config: { botToken: 'live-secret-bot-token' },
+        podId: workspace._id, type: 'discord',
+        config: {
+          botToken: 'live-secret-bot-token',
+          webhookSecret: 'live-config-webhook-secret',
+          messageBuffer: [{
+            messageId: 'd-1', authorId: 'u-1', authorName: 'Lee', content: 'only in the buffer',
+            timestamp: bufferedAt, attachments: ['https://cdn.example.com/a.png'], reactions: [],
+            relayToken: 'live-line-token',
+          }],
+        },
         ingestTokens: [{ tokenHash: 'live-ingest-hash' }],
       });
       await AgentInstallation.collection.insertOne({
@@ -616,6 +632,15 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       expect(body.rows.pod_message_revisions.map((row) => [row.pod_id, Number(row.revision)]))
         .toEqual([[String(workspace._id), 7]]);
       expect(body.rows.Integration).toHaveLength(1);
+      // The buffered line comes through with its message fields, and nothing
+      // else of the config does.
+      expect(body.rows.Integration[0].config).toEqual({
+        messageBuffer: [{
+          messageId: 'd-1', authorId: 'u-1', authorName: 'Lee', content: 'only in the buffer',
+          timestamp: bufferedAt, attachments: ['https://cdn.example.com/a.png'], reactions: [],
+        }],
+      });
+      expect(body.rows.Integration[0].ingestTokens).toBeUndefined();
       expect(body.rows.Announcement).toHaveLength(1);
       // Copied as the delete left it: it marks a pod's installs uninstalled first.
       expect(body.rows.AgentInstallation.map((row) => row.status)).toEqual(['uninstalled']);
@@ -625,7 +650,8 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       expect(String(body.rows.Pod[0]._id)).toBe(String(workspace._id));
       expect(body.rows.Pod[0]._id).toBeInstanceOf(require('mongoose').Types.ObjectId);
       expect(await File.countDocuments({ podId: workspace._id })).toBe(0);
-      ['live-secret-bot-token', 'live-ingest-hash', 'live-webhook-secret', 'live-rt-hash']
+      ['live-secret-bot-token', 'live-config-webhook-secret', 'live-line-token', 'live-ingest-hash',
+        'live-webhook-secret', 'live-rt-hash']
         .forEach((secret) => expect(copy.text).not.toContain(secret));
     });
 
@@ -640,8 +666,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
         .toMatchObject({ waiting: 1, deleted: 0, backups: 0 });
       expect(fs.readdirSync(backupDir)).toEqual([]);
       await say(workspace, scout, 'written during the wait');
-      await Pod.updateOne({ _id: workspace._id },
-        { $set: { 'soloCheck.at': new Date(Date.now() - SETTLE - 1000) } }, { timestamps: false });
+      await closedAgo(workspace, SETTLE + 1000);
 
       expect(await runBackfill({ apply: true, planPath, backupDir }))
         .toMatchObject({ deleted: 1, backups: 1 });
@@ -997,8 +1022,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       expect(await exists(workspace)).toBe(true);
       expect(log.mock.calls.flat().join('\n'))
         .toMatch(/1 pod\(s\) waiting: run the same --apply again after \d{4}-.* and before \d{4}-/);
-      await Pod.updateOne({ _id: workspace._id },
-        { $set: { 'soloCheck.at': new Date(Date.now() - SETTLE - 1000) } }, { timestamps: false });
+      await closedAgo(workspace, SETTLE + 1000);
 
       expect(await runBackfill({ apply: true, planPath, backupDir }))
         .toEqual({ planned: 1, deleted: 1, kept: 0, waiting: 0, alreadyGone: 0, failed: 0, backups: 1 });
@@ -1013,7 +1037,8 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       // A close made 8 minutes ago, as by the start of a long pass: still in
       // its wait, and reused by this run.
       const closedAt = new Date(Date.now() - 8 * 60 * 1000);
-      await Pod.updateOne({ _id: workspace._id }, { $set: { 'soloCheck.at': closedAt } }, { timestamps: false });
+      await Pod.updateOne({ _id: workspace._id }, { $set: { 'soloCheck.at': closedAt, 'soloCheck.closing': closedAt } },
+        { timestamps: false });
       log.mockClear();
 
       expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ waiting: 1 });
@@ -1024,6 +1049,101 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       expect(new Date(line[2]).getTime()).toBe(closedAt.getTime() + 25 * 60 * 1000);
       // That close is still the pod's: run in the window, the next pass reuses it.
       expect((await Pod.findById(workspace._id).lean()).soloCheck.at.getTime()).toBe(closedAt.getTime());
+    });
+
+    /** Two solo pods of one earlier deletion, both closed and waiting after a first --apply. */
+    const twoWaiting = async () => {
+      soloPodSettle.ms = SETTLE;
+      const ada = await person();
+      const first = await pod(ada, [ada]);
+      const second = await pod(ada, [ada]);
+      await deletedEarlier(ada);
+      const { planPath, backupDir } = await frozen();
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+      expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ waiting: 2 });
+      return { planPath, backupDir, first, second };
+    };
+    const MINUTE = 60 * 1000;
+    const windowNamed = (log) => {
+      const line = log.mock.calls.flat().join('\n').match(/again after (\S+) and before (\S+)/);
+      return line && { from: new Date(line[1]).getTime(), until: new Date(line[2]).getTime() };
+    };
+    /**
+     * The window read sees the pass as having taken `ms`: each close it reads
+     * is moved back that far first, as the pass's own time would have moved it.
+     * Only the window read asks for pods by a list of ids.
+     */
+    const passTook = (ms) => {
+      const realFind = Pod.find.bind(Pod);
+      jest.spyOn(Pod, 'find').mockImplementation((filter, ...rest) => {
+        if (!filter?._id?.$in) return realFind(filter, ...rest);
+        return {
+          select: (fields) => ({
+            lean: async () => {
+              const pods = await realFind({ _id: filter._id }).select('soloCheck').lean();
+              await Promise.all(pods.map((one) => Pod.updateOne({ _id: one._id }, {
+                $set: {
+                  'soloCheck.at': new Date(one.soloCheck.at.getTime() - ms),
+                  'soloCheck.closing': new Date(one.soloCheck.closing.getTime() - ms),
+                },
+              }, { timestamps: false })));
+              return realFind(filter, ...rest).select(fields).lean();
+            },
+          }),
+        };
+      });
+    };
+
+    test('with two pods waiting, the time named is the earlier close\'s window', async () => {
+      const { planPath, backupDir, first, second } = await twoWaiting();
+      await closedAgo(first, 8 * MINUTE);
+      await closedAgo(second, 3 * MINUTE);
+      const firstAt = (await Pod.findById(first._id).lean()).soloCheck.at.getTime();
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      // The same spy as the first --apply's: only this run's lines count.
+      log.mockClear();
+
+      expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ waiting: 2 });
+
+      expect(windowNamed(log)).toEqual({ from: firstAt + SETTLE, until: firstAt + 25 * MINUTE });
+    });
+
+    test('a close whose window ended before the pass did is passed over for the next one still open', async () => {
+      const { planPath, backupDir, first, second } = await twoWaiting();
+      await closedAgo(first, 8 * MINUTE);
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      // The same spy as the first --apply's: only this run's lines count.
+      log.mockClear();
+      // By the end of a 20-minute pass the first close is 28 minutes old, past
+      // its window; the second, 20 minutes old, is inside its own.
+      passTook(20 * MINUTE);
+
+      expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ waiting: 2 });
+
+      // Its close as the first --apply made it: the wait counts from the later
+      // of the app's mark and the database's stamp, which can differ by a tick.
+      const { at, closing } = (await Pod.findById(second._id).lean()).soloCheck;
+      const named = windowNamed(log);
+      expect(named).toEqual({
+        from: Math.max(at.getTime(), closing.getTime()) + SETTLE, until: at.getTime() + 25 * MINUTE,
+      });
+      expect(named.until).toBeGreaterThan(Date.now());
+    });
+
+    test('when every close ran out before the pass ended, it says the next --apply closes them again', async () => {
+      const { planPath, backupDir, first, second } = await twoWaiting();
+      await closedAgo(first, 8 * MINUTE);
+      await closedAgo(second, 6 * MINUTE);
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      // The same spy as the first --apply's: only this run's lines count.
+      log.mockClear();
+      passTook(30 * MINUTE);
+
+      expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ waiting: 2 });
+
+      const printed = log.mock.calls.flat().join('\n');
+      expect(printed).toMatch(/2 pod\(s\) waiting, and every one's close ran out before this run ended: the next --apply closes them again/);
+      expect(windowNamed(log)).toBeNull();
     });
 
     test('a failed read of when the waiting pods closed loses only the hint, not the run\'s report', async () => {

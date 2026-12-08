@@ -19,10 +19,34 @@ every step refuses to start without it (no `PG_HOST`): the solo test reads the
 pod's members, messages, reactions and hand-backs there, the installer ledger
 lives there, and the backup copies the pod's Postgres rows.
 
+## 0. A directory that outlives the runner
+
+The ops runner is a throwaway container with no persistent mount, so a
+directory on its own filesystem passes the script's checks and then
+disappears with the container: the plan, the backups, all of it. Before the
+dry run, SRE provisions a durable directory `<durable>` and mounts it into
+the runner: a host directory or volume, owned by the user the runner runs
+as, mode 700. Check it from inside the runner before step 1:
+
+- it's a mount, not the container's root filesystem
+  (`[ "$(stat -c %d /)" != "$(stat -c %d <durable>)" ]`);
+- **it survives the runner being replaced.** A different device and a file
+  the host can read don't prove that: a scratch volume (Kubernetes
+  `emptyDir`, Docker's anonymous volume under `--rm`) passes both and goes
+  with the runner. Write a marker file there, replace the runner the way it is
+  normally replaced (stop and remove it, start a new one with the same mount),
+  and read the marker from the new runner. Run steps 1 and 2 only from a runner
+  that read it. A host directory or a named volume passes; a scratch one doesn't.
+
+Make the backup directory inside it, mode 700 (`mkdir -m 700 <durable>/backups`).
+The plan goes there too, so the plan the lead approved is the one every
+apply reads: a new dry run can freeze a different set of pods, and the go
+doesn't cover that set.
+
 ## 1. Dry run
 
 ```sh
-node dist/scripts/backfill-solo-pods.js --out <dir>/plan.json
+node dist/scripts/backfill-solo-pods.js --out <durable>/plan.json
 ```
 
 This prints counts only, never an id or a name:
@@ -51,30 +75,14 @@ to the lead and wait.
 
 ## 2. Apply, twice
 
-**First, a backup destination that outlives the runner.** The ops runner is a
-throwaway container with no persistent mount, so a directory on its own
-filesystem passes the script's check and then disappears with the container,
-copies and all. Before the first apply, SRE provisions a durable destination
-and mounts it into the runner: a host directory or volume, owned by the user
-the runner runs as, mode 700. Check it from inside the runner before applying:
-
-- it's a mount, not the container's root filesystem
-  (`[ "$(stat -c %d /)" != "$(stat -c %d <backups>)" ]`);
-- **it survives the runner being replaced.** A different device and a file
-  the host can read don't prove that: a scratch volume (Kubernetes
-  `emptyDir`, Docker's anonymous volume under `--rm`) passes both and goes
-  with the runner. Write a marker file there, replace the runner the way it is
-  normally replaced (stop and remove it, start a new one with the same mount),
-  and read the marker from the new runner. Apply only from a runner that read
-  it. A host directory or a named volume passes; a scratch one doesn't.
-
 ```sh
-node dist/scripts/backfill-solo-pods.js --apply --plan <dir>/plan.json --backup <backups>
+node dist/scripts/backfill-solo-pods.js --apply --plan <durable>/plan.json --backup <durable>/backups
 ```
 
 The script refuses (and deletes nothing) without a backup directory that is
 readable by its owner alone and writable. It can't tell whether the directory
-will outlive the container; the check above can.
+will outlive the container; the check in step 0 can. Every apply uses the
+plan from step 1; never a new dry run's.
 
 Each pod goes through F718's delete, which checks a pod twice, at least 15
 minutes apart (`soloPodSettle`), with the pod closed to writes in between. A
@@ -84,9 +92,12 @@ account-deletion: a write let in before the close that takes longer than 15
 minutes to land can land after the final check, and goes with the pod. The
 first run marks the pods that are still solo and reports them as `waiting`,
 with a window to run again in: after the earliest waiting pod's wait, and
-before its close stops being reused (about 25 minutes after it was made). Run
-the same command inside that window, and repeat until nothing is waiting. A
-run after the window closes those pods again and waits again.
+before its close stops being reused (about 25 minutes after it was made). A
+close whose window ended before the run did is passed over for the next one
+still open; if none is, the run says so, and the next run closes those pods
+again and waits again. Run the same command inside the window, and repeat
+until nothing is waiting. The wait counts from when the close took effect:
+the later of the run's own clock and the database's stamp on the close.
 
 **The backup is written by the delete.** The delete hands every row it
 removes to the run first (F755's copy, in account-deletion), a batch at a
@@ -161,7 +172,11 @@ marks. From Postgres: the pod, its members, messages, reactions, hand-backs and
 message claims, each thread's per-person state (`thread_user_state`) and the
 pod's message counter (`pod_message_revisions`). Settings that can hold a
 credential are dropped before a batch is written: an integration's config and
-ingest tokens, and an install's config and runtime tokens. An install is
+ingest tokens, and an install's config and runtime tokens. An integration's
+message buffer is the exception in its config: the lines its connector took
+in and hasn't summarized, which with live relay off are in no pod message.
+Each line keeps its message fields (id, author, text, time, attachments,
+reactions) and nothing else. An install is
 copied as the delete left it: the delete marks the pod's installs uninstalled
 first, so the copy doesn't hold an install's earlier status. The rest is copied
 as stored. That includes message text, agent event payloads and approval
