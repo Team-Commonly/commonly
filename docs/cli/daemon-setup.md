@@ -232,11 +232,20 @@ What happens to the terminal run depends on whether the daemon shares its
   - the daemon doesn't detect the requested harness on that computer, so it
     mints nothing and starts no seat (`skipping token mint` in its log);
   - it refuses the declared environment (an MCP server that wouldn't stay
-    on that computer) or its mint request fails, which it logs, and it
-    starts no seat;
+    on that computer), which it logs, and it starts no seat;
+  - its first mint request, sent without `rotate`, fails with anything other
+    than `token_exists` (`token mint failed` in its log), and it starts no
+    seat;
   - that `$HOME` already holds a token record for the agent and instance, so
     the daemon reuses it rather than minting, unless the owner has asked for a
     reconnect since that record was written.
+
+  A failed rotation is different. On `token_exists` the daemon asks again
+  with `rotate: true`, and the server revokes the agent's runtime tokens
+  before checks that can still refuse the mint, such as the daemon credential
+  check that answers 401. So a rotation that fails (`token rotation failed`
+  in its log) can leave the terminal run without a working key: its polls
+  are refused, and it stops after three refusals, with no seat to take over.
 
 A seat the daemon started prints `run by the daemon on this computer, so it
 keeps running without a terminal` where a foreground run prints its
