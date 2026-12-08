@@ -188,6 +188,10 @@ describe('v2 layout invariants (CSS rule presence)', () => {
   });
 
 
+  test('a decision card\'s observed work, with its long paths, shrinks inside the card (F765)', () => {
+    expect(ruleBody(readV2Css(), '.v2-decision-card__handback-observed')).toContain('min-width: 0');
+  });
+
   test('a fold never grows past its panel, so an ellipsized row truncates (F372)', () => {
     expect(ruleBody(readV2Css(), '.v2-fold > .v2-fold__inner')).toContain('min-width: 0');
   });

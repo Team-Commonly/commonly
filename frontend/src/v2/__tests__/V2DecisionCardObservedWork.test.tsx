@@ -143,4 +143,26 @@ describe('a hand-back card shows the work its computer reported (F765)', () => {
     expect(reportedClaim(paths, 'lib/a.ts')).toBe(false);
     expect(reportedClaim(paths, `src/auth.ts${'/'.repeat(20000)}`)).toBe(true);
   });
+
+  // A file whose name really ends like a line reference is the file itself.
+  test('a reported name that ends in :12 or #L12 matches as written', () => {
+    const paths = ['notes/build:12', 'logs/run#L3', 'src/auth.ts'];
+    for (const ref of ['notes/build:12', './logs/run#L3', 'src/auth.ts:40', 'src/auth.ts#L4-L9']) {
+      expect(reportedClaim(paths, ref)).toBe(true);
+    }
+    expect(reportedClaim(paths, 'notes/build:13')).toBe(false);
+    expect(reportedClaim(['notes/build'], 'notes/build:12')).toBe(true);
+  });
+
+  // Its computer never lists these names, so a claim under one is never
+  // marked, wherever it sits in the path and in any case.
+  test('a claim under a name no report lists is never marked', () => {
+    const paths = ['src/auth.ts'];
+    for (const ref of [
+      '.env', 'config/.env.example', 'pkg/.npmrc', '.yarnrc.yml', '.codex/config.toml',
+      '/home/dev/.commonly/state.json', 'C:\\code\\app\\.ENV.local',
+    ]) expect(reportedClaim(paths, ref)).toBe(true);
+    // Names that only look alike are listed, so they are checked.
+    for (const ref of ['src/env.ts', 'src/.envrc', 'notes/npmrc.md']) expect(reportedClaim(paths, ref)).toBe(false);
+  });
 });

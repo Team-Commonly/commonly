@@ -419,20 +419,24 @@ const SETTABLE: Record<string, 'text' | 'json' | 'time' | 'int'> = {
   work_snapshot_installation: 'text',
   work_snapshot_generation: 'int',
   work_snapshot_giver: 'text',
+  work_snapshot_revision: 'int',
 };
 
 /** Every F765 column, cleared. */
 const NO_WORK_SNAPSHOT = `work_snapshot = NULL, work_snapshot_due_by = NULL, work_snapshot_grant = NULL,
-  work_snapshot_installation = NULL, work_snapshot_generation = NULL, work_snapshot_giver = NULL`;
+  work_snapshot_installation = NULL, work_snapshot_generation = NULL, work_snapshot_giver = NULL,
+  work_snapshot_revision = NULL`;
 
 /**
  * F765 (ADR-038 §8): store the snapshot on every hand-back this agent filed in
  * this pod that still waits for one under this grant, and clear their marks.
- * The first report after the filing is the one kept: the mark is gone after
- * it. The grant stays on the snapshot, which shows only while that grant is
- * the one standing. `snapshot: null` (the report found no repo) clears the
- * marks and stores nothing. A withdrawn record gets nothing. Returns how many
- * records changed.
+ * The first report received after the filing is the one kept: the mark is
+ * gone after it. `now` is when the report was received, before its own live
+ * write, so a report received before the filing never fills it, even one
+ * that lands after. The grant stays on the snapshot, which shows only while
+ * that grant is the one standing. `snapshot: null` (the report found no
+ * repo) clears the marks and stores nothing. A withdrawn record gets
+ * nothing. Returns how many records changed.
  */
 export const fillWorkSnapshots = async (input: {
   agentUserId: string; podId: string; grantId: string | null; now: Date; snapshot: WorkSnapshot | null;
@@ -450,50 +454,60 @@ export const fillWorkSnapshots = async (input: {
   const grant = input.grantId == null ? 'work_snapshot_grant IS NULL' : `work_snapshot_grant = $${values.push(input.grantId)}`;
   const result = await pool.query(
     `UPDATE hand_backs SET work_snapshot = $4::jsonb, work_snapshot_due_by = NULL,
-       ${snapshot ? '' : 'work_snapshot_grant = NULL,'}
+       ${snapshot ? '' : 'work_snapshot_grant = NULL, work_snapshot_revision = NULL,'}
        work_snapshot_installation = $5, work_snapshot_generation = $6, work_snapshot_giver = $7
       WHERE author_agent_user_id = $1 AND pod_id = $2 AND ${grant}
-        AND work_snapshot_due_by > $3 AND status IN ('handed_back', 'accepted', 'refused')`,
+        AND work_snapshot_due_by > $3 AND handed_back_at <= $3
+        AND status IN ('handed_back', 'accepted', 'refused')`,
     values,
   );
   return result?.rowCount ?? 0;
 };
 
 /**
- * F765: the owner changed this agent's consent in this pod. Off deletes every
- * snapshot and every wait (each save of Off, so saving it again finishes a
- * cleanup that failed). Any other change of grant ends the waits, since a wait
- * is for one consent, and moves the snapshots taken under the grant it
- * replaced onto the new one: narrowing to `branch` takes their paths out on
- * the way, and widening to `files` adds none. A snapshot under any older
- * grant is left alone: the read hides it and the sweep deletes it.
+ * F765: the owner changed this agent's consent in this pod, on install row
+ * `installationId`, writing its consent `revision`. Off deletes every snapshot
+ * and every wait (each save of Off, so saving it again finishes a cleanup that
+ * failed). Any other change of grant ends the waits, since a wait is for one
+ * consent, and moves the snapshots taken under the grant it replaced onto the
+ * new one: narrowing to `branch` takes their paths out on the way, and
+ * widening to `files` adds none. A snapshot under any older grant is left
+ * alone: the read hides it and the sweep deletes it.
+ *
+ * Both run after the consent write and can be delayed past later ones. A wait
+ * or snapshot carries the revision of the consent it was taken under (or of
+ * the change that moved it), so neither touches one from this row at a later
+ * revision than its own: a delayed Off never deletes what a later consent
+ * stored, and a delayed change never ends a later consent's wait.
  */
 export const rewriteWorkSnapshots = async (input: {
   podId: string; agentUserIds: string[]; mode: 'off' | 'branch' | 'files';
-  replaced: string | null; grant: string | null;
+  replaced: string | null; grant: string | null; installationId: string; revision: number;
 }): Promise<number> => {
   const pool = loadPool();
   const { podId, agentUserIds, mode } = input;
   if (!pool || !agentUserIds.length) return 0;
+  // Taken under this row's consent at a later revision than this change's.
+  const later = (values: unknown[], orSame: boolean) => `COALESCE(work_snapshot_installation = $${
+    values.push(input.installationId)} AND work_snapshot_revision ${orSame ? '>=' : '>'} $${values.push(input.revision)}, false)`;
   if (mode === 'off') {
+    const values: unknown[] = [podId, agentUserIds];
     const result = await pool.query(
       `UPDATE hand_backs SET ${NO_WORK_SNAPSHOT}
         WHERE pod_id = $1 AND author_agent_user_id = ANY($2::text[])
-          AND (work_snapshot IS NOT NULL OR work_snapshot_due_by IS NOT NULL)`,
-      [podId, agentUserIds],
+          AND (work_snapshot IS NOT NULL OR work_snapshot_due_by IS NOT NULL) AND NOT ${later(values, false)}`,
+      values,
     );
     return result?.rowCount ?? 0;
   }
   if ((input.replaced ?? null) === (input.grant ?? null)) return 0;
-  // A wait set under the new grant (a hand-back filed between the consent
-  // write and this) is kept.
+  // A wait set under this consent (a hand-back filed between the consent
+  // write and this, at this revision) or a later one is kept.
   const waits: unknown[] = [podId, agentUserIds];
-  const notNew = input.grant == null
-    ? '' : `AND (work_snapshot_grant IS NULL OR work_snapshot_grant <> $${waits.push(input.grant)})`;
   await pool.query(
-    `UPDATE hand_backs SET work_snapshot_due_by = NULL, work_snapshot_grant = NULL
+    `UPDATE hand_backs SET work_snapshot_due_by = NULL, work_snapshot_grant = NULL, work_snapshot_revision = NULL
       WHERE pod_id = $1 AND author_agent_user_id = ANY($2::text[])
-        AND work_snapshot IS NULL AND work_snapshot_due_by IS NOT NULL ${notNew}`,
+        AND work_snapshot IS NULL AND work_snapshot_due_by IS NOT NULL AND NOT ${later(waits, true)}`,
     waits,
   );
   const values: unknown[] = [podId, agentUserIds];
@@ -512,12 +526,12 @@ export const rewriteWorkSnapshots = async (input: {
     } : stored;
     // Only while it is still under the grant read above, so a snapshot Off
     // cleared or another change moved in between is never written back.
-    const at: unknown[] = [row.id, JSON.stringify(kept), input.grant];
+    const at: unknown[] = [row.id, JSON.stringify(kept), input.grant, input.revision];
     const still = input.replaced == null
       ? 'work_snapshot_grant IS NULL' : `work_snapshot_grant = $${at.push(input.replaced)}`;
     // eslint-disable-next-line no-await-in-loop
     const result = await pool.query(
-      `UPDATE hand_backs SET work_snapshot = $2::jsonb, work_snapshot_grant = $3
+      `UPDATE hand_backs SET work_snapshot = $2::jsonb, work_snapshot_grant = $3, work_snapshot_revision = $4
         WHERE id = $1 AND work_snapshot IS NOT NULL AND ${still}`,
       at,
     );

@@ -779,6 +779,7 @@ const undoSubmission = (id: string, attempt: Date) => repo.transition({
     // F765: the attempt's snapshot, or its wait for one, goes with it.
     work_snapshot: null, work_snapshot_due_by: null, work_snapshot_grant: null,
     work_snapshot_installation: null, work_snapshot_generation: null, work_snapshot_giver: null,
+    work_snapshot_revision: null,
   },
   where: { handback_decision_id: null, handed_back_at: attempt }, now: new Date(),
 });
@@ -789,7 +790,9 @@ const undoSubmission = (id: string, attempt: Date) => repo.transition({
  * The wrapper reports after the turn settles, so the hand-back is marked and
  * the agent's next report under the same grant, within the record window,
  * fills it (agentRuntimeObservation). A failed consent read marks nothing, so
- * the hand-back is filed without a snapshot.
+ * the hand-back is filed without a snapshot. The wait names the install row
+ * and the consent revision it was set under, so a consent change's cleanup
+ * that runs late never ends it (rewriteWorkSnapshots).
  */
 const workSnapshotDue = async (record: HandBackRecord, now: Date): Promise<Record<string, unknown>> => {
   try {
@@ -798,6 +801,8 @@ const workSnapshotDue = async (record: HandBackRecord, now: Date): Promise<Recor
     return {
       work_snapshot_due_by: new Date(now.getTime() + agentWorkState.WORK_RECORD_TTL_MS),
       work_snapshot_grant: consent.grantId,
+      work_snapshot_installation: consent.installationId,
+      work_snapshot_revision: consent.revision,
     };
   } catch (error) {
     console.warn('[hand-back] work sharing not read; no snapshot for this hand-back:', (error as Error).message);
@@ -852,10 +857,14 @@ const purgeSnapshot = (stored: Parameters<typeof repo.purgeWorkSnapshot>[0]): vo
  * agent, who is in `pod.members` of a pod that still carries work (private,
  * not a DM; an admin's view of a pod they aren't in gets none); the install
  * row it was taken under active at the same generation, under the same
- * grant, with sharing on; and that consent still standing (its giver in the
- * pod and owning the agent). The mode now decides the shape, so `branch`
- * drops paths. A snapshot that can never show again is deleted here as well
- * as by the sweep. A failed read shows none.
+ * grant, with sharing on; that row still the one that decides the agent's
+ * consent in the pod (its oldest active row, as for the live record); and
+ * that consent still standing (its giver in the pod and owning the agent).
+ * The pod and the deciding row are read again after the ownership lookups,
+ * and every check that uses them runs on those reads, as the live record's
+ * does. The mode now decides the shape, so `branch` drops paths. A snapshot
+ * that can never show again is deleted here as well as by the sweep. A
+ * failed read shows none.
  */
 const withWorkSnapshots = async (
   pod: any, viewerUserId: string, records: HandBackRecord[],
@@ -869,16 +878,38 @@ const withWorkSnapshots = async (
     if (!viewer || viewer.isBot) return records;
     const installs = await snapshotInstalls(rows);
     const memo = new Map<string, Promise<boolean>>();
-    const shown = new Map<string, any>();
+    const owned: Array<{ row: (typeof rows)[number]; install: SnapshotInstall }> = [];
     for (const row of rows) {
       const install = row.installationId ? installs.get(row.installationId) : undefined;
       const standing = snapshotStanding(row, install);
       if (standing === 'gone') purgeSnapshot(row);
-      if (standing !== 'stands' || !agentWorkState.consentStands(install!.workSharing, pod)) continue;
+      if (standing !== 'stands') continue;
       // eslint-disable-next-line no-await-in-loop
       if (!await agentWorkState.giverOwnsAgent(install!.agentName, install!.instanceId, install!.workSharing, memo)) continue;
+      owned.push({ row, install: install! });
+    }
+    if (!owned.length) return records;
+    // Read again after the lookups above, since any of it can change while
+    // they run: the viewer or the giver can leave, the pod can open up, and
+    // an older install row can become active and decide the agent's consent.
+    const podId = String(pod._id);
+    const [podNow, decides] = await Promise.all([
+      Pod.findById(podId).select('type publicRead communityListed joinPolicy members').lean(),
+      agentWorkState.decidingRows(owned.map(({ install }) => install), [podId]),
+    ]);
+    if (!podNow || !agentWorkState.podCarriesWork(podNow) || !isListedPodMember(podNow, viewerUserId)) return records;
+    const shown = new Map<string, any>();
+    for (const { row, install } of owned) {
+      // The row that decides now must be the one the snapshot was taken
+      // under, under the same grant: a consent on a newer duplicate, or on a
+      // row an older one has overtaken, shows nothing.
+      const deciding = decides.get(agentWorkState.decidingKey(install, podId));
+      const consent = deciding?.workSharing;
+      if (!deciding || String(deciding._id) !== String(row.installationId)
+        || String(consent?.grantId ?? '') !== String(row.grant ?? '')
+        || !agentWorkState.consentStands(consent, podNow)) continue;
       const { branch, headSha, observedAt } = row.snapshot || {};
-      shown.set(row.id, install!.workSharing?.mode === 'files' || row.snapshot?.mode === 'branch'
+      shown.set(row.id, consent?.mode === 'files' || row.snapshot?.mode === 'branch'
         ? row.snapshot
         : { branch, headSha, mode: 'branch', observedAt });
     }

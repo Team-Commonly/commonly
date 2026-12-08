@@ -367,6 +367,10 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
         mode,
         replaced: replaced == null ? null : String(replaced),
         grant: grant == null ? null : String(grant),
+        // This write's own row and revision: the cleanup leaves what a later
+        // consent on this row stored, should it run after one.
+        installationId: String(installation._id),
+        revision,
       });
     }
     const { eligible, ...shown } = describePod(pod);

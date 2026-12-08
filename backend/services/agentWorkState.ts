@@ -257,7 +257,7 @@ type DecidingRow = { _id: unknown; agentName: string; instanceId?: string; podId
 
 // One agent in one pod: its name, its instance (a missing one is `default`),
 // and the pod.
-const decidingKey = (row: IdentityRow, podId: unknown = row.podId): string => (
+export const decidingKey = (row: IdentityRow, podId: unknown = row.podId): string => (
   `${seatEnvironmentKey(row.agentName, row.instanceId)}\0${String(podId)}`
 );
 
@@ -268,7 +268,7 @@ const decidingKey = (row: IdentityRow, podId: unknown = row.podId): string => (
  * the pod's read of work records all follow it, so a mode left on a newer
  * duplicate never counts.
  */
-const decidingRows = async (rows: IdentityRow[], podIds: unknown[]): Promise<Map<string, DecidingRow>> => {
+export const decidingRows = async (rows: IdentityRow[], podIds: unknown[]): Promise<Map<string, DecidingRow>> => {
   const decides = new Map<string, DecidingRow>();
   if (!rows.length || !podIds.length) return decides;
   (await AgentInstallation.find({

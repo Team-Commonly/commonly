@@ -9,10 +9,13 @@
  * takes the paths out, and an uninstall hides and deletes it.
  *
  * Real Mongo; the real runtime, hand-back, people's-read and work-sharing
- * routes; the shipped hand_backs migrations on pg-mem. Only `auth` (a header
- * naming the caller), the socket and the chat message store are stubbed.
+ * routes; the shipped hand_backs migrations on pg-mem, or on real Postgres
+ * under INTEGRATION_TEST (the Tier 1 job). Only `auth` (a header naming the
+ * caller), the socket and the chat message store are stubbed.
  */
+const TIER1 = process.env.INTEGRATION_TEST === 'true';
 jest.mock('../../config/db-pg', () => {
+  if (process.env.INTEGRATION_TEST === 'true') return jest.requireActual('../../config/db-pg');
   // eslint-disable-next-line global-require
   const { newDb } = require('pg-mem');
   const { Pool } = newDb().adapters.createPg();
@@ -31,7 +34,13 @@ jest.mock('../../middleware/auth', () => {
   mw.touchLastActive = real.touchLastActive || (() => {});
   return mw;
 });
-jest.mock('../../config/socket', () => ({ getIO: () => ({ to: () => ({ emit: () => {} }) }) }));
+jest.mock('../../config/socket', () => ({
+  getIO: () => ({
+    to: () => ({ emit: () => {} }),
+    // Account deletion closes the person's sockets (config/socketRooms).
+    in: () => ({ disconnectSockets: () => {}, socketsLeave: () => {}, fetchSockets: async () => [] }),
+  }),
+}));
 
 const fs = require('fs');
 const path = require('path');
@@ -53,6 +62,9 @@ const { hash } = require('../../utils/secret');
 const repo = require('../../repositories/handBackRepository');
 const mongoose = require('mongoose');
 const Observation = require('../../models/AgentRuntimeObservation');
+const agentWorkState = require('../../services/agentWorkState');
+const { deleteOwnAccount } = require('../../services/accountDeletionService');
+const { runPgMigrations } = require('../../config/run-pg-migrations');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
 
 const MIGRATION = ['0029_hand_backs.sql', '0032_hand_back_overdue.sql', '0041_hand_back_work_snapshot.sql']
@@ -66,7 +78,20 @@ describe('a hand-back keeps the work its agent was observed doing (F765)', () =>
 
   beforeAll(async () => {
     await setupMongoDb();
-    await pool.query(MIGRATION);
+    if (TIER1) {
+      await runPgMigrations(pool);
+      await pool.query('DELETE FROM hand_backs');
+    } else {
+      await pool.query(MIGRATION);
+      // The other Postgres tables account deletion writes, at the columns it uses.
+      await pool.query(`
+        CREATE TABLE pods (id VARCHAR(24) PRIMARY KEY, type VARCHAR(50) NOT NULL);
+        CREATE TABLE pod_members (pod_id VARCHAR(24) NOT NULL, user_id VARCHAR(24) NOT NULL);
+        CREATE TABLE users (_id VARCHAR(24) PRIMARY KEY, username VARCHAR(100), profile_picture TEXT,
+          updated_at TIMESTAMPTZ);
+        CREATE TABLE record_openings (id BIGSERIAL PRIMARY KEY, subject TEXT);
+      `);
+    }
     app = express();
     app.use(express.json());
     app.use('/api/agents/runtime', require('../../routes/agentsRuntime'));
@@ -74,7 +99,10 @@ describe('a hand-back keeps the work its agent was observed doing (F765)', () =>
     app.use('/api/registry', require('../../routes/registry/work-sharing'));
     handBacks.registerHandBackSubject();
   });
-  afterAll(async () => { await closeMongoDb(); });
+  afterAll(async () => {
+    await closeMongoDb();
+    if (TIER1) await pool.end();
+  });
 
   beforeEach(() => {
     jest.spyOn(AgentMessageService, 'postMessage').mockImplementation(async () => {
@@ -181,7 +209,7 @@ describe('a hand-back keeps the work its agent was observed doing (F765)', () =>
   };
   const columns = async (id) => (await pool.query(
     `SELECT work_snapshot, work_snapshot_due_by, work_snapshot_grant, work_snapshot_installation,
-       work_snapshot_generation, work_snapshot_giver FROM hand_backs WHERE id = $1`,
+       work_snapshot_generation, work_snapshot_giver, work_snapshot_revision FROM hand_backs WHERE id = $1`,
     [id],
   )).rows[0];
   const shown = async (t, viewer = t.bob) => {
@@ -190,6 +218,11 @@ describe('a hand-back keeps the work its agent was observed doing (F765)', () =>
     return res.body.handBacks;
   };
   const consentOf = async (t) => (await AgentInstallation.findOne({ podId: t.pod._id }).lean()).workSharing;
+  // The install row the team's consent is written on, and its revision now.
+  const rowOf = async (t) => {
+    const row = await AgentInstallation.findOne({ podId: t.pod._id, instanceId: 'default' }).lean();
+    return { installationId: String(row._id), revision: Number(row.workSharingRevision) || 0, grant: row.workSharing?.grantId };
+  };
 
   test('the first report after the hand-back is kept: branch, head, paths and untracked count, never the repo', async () => {
     const t = await team();
@@ -303,6 +336,7 @@ describe('a hand-back keeps the work its agent was observed doing (F765)', () =>
       work_snapshot_installation: null,
       work_snapshot_generation: null,
       work_snapshot_giver: null,
+      work_snapshot_revision: null,
     });
   });
 
@@ -368,9 +402,10 @@ describe('a hand-back keeps the work its agent was observed doing (F765)', () =>
     await share(raced, 'files');
     const racedId = await handedBack(raced);
     const { grantId } = await consentOf(raced);
+    const { installationId, revision } = await rowOf(raced);
     await repo.rewriteWorkSnapshots({
       podId: String(raced.pod._id), agentUserIds: [String(raced.claude.bot._id)], mode: 'files',
-      replaced: String(new mongoose.Types.ObjectId()), grant: String(grantId),
+      replaced: String(new mongoose.Types.ObjectId()), grant: String(grantId), installationId, revision,
     });
     expect(await columns(racedId)).toMatchObject({ work_snapshot_grant: String(grantId) });
     expect((await columns(racedId)).work_snapshot_due_by).toBeTruthy();
@@ -490,10 +525,125 @@ describe('a hand-back keeps the work its agent was observed doing (F765)', () =>
     const otherId = await handedBack(other);
     await report(other, tree());
 
-    // What account deletion runs (accountDeletionService.revokeOwnedAccess).
-    expect(await repo.clearWorkSnapshotsByGiver(String(t.alice._id))).toBe(1);
+    await deleteOwnAccount(String(t.alice._id), '', 'unused');
     expect((await columns(id)).work_snapshot).toBeNull();
     expect((await columns(otherId)).work_snapshot).not.toBeNull();
+  });
+
+  // The installation row that decides an agent's consent in a pod is its
+  // oldest active one (agentWorkState.decidingRows). A snapshot taken under a
+  // newer duplicate shows only while that duplicate decides.
+  test('a snapshot taken under a newer duplicate hides once an older row without consent decides', async () => {
+    const t = await team();
+    const legacyId = mongoose.Types.ObjectId.createFromTime(Math.floor(Date.now() / 1000) - 3600);
+    await AgentInstallation.collection.insertOne({
+      _id: legacyId, agentName: t.claude.name, instanceId: 'Default', podId: t.pod._id, installedBy: t.alice._id,
+      version: '1.0.0', status: 'paused', config: { runtime: { runtimeType: 'wrapper', adapter: 'claude-code' } },
+    });
+    await share(t, 'files');
+    const id = await handedBack(t);
+    await report(t, tree());
+    expect((await columns(id)).work_snapshot.paths).toEqual(['src/auth.ts', 'src/login.ts']);
+    expect((await shown(t))[0].workSnapshot).toBeTruthy();
+
+    await AgentInstallation.collection.updateOne({ _id: legacyId }, { $set: { status: 'active' } });
+    const listed = await shown(t);
+    expect(listed[0]).not.toHaveProperty('workSnapshot');
+    expect(JSON.stringify(listed)).not.toContain('src/login.ts');
+    // Hidden, not deleted: it shows again once the newer row decides again.
+    await AgentInstallation.collection.updateOne({ _id: legacyId }, { $set: { status: 'paused' } });
+    expect((await shown(t))[0].workSnapshot).toBeTruthy();
+  });
+
+  // The pod is read again after the ownership lookups, so a giver who leaves
+  // while they run takes the snapshot with them in that same response.
+  test('a giver who leaves the pod during the read is caught by the pod read after it', async () => {
+    const t = await team();
+    await share(t, 'files');
+    await handedBack(t);
+    await report(t, tree());
+    expect((await shown(t))[0].workSnapshot).toBeTruthy();
+
+    const owns = agentWorkState.giverOwnsAgent;
+    jest.spyOn(agentWorkState, 'giverOwnsAgent').mockImplementation(async (...args) => {
+      await Pod.updateOne({ _id: t.pod._id }, { $pull: { members: t.alice._id } });
+      return owns(...args);
+    });
+    expect((await shown(t))[0]).not.toHaveProperty('workSnapshot');
+  });
+
+  // The report's receive time is taken before its own live write: one
+  // received before the filing never fills the wait, even if it lands after.
+  test('a report received before the hand-back was filed never fills it', async () => {
+    const t = await team();
+    await share(t, 'files');
+    const id = await handedBack(t);
+    const { handedBackAt } = await repo.findById(id);
+    const consent = await consentOf(t);
+    const { installationId } = await rowOf(t);
+    expect(await repo.fillWorkSnapshots({
+      agentUserId: String(t.claude.bot._id), podId: String(t.pod._id), grantId: String(consent.grantId),
+      now: new Date(new Date(handedBackAt).getTime() - 1),
+      snapshot: { branch: 'old', headSha: SHA, mode: 'files', observedAt: new Date().toISOString(), paths: ['old.ts'] },
+      installationId, generation: 0, giver: String(t.alice._id),
+    })).toBe(0);
+    expect((await columns(id)).work_snapshot_due_by).toBeTruthy();
+    await report(t, tree());
+    expect((await columns(id)).work_snapshot.paths).toEqual(['src/auth.ts', 'src/login.ts']);
+  });
+
+  // A consent change's cleanup runs after its write and can be delayed past
+  // later ones. Each wait and snapshot carries the consent revision it was
+  // taken under, and a cleanup leaves anything from a later one.
+  test('an Off whose cleanup runs late leaves what a later consent stored, and a later Off removes it', async () => {
+    const t = await team();
+    await share(t, 'files');
+    await share(t, 'off');
+    const off = await rowOf(t);
+    await share(t, 'files');
+    const filled = await handedBack(t);
+    await report(t, tree());
+    const waiting = await handedBack(t);
+    expect((await columns(filled)).work_snapshot).not.toBeNull();
+    expect((await columns(waiting)).work_snapshot_due_by).toBeTruthy();
+
+    // The first Off's cleanup, arriving only now.
+    await repo.rewriteWorkSnapshots({
+      podId: String(t.pod._id), agentUserIds: [String(t.claude.bot._id)], mode: 'off',
+      replaced: null, grant: null, installationId: off.installationId, revision: off.revision,
+    });
+    expect((await columns(filled)).work_snapshot).not.toBeNull();
+    expect((await columns(waiting)).work_snapshot_due_by).toBeTruthy();
+    expect((await shown(t)).find((row) => row.id === filled).workSnapshot).toBeTruthy();
+
+    await share(t, 'off');
+    expect(await columns(filled)).toMatchObject({ work_snapshot: null, work_snapshot_revision: null });
+    expect(await columns(waiting)).toMatchObject({ work_snapshot_due_by: null, work_snapshot_grant: null });
+  });
+
+  test('a change of consent whose cleanup runs late never ends a later consent\'s wait', async () => {
+    const t = await team();
+    await share(t, 'files');
+    const first = (await consentOf(t)).grantId;
+    await share(t, 'branch');
+    const narrowed = await rowOf(t);
+    await share(t, 'files');
+    const id = await handedBack(t);
+    const later = await rowOf(t);
+    expect(await columns(id)).toMatchObject({
+      work_snapshot_grant: String(later.grant), work_snapshot_installation: later.installationId,
+      work_snapshot_revision: later.revision,
+    });
+
+    // The files-to-branch change's cleanup, arriving only now.
+    await repo.rewriteWorkSnapshots({
+      podId: String(t.pod._id), agentUserIds: [String(t.claude.bot._id)], mode: 'branch',
+      replaced: String(first), grant: String(narrowed.grant), installationId: narrowed.installationId,
+      revision: narrowed.revision,
+    });
+    expect((await columns(id)).work_snapshot_due_by).toBeTruthy();
+    await report(t, tree());
+    expect((await columns(id)).work_snapshot.paths).toEqual(['src/auth.ts', 'src/login.ts']);
   });
 
   test('a hand-back whose card failed and was undone loses its wait', async () => {

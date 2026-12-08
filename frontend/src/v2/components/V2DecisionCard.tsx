@@ -193,11 +193,13 @@ const ChangedMessage: React.FC<{ id: string; note?: string; links: V2HandBackMes
 };
 
 // F765: a claimed file as its computer would list it: forward slashes, no
-// leading `./`, no trailing `:12`, `:12-20` or `#L12-L20`, relative to the repo.
-const claimedPath = (ref: string): string => {
-  const path = String(ref || '').trim().replace(/\\/g, '/')
+// leading `./`, relative to the repo, and (unless `literal`) no trailing `:12`,
+// `:12-20` or `#L12-L20`.
+const claimedPath = (ref: string, literal = false): string => {
+  const slashed = String(ref || '').trim().replace(/\\/g, '/');
+  const path = (literal ? slashed : slashed
     .replace(/#L\d+(?:-L?\d+)?$/i, '')
-    .replace(/:\d+(?:[-:]\d+)?$/, '')
+    .replace(/:\d+(?:[-:]\d+)?$/, ''))
     .replace(/^(?:\.\/)+/, '');
   // One pass from the end, not /\/+$/, which backtracks on a long run of slashes.
   let end = path.length;
@@ -206,19 +208,29 @@ const claimedPath = (ref: string): string => {
 };
 
 const ABSOLUTE = /^(?:\/|~\/|[A-Za-z]:\/)/;
+// ADR-038 §3 "Never sent": no report lists a path under one of these names,
+// so a claim under one can't be checked and is never marked.
+const NEVER_LISTED = /^(?:\.env(?:\..*)?|\.npmrc|\.yarnrc.*|\.commonly|\.codex)$/i;
 
 /**
  * F765: whether its computer reported this claimed file. A claim may be the
  * path, a folder holding one, the path written as a diff writes it (`a/…`,
  * `b/…`), or an absolute path ending in it. A relative path that only ends
- * the same way (`lib/a.ts` for `a.ts`) is another file.
+ * the same way (`lib/a.ts` for `a.ts`) is another file. A claim under a name
+ * no report lists counts as reported: there is nothing to check it against.
+ * A name that really ends in `:12` or `#L12` matches as written, as well as
+ * read as a line reference.
  */
 export const reportedClaim = (paths: string[], ref: string): boolean => {
   const claim = claimedPath(ref);
   if (!claim) return true;
-  const forms = /^[ab]\//.test(claim) ? [claim, claim.slice(2)] : [claim];
-  return paths.some((path) => forms.some((form) => form === path || path.startsWith(`${form}/`))
-    || (ABSOLUTE.test(claim) && claim.endsWith(`/${path}`)));
+  const claims = [...new Set([claimedPath(ref, true), claim])].filter(Boolean);
+  if (claims.some((one) => one.split('/').some((segment) => NEVER_LISTED.test(segment)))) return true;
+  return claims.some((one) => {
+    const forms = /^[ab]\//.test(one) ? [one, one.slice(2)] : [one];
+    return paths.some((path) => forms.some((form) => form === path || path.startsWith(`${form}/`))
+      || (ABSOLUTE.test(one) && one.endsWith(`/${path}`)));
+  });
 };
 
 const ObservedWork: React.FC<{ observed: V2HandBackObserved }> = ({ observed }) => {

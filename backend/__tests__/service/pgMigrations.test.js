@@ -168,6 +168,35 @@ real('Postgres migrations: real DDL, rollback and competing boots', () => {
     });
   });
 
+  it('adds the work snapshot columns to a populated hand_backs table without touching its rows (0041)', async () => {
+    const shipped = path.join(__dirname, '../../config/migrations');
+    const snapshot = SHIPPED.find((name) => name.endsWith('_hand_back_work_snapshot.sql'));
+    const before = SHIPPED.slice(0, SHIPPED.indexOf(snapshot));
+    before.forEach((name) => fs.copyFileSync(path.join(shipped, name), path.join(directory, name)));
+    expect(await runPgMigrations(pool, directory)).toEqual(before);
+    await pool.query(`INSERT INTO hand_backs (id, pod_id, author_agent_user_id, agent_name, instance_id, asked,
+        reviewer_user_id, plan, status)
+      VALUES ('hb-old', 'pod', 'agent', 'claude', 'default', '{"text":"old ask"}', 'reviewer', '{"text":"old plan"}',
+        'plan_sent')`);
+    const row = (await pool.query("SELECT * FROM hand_backs WHERE id = 'hb-old'")).rows[0];
+    fs.copyFileSync(path.join(shipped, snapshot), path.join(directory, snapshot));
+    expect(await runPgMigrations(pool, directory)).toEqual([snapshot]);
+    expect((await pool.query("SELECT * FROM hand_backs WHERE id = 'hb-old'")).rows[0]).toEqual({
+      ...row,
+      work_snapshot: null,
+      work_snapshot_due_by: null,
+      work_snapshot_grant: null,
+      work_snapshot_installation: null,
+      work_snapshot_generation: null,
+      work_snapshot_giver: null,
+      work_snapshot_revision: null,
+    });
+    expect(await indexesOf(pool, 'hand_backs')).toEqual(expect.arrayContaining([
+      'hand_backs_work_snapshot_due', 'hand_backs_work_snapshot_giver',
+    ]));
+    expect(await runPgMigrations(pool, directory)).toEqual([]);
+  });
+
   it('rolls back both DDL and completion on failure, then retries only the failed migration', async () => {
     write('0001_first.sql', 'CREATE TABLE example (id INTEGER PRIMARY KEY); INSERT INTO example VALUES (7);');
     write('0002_upgrade.sql', 'ALTER TABLE example ADD COLUMN label TEXT; INSERT INTO missing_table VALUES (1);');

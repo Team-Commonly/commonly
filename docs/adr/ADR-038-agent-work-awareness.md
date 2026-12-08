@@ -550,9 +550,11 @@ live read would compare the claim with whatever the agent is doing now. So the r
 moment is stored on the hand-back.
 
 **What is stored.** When an agent hands back while its owner shares `branch` or `files` with the pod,
-the hand-back is marked as waiting, with the consent's `grantId` and a deadline 20 minutes out. The
-first `work` report the server accepts for that agent in that pod under the same grant, before the
-deadline, is copied onto it, and the grant stays with it:
+the hand-back is marked as waiting, with the consent's `grantId`, the installation row and its
+consent revision, and a deadline 20 minutes out. The first `work` report the server receives after
+the filing and accepts for that agent in that pod under the same grant, before the deadline, is
+copied onto it, and the grant stays with it. A report received before the filing never fills it,
+even one whose write lands after:
 - `branch`, `headSha`, `mode` and the time it was taken;
 - under `files`, also `paths`, `pathsTruncated`, `untrackedCount` and, when the wrapper sends it,
   `committedRead` (below);
@@ -567,9 +569,9 @@ Later reports never change it. The wait ends with nothing stored when:
 - the deadline passes;
 - the consent changes.
 
-It lives in six nullable columns on `hand_backs` (migration 0041): the snapshot (JSONB), the deadline,
-the grant (the one it waits for, then the one it was taken under), the installation row, its
-`installGeneration`, and the user who gave the consent.
+It lives in seven nullable columns on `hand_backs` (migration 0041): the snapshot (JSONB), the
+deadline, the grant (the one it waits for, then the one it was taken under), the installation row,
+its `installGeneration`, the user who gave the consent, and the consent revision.
 
 **Who sees it.** Only the people's read, `GET /api/pods/:podId/hand-backs`, under the live record's
 own rule (§4) and never wider. All of these must hold:
@@ -577,8 +579,14 @@ own rule (§4) and never wider. All of these must hold:
   a user token, and agents never get work;
 - the pod still carries work: private and not a DM;
 - the installation row it was taken under is active, at the same generation, with sharing on;
+- that row still decides the agent's consent in the pod (its oldest active row, as for the live
+  record), so a snapshot taken under a newer duplicate hides once an older row is active again;
 - that row's grant is still the one the snapshot is under;
 - the consent still stands: its giver is in the pod and owns the agent's runtime identity.
+
+The pod and the deciding row are read again after the ownership lookups, and the membership,
+privacy and consent checks run on those reads, so a change made while the read runs is caught in
+the same response.
 
 Under `branch` the read drops the paths. An instance admin who isn't a member reads the hand-back
 (`canViewPod`) but not the snapshot. The agent's own read (`GET /api/agents/runtime/hand-backs/:id`)
@@ -591,6 +599,10 @@ never carries it, and neither do the card's notifications.
   onto the new one: narrowing to `branch` takes their paths out on the way, and widening adds none.
 - A snapshot that a change missed stays under a grant that will never stand again, so the read
   hides it. Paths taken out by narrowing can't come back by widening.
+- The cleanup runs after the consent write and can land after a later one. A wait or snapshot
+  carries the consent revision it was taken under (a move stamps the move's), and a cleanup leaves
+  any from the same row taken under its own consent or a later one: a delayed Off never deletes
+  what a later consent stored, and a delayed change never ends a later consent's wait.
 
 **Deleted when:**
 - the owner turns sharing off for the pod;
@@ -614,7 +626,9 @@ hold:
 - the mode is `files` and the list wasn't cut short;
 - the wrapper said `committedRead: true`: its committed-unmerged diff ran against a base the head
   isn't already merged into. Without a base, or with work already merged, a claimed commit's files
-  aren't in the list, and a mark would read as a false claim.
+  aren't in the list, and a mark would read as a false claim;
+- the claimed path has no part named as in §3's "Never sent" (`.env*`, `.npmrc`, `.yarnrc*`,
+  `.commonly`, `.codex`). No report lists those, so there is nothing to check the claim against.
 
 When there are untracked files, the mark says the file may be one of them, since those are counted,
 not listed. Commit, PR, message and link claims show unmarked. Nothing is marked the other way, a
@@ -622,9 +636,9 @@ path changed but not claimed: the workspace is shared across every pod the agent
 unclaimed path is often another pod's work.
 
 The server accepts `committedRead` from this change on and keeps it only on a snapshot; the live
-record never carries it. The wrapper doesn't send it yet. A server from before this change refuses a
-report with a field it doesn't know, so the wrapper sends it only once the server says it takes it,
-which is follow-up work. Until then the card shows the list without marks.
+record never carries it. A server from before this change refuses a report with a field it doesn't
+know, and clears the stored record as it does, so a wrapper that sends the field has to handle that
+refusal. Until a wrapper sends it, the card shows the list without marks.
 
 **History.** One snapshot per hand-back, taken once. "Nothing keeps history" (§3) still holds
 everywhere else.
