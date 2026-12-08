@@ -112,7 +112,8 @@ version, every payload column NULL, written through the same version-guarded ups
 late copy at a lower version is a no-op under the row lock and a dead row holds no unique key. Mongo
 deletes stay real and two-phase. Outside `mongo` an id is never reused: Mongo mints them, and a tombstone
 store refuses a caller-supplied `_id`. A `mongo`-mode period after a rollback can reuse one, since nothing
-checks there; the next `--verify` reports it, and the runbook's reset section clears it. `releaseKeys` frees a marked document's unique fields for the mark
+checks there. `--verify` reports it while the tombstone stands, and the runbook's reset section clears it;
+once the new document's own writes pass the tombstone's version, its copy replaces the tombstone. `releaseKeys` frees a marked document's unique fields for the mark
 window, so Mongo takes a re-insert under the same key at once; if the delete's Postgres write failed, the
 new document's copy stays flagged until repair writes the old row's tombstone. A soft delete in Mongo was
 rejected: every caller's reads would change in prod, and each unique index would need a drop-and-recreate

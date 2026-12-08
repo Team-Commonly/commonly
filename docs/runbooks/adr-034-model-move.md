@@ -297,9 +297,22 @@ itself, and the backfill copies everything else. The backfill refuses to run unl
 safe to keep because the store never lets an id come back outside `mongo`, and they must stay: a backfill
 or late copy of a deleted document is refused only by its tombstone. A `mongo`-mode period after a rollback
 can reuse an id, because nothing checks there. `--verify` then reports that row as `differs` with
-`fields=pg_deleted` (and the document's writes as `tombstoned` mismatches); delete that one tombstone
-(`DELETE FROM <table> WHERE <id> = '<id>' AND pg_deleted`) and let the next write or the repair job copy
-the document. One gap remains. A replica still in `mongo` that deletes a
+`fields=pg_deleted`, and the document's writes log `tombstoned` mismatches, until one of its writes passes
+the tombstone's version and its copy replaces the tombstone. To clear it sooner:
+
+1. `--verify` logs a hashed id. Find the raw id among the tombstones:
+
+   ```sql
+   SELECT <id> FROM <table>
+   WHERE pg_deleted AND left(encode(sha256(convert_to(<id>::text, 'UTF8')), 'hex'), 12) = '<hashed id>';
+   ```
+
+2. Check that a live Mongo document has that id, then delete that one tombstone:
+   `DELETE FROM <table> WHERE <id> = '<id>' AND pg_deleted`.
+3. Run `--apply`, then `--verify`. The repair job copies only documents that carry a pending marker, and
+   one created in `mongo` mode may have none.
+
+One gap remains. A replica still in `mongo` that deletes a
 document during the rolling restart, while a dual copy of it is held across the reset, leaves that copy's
 row behind if the process crashes before the copy's own cleanup (which writes a tombstone at the copy's
 version + 1). `--verify` then reports it as `extra`; run the reset again.
@@ -318,8 +331,9 @@ version + 1). `--verify` then reports it as `extra`; run the reset again.
   (`fields=pg_deleted`), because that document's copies would all be refused. `--verify` runs only in dual
   or pg-read.
 - **The `tombstoned` mismatch** (`[dual-store] mismatch ... kind=tombstoned`) is a copy refused by a
-  tombstone while the Mongo document is live. Only a reused id produces it, which the store refuses, so it
-  is never expected. The document keeps its marker, so `pg-read` stays on Mongo for the model and the repair
+  tombstone while the Mongo document is live. Only a reused id produces it. The store refuses one outside
+  `mongo`, so it means a `mongo`-mode period after a rollback reused an id; the reset section above says
+  how to clear it. The document keeps its marker, so `pg-read` stays on Mongo for the model and the repair
   job counts it `failed` on every pass until someone explains it. A late copy of a document that is deleted,
   or being deleted, is refused silently, as it should be.
 
