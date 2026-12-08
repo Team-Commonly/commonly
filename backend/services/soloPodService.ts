@@ -31,7 +31,7 @@
 import mongoose from 'mongoose';
 import Pod from '../models/Pod';
 import User from '../models/User';
-import { deletePodCascade } from './podDeletionService';
+import { deletePodCascade, type PodRowCopy } from './podDeletionService';
 import { POD_CLOSING_TTL_MS } from './podWriteFence';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -50,16 +50,6 @@ const Announcement = require('../models/Announcement');
 const ExternalLink = require('../models/ExternalLink');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const DecisionRequest = require('../models/DecisionRequest');
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const AgentEvent = require('../models/AgentEvent');
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const AgentRun = require('../models/AgentRun');
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const ApprovalAction = require('../models/ApprovalAction');
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const PodMemberFirstMessage = require('../models/PodMemberFirstMessage');
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const OnboardingSilenceEpisode = require('../models/OnboardingSilenceEpisode');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { pool } = require('../config/db-pg');
 
@@ -258,23 +248,6 @@ export const soloPodIdsOf = async (personId: string): Promise<string[]> => {
   return solo;
 };
 
-/**
- * The rows keyed to a pod that its cascade doesn't remove: its tasks,
- * announcements, agent events (a mention's payload holds the message text),
- * agent runs, approvals, first-message and silence marks, and Postgres message
- * claims. The synthetic-account purge (syntheticAccountPurgeService) removes
- * the same list beside the cascade, less announcements; keep the two in step.
- */
-const deletePodLeftovers = async (podId: string): Promise<void> => {
-  await Task.deleteMany({ podId });
-  await Announcement.deleteMany({ podId });
-  await AgentEvent.deleteMany({ podId });
-  await AgentRun.deleteMany({ podId });
-  await ApprovalAction.deleteMany({ podId });
-  await PodMemberFirstMessage.deleteMany({ podId });
-  await OnboardingSilenceEpisode.deleteMany({ podId });
-  if (pool) await pool.query('DELETE FROM message_claims WHERE pod_id = $1', [podId]);
-};
 
 /** Thrown when a pod's members changed between its check and its delete. */
 export class SoloPodChangedError extends Error {
@@ -315,8 +288,17 @@ export type SoloPodOutcome = 'deleted' | 'kept' | 'waiting';
  * - The rest is keyed to the pod's id and runs after, every part required. A
  *   part that fails throws, and the retry finds the record gone and runs the
  *   rest again. So does a pod someone else deleted; every step is idempotent.
+ *   The pod record goes first here, unlike a plain pod delete: its guarded
+ *   delete is what stops a join from racing the rest.
+ * - With `copy` (F755, see PodRowCopy), the pod record is handed over before
+ *   its delete, which then also requires it to be exactly as copied, and the
+ *   cascade hands over every row it removes.
  */
-export const deleteSoloPod = async (podId: string, personId: string): Promise<SoloPodOutcome> => {
+export const deleteSoloPod = async (
+  podId: string,
+  personId: string,
+  { copy }: { copy?: PodRowCopy } = {},
+): Promise<SoloPodOutcome> => {
   const pod = await Pod.findById(podId).select(POD_FIELDS).lean() as PodRow | null;
   if (pod) {
     // Taken before the scan: the wait has to be over before the final scan starts.
@@ -368,14 +350,21 @@ export const deleteSoloPod = async (podId: string, personId: string): Promise<So
         { timestamps: false });
       return 'kept';
     }
+    // Only while the flag still holds with time to spare: the fence stops
+    // honouring it after POD_CLOSING_TTL_MS.
+    const closeHolds = { $gt: ['$soloCheck.closing', { $subtract: ['$$NOW', POD_CLOSING_TTL_MS / 2] }] };
+    let asCopied: Record<string, unknown> | null = null;
+    if (copy) {
+      // Every field, read through the driver; a pod already gone fails the delete below.
+      asCopied = await Pod.collection.findOne({ _id: pod._id as mongoose.Types.ObjectId });
+      if (asCopied) await copy('Pod', [asCopied]);
+    }
     const result = await Pod.deleteOne({
       _id: podId,
       members: Array.isArray(pod.members) ? pod.members : { $exists: false },
       ...atVersion,
       'soloCheck.closingToken': token,
-      // Only while the flag still holds with time to spare: the fence stops
-      // honouring it after POD_CLOSING_TTL_MS.
-      $expr: { $gt: ['$soloCheck.closing', { $subtract: ['$$NOW', POD_CLOSING_TTL_MS / 2] }] },
+      $expr: asCopied ? { $and: [closeHolds, { $eq: ['$$ROOT', { $literal: asCopied }] }] } : closeHolds,
     });
     if (result.deletedCount !== 1) {
       // The pod changed, or this close ran out of time. It opens again now; the
@@ -385,7 +374,6 @@ export const deleteSoloPod = async (podId: string, personId: string): Promise<So
       throw new SoloPodChangedError();
     }
   }
-  await deletePodLeftovers(podId);
-  await deletePodCascade(podId, { requireAll: true });
+  await deletePodCascade(podId, { requireAll: true, copy, withLeftovers: true });
   return 'deleted';
 };
