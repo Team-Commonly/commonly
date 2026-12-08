@@ -25,7 +25,9 @@ import {
 } from '../lib/daemon-supervisor.js';
 import { loadAgentToken, saveAgentToken } from './agent.js';
 import { getLastTurn } from '../lib/session-store.js';
-import { getAdapter, providerKeyEnvNames, seatProviderKeyEnv } from '../lib/adapters/index.js';
+import {
+  canonicalAdapterName, getAdapter, providerKeyEnvNames, seatProviderKeyEnv,
+} from '../lib/adapters/index.js';
 import { loginState, runLoginStatus, signedOutAdapters, signedOutHint } from '../lib/adapter-login.js';
 
 import {
@@ -397,7 +399,7 @@ export const unregisterDaemonMachine = async ({
 // against that environment; every other detect() takes no argument (claude's
 // and codex's read one as test seams).
 export const resolveAdapterForRuntime = async (runtime, registry = { getAdapter }, { environment = null } = {}) => {
-  const candidates = [runtime?.adapter, 'claude', 'codex'].filter(Boolean);
+  const candidates = [canonicalAdapterName(runtime?.adapter), 'claude', 'codex'].filter(Boolean);
   for (const name of candidates) {
     const adapter = registry.getAdapter(name);
     // eslint-disable-next-line no-await-in-loop

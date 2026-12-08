@@ -12,6 +12,9 @@ export interface IMachineAgentState {
   instanceId: string;
   state: AgentRunState;
   restarts: number;
+  // F706: the harness the seat runs (claude, codex, ...), as the daemon
+  // reported it; null when it named none or a malformed one.
+  adapter?: string | null;
 }
 
 import type { HarnessInventory } from '../services/runtimeInventory';
@@ -102,6 +105,7 @@ const MachineSchema = new Schema<IMachine>(
         instanceId: { type: String, required: true, default: 'default' },
         state: { type: String, enum: ['running', 'stopped', 'crashed'], required: true },
         restarts: { type: Number, default: 0, min: 0 },
+        adapter: { type: String, default: null },
       }],
       default: [],
     },

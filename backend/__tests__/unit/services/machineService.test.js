@@ -85,14 +85,14 @@ describe('ADR-026 machine lifecycle service', () => {
     const persisted = await Machine.findById(machine.id);
 
     const reported = await machineService.recordMachineHeartbeat(persisted, [
-      { agentName: 'Wren-Test', state: 'running', restarts: 2 },
+      { agentName: 'Wren-Test', state: 'running', restarts: 2, adapter: 'codex' },
       { agentName: 'kai-test', instanceId: 'ci', state: 'crashed', restarts: -3 },
       { agentName: '', state: 'running' },
       { agentName: 'bad-state', state: 'sleeping' },
     ]);
     expect(reported.agentStates).toEqual([
-      { agentName: 'wren-test', instanceId: 'default', state: 'running', restarts: 2 },
-      { agentName: 'kai-test', instanceId: 'ci', state: 'crashed', restarts: 0 },
+      { agentName: 'wren-test', instanceId: 'default', state: 'running', restarts: 2, adapter: 'codex' },
+      { agentName: 'kai-test', instanceId: 'ci', state: 'crashed', restarts: 0, adapter: null },
     ]);
 
     // A Phase-1 daemon that reports no array must not erase the last report.
@@ -119,7 +119,7 @@ describe('ADR-026 machine lifecycle service', () => {
     ]);
 
     expect(a.status).toBe('online');
-    expect(b.agentStates).toEqual([{ agentName: 'wren', instanceId: 'default', state: 'crashed', restarts: 2 }]);
+    expect(b.agentStates).toEqual([{ agentName: 'wren', instanceId: 'default', state: 'crashed', restarts: 2, adapter: null }]);
     const stored = await Machine.findById(machine.id).lean();
     expect(stored.agentStates.map((s) => s.agentName)).toEqual(['wren']);
   });
@@ -235,7 +235,7 @@ describe('ADR-026 machine lifecycle service', () => {
     }
   });
 
-  it('keeps only the four stored seat fields when a daemon reports its full payload', () => {
+  it('keeps only the five stored seat fields when a daemon reports its full payload', () => {
     // FILTER 1 of 2. This pins the rebuild in normalizeAgentStates
     // (backend/services/machineService.ts:28-47). Do not move this assertion up
     // to recordMachineHeartbeat or serializeMachine: the schema drops the same
@@ -245,17 +245,29 @@ describe('ADR-026 machine lifecycle service', () => {
 
     expect(normalized).toEqual([
       {
-        agentName: 'kai', instanceId: 'default', state: 'running', restarts: 1,
+        agentName: 'kai', instanceId: 'default', state: 'running', restarts: 1, adapter: 'claude',
       },
     ]);
   });
 
+  // F706: the page reads the seat's own harness for its signed-in line. The
+  // adapter is kept only in the CLI's id shape; anything else is null.
+  it('keeps a seat adapter only in the shape of a harness id', () => {
+    const adapterOf = (adapter) => machineService.normalizeAgentStates([{ ...fullSeatReport, adapter }])[0].adapter;
+    expect(adapterOf('codex')).toBe('codex');
+    expect(adapterOf('qwen-code')).toBe('qwen-code');
+    for (const bad of [undefined, null, '', 'Claude', '/usr/bin/claude', 'claude code', 'a'.repeat(33), 42, { $gt: '' }]) {
+      expect(adapterOf(bad)).toBeNull();
+    }
+  });
+
   it('drops undeclared seat paths at the schema too, without normalizeAgentStates', async () => {
     // FILTER 2 of 2. Writes the ten-field entry straight through the model, so
-    // filter 1 never runs. Machine.ts declares four paths and sets no `strict`
+    // filter 1 never runs. Machine.ts declares five paths and sets no `strict`
     // option, so Mongoose's default strips the rest (the subdoc has `_id: false`).
-    // Without this test, adding a declared `adapter` path or `strict: false`
-    // passes the whole suite, because filter 1 removes the field first.
+    // Without this test, declaring another path or `strict: false` passes the
+    // whole suite, because filter 1 removes the field first. F706 declared
+    // `adapter` on purpose: the page names the seat's harness.
     const ownerUserId = new mongoose.Types.ObjectId();
     const { machine } = await machineService.registerMachine({ ownerUserId, name: 'Schema Mac' });
 
@@ -268,7 +280,7 @@ describe('ADR-026 machine lifecycle service', () => {
       .collection('machines')
       .findOne({ _id: new mongoose.Types.ObjectId(machine.id) });
     expect(Object.keys(raw.agentStates[0]).sort()).toEqual(
-      ['agentName', 'instanceId', 'restarts', 'state'],
+      ['adapter', 'agentName', 'instanceId', 'restarts', 'state'],
     );
   });
 

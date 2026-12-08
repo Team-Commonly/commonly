@@ -229,7 +229,8 @@ type MachineRow = {
   name: string;
   createdAt?: string | null;
   status: 'online' | 'offline';
-  agentStates?: { agentName: string; instanceId: string; state: string }[];
+  // F706: adapter is the harness the seat runs, as its daemon reported it.
+  agentStates?: { agentName: string; instanceId: string; state: string; adapter?: string | null }[];
   // What the daemon found installed there: marks and sorts the adapter list.
   runtimeInventory?: HarnessDeviceRow[];
   // The daemon runs with no sandbox. Only a native Windows daemon reports
@@ -463,6 +464,9 @@ const V2AgentBYO: React.FC = () => {
   const personaCard = PERSONA_CARDS.find((c) => c.key === prefill.persona) || null;
   const [pods, setPods] = useState<V2Pod[]>([]);
   const [podId, setPodId] = useState<string>(prefill.pod);
+  // Whether the person picked a pod other than the link's (the picker), as
+  // opposed to the link or the page's default choosing it.
+  const [podPicked, setPodPicked] = useState(false);
   // Personalized default: a global-namespace collision guard (#613) means a
   // shared literal default ("my-mcp-agent") 409s for every user after the
   // first one to accept it. Seed from the username so defaults never collide.
@@ -774,18 +778,36 @@ const V2AgentBYO: React.FC = () => {
   const wrapperReconnect = existingConnection?.runtimeType === 'wrapper'
     && (Boolean(prefill.reconnect) || ['revoked', 'stale'].includes(existingConnection.connection.state))
     && (existingConnection.installedBy === String(currentUser?._id) || currentUser?.role === 'admin');
+  // F706: the agent the keep-running block moves onto a computer. While set,
+  // the machine form keeps its name (no free-name lookup), so the placement
+  // binds this same agent and the computer's daemon takes it over from the
+  // window it listens in. Editing the name, choosing another pod or leaving
+  // the form drops it. A pod change or leaving the form also hands the name
+  // back to the page's suggestion, since the move set it, not the person.
+  const [movingAgent, setMovingAgent] = useState<string | null>(null);
+  // The instance the move's key was issued for, set with movingAgent: the
+  // move clears `issued` as it opens the computer form.
+  const movingInstance = useRef('default');
   // "On my computer" places a second instance only on a computer whose daemon
   // keeps a key per instance (F427, CLI 0.1.328): an older one keeps one key per
   // agent name and refuses it. A computer that has not checked in since its
   // upgrade reads as older until it does. A wrapper Reconnect places nothing,
   // and its instance may run on an older computer, so it lists every one.
+  // A move places the instance its key was issued for, which for a persona
+  // (`scout`) isn't the default though `secondInstance` is null (CodeRabbit on
+  // #4472). movingInstance is set in the same handler as movingAgent.
+  // A move always places, so the wrapper exemption never covers one, even
+  // when the roster reads its seat as a stale or revoked wrapper.
+  const placedInstance = movingAgent ? movingInstance.current : secondInstance;
+  const placesOtherInstance = Boolean(placedInstance) && placedInstance !== 'default';
+  const placesNothing = wrapperReconnect && !movingAgent;
   const placeableMachines = useMemo(
-    () => (secondInstance && !wrapperReconnect ? machines.filter((m) => keepsInstanceKeys(m.cliVersion)) : machines),
-    [machines, secondInstance, wrapperReconnect],
+    () => (placesOtherInstance && !placesNothing ? machines.filter((m) => keepsInstanceKeys(m.cliVersion)) : machines),
+    [machines, placesOtherInstance, placesNothing],
   );
   // Computers on file, none of which can take this instance yet: the page says
   // how to update one, in place of the line that adds a computer.
-  const machinesNeedUpdate = Boolean(secondInstance) && machines.length > 0 && placeableMachines.length === 0;
+  const machinesNeedUpdate = placesOtherInstance && machines.length > 0 && placeableMachines.length === 0;
   const machinesNeedUpdateRef = useRef(machinesNeedUpdate);
   machinesNeedUpdateRef.current = machinesNeedUpdate;
   const machineOffered = placeableMachines.length > 0;
@@ -797,7 +819,7 @@ const V2AgentBYO: React.FC = () => {
   // waits on none, as before. A wrapper Reconnect places nothing, so it keeps
   // its machine mode.
   const modeUnavailable = (chosenMode === 'hosted' && !hostedOffered)
-    || (chosenMode === 'machine' && !wrapperReconnect && !machineOffered
+    || (chosenMode === 'machine' && !placesNothing && !machineOffered
       && (Boolean(secondInstance) || choicesKnown));
   const mode = modeUnavailable
     ? (choosingMode ? null : 'byo')
@@ -835,7 +857,16 @@ const V2AgentBYO: React.FC = () => {
     ? harnessDeviceDetail(machineInventory, adapter, harnessLabel(harnessCatalog, adapter),
       machineDisplayName(selectedMachine, machines, t, i18n.language), t)
     : '';
-  const canReconnect = Boolean(existingConnection
+  // F706: a move the person left by choosing another mode or another pod.
+  // Back on the machine form, or back in the link's pod, it's a new agent
+  // under a free name, as before the move existed (the old freshSetup): the
+  // reconnect link's name would place the listening agent again, without the
+  // move's harness check (CodeRabbit on #4472).
+  const [moveLeft, setMoveLeft] = useState(false);
+  // F706: not while moving the agent that is listening. Its connection can
+  // still read revoked or stale from before it listened, and the move binds
+  // it to a computer rather than giving it a new key.
+  const canReconnect = Boolean(!movingAgent && existingConnection
     && (['revoked', 'stale'].includes(existingConnection.connection.state)
       || (prefill.reconnect && existingConnection.runtimeType === 'wrapper'))
     && (existingConnection.installedBy === String(currentUser?._id) || currentUser?.role === 'admin'));
@@ -918,21 +949,26 @@ const V2AgentBYO: React.FC = () => {
   // A card's name is the lookup's base only while the card is on screen.
   // Once the person goes back to the start, the runner names the install.
   // Any other link keeps its ?name= prefill as before.
-  // F642: On my computer from the keep-running block starts a NEW agent, as its
-  // copy says, on a reconnect link too: the page drops the link's name and asks
-  // for an unused one. The fold's On my computer keeps the link's agent.
-  const [freshSetup, setFreshSetup] = useState(false);
-  const namePrefill = freshSetup || (prefill.fromCard && !onCardStart) ? '' : prefill.name;
+  const namePrefill = moveLeft || (prefill.fromCard && !onCardStart) ? '' : prefill.name;
   useEffect(() => {
     if (!choicesKnown) return undefined;
-    // F749: a connect link names an agent that runs elsewhere (a BYO or
-    // computer install), so "Run it here" on it is a new agent with a name of
-    // its own, looked up below. Back on its own agent, the link's name returns.
-    if (prefill.reconnect && prefill.name && !freshSetup && mode !== 'hosted') {
+    // A reconnect link's name is its agent in the link's pod; in another pod
+    // the person picks, it is checked like any other name. F749: the link
+    // names an agent that runs elsewhere (a BYO or computer install), so "Run
+    // it here" on it is a new agent with a name of its own, looked up below.
+    // Back on its own agent in the link's pod, a name the page suggested
+    // elsewhere gives way to the link's again; a typed one stays.
+    if (prefill.reconnect && prefill.name && !podPicked && !moveLeft && mode !== 'hosted') {
       // Read before the update: React runs the updater later.
       const suggested = lastSuggestedName.current;
       lastSuggestedName.current = null;
       if (suggested) setName((current) => (current === suggested ? prefill.name : current));
+      setNameLookupError(false);
+      setNamesReady(true);
+      return undefined;
+    }
+    if (movingAgent && mode === 'machine') {
+      setName(movingAgent);
       setNameLookupError(false);
       setNamesReady(true);
       return undefined;
@@ -975,9 +1011,13 @@ const V2AgentBYO: React.FC = () => {
       })
       .catch(() => { if (!cancelled) setNameLookupError(true); });
     return () => { cancelled = true; };
-  }, [api, choicesKnown, defaultAgentName, freshSetup, heldNameLink, mode, namePrefill, nameLookupRetry, nameTouched,
-    personaCard, podId, prefill.reconnect, prefill.name]);
-  const [placed, setPlaced] = useState<{ agentName: string; instanceId: string; machineId: string; machineName: string; harness: string } | null>(null);
+  }, [api, choicesKnown, defaultAgentName, heldNameLink, mode, moveLeft, movingAgent, namePrefill, nameLookupRetry,
+    nameTouched, personaCard, podId, podPicked, prefill.reconnect, prefill.name]);
+  const [placed, setPlaced] = useState<{
+    agentName: string; instanceId: string; machineId: string; machineName: string; harness: string;
+    // F706: the agent moved here from the window it listened in.
+    moved?: boolean;
+  } | null>(null);
   const [placedState, setPlacedState] = useState<'waiting' | 'running' | 'slow'>('waiting');
   // F458: running, but its harness reported signed out, so it can't answer yet:
   // that harness's id, or '' while it can.
@@ -1041,8 +1081,14 @@ const V2AgentBYO: React.FC = () => {
   // A signed-out harness is re-read the same way, so a sign-in clears its note (F458).
   const harnessMissing = mode === 'machine' && Boolean(adapter)
     && (machineInventory.some((row) => row.harness === adapter && !row.installed) || harnessSignedOut(machineInventory, adapter));
+  // F706: a move needs its harness reported installed, and a computer that
+  // hasn't reported its adapters yet (no row for it) is re-read the same way,
+  // so a retry after its first report doesn't read the old list.
+  const moveHarnessUnreported = mode === 'machine' && Boolean(movingAgent) && Boolean(adapter)
+    && !machineInventory.some((row) => row.harness === adapter);
+  const recheckHarness = harnessMissing || moveHarnessUnreported;
   useEffect(() => {
-    if (!harnessMissing) return undefined;
+    if (!recheckHarness) return undefined;
     let cancelled = false;
     const timer = setInterval(async () => {
       try {
@@ -1054,7 +1100,7 @@ const V2AgentBYO: React.FC = () => {
       } catch { /* the next tick tries again */ }
     }, HARNESS_RECHECK_MS);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [api, harnessMissing]);
+  }, [api, recheckHarness]);
 
   // F692: watch for the computer the copied setup line adds. A computer the
   // list didn't hold at the copy is the one, once it reports online; the page
@@ -1212,12 +1258,21 @@ const V2AgentBYO: React.FC = () => {
         // on this computer under the same name (F427).
         const seat = machine?.agentStates?.find((s) => s.agentName === placed.agentName
           && String(s.instanceId || 'default').toLowerCase() === placed.instanceId.toLowerCase());
-        if (seat?.state === 'running') {
+        // A computer that stopped checking in keeps its last seat states, so
+        // a seat reads running only while its computer is online. An offline
+        // one runs into the slow state. Running here means spawned, not yet
+        // serving: the seat's first answered poll is private to the computer.
+        // So a move never says to close the window it listened in. That
+        // window stops itself once the seat serves, and says when to close it
+        // (CodeRabbit on #4472).
+        if (seat?.state === 'running' && machine?.status === 'online') {
           setPlacedState('running');
           // The daemon rechecks a signed-out harness within a heartbeat or
           // two, so keep reading until it says signed in.
-          // Auto-detect names no harness, so check the one the daemon picks.
-          const harness = placed.harness || autoDetectedHarness(machine?.runtimeInventory);
+          // F706: the seat names the harness it runs. A moved agent keeps the
+          // one it listened with, whatever the form said; an older daemon
+          // names none, so fall back to the form's, then the daemon's pick.
+          const harness = seat.adapter || placed.harness || autoDetectedHarness(machine?.runtimeInventory);
           const signedOut = Boolean(harness) && harnessSignedOut(machine?.runtimeInventory, harness);
           setPlacedSignedOut(signedOut ? harness : '');
           if (!signedOut) clearInterval(timer);
@@ -1410,6 +1465,8 @@ const V2AgentBYO: React.FC = () => {
   const previewStatus: 'draft' | 'waiting' | 'starting' | 'live' = (() => {
     if (hosted) return hostedState === 'running' ? 'live' : 'starting';
     if (placed) return placedState === 'running' ? 'live' : 'starting';
+    // F706: the agent being moved is listening in its window, not un-created.
+    if (movingAgent) return 'live';
     // A token has been issued and the agent has not checked in yet. That is not
     // 'draft' — the install succeeded, and the page says so beside this rail.
     // A timeout reads the same way: still waiting, not un-created.
@@ -1558,10 +1615,34 @@ const V2AgentBYO: React.FC = () => {
     }
     setSubmitting(true);
     try {
+      // F706: the move keeps the adapter the agent listens with. The daemon
+      // runs the adapter saved on the agent's seat, and doesn't start the seat
+      // when that CLI isn't installed on the computer. So the computer must
+      // report it installed, checked here before anything is written, and the
+      // binding request names it, so the server refuses a seat saved with
+      // another adapter or none (codes mapped below).
+      const moving = movingAgent === cleanName;
+      // The move binds the instance this page issued the key for. It is
+      // offered only once the server has seen the listener check in as that
+      // same name and instance (checkedInSinceIssue), so it is the one
+      // listening. A persona whose display name derived another instance at
+      // install never reads as listening here, so it is never offered the
+      // move. A reconnect link names its instance, and a persona link holds
+      // no second instance, so the move takes the issued one, not
+      // `secondInstance` (CodeRabbit on #4472).
+      const placeInstance = moving ? movingInstance.current : secondInstance || 'default';
+      if (moving && (!adapter || !machineInventory.some((row) => row.harness === adapter && row.installed))) {
+        setError(adapter
+          ? t('agentByo.machine.moveAdapterMissing', {
+            machine: selectedMachineName, adapter: harnessLabel(harnessCatalog, adapter), name: cleanName,
+          })
+          : t('agentByo.machine.moveAdapterUnknown', { name: cleanName }));
+        return;
+      }
       try {
         await api.post('/api/registry/install', {
           agentName: cleanName,
-          instanceId: secondInstance || 'default',
+          instanceId: placeInstance,
           podId,
           scopes: DEFAULT_INSTALL_SCOPES,
           config: {
@@ -1590,20 +1671,36 @@ const V2AgentBYO: React.FC = () => {
         if (!/already installed/i.test(msg)) throw installErr;
       }
       await api.post('/api/agent-binding/request', {
-        agentName: cleanName, instanceId: secondInstance || 'default', machineId,
+        agentName: cleanName, instanceId: placeInstance, machineId,
+        ...(moving ? { expectAdapter: adapter } : {}),
       });
       setPlaced({
         agentName: cleanName,
-        instanceId: secondInstance || 'default',
+        instanceId: placeInstance,
         machineId,
         machineName: selectedMachineName,
         harness: adapter,
+        moved: moving,
       });
     } catch (err) {
-      const e = err as { response?: { data?: { error?: string; message?: string; code?: string } }; message?: string };
+      const e = err as {
+        response?: { data?: { error?: string; message?: string; code?: string; declared?: string } }; message?: string;
+      };
+      const code = e.response?.data?.code;
+      if (code === 'adapter_mismatch' || code === 'adapter_not_declared') {
+        const declared = e.response?.data?.declared;
+        setError(code === 'adapter_mismatch' && declared
+          ? t('agentByo.machine.moveHarnessDiffers', {
+            name: cleanName,
+            stored: harnessLabel(harnessCatalog, declared),
+            listening: harnessLabel(harnessCatalog, adapter),
+          })
+          : t('agentByo.machine.moveAdapterUnknown', { name: cleanName }));
+        return;
+      }
       // Defensive: neither route this path calls returns the in-process code
       // today (sprint-review on #2365). It reads right the day one does.
-      setError(e.response?.data?.code === IN_PROCESS_NAME_CODE
+      setError(code === IN_PROCESS_NAME_CODE
         ? t('agentByo.errors.nameIsHosted', { name: cleanName })
         : e.response?.data?.message || e.response?.data?.error || e.message || t('agentByo.errors.installFailed'));
     } finally {
@@ -2175,6 +2272,15 @@ const V2AgentBYO: React.FC = () => {
 
   const chooseMode = (nextMode: 'hosted' | 'byo' | 'machine') => {
     if (nextMode === 'hosted') recordByoStep(api, 'hosted-offer-clicked');
+    if (nextMode !== 'machine' && movingAgent) {
+      // The move set the name, not the person, so the page suggests one again
+      // and waits for it before a submit.
+      setMovingAgent(null);
+      setMoveLeft(true);
+      setNameTouched(false);
+      setNamesReady(false);
+      lastSuggestedName.current = null;
+    }
     setMode(nextMode);
   };
 
@@ -2198,7 +2304,13 @@ const V2AgentBYO: React.FC = () => {
   const [keepRunningSeen, setKeepRunningSeen] = useState(false);
   useEffect(() => { if (showKeepRunning) setKeepRunningSeen(true); }, [showKeepRunning]);
   useEffect(() => { if (!issued) setKeepRunningSeen(false); }, [issued]);
-  const placeAfterKeepRunning = keepRunningSeen && !showKeepRunning && machineOffered;
+  // The move places the issued key's instance, so it's offered only when a
+  // computer can take that instance: for one that isn't the default, a computer
+  // whose daemon keeps a key per instance. Read from the key, not the form,
+  // which hasn't been told about the move yet.
+  const moveInstance = issued?.instanceId || 'default';
+  const moveOffered = moveInstance === 'default' ? machines.length > 0 : machines.some((m) => keepsInstanceKeys(m.cliVersion));
+  const placeAfterKeepRunning = keepRunningSeen && !showKeepRunning && moveOffered;
   // F641: a computer revoked with a reason gets ITS line (its OS, its sandbox
   // choice), not this browser's; with no OS on record, the browser's.
   const revokedSetup = hasDaemonRevokedReasonText(selectedMachine?.revokedReason)
@@ -2355,17 +2467,29 @@ const V2AgentBYO: React.FC = () => {
       {t('agentByo.mode.machine')}
     </button>
   );
-  // The keep-running block's next step: a new agent under an unused name.
-  const newAgentOnMyComputerAction = (
+  // The keep-running block's next step (F706): the same agent, moved onto the
+  // computer, so it keeps running after its window closes. Its install already
+  // exists, so the placement binds it (the "already installed" tolerance in
+  // submitMachine) and keeps the harness it has. The pod is the form's, which
+  // the key was issued for; the form is hidden while the result shows.
+  const moveToMyComputerAction = (
     <button
       type="button"
       className="v2-byo__secondary"
       data-testid="byo-result-on-my-computer"
       onClick={() => {
-        setIssued(null);
-        setFreshSetup(true);
-        setNameTouched(false);
+        if (!issued) return;
+        movingInstance.current = issued.instanceId || 'default';
+        setMovingAgent(issued.agentName);
+        // The harness it listens with: the install keeps it, so the form shows no choice.
+        setAdapter(listenAdapter);
+        setModel('');
+        setEffort('');
+        setName(issued.agentName);
+        setNameTouched(true);
+        setPendingReplacement(null);
         lastSuggestedName.current = null;
+        setIssued(null);
         chooseMode('machine');
       }}
     >
@@ -2911,7 +3035,12 @@ const V2AgentBYO: React.FC = () => {
               {' '}{t('agentByo.machine.revokedMoveAgents')}
             </p>
           )}
-          {mode === 'machine' && (
+          {mode === 'machine' && movingAgent && (
+            <p className="v2-byo__needs" data-testid="byo-machine-moving">
+              {t('agentByo.machine.moving', { name: movingAgent })}
+            </p>
+          )}
+          {mode === 'machine' && !movingAgent && (
             <label className="v2-byo__field">
               <span className="v2-byo__label">{t('agentByo.form.adapterLabel')}</span>
               <select
@@ -2949,7 +3078,7 @@ const V2AgentBYO: React.FC = () => {
           {mode === 'machine' && connectorLine(adapter, selectedMachine?.hostUnconfined === true ? 'windows' : null)}
           {/* Auto-detect names no harness: the daemon picks claude, then codex. */}
           {mode === 'machine' && accountUseLine(adapter || autoDetectedHarness(machineInventory))}
-          {mode === 'machine' && (
+          {mode === 'machine' && !movingAgent && (
             <V2HarnessChoice
               key={`machine:${adapter}`}
               catalog={harnessCatalog}
@@ -2984,7 +3113,7 @@ const V2AgentBYO: React.FC = () => {
                 <input
                   type="text"
                   value={name}
-                  onChange={(e) => { setErrorField(null); setNameTouched(true); setPendingReplacement(null); lastSuggestedName.current = null; typedName.current = e.target.value; setName(e.target.value); }}
+                  onChange={(e) => { setErrorField(null); setNameTouched(true); setMovingAgent(null); setPendingReplacement(null); lastSuggestedName.current = null; typedName.current = e.target.value; setName(e.target.value); }}
                   placeholder={DEFAULT_AGENT_NAME}
                   className="v2-byo__input"
                 />
@@ -2996,7 +3125,7 @@ const V2AgentBYO: React.FC = () => {
                 <span className="v2-byo__label">{t('agentByo.form.podLabel')}</span>
                 <select
                   value={podId}
-                  onChange={(e) => { setErrorField(null); setPendingReplacement(null); setPodId(e.target.value); }}
+                  onChange={(e) => { setErrorField(null); if (movingAgent) { setNameTouched(false); setMoveLeft(true); } setMovingAgent(null); setPendingReplacement(null); setPodPicked(e.target.value !== prefill.pod); setPodId(e.target.value); }}
                   className="v2-byo__input"
                 >
                   {pods.length === 0 && <option value="">{t('agentByo.form.loadingPods')}</option>}
@@ -3018,7 +3147,7 @@ const V2AgentBYO: React.FC = () => {
             <input
               type="text"
               value={name}
-              onChange={(e) => { setErrorField(null); setNameTouched(true); setPendingReplacement(null); lastSuggestedName.current = null; typedName.current = e.target.value; setName(e.target.value); }}
+              onChange={(e) => { setErrorField(null); setNameTouched(true); setMovingAgent(null); setPendingReplacement(null); lastSuggestedName.current = null; typedName.current = e.target.value; setName(e.target.value); }}
               placeholder={DEFAULT_AGENT_NAME}
               className="v2-byo__input"
             />
@@ -3030,7 +3159,7 @@ const V2AgentBYO: React.FC = () => {
             <span className="v2-byo__label">{t('agentByo.form.podLabel')}</span>
             <select
               value={podId}
-              onChange={(e) => { setErrorField(null); setPendingReplacement(null); setPodId(e.target.value); }}
+              onChange={(e) => { setErrorField(null); if (movingAgent) { setNameTouched(false); setMoveLeft(true); } setMovingAgent(null); setPendingReplacement(null); setPodPicked(e.target.value !== prefill.pod); setPodId(e.target.value); }}
               className="v2-byo__input"
             >
               {pods.length === 0 && <option value="">{t('agentByo.form.loadingPods')}</option>}
@@ -3179,7 +3308,9 @@ const V2AgentBYO: React.FC = () => {
                 harness: harnessLabel(harnessCatalog, placedSignedOut), command: placedSignedOut })}
             </p>
           ) : placedState === 'running' ? (
-            <p data-testid="byo-machine-running">{t('agentByo.machine.running', { machine: placed.machineName })}</p>
+            <p data-testid="byo-machine-running">
+              {t(placed.moved ? 'agentByo.machine.runningMoved' : 'agentByo.machine.running', { machine: placed.machineName })}
+            </p>
           ) : (
             <p data-testid={`byo-machine-${placedState}`}>
               {placedState === 'slow'
@@ -3262,7 +3393,7 @@ const V2AgentBYO: React.FC = () => {
             <div className="v2-byo__snippet" data-testid="byo-keep-running-added">
               <h3 className="v2-byo__snippet-head">{t('agentByo.keepRunning.addedTitle')}</h3>
               <p className="v2-byo__needs">{t('agentByo.keepRunning.addedBody', { name: issued.agentName })}</p>
-              {newAgentOnMyComputerAction}
+              {moveToMyComputerAction}
             </div>
           )}
 

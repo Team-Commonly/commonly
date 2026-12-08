@@ -89,6 +89,9 @@ const OPAQUE_PLACEHOLDERS = [
   // name's own edges), which this guard's placeholder pattern doesn't match;
   // the entry stays for any plain `{{names}}` a new string brings.
   'names',
+  // agentByo.machine.moveHarnessDiffers names the harness stored for an agent
+  // and the one it listens with ("Codex", "Claude Code"), not counts (F706).
+  'stored', 'listening',
   // inspector.workspace.work.overlap names the files two agents both changed (F657).
   'paths',
 ];

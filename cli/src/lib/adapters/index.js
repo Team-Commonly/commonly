@@ -43,6 +43,19 @@ export const listPublicAdapterNames = () => listAdapterNames().filter((name) => 
 
 export const getAdapter = (name) => ADAPTERS[name] || null;
 
+// A saved runtime.adapter can name Claude Code by its product id. The server's
+// move check reads that as claude (backend/routes/agentBinding.ts adapterId),
+// so the daemon reads it the same way: a seat the server lets move here then
+// starts here (CodeRabbit on #4472). Keep the two maps alike.
+const ADAPTER_ALIASES = Object.freeze({ 'claude-code': 'claude' });
+
+/** A saved adapter value as the registry names it, or null for none. */
+export const canonicalAdapterName = (name) => {
+  if (typeof name !== 'string') return null;
+  const id = name.trim().toLowerCase();
+  return id ? (ADAPTER_ALIASES[id] || id) : null;
+};
+
 /**
  * TASK-049: the environment a seat's ADAPTER needs from the operator's shell.
  *

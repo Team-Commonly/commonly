@@ -2383,10 +2383,10 @@
     },
     "keepRunning": {
       "title": "Keep an agent running on this computer",
-      "body": "{{name}} answers only while this Terminal window stays open. Run this line once to add this computer: the daemon starts when you log in and brings back the agents you put on it if they stop. Then choose On my computer to add an agent the computer keeps running. That's a new agent, so {{name}} still stops when this window closes.",
-      "bodyWindows": "{{name}} answers only while this PowerShell window stays open. Run this line once to add this computer: the daemon starts when you log in and brings back the agents you put on it if they stop. Then choose On my computer to add an agent the computer keeps running. That's a new agent, so {{name}} still stops when this window closes.",
+      "body": "{{name}} answers only while this Terminal window stays open. Run this line once to add this computer: the daemon starts when you log in and brings back the agents you put on it if they stop. Then choose On my computer to move {{name}} onto it, and it keeps running after this window closes.",
+      "bodyWindows": "{{name}} answers only while this PowerShell window stays open. Run this line once to add this computer: the daemon starts when you log in and brings back the agents you put on it if they stop. Then choose On my computer to move {{name}} onto it, and it keeps running after this window closes.",
       "addedTitle": "Your computer is added",
-      "addedBody": "Choose On my computer to add an agent it keeps running. {{name}} still stops when its window closes."
+      "addedBody": "Choose On my computer to move {{name}} onto it, and it keeps running after its window closes."
     },
     "listen": {
       "title": "Run this in Terminal",
@@ -2532,6 +2532,11 @@
       "addedOn": "added {{date}}",
       "heading": "Now starting:",
       "running": "Running on {{machine}} — say hi in the pod.",
+      "runningMoved": "Running on {{machine}}. Say hi in the pod, and leave the window it listened in open until it says to close it.",
+      "moving": "This moves {{name}} onto the computer you choose, with the adapter it uses now. Leave the window it listens in open until it says to close it.",
+      "moveHarnessDiffers": "{{name}} is set up to run with {{stored}}, but the window it listens in runs it with {{listening}}, so it can't be moved as it is. Add a new agent to this computer instead.",
+      "moveAdapterUnknown": "{{name}} has no adapter saved, so a computer could start it with a different one. Add a new agent to this computer instead.",
+      "moveAdapterMissing": "{{machine}} hasn't reported {{adapter}} as installed, so {{name}} can't move there yet. Install it there and try again in a moment, or add a new agent instead.",
       "waiting": "Waiting for the daemon on {{machine}} to pick it up…",
       "slow": "Still waiting — check that commonly daemon run is active on {{machine}}. The agent starts the moment it's back.",
       "openPod": "Open the pod",
