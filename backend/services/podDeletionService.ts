@@ -43,8 +43,11 @@ if (process.env.PG_HOST) {
  * with the name of the store they come from ('Message', 'messages', ...). A
  * row is removed only after the call that carried it has returned, and only
  * if it is still exactly the row that was read; a row changed in between is
- * read and handed over again. If the call throws, the rows it carried stay,
- * though rows that earlier calls carried are already gone. The rows are the
+ * read and handed over again. If the call throws, the rows it carried stay.
+ * So do rows that earlier calls in the same Postgres pass carried: a failed
+ * pass rolls back every delete in it, so they are back in Postgres as well as
+ * in the copy. Mongo rows and the rows of a pass that committed are already
+ * gone. The rows are the
  * call's own: the delete compares against its own copy, so a call may redact
  * or drop fields in place. Rows come whole: an integration's config and
  * ingest tokens, an install's config and runtime tokens, and a legacy
@@ -185,7 +188,8 @@ const removeUploads = async (podId: string, copy?: PodRowCopy): Promise<number> 
         round += result?.deletedCount ?? 0;
       } catch (err) {
         failed += 1;
-        console.error(`[pod-delete] upload ${file.fileName} of pod ${id} not deleted:`, (err as Error).message);
+        console.error('[pod-delete] upload %s of pod %s not deleted:', file.fileName, String(id),
+          (err as Error).message);
       }
     }
     removed += round;
@@ -434,7 +438,7 @@ export const deletePodCascade = async (
     settled.forEach((result, index) => {
       if (result.status === 'rejected') {
         failed.add(active[index].part);
-        console.error(`[pod-delete] ${active[index].part} of pod ${podId} not deleted:`,
+        console.error('[pod-delete] %s of pod %s not deleted:', active[index].part, podId,
           (result.reason as Error)?.message);
       } else {
         removed += result.value || 0;
@@ -443,7 +447,7 @@ export const deletePodCascade = async (
     if (!removed) break;
     if (pass >= MAX_PASSES) {
       failed.add('passes');
-      console.error(`[pod-delete] pod ${podId} was still receiving rows after ${MAX_PASSES} passes`);
+      console.error('[pod-delete] pod %s was still receiving rows after %d passes', podId, MAX_PASSES);
       break;
     }
   }

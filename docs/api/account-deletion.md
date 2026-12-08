@@ -204,9 +204,12 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     still exactly as it was read. A row changed in between is read and handed
     over again. The rows a call gets are its own: the delete matches against
     its own copy, so a callback may redact fields in place. A copy that throws
-    keeps the rows it carried and fails the delete, so the pod stays. It
-    doesn't bring back what earlier calls carried: those rows are already gone,
-    and the backup holds them. `deleteSoloPod` takes the same `copy`: it hands
+    keeps the rows it carried and fails the delete, so the pod stays. What
+    earlier calls carried depends on where it was. In the same Postgres pass,
+    it stays too: the failed pass rolls back every delete in it, so those rows
+    are back in Postgres as well as in the backup. Mongo rows, and the rows of
+    a Postgres pass that committed, are already gone, and the backup holds
+    them. `deleteSoloPod` takes the same `copy`: it hands
     over the pod record before its guarded delete, which then also requires the
     record to be unchanged. If that read or copy fails, the pod's close is
     lifted before the error goes up, so writes are let in again at once rather

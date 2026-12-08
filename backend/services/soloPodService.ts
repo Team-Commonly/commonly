@@ -366,7 +366,7 @@ export const deleteSoloPod = async (
       } catch (error) {
         // Nothing went, so writes are let in again now, not when the close lapses.
         await reopen().catch((reopenError: Error) => {
-          console.error(`[solo-pods] pod ${podId} not opened again after a failed copy:`, reopenError.message);
+          console.error('[solo-pods] pod %s not opened again after a failed copy:', podId, reopenError.message);
         });
         throw error;
       }
