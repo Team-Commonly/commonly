@@ -394,10 +394,13 @@ Three pod writes that depend on who the creator is meet a handover this way:
     installs uninstalled and their tokens revoked, the agents' hosted-pod and
     DM rows retired, its child pods unlinked, and the rows its passes so far
     removed. The pod was still the deleter's when each of those landed.
-  - **Renewals and these checks take turns,** so a renewal never moves the
-    stamp between a check's filter and its answer. A renewal whose answer was
-    lost may still have landed, so its stamp counts as the delete's own until
-    the next renewal is confirmed.
+  - **Each claim has its own id** (`Pod.deleteClaimId`), written with its
+    stamp. A delete finds its claim by that id, never by the stamp's time,
+    which two deletes can share to the millisecond. So a delete never renews,
+    checks or lets go of a claim another delete took over, and a renewal whose
+    answer was lost doesn't matter: whatever time it wrote, the claim is still
+    the delete's own. A stamp put back after a takeover carries its own id
+    again, so the delete that wrote it can still let go of it.
   - **An accept whose move had already landed** (a rerun after a run stopped
     partway) finishes, even with a delete stamp on the pod, rather than
     cancelling: the pod was already the recipient's.

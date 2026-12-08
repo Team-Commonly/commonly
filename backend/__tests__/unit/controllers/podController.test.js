@@ -264,12 +264,12 @@ describe('podController', () => {
 
     // An admin's claim doesn't ask who created the pod.
     expect(Pod.findOneAndUpdate.mock.calls[0][0]).not.toHaveProperty('createdBy');
-    expect(Pod.findOneAndUpdate.mock.calls[0][1]).toEqual({ $set: { deletingAt: expect.any(Date) } });
+    expect(Pod.findOneAndUpdate.mock.calls[0][1]).toEqual({ $set: { deletingAt: expect.any(Date), deleteClaimId: expect.any(String) } });
     expect(Message.deleteMany).toHaveBeenCalledWith({ podId: 'p1' });
     // Nor does its last write; it holds only while its own claim is in force.
     expect(Pod.exists.mock.calls.every(([filter]) => !('createdBy' in filter))).toBe(true);
     expect(Pod.deleteOne).toHaveBeenCalledWith({
-      _id: 'p1', deletingAt: { $in: [expect.any(Date)], $gt: expect.any(Date) },
+      _id: 'p1', deleteClaimId: Pod.findOneAndUpdate.mock.calls[0][1].$set.deleteClaimId, deletingAt: { $gt: expect.any(Date) },
     });
     expect(res.json).toHaveBeenCalledWith({ msg: 'Pod deleted' });
     expect(User.findById).not.toHaveBeenCalled();

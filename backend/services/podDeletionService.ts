@@ -18,6 +18,7 @@ const AgentRun = require('../models/AgentRun');
 const ApprovalAction = require('../models/ApprovalAction');
 const PodMemberFirstMessage = require('../models/PodMemberFirstMessage');
 const OnboardingSilenceEpisode = require('../models/OnboardingSilenceEpisode');
+import { randomUUID } from 'crypto';
 import mongoose from 'mongoose';
 import { getObjectStore } from './objectStore';
 const { AgentInstallation } = require('../models/AgentRegistry');
@@ -74,11 +75,9 @@ export interface PodDeleteClaim {
   end: () => Promise<void>;
   /**
    * Runs `write` with a filter for the pod while this delete's claim is still
-   * its own, with at least half its hold left. Renewals and these writes take
-   * turns, so a renewal never moves the stamp between the filter and the
-   * write it guards. A claim that is running out (renewals that kept failing)
-   * or was taken over no longer matches, and the cascade stops
-   * (deletePodCascade's `stillHeld`).
+   * its own, with at least half its hold left. A claim that is running out
+   * (renewals that kept failing) or was taken over no longer matches, and the
+   * cascade stops (deletePodCascade's `stillHeld`).
    */
   whileHeld: <T>(write: (held: Record<string, unknown>) => Promise<T>) => Promise<T>;
 }
@@ -93,69 +92,52 @@ export interface PodDeleteClaim {
 export const claimPodForDelete = async (
   podId: unknown, match: Record<string, unknown>,
 ): Promise<PodDeleteClaim | null> => {
-  let at = new Date();
+  // The claim's own id. Two deletes can stamp the same millisecond, so a
+  // delete finds its claim by this, never by the stamp's time.
+  const id = randomUUID();
   const before = await Pod.findOneAndUpdate(
     { _id: podId, ...match, deletingAt: { $not: liveDeleteClaim() } },
-    { $set: { deletingAt: at } },
-    { new: false, projection: { deletingAt: 1 } },
-  ).lean() as { deletingAt?: Date } | null;
+    { $set: { deletingAt: new Date(), deleteClaimId: id } },
+    { new: false, projection: { deletingAt: 1, deleteClaimId: 1 } },
+  ).lean() as { deletingAt?: Date, deleteClaimId?: string } | null;
   if (!before) return null;
   // A stamp past its hold, from a delete that stopped or stalled: this one
   // puts it back if it lets go, so only the delete that wrote a stamp clears
   // it, and only once its own cascade has stopped.
-  const tookOver = before.deletingAt instanceof Date ? before.deletingAt : null;
-  // The claim is ours under its stamp, or under one a renewal wrote whose
-  // answer was lost (the write failed in flight but may have landed).
-  let unconfirmed: Date[] = [];
-  const ours = () => ({ $in: [at, ...unconfirmed] });
-  // Renewals and guarded writes run one at a time, in order.
-  let queue: Promise<unknown> = Promise.resolve();
-  const inTurn = <T>(step: () => Promise<T>): Promise<T> => {
-    const run = queue.then(step, step);
-    queue = run.catch(() => undefined);
-    return run;
-  };
-  let renewalWaiting = false;
+  const tookOver = before.deletingAt instanceof Date
+    ? { deletingAt: before.deletingAt, deleteClaimId: before.deleteClaimId }
+    : null;
+  const ours = { deleteClaimId: id };
+  // One renewal at a time: a slow one isn't queued behind by more.
+  let renewing: Promise<void> | null = null;
   const timer = setInterval(() => {
-    // One renewal at a time: a slow one isn't queued behind by more.
-    if (renewalWaiting) return;
-    renewalWaiting = true;
-    inTurn(async () => {
-      const next = new Date();
-      try {
-        // Only a claim still in force: one that ran out stays out, so the
-        // cascade's next check stops it rather than a late renewal reviving it.
-        const renewed = await Pod.updateOne(
-          { _id: podId, deletingAt: { ...ours(), ...liveDeleteClaim() } },
-          { $set: { deletingAt: next } },
-        );
-        if (renewed?.matchedCount) {
-          at = next;
-          unconfirmed = [];
-        }
-      } catch (error) {
-        unconfirmed.push(next);
-        throw error;
-      }
-    })
+    if (renewing) return;
+    renewing = (async () => {
+      // Only a claim still in force: one that ran out stays out, so the
+      // cascade's next check stops it rather than a late renewal reviving it.
+      await Pod.updateOne(
+        { _id: podId, ...ours, deletingAt: liveDeleteClaim() },
+        { $set: { deletingAt: new Date() } },
+      );
+    })()
       .catch((error: Error) => console.warn('[pod-delete] claim not renewed:', error?.message))
-      .finally(() => { renewalWaiting = false; });
+      .finally(() => { renewing = null; });
   }, deleteClaimTiming.renewMs);
   timer.unref?.();
   const end = async () => {
     clearInterval(timer);
-    await queue;
+    await renewing;
   };
   return {
     end,
     release: async () => {
       await end();
-      await Pod.updateOne(
-        { _id: podId, deletingAt: ours() },
-        tookOver ? { $set: { deletingAt: tookOver } } : { $unset: { deletingAt: 1 } },
-      );
+      let putBack: Record<string, unknown> = { $unset: { deletingAt: 1, deleteClaimId: 1 } };
+      if (tookOver?.deleteClaimId) putBack = { $set: tookOver };
+      else if (tookOver) putBack = { $set: { deletingAt: tookOver.deletingAt }, $unset: { deleteClaimId: 1 } };
+      await Pod.updateOne({ _id: podId, ...ours }, putBack);
     },
-    whileHeld: (write) => inTurn(() => write({ deletingAt: { ...ours(), ...claimWithHeadroom() } })),
+    whileHeld: (write) => write({ ...ours, deletingAt: claimWithHeadroom() }),
   };
 };
 

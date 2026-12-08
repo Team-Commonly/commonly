@@ -80,6 +80,8 @@ const setTransfer = (id, column, value) => mockDbPg.pool.query(
 const podDeletion = require('../../services/podDeletionService');
 
 const claimTiming = { ...podDeletion.deleteClaimTiming };
+// A delete claim's renewal: it asks for a claim still in force and moves the stamp.
+const isRenewal = (args) => Boolean(args[0]?.deletingAt?.$gt && args[1]?.$set?.deletingAt);
 
 describe('handing an agent or a pod to another person (F659)', () => {
   let app;
@@ -3266,7 +3268,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       let renewalsWork = false;
       const realUpdateOne = Pod.updateOne;
       const renewals = jest.spyOn(Pod, 'updateOne').mockImplementation(function failRenewal(...args) {
-        if (!renewalsWork && args[0]?.deletingAt?.$in && args[1]?.$set?.deletingAt) {
+        if (!renewalsWork && isRenewal(args)) {
           return Promise.reject(new Error('renewal write failed'));
         }
         return realUpdateOne.apply(Pod, args);
@@ -3317,6 +3319,65 @@ describe('handing an agent or a pod to another person (F659)', () => {
       };
     };
 
+    test.each([
+      ['the creator\'s', (ana) => ({ createdBy: ana._id })],
+      ['an admin\'s', () => ({})],
+    ])('%s delete whose renewal failed doesn\'t let go of a claim another delete stamped at the same moment', async (_who, matchFor) => {
+      const {
+        ana, ben, pod, offerId,
+      } = await offeredPod();
+      Object.assign(podDeletion.deleteClaimTiming, { holdMs: 300, renewMs: 20 });
+      // The clock stands still unless the test moves it, so a renewal and a
+      // claim made while it stands carry the same time.
+      jest.useFakeTimers({
+        doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate',
+          'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'],
+      });
+      const t0 = Date.now();
+      jest.setSystemTime(t0);
+      const realUpdateOne = Pod.updateOne;
+      let renewalsFail = false;
+      let failed = 0;
+      const renewals = jest.spyOn(Pod, 'updateOne').mockImplementation(function failRenewal(...args) {
+        if (renewalsFail && isRenewal(args)) {
+          failed += 1;
+          return Promise.reject(new Error('renewal write failed'));
+        }
+        return realUpdateOne.apply(Pod, args);
+      });
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+      let first;
+      let second;
+      try {
+        first = await podDeletion.claimPodForDelete(pod._id, matchFor(ana));
+        expect(first).not.toBeNull();
+        // The first delete's claim runs out, and its renewal fails at the
+        // moment the second delete takes the pod over.
+        jest.setSystemTime(t0 + 400);
+        renewalsFail = true;
+        while (!failed) await new Promise((resolve) => { setTimeout(resolve, 5); }); // eslint-disable-line no-await-in-loop
+        second = await podDeletion.claimPodForDelete(pod._id, matchFor(ana));
+        expect(second).not.toBeNull();
+        expect((await Pod.findById(pod._id).select('+deletingAt').lean()).deletingAt.getTime()).toBe(t0 + 400);
+
+        // The first delete's own checks no longer pass: its claim was taken over.
+        expect(await first.whileHeld((held) => Pod.exists({ _id: pod._id, ...held }))).toBeNull();
+        // Its cascade stops, so it lets go.
+        await first.release();
+
+        // The second delete's claim is still on the pod, and still its own.
+        expect((await Pod.findById(pod._id).select('+deletingAt').lean()).deletingAt.getTime()).toBe(t0 + 400);
+        expect(await second.whileHeld((held) => Pod.exists({ _id: pod._id, ...held }))).not.toBeNull();
+      } finally {
+        if (second) await second.end();
+        if (first) await first.end();
+        renewals.mockRestore();
+        console.warn.mockRestore();
+        jest.useRealTimers();
+      }
+      expect((await post(ben, `/${offerId}/accept`)).body.error).toBe('pod_being_deleted');
+    });
+
     test('a renewal that lands while the delete checks its claim doesn\'t stop a healthy delete', async () => {
       // Renewals run back to back; each write lands at once and its answer
       // comes back 40 ms later, so most checks happen with one in flight.
@@ -3327,7 +3388,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       let renewals = 0;
       const lateAnswer = jest.spyOn(Pod, 'updateOne').mockImplementation(async function answerLate(...args) {
         const result = await realUpdateOne.apply(Pod, args);
-        if (args[0]?.deletingAt?.$in && args[1]?.$set?.deletingAt) {
+        if (isRenewal(args)) {
           renewals += 1;
           await new Promise((resolve) => { setTimeout(resolve, 40); });
         }
@@ -3358,7 +3419,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       let lost = 0;
       const lostAnswer = jest.spyOn(Pod, 'updateOne').mockImplementation(async function loseAnswer(...args) {
         const result = await realUpdateOne.apply(Pod, args);
-        if (!lost && args[0]?.deletingAt?.$in && args[1]?.$set?.deletingAt) {
+        if (!lost && isRenewal(args)) {
           lost += 1;
           throw new Error('connection reset after the write');
         }
@@ -3457,13 +3518,16 @@ describe('handing an agent or a pod to another person (F659)', () => {
       }
     });
 
-    test('a delete that took over a stalled delete\'s stamp puts it back when it lets go, so the pod still can\'t move', async () => {
+    test.each([
+      ['its own id', 'stalled-delete'],
+      ['no id (written before claims had one)', undefined],
+    ])('a delete that took over a stalled delete\'s stamp with %s puts it back when it lets go, so the pod still can\'t move', async (_label, stalledId) => {
       const {
         ana, ben, pod, offerId,
       } = await offeredPod();
       // A delete that stalled past its hold; it may still be writing.
       const stalledAt = new Date(Date.now() - 11 * 60 * 1000);
-      await Pod.updateOne({ _id: pod._id }, { $set: { deletingAt: stalledAt } });
+      await Pod.updateOne({ _id: pod._id }, { $set: { deletingAt: stalledAt, ...(stalledId && { deleteClaimId: stalledId }) } });
       // Ana deletes again, and this cascade fails at its first pass.
       // eslint-disable-next-line global-require
       const Message = require('../../models/Message');
@@ -3477,8 +3541,10 @@ describe('handing an agent or a pod to another person (F659)', () => {
         console.error.mockRestore();
       }
       expect(res.status).toBe(500);
-      const after = await Pod.findById(pod._id).select('+deletingAt').lean();
+      const after = await Pod.findById(pod._id).select('+deletingAt +deleteClaimId').lean();
       expect(after.deletingAt.getTime()).toBe(stalledAt.getTime());
+      // The stalled delete can still find its claim, and let go of it.
+      expect(after.deleteClaimId).toBe(stalledId);
       expect((await post(ben, `/${offerId}/accept`)).body.error).toBe('pod_being_deleted');
     });
 
@@ -3491,7 +3557,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       await Message.create({ podId: pod._id, userId: ana._id, content: 'still here' });
       const realUpdateOne = Pod.updateOne;
       const renewals = jest.spyOn(Pod, 'updateOne').mockImplementation(function failRenewal(...args) {
-        if (args[0]?.deletingAt?.$in && args[1]?.$set?.deletingAt) return Promise.reject(new Error('renewal write failed'));
+        if (isRenewal(args)) return Promise.reject(new Error('renewal write failed'));
         return realUpdateOne.apply(Pod, args);
       });
       const realUpdateMany = Pod.updateMany;
