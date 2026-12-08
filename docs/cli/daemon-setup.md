@@ -226,13 +226,14 @@ What happens to the terminal run depends on whether the daemon shares its
 - **Another `$HOME`.** When the daemon has no record for the agent and
   instance there, its mint rotates the key before the seat starts. The
   terminal run's polls get 401s, and it stops after three refusals, whether
-  or not the seat ever serves. The person doesn't need to stop it. When the
-  daemon doesn't mint, nothing rotates, and the terminal run keeps its key and
-  runs until the person stops it. For example:
+  or not the seat ever serves. The person doesn't need to stop it. A tick on
+  which the daemon doesn't mint rotates nothing, so the terminal run keeps its
+  key through that tick. For example:
   - the daemon doesn't detect the requested harness on that computer, so it
     mints nothing and starts no seat (`skipping token mint` in its log);
-  - it refuses the declared environment (an MCP server that wouldn't stay
-    on that computer), which it logs, and it starts no seat;
+  - it has no record for the agent there and refuses the declared environment
+    (an MCP server that wouldn't stay on that computer), which it logs, and it
+    starts no seat;
   - its first mint request, sent without `rotate`, fails with anything other
     than `token_exists` (`token mint failed` in its log), and it starts no
     seat;
@@ -240,12 +241,21 @@ What happens to the terminal run depends on whether the daemon shares its
     the daemon reuses it rather than minting, unless the owner has asked for a
     reconnect since that record was written.
 
-  A failed rotation is different. On `token_exists` the daemon asks again
-  with `rotate: true`, and the server revokes the agent's runtime tokens
-  before checks that can still refuse the mint, such as the daemon credential
-  check that answers 401. So a rotation that fails (`token rotation failed`
-  in its log) can leave the terminal run without a working key: its polls
-  are refused, and it stops after three refusals, with no seat to take over.
+  The daemon looks again on every tick, so none of these is final. Once the
+  harness shows up, the environment is allowed, or a retried mint gets
+  `token_exists` and rotates, the terminal run's key stops working as above.
+
+  A rotation that fails is different. On `token_exists` the daemon asks again
+  with `rotate: true`, and a reconnect the owner asked for rotates the key of
+  an existing record the same way. The server revokes the agent's runtime
+  tokens before checks that can still refuse the mint, such as the daemon
+  credential check that answers 401. So a rotation that fails (`token rotation
+  failed` or `owner-requested key rotation failed` in its log) can leave the
+  terminal run without a working key: its polls are refused, and it stops
+  after three refusals, with no seat to take over. A reconnect also rotates
+  before the daemon checks an existing record's declared environment, so a
+  refusal logged after a reconnect doesn't mean the terminal run kept its
+  key.
 
 A seat the daemon started prints `run by the daemon on this computer, so it
 keeps running without a terminal` where a foreground run prints its
