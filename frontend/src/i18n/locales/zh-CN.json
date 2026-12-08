@@ -1001,7 +1001,7 @@
       "two": "{{first}} 和 {{second}} 正在思考…",
       "many_one": "{{first}}、{{second}} 和另外{{formattedCount}}个智能体正在思考…",
       "many_other": "{{first}}、{{second}} 和另外{{formattedCount}}个智能体正在思考…",
-      "waiting": "{{name}} 正在排队，等待空位…"
+      "waiting": "{{name}} 正在排队，稍后开始…"
     },
     "mentions": {
       "agentSubtitle": "智能体 · @{{handle}}",
