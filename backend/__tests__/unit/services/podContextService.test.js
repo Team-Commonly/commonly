@@ -251,4 +251,66 @@ describe('PodContextService', () => {
     const { assets } = PodSkillService.synthesizeSkills.mock.calls[0][0];
     expect(assets.map((asset) => asset._id)).toEqual(['asset-1']);
   });
+
+  // The heuristic path builds skills from tags, so a tag only the private
+  // memory carries must not become a skill the whole pod sees; a shared tag still does.
+  it('keeps an agent\'s private assets out of heuristic skills', async () => {
+    mockPodFindById({ _id: 'pod-1', name: 'Pod', type: 'chat', members: ['agent-user'] });
+    mockSummaryFind([]);
+    mockLatestSkill(null);
+    const privateMemory = {
+      _id: 'mem-own', podId: 'pod-1', type: 'memory', title: 'MEMORY.md', content: 'private notes',
+      tags: ['privateproject'], metadata: { scope: 'agent', agentName: 'openclaw', instanceId: 'inst-a' },
+    };
+    const shared = {
+      _id: 'asset-1', podId: 'pod-1', type: 'file', title: 'runbook', content: 'shared', tags: ['runbook'],
+      metadata: { scope: 'pod' },
+    };
+    PodAsset.find.mockImplementation((query) => {
+      if (query?.type === 'skill') return buildFindChain([]);
+      if (query?.title === 'MEMORY.md') {
+        return buildFindChain(query['metadata.scope'] === 'agent' ? [privateMemory] : []);
+      }
+      return buildFindChain([shared]);
+    });
+
+    const result = await PodContextService.getPodContext({
+      podId: 'pod-1',
+      userId: 'agent-user',
+      agentContext: { agentName: 'openclaw', instanceId: 'inst-a' },
+      skillMode: 'heuristic',
+    });
+
+    expect(result.skillModeUsed).toBe('heuristic');
+    expect(result.assets.map((asset) => asset._id)).toEqual(['mem-own', 'asset-1']);
+    const skillText = JSON.stringify(result.skills).toLowerCase();
+    expect(skillText).toContain('runbook');
+    expect(skillText).not.toContain('privateproject');
+  });
+
+  describe('fitToTokenBudget', () => {
+    it('cuts a memory to the budget, with the note when it fits', () => {
+      const asset = { _id: 'm', content: 'x'.repeat(3000) };
+      const fitted = PodContextService.fitToTokenBudget(asset, 350);
+      expect(fitted.content.endsWith("(cut to fit this read's token budget)")).toBe(true);
+      expect(PodContextService.estimateTokens(fitted.content)).toBeLessThanOrEqual(350);
+    });
+
+    // maxContextTokens=10 leaves an asset budget of 3 tokens (9 characters),
+    // which the note alone would overflow.
+    it('never makes a memory larger than a budget too small for the note', () => {
+      const asset = { _id: 'm', content: 'abcdefghij' };
+      for (const budget of [1, 2, 3]) {
+        const fitted = PodContextService.fitToTokenBudget(asset, budget);
+        expect(PodContextService.estimateTokens(fitted.content)).toBeLessThanOrEqual(budget);
+        expect(fitted.content.endsWith('…')).toBe(true);
+      }
+      expect(PodContextService.fitToTokenBudget(asset, 3).content).toBe('abcdefgh…');
+    });
+
+    it('leaves a memory that fits unchanged', () => {
+      const asset = { _id: 'm', content: 'short' };
+      expect(PodContextService.fitToTokenBudget(asset, 3)).toBe(asset);
+    });
+  });
 });

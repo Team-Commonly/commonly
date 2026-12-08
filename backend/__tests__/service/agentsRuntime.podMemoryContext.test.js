@@ -189,32 +189,53 @@ describe('pod MEMORY.md in the CAP context read', () => {
     expect(forAlice.map((asset) => asset.content)).toEqual(['alice only']);
   });
 
-  test('the pod\'s memory comes first, then the caller\'s own; a page of one is the pod\'s', async () => {
-    const pod1 = await PodAsset.create({
-      podId: pod._id, type: 'memory', title: 'MEMORY.md', content: 'pod notes', status: 'active',
-      metadata: { scope: 'pod' },
-    });
-    const own = await PodAsset.create({
-      podId: pod._id, type: 'memory', title: 'MEMORY.md', content: 'alice only', status: 'active',
-      metadata: { scope: 'agent', agentName: 'alice', instanceId: 'default' },
-    });
-    // A duplicate pod row, written later (two first writes at once): the newest pod row is the one read.
-    const pod2 = await PodAsset.create({
-      podId: pod._id, type: 'memory', title: 'MEMORY.md', content: 'pod notes, newer copy', status: 'active',
-      metadata: { scope: 'pod' },
-    });
-    await createdAt(pod1._id, new Date(Date.now() - 30 * DAY));
-    await createdAt(own._id, new Date(Date.now() - 30 * DAY));
-    await createdAt(pod2._id, new Date(Date.now() - 29 * DAY));
-    await PodAsset.collection.updateOne({ _id: pod2._id }, { $set: { updatedAt: new Date() } });
+  // Two rows of each kind (two first writes at once). The one updated last
+  // leads, even when it was created first, so creation order can't stand in.
+  test('the pod\'s memory comes first, then the caller\'s own, each the row updated last', async () => {
+    const write = async (content, metadata, createdDaysAgo, updatedDaysAgo) => {
+      const row = await PodAsset.create({
+        podId: pod._id, type: 'memory', title: 'MEMORY.md', content, status: 'active', metadata,
+      });
+      const result = await PodAsset.collection.updateOne({ _id: row._id }, {
+        $set: {
+          createdAt: new Date(Date.now() - createdDaysAgo * DAY),
+          updatedAt: new Date(Date.now() - updatedDaysAgo * DAY),
+        },
+      });
+      expect(result.matchedCount).toBe(1);
+    };
+    const alice = { scope: 'agent', agentName: 'alice', instanceId: 'default' };
+    await write('pod notes, edited today', { scope: 'pod' }, 30, 0);
+    await write('pod notes, a later copy', { scope: 'pod' }, 29, 2);
+    await write('alice notes, edited today', alice, 30, 0);
+    await write('alice notes, a later copy', alice, 29, 2);
 
     const aliceToken = await installAndIssueToken('alice');
     const page = (await readContext(aliceToken)).body.assets.map((asset) => asset.content);
-    expect(page.slice(0, 2)).toEqual(['pod notes, newer copy', 'alice only']);
-    // The older pod copy is no longer the one that leads; it stays an ordinary asset.
-    expect(page.indexOf('pod notes')).toBeGreaterThan(1);
+    expect(page.slice(0, 2)).toEqual(['pod notes, edited today', 'alice notes, edited today']);
+    // The other pod copy isn't the one that leads; it stays an ordinary asset.
+    expect(page.indexOf('pod notes, a later copy')).toBeGreaterThan(1);
     const one = (await readContext(aliceToken, { assetLimit: 1 })).body.assets.map((asset) => asset.content);
-    expect(one).toEqual(['pod notes, newer copy']);
+    expect(one).toEqual(['pod notes, edited today']);
+  });
+
+  // The private read matches the instance too: the same agent's memory under
+  // another instance, newer than this one's, never reaches this instance.
+  test('a private MEMORY.md of the same agent under another instance stays out', async () => {
+    const own = await PodAsset.create({
+      podId: pod._id, type: 'memory', title: 'MEMORY.md', content: 'alice default only', status: 'active',
+      metadata: { scope: 'agent', agentName: 'alice', instanceId: 'default' },
+    });
+    await createdAt(own._id, new Date(Date.now() - 10 * DAY));
+    await PodAsset.collection.updateOne({ _id: own._id }, { $set: { updatedAt: new Date(Date.now() - 10 * DAY) } });
+    await PodAsset.create({
+      podId: pod._id, type: 'memory', title: 'MEMORY.md', content: 'alice second instance only', status: 'active',
+      metadata: { scope: 'agent', agentName: 'alice', instanceId: 'second' },
+    });
+
+    const aliceToken = await installAndIssueToken('alice');
+    const memory = memoryOf((await readContext(aliceToken)).body).map((asset) => asset.content);
+    expect(memory).toEqual(['alice default only']);
   });
 
   test('under a token budget, a memory larger than the asset budget is cut to fit it', async () => {

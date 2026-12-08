@@ -370,12 +370,18 @@ class PodContextService {
     return result;
   }
 
-  /** The asset with its content cut to fit `budget` tokens, with a note; unchanged when it fits. */
+  /**
+   * The asset with its content cut to fit `budget` tokens, with a note;
+   * unchanged when it fits. A budget too small to hold the note gets a bare
+   * ellipsis instead, so the cut asset never outgrows the budget it was cut for.
+   */
   static fitToTokenBudget(asset: AssetDoc, budget: number): AssetDoc {
     const content = asset.content || '';
     if (!budget || budget <= 0 || PodContextService.estimateTokens(content) <= budget) return asset;
-    const note = '\n… (cut to fit this read\'s token budget)';
-    const keep = Math.max(budget * CHARS_PER_TOKEN - note.length, 0);
+    const room = budget * CHARS_PER_TOKEN;
+    const fullNote = '\n… (cut to fit this read\'s token budget)';
+    const note = room > fullNote.length ? fullNote : '…';
+    const keep = Math.max(room - note.length, 0);
     let cut = '';
     for (const point of content) {
       if (cut.length + point.length > keep) break;
