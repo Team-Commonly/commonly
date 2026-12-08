@@ -696,6 +696,9 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       earlierRunFile(backupDir, workspace, ada, '2026-12-08T08:00:00.000Z', `${workspace._id}-1-0000cccc.jsonl`);
       earlierRunFile(backupDir, workspace, ada, at, `${workspace._id}-2-0000dddd.jsonl`);
       expect(clockRefusal(backupDir, at)).toMatch(/not later than 2026-12-08T09:00:00\.000Z/);
+      // It names the file that holds the time, for an operator to look at.
+      expect(clockRefusal(backupDir, at))
+        .toContain(`the run that wrote ${workspace._id}-2-0000dddd.jsonl took the lock`);
       expect(clockRefusal(backupDir, '2026-12-08T08:30:00.000Z')).toMatch(/not later than 2026-12-08T09:00:00\.000Z/);
       expect(clockRefusal(backupDir, '2026-12-08T09:00:00.001Z')).toBeNull();
     });

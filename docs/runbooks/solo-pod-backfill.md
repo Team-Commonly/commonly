@@ -95,21 +95,26 @@ holds it:
 ```sql
 SELECT l.pid, a.client_addr, a.backend_start, a.state_change
 FROM pg_locks l JOIN pg_stat_activity a USING (pid)
-WHERE l.locktype = 'advisory' AND l.classid = 313 AND l.objid = 719 AND l.objsubid = 2;
+WHERE l.locktype = 'advisory' AND l.classid = 313 AND l.objid = 719 AND l.objsubid = 2
+  AND l.granted AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database());
 ```
 
-No row means no apply holds it. If the row's session belongs to a runner you
-know is gone, `SELECT pg_terminate_backend(<pid>)` ends it.
+No row means no session holds it, but check that no runner is still going
+before you start another apply: a runner whose connection was cut without it
+noticing can carry on after Postgres let go of its lock. If the row's session
+belongs to a runner you know is gone, `SELECT pg_terminate_backend(<pid>)`
+ends it.
 
 **The database clock only goes forward between runs.** With the lock held, a
 run reads the database's time and compares it with every time an earlier run
 wrote into the backup directory. If it isn't later, the clock went back, and
 the run refuses before it copies or deletes anything ("the database clock
-reads …"). Wait until the clock is past the time it names, then run again.
-Every apply of one plan uses the same backup directory, so this check sees
-every earlier run. A new directory would get past the check, but the restore
-reads every file of a pod together, so it would bring back the misordering
-the check prevents.
+reads …"), naming the file that holds the later time. Wait until the clock
+is past that time, then run again. Every apply uses the same backup
+directory, in later rounds (step 3) too, so this check sees every earlier
+run. A new directory would get past the check, but the restore reads every
+file of a pod together, so it would bring back the misordering the check
+prevents.
 
 Each pod goes through F718's delete, which checks a pod twice, at least 15
 minutes apart (`soloPodSettle`), with the pod closed to writes in between. A
@@ -269,7 +274,7 @@ Each pod logs one line:
 
 A fresh dry run should show no solo pods for these deletions. A pod can become
 solo later, for example when another person's messages expire. Another round of
-the same two steps handles it.
+the same two steps handles it, with a new plan and the same backup directory.
 
 Record the instance, the deployed SHA, the dry-run counts, each apply's report
 line (with its `backups` count) and its exit status in the ops record. Leave

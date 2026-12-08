@@ -432,10 +432,9 @@ const isRunTime = (at: unknown): at is string => typeof at === 'string' && !Numb
  * first write that failed and couldn't be removed holds a torn line, and no
  * row went on its account.
  */
-const backupHeader = (path: string): Record<string, unknown> | null => {
+const backupHeader = (path: string, head: Buffer): Record<string, unknown> | null => {
   const fd = fs.openSync(path, 'r');
   try {
-    const head = Buffer.alloc(64 * 1024);
     const read = fs.readSync(fd, head, 0, head.length, 0);
     const end = head.subarray(0, read).indexOf(0x0a);
     if (end < 0) return null;
@@ -457,21 +456,29 @@ const backupHeader = (path: string): Record<string, unknown> | null => {
  */
 export const clockRefusal = (backupDir: string, runStartedAt: string): string | null => {
   let latest: string | null = null;
+  let latestFile = '';
+  // A header is one short line; one buffer serves every file.
+  const head = Buffer.alloc(64 * 1024);
   for (const name of fs.readdirSync(backupDir)) {
     if (!name.endsWith('.jsonl')) continue;
-    const at = backupHeader(`${backupDir}/${name}`)?.runStartedAt;
-    if (isRunTime(at) && (latest === null || Date.parse(at) > Date.parse(latest))) latest = at;
+    const at = backupHeader(`${backupDir}/${name}`, head)?.runStartedAt;
+    if (isRunTime(at) && (latest === null || Date.parse(at) > Date.parse(latest))) {
+      latest = at;
+      latestFile = name;
+    }
   }
   if (latest === null || Date.parse(runStartedAt) > Date.parse(latest)) return null;
-  return `the database clock reads ${runStartedAt}, not later than ${latest}, when an earlier run in `
-    + 'this backup directory took the lock. The clock went back, and this run\'s copies would restore before '
-    + `that run's. Wait until the database clock is past ${latest}, then run this again`;
+  return `the database clock reads ${runStartedAt}, not later than ${latest}, when the run that wrote `
+    + `${latestFile} took the lock. The clock went back, and this run's copies would restore before that `
+    + `run's. Wait until the database clock is past ${latest}, then run this again`;
 };
 
 /** Why an apply may not start with this plan and backup directory, or null when it may. */
 export const applyRefusal = (plan: BackfillPlan, backupDir: string | undefined): string | null => {
   if (plan?.kind !== 'solo-pod-backfill-plan') return 'the plan file is not a dry run plan';
-  if (!backupDir || !fs.existsSync(backupDir)) return 'no backup directory: pass --backup <dir>, made for this run';
+  if (!backupDir || !fs.existsSync(backupDir)) {
+    return 'no backup directory: pass --backup <dir>, made once for this backfill and used by every apply';
+  }
   const stat = fs.statSync(backupDir);
   if (!stat.isDirectory()) return 'the backup path is not a directory';
   // eslint-disable-next-line no-bitwise
@@ -593,11 +600,14 @@ export const APPLY_LOCK_KEYS = [313, 719];
 /** Runs `run` holding the apply lock, with the database's time once it is held; refuses if another apply holds it. */
 const withApplyLock = async <T>(run: (startedAt: string) => Promise<T>): Promise<T> => {
   // No 'error' listener on this client, on purpose. It sits idle while the run
-  // works on other connections, so if its session drops, Postgres lets go of
-  // the lock and the client emits 'error' with no one listening, which ends
-  // the process: a run never goes on without the lock. Ending mid-pod leaves
-  // nothing a later run can't finish, since a batch is on disk before its rows
-  // go. Don't add a listener that lets the run continue.
+  // works on other connections. If its session drops, Postgres lets go of the
+  // lock, and once the client sees the drop it emits 'error' with no one
+  // listening, which ends the process. Ending mid-pod leaves nothing a later
+  // run can't finish, since a batch is on disk before its rows go. Don't add a
+  // listener that lets the run continue. A drop the client never sees (its
+  // network path lost silently) leaves the run going without the lock until
+  // its unlock fails, which is why the runbook has an operator check that no
+  // runner is still going before starting another.
   const client = await requirePgPool().connect();
   let locked = false;
   try {
@@ -647,8 +657,8 @@ export const runBackfill = async (options: RunOptions): Promise<BackfillPlan | A
     fs.writeFileSync(outPath, JSON.stringify(plan, null, 2), { mode: OWNER_ONLY, flag: 'wx' });
     console.log(`[backfill-solo-pods] froze ${plan.planned.length} pod(s) in ${outPath}`);
   }
-  console.log('DRY RUN: nothing deleted. Next: --apply --plan <file> --backup <new dir, owner-only>, run again '
-    + 'until nothing is waiting.');
+  console.log('DRY RUN: nothing deleted. Next: --apply --plan <file> --backup <dir, owner-only, the same for every '
+    + 'apply>, run again until nothing is waiting.');
   return plan;
 };
 
