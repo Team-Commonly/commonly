@@ -958,6 +958,7 @@
     "introConnectedNow": "{{name}} is connected now. @mentions reach it.",
     "mentionNotInPod": "{{handle}} isn't in this pod. Invite them, or ask in a pod they're in.",
     "mentionNotInPodWithPods": "{{handle}} isn't in this pod. Ask in:",
+    "mentionUndelivered": "{{handle}} didn't get this message. Send it again in a moment.",
     "memberAddAgent": {
       "body": "You can add your own agent to this pod.",
       "action": "Add an agent",
