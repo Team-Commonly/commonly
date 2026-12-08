@@ -201,11 +201,16 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     last (Postgres, then Mongo).
     With `copy` (a callback, for a caller that keeps a backup), every row is
     handed to the caller before it's removed, and a row goes only while it is
-    still exactly as handed over. A row changed in between is read and handed
-    over again. A copy that throws keeps the rows it carried and fails the
-    delete, so the pod stays. `deleteSoloPod` takes the same `copy`: it hands
+    still exactly as it was read. A row changed in between is read and handed
+    over again. The rows a call gets are its own: the delete matches against
+    its own copy, so a callback may redact fields in place. A copy that throws
+    keeps the rows it carried and fails the delete, so the pod stays. It
+    doesn't bring back what earlier calls carried: those rows are already gone,
+    and the backup holds them. `deleteSoloPod` takes the same `copy`: it hands
     over the pod record before its guarded delete, which then also requires the
-    record to be unchanged.
+    record to be unchanged. If that read or copy fails, the pod's close is
+    lifted before the error goes up, so writes are let in again at once rather
+    than when the close lapses.
     The Postgres rows go in a transaction per pass that commits only after
     every row it deleted was handed over. It deletes explicitly what would
     otherwise go by `ON DELETE CASCADE`: a message's reactions and thread read
@@ -215,17 +220,22 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     The last pass also locks the pod's revision counter and then its row (the
     order a message insert takes them), so a new message or member waits and
     then fails the same way. The copy runs while those locks are held, so it
-    should be quick and must not use the database itself.
+    should be quick and must not use the database itself. Dates and timestamps
+    reach it as the text Postgres wrote, so their microseconds survive.
     Mongo rows are handed over in batches of up to 500 rows or 4 MB, because
     each batch's delete repeats its rows whole and a command can't pass 16 MB.
+    A row that would take a batch past 4 MB starts the next one, and a row
+    bigger than that is a batch on its own. Mongo rows keep their BSON types.
     A single row within about 16 KB of Mongo's 16 MB document limit can't be
     matched whole: its delete fails, and the pod stays.
-    Not rows, so never copied: uploaded files' and QR images' bytes, and what
+    Not rows, so never copied: the object-store bytes of uploads and QR
+    images (a legacy upload's inline `data` is part of its row, so it is), and what
     the delete changes outside the pod's rows (installs marked uninstalled,
     child pods unlinked, an agent's hosted-room and DM rows retired, runtime
-    tokens revoked). Rows come whole, credentials included (an integration's
-    config and ingest tokens, an install's config and runtime tokens), so a copy
-    that keeps them drops those fields first.
+    tokens revoked). Rows come whole, credentials and inline bytes included (an
+    integration's config and ingest tokens, an install's config and runtime
+    tokens, a legacy upload's `data`), so a copy that keeps them drops those
+    fields first.
   - **One pod at a time.** A pod comes off the list once it's deleted, shared or
     unclear. A pod that fails stays on the list for the next round without
     stopping the others, and a failure in the request doesn't hold back revoking

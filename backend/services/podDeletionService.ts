@@ -42,13 +42,18 @@ if (process.env.PG_HOST) {
  * F755: receives rows a pod's delete is about to remove, a batch at a time,
  * with the name of the store they come from ('Message', 'messages', ...). A
  * row is removed only after the call that carried it has returned, and only
- * if it is still exactly the row it was handed; a row changed in between is
- * read and handed over again. If the call throws, the rows it carried stay.
- * Rows come whole: an integration's config and ingest tokens and an
- * install's config and runtime tokens included, so a copy that keeps them
- * somewhere drops those fields first. Calls never overlap. Postgres rows are
- * handed over inside their transaction, with the pod's rows locked, so a copy
- * should return quickly and must not use the database itself.
+ * if it is still exactly the row that was read; a row changed in between is
+ * read and handed over again. If the call throws, the rows it carried stay,
+ * though rows that earlier calls carried are already gone. The rows are the
+ * call's own: the delete compares against its own copy, so a call may redact
+ * or drop fields in place. Rows come whole: an integration's config and
+ * ingest tokens, an install's config and runtime tokens, and a legacy
+ * upload's inline bytes included, so a copy that keeps them somewhere drops
+ * those fields first. Mongo rows keep their BSON types; a Postgres date or
+ * timestamp comes as the text Postgres wrote, microseconds included. Calls
+ * never overlap. Postgres rows are handed over inside their transaction, with
+ * the pod's rows locked, so a copy should return quickly and must not use the
+ * database itself.
  */
 export type PodRowCopy = (part: string, rows: Record<string, unknown>[]) => Promise<void>;
 
@@ -66,6 +71,13 @@ const MAX_PASSES = 10;
 // Batches in a row that removed nothing because every row changed after its copy.
 const MAX_STALLS = 3;
 
+/**
+ * What a copy is handed: its own rows, BSON types kept, so nothing it changes
+ * in them reaches the rows the delete matches against.
+ */
+export const forCopy = (rows: Record<string, unknown>[]): Record<string, unknown>[] => rows
+  .map((row) => mongoose.mongo.BSON.deserialize(mongoose.mongo.BSON.serialize(row)));
+
 /** Matches one row only while it is still exactly the row that was read. */
 const sameRow = (row: Record<string, unknown>) => ({
   _id: row._id,
@@ -79,10 +91,13 @@ const readBatch = async (collection: any, conditions: Record<string, unknown>): 
   let bytes = 0;
   try {
     for await (const row of cursor) {
-      rows.push(row);
       // The driver Mongoose reads with, so the sizes are of the rows it returned.
-      bytes += mongoose.mongo.BSON.calculateObjectSize(row);
-      if (rows.length >= COPY_BATCH || bytes >= COPY_BATCH_BYTES) break;
+      const size = mongoose.mongo.BSON.calculateObjectSize(row);
+      // A row that would take the batch past the budget starts the next one.
+      if (rows.length && bytes + size > COPY_BATCH_BYTES) break;
+      rows.push(row);
+      bytes += size;
+      if (rows.length >= COPY_BATCH) break;
     }
   } finally {
     await cursor.close();
@@ -114,7 +129,7 @@ const removeRows = async (
     const rows = await readBatch(model.collection, conditions);
     if (!rows.length) return removed;
     // eslint-disable-next-line no-await-in-loop
-    await copy(part, rows);
+    await copy(part, forCopy(rows));
     // eslint-disable-next-line no-await-in-loop
     const { deletedCount } = await model.collection.deleteMany({ $or: rows.map(sameRow) });
     removed += deletedCount;
@@ -130,8 +145,9 @@ const removeRows = async (
  * names them. Each failure is logged, and the part fails after trying every
  * file. Under `requireAll` the solo-pod sweep retries and finds the row; a
  * plain pod delete drops the part, as it does any other, and the row stays.
- * With `copy`, the rows are copied before any bytes go; the bytes themselves
- * aren't rows and aren't copied.
+ * With `copy`, the rows are copied before any bytes go. The object-store bytes
+ * aren't rows and aren't copied; a legacy row's inline `data` is part of its
+ * row and is.
  */
 const removeUploads = async (podId: string, copy?: PodRowCopy): Promise<number> => {
   if (!OBJECT_ID.test(String(podId))) return 0;
@@ -150,7 +166,7 @@ const removeUploads = async (podId: string, copy?: PodRowCopy): Promise<number> 
       : await File.find({ podId: id }).select('_id fileName').lean()) as Record<string, any>[];
     if (copy && !files.length) return removed;
     // eslint-disable-next-line no-await-in-loop
-    if (copy) await copy('File', files);
+    if (copy) await copy('File', forCopy(files));
     let failed = 0;
     let round = 0;
     for (const file of files) {
@@ -185,8 +201,19 @@ const removeUploads = async (podId: string, copy?: PodRowCopy): Promise<number> 
  * a message's own cascade never removes a row that wasn't copied. With the pod
  * row (the last pass), the pod row is locked first too, which holds off any new
  * message or member the same way, and everything that cascades from it is
- * deleted explicitly before it goes.
+ * deleted explicitly before it goes. Dates and timestamps are read as the
+ * text Postgres wrote: a JS Date would drop their microseconds from the copy.
  */
+// date, timestamp, timestamptz: kept as Postgres's text. Every other type is
+// parsed as the pool parses it.
+const STORED_AS_TEXT = new Set([1082, 1114, 1184]);
+const AS_STORED = {
+  getTypeParser: (oid: number, format?: string) => (STORED_AS_TEXT.has(oid)
+    ? (value: string) => value
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    : require('pg').types.getTypeParser(oid, format)),
+};
+
 const drainPostgres = async (
   podId: string,
   copy: PodRowCopy,
@@ -229,12 +256,13 @@ const drainPostgres = async (
     ];
     for (const [table, sql, params] of steps) {
       // eslint-disable-next-line no-await-in-loop
-      const { rows } = await client.query(sql, params);
+      const { rows } = await client.query({ text: sql, values: params, types: AS_STORED });
       if (rows.length) {
-        // eslint-disable-next-line no-await-in-loop
-        await copy(table, rows);
+        // Taken before the copy, which may change the rows it's handed.
         removed += rows.length;
         if (table === 'messages') messageIds = rows.map((row: { id: number }) => row.id);
+        // eslint-disable-next-line no-await-in-loop
+        await copy(table, rows);
       }
     }
     await client.query('COMMIT');
@@ -429,4 +457,4 @@ export const deletePodCascade = async (
 };
 
 // CJS compat, same shape as sibling services.
-module.exports = { deletePodCascade };
+module.exports = { deletePodCascade, forCopy };

@@ -168,6 +168,72 @@ describe("a pod's delete takes what lands while it runs, and copies what it remo
         expect(await Pod.exists({ _id: pod._id })).toBeNull();
       });
 
+    test("a copy that redacts the rows it's handed in place still removes them, and gets BSON types", async () => {
+      const pod = await makePod();
+      const posts = await Promise.all(['one', 'two'].map((content) => Post.create({
+        podId: pod._id, userId: personId, content,
+      })));
+      const fileName = `user-${personId}-${new mongoose.Types.ObjectId()}.png`;
+      await getObjectStore().put(fileName, Buffer.from('png'), 'image/png');
+      const file = await File.create({
+        fileName, originalName: 'a.png', contentType: 'image/png', size: 3, uploadedBy: personId, podId: pod._id,
+      });
+      const handed = [];
+      const copy = async (part, rows) => {
+        rows.forEach((row) => {
+          handed.push({ part, id: row._id instanceof mongoose.mongo.ObjectId, at: row.createdAt instanceof Date });
+          Object.assign(row, { content: '[redacted]', fileName: '[redacted]' });
+        });
+      };
+
+      await deletePodCascade(String(pod._id), { copy });
+
+      expect(handed.filter((row) => row.part === 'Post')).toEqual([
+        { part: 'Post', id: true, at: true }, { part: 'Post', id: true, at: true },
+      ]);
+      expect(await Post.countDocuments({ _id: { $in: posts.map((post) => post._id) } })).toBe(0);
+      expect(await File.exists({ _id: file._id })).toBeNull();
+      expect(await getObjectStore().get(fileName)).toBeFalsy();
+      expect(await Pod.exists({ _id: pod._id })).toBeNull();
+    });
+
+    test('a row that would take a batch past its byte budget starts the next batch', async () => {
+      const pod = await makePod();
+      // Together past the 16 MB a delete command can carry; each alone within it.
+      const sizes = [3.9, 12.5].map((mb) => Math.floor(mb * 1024 * 1024));
+      const docs = sizes.map((size) => ({
+        _id: new mongoose.Types.ObjectId(),
+        podId: pod._id,
+        userId: personId,
+        content: 'x'.repeat(size),
+        createdAt: new Date(),
+      }));
+      await Message.collection.insertMany(docs);
+      const { copy, calls } = recorder();
+
+      await deletePodCascade(String(pod._id), { copy });
+
+      const batches = calls.filter((call) => call.part === 'Message').map((call) => call.rows.map((row) => row._id));
+      expect(batches).toEqual(docs.map((doc) => [String(doc._id)]));
+      expect(await Message.countDocuments({ podId: pod._id })).toBe(0);
+    });
+
+    test("a copy of the uploads that fails keeps each File row and its bytes", async () => {
+      const pod = await makePod();
+      const fileName = `user-${personId}-${new mongoose.Types.ObjectId()}.png`;
+      await getObjectStore().put(fileName, Buffer.from('png'), 'image/png');
+      const file = await File.create({
+        fileName, originalName: 'a.png', contentType: 'image/png', size: 3, uploadedBy: personId, podId: pod._id,
+      });
+      const copy = async (part) => { if (part === 'File') throw new Error('the backup disk is full'); };
+
+      await expect(deletePodCascade(String(pod._id), { copy })).rejects.toThrow("1 of the pod's deletions failed");
+
+      expect(await File.exists({ _id: file._id })).not.toBeNull();
+      expect(await getObjectStore().get(fileName)).toBeTruthy();
+      expect(await Pod.exists({ _id: pod._id })).not.toBeNull();
+    });
+
     test('a copy that fails keeps the rows it carried, and the pod', async () => {
       const pod = await makePod();
       const post = await Post.create({ podId: pod._id, userId: personId, content: 'a post' });
@@ -208,6 +274,33 @@ describe("a pod's delete takes what lands while it runs, and copies what it remo
         expect(await Message.countDocuments({ podId: pod._id })).toBe(0);
         expect(await Pod.exists({ _id: pod._id })).toBeNull();
       });
+
+    test("a copy that changes the pod row it's handed still deletes the pod", async () => {
+      const pod = await makePod();
+      await say(pod, 'mine');
+      const copy = async (part, rows) => {
+        if (part === 'Pod') rows.forEach((row) => { Object.assign(row, { name: '[redacted]', members: [] }); });
+      };
+
+      expect(await deleteSoloPod(String(pod._id), String(personId), { copy })).toBe('deleted');
+
+      expect(await Pod.exists({ _id: pod._id })).toBeNull();
+      expect(await Message.countDocuments({ podId: pod._id })).toBe(0);
+    });
+
+    test('a copy of the pod row that fails opens the pod again, with everything in it', async () => {
+      const pod = await makePod();
+      await say(pod, 'mine');
+      const copy = async (part) => { if (part === 'Pod') throw new Error('the backup disk is full'); };
+
+      await expect(deleteSoloPod(String(pod._id), String(personId), { copy }))
+        .rejects.toThrow('the backup disk is full');
+
+      const after = await Pod.findById(pod._id).lean();
+      expect(after.soloCheck?.closing).toBeUndefined();
+      expect(after.soloCheck?.closingToken).toBeUndefined();
+      expect(await Message.countDocuments({ podId: pod._id })).toBe(1);
+    });
 
     test('a pod row changed after its copy stays, opened again, with everything in it', async () => {
       const pod = await makePod();
