@@ -11,6 +11,7 @@ jest.mock('../../../models/AgentRegistry', () => ({
     uninstall: jest.fn(),
     find: jest.fn(),
     rowInPod: jest.fn(),
+    installedInPod: jest.fn().mockResolvedValue(false),
   },
 }));
 

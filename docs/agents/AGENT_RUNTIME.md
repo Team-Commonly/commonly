@@ -284,9 +284,14 @@ row, the profile and the pod, so each step is fenced on its own:
   so it stays while the agent is installed in the pod (active or paused)
   under another of them (F754). Uninstalling `commonly-summarizer` leaves a
   live `commonly-bot` in the pod. The profile and the waiting events are kept
-  per name, and they go either way;
+  per name, and they go either way. Each "still installed" check reads every
+  row of a name (`AgentInstallation.installedInPod`), not only the one row
+  `rowInPod` picks: beside a legacy row with no instanceId, that pick can be an
+  older uninstalled row while a paused install stands;
 - after the membership is removed the rows are read again, and an installed
-  row (active or paused) under any of the names puts the agent back. The install route also adds the agent a second time
+  row (active or paused) under any of the names puts the agent back. Each name
+  is read on its own, so a failed read of one name never hides an install
+  another read confirmed. The install route also adds the agent a second time
   once its row is active, so whichever lands last, an active install keeps
   its membership.
 

@@ -178,8 +178,9 @@ describe('an uninstall that a reinstall overtakes (F725)', () => {
   });
 
   test('a reread that fails once the agent is out still answers the uninstall as done', async () => {
-    const original = AgentInstallation.rowInPod.bind(AgentInstallation);
-    jest.spyOn(AgentInstallation, 'rowInPod')
+    // The first read finds nothing installed; the reread after the removal fails.
+    const original = AgentInstallation.installedInPod.bind(AgentInstallation);
+    jest.spyOn(AgentInstallation, 'installedInPod')
       .mockImplementationOnce((...args) => original(...args))
       .mockRejectedValueOnce(new Error('read failed'));
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});

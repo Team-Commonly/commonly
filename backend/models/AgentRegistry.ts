@@ -267,6 +267,7 @@ interface IAgentInstallationRegistryModel extends Model<IAgentInstallationRegist
   getInstalledAgents(podId: Types.ObjectId): mongoose.Query<IAgentInstallationRegistry[], IAgentInstallationRegistry>;
   isInstalled(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<boolean>;
   rowInPod(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<IAgentInstallationRegistry | null>;
+  installedInPod(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<boolean>;
   install(agentName: string, podId: Types.ObjectId, options: { version: string; config?: Map<string, unknown>; scopes?: string[]; githubIssueWrite?: boolean; installedBy: Types.ObjectId; instanceId?: string; displayName?: string; stampInstaller?: boolean; keepStoredConfig?: string[] }): Promise<IAgentInstallationRegistry>;
   upsert(agentName: string, podId: Types.ObjectId, options: { version: string; config?: Map<string, unknown>; scopes?: string[]; githubIssueWrite?: boolean; installedBy: Types.ObjectId; instanceId?: string; displayName?: string }): Promise<IAgentInstallationRegistry>;
   uninstall(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<mongoose.UpdateWriteOpResult>;
@@ -451,6 +452,27 @@ AgentInstallationSchema.statics.rowInPod = async function (agentName: string, po
     { collation: IDENTITY_COLLATION, sort: { _id: 1 } },
   );
   return inPod.find((row: { status?: string }) => row.status === 'active') || inPod[0] || null;
+};
+
+/**
+ * Whether the agent is installed in this pod, running or paused, on any of its
+ * rows. rowInPod picks the one row a write lands on, and beside a legacy row it
+ * can pick an older uninstalled one over a paused install, so a question of
+ * whether anything is still installed reads every row.
+ */
+AgentInstallationSchema.statics.installedInPod = async function (
+  agentName: string, podId: Types.ObjectId, instanceId = 'default',
+) {
+  const installed = await this.findOne(
+    {
+      ...installationIdentityFilter(agentName.toLowerCase(), instanceId),
+      podId: { $eq: podId },
+      status: { $in: ['active', 'paused'] },
+    },
+    { _id: 1 },
+    { collation: IDENTITY_COLLATION },
+  ).lean();
+  return !!installed;
 };
 
 AgentInstallationSchema.statics.isInstalled = async function (agentName: string, podId: Types.ObjectId, instanceId = 'default') {

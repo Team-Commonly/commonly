@@ -409,9 +409,9 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
   test('a failed read of the other name answers 500, the agent still a member; a retry finishes (F754)', async () => {
     await AgentRegistry.create(registryRow('commonly-bot'));
     expect((await install('commonly-bot')).status).toBe(200);
-    const original = AgentInstallation.rowInPod.bind(AgentInstallation);
+    const original = AgentInstallation.installedInPod.bind(AgentInstallation);
     let failed = false;
-    jest.spyOn(AgentInstallation, 'rowInPod').mockImplementation(async (name, ...rest) => {
+    jest.spyOn(AgentInstallation, 'installedInPod').mockImplementation(async (name, ...rest) => {
       if (name === 'commonly-summarizer' && !failed) {
         failed = true;
         throw new Error('read failed');
@@ -426,6 +426,74 @@ describe('an uninstall or a pod delete ends the agent\'s waiting events (F741)',
 
     expect((await uninstallAsAdmin('commonly-bot')).status).toBe(200);
     expect(await isMember('commonly-bot')).toBe(false);
+  });
+
+  // CodeRabbit on e06e621a: the put-back read every name at once, so one failed
+  // read hid a reinstall another read confirmed, and the agent stayed out.
+  test('a failed read of the other name doesn\'t stop a reinstall being put back (F754)', async () => {
+    await AgentRegistry.create(registryRow('commonly-bot'));
+    expect((await install('commonly-bot')).status).toBe(200);
+    const original = AgentInstallation.installedInPod.bind(AgentInstallation);
+    let removed = false;
+    jest.spyOn(AgentInstallation, 'installedInPod').mockImplementation(async (name, ...rest) => {
+      if (removed && name === 'commonly-summarizer') throw new Error('read failed');
+      return original(name, ...rest);
+    });
+    const remove = AgentIdentityService.removeAgentFromPod.bind(AgentIdentityService);
+    jest.spyOn(AgentIdentityService, 'removeAgentFromPod').mockImplementationOnce(async (...args) => {
+      // The reinstall lands, its own add done, just before the cleanup removes the member.
+      await AgentInstallation.updateOne({ agentName: 'commonly-bot', podId: pod._id }, { $set: { status: 'active' } });
+      removed = true;
+      return remove(...args);
+    });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    expect((await uninstallFromPod('commonly-bot')).status).toBe(200);
+    expect(await isMember('commonly-bot')).toBe(true);
+    expect(warn.mock.calls.some(([line, reason]) => String(line).includes('put a reinstalled agent back')
+      && reason === 'read failed')).toBe(true);
+  });
+
+  // CodeRabbit on e06e621a: rowInPod picks one row, and beside a legacy row (no
+  // instanceId, from before ids were stored) it picks the older uninstalled one
+  // over a paused install. The cleanup reads every row instead.
+  const legacyRowBeside = async (agentName) => {
+    const current = await AgentInstallation.findOne({ agentName, podId: pod._id }).lean();
+    const { _id: currentId, ...copy } = current;
+    await AgentInstallation.collection.insertOne({
+      ...copy, _id: new mongoose.Types.ObjectId('000000000000000000000001'), instanceId: null, status: 'uninstalled',
+    });
+    const picked = await AgentInstallation.rowInPod(agentName, pod._id, 'default');
+    expect(picked.status).toBe('uninstalled');
+    return currentId;
+  };
+
+  test('a paused install of the other name beside its older legacy row keeps the agent in the pod (F754)', async () => {
+    await installBothNames('paused');
+    await legacyRowBeside('commonly-summarizer');
+
+    expect((await uninstallFromPod('commonly-bot')).status).toBe(200);
+    expect(await isMember('commonly-bot')).toBe(true);
+  });
+
+  test('a cleanup of a legacy row leaves the paused install of the same name beside it alone (F754)', async () => {
+    await AgentRegistry.create(registryRow('commonly-bot'));
+    expect((await install('commonly-bot')).status).toBe(200);
+    await AgentInstallation.updateOne({ agentName: 'commonly-bot', podId: pod._id }, { $set: { status: 'paused' } });
+    await legacyRowBeside('commonly-bot');
+    const profileId = buildAgentProfileId('commonly-bot', 'default');
+    const waiting = await seed('commonly-bot', pod._id);
+    expect(await AgentProfile.findOne({ agentId: profileId, podId: pod._id }).lean()).toBeTruthy();
+
+    // The admin route's retry of the legacy row, already uninstalled. Its
+    // missing instanceId reads as the default instance (it used to 500).
+    const res = await request(app)
+      .delete('/api/registry/admin/installations/000000000000000000000001')
+      .set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(200);
+    expect(await isMember('commonly-bot')).toBe(true);
+    expect(await AgentProfile.findOne({ agentId: profileId, podId: pod._id }).lean()).toBeTruthy();
+    expect(await statusOf(waiting)).toBe('pending');
   });
 
   test('an install under the other name just before the membership removal is put back (F754)', async () => {
