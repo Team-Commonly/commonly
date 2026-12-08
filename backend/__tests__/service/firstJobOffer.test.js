@@ -241,7 +241,8 @@ describe('the first daily job', () => {
     await answer();
     const { content } = mockPost.mock.calls[0][0];
     expect(content).not.toContain('@');
-    expect(content).toContain('＠helper 每天早上整理新的客户反馈');
+    expect(content).toContain('“＠helper 每天早上整理新的客户反馈');
+    expect(content).toContain('你连续一周没来，每日运行就会暂停。');
     expect(content).toMatch(/[㐀-鿿]/u);
     expect(content).not.toMatch(/every day/i);
     // The job itself keeps the person's words.
