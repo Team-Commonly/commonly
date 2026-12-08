@@ -111,12 +111,14 @@ wrote into the backup directory. If it isn't later, the clock went back, and
 the run refuses before it copies or deletes anything ("the database clock
 reads …"), naming the file that holds the later time. Wait until the clock
 is past that time, then run again. A `.jsonl` file in the directory whose
-first line it can't read, or whose first line is whole but isn't a header,
-also stops the run before anything is copied or deleted, since it can't tell
-what time that file's run took the lock. Make it readable, or have someone
-look at it. A file that ends partway through its first line is a first write
-that failed (no row went on its account), and an older script's file names
-no time: neither stops a run. Every apply uses the same backup
+first line it can't read, whose first line is whole but doesn't parse, or
+whose header names a run time that isn't one also stops the run before
+anything is copied or deleted, since it can't tell what time that file's run
+took the lock. Make it readable, or have someone look at it. Three kinds of
+file don't stop a run: one that ends partway through its first line (a first
+write that failed, so no row went on its account), one whose first line
+parses to something other than a backup header, and an older script's file,
+which names no time. Every apply uses the same backup
 directory, in later rounds (step 3) too, so this check sees every earlier
 run. A new directory would get past the check, but the restore reads every
 file of a pod together, so it would bring back the misordering the check
