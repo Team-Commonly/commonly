@@ -343,6 +343,8 @@ describe('a hand-typed slug reaches the agent shown with that name, and a chip k
         username: human.username,
       });
       expect(result.skipped).toContain('claude-code-default:labels-unread');
+      // F757: the sender is told it reached nobody.
+      expect(result.undelivered).toEqual(['claude-code-default']);
       expect(console.warn).toHaveBeenCalledWith(
         `[mention-map] identity labels unread: @claude-code-default reached no agent (message ${row.id});`
         + ' one that names an agent by its shown label is not retried',
@@ -357,6 +359,194 @@ describe('a hand-typed slug reaches the agent shown with that name, and a chip k
       expect(await reached('f740-cc-b')).toEqual([String(next.id)]);
       expect(console.warn).not.toHaveBeenCalledWith(expect.stringContaining('identity labels unread'));
     } finally {
+      find.mockRestore();
+    }
+  });
+
+  // F757: with both reads failed, a person's handle is tagged too, yet it still
+  // reaches the person, so only the agent's handle is reported to the sender.
+  // If the person read fails as well, nobody is reported: a notice on a
+  // handle that did reach its person would be wrong.
+  test('both identity reads failing: the sender hears about the agent handle, never a person\'s', async () => {
+    await install('f740-cc-a');
+    await install('f740-cc-b');
+    const teammate = await User.create({ username: 'rhea', email: 'rhea@example.test', password: 'x'.repeat(12) });
+    await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: teammate._id } });
+    const realFind = User.find.bind(User);
+    let personReadFails = false;
+    const find = jest.spyOn(User, 'find').mockImplementation((filter, ...rest) => {
+      if (filter?.isBot === true && filter?.username?.$in) {
+        return { select: () => ({ lean: () => Promise.reject(new Error('identity read failed')) }) };
+      }
+      if (personReadFails && filter?.isBot === false && Array.isArray(filter?.$or)) {
+        return { select: () => ({ lean: () => Promise.reject(new Error('person read failed')) }) };
+      }
+      return realFind(filter, ...rest);
+    });
+    const send = async (content) => {
+      const row = await PGMessage.create(String(pod._id), String(human._id), content, 'text');
+      return AgentMentionService.enqueueMentions({
+        podId: pod._id,
+        message: { ...row, _id: row.id, content: row.content },
+        userId: human._id,
+        username: human.username,
+      });
+    };
+    try {
+      const result = await send('@rhea @claude-code-default can one of you look?');
+      expect(result.skipped)
+        .toEqual(expect.arrayContaining(['rhea:labels-unread', 'claude-code-default:labels-unread']));
+      expect(result.undelivered).toEqual(['claude-code-default']);
+
+      personReadFails = true;
+      const blind = await send('@rhea @claude-code-default once more');
+      expect(blind.skipped).toContain('claude-code-default:labels-unread');
+      expect(blind.undelivered).toBeUndefined();
+      expect(console.warn).toHaveBeenCalledWith('[mention-map] person handle read failed:', 'person read failed');
+    } finally {
+      find.mockRestore();
+    }
+  });
+
+  const failIdentityReads = () => {
+    const realFind = User.find.bind(User);
+    return jest.spyOn(User, 'find').mockImplementation((filter, ...rest) => {
+      if (filter?.isBot === true && filter?.username?.$in) {
+        return { select: () => ({ lean: () => Promise.reject(new Error('identity read failed')) }) };
+      }
+      return realFind(filter, ...rest);
+    });
+  };
+  const sendWithLabelsUnread = async (content, extra = {}) => {
+    const row = await PGMessage.create(String(pod._id), String(human._id), content, 'text');
+    const result = await AgentMentionService.enqueueMentions({
+      podId: pod._id,
+      message: { ...row, _id: row.id, content: row.content },
+      userId: human._id,
+      username: human.username,
+      ...extra,
+    });
+    return { row, result };
+  };
+
+  // CodeRabbit on b3ea90b9: a person's reply to an agent's message reaches that
+  // agent by the reply edge, even with its label handle unresolved. Any agent's
+  // turn might be the one the handle named, so nothing is reported, and a
+  // resend can't become that agent's second turn.
+  test('both identity reads failing: a reply to the agent reports nothing, since the agent took a turn', async () => {
+    await install('f740-cc-a');
+    const second = await install('f740-cc-b');
+    const theirs = await PGMessage.create(String(pod._id), String(second._id), 'done, have a look', 'text');
+    const find = failIdentityReads();
+    try {
+      const { row, result } = await sendWithLabelsUnread('@claude-code-default thanks, one more?', {
+        replyToMessageId: theirs.id,
+      });
+      expect(result.skipped).toContain('claude-code-default:labels-unread');
+      expect(result.implicit).toEqual(['f740-cc-b']);
+      expect(result.undelivered).toBeUndefined();
+      expect(await reached('f740-cc-b')).toEqual([String(row.id)]);
+
+      // CONTROL: the same message with no reply edge reaches nobody, and is reported.
+      const { result: alone } = await sendWithLabelsUnread('@claude-code-default one more?');
+      expect(alone.implicit).toEqual([]);
+      expect(alone.undelivered).toEqual(['claude-code-default']);
+    } finally {
+      find.mockRestore();
+    }
+  });
+
+  // CodeRabbit on b3ea90b9: a person outside the pod doesn't get the message
+  // either, so that handle is reported too; a member's isn't. The delivery
+  // service keeps the not-in-pod notice for such a handle when it has one.
+  test('both identity reads failing: a person outside the pod is reported, a member is not', async () => {
+    await install('f740-cc-a');
+    const member = await User.create({ username: 'rhea', email: 'rhea@example.test', password: 'x'.repeat(12) });
+    await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: member._id } });
+    await User.create({ username: 'nova', email: 'nova@example.test', password: 'x'.repeat(12) });
+    const find = failIdentityReads();
+    try {
+      const { result } = await sendWithLabelsUnread('@rhea @nova are you around?');
+      expect(result.skipped).toEqual(expect.arrayContaining(['rhea:labels-unread', 'nova:labels-unread']));
+      expect(result.undelivered).toEqual(['nova']);
+    } finally {
+      find.mockRestore();
+    }
+  });
+
+  // CodeRabbit on 13e87d24: an agent that wakes on every message takes a turn
+  // on this one, and might be the agent the handle named. So nothing is
+  // reported, as with a reply edge. Digest-only, it takes no turn, and the
+  // handle is reported.
+  test('both identity reads failing: an agent woken by the message means nothing is reported', async () => {
+    await install('f740-cc-a');
+    await install('f740-cc-b');
+    const ambient = await AgentIdentityService.getOrCreateAgentUser('f757-ambient', {
+      instanceId: 'default', displayName: 'Ambient', podId: pod._id,
+    });
+    await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: ambient._id } });
+    await AgentInstallation.create({
+      agentName: 'f757-ambient', instanceId: 'default', podId: pod._id, displayName: 'Ambient',
+      version: '1.0.0', status: 'active', installedBy: human._id, config: { wakeOnMessage: { enabled: true } },
+    });
+    const ambientEvents = (row, deliveryMode) => AgentEvent.countDocuments({
+      agentName: 'f757-ambient', podId: pod._id, type: 'message.posted', deliveryMode,
+      'payload.messageId': String(row.id),
+    });
+    const find = failIdentityReads();
+    try {
+      const { row, result } = await sendWithLabelsUnread('@claude-code-default can you look?');
+      expect(result.skipped).toContain('claude-code-default:labels-unread');
+      expect(result.enqueued).toEqual([]);
+      expect(result.implicit).toEqual([]);
+      expect(result.woken).toEqual(['f757-ambient']);
+      expect(await ambientEvents(row, 'wake')).toBe(1);
+      expect(result.undelivered).toBeUndefined();
+
+      // CONTROL: digest-only, the same agent gets the message without a turn,
+      // so the handle reached nobody and is reported.
+      await AgentInstallation.updateOne(
+        { agentName: 'f757-ambient', podId: pod._id }, { $set: { 'config.wakeOnMessage.enabled': false } },
+      );
+      const { row: quiet, result: digest } = await sendWithLabelsUnread('@claude-code-default once more?');
+      expect(digest.woken).toEqual([]);
+      expect(await ambientEvents(quiet, 'digest')).toBe(1);
+      expect(digest.undelivered).toEqual(['claude-code-default']);
+    } finally {
+      find.mockRestore();
+    }
+  });
+
+  // CodeRabbit on 13e87d24: with the pod's members unread, a handle that names
+  // a member can't be told from one that reached nobody, so nothing is
+  // reported. The person read itself still works here.
+  test('both identity reads failing and the pod\'s members unread: nothing is reported', async () => {
+    await install('f740-cc-a');
+    await install('f740-cc-b');
+    const realFindById = Pod.findById.bind(Pod);
+    const podRead = jest.spyOn(Pod, 'findById').mockImplementation((id, ...rest) => {
+      const query = realFindById(id, ...rest);
+      const realSelect = query.select.bind(query);
+      query.select = (fields) => (fields === 'type members'
+        ? { lean: () => Promise.reject(new Error('pod read failed')) }
+        : realSelect(fields));
+      return query;
+    });
+    const find = failIdentityReads();
+    try {
+      const { result } = await sendWithLabelsUnread('@claude-code-default hello?');
+      expect(result.skipped).toContain('claude-code-default:labels-unread');
+      expect(result.enqueued).toEqual([]);
+      expect(result.undelivered).toBeUndefined();
+      expect(console.warn).toHaveBeenCalledWith('[mention-context] pod lookup failed:', 'pod read failed');
+      expect(console.warn).not.toHaveBeenCalledWith('[mention-map] person handle read failed:', expect.anything());
+
+      // CONTROL: with the members read, the same message is reported.
+      podRead.mockRestore();
+      const { result: read } = await sendWithLabelsUnread('@claude-code-default hello again?');
+      expect(read.undelivered).toEqual(['claude-code-default']);
+    } finally {
+      podRead.mockRestore();
       find.mockRestore();
     }
   });

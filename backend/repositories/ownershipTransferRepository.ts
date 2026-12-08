@@ -1,5 +1,5 @@
 /**
- * F659: the handover record store (0037_ownership_transfers.sql). Domain
+ * F659: the handover record store (0042_ownership_transfers.sql). Domain
  * operations only, returning plain records; callers never see SQL.
  *
  * Every state change is one compare-and-set on status:

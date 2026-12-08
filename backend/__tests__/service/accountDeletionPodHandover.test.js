@@ -7,7 +7,7 @@
 //
 // Pod, User, AttentionItem, AgentInstallation and AccountDeletion run on
 // memory Mongo; the handover records on an in-memory Postgres holding only
-// their table (migration 0037).
+// their table (migration 0042).
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
 const { startOwnershipTransferStore } = require('../utils/ownershipTransferStore');
 

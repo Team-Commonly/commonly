@@ -98,7 +98,7 @@ jobs:
           if [ -n "$base" ] && ! printf '%s' "$base" | grep -qE '^0{40}$'; then
             files=$(git diff --no-renames --name-only "$base"...HEAD 2>/dev/null || git diff --no-renames --name-only "$base" HEAD)
             printf '%s\n' "$files"
-            printf '%s\n' "$files" | grep -qE '^(backend/|cli/|packages/|package(-lock)?\.json)' && backend=true
+            printf '%s\n' "$files" | grep -qE '^(backend/|cli/|packages/|docs/openapi/|docs/architecture/CAP\.md$|package(-lock)?\.json)' && backend=true
             printf '%s\n' "$files" | grep -qE '^(frontend/|backend/|README\.md$|docs/assets/|e2e/|docs/adr/|docs/cli/|docs-site/|cli/src/commands/login\.js$|commonly-mcp/src/tools\.js$)' && frontend=true
             printf '%s\n' "$files" | grep -qE '^(k8s/|charts?/|helm/|scripts/verify-backend-worker-chart\.sh$|scripts/verify-pg-roles-chart\.js$|scripts/verify-pdb-chart\.js$|scripts/verify-service-account-tokens-chart\.js$|scripts/verify-network-policy-chart\.js$|scripts/verify-dev-provider-env\.js$|scripts/verify-agent-default-model\.(js|test\.mjs)$|scripts/monitoring/apply-alerting\.py$|scripts/litellm-guard-check\.py$|docs/runbooks/alerting\.md$|package(-lock)?\.json)' && chart=true
             # A change to this workflow runs the full suite as a self-test, so a
@@ -252,6 +252,7 @@ jobs:
             commonly-mcp/package-lock.json
             cli/package-lock.json
             workers/agent-runtime/package-lock.json
+            packages/cap-spec/package-lock.json
       - run: npm ci --include=dev
       # CLI tests load backend TypeScript through ts-node.
       - run: cd backend && npm ci --include=dev
@@ -282,6 +283,11 @@ jobs:
       # The provider proxy is its own package (F745), bundled into the CLI too.
       # Its node:test suite has no dependencies either.
       - run: cd packages/provider-proxy && npm test
+      # The CAP spec package (F763): the validator, the spec's coverage by the
+      # probes, what it packs, and its command against a stub server. Its one
+      # dependency is yaml. The backend's service tests run the same probes
+      # against the real routes (capConformanceCheck.test.js).
+      - run: cd packages/cap-spec && npm ci && npm test
       - run: cd workers/agent-runtime && npm run typecheck && npm test
 
   # F540: Ubuntu 26.04 starts bubblewrap's namespace but refuses the private

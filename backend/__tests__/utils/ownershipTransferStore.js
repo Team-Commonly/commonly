@@ -1,5 +1,5 @@
 /**
- * F659: an in-memory Postgres with the handover table (migration 0037), for
+ * F659: an in-memory Postgres with the handover table (migration 0042), for
  * suites that run the transfer service without a real database. It has the
  * installer ledger too (migration 0036): every install path writes it before
  * it installs, so a handover's Talk to fails without it. A suite mocks
@@ -16,7 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const { newDb, DataType } = require('pg-mem');
 
-const MIGRATION = path.join(__dirname, '../../config/migrations/0037_ownership_transfers.sql');
+const MIGRATION = path.join(__dirname, '../../config/migrations/0042_ownership_transfers.sql');
 const INSTALLER_LEDGER = path.join(__dirname, '../../config/migrations/0036_agent_installers.sql');
 
 const startOwnershipTransferStore = async () => {

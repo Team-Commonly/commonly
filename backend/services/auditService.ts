@@ -8,8 +8,7 @@
  * mint). Errors are logged and swallowed.
  */
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const AuditLog = require('../models/AuditLog');
+import { recordAudit } from '../repositories/auditLogRepository';
 
 export const ACTION_ATTACHMENT_TOKEN_MINT = 'attachment.token.mint';
 
@@ -22,7 +21,7 @@ interface AttachmentMintEntry {
 
 export async function logAttachmentTokenMint(entry: AttachmentMintEntry): Promise<void> {
   try {
-    await AuditLog.create({
+    await recordAudit({
       action: ACTION_ATTACHMENT_TOKEN_MINT,
       fileName: entry.fileName,
       userId: entry.userId,

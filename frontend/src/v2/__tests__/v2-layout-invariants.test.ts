@@ -7259,3 +7259,17 @@ describe('the work-sharing list stacks its choices on a phone', () => {
     expect(choices).toContain('justify-content: flex-start;');
   });
 });
+
+// F733: a bare link in a decision option's description (V2LinkifiedText).
+// `.v2-root a { color: inherit; text-decoration: none }` outranks a single
+// class, so without the prefix the link reads as plain text: the bug it fixed.
+// A long URL wraps inside the option instead of widening it (browser check,
+// 12-07).
+describe('a bare link in plain text reads as a link', () => {
+  it('styles .v2-inline-link under the .v2-root prefix, underlined, and lets it wrap', () => {
+    const body = ruleBody(readV2Css(), '.v2-root a.v2-inline-link');
+    expect(body).toContain('color: var(--v2-accent-text);');
+    expect(body).toContain('text-decoration: underline;');
+    expect(body).toContain('overflow-wrap: anywhere;');
+  });
+});

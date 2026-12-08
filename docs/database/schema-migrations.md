@@ -595,6 +595,33 @@ copy), the notice, close and marks are `setWhere`, and every read is
 `findPageMongo` on Mongo, since each decides what someone is told; the
 unbounded ones page in `_id` order. `pg` refuses them all until step 4.
 
+## Fifteenth model: AuditLog
+
+`AuditLog` (the append-only record of security-relevant actions: attachment
+token mints, connect-code redemptions, a pod's visibility, join policy, run cap
+or name changing, an admin's pod change, an owned registry entry's change)
+follows the same template. Its table is `audit_logs` (`0040`; `0037` to `0039`
+belong to other open lanes): the Mongo `_id` (hex) as `id`, `action`, the
+nullable free-form `file_name`, `target` and `detail`, the nullable `user_id`
+(hex), `ip` and `user_agent`, and the nullable `created_at`. The model has no
+`updatedAt`. Indexes mirror Mongo's on `action` and `createdAt`. The row holds
+what the Mongo document holds, ip and user agent included, for as long.
+`STORE_MODE_AUDIT_LOG` selects the store. Its writers, `services/auditService.ts`,
+`services/agentConnectCodeService.ts`, `routes/pods.ts` (four),
+`routes/admin/pods.ts` (two) and `routes/registry/owned-entry.ts`, call
+`recordAudit(fields)` from `repositories/auditLogRepository`; ESLint fences the
+model.
+
+The model is insert-only, and nothing in the backend reads, updates or deletes
+it. In `mongo` the write is the pre-step-2 `AuditLog.create(fields)`, with no
+Postgres call. In `dual` and `pg-read` it is the helper's `create`, which is
+`Model.create` (the same validation and defaults) with the version and the
+marker; a copy that fails after the insert still resolves, with the marker
+left for `repair`. Each caller already logs a failed audit write and carries
+on, and that is unchanged. `pg` refuses before any write until step 4.
+Postgres text can't hold NUL, which Mongo stores, so the row holds a NUL in
+any text field as U+FFFD; a pod name with one passes the route's checks.
+
 ## Verification
 
 The pg-mem suite executes ordering, retrofit, history and repeat-boot checks.

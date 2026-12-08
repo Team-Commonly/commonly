@@ -10,7 +10,7 @@ const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 // server never serves before its boot runner has applied every migration
 // (services/pgBootService.ts), so tier 1 applies them once here, before the
 // first suite of the shard: an install writes the installer ledger (F722,
-// migration 0037) even when it is the shard's first suite.
+// migration 0042) even when it is the shard's first suite.
 // It applies the defaults each suite's setup.js applies, first: setup.js runs
 // only after this returns, so an integration run with no PG_HOST would
 // otherwise skip the migrations, and one with only PG_HOST would connect with

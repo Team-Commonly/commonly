@@ -6,6 +6,7 @@ import { useV2Confirm } from '../hooks/useV2Confirm';
 import { notifyAttentionChanged } from '../hooks/useV2PodAttention';
 import { renderPlainWithMentions } from './V2MentionChip';
 import { nameList } from '../utils/nameList';
+import V2LinkifiedText from './V2LinkifiedText';
 
 export interface V2DecisionOption {
   label: string;
@@ -660,7 +661,7 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled, mess
                   {saving ? t('activity.decision.working') : option.label}
                 </button>
                 {option.recommended && <span id={recommendedId} className="v2-decision-card__option-recommended">{t('activity.decision.recommended')}</span>}
-                {option.description && <span id={descriptionId} className="v2-decision-card__option-description">{option.description}</span>}
+                {option.description && <span id={descriptionId} className="v2-decision-card__option-description"><V2LinkifiedText text={option.description} /></span>}
               </div>
             );
           })}

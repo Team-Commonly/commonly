@@ -94,6 +94,11 @@ if (typeof document !== 'undefined') {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
 }
 
+// The page knows usage data is off: the Settings value came back off, or the
+// browser sends Do Not Track or Global Privacy Control. Unknown is not off; the
+// server applies the same gate either way (F750).
+export const usageEventsOff = (): boolean => enabled === false || browserSignal();
+
 export const setUsageEventsEnabled = (value: boolean): void => {
   enabled = value;
   if (!value) { queue = []; return; }

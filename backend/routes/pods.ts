@@ -26,7 +26,7 @@ const { getAllPods, getPodsByType, getPodById, createPod, joinPod, leavePod, rem
 const Pod = require('../models/Pod');
 const User = require('../models/User');
 // eslint-disable-next-line global-require
-const AuditLog = require('../models/AuditLog');
+const { recordAudit } = require('../repositories/auditLogRepository');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const { NON_LISTABLE_POD_TYPES } = require('../services/podListing') as { NON_LISTABLE_POD_TYPES: readonly string[] };
 // eslint-disable-next-line global-require
@@ -1156,7 +1156,7 @@ router.post('/:id/visibility', podVisibilityRateLimit, auth, async (req: AuthReq
     noteUnsandboxedLeaving(pod, qualifiedForUnsandboxed);
 
     try {
-      await AuditLog.create({
+      await recordAudit({
         action: listed ? 'community.list' : 'community.unlist',
         target: pod._id.toString(),
         detail: `tier=${tier} publicRead=${listed} communityListed=${listed} type=${pod.type} via=owner`,
@@ -1209,7 +1209,7 @@ router.patch('/:id/join-policy', podAdminRateLimit, auth, async (req: AuthReq, r
     noteUnsandboxedLeaving(pod, qualifiedForUnsandboxed);
     if (previous !== joinPolicy) {
       try {
-        await AuditLog.create({
+        await recordAudit({
           action: 'pod.join_policy_changed',
           target: pod._id.toString(),
           detail: `joinPolicy=${joinPolicy} previous=${previous || 'legacy-open'}`,
@@ -1271,7 +1271,7 @@ router.patch('/:id/agent-run-cap', podAdminRateLimit, auth, async (req: AuthReq,
     const next = clearing ? null : cap;
     if (previous !== next) {
       try {
-        await AuditLog.create({
+        await recordAudit({
           action: 'pod.agent_run_cap_changed',
           target: pod._id.toString(),
           detail: `agentRunCap=${next ?? 'default'} previous=${previous ?? 'default'}`,
@@ -1324,7 +1324,7 @@ router.patch('/:id/name', podAdminRateLimit, auth, async (req: AuthReq, res: Res
       // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
       await require('../services/pgMirrorWrite').mirrorPodRenamed(pod._id.toString(), name, pod.description || '');
       try {
-        await AuditLog.create({
+        await recordAudit({
           action: 'pod.renamed',
           target: pod._id.toString(),
           detail: `name=${name} previous=${previous || ''}`,

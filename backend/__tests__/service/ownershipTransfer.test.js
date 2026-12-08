@@ -3,7 +3,7 @@
  *
  * Real Mongo and the real routes: ownership-transfers, pods (leave and remove a
  * member), agent-binding (/assigned, for the old owner's daemon). The handover
- * records are in an in-memory Postgres with migration 0037 applied. Only `auth`
+ * records are in an in-memory Postgres with migration 0042 applied. Only `auth`
  * is replaced, by a header naming the caller, and the Postgres pod model, so
  * the mirror write of a pod's new creator can be seen.
  */

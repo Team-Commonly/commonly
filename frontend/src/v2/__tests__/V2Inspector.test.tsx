@@ -60,7 +60,7 @@ describe('V2Inspector', () => {
     sessionStorage.setItem(INSPECTOR_OPEN_KEY, JSON.stringify(['needs-you', 'agents', 'files', 'join']));
     mockPatch.mockResolvedValue({ id: 'pod-1', joinPolicy: 'invite-only' });
     mockGet.mockImplementation((url: string) => {
-      if (url === '/api/v1/tasks/pod-1') {
+      if (url === '/api/v1/tasks/pod-1?fields=taskId,title,status,assignee,updatedAt') {
         return Promise.resolve({ tasks: [
           { taskId: 'TASK-131', title: 'Build the card', status: 'in_progress', assignee: 'kai' },
           { taskId: 'TASK-132', title: 'Verify the card', status: 'pending' },
@@ -330,7 +330,7 @@ describe('V2Inspector', () => {
   });
 
   test('a task someone started for it does not make a never-connected agent read as working', async () => {
-    mockGet.mockImplementation((url: string) => Promise.resolve(url === '/api/v1/tasks/pod-1'
+    mockGet.mockImplementation((url: string) => Promise.resolve(url === '/api/v1/tasks/pod-1?fields=taskId,title,status,assignee,updatedAt'
       ? { tasks: [{ taskId: 'TASK-1', title: 'Queued for Lark', status: 'in_progress', assignee: 'lark' }] }
       : { items: [], total: 0 }));
     renderInspector({ detail: { ...detail, agents: [{
@@ -466,7 +466,7 @@ describe('V2Inspector', () => {
   });
 
   test('does not assign an unowned active task to an agent without a profile name', async () => {
-    mockGet.mockImplementation((url: string) => Promise.resolve(url === '/api/v1/tasks/pod-1'
+    mockGet.mockImplementation((url: string) => Promise.resolve(url === '/api/v1/tasks/pod-1?fields=taskId,title,status,assignee,updatedAt'
       ? { tasks: [{ taskId: 'TASK-1', title: 'Unowned work', status: 'claimed' }] }
       : { items: [], total: 0 }));
     renderInspector({ detail: { ...detail, agents: [{

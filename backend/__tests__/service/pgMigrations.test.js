@@ -23,8 +23,8 @@ const SHIPPED = ['0001_legacy_schema.sql', '0002_record_chains.sql', '0003_self_
   '0026_agent_provider_keys.sql', '0027_hosted_mcp_dcr_registrations.sql',
   '0028_waitlist_requests.sql', '0029_hand_backs.sql', '0030_message_actor.sql', '0031_daemon_setup_codes.sql',
   '0032_hand_back_overdue.sql', '0034_stalled_connect_episodes.sql',
-  '0035_message_mention_targets.sql', '0036_agent_installers.sql',
-  '0037_ownership_transfers.sql'];
+  '0035_message_mention_targets.sql', '0036_agent_installers.sql', '0040_audit_logs.sql',
+  '0042_ownership_transfers.sql'];
 // The three tables 0003 took over from runtime DDL, and every column each must
 // end with (0004 adds tool_calls' provider columns). Shared by the fresh and the
 // retrofit case: both must reach it.
@@ -168,11 +168,11 @@ real('Postgres migrations: real DDL, rollback and competing boots', () => {
     });
   });
 
-  it('upgrades a populated pre-0037 database: its pods and owners stay, and old pods get no handover generation', async () => {
-    // The files the runner reads, in its order: everything before 0037, then 0037.
+  it('upgrades a populated pre-0042 database: its pods and owners stay, and old pods get no handover generation', async () => {
+    // The files the runner reads, in its order: everything before 0042, then 0042.
     const shipped = path.join(__dirname, '../../config/migrations');
     const all = fs.readdirSync(shipped).filter((name) => name.endsWith('.sql')).sort();
-    const transfers = all.find((name) => name.startsWith('0037_'));
+    const transfers = all.find((name) => name.startsWith('0042_'));
     const before = all.slice(0, all.indexOf(transfers));
     before.forEach((name) => fs.copyFileSync(path.join(shipped, name), path.join(directory, name)));
     expect(await runPgMigrations(pool, directory)).toEqual(before);

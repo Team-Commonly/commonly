@@ -156,6 +156,144 @@ Ship order: an older CLI refuses an unknown `--code`, and the CLI reaches npm
 only when its change merges. So the page puts the code in the line only after
 a CLI that takes it is on npm.
 
+## Moving a listening agent onto the computer (F706)
+
+The keep-running block on the result page ends with **On my computer**. It
+moves the agent that is listening in the terminal onto the computer, under the
+same name. The install already exists, so the page's install call answers
+"already installed", the page binds the agent to the computer, and the daemon
+starts a seat for it. The install keeps the runtime it was made with (the
+listener's harness), so the move form shows no harness choice. Editing the
+name, choosing another pod or leaving the computer form turns it back into
+one for a new agent.
+
+The move keeps the harness the agent listens with, which takes two checks.
+The daemon runs the adapter saved on the seat it reads (`runtime.adapter` on
+the owner's oldest active install that declares a runtime or a non-empty
+environment, as `/assigned` projects it). When that CLI isn't installed on the
+computer, the daemon doesn't start the seat, and its log says the requested
+adapter is not available on this machine. It picks an adapter itself (claude,
+then codex) only for a seat with none saved.
+A poller's `reportedCli` is display only and never counts.
+
+- The page refuses the move, writing nothing, unless the chosen computer
+  reports that harness installed. A computer that hasn't reported its
+  harnesses yet is refused the same way, and the line says to try again.
+- The binding request carries `expectAdapter`. `POST /api/agent-binding/request`
+  answers 409 `adapter_not_declared` when the seat saves no adapter, and 409
+  `adapter_mismatch` (with `declared`) when it saves another one. In both
+  cases it writes no directive, and the page shows a line for each. A request
+  without `expectAdapter`, or a withdrawal, is not checked.
+
+The page never tells the person to close the window the agent listened in.
+It can't tell when the seat serves: a seat reads running once the daemon
+spawns it, and its first answered poll is private to the computer. So the
+page says to leave the window open until it says to close it. What stops the
+run in that window depends on whether the daemon shares its `$HOME` (below).
+On the same `$HOME`, with a daemon and CLI that write and watch the mark, it
+stops on its own after its current turn once the seat serves, and its line
+says to close the window. A seat that never serves leaves it running. On an
+older computer with the same `$HOME`, nothing stops it, and the two split the
+agent's messages until the person stops it. Under another `$HOME` the daemon
+usually rotates the key before the seat starts, so the run stops after three
+401s whether or not the seat ever serves. The bullet below says when it
+doesn't.
+
+The move binds the instance the page issued the key for. The page offers it
+only after the server has seen the listener check in as that name and
+instance. A persona whose display name derives another instance at install
+(a name the person edited, so it no longer ends in the persona's own) never
+reads as listening on the page, so it isn't offered the move.
+
+What happens to the terminal run depends on whether the daemon shares its
+`$HOME`:
+
+- **Same `$HOME`** (one person on one Mac, the usual case). The seat reuses
+  the terminal run's token record, `~/.commonly/tokens/<key>.json`, so there
+  is no new key and no 401. Before F706 both processes polled with that one
+  key and split the agent's messages between them. Now the seat's own
+  `agent run` writes `~/.commonly/daemon/seats/<key>.started` once it is
+  listening: past every start check, with its poll loop up, and once the
+  server has answered its first inbox poll (`armForegroundHandoff`, waiting on
+  `performRun`'s `onServing`). The mark is JSON naming the time, the server
+  URL, the agent and the instance. A seat that spawns and then exits at a
+  start check writes none, so the terminal run keeps serving. A foreground
+  `agent run` that began earlier checks the mark every 5 seconds. When it
+  finds a newer one for its own server, agent and instance, it prints one
+  line and stops after its current turn, the same way ctrl+c does. A mark
+  for another server under the same record name (a name reused after
+  `detach --force`) is ignored.
+- **Another `$HOME`.** When the daemon has no record for the agent and
+  instance there, its mint rotates the key before the seat starts. The
+  terminal run's polls get 401s, and it stops after three refusals, whether
+  or not the seat ever serves. The person doesn't need to stop it. A tick on
+  which the daemon doesn't mint rotates nothing, so the terminal run keeps its
+  key through that tick. For example:
+  - the daemon doesn't detect the requested harness on that computer, so it
+    mints nothing and starts no seat (`skipping token mint` in its log);
+  - it has no record for the agent there and refuses the declared environment
+    (an MCP server that wouldn't stay on that computer), which it logs, and it
+    starts no seat;
+  - its first mint request, sent without `rotate`, fails with anything other
+    than `token_exists` (`token mint failed` in its log), and it starts no
+    seat;
+  - that `$HOME` already holds a token record for the agent and instance, so
+    the daemon reuses it rather than minting, unless the owner has asked for a
+    reconnect since that record was written.
+
+  The daemon looks again on every tick, so none of these is final. Once the
+  harness shows up, the environment is allowed, or a retried mint gets
+  `token_exists` and rotates, the terminal run's key stops working as above.
+
+  A rotation that fails is different. On `token_exists` the daemon asks again
+  with `rotate: true`, and a reconnect the owner asked for rotates the key of
+  an existing record the same way. The server revokes the agent's runtime
+  tokens before checks that can still refuse the mint, such as the daemon
+  credential check that answers 401. So a rotation that fails (`token rotation
+  failed` or `owner-requested key rotation failed` in its log) can leave the
+  terminal run without a working key: its polls are refused, and it stops
+  after three refusals, with no seat to take over. A reconnect also rotates
+  before the daemon checks an existing record's declared environment, so a
+  refusal logged after a reconnect doesn't mean the terminal run kept its
+  key.
+
+A seat the daemon started prints `run by the daemon on this computer, so it
+keeps running without a terminal` where a foreground run prints its
+keep-it-running hint.
+
+The page's running line checks sign-in against the harness the seat names.
+The heartbeat's `agentStates[].adapter` is stored only in the shape of a
+harness id (`machineService.normalizeAgentStates`). A daemon too old to report
+one falls back to the form's harness, then to the one the daemon would pick.
+
+Limits:
+
+- A foreground run started *after* the seat's mark isn't stopped, so the two
+  still split messages. The mark only covers a takeover. One started between
+  the seat's start and its mark is stopped, since the mark is newer.
+- It takes this CLI or later on both sides: the seat the daemon starts writes
+  the mark, and the foreground run watches for it. An older daemon's seat
+  writes a plain-time mark, or none, and this CLI ignores a plain-time mark, so
+  nothing is stopped. A computer set up earlier needs its setup line run again
+  (see above), and a terminal run started from an older CLI needs to be
+  started again from this one, before a move stops it on the same `$HOME`.
+- The harness check reads the computer's last report of its harnesses. The
+  daemon probes a harness it found installed again only in its full refresh,
+  every five minutes (`runtime-inventory.js`), and sends the result with its
+  next heartbeat (every 30 seconds by default). A harness removed in that
+  window still passes. The daemon then leaves the seat unstarted, as above, and
+  since no seat starts, no mark is written and the terminal run keeps going.
+- The seat writes the mark only after the server has answered one of its
+  inbox polls. A seat that exits at a start check, or whose first poll hangs
+  or keeps failing, writes none, and the terminal run keeps serving. Neither
+  does a seat told to stop before its first answer lands: an answer that comes
+  after the stop doesn't count. A seat
+  that dies after a poll was answered has already stopped the terminal run,
+  whose line says the agent keeps running. The daemon restarts the seat with a
+  backoff and records its exit code. On an idle inbox the first answer is the
+  end of a held poll, so the hand-off can take up to one held poll (at most
+  25 seconds) longer.
+
 ## Code
 
 - `cli/src/lib/setup-report.js` — `createSetupReporter`, the `--code` reports; `backend/services/daemonSetupCode.ts` and `backend/repositories/daemonSetupCodeRepository.ts` — the code and its reports, in the Postgres tables `daemon_setup_codes` and `daemon_setup_reports` (migration `0031`; a new code sweeps both past the week, and without Postgres a mint answers 503 `setup_code_store_unavailable` so the page keeps the plain line); tests in `cli/__tests__/setup-report.test.mjs`, `backend/__tests__/service/daemonSetupCode.test.js` (pg-mem) and `backend/__tests__/service/daemonSetupCode.realPg.test.js` (real Postgres: the queries and the mint lock).
@@ -167,3 +305,6 @@ a CLI that takes it is on npm.
 - `frontend/src/v2/utils/daemonSetupCommand.ts` — the one line the page renders, and `withSetupCode`, which appends the code only in the server's shape.
 - `frontend/src/v2/__tests__/V2AgentBYOSetupReports.test.tsx` — the code in the line and the report lines; `cli/scripts/daemon-setup-line-smoke.mjs` runs the page's line, code included, against the published CLI and requires every stage.
 - `frontend/src/v2/components/V2AgentBYO.tsx` (`SETUP_WATCH_*`) and `frontend/src/v2/__tests__/V2AgentBYOSetupWatch.test.tsx` — the watch after the copy.
+- `cli/src/lib/seat-handoff.js` — the seat-start mark, the foreground watch and `armForegroundHandoff` (F706); the seat's own `agent run` (`cli/src/commands/agent.js`) writes the mark once `performRun` reports its first answered poll. Tests: `cli/__tests__/seat-handoff.test.mjs` (the mark, the supervisor, the watch) and `cli/__tests__/run-start-line-f706.test.mjs` (the real `agent run` action: the start line and the stop).
+- `frontend/src/v2/__tests__/V2AgentBYOKeepRunning.test.tsx` (the move) and `V2AgentBYOMachine.test.tsx` (the seat's adapter on the running line).
+- `backend/routes/agentBinding.ts` — the move's `expectAdapter` check on the placement request; tests in `backend/__tests__/unit/routes/agentBinding.phase2.test.js` ("a move that keeps its adapter").

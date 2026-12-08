@@ -73,7 +73,7 @@ const User = require('../models/User');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Pod = require('../models/Pod');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const AuditLog = require('../models/AuditLog');
+const { recordAudit } = require('../repositories/auditLogRepository');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AccountDeletion = require('../models/AccountDeletion');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -232,7 +232,7 @@ const livePerson = async (userId: unknown) => {
 
 const audit = async (action: string, transfer: Transfer, userId: unknown, extra: Record<string, unknown> = {}) => {
   try {
-    await AuditLog.create({
+    await recordAudit({
       action: `ownership.transfer.${action}`,
       target: String(transfer.id),
       userId: validId(userId) ? userId : null,
@@ -1516,7 +1516,7 @@ export const retireOrphanedAgent = async (input: { actorId: string; agentName: s
     });
   }
   try {
-    await AuditLog.create({
+    await recordAudit({
       action: 'ownership.agent.retire',
       target: String(bot._id),
       userId: input.actorId,

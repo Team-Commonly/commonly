@@ -34,6 +34,7 @@ const {
   readHostedConfig,
 } = require('../services/hostedEngine');
 const { markByoOpened, markWelcomeHostedStart, markWelcomeHostedClick } = require('../services/onboardingMarks');
+const { usageAllowed } = require('../services/usageEvents');
 const { resolveWelcomeHostedStart } = require('../services/welcomeHostedStart');
 const { logInstallRefusal } = require('../services/installRefusalLog');
 const {
@@ -226,9 +227,22 @@ const relayWorkerError = (res: express.Response, error: any) => {
  * person's first visit to that page (write-once, fire-and-forget;
  * services/onboardingMarks.ts). `?os=` is the OS the page detected; the mark
  * keeps only mac, linux, windows or other and records no OS for anything else.
+ * The visit is usage data, so it follows the usage gate (F750): the person's
+ * setting, Do Not Track, Global Privacy Control, and the opt-in default. A
+ * failed read records nothing.
  */
+const markByoOpenedIfAllowed = async (req: any): Promise<void> => {
+  try {
+    const user = await User.findById(getUserId(req)).select('isBot preferences').lean();
+    if (!user || user.isBot || !usageAllowed(req, user.preferences?.usageEvents)) return;
+    markByoOpened(getUserId(req), req.query?.os);
+  } catch {
+    // Nothing recorded; the page's answer doesn't wait on this.
+  }
+};
+
 router.get('/availability', hostedRateLimit, auth, async (req: any, res: any) => {
-  markByoOpened(getUserId(req), req.query?.os);
+  void markByoOpenedIfAllowed(req);
   const engine = engineForNewHostedInstall();
   // The caller's own plan line (TASK-268), so the page states the limit they get.
   const caps = await hostedRuntime.hostedCapsForOwner(getUserId(req));

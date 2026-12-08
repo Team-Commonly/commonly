@@ -216,6 +216,33 @@ describe('V2ActivityPage', () => {
     expect(row).toContainElement(second);
   });
 
+  // F733: agents write PR references without a scheme.
+  test("a bare github.com link in an option's description opens", async () => {
+    const withLink = {
+      ...decisionQueue,
+      items: [{
+        ...decisionQueue.items[1],
+        options: [
+          { label: 'Hold for review', description: 'Wait for github.com/Team-Commonly/commonly/pull/4349.' },
+          { label: 'Ship now', description: 'Release the bounded change.', recommended: true },
+        ],
+      }],
+      count: 1,
+    };
+    mockGet.mockImplementation((url: string) => Promise.resolve({ data: url === '/api/activity/decision-queue' ? withLink : recap }));
+    renderPage();
+
+    const pr = await screen.findByRole('link', { name: 'github.com/Team-Commonly/commonly/pull/4349' });
+    expect(pr).toHaveAttribute('href', 'https://github.com/Team-Commonly/commonly/pull/4349');
+    expect(pr).toHaveAttribute('rel', 'noopener noreferrer');
+    // The choice still points at the whole description. (jsdom spaces an
+    // inline link inside an accessible description; a browser does not.)
+    const describedBy = screen.getByRole('button', { name: 'Rule: Hold for review' }).getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy as string))
+      .toHaveTextContent('Wait for github.com/Team-Commonly/commonly/pull/4349.', { normalizeWhitespace: false });
+  });
+
   test('keeps long decision labels and descriptions readable when the recommendation is second', async () => {
     const longCopyQueue = {
       ...decisionQueue,

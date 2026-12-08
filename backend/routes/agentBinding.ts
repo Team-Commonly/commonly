@@ -207,6 +207,14 @@ router.post('/adopt', bindingRateLimit, daemonAuth('agents:adopt'), async (req: 
   }
 });
 
+// An adapter as `agent run --adapter` names it; install payloads may say
+// `claude-code` for claude. Anything else that isn't a string is no adapter.
+// The daemon reads a saved adapter through the same alias
+// (cli/src/lib/adapters/index.js canonicalAdapterName): keep the two alike.
+const adapterId = (value: unknown): string => (typeof value === 'string'
+  ? value.trim().toLowerCase().replace(/^claude-code$/, 'claude')
+  : '');
+
 // ADR-026 Phase 2: placement request — the OWNER (human JWT, i.e. the UI's
 // "run it on <machine>" choice) asks for an agent to run on one of their
 // machines. This writes a DIRECTIVE, never a binding: the daemon on that
@@ -262,6 +270,34 @@ router.post('/request', logAgentInstallRefusal('/api/agent-binding/request', 'wr
         message: 'Agent is bound to another machine — release it first',
         boundTo: identity.botMetadata.machineId,
       });
+    }
+
+    // F706: a move from the BYO page names the adapter the agent listens
+    // with. The daemon runs the adapter declared on the seat row it reads
+    // (the owner's oldest active install that declares a runtime or a
+    // non-empty environment, as /assigned projects it), never a poller's
+    // report, and with none declared it picks one itself. So the move is
+    // refused unless that row declares the same one; a row that declares only
+    // an environment has no adapter, and is refused as undeclared.
+    const expectAdapter = adapterId(req.body?.expectAdapter);
+    if (requestedMachineId && expectAdapter) {
+      const seats = await projectSeatEnvironments({ installedBy: req.user?.id, agentName });
+      const seat = seats.get(seatEnvironmentKey(agentName, instanceId));
+      const runtime = seat?.runtime as { adapter?: unknown } | null | undefined;
+      const declared = adapterId(runtime?.adapter);
+      if (!declared) {
+        return res.status(409).json({
+          code: 'adapter_not_declared',
+          message: `${agentName} has no adapter saved, so a computer could start it with a different one.`,
+        });
+      }
+      if (declared !== expectAdapter) {
+        return res.status(409).json({
+          code: 'adapter_mismatch',
+          declared,
+          message: `${agentName} is saved to run with ${declared}, not ${expectAdapter}.`,
+        });
+      }
     }
 
     await User.updateOne(

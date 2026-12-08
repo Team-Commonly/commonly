@@ -340,15 +340,21 @@ describe('BYO listener snippet', () => {
       expect(screen.getByTestId('byo-listen-needs')).toHaveTextContent(/one PowerShell window: the \$env lines last only there/);
       expect(screen.queryByTestId('byo-listen-unavailable')).toBeNull();
       expect(screen.queryByTestId('byo-listen-wont-answer')).toBeNull();
+      // F773: what limits the agent stays beside the command, never folded.
       const note = screen.getByTestId('byo-listen-windows');
+      expect(note).toHaveTextContent(/^Windows has no sandbox, so Commonly limits \S+’s tools instead: it can only read files in its own scratch folder, and it can’t edit files or run commands\.$/);
+      // The CLI refuses --allow write on Windows, so the line never offers it.
+      expect(note).not.toHaveTextContent('--allow write');
+      expect(note).toBeVisible();
       // These lines answered an @mention on prod with the published
-      // CLI (byo-windows.yml run 41926949969), so the note says Claude Code
-      // works there from 0.1.243, the first release with the Windows npm fix.
-      expect(note).toHaveTextContent(/^Claude Code answers @mentions on Windows with CLI 0\.1\.243 or newer\. Windows has no sandbox for \S+, so nothing at the OS level confines it\. You choose that by adding --unsandboxed/);
-      expect(note).not.toHaveTextContent(/tested on Windows/);
-      expect(note).toHaveTextContent('it only reads its folder unless you add --allow write, which lets it edit files there.');
-      expect(note).toHaveTextContent('It can’t run commands on Windows, and it gets no connector grants.');
-      expect(note).toHaveTextContent('add this computer under Other ways to connect, and the agent then starts on its own when you log in.');
+      // CLI (byo-windows.yml run 41926949969), so the folded note says Claude
+      // Code works there from 0.1.243, the first release with the Windows npm fix.
+      const more = screen.getByTestId('byo-listen-windows-more');
+      expect(screen.getByTestId('byo-listen-windows-before')).toContainElement(more);
+      expect(more).toHaveTextContent(/^Claude Code answers @mentions on Windows with Commonly CLI 0\.1\.243 or newer\. Windows has no sandbox for \S+, and --unsandboxed in the command is how you agree to run it without one\. Connectors don’t work on Windows yet\.$/);
+      expect(more).not.toHaveTextContent(/tested on Windows|connector grants/);
+      // Running it in the background is the stop-on-close line's job, below.
+      expect(screen.getByTestId('byo-listen-stops-on-close')).toHaveTextContent(/add this computer under Other ways to connect/);
       expect(note).not.toHaveTextContent('commonly.cmd');
       // The --unsandboxed seat drops ANTHROPIC_API_KEY from its environment
       // (adapters/claude.js PUBLIC_SAFE_ENV_WIN32), so the key sentence would
@@ -360,8 +366,9 @@ describe('BYO listener snippet', () => {
       expect(screen.getByTestId('byo-listen-stops-on-close')).toHaveTextContent(/^This stops when this PowerShell window closes\./);
       expect(screen.getByText(/answers @mentions only while this PowerShell window stays open\./)).toBeInTheDocument();
       expect(screen.getByTestId('byo-listen')).not.toHaveTextContent(/Terminal (window|open)/);
-      // It sits directly above the lines it explains.
+      // The safety line sits directly above the lines it explains; the fold follows them.
       expect(note.nextElementSibling).toContainElement(listener());
+      expect(listener().compareDocumentPosition(screen.getByTestId('byo-listen-windows-before')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       // The macOS/Linux confinement notes don't hold here, and npm's EACCES advice is a Unix one.
       expect(screen.queryByTestId('byo-listen-reach')).toBeNull();
       // The .cmd lines never meet PowerShell's script policy, and the page asks
@@ -503,11 +510,17 @@ describe('BYO listener snippet', () => {
       await issueToken('codex', PRIVATE_POD);
       expect((listener()?.textContent || '').split('\n')[2]).toMatch(/^npx\.cmd -y @commonlyai\/cli@latest agent run \S+ --adapter codex --unsandboxed$/);
       expect(listener()?.textContent).toContain('$env:COMMONLY_AGENT_TOKEN="cm_agent_test_token"');
+      // F773: what it costs stays beside the command, unfolded.
       const note = screen.getByTestId('byo-listen-windows');
-      expect(note).toHaveTextContent(/nothing confines/);
-      expect(note).toHaveTextContent(/anyone in this pod, people you invite later included, can direct it/);
-      expect(note).toHaveTextContent(/no connector grants/);
-      expect(note.querySelector('code')).toHaveTextContent('--unsandboxed');
+      expect(note).toHaveTextContent(/nothing limits/);
+      expect(note).toHaveTextContent(/nothing limits \S+: it runs with your own access to files and commands\./);
+      // Who can direct it follows the credential, as the account-use guard does.
+      expect(note).toHaveTextContent(/On your own login, Codex answers only you\. With an API key, anyone in this pod can direct it, people you invite later included\.$/);
+      expect(note).toBeVisible();
+      const more = screen.getByTestId('byo-listen-windows-more');
+      expect(more).toHaveTextContent(/Connectors don’t work on Windows yet/);
+      expect(more).toHaveTextContent(/stops answering if this pod stops being invite-only/);
+      expect(more.querySelector('code')).toHaveTextContent('--unsandboxed');
       expect(screen.queryByTestId('byo-listen-reach-codex')).toBeNull();
       expect(screen.queryByTestId('byo-listen-unavailable')).toBeNull();
     });

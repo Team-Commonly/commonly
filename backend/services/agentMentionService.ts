@@ -137,6 +137,10 @@ interface EnqueueResult {
   // ADR-018 D8 wake-on-message targets — additive so existing callers that
   // destructure only the mention fields keep working unchanged.
   woken: string[];
+  // F757: handles that reached no agent because the identity labels couldn't
+  // be read, less any that name a person (a person still gets the mention).
+  // The sender is told (messageAgentDeliveryService).
+  undelivered?: string[];
 }
 
 interface EnqueueDmResult {
@@ -1894,6 +1898,29 @@ const resolveHumanMentionUserIds = async (
 };
 
 /**
+ * F757: which of these handles name a person in this pod, lowercased. A person
+ * outside it doesn't get the message either. Null when the read fails, or when
+ * the pod's members couldn't be read, so a caller can't mistake a member's
+ * handle for one that reached nobody.
+ */
+const personHandles = async (handles: string[], podMemberIds: Set<string>): Promise<Set<string> | null> => {
+  if (handles.length === 0) return new Set<string>();
+  if (podMemberIds.size === 0) return null;
+  try {
+    const rows = await User.find({
+      isBot: false,
+      $or: handles.map((username) => ({ username: handleMatcher(username) })),
+    }).select('_id username').lean() as Array<{ _id?: unknown; username?: string }>;
+    return new Set(rows
+      .filter((row) => podMemberIds.has(String(row._id || '')))
+      .map((row) => String(row.username || '').toLowerCase()));
+  } catch (err) {
+    console.warn('[mention-map] person handle read failed:', (err as Error).message);
+    return null;
+  }
+};
+
+/**
  * Persist the follow implied by explicit mention targets in a thread.
  *
  * Agent ids enter this list only after their event has been enqueued; human
@@ -3107,8 +3134,20 @@ const enqueueMentions = async ({
     });
   }
 
+  // F757: the sender hears about a handle that reached nobody: no member of
+  // the pod has that name, and no agent took a turn on this message by any
+  // path (a mention, the reply edge, a wake-on-message opt-in). With the labels
+  // unread, a handle can't be tied to an agent, so any agent's turn might be
+  // the one it named, and a resend would be that agent's second. If the person
+  // read fails, nobody is told: the warn line above still names every handle.
+  let undelivered: string[] = [];
+  if (labelsUnreadHandles.length && !enqueued.length && !implicit.length && !woken.length) {
+    const people = await personHandles(labelsUnreadHandles, podMemberIds);
+    undelivered = people ? labelsUnreadHandles.filter((handle) => !people.has(handle.toLowerCase())) : [];
+  }
+
   return {
-    enqueued, implicit, skipped, woken,
+    enqueued, implicit, skipped, woken, ...(undelivered.length ? { undelivered } : {}),
   };
 };
 

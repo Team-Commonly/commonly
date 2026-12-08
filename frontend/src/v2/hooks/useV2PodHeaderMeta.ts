@@ -47,7 +47,8 @@ export const useV2PodHeaderMeta = (podId: string | null | undefined): V2PodHeade
   const loadBoardOpen = useCallback((id: string) => {
     boardReadRef.current += 1;
     const read = boardReadRef.current;
-    api.get<{ tasks?: TaskRow[] }>(`/api/v1/tasks/${encodeURIComponent(id)}`)
+    // The open count and the starter steps need two columns, never the rows' history (F762).
+    api.get<{ tasks?: TaskRow[] }>(`/api/v1/tasks/${encodeURIComponent(id)}?fields=status,sourceRef`)
       .then((data) => {
         if (boardReadRef.current !== read) return;
         const tasks = Array.isArray(data?.tasks) ? data.tasks : [];

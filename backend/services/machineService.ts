@@ -51,23 +51,28 @@ interface MachineView {
 // bigger fleet — drop the tail rather than storing unbounded caller input.
 const MAX_REPORTED_AGENT_STATES = 100;
 const AGENT_RUN_STATES = new Set(['running', 'stopped', 'crashed']);
+// F706: a harness id as the CLI names its adapters. Anything else is stored as
+// null, so no free text from the daemon reaches the page.
+const SEAT_ADAPTER = /^[a-z][a-z0-9-]{0,31}$/;
 
 export function normalizeAgentStates(raw: unknown): IMachineAgentState[] | null {
   if (raw === undefined || raw === null) return null;
   if (!Array.isArray(raw)) return [];
   return raw
     .slice(0, MAX_REPORTED_AGENT_STATES)
-    .map((entry) => {
+    .map((entry): IMachineAgentState | null => {
       const e = (entry || {}) as Record<string, unknown>;
       const agentName = String(e.agentName || '').trim().toLowerCase();
       const state = String(e.state || '');
       if (!agentName || !AGENT_RUN_STATES.has(state)) return null;
       const restarts = Number(e.restarts);
+      const adapter = typeof e.adapter === 'string' && SEAT_ADAPTER.test(e.adapter) ? e.adapter : null;
       return {
         agentName,
         instanceId: String(e.instanceId || '').trim().toLowerCase() || 'default',
         state: state as IMachineAgentState['state'],
         restarts: Number.isFinite(restarts) && restarts > 0 ? Math.floor(restarts) : 0,
+        adapter,
       };
     })
     .filter((entry): entry is IMachineAgentState => entry !== null);
@@ -208,6 +213,7 @@ const serializeMachine = (machine: IMachine | LeanMachine, now = new Date()): Ma
       instanceId: s.instanceId,
       state: s.state,
       restarts: s.restarts,
+      adapter: s.adapter ?? null,
     })),
   };
 };
