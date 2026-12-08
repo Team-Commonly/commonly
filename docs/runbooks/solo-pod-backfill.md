@@ -84,6 +84,12 @@ readable by its owner alone and writable. It can't tell whether the directory
 will outlive the container; the check in step 0 can. Every apply uses the
 plan from step 1; never a new dry run's.
 
+**One apply at a time.** Each `--apply` holds a Postgres advisory lock for the
+whole run, and a second one, from this runner or any other, refuses before it
+copies or deletes anything ("another --apply is running"). Wait for the first
+to end. The lock goes with the run's database session, so a runner that dies
+lets go of it.
+
 Each pod goes through F718's delete, which checks a pod twice, at least 15
 minutes apart (`soloPodSettle`), with the pod closed to writes in between. A
 message someone sent as they left gets those 15 minutes to land, and the
@@ -161,8 +167,12 @@ still has. The same row can be in more than one file, in different states: a
 file from a run whose delete didn't go through holds the row as it was then,
 and a later run copies it again as it is when it's deleted. Rebuilding means:
 
-1. Read every file for the pod, oldest first by the time in its first line,
-   and within a file in line order.
+1. Read every file for the pod, oldest first: by `runStartedAt` in its first
+   line, then by `takenAt`, and within a file in line order. `runStartedAt` is
+   when the run took the apply lock, on the database's clock. Runs never
+   overlap, so a later run's time is after everything an earlier run copied,
+   whatever the clock of the runner. `takenAt` orders a run's own files, on
+   that runner's clock.
 2. Keep the last copy of each row (by part and id). A delete removes only rows
    it has just copied, so a row that's gone was removed as its last copy shows
    it; an earlier copy is an older state.
@@ -171,8 +181,13 @@ and a later run copies it again as it is when it's deleted. Rebuilding means:
 Inserting in file order instead would restore the older state first, then
 skip the deleted one because its id is already there.
 
-**The file.** Its first line names the pod, the person, the plan and when the
-copy began. Each line after it is one batch, `{"part": ..., "rows": [...]}`.
+A file with no `runStartedAt` comes from a version of this script without
+the lock, when two applies could overlap, so its order against other files is
+ambiguous. When such files hold different states of one row, keep every state
+aside and settle that row by hand instead of picking one.
+
+**The file.** Its first line names the pod, the person, the plan, when its
+run took the apply lock (`runStartedAt`) and when the copy began (`takenAt`). Each line after it is one batch, `{"part": ..., "rows": [...]}`.
 `part` is the Mongo model (`Pod`, `Message`, `Post`, …) or the Postgres table
 (`pods`, `messages`, `message_reactions`, …) the rows came from. Lines are
 MongoDB extended JSON (relaxed), so ids, dates and binary data keep their

@@ -97,7 +97,10 @@ const settleStart = (at: Date, closing?: Date): number => (
  * the fence lets the flag go. Both ends count from when the close took effect,
  * so the window is never empty, however far apart the two stamps are. The
  * delete itself checks the flag on the database's clock (deleteSoloPod), so a
- * window the app's clock places late is refused there, never honoured.
+ * window the app's clock places late is refused there, never honoured. With
+ * the database's clock more than the margin (5 minutes) ahead of the app's, a
+ * pass late in the window can reuse a close that check then refuses: the pod
+ * opens again undeleted and counts as failed, and a later pass closes it anew.
  */
 export const soloCloseWindow = (at: Date, closing?: Date): { from: Date; until: Date } => ({
   from: new Date(settleStart(at, closing) + soloPodSettle.ms),

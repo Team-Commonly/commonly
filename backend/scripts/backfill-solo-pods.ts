@@ -238,7 +238,9 @@ const BUFFERED_LINE_FIELDS = ['messageId', 'authorId', 'authorName', 'content', 
 // can fetch the file until it lapses. The copy keeps where each file is and
 // drops the query, fragment and any credentials in the address, so the backup
 // holds the reference and no grant (Discord signs a bare link again on
-// request). Something that doesn't read as a link isn't copied.
+// request). Something that doesn't read as a link isn't copied. A grant in
+// the path (a token as a path segment) would survive this: no integration
+// buffers such links today, and one that does must strip its own here.
 const withoutGrant = (link: unknown): string | null => {
   if (typeof link !== 'string') return null;
   try {
@@ -309,6 +311,7 @@ export type PodBackup = {
  */
 export const podBackup = (
   planned: PlannedPod, backupDir: string, planCreatedAt: string, now: Date = new Date(),
+  runStartedAt: string | null = null,
 ): PodBackup => {
   // The id comes from the plan file and names the backup file, so it is
   // checked here, before anything is opened.
@@ -333,6 +336,10 @@ export const podBackup = (
         podId: String(planned.podId),
         personId: String(planned.personId),
         planCreatedAt,
+        // When this run took the apply lock, on the database's clock: runs
+        // never overlap, so this orders the files of different runs, whatever
+        // the clock of the machine each ran on.
+        runStartedAt,
         takenAt: now.toISOString(),
       });
       const opened = fs.openSync(file, 'ax', OWNER_ONLY);
@@ -453,7 +460,9 @@ const OUTCOME_LINE = {
  * 'waiting' until a run after its wait (soloPodSettle) checks it again. Each
  * row the delete removes is written to the pod's backup file first (podBackup).
  */
-export const applyPlan = async (plan: BackfillPlan, backupDir: string): Promise<ApplyReport> => {
+export const applyPlan = async (
+  plan: BackfillPlan, backupDir: string, runStartedAt: string | null = null,
+): Promise<ApplyReport> => {
   const Pod = requireModel('Pod');
   const report: ApplyReport = {
     planned: plan.planned.length, deleted: 0, kept: 0, waiting: 0, alreadyGone: 0, failed: 0, backups: 0,
@@ -464,7 +473,7 @@ export const applyPlan = async (plan: BackfillPlan, backupDir: string): Promise<
     try {
       // eslint-disable-next-line no-await-in-loop
       const existed = Boolean(await Pod.exists({ _id: podId }));
-      backup = podBackup({ podId, personId }, backupDir, plan.createdAt);
+      backup = podBackup({ podId, personId }, backupDir, plan.createdAt, new Date(), runStartedAt);
       // eslint-disable-next-line no-await-in-loop
       const result = await deleteSoloPod(podId, personId, { copy: backup.copy });
       // A pod already gone still has its leftovers swept; it's counted apart.
@@ -527,6 +536,39 @@ export const applyPlan = async (plan: BackfillPlan, backupDir: string): Promise<
 
 export type RunOptions = { apply: boolean; outPath?: string; planPath?: string; backupDir?: string };
 
+/**
+ * One --apply at a time, from any runner: a Postgres session lock held for
+ * the whole run. Two applies at once could each copy a revision of the same
+ * row, and no file would say which came last; one at a time, each file's
+ * header orders it (runStartedAt).
+ */
+export const APPLY_LOCK_KEYS = [313, 719];
+
+/** Runs `run` holding the apply lock, with the database's time once it is held; refuses if another apply holds it. */
+const withApplyLock = async <T>(run: (startedAt: string) => Promise<T>): Promise<T> => {
+  const client = await requirePgPool().connect();
+  let locked = false;
+  try {
+    const lock = await client.query('SELECT pg_try_advisory_lock($1::integer, $2::integer) AS acquired', APPLY_LOCK_KEYS);
+    locked = lock.rows[0]?.acquired === true;
+    if (!locked) {
+      throw new Error('refusing to apply: another --apply is running. Wait for it to end, then run this again');
+    }
+    // Read after the lock is held, so it is later than everything the run
+    // before this one copied.
+    const clock = await client.query('SELECT clock_timestamp() AS at');
+    return await run(new Date(clock.rows[0].at).toISOString());
+  } finally {
+    try {
+      if (locked) await client.query('SELECT pg_advisory_unlock($1::integer, $2::integer)', APPLY_LOCK_KEYS);
+      client.release();
+    } catch {
+      // A session that couldn't unlock may still hold the lock: drop it.
+      client.release(true);
+    }
+  }
+};
+
 /** Everything main does once connected; throws on a refusal or a failed delete. */
 export const runBackfill = async (options: RunOptions): Promise<BackfillPlan | ApplyReport> => {
   const { apply, outPath, planPath, backupDir } = options;
@@ -538,10 +580,12 @@ export const runBackfill = async (options: RunOptions): Promise<BackfillPlan | A
     const plan = readJson(planPath) as BackfillPlan;
     const refusal = applyRefusal(plan, backupDir);
     if (refusal) throw new Error(`refusing to apply: ${refusal}`);
-    const report = await applyPlan(plan, backupDir as string);
-    console.log(`[backfill-solo-pods] ${JSON.stringify(report)}`);
-    if (report.failed) throw new Error(`${report.failed} pod(s) failed; re-run the same plan to retry them`);
-    return report;
+    return withApplyLock(async (runStartedAt) => {
+      const report = await applyPlan(plan, backupDir as string, runStartedAt);
+      console.log(`[backfill-solo-pods] ${JSON.stringify(report)}`);
+      if (report.failed) throw new Error(`${report.failed} pod(s) failed; re-run the same plan to retry them`);
+      return report;
+    });
   }
   const plan = await planBackfill();
   console.log(summarize(plan));

@@ -23,14 +23,30 @@ let mockPg;
 // parses them its own way; and it silently matches nothing on `= ANY($1::int[])`
 // with an array (the harness's message ids are text, too), so the pass's id
 // lists are spelled out as an IN list.
+// pg-mem has no advisory locks or clock_timestamp(): the wrapper keeps the
+// locks itself, one holder per key, as Postgres does per session.
+const mockAdvisoryLocks = new Map();
 jest.mock('../../config/db-pg', () => ({
   pool: {
     query: (...args) => mockPg.query(...args),
     connect: async () => {
       const client = await mockPg.connect();
       if (process.env.INTEGRATION_TEST === 'true') return client;
+      const session = {};
       return {
         query: (config, ...rest) => {
+          if (typeof config === 'string' && /pg_try_advisory_lock|pg_advisory_unlock/.test(config)) {
+            const key = rest[0].join(',');
+            if (config.includes('pg_try_advisory_lock')) {
+              const free = !mockAdvisoryLocks.has(key) || mockAdvisoryLocks.get(key) === session;
+              if (free) mockAdvisoryLocks.set(key, session);
+              return Promise.resolve({ rows: [{ acquired: free }] });
+            }
+            const held = mockAdvisoryLocks.get(key) === session;
+            if (held) mockAdvisoryLocks.delete(key);
+            return Promise.resolve({ rows: [{ pg_advisory_unlock: held }] });
+          }
+          if (config === 'SELECT clock_timestamp() AS at') return Promise.resolve({ rows: [{ at: new Date() }] });
           if (typeof config === 'string') return client.query(config, ...rest);
           const anyList = /= ANY\(\$1::int\[\]\)/;
           const [list] = config.values || [];
@@ -570,6 +586,56 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       }
       expect(await exists(workspace)).toBe(true);
       expect(fs.readdirSync(backupDir)).toEqual([]);
+    });
+
+    test('a second --apply while one runs is refused before it copies or deletes anything', async () => {
+      const { planPath, backupDir, workspace } = await ready();
+      const { APPLY_LOCK_KEYS } = require('../../scripts/backfill-solo-pods');
+      // Another apply holds the lock, from its own session.
+      const other = await dbPg.pool.connect();
+      try {
+        const held = await other.query('SELECT pg_try_advisory_lock($1::integer, $2::integer) AS acquired', APPLY_LOCK_KEYS);
+        expect(held.rows[0].acquired).toBe(true);
+        await expect(runBackfill({ apply: true, planPath, backupDir })).rejects.toThrow(/another --apply is running/);
+        expect(await exists(workspace)).toBe(true);
+        expect(fs.readdirSync(backupDir)).toEqual([]);
+      } finally {
+        await other.query('SELECT pg_advisory_unlock($1::integer, $2::integer)', APPLY_LOCK_KEYS);
+        other.release();
+      }
+      // Once it has ended, this apply runs, and lets go of the lock after,
+      // even when a pod fails: the next one can take it.
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+      expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ deleted: 1 });
+      const after = await dbPg.pool.connect();
+      try {
+        const free = await after.query('SELECT pg_try_advisory_lock($1::integer, $2::integer) AS acquired', APPLY_LOCK_KEYS);
+        expect(free.rows[0].acquired).toBe(true);
+        await after.query('SELECT pg_advisory_unlock($1::integer, $2::integer)', APPLY_LOCK_KEYS);
+      } finally {
+        after.release();
+      }
+    });
+
+    test('each backup names when its run took the lock, on the database\'s clock, and a later run\'s is later', async () => {
+      const { planPath, backupDir, workspace } = await ready();
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+      await runBackfill({ apply: true, planPath, backupDir });
+      expect(await exists(workspace)).toBe(false);
+      const [first] = copiesIn(backupDir);
+      expect(Number.isNaN(Date.parse(first.body.header.runStartedAt))).toBe(false);
+      // A second deleted person's pod, in a plan of its own, applied after.
+      const bo = await person();
+      const second = await pod(bo, [bo, await agent()]);
+      await say(second, bo);
+      await deletedEarlier(bo);
+      const planPath2 = path.join(dir, 'plan-2.json');
+      fs.writeFileSync(planPath2, JSON.stringify(await planBackfill()), { mode: 0o600 });
+      await runBackfill({ apply: true, planPath: planPath2, backupDir });
+      expect(await exists(second)).toBe(false);
+      const later = copiesIn(backupDir).find(({ body }) => body.header.podId === String(second._id));
+      expect(Date.parse(later.body.header.runStartedAt)).toBeGreaterThan(Date.parse(first.body.header.runStartedAt));
+      expect(Date.parse(later.body.header.runStartedAt)).toBeGreaterThan(Date.parse(first.body.header.takenAt));
     });
 
     test('deletes each planned pod from both stores, copying its rows first, without any credential', async () => {

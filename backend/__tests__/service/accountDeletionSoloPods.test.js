@@ -801,6 +801,28 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
     // minutes: every 26 with 2,600. A close not finished within half its
     // lifetime starts over, so one left to the rotation could start over on
     // every visit. A receipt whose wait is over goes ahead of the rotation.
+    test('a waiting pod is visited again when its wait ends, counted from the later of its two stamps', async () => {
+      const human = await person();
+      const scout = await agent();
+      const workspace = await pod(human, [human, scout]);
+      await adminDelete(human);
+      await sweepAccountDeletions();
+      const closed = (await Pod.findById(workspace._id).lean()).soloCheck;
+      // The database stamped the close three minutes after the app marked it.
+      const at = new Date(closed.at.getTime() - 2 * 60 * 1000);
+      const closing = new Date(closed.at.getTime() + 3 * 60 * 1000);
+      await Pod.updateOne({ _id: workspace._id }, { $set: { 'soloCheck.at': at, 'soloCheck.closing': closing } },
+        { timestamps: false });
+      await AccountDeletion.updateOne({ _id: human._id }, { $set: { soloPodsCheckAt: new Date(Date.now() - 1000) } });
+
+      await sweepAccountDeletions();
+
+      // The same close waits on, and the next visit is when its wait ends.
+      expect((await Pod.findById(workspace._id).lean()).soloCheck.closingToken).toBe(closed.closingToken);
+      const { soloPodsCheckAt } = await AccountDeletion.findById(human._id).lean();
+      expect(soloPodsCheckAt.getTime()).toBe(closing.getTime() + SETTLE);
+    });
+
     test('a receipt whose wait is over goes ahead of the sweep\'s rotation, and its pod is deleted', async () => {
       const human = await person();
       const scout = await agent();
@@ -810,7 +832,7 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       const closed = (await Pod.findById(workspace._id).lean()).soloCheck;
       expect(closed.closing).toBeInstanceOf(Date);
       const { soloPodsCheckAt } = await AccountDeletion.findById(human._id).lean();
-      expect(soloPodsCheckAt.getTime()).toBe(closed.at.getTime() + SETTLE);
+      expect(soloPodsCheckAt.getTime()).toBe(Math.max(closed.at.getTime(), closed.closing.getTime()) + SETTLE);
       // A full batch the rotation reaches first.
       await AccountDeletion.insertMany(Array.from({ length: 100 }, (_, i) => ({
         _id: new mongoose.Types.ObjectId(), lastSweptAt: new Date(Date.now() - 60 * 60 * 1000 + i),
