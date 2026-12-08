@@ -795,6 +795,66 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       expect(second.body.rows.messages).toBeUndefined();
     });
 
+    test('a failed batch that can\'t be cut either stops the file there: the parts after it keep their rows, and the file still reads', async () => {
+      const { planPath, backupDir, workspace, ada } = await ready();
+      const thread = await Post.create({ userId: ada._id, content: 'a post', podId: workspace._id });
+      // A leftover part, which the delete reaches after the posts.
+      await Announcement.collection.insertOne({ podId: workspace._id, createdBy: ada._id, title: 'Mine' });
+      failingBatch('Post');
+      jest.spyOn(fs, 'ftruncateSync').mockImplementation(() => {
+        throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
+      });
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      await expect(runBackfill({ apply: true, planPath, backupDir })).rejects.toThrow(/1 pod\(s\) failed/);
+
+      expect(log.mock.calls.flat().join('\n')).toContain('a failed batch was not cut from its backup file: EIO');
+      expect(await Post.countDocuments({ _id: thread._id })).toBe(1);
+      expect(await Announcement.countDocuments({ podId: workspace._id })).toBe(1);
+      const [first] = copiesIn(backupDir);
+      expect(first.body.incomplete).toBe(true);
+      expect(first.body.rows.Pod).toHaveLength(1);
+      expect(first.body.rows.Post).toBeUndefined();
+      expect(first.body.rows.Announcement).toBeUndefined();
+      jest.restoreAllMocks();
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      expect(await runBackfill({ apply: true, planPath, backupDir }))
+        .toMatchObject({ alreadyGone: 1, failed: 0, backups: 1 });
+
+      const second = copiesIn(backupDir).find((copy) => copy.name !== first.name);
+      expect(second.body.rows.Post.map((row) => row.content)).toEqual(['a post']);
+      expect(second.body.rows.Announcement.map((row) => row.title)).toEqual(['Mine']);
+      expect(await Announcement.countDocuments({ podId: workspace._id })).toBe(0);
+    });
+
+    test('a first batch whose write and close both fail leaves no file, and the write\'s error is the one reported', async () => {
+      const { planPath, backupDir, workspace } = await ready();
+      const realOpen = fs.openSync;
+      const realClose = fs.closeSync;
+      const backupFds = new Set();
+      jest.spyOn(fs, 'openSync').mockImplementation((file, ...rest) => {
+        const fd = realOpen(file, ...rest);
+        if (String(file).startsWith(`${backupDir}/`)) backupFds.add(fd);
+        return fd;
+      });
+      jest.spyOn(fs, 'writeSync').mockImplementation((fd) => {
+        if (backupFds.has(fd)) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+        throw new Error('no other write expected');
+      });
+      jest.spyOn(fs, 'closeSync').mockImplementation((fd) => {
+        realClose(fd);
+        if (backupFds.has(fd)) throw Object.assign(new Error('EIO: close failed'), { code: 'EIO' });
+      });
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      await expect(runBackfill({ apply: true, planPath, backupDir })).rejects.toThrow(/1 pod\(s\) failed/);
+
+      expect(log.mock.calls.flat().join('\n')).toContain(`${workspace._id} failed: ENOSPC`);
+      expect(fs.readdirSync(backupDir)).toEqual([]);
+      expect(await exists(workspace)).toBe(true);
+    });
+
     // pg-mem doesn't roll a transaction back, so only real Postgres shows this.
     (process.env.INTEGRATION_TEST === 'true' ? test : test.skip)(
       'a Postgres batch the disk can\'t take rolls its pass back, so the messages stay and the next run copies them',

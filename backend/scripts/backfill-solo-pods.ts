@@ -265,7 +265,10 @@ export type PodBackup = {
  * ids, dates and binary data keep their types. A batch is on disk before its
  * call returns. One whose write fails is cut from the file again and fails
  * the call, so the delete keeps its rows; when it is the first, no file is
- * left at all.
+ * left at all. If the cut fails too, the file is left as it is and every later
+ * call throws without writing: the delete goes on to a pod's other parts
+ * after one fails, and a line appended after torn bytes would make the file
+ * unreadable. Their rows stay, and the retry copies them to a new file.
  */
 export const podBackup = (
   planned: PlannedPod, backupDir: string, planCreatedAt: string, now: Date = new Date(),
@@ -277,7 +280,9 @@ export const podBackup = (
   const file = `${backupDir}/${planned.podId}-${now.getTime()}-${crypto.randomBytes(4).toString('hex')}.jsonl`;
   let fd: number | null = null;
   let size = 0;
+  let torn = false;
   const copy: PodRowCopy = async (part, rows) => {
+    if (torn) throw new Error('the backup file holds a failed batch that could not be cut, so nothing more is copied');
     const dropped = WITHHELD[part] || [];
     rows.forEach((row) => dropped.forEach((field) => { delete row[field]; }));
     const batch = asLine({ part, rows });
@@ -300,9 +305,18 @@ export const podBackup = (
           fs.closeSync(dir);
         }
       } catch (error) {
-        // Nothing went on this file's account, so none of it is kept.
-        fs.closeSync(opened);
-        fs.rmSync(file, { force: true });
+        // Nothing went on this file's account, so none of it is kept. The
+        // write's error is the one that goes up.
+        try {
+          fs.closeSync(opened);
+        } catch (closeError) {
+          console.log(`[backfill-solo-pods] a failed backup file was not closed: ${(closeError as Error).message}`);
+        }
+        try {
+          fs.rmSync(file, { force: true });
+        } catch (rmError) {
+          console.log(`[backfill-solo-pods] a failed backup file was not removed: ${(rmError as Error).message}`);
+        }
         throw error;
       }
       fd = opened;
@@ -313,12 +327,14 @@ export const podBackup = (
       appendDurably(fd, batch, size);
     } catch (error) {
       // Only this batch is cut: the batches before it may already be gone
-      // from the database. If the cut fails too, readBackup drops a last line
-      // that doesn't parse, and one that does names rows still stored.
+      // from the database. If the cut fails too, its bytes stay as the file's
+      // last line, which readBackup flags and drops, and nothing more is
+      // written to this file.
       try {
         fs.ftruncateSync(fd, size);
         fs.fsyncSync(fd);
       } catch (cutError) {
+        torn = true;
         console.log(`[backfill-solo-pods] a failed batch was not cut from its backup file: ${(cutError as Error).message}`);
       }
       throw error;

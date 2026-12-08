@@ -120,9 +120,13 @@ where it was:
 - **The first batch** is the pod record. Nothing went and no file is left. The
   pod opens to writes again at once, and the next run closes it and waits
   again before deleting.
-- **A later Mongo batch.** The pod record and the batches before it are gone,
-  and they're in the file. The retry finds the record gone, counts the pod
-  `alreadyGone`, and copies what's left to a new file before sweeping it.
+- **A later Mongo batch.** The pod record is gone. The delete goes on to the
+  pod's other parts after one fails, so every batch that was copied, before
+  the failed one or after it, is gone and in the file. If the failed batch
+  can't be cut from the file either, the run writes nothing more to it, and
+  the parts after it keep their rows. The retry finds the record gone, counts
+  the pod `alreadyGone`, and copies what's left to a new file before sweeping
+  it.
 - **A Postgres batch.** A Postgres pass is one transaction, so the failed batch
   rolls the whole pass back. The pass's earlier batches are in the file and
   back in Postgres too.
