@@ -1989,6 +1989,13 @@ describe('performRun', () => {
       );
     });
 
+    test('F731: the prompt says a plan for this work cites the comment as its source', async () => {
+      const { spawn } = await runComment([commentEvent()]);
+      expect(spawn.mock.calls[0][0]).toContain(
+        'If you send a plan for this work, cite this comment as asked.sourceMessageId "comment-1".',
+      );
+    });
+
     test('a person is not offered NO_REPLY as a way out', async () => {
       const { spawn } = await runComment([commentEvent()]);
       const prompt = spawn.mock.calls[0][0];

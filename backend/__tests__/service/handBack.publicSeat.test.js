@@ -30,6 +30,7 @@ jest.mock('../../config/socket', () => ({ getIO: () => null }));
 
 const fs = require('fs');
 const path = require('path');
+const mongoose = require('mongoose');
 const express = require('express');
 const request = require('supertest');
 const jwt = require('jsonwebtoken');
@@ -145,6 +146,25 @@ describe("a public seat's hand-back reaches a reviewer who isn't the owner (F731
     expect(row.turnEventIds).toEqual([minted.eventId]);
     return minted.token;
   };
+  /** A stranger's turn woken by `event` alone, minted as a public seat's child. */
+  const turnFor = async (event) => {
+    const minted = await request(app).post('/api/agents/runtime/spawn-credentials')
+      .set('Authorization', `Bearer ${SEAT_TOKEN}`)
+      .send({ spawnId: `claude:${event._id}`, publicSeat: true, eventIds: [String(event._id)] });
+    expect(minted.status).toBe(201);
+    expect(minted.body).toMatchObject({ ownerWoken: false, turnBound: true });
+    return minted.body.token;
+  };
+  /** The decision.ruled event `card`'s ruling queued for claude, as delivered to its seat. */
+  const delivered = async (card) => {
+    const ruled = await AgentEvent.findOneAndUpdate(
+      { agentName: 'claude', type: 'decision.ruled', 'payload.decisionId': String(card) },
+      { $set: { status: 'delivered' } },
+      { new: true },
+    );
+    expect(ruled).toBeTruthy();
+    return ruled;
+  };
   const sendPlan = (token, messageId, reviewer) => request(app).post(`/api/agents/runtime/pods/${pod._id}/hand-backs`)
     .set('Authorization', `Bearer ${token}`)
     .send({
@@ -228,6 +248,9 @@ describe("a public seat's hand-back reaches a reviewer who isn't the owner (F731
     const sent = await sendPlan(minted.body.token, '9108', bob);
     expect(sent.status).toBe(400);
     expect(sent.body.code).toBe('source_not_in_turn');
+    expect(await DecisionRequest.countDocuments()).toBe(0);
+    expect((await pool.query('SELECT id FROM hand_backs')).rows).toEqual([]);
+    expect(AgentMessageService.postMessage).not.toHaveBeenCalled();
   });
 
   test('a turn its owner woke may still send a plan with no source, as the owner asking', async () => {
@@ -241,6 +264,111 @@ describe("a public seat's hand-back reaches a reviewer who isn't the owner (F731
     expect(sent.status).toBe(201);
     expect(await repo.findById(sent.body.handBack.id)).toMatchObject({
       reviewerUserId: String(bob._id), asked: { requesterUserId: String(alice._id), provenance: 'owner' },
+    });
+  });
+
+  // CodeRabbit on #4482: a post comment wakes the agent with the comment's id
+  // and no message id, so a stranger's comment turn could cite nothing.
+  test("a stranger's comment turn cites the comment, which names the commenter as who asked", async () => {
+    const commentId = new mongoose.Types.ObjectId();
+    // As postController enqueues it: the comment's id an ObjectId, its author the userId.
+    const event = await AgentEvent.create({
+      agentName: 'claude', instanceId: 'default', podId: pod._id, type: 'thread.mention', status: 'delivered',
+      payload: {
+        userId: String(carol._id), username: carol.username, content: '@claude fix the login flake',
+        messageType: 'thread', source: 'thread',
+        thread: { postId: new mongoose.Types.ObjectId(), commentId, commentText: '@claude fix the login flake' },
+      },
+    });
+    const token = await turnFor(event);
+    const asAsker = await sendPlan(token, String(commentId), carol);
+    expect(asAsker.body).toMatchObject({ code: 'reviewer_ineligible', reason: 'is_requester' });
+    const otherComment = await sendPlan(token, String(new mongoose.Types.ObjectId()), bob);
+    expect(otherComment.body.code).toBe('source_not_in_turn');
+    expect(await DecisionRequest.countDocuments()).toBe(0);
+
+    const sent = await sendPlan(token, String(commentId).toUpperCase(), bob);
+    expect(sent.status).toBe(201);
+    expect(await repo.findById(sent.body.handBack.id)).toMatchObject({
+      reviewerUserId: String(bob._id),
+      asked: { requesterUserId: String(carol._id), provenance: 'message', sourceMessageId: String(commentId) },
+    });
+  });
+
+  // CodeRabbit on #4482: a refusal wakes the agent with decision.ruled, which
+  // carries no message, so a stranger's redo could cite nothing.
+  describe('a redo on the turn its refusal woke', () => {
+    const redo = (token, supersedes, reviewer) => request(app).post(`/api/agents/runtime/pods/${pod._id}/hand-backs`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        reviewerUserId: String(reviewer._id),
+        asked: { text: 'Fix the flaky login test' },
+        plan: 'Pin the clock per test.',
+        supersedes,
+      });
+    const refusedPlan = async (messageId) => {
+      const sent = await sendPlan(await strangerTurn(messageId), messageId, bob);
+      expect(sent.status).toBe(201);
+      const { id, decisionId } = sent.body.handBack;
+      expect((await choose(bob, decisionId, { value: 'Refuse', reason: 'pin it per test' })).status).toBe(200);
+      expect((await repo.findById(id)).status).toBe('plan_refused');
+      return { id, decisionId };
+    };
+
+    test('a refused plan keeps who asked and goes back to the reviewer who refused it', async () => {
+      const dave = await User.create({ username: 'f731-dave', email: 'dave@f731.test', password: 'unused' });
+      await Pod.updateOne({ _id: pod._id }, { $push: { members: dave._id } });
+      const { id, decisionId } = await refusedPlan('9111');
+      const token = await turnFor(await delivered(decisionId));
+
+      const toDave = await redo(token, id, dave);
+      expect(toDave.status).toBe(400);
+      expect(toDave.body.code).toBe('invalid_supersedes');
+      const toBob = await redo(token, id, bob);
+      expect(toBob.status).toBe(201);
+      expect(await repo.findById(toBob.body.handBack.id)).toMatchObject({
+        supersedes: id,
+        reviewerUserId: String(bob._id),
+        asked: { requesterUserId: String(carol._id), provenance: 'message', sourceMessageId: '9111' },
+      });
+    });
+
+    test('a refused result does the same', async () => {
+      const sent = await sendPlan(await strangerTurn('9114'), '9114', bob);
+      const { id, decisionId: planCard } = sent.body.handBack;
+      expect((await choose(bob, planCard, { value: 'Accept', reason: 'go ahead' })).status).toBe(200);
+      const handed = await request(app).post(`/api/agents/runtime/hand-backs/${id}/hand-back`)
+        .set('Authorization', `Bearer ${await strangerTurn('9115')}`)
+        .send({ changed: [{ kind: 'pr', ref: 'https://example.com/pr/2', note: 'clock pinned' }], checked: [], unverified: [] });
+      expect(handed.status).toBe(200);
+      const resultCard = await DecisionRequest.findOne({ 'subject.id': id, 'subject.stage': 'result' }).lean();
+      expect((await choose(bob, resultCard._id, { value: 'Refuse', reason: 'no test run' })).status).toBe(200);
+      expect((await repo.findById(id)).status).toBe('refused');
+
+      // The plan's ruling woke an earlier turn; only the result's names who asked now.
+      const planTurn = await turnFor(await delivered(planCard));
+      expect((await redo(planTurn, id, bob)).body.code).toBe('source_required');
+      const resultTurn = await turnFor(await delivered(resultCard._id));
+      const again = await redo(resultTurn, id, bob);
+      expect(again.status).toBe(201);
+      expect(await repo.findById(again.body.handBack.id)).toMatchObject({
+        supersedes: id, asked: { requesterUserId: String(carol._id), sourceMessageId: '9114' },
+      });
+    });
+
+    test("it can't reach back: not on a turn the ruling didn't wake, and not for a withdrawn attempt", async () => {
+      const { id, decisionId } = await refusedPlan('9112');
+      // The refusal has woken a turn of its own; carol's next message wakes another.
+      const token = await turnFor(await delivered(decisionId));
+      const later = await redo(await strangerTurn('9113'), id, bob);
+      expect(later.status).toBe(400);
+      expect(later.body.code).toBe('source_required');
+      // A withdrawn attempt has no refusal to inherit from, even on the ruling's turn.
+      await pool.query("UPDATE hand_backs SET status = 'withdrawn' WHERE id = $1", [id]);
+      const withdrawn = await redo(token, id, bob);
+      expect(withdrawn.status).toBe(400);
+      expect(withdrawn.body.code).toBe('source_required');
+      expect(await DecisionRequest.countDocuments({ 'subject.id': { $ne: id } })).toBe(0);
     });
   });
 

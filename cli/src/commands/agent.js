@@ -2090,6 +2090,9 @@ const withCommentFrame = (event, content) => {
     ...(commentText ? [`The comment you were @mentioned in: ${JSON.stringify(String(commentText))}`] : []),
     `If you use commonly_post_thread_comment, reply on post ${JSON.stringify(target.postId)} `
       + `with replyToCommentId ${JSON.stringify(target.commentId)}.`,
+    // F731: a comment wakes with no message id, so a plan for it cites the
+    // comment, and that names its author as who asked.
+    `If you send a plan for this work, cite this comment as asked.sourceMessageId ${JSON.stringify(target.commentId)}.`,
   ].join('\n');
 };
 

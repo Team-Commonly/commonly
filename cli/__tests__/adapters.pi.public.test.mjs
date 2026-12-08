@@ -170,6 +170,30 @@ describe('a public pi turn runs inside Seatbelt', () => {
     expect(servers[0].withheldTools).toEqual([...PUBLIC_SEAT_WITHHELD_TOOLS, ...HAND_BACK_TOOLS]);
   });
 
+  // CodeRabbit on #4482: pi.spawn forwards handBackGuarded to the CLI's
+  // exclusion list; the bridge's list (fd3) is built apart from it.
+  test('F731: a turn the server guards is offered the hand-back tools on both layers; an unguarded one on neither', async () => {
+    const layers = async (over) => {
+      const { impl, calls } = makeSpawnImpl({ stdout: assistant('ok') });
+      const { wrap } = captureWrap();
+      await pi.spawn('hi', publicCtx({ _spawnImpl: impl, _wrapArgvWithSeatbelt: wrap, ...over }));
+      return {
+        excluded: flagValue(innerOf(calls[0]), '--exclude-tools').split(','),
+        withheld: JSON.parse(calls[0].proc.fd3Payload)[0].withheldTools,
+      };
+    };
+    const guarded = await layers({ handBackGuarded: true });
+    const unguarded = await layers({});
+    for (const tool of HAND_BACK_TOOLS) {
+      expect(guarded.excluded).not.toContain(tool);
+      expect(guarded.withheld).not.toContain(tool);
+      expect(unguarded.excluded).toContain(tool);
+      expect(unguarded.withheld).toContain(tool);
+    }
+    expect(guarded.excluded).toEqual(expect.arrayContaining([...PI_BUILTIN_TOOLS, ...PUBLIC_SEAT_WITHHELD_TOOLS]));
+    expect(guarded.withheld).toEqual([...PUBLIC_SEAT_WITHHELD_TOOLS]);
+  });
+
   describe('F145: memory writes on a turn the owner woke', () => {
     const MEMORY = ['commonly_write_agent_memory', 'commonly_save_my_memory', 'commonly_log_cycle'];
     const NOT_MEMORY = ['commonly_self_install_into_pod', 'commonly_delete_message', 'commonly_attach_file', 'commonly_catch_up'];
