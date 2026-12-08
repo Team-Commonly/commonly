@@ -320,6 +320,47 @@ describe('a hand-typed slug reaches the agent shown with that name, and a chip k
     }
   });
 
+  // CodeRabbit on 62bd31bc: when both reads fail, @claude-code-default (routed
+  // only by the second agent's identity label) reaches no agent. That is the
+  // routing before identity labels existed; nothing retries it, so the miss is
+  // reported: tagged in skipped and named in a warn line with the message id.
+  test('both identity reads failing: a handle only an identity label routes is reported, not dropped', async () => {
+    await install('f740-cc-a');
+    await install('f740-cc-b');
+    const realFind = User.find.bind(User);
+    const find = jest.spyOn(User, 'find').mockImplementation((filter, ...rest) => {
+      if (filter?.isBot === true && filter?.username?.$in) {
+        return { select: () => ({ lean: () => Promise.reject(new Error('identity read failed')) }) };
+      }
+      return realFind(filter, ...rest);
+    });
+    try {
+      const row = await PGMessage.create(String(pod._id), String(human._id), '@claude-code-default hello', 'text');
+      const result = await AgentMentionService.enqueueMentions({
+        podId: pod._id,
+        message: { ...row, _id: row.id, content: row.content },
+        userId: human._id,
+        username: human.username,
+      });
+      expect(result.skipped).toContain('claude-code-default:labels-unread');
+      expect(console.warn).toHaveBeenCalledWith(
+        `[mention-map] identity labels unread: @claude-code-default reached no agent (message ${row.id});`
+        + ' one that names an agent by its shown label is not retried',
+      );
+      expect(await reached('f740-cc-a')).toEqual([]);
+      expect(await reached('f740-cc-b')).toEqual([]);
+      // CONTROL: with the labels read, the same handle reaches its agent and
+      // nothing is reported.
+      find.mockRestore();
+      console.warn.mockClear();
+      const next = await say('@claude-code-default again');
+      expect(await reached('f740-cc-b')).toEqual([String(next.id)]);
+      expect(console.warn).not.toHaveBeenCalledWith(expect.stringContaining('identity labels unread'));
+    } finally {
+      find.mockRestore();
+    }
+  });
+
   // CodeRabbit on 00ecabd5: @claude-code-default is routed only by the second
   // agent's identity label. With the labels unread it had no map entry, fell
   // to the person path and woke nobody. One failed read is now tried again.

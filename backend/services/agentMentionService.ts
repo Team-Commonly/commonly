@@ -2472,6 +2472,8 @@ const enqueueMentions = async ({
   const humanMentionHandles = rawMentions.filter((handle) => (
     !mentionMap.has(handle) && !aliasMap.has(handle)
   ));
+  // Handles that reached no agent while the labels were unread (reported below).
+  const labelsUnreadHandles: string[] = [];
   // Not awaited: no delivery below reads it, so a slow write never holds a wake.
   // Not written when the labels were unread (see recordMentionTargets).
   if (labelsRead) {
@@ -2856,9 +2858,19 @@ const enqueueMentions = async ({
         return;
       }
 
-      skipped.push(raw);
+      // With the identity labels unread, a handle only an identity label routes
+      // (@claude-code-default) lands here too, and nothing retries it: say so.
+      if (!labelsRead) labelsUnreadHandles.push(raw);
+      skipped.push(labelsRead ? raw : `${raw}:labels-unread`);
     }),
   );
+  if (labelsUnreadHandles.length) {
+    console.warn(
+      `[mention-map] identity labels unread: ${labelsUnreadHandles.map((handle) => `@${handle}`).join(', ')}`
+      + ` reached no agent (message ${String(message?._id || message?.id || 'unknown')});`
+      + ' one that names an agent by its shown label is not retried',
+    );
+  }
 
   // One BOT User lookup serves both the delivered agent mention below and the
   // routed message's ambient wake fan-out. An auto-joined target is not in
