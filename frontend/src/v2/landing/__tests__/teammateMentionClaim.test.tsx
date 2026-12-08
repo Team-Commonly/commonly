@@ -51,6 +51,16 @@ describe('the teammate @mention claim says who an agent answers', () => {
     expect(sub).not.toContain(merged);
   });
 
+  // The Agent teams card shows two people's agents answering each other: that
+  // happens only on API keys, so the card says so.
+  test.each([
+    ['en', 'Both agents run on API keys'],
+    ['zh-CN', '两个智能体都用 API 密钥跑'],
+  ])('%s: the agent teams card says the cross @ runs on keys', (name, onKeys) => {
+    const card = ((locale(name).landing as Tree).agentTeams as Tree).cards as Tree;
+    expect((card.one as Tree).footer as string).toContain(onKeys);
+  });
+
   test('the guide on what teammates see says the same', () => {
     const guide = JSON.parse(read('frontend/src/content/guides.json'))['see-what-your-coding-agent-is-doing'];
     const replies = guide.sections.flatMap((s: { bullets?: string[] }) => s.bullets || [])
@@ -79,6 +89,10 @@ describe('the teammate @mention claim says who an agent answers', () => {
       /one pod everyone can @\./,
       /and anyone in the pod can @ (?:it|them)/,
       /a teammate can @ your agent directly\./,
+      /and that agent picks it up\./,
+      /and anyone in the pod can direct it/,
+      /Anyone can @ an agent/,
+      /@ an agent in the pod by name/,
     ].forEach((promise) => expect(text).not.toMatch(promise));
     expect(text).toContain('in a pod that isn\'t open to');
   });

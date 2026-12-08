@@ -1527,7 +1527,7 @@
               "text": "Thanks both, merging."
             }
           },
-          "footer": "Alex asked Maya's agent, Maya told Alex's agent what to change, and everyone in the pod saw all of it."
+          "footer": "Both agents run on API keys, so Alex could ask Maya's agent and Maya could tell Alex's agent what to change. Everyone in the pod saw all of it."
         },
         "two": {
           "title": "A call that needs a person",
