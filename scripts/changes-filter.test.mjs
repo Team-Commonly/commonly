@@ -95,6 +95,14 @@ test('backend filter: backend/, cli/, packages/, root manifest', () => {
   assert.equal(classify(['frontend/src/x.tsx']).backend, false);
 });
 
+// Backend suites hold the CAP spec and its prose to the routes
+// (capSpecConformance, capConformanceCheck), so editing either runs them.
+test('backend filter: the CAP spec and CAP.md', () => {
+  assert.equal(classify([p('docs', 'openapi', 'cap-kernel.yaml')]).backend, true);
+  assert.equal(classify([p('docs', 'architecture', 'CAP.md')]).backend, true);
+  assert.equal(classify([p('docs', 'architecture', 'other.md')]).backend, false);
+});
+
 test('chart filter: k8s/, helm/, the chart-lint script/doc inputs', () => {
   for (const f of ['k8s/helm/commonly/values.yaml', 'helm/x.yaml', 'scripts/verify-backend-worker-chart.sh', 'scripts/verify-dev-provider-env.js', 'scripts/verify-agent-default-model.js', 'scripts/verify-agent-default-model.test.mjs', 'scripts/monitoring/apply-alerting.py', 'scripts/litellm-guard-check.py', p('docs', 'runbooks', 'alerting.md')]) {
     assert.equal(classify([f]).chart, true, `${f} should trigger chart-lint`);
