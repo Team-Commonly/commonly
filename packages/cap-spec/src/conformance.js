@@ -253,7 +253,8 @@ const PROBES = [
   },
 ];
 
-const fillPath = (template, params) => template.replace(/\{([^}]+)\}/g, (_match, name) => {
+// `[^{}]`, not `[^}]`: a run of `{` with no `}` would make the match quadratic.
+const fillPath = (template, params) => template.replace(/\{([^{}]+)\}/g, (_match, name) => {
   if (params[name] === undefined) throw new Error(`no value for {${name}} in ${template}`);
   return encodeURIComponent(params[name]);
 });
@@ -417,7 +418,10 @@ async function runConformance(options = {}) {
   if (typeof fetchImpl !== 'function') throw new Error('no fetch: pass options.fetch or run on Node 22 or later');
   if (podId !== undefined && (typeof podId !== 'string' || podId === '')) throw new Error('podId must be a non-empty string');
 
-  const base = baseUrl.replace(/\/+$/, '');
+  // One pass from the end, not /\/+$/, which backtracks on a long run of slashes.
+  let end = baseUrl.length;
+  while (end > 0 && baseUrl[end - 1] === '/') end -= 1;
+  const base = baseUrl.slice(0, end);
   const ctx = { podId };
   const results = [];
   for (const probe of probes) {

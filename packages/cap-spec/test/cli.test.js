@@ -48,6 +48,12 @@ test('the text report names each probe and ends with the counts', () => withStub
   assert.match(stdout, new RegExp(`^${PROBES.length} passed, 0 failed, 0 skipped$`, 'm'));
 }));
 
+test('trailing slashes on the URL are trimmed, however many there are', () => withStub({}, async (stub) => {
+  const { code, stdout } = await run(['--url', `${stub.url}${'/'.repeat(20000)}`, '--pod', POD, '--json'], { CAP_TOKEN: TOKEN });
+  assert.equal(JSON.parse(stdout).passed, PROBES.length);
+  assert.equal(code, 0);
+}));
+
 test('without --pod the pod probes skip and the run still passes', () => withStub({}, async (stub) => {
   const { code, stdout } = await run(['--url', stub.url, '--json'], { CAP_TOKEN: TOKEN });
   const report = JSON.parse(stdout);
