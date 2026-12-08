@@ -518,7 +518,31 @@ export const readBranchHead = async ({
   return { ok: true, branch: (ref.error ? '' : ref.stdout.trim()) || null, headSha };
 };
 
+const FULL_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+// A ref name with no leading `-`, so git can never read it as an option.
+const PLAIN_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+
+/**
+ * Whether `commit` is already merged into `base`: `merge-base --is-ancestor`,
+ * for ADR-038's committed-read flag. It reads no more than the `base...commit`
+ * diff the work read has just run, which computes the same merge base. Not a
+ * seat tool: fixed arguments, a full commit id and a plain ref name only.
+ * `{ ok: true, ancestor }` from exit 0 (merged) or 1 (not merged), and
+ * `{ ok: false }` for anything else, a refused argument included.
+ */
+export const readIsAncestor = async ({
+  root, commit, base, git = 'git', baseEnv = process.env, timeoutMs = DEFAULT_TIMEOUT_MS, wrap = null,
+}) => {
+  if (typeof commit !== 'string' || !FULL_SHA.test(commit)) return { ok: false };
+  if (typeof base !== 'string' || !PLAIN_REF.test(base) || base.includes('..')) return { ok: false };
+  const { error } = await execGit(git, [...TOP_LEVEL, 'merge-base', '--is-ancestor', commit, base], {
+    root, baseEnv, timeoutMs, wrap,
+  });
+  if (!error) return { ok: true, ancestor: true };
+  return error.code === 1 ? { ok: true, ancestor: false } : { ok: false };
+};
+
 export default {
   READONLY_GIT_SUBCOMMANDS, DENIED_LONG_OPTIONS, DENIED_SHORT_OPTIONS, blobNamedById, readonlyGitArgv, readonlyGitEnv,
-  readBranchHead, readOriginUrl, runReadonlyGit,
+  readBranchHead, readIsAncestor, readOriginUrl, runReadonlyGit,
 };
