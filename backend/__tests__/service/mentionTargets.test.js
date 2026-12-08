@@ -474,6 +474,83 @@ describe('a hand-typed slug reaches the agent shown with that name, and a chip k
     }
   });
 
+  // CodeRabbit on 13e87d24: an agent that wakes on every message takes a turn
+  // on this one, and might be the agent the handle named. So nothing is
+  // reported, as with a reply edge. Digest-only, it takes no turn, and the
+  // handle is reported.
+  test('both identity reads failing: an agent woken by the message means nothing is reported', async () => {
+    await install('f740-cc-a');
+    await install('f740-cc-b');
+    const ambient = await AgentIdentityService.getOrCreateAgentUser('f757-ambient', {
+      instanceId: 'default', displayName: 'Ambient', podId: pod._id,
+    });
+    await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: ambient._id } });
+    await AgentInstallation.create({
+      agentName: 'f757-ambient', instanceId: 'default', podId: pod._id, displayName: 'Ambient',
+      version: '1.0.0', status: 'active', installedBy: human._id, config: { wakeOnMessage: { enabled: true } },
+    });
+    const ambientEvents = (row, deliveryMode) => AgentEvent.countDocuments({
+      agentName: 'f757-ambient', podId: pod._id, type: 'message.posted', deliveryMode,
+      'payload.messageId': String(row.id),
+    });
+    const find = failIdentityReads();
+    try {
+      const { row, result } = await sendWithLabelsUnread('@claude-code-default can you look?');
+      expect(result.skipped).toContain('claude-code-default:labels-unread');
+      expect(result.enqueued).toEqual([]);
+      expect(result.implicit).toEqual([]);
+      expect(result.woken).toEqual(['f757-ambient']);
+      expect(await ambientEvents(row, 'wake')).toBe(1);
+      expect(result.undelivered).toBeUndefined();
+
+      // CONTROL: digest-only, the same agent gets the message without a turn,
+      // so the handle reached nobody and is reported.
+      await AgentInstallation.updateOne(
+        { agentName: 'f757-ambient', podId: pod._id }, { $set: { 'config.wakeOnMessage.enabled': false } },
+      );
+      const { row: quiet, result: digest } = await sendWithLabelsUnread('@claude-code-default once more?');
+      expect(digest.woken).toEqual([]);
+      expect(await ambientEvents(quiet, 'digest')).toBe(1);
+      expect(digest.undelivered).toEqual(['claude-code-default']);
+    } finally {
+      find.mockRestore();
+    }
+  });
+
+  // CodeRabbit on 13e87d24: with the pod's members unread, a handle that names
+  // a member can't be told from one that reached nobody, so nothing is
+  // reported. The person read itself still works here.
+  test('both identity reads failing and the pod\'s members unread: nothing is reported', async () => {
+    await install('f740-cc-a');
+    await install('f740-cc-b');
+    const realFindById = Pod.findById.bind(Pod);
+    const podRead = jest.spyOn(Pod, 'findById').mockImplementation((id, ...rest) => {
+      const query = realFindById(id, ...rest);
+      const realSelect = query.select.bind(query);
+      query.select = (fields) => (fields === 'type members'
+        ? { lean: () => Promise.reject(new Error('pod read failed')) }
+        : realSelect(fields));
+      return query;
+    });
+    const find = failIdentityReads();
+    try {
+      const { result } = await sendWithLabelsUnread('@claude-code-default hello?');
+      expect(result.skipped).toContain('claude-code-default:labels-unread');
+      expect(result.enqueued).toEqual([]);
+      expect(result.undelivered).toBeUndefined();
+      expect(console.warn).toHaveBeenCalledWith('[mention-context] pod lookup failed:', 'pod read failed');
+      expect(console.warn).not.toHaveBeenCalledWith('[mention-map] person handle read failed:', expect.anything());
+
+      // CONTROL: with the members read, the same message is reported.
+      podRead.mockRestore();
+      const { result: read } = await sendWithLabelsUnread('@claude-code-default hello again?');
+      expect(read.undelivered).toEqual(['claude-code-default']);
+    } finally {
+      podRead.mockRestore();
+      find.mockRestore();
+    }
+  });
+
   // CodeRabbit on 00ecabd5: @claude-code-default is routed only by the second
   // agent's identity label. With the labels unread it had no map entry, fell
   // to the person path and woke nobody. One failed read is now tried again.
