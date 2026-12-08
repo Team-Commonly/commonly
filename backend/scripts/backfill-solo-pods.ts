@@ -34,7 +34,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import mongoose from 'mongoose';
 import {
-  soloVerdict, deleteSoloPod, soloCloseWindow,
+  soloVerdict, deleteSoloPod, soloCloseWindow, standingClose,
 } from '../services/soloPodService';
 import type { PodRowCopy } from '../services/podDeletionService';
 import {
@@ -233,12 +233,37 @@ const WITHHELD: Record<string, string[]> = {
 // off, a buffered line is in no pod message, so the copy keeps each line's
 // message fields and nothing else from the config.
 const BUFFERED_LINE_FIELDS = ['messageId', 'authorId', 'authorName', 'content', 'timestamp', 'attachments', 'reactions'];
+// An attachment is a link, and a link can carry a download grant: Discord's CDN
+// signs its links in the query (ex, is, hm), and anyone holding a signed link
+// can fetch the file until it lapses. The copy keeps where each file is and
+// drops the query, fragment and any credentials in the address, so the backup
+// holds the reference and no grant (Discord signs a bare link again on
+// request). Something that doesn't read as a link isn't copied.
+const withoutGrant = (link: unknown): string | null => {
+  if (typeof link !== 'string') return null;
+  try {
+    const url = new URL(link);
+    url.search = '';
+    url.hash = '';
+    url.username = '';
+    url.password = '';
+    return url.toString();
+  } catch {
+    return null;
+  }
+};
+const attachmentRefs = (attachments: unknown): unknown[] => (Array.isArray(attachments) ? attachments : [])
+  .map((item) => (item && typeof item === 'object'
+    ? { type: (item as { type?: unknown }).type, url: withoutGrant((item as { url?: unknown }).url) }
+    : withoutGrant(item)));
 const bufferedLines = (row: Record<string, unknown>): Record<string, unknown>[] | null => {
   const buffer = (row.config as { messageBuffer?: unknown } | undefined)?.messageBuffer;
   if (!Array.isArray(buffer) || !buffer.length) return null;
   return buffer.map((line) => Object.fromEntries(BUFFERED_LINE_FIELDS
     .filter((field) => (line as Record<string, unknown>)?.[field] !== undefined)
-    .map((field) => [field, (line as Record<string, unknown>)[field]])));
+    .map((field) => [field, field === 'attachments'
+      ? attachmentRefs((line as Record<string, unknown>)[field])
+      : (line as Record<string, unknown>)[field]])));
 };
 const { EJSON } = mongoose.mongo.BSON;
 const asLine = (value: unknown) => Buffer.from(`${EJSON.stringify(value)}\n`);
@@ -433,7 +458,7 @@ export const applyPlan = async (plan: BackfillPlan, backupDir: string): Promise<
   const report: ApplyReport = {
     planned: plan.planned.length, deleted: 0, kept: 0, waiting: 0, alreadyGone: 0, failed: 0, backups: 0,
   };
-  const waitingPods: string[] = [];
+  const waitingPods: { podId: string; personId: string }[] = [];
   for (const { podId, personId } of plan.planned) {
     let backup: PodBackup | null = null;
     try {
@@ -445,7 +470,7 @@ export const applyPlan = async (plan: BackfillPlan, backupDir: string): Promise<
       // A pod already gone still has its leftovers swept; it's counted apart.
       const outcome = existed ? result : 'alreadyGone';
       report[outcome] += 1;
-      if (outcome === 'waiting') waitingPods.push(podId);
+      if (outcome === 'waiting') waitingPods.push({ podId, personId });
       console.log(`[backfill-solo-pods] ${podId} ${OUTCOME_LINE[outcome]}`);
     } catch (error) {
       report.failed += 1;
@@ -468,23 +493,29 @@ export const applyPlan = async (plan: BackfillPlan, backupDir: string): Promise<
     // wait then; the run after takes them.
     // A failed read only loses the hint, never the report, and with no close
     // time read there is no window to name: a guessed one could be wrong.
-    let windows: { from: Date; until: Date }[] = [];
+    // Only a close the next pass can still use, by the test it applies: a pod
+    // that changed since (an install, say) gets a fresh close and a new wait
+    // there, so its old window would name a time that can't delete it.
+    let windows: { from: Date; until: Date }[] | null = null;
     try {
-      const closes = await Pod.find({ _id: { $in: waitingPods } }).select('soloCheck.at soloCheck.closing').lean() as
-        { soloCheck?: { at?: unknown; closing?: unknown } }[];
-      windows = closes.filter((pod) => pod.soloCheck?.at instanceof Date).map((pod) => soloCloseWindow(
-        pod.soloCheck?.at as Date, pod.soloCheck?.closing instanceof Date ? pod.soloCheck.closing : undefined,
-      ));
+      const personOf = new Map(waitingPods.map(({ podId, personId }) => [podId, personId]));
+      const closes = await Pod.find({ _id: { $in: [...personOf.keys()] } }).select('_id __v soloCheck').lean() as
+        Parameters<typeof standingClose>[0][];
+      windows = closes.flatMap((pod) => {
+        const close = standingClose(pod, personOf.get(String(pod._id)) as string);
+        return close ? [soloCloseWindow(close.at, close.closing)] : [];
+      });
     } catch (error) {
       console.log(`[backfill-solo-pods] couldn't read when the waiting pods closed: ${(error as Error).message}`);
     }
-    const open = windows.filter((window) => window.until.getTime() > Date.now());
-    if (!windows.length) {
+    const open = (windows || []).filter((window) => window.until.getTime() > Date.now());
+    if (!windows) {
       console.log(`[backfill-solo-pods] ${report.waiting} pod(s) waiting: run the same --apply again once `
         + 'their wait has passed. No window is named, since when they closed was not read.');
     } else if (!open.length) {
       console.log(`[backfill-solo-pods] ${report.waiting} pod(s) waiting, and every one's close ran out before `
-        + 'this run ended: the next --apply closes them again, and the one after its wait deletes them.');
+        + 'this run ended or changed since: the next --apply closes them again, '
+        + 'and the one after its wait deletes them.');
     } else {
       const next = open.reduce((a, b) => (b.from.getTime() < a.from.getTime() ? b : a));
       console.log(`[backfill-solo-pods] ${report.waiting} pod(s) waiting: run the same --apply again after `

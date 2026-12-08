@@ -117,9 +117,13 @@ agent's name (its posts, a heartbeat's fallback line, an error notice, and the
 server's approval, GitHub and spend-alarm posts), its thread comments and its
 feed posts. It doesn't cover the server's own record-keeping: an agent's
 queued events and runs, and the status lines the server writes into the chat
-(`systemActionLineService`). The close lapses an hour after it went up
-(`POD_CLOSING_TTL_MS`), so a waiting pod not run again within its window takes
-writes again until the next run closes it anew. It also ends the moment the
+(`systemActionLineService`). Two times bound a close, and they differ. A run
+can finish it only within its window, which ends 25 minutes after the close
+took effect; a run after that closes the pod anew and starts a fresh 15-minute
+wait. The close itself refuses writes for an hour (`POD_CLOSING_TTL_MS`), so
+between the two, writes still get 409 `pod_closing` while no run can finish
+it. After the hour the pod takes writes again until the next run closes it
+anew. It also ends the moment the
 pod's version moves (a join, an invite, an agent's install), and then the
 delete, which needs the version the close recorded, can't run.
 
@@ -129,8 +133,12 @@ batch is cut from the file again, its rows stay, and the pod is reported
 where it was:
 
 - **The first batch** is the pod record. Nothing went and no file is left. The
-  pod opens to writes again at once, and the next run closes it and waits
-  again before deleting.
+  delete tries to open the pod to writes again at once, and the next run
+  closes it and waits again before deleting. If that reopen is refused too,
+  the run logs `not opened again after a failed copy`, and the pod stays
+  closed: writes still get 409 `pod_closing` until the hour runs out. Check
+  the pod's `soloCheck.closing` rather than assuming it's open. The next run
+  reuses the close while its window lasts, so it may not start a fresh wait.
 - **A later Mongo batch.** The pod record is gone. The delete goes on to the
   pod's other parts after one of them fails (a failed message batch stops it
   there), so every batch that was copied, before the failed one or after it,
@@ -149,8 +157,19 @@ file, so no file is ever written over. A copy slow enough to outlast the
 close's window lets the pod open again undeleted: it counts as failed, its
 file is kept and counted under `backups`, and a later run copies and deletes
 it. So a pod can have several files, and a file can hold rows the database
-still has. Rebuilding from them means inserting only the rows that are
-missing.
+still has. The same row can be in more than one file, in different states: a
+file from a run whose delete didn't go through holds the row as it was then,
+and a later run copies it again as it is when it's deleted. Rebuilding means:
+
+1. Read every file for the pod, oldest first by the time in its first line,
+   and within a file in line order.
+2. Keep the last copy of each row (by part and id). A delete removes only rows
+   it has just copied, so a row that's gone was removed as its last copy shows
+   it; an earlier copy is an older state.
+3. Insert only the rows from step 2 that are missing.
+
+Inserting in file order instead would restore the older state first, then
+skip the deleted one because its id is already there.
 
 **The file.** Its first line names the pod, the person, the plan and when the
 copy began. Each line after it is one batch, `{"part": ..., "rows": [...]}`.

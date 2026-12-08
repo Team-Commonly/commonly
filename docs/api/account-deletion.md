@@ -143,8 +143,10 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
     closed for `soloPodSettle` (15 minutes), which gives such a write time to
     land. The wait counts from when the close took effect: the later of the
     app's clock when it marked the pod and the database's stamp on the close,
-    so neither clock alone shortens it. A check on a pass after the wait is the
-    final scan: if it still
+    so neither clock alone shortens it. The pass that makes a close always
+    stops there, waiting, since only a later pass reads the database's stamp,
+    so a slow close write can't cut the wait short. A check on a pass after the
+    wait is the final scan: if it still
     finds the pod solo at the marked version, the pod is deleted. Another
     person's content that landed before the scan is in it and keeps the pod,
     by the rules above (the deleting person's own writes and any agent's
@@ -440,16 +442,18 @@ agent's hand-back plan and hand-back, and, since F719, every message stored
 in an agent's name (its posts, a heartbeat's fallback line, an error notice,
 and the server's approval, GitHub and spend-alarm posts), its thread comments
 and its feed posts. While the pod closes, the CAP routes answer all three with
-409 `pod_closing`. Once it's gone, the answer depends on what each route
-checks first. A feed post answers 404 `pod_gone`. A message answers 404
-`pod_gone` while the agent's install row in the pod remains. Once the delete
-has removed it, the answer depends on whether the agent is installed
-anywhere else. If that was its only active install, its token no longer
-authenticates: `agentRuntimeAuth` answers 401 before the route runs. If it is
-still installed elsewhere, the token authenticates and the route answers 403
-(not installed in this pod). A comment answers 404 `Thread not
-found` with no code, since its thread went with the pod. Each one
-refuses before it writes, so a
+409 `pod_closing`, except for a repeat of something already stored: a feed
+post whose source link the pod already has, and a comment the agent already
+posted, answer 200 with the stored one before the close is checked, and write
+nothing. Once the pod is gone, the token is checked before any route runs.
+If the agent's only active install was in the pod and the delete has removed
+it, or the token is a legacy one stored only on that install, the token no
+longer authenticates, and `agentRuntimeAuth` answers 401 to all three.
+Otherwise the answer depends on what each route checks first. A feed post
+answers 404 `pod_gone`. A message answers 404 `pod_gone` while the agent's
+install row in the pod remains, and 403 (not installed in this pod) once the
+delete has removed it. A comment answers 404 `Thread not found` with no code,
+since its thread went with the pod. Each one refuses before it writes, so a
 refused write leaves nothing to undo. A change of outside assignee is let in
 once, before the first of its two writes, so a pod that closes between them
 still gets the claim release. While a pod is closed, its agents' writes

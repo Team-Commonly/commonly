@@ -1355,6 +1355,72 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       expect(await check(visited, human)).toBe('deleted');
     });
 
+    test('the pass that closes a pod leaves it waiting, however long the close write took', async () => {
+      const human = await person();
+      const visited = await pod(human, [human]);
+      const realUpdate = Pod.updateOne;
+      const realNow = Date.now;
+      // The close write returns after the whole wait has passed by the app's
+      // clock. Only a later pass reads when the database applied it.
+      jest.spyOn(Pod, 'updateOne').mockImplementation(async function slowClose(...args) {
+        const out = await realUpdate.apply(Pod, args);
+        if (args[1]?.$currentDate?.['soloCheck.closing']) {
+          const later = realNow() + SETTLE + 1000;
+          jest.spyOn(Date, 'now').mockImplementation(() => later);
+        }
+        return out;
+      });
+      let outcome;
+      try {
+        outcome = await check(visited, human);
+      } finally {
+        jest.restoreAllMocks();
+      }
+      expect(outcome).toBe('waiting');
+      expect(await Pod.findById(visited._id)).not.toBeNull();
+    });
+
+    test('a close the app marked before the database stamped it waits from the app\'s mark when that is the later one', async () => {
+      const human = await person();
+      const visited = await pod(human, [human]);
+      expect(await check(visited, human)).toBe('waiting');
+      const { closingToken } = (await Pod.findById(visited._id).lean()).soloCheck;
+      // The database's clock behind the app's: its stamp is the earlier one.
+      const minute = 60 * 1000;
+      await Pod.updateOne({ _id: visited._id }, {
+        $set: { 'soloCheck.at': new Date(Date.now() - 14 * minute), 'soloCheck.closing': new Date(Date.now() - 16 * minute) },
+      }, { timestamps: false });
+
+      expect(await check(visited, human)).toBe('waiting');
+      expect(await Pod.findById(visited._id)).not.toBeNull();
+      expect((await Pod.findById(visited._id).lean()).soloCheck.closingToken).toBe(closingToken);
+
+      await Pod.updateOne({ _id: visited._id }, { $set: { 'soloCheck.at': new Date(Date.now() - SETTLE - 1000) } },
+        { timestamps: false });
+      expect(await check(visited, human)).toBe('deleted');
+    });
+
+    test('a close the database stamped ten minutes after the app marked it can still be finished', async () => {
+      const human = await person();
+      const visited = await pod(human, [human]);
+      expect(await check(visited, human)).toBe('waiting');
+      const { closingToken } = (await Pod.findById(visited._id).lean()).soloCheck;
+      // Its wait has passed by the database's stamp. Timed from the app's mark,
+      // its window would already have closed before it opened.
+      const closing = Date.now() - SETTLE - 1000;
+      const at = closing - 10 * 60 * 1000;
+      await Pod.updateOne({ _id: visited._id }, {
+        $set: { 'soloCheck.at': new Date(at), 'soloCheck.closing': new Date(closing) },
+      }, { timestamps: false });
+      const window = soloPodService.soloCloseWindow(new Date(at), new Date(closing));
+      expect(window.until.getTime() - window.from.getTime()).toBe(10 * 60 * 1000);
+
+      const deleting = jest.spyOn(Pod, 'deleteOne');
+      expect(await check(visited, human)).toBe('deleted');
+      // The same close, reused, not made again.
+      expect(deleting.mock.calls[0][0]['soloCheck.closingToken']).toBe(closingToken);
+    });
+
     test('another person\'s pass that keeps the pod leaves this person\'s close in place', async () => {
       const human = await person();
       const other = await person();
@@ -1391,8 +1457,10 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       const visited = await pod(human, [human]);
       expect(await check(visited, human)).toBe('waiting');
       const first = (await Pod.findById(visited._id).lean()).soloCheck;
+      // Both stamps: the window counts from the later one.
+      const longAgo = new Date(Date.now() - POD_CLOSING_TTL_MS / 2);
       await Pod.updateOne({ _id: visited._id },
-        { $set: { 'soloCheck.at': new Date(Date.now() - POD_CLOSING_TTL_MS / 2) } }, { timestamps: false });
+        { $set: { 'soloCheck.at': longAgo, 'soloCheck.closing': longAgo } }, { timestamps: false });
 
       expect(await check(visited, human)).toBe('waiting');
 

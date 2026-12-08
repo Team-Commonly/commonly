@@ -536,9 +536,15 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       expect(applyRefusal({ kind: 'other' }, backupDir)).toMatch(/not a dry run plan/);
       fs.chmodSync(backupDir, 0o755);
       expect(applyRefusal(plan, backupDir)).toMatch(/open to others/);
-      fs.chmodSync(backupDir, 0o500);
-      expect(applyRefusal(plan, backupDir)).toMatch(/not writable/);
       fs.chmodSync(backupDir, 0o700);
+      // The write check's own answer, not a mode: root (as in the dev
+      // container) passes a check on a read-only directory.
+      const access = jest.spyOn(fs, 'accessSync').mockImplementationOnce(() => {
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      });
+      expect(applyRefusal(plan, backupDir)).toMatch(/not writable/);
+      expect(access).toHaveBeenCalledWith(backupDir, fs.constants.W_OK | fs.constants.X_OK);
+      access.mockRestore();
       expect(applyRefusal(plan, backupDir)).toBeNull();
     });
 
@@ -579,7 +585,15 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
           webhookSecret: 'live-config-webhook-secret',
           messageBuffer: [{
             messageId: 'd-1', authorId: 'u-1', authorName: 'Lee', content: 'only in the buffer',
-            timestamp: bufferedAt, attachments: ['https://cdn.example.com/a.png'], reactions: [],
+            timestamp: bufferedAt,
+            // Signed links, as Discord's CDN hands them out (and GroupMe's
+            // shape); a signature fetches the file until it lapses.
+            attachments: [
+              'https://cdn.example.com/attachments/1/2/a.png?ex=6790a1&is=678f50&hm=live-signed-link#frag',
+              { type: 'link', url: 'https://user:live-link-password@img.example.com/b.png?token=live-link-token' },
+              'not a link',
+            ],
+            reactions: [],
             relayToken: 'live-line-token',
           }],
         },
@@ -633,11 +647,18 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
         .toEqual([[String(workspace._id), 7]]);
       expect(body.rows.Integration).toHaveLength(1);
       // The buffered line comes through with its message fields, and nothing
-      // else of the config does.
+      // else of the config does. Its attachments keep where each file is and
+      // no grant to fetch it.
       expect(body.rows.Integration[0].config).toEqual({
         messageBuffer: [{
           messageId: 'd-1', authorId: 'u-1', authorName: 'Lee', content: 'only in the buffer',
-          timestamp: bufferedAt, attachments: ['https://cdn.example.com/a.png'], reactions: [],
+          timestamp: bufferedAt,
+          attachments: [
+            'https://cdn.example.com/attachments/1/2/a.png',
+            { type: 'link', url: 'https://img.example.com/b.png' },
+            null,
+          ],
+          reactions: [],
         }],
       });
       expect(body.rows.Integration[0].ingestTokens).toBeUndefined();
@@ -651,7 +672,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       expect(body.rows.Pod[0]._id).toBeInstanceOf(require('mongoose').Types.ObjectId);
       expect(await File.countDocuments({ podId: workspace._id })).toBe(0);
       ['live-secret-bot-token', 'live-config-webhook-secret', 'live-line-token', 'live-ingest-hash',
-        'live-webhook-secret', 'live-rt-hash']
+        'live-webhook-secret', 'live-rt-hash', 'live-signed-link', 'live-link-password', 'live-link-token']
         .forEach((secret) => expect(copy.text).not.toContain(secret));
     });
 
@@ -1098,19 +1119,24 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       const { planPath, backupDir, first, second } = await twoWaiting();
       await closedAgo(first, 8 * MINUTE);
       await closedAgo(second, 3 * MINUTE);
-      const firstAt = (await Pod.findById(first._id).lean()).soloCheck.at.getTime();
+      const { at, closing } = (await Pod.findById(first._id).lean()).soloCheck;
+      const firstFrom = Math.max(at.getTime(), closing.getTime());
       const log = jest.spyOn(console, 'log').mockImplementation(() => {});
       // The same spy as the first --apply's: only this run's lines count.
       log.mockClear();
 
       expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ waiting: 2 });
 
-      expect(windowNamed(log)).toEqual({ from: firstAt + SETTLE, until: firstAt + 25 * MINUTE });
+      expect(windowNamed(log)).toEqual({ from: firstFrom + SETTLE, until: firstFrom + 25 * MINUTE });
     });
 
     test('a close whose window ended before the pass did is passed over for the next one still open', async () => {
       const { planPath, backupDir, first, second } = await twoWaiting();
       await closedAgo(first, 8 * MINUTE);
+      // The database stamped the second close two minutes after the app marked it.
+      const made = (await Pod.findById(second._id).lean()).soloCheck;
+      await Pod.updateOne({ _id: second._id }, { $set: { 'soloCheck.closing': new Date(made.at.getTime() + 2 * MINUTE) } },
+        { timestamps: false });
       const log = jest.spyOn(console, 'log').mockImplementation(() => {});
       // The same spy as the first --apply's: only this run's lines count.
       log.mockClear();
@@ -1120,14 +1146,43 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
 
       expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ waiting: 2 });
 
-      // Its close as the first --apply made it: the wait counts from the later
-      // of the app's mark and the database's stamp, which can differ by a tick.
+      // Both ends of the window count from the later stamp, the database's.
       const { at, closing } = (await Pod.findById(second._id).lean()).soloCheck;
+      expect(closing.getTime() - at.getTime()).toBe(2 * MINUTE);
       const named = windowNamed(log);
-      expect(named).toEqual({
-        from: Math.max(at.getTime(), closing.getTime()) + SETTLE, until: at.getTime() + 25 * MINUTE,
-      });
+      expect(named).toEqual({ from: closing.getTime() + SETTLE, until: closing.getTime() + 25 * MINUTE });
       expect(named.until).toBeGreaterThan(Date.now());
+    });
+
+    test('a close the pod outgrew during the pass (an install after it waited) is left out of the time named', async () => {
+      const { planPath, backupDir, first, second } = await twoWaiting();
+      await closedAgo(first, 3 * MINUTE);
+      await closedAgo(second, 8 * MINUTE);
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      // The same spy as the first --apply's: only this run's lines count.
+      log.mockClear();
+      // An agent is installed in the second pod after its check this pass
+      // answered waiting, before the window read: the version moves and the
+      // close stays. The next pass closes that pod again and waits again.
+      const realFind = Pod.find.bind(Pod);
+      jest.spyOn(Pod, 'find').mockImplementation((filter, ...rest) => {
+        if (!filter?._id?.$in) return realFind(filter, ...rest);
+        return {
+          select: (fields) => ({
+            lean: async () => {
+              await Pod.updateOne({ _id: second._id }, { $inc: { __v: 1 } }, { timestamps: false });
+              return realFind(filter, ...rest).select(fields).lean();
+            },
+          }),
+        };
+      });
+
+      expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ waiting: 2 });
+
+      // The second's close, the earlier, would name a time that can't delete it.
+      const { at, closing } = (await Pod.findById(first._id).lean()).soloCheck;
+      const firstFrom = Math.max(at.getTime(), closing.getTime());
+      expect(windowNamed(log)).toEqual({ from: firstFrom + SETTLE, until: firstFrom + 25 * MINUTE });
     });
 
     test('when every close ran out before the pass ended, it says the next --apply closes them again', async () => {
@@ -1142,7 +1197,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ waiting: 2 });
 
       const printed = log.mock.calls.flat().join('\n');
-      expect(printed).toMatch(/2 pod\(s\) waiting, and every one's close ran out before this run ended: the next --apply closes them again/);
+      expect(printed).toMatch(/2 pod\(s\) waiting, and every one's close ran out before this run ended or changed since: the next --apply closes them again/);
       expect(windowNamed(log)).toBeNull();
     });
 
