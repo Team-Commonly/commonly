@@ -310,12 +310,12 @@ export type PodBackup = {
  * unreadable. Their rows stay, and the retry copies them to a new file.
  */
 export const podBackup = (
-  planned: PlannedPod, backupDir: string, planCreatedAt: string, now: Date = new Date(),
-  runStartedAt: string | null = null,
+  planned: PlannedPod, backupDir: string, planCreatedAt: string, runStartedAt: string, now: Date = new Date(),
 ): PodBackup => {
   // The id comes from the plan file and names the backup file, so it is
   // checked here, before anything is opened.
   if (!POD_ID.test(String(planned.podId))) throw new Error('the planned pod id is not a pod id');
+  if (!isRunTime(runStartedAt)) throw new Error('a backup needs the time its run took the apply lock');
   // A pod copied twice in one millisecond still gets two files.
   const file = `${backupDir}/${planned.podId}-${now.getTime()}-${crypto.randomBytes(4).toString('hex')}.jsonl`;
   let fd: number | null = null;
@@ -425,6 +425,49 @@ export const readBackup = (path: string): BackupRead => {
 
 const readJson = (path: string) => JSON.parse(fs.readFileSync(path, 'utf8'));
 
+const isRunTime = (at: unknown): at is string => typeof at === 'string' && !Number.isNaN(Date.parse(at));
+
+/**
+ * A backup file's first line, or null when the file has none to read: a
+ * first write that failed and couldn't be removed holds a torn line, and no
+ * row went on its account.
+ */
+const backupHeader = (path: string): Record<string, unknown> | null => {
+  const fd = fs.openSync(path, 'r');
+  try {
+    const head = Buffer.alloc(64 * 1024);
+    const read = fs.readSync(fd, head, 0, head.length, 0);
+    const end = head.subarray(0, read).indexOf(0x0a);
+    if (end < 0) return null;
+    const header = EJSON.parse(head.subarray(0, end).toString('utf8')) as Record<string, unknown>;
+    return header?.kind === BACKUP_KIND ? header : null;
+  } catch {
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+};
+
+/**
+ * Why a run that took the apply lock at `runStartedAt` may not copy into this
+ * directory, or null. A restore orders a pod's files by when their run took
+ * the lock, so a run's time has to be later than every earlier run's. Runs
+ * never overlap, so it is, unless the database clock went back. This is read
+ * under the lock, before anything is copied or deleted.
+ */
+export const clockRefusal = (backupDir: string, runStartedAt: string): string | null => {
+  let latest: string | null = null;
+  for (const name of fs.readdirSync(backupDir)) {
+    if (!name.endsWith('.jsonl')) continue;
+    const at = backupHeader(`${backupDir}/${name}`)?.runStartedAt;
+    if (isRunTime(at) && (latest === null || Date.parse(at) > Date.parse(latest))) latest = at;
+  }
+  if (latest === null || Date.parse(runStartedAt) > Date.parse(latest)) return null;
+  return `the database clock reads ${runStartedAt}, not later than ${latest}, when an earlier run in `
+    + 'this backup directory took the lock. The clock went back, and this run\'s copies would restore before '
+    + `that run's. Wait until the database clock is past ${latest}, then run this again`;
+};
+
 /** Why an apply may not start with this plan and backup directory, or null when it may. */
 export const applyRefusal = (plan: BackfillPlan, backupDir: string | undefined): string | null => {
   if (plan?.kind !== 'solo-pod-backfill-plan') return 'the plan file is not a dry run plan';
@@ -461,8 +504,11 @@ const OUTCOME_LINE = {
  * row the delete removes is written to the pod's backup file first (podBackup).
  */
 export const applyPlan = async (
-  plan: BackfillPlan, backupDir: string, runStartedAt: string | null = null,
+  plan: BackfillPlan, backupDir: string, runStartedAt: string,
 ): Promise<ApplyReport> => {
+  // Every file this run writes names it: before any pod, so a missing one
+  // stops the run rather than failing each pod's copy.
+  if (!isRunTime(runStartedAt)) throw new Error('an apply needs the time its run took the apply lock');
   const Pod = requireModel('Pod');
   const report: ApplyReport = {
     planned: plan.planned.length, deleted: 0, kept: 0, waiting: 0, alreadyGone: 0, failed: 0, backups: 0,
@@ -473,7 +519,7 @@ export const applyPlan = async (
     try {
       // eslint-disable-next-line no-await-in-loop
       const existed = Boolean(await Pod.exists({ _id: podId }));
-      backup = podBackup({ podId, personId }, backupDir, plan.createdAt, new Date(), runStartedAt);
+      backup = podBackup({ podId, personId }, backupDir, plan.createdAt, runStartedAt, new Date());
       // eslint-disable-next-line no-await-in-loop
       const result = await deleteSoloPod(podId, personId, { copy: backup.copy });
       // A pod already gone still has its leftovers swept; it's counted apart.
@@ -546,6 +592,12 @@ export const APPLY_LOCK_KEYS = [313, 719];
 
 /** Runs `run` holding the apply lock, with the database's time once it is held; refuses if another apply holds it. */
 const withApplyLock = async <T>(run: (startedAt: string) => Promise<T>): Promise<T> => {
+  // No 'error' listener on this client, on purpose. It sits idle while the run
+  // works on other connections, so if its session drops, Postgres lets go of
+  // the lock and the client emits 'error' with no one listening, which ends
+  // the process: a run never goes on without the lock. Ending mid-pod leaves
+  // nothing a later run can't finish, since a batch is on disk before its rows
+  // go. Don't add a listener that lets the run continue.
   const client = await requirePgPool().connect();
   let locked = false;
   try {
@@ -581,6 +633,8 @@ export const runBackfill = async (options: RunOptions): Promise<BackfillPlan | A
     const refusal = applyRefusal(plan, backupDir);
     if (refusal) throw new Error(`refusing to apply: ${refusal}`);
     return withApplyLock(async (runStartedAt) => {
+      const clock = clockRefusal(backupDir as string, runStartedAt);
+      if (clock) throw new Error(`refusing to apply: ${clock}`);
       const report = await applyPlan(plan, backupDir as string, runStartedAt);
       console.log(`[backfill-solo-pods] ${JSON.stringify(report)}`);
       if (report.failed) throw new Error(`${report.failed} pod(s) failed; re-run the same plan to retry them`);

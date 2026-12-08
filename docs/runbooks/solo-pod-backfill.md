@@ -87,8 +87,29 @@ plan from step 1; never a new dry run's.
 **One apply at a time.** Each `--apply` holds a Postgres advisory lock for the
 whole run, and a second one, from this runner or any other, refuses before it
 copies or deletes anything ("another --apply is running"). Wait for the first
-to end. The lock goes with the run's database session, so a runner that dies
-lets go of it.
+to end. The lock goes with the run's database session: a runner that exits
+lets go of it when its connection closes, but one that froze or lost its
+network holds it until Postgres notices the connection is gone. To see who
+holds it:
+
+```sql
+SELECT l.pid, a.client_addr, a.backend_start, a.state_change
+FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+WHERE l.locktype = 'advisory' AND l.classid = 313 AND l.objid = 719 AND l.objsubid = 2;
+```
+
+No row means no apply holds it. If the row's session belongs to a runner you
+know is gone, `SELECT pg_terminate_backend(<pid>)` ends it.
+
+**The database clock only goes forward between runs.** With the lock held, a
+run reads the database's time and compares it with every time an earlier run
+wrote into the backup directory. If it isn't later, the clock went back, and
+the run refuses before it copies or deletes anything ("the database clock
+reads …"). Wait until the clock is past the time it names, then run again.
+Every apply of one plan uses the same backup directory, so this check sees
+every earlier run. A new directory would get past the check, but the restore
+reads every file of a pod together, so it would bring back the misordering
+the check prevents.
 
 Each pod goes through F718's delete, which checks a pod twice, at least 15
 minutes apart (`soloPodSettle`), with the pod closed to writes in between. A
@@ -170,9 +191,10 @@ and a later run copies it again as it is when it's deleted. Rebuilding means:
 1. Read every file for the pod, oldest first: by `runStartedAt` in its first
    line, then by `takenAt`, and within a file in line order. `runStartedAt` is
    when the run took the apply lock, on the database's clock. Runs never
-   overlap, so a later run's time is after everything an earlier run copied,
-   whatever the clock of the runner. `takenAt` orders a run's own files, on
-   that runner's clock.
+   overlap, and a run whose clock reads earlier than a time already in the
+   directory refuses to start, so a later run's time is after everything an
+   earlier run copied, whatever the clock of the runner. `takenAt` orders a
+   run's own files, on that runner's clock.
 2. Keep the last copy of each row (by part and id). A delete removes only rows
    it has just copied, so a row that's gone was removed as its last copy shows
    it; an earlier copy is an older state.

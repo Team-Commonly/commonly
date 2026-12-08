@@ -638,6 +638,78 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       expect(Date.parse(later.body.header.runStartedAt)).toBeGreaterThan(Date.parse(first.body.header.takenAt));
     });
 
+    /** A file an earlier run left, its first line naming when that run took the lock (or not, for an older script's). */
+    const earlierRunFile = (backupDir, workspace, ada, runStartedAt, name = `${workspace._id}-1-0badc0de.jsonl`) => {
+      const header = {
+        kind: 'solo-pod-backfill-backup', podId: String(workspace._id), personId: String(ada._id),
+        planCreatedAt: '2026-12-01T00:00:00.000Z', takenAt: '2026-12-01T00:00:01.000Z',
+        ...(runStartedAt === undefined ? {} : { runStartedAt }),
+      };
+      fs.writeFileSync(path.join(backupDir, name), `${JSON.stringify(header)}\n${JSON.stringify({ part: 'Pod', rows: [] })}\n`,
+        { mode: 0o600 });
+    };
+
+    test('a run whose database clock reads earlier than a time an earlier run recorded refuses before it copies or deletes anything', async () => {
+      const { planPath, backupDir, workspace, ada } = await ready();
+      const { APPLY_LOCK_KEYS } = require('../../scripts/backfill-solo-pods');
+      // An earlier run took the lock an hour after this database's clock reads now.
+      const ahead = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+      earlierRunFile(backupDir, workspace, ada, ahead);
+      await expect(runBackfill({ apply: true, planPath, backupDir }))
+        .rejects.toThrow(new RegExp(`the database clock reads .*, not later than ${ahead.replace(/\./g, '\\.')}`));
+      expect(await exists(workspace)).toBe(true);
+      expect(fs.readdirSync(backupDir)).toHaveLength(1);
+      // It let go of the lock.
+      const after = await dbPg.pool.connect();
+      try {
+        const free = await after.query('SELECT pg_try_advisory_lock($1::integer, $2::integer) AS acquired', APPLY_LOCK_KEYS);
+        expect(free.rows[0].acquired).toBe(true);
+        await after.query('SELECT pg_advisory_unlock($1::integer, $2::integer)', APPLY_LOCK_KEYS);
+      } finally {
+        after.release();
+      }
+      // Once the clock is past it (here: the earlier run's time is an hour
+      // back), the same command runs.
+      fs.rmSync(path.join(backupDir, fs.readdirSync(backupDir)[0]));
+      earlierRunFile(backupDir, workspace, ada, new Date(Date.now() - 60 * 60 * 1000).toISOString());
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+      expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ deleted: 1 });
+      expect(await exists(workspace)).toBe(false);
+    });
+
+    test('a file that names no run time, an older script\'s or one whose first line is torn, doesn\'t stop a run', async () => {
+      const { planPath, backupDir, workspace, ada } = await ready();
+      earlierRunFile(backupDir, workspace, ada, undefined, `${workspace._id}-1-0000aaaa.jsonl`);
+      fs.writeFileSync(path.join(backupDir, `${workspace._id}-2-0000bbbb.jsonl`), '{"kind":"solo-pod-backfill-backup","runSt',
+        { mode: 0o600 });
+      fs.writeFileSync(path.join(backupDir, 'notes.txt'), JSON.stringify({ runStartedAt: '2999-01-01T00:00:00.000Z' }),
+        { mode: 0o600 });
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+      expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ deleted: 1 });
+      expect(await exists(workspace)).toBe(false);
+    });
+
+    test('the run\'s time has to be later than every recorded one, not equal to it', async () => {
+      const { backupDir, workspace, ada } = await ready();
+      const { clockRefusal } = require('../../scripts/backfill-solo-pods');
+      const at = '2026-12-08T09:00:00.000Z';
+      earlierRunFile(backupDir, workspace, ada, '2026-12-08T08:00:00.000Z', `${workspace._id}-1-0000cccc.jsonl`);
+      earlierRunFile(backupDir, workspace, ada, at, `${workspace._id}-2-0000dddd.jsonl`);
+      expect(clockRefusal(backupDir, at)).toMatch(/not later than 2026-12-08T09:00:00\.000Z/);
+      expect(clockRefusal(backupDir, '2026-12-08T08:30:00.000Z')).toMatch(/not later than 2026-12-08T09:00:00\.000Z/);
+      expect(clockRefusal(backupDir, '2026-12-08T09:00:00.001Z')).toBeNull();
+    });
+
+    test('an apply or a backup without its run\'s time refuses before anything is written', async () => {
+      const { plan, backupDir, workspace, ada } = await ready();
+      const { applyPlan } = require('../../scripts/backfill-solo-pods');
+      await expect(applyPlan(plan, backupDir)).rejects.toThrow(/the time its run took the apply lock/);
+      expect(() => podBackup({ podId: String(workspace._id), personId: String(ada._id) }, backupDir, plan.createdAt))
+        .toThrow(/the time its run took the apply lock/);
+      expect(await exists(workspace)).toBe(true);
+      expect(fs.readdirSync(backupDir)).toEqual([]);
+    });
+
     test('deletes each planned pod from both stores, copying its rows first, without any credential', async () => {
       const { planPath, backupDir, workspace, ada } = await ready();
       await Announcement.collection.insertOne({ podId: workspace._id, createdBy: ada._id, title: 'Mine' });
