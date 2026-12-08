@@ -344,6 +344,8 @@ describe('a package missing from npm, run for real', () => {
   test('publish: an E404 for a package already on npm stops the run', () => {
     const r = decideFor('cli', '@commonlyai/cli', 'e404');
     expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain("::error::@commonlyai/cli: npm view failed (an E404 is an error for a package that's already published)");
+    expect(r.stdout).not.toContain('::notice::');
     expect(r.output).not.toMatch(/action=|version=/);
   });
 
