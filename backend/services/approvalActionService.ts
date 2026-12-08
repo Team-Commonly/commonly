@@ -2129,7 +2129,7 @@ const executeConnectLocalAgent = async (row: IApprovalAction): Promise<unknown> 
   }
 
   // F722: the installer ledger first, so no install lands that it missed.
-  await recordInstaller(agentName, 'default', row.ownerUserId);
+  await recordInstaller(agentName, 'default', row.ownerUserId, row.podId);
   await AgentInstallation.findOneAndUpdate(
     { agentName, podId: row.podId, instanceId: 'default' },
     {
@@ -2263,7 +2263,7 @@ const executeCreatePod = async (row: IApprovalAction): Promise<unknown> => {
       };
     delete clonedConfig.wakeOnMessage;
     // F722: the installer ledger first, so no install lands that it missed.
-    await recordInstaller(row.agentName, row.instanceId || 'default', row.ownerUserId);
+    await recordInstaller(row.agentName, row.instanceId || 'default', row.ownerUserId, pod._id);
     await AgentInstallation.findOneAndUpdate(
       { agentName: row.agentName, podId: pod._id, instanceId: row.instanceId || 'default' },
       {

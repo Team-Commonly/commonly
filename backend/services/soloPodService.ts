@@ -357,16 +357,18 @@ export const reusableClose = (pod: PodRow, personId: string, now: number = Date.
  *   its delete, which then also requires it to be exactly as it was read, and
  *   the cascade hands over every row it removes. A read or copy that fails
  *   opens the pod again before the error goes up, as a failed delete does.
- * - With `beforeDelete` (F722), the caller is told the final scan found the
- *   pod solo, before its record goes. Account deletion writes the pod's id
- *   down there, so a pod it finds gone later counts as one only this person
- *   used only if this pass deleted it. A hook that fails opens the pod again
- *   and nothing goes, as with a failed copy.
+ * - With `onDeleted` (F722), the caller is told once this pass's guarded
+ *   delete has removed the pod record, before the rest goes. Account deletion
+ *   writes the pod's id down there, so a pod it finds gone later counts as
+ *   one only this person used only if this pass deleted it. A delete that's
+ *   refused never calls it, and neither does a later pass that finds the
+ *   record already gone. A hook that fails is the caller's to log: the rest
+ *   still goes, and the pod only stays unrecorded.
  */
 export const deleteSoloPod = async (
   podId: string,
   personId: string,
-  { copy, beforeDelete }: { copy?: PodRowCopy; beforeDelete?: () => Promise<unknown> } = {},
+  { copy, onDeleted }: { copy?: PodRowCopy; onDeleted?: () => Promise<unknown> } = {},
 ): Promise<SoloPodOutcome> => {
   const pod = await Pod.findById(podId).select(POD_FIELDS).lean() as PodRow | null;
   if (pod) {
@@ -429,12 +431,11 @@ export const deleteSoloPod = async (
     const reopen = () => Pod.updateOne({ _id: podId, 'soloCheck.closingToken': token },
       { $unset: { 'soloCheck.closing': 1, 'soloCheck.closingToken': 1 } }, { timestamps: false });
     let asCopied: Record<string, unknown> | null = null;
-    if (copy || beforeDelete) {
+    if (copy) {
       try {
-        if (beforeDelete) await beforeDelete();
         // Every field, read through the driver; a pod already gone fails the delete below.
-        if (copy) asCopied = await Pod.collection.findOne({ _id: pod._id as mongoose.Types.ObjectId });
-        if (copy && asCopied) await copy('Pod', forCopy([asCopied]));
+        asCopied = await Pod.collection.findOne({ _id: pod._id as mongoose.Types.ObjectId });
+        if (asCopied) await copy('Pod', forCopy([asCopied]));
       } catch (error) {
         // Nothing went, so writes are let in again now, not when the close lapses.
         await reopen().catch((reopenError: Error) => {
@@ -456,6 +457,7 @@ export const deleteSoloPod = async (
       await reopen();
       throw new SoloPodChangedError();
     }
+    if (onDeleted) await onDeleted();
   }
   await deletePodCascade(podId, { requireAll: true, copy, withLeftovers: true });
   return 'deleted';

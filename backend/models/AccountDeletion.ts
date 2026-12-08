@@ -31,9 +31,8 @@ interface IAccountDeletion extends Document {
   // each pod it deletes (soloPodsDeleted). Only those receipts take an agent's
   // memory with the person; earlier ones keep every agent's memory.
   memoryDue?: boolean;
-  // Each pod the pass found theirs alone at its final scan, written just
-  // before its record goes. One on this list that still exists wasn't
-  // deleted, and is judged as it is now.
+  // Each pod the pass deleted, written once its record is gone. A pod the
+  // memory pass finds gone and not on this list went some other way.
   soloPodsDeleted?: string[];
   // When the memory pass finished, after the pods. Later rounds skip it.
   memoryCheckedAt?: Date;

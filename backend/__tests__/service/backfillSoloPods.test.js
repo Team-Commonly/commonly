@@ -317,7 +317,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() - DAY)]);
       await bot('scout');
       const workspace = await pod(ada, [ada]);
-      await recordInstaller('scout', 'default', ada._id);
+      await recordInstaller('scout', 'default', ada._id, workspace._id);
       await install('scout', workspace, ada);
       await memory('scout', { cycles: { entries: [{ ts: new Date(), podId: String(workspace._id), content: 'x' }] } });
       await deletedEarlier(ada);
@@ -366,7 +366,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       await bot('scout');
       const workspace = await pod(ada, [ada]);
       const shared = await pod(bob, [bob, ada]);
-      await recordInstaller('scout', 'default', ada._id);
+      await recordInstaller('scout', 'default', ada._id, workspace._id);
       await install('scout', workspace, ada);
       await memory('scout', {
         system_exchanges: {
@@ -396,7 +396,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       await bot('scout');
       const workspace = await pod(ada, [ada]);
       const shared = await pod(bob, [bob, ada]);
-      await recordInstaller('scout', 'default', ada._id);
+      await recordInstaller('scout', 'default', ada._id, workspace._id);
       await install('scout', workspace, ada);
       const identity = { agentName: 'scout', instanceId: 'default' };
       const check = async (podId) => {
@@ -423,7 +423,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       await bot('commonly-bot');
       const workspace = await pod(ada, [ada]);
       const shared = await pod(bob, [bob, ada]);
-      await recordInstaller('commonly-bot', 'default', ada._id);
+      await recordInstaller('commonly-bot', 'default', ada._id, workspace._id);
       await install('commonly-bot', workspace, ada);
       // Two envelopes, one under each name. Only the alias's names the shared pod.
       await memory('commonly-bot', { cycles: { entries: [{ ts: new Date(), podId: String(workspace._id), content: 'x' }] } });

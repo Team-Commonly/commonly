@@ -7,8 +7,9 @@
 //   whole life and names that person and nobody else, and no install row
 //   names anyone else either;
 // - every pod its memory is tied to is theirs alone (soloVerdict): the pods
-//   its memory entries name (system exchanges, cycles) and every pod an
-//   install row names, whatever its status.
+//   its memory entries name (system exchanges, cycles), every pod an install
+//   row names, whatever its status, and every pod the ledger says it was ever
+//   installed in, deleted ones included.
 // Anything else keeps the memory: someone else involved ('stays'), or
 // something we can't check ('unclear'). Runtime-side files (a runtime's own
 // MEMORY.md, files on someone's computer) are out of reach either way.
@@ -138,6 +139,9 @@ const judge = async (
     });
   });
   rows.forEach((row) => { if (row.podId) pods.add(String(row.podId)); });
+  // Pods since deleted are only here: a pod delete removes its install rows.
+  // '' is an install that named no pod, which the check can't place.
+  (ledger?.pods || []).forEach((podId) => pods.add(podId));
   for (const podId of pods) {
     // eslint-disable-next-line no-await-in-loop
     const verdict = await podCheck(podId);
@@ -176,10 +180,9 @@ export const deleteMemoryThatGoes = async (
 ): Promise<MemoryOutcome> => {
   const { verdict, memories } = await judge(identity, personId, podCheck);
   if (verdict !== 'goes') return 'kept';
-  const asJudged = memories.map((memory) => ({
-    _id: memory._id,
-    updatedAt: memory.updatedAt instanceof Date ? memory.updatedAt : { $exists: false },
-  }));
+  // A record without a stored updatedAt can't be matched as read; it stays.
+  if (memories.some((memory) => !(memory.updatedAt instanceof Date))) return 'kept';
+  const asJudged = memories.map((memory) => ({ _id: memory._id, updatedAt: memory.updatedAt }));
   if (asJudged.length) await AgentMemory.deleteMany({ $or: asJudged });
   const left = await AgentMemory.exists({
     agentName: { $in: namesOf(identity.agentName) }, ...instanceFilter(identity.instanceId || 'default'),

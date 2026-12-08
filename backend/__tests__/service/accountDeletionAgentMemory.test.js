@@ -5,8 +5,9 @@
  * its memory is tied to was theirs alone. The agent's identity always stays,
  * and so does the memory whenever someone else was involved or we can't tell.
  *
- * A pod this deletion deleted counts as theirs alone; a pod that went some
- * other way can't be checked, so its agent's memory stays. The sweep does it,
+ * The pods its memory is tied to include every pod the ledger says it was
+ * installed in. A pod this deletion deleted counts as theirs alone; a pod that
+ * went some other way can't be checked, so its agent's memory stays. The sweep does it,
  * once the pods are done; the person's own delete request doesn't.
  */
 process.env.PG_HOST = process.env.PG_HOST || 'pg-mem';
@@ -30,7 +31,7 @@ const { AgentInstallation } = require('../../models/AgentRegistry');
 const { deleteOwnAccount, sweepAccountDeletions } = require('../../services/accountDeletionService');
 const { recordInstaller } = require('../../repositories/agentInstallerRepository');
 const { deleteMemoryThatGoes } = require('../../services/agentMemoryRetention');
-const { deleteSoloPod, soloPodSettle } = require('../../services/soloPodService');
+const { soloPodSettle } = require('../../services/soloPodService');
 
 const password = 'Delete-this-account-123!';
 const DAY = 24 * 60 * 60 * 1000;
@@ -109,7 +110,7 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
   };
   /** An install as an install path makes one: the ledger first, then the row. */
   const install = async (name, where, by) => {
-    await recordInstaller(name, 'default', by._id);
+    await recordInstaller(name, 'default', by._id, where._id);
     await AgentInstallation.collection.insertOne({
       agentName: name, podId: where._id, instanceId: 'default', installedBy: by._id, status: 'active',
       version: '1.0.0', createdAt: new Date(), updatedAt: new Date(),
@@ -167,10 +168,10 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
   });
 
   test('an agent someone else also installed keeps its memory, even when every pod went', async () => {
-    const { ada } = await alone();
+    const { ada, workspace } = await alone();
     const other = await person();
-    // They installed it once in a pod since deleted: only the ledger remembers.
-    await recordInstaller('scout', 'default', other._id);
+    // Their install row is gone: only the ledger remembers them.
+    await recordInstaller('scout', 'default', other._id, workspace._id);
 
     await deleteAccount(ada);
 
@@ -186,6 +187,18 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
     expect(await memoryOf('scout')).toHaveLength(1);
   });
 
+  test('an agent from before the pod list keeps its memory, though the installer list covers it', async () => {
+    const { ada } = await alone();
+    await mockPg.query('UPDATE agent_install_pods_since SET started_at = $1', [new Date(Date.now() + DAY)]);
+    try {
+      await deleteAccount(ada);
+    } finally {
+      await mockPg.query('UPDATE agent_install_pods_since SET started_at = $1', [new Date(Date.now() - DAY)]);
+    }
+
+    expect(await memoryOf('scout')).toHaveLength(1);
+  });
+
   test('a pod that went some other way can\'t be checked, so the memory it names stays', async () => {
     const { ada } = await alone();
     // A pod they used before, deleted before the account was: nobody can say now who used it.
@@ -193,6 +206,30 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
     await AgentMemory.updateOne({ agentName: 'scout' },
       { $push: { 'sections.cycles.entries': { ts: new Date(), podId: String(earlier._id), content: 'y' } } });
     await Pod.deleteOne({ _id: earlier._id });
+
+    await deleteAccount(ada);
+
+    expect(await memoryOf('scout')).toHaveLength(1);
+  });
+
+  test('a pod it was installed in, deleted before the account was, keeps the memory', async () => {
+    const { ada } = await alone();
+    const other = await person();
+    // Someone else worked with the agent there; its memory never named the pod.
+    const earlier = await pod(ada, [ada, other]);
+    await install('scout', earlier, ada);
+    await say(earlier, other, 'thanks, agent');
+    await AgentInstallation.deleteMany({ podId: earlier._id });
+    await Pod.deleteOne({ _id: earlier._id });
+
+    await deleteAccount(ada);
+
+    expect(await memoryOf('scout')).toHaveLength(1);
+  });
+
+  test('an install that named no pod keeps the memory', async () => {
+    const { ada } = await alone();
+    await recordInstaller('scout', 'default', ada._id, undefined);
 
     await deleteAccount(ada);
 
@@ -305,30 +342,51 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
     expect(await memoryOf('commonly-summarizer')).toHaveLength(1);
   });
 
-  test('a pod whose record fails to go is still there, and judged as it is', async () => {
+  test('a pod whose delete was refused is never counted, even once something else deletes it', async () => {
     const { ada, workspace } = await alone();
     const other = await person();
+    // The guarded delete refuses (the pod changed under it) and opens the pod again.
+    jest.spyOn(Pod, 'deleteOne').mockResolvedValueOnce({ deletedCount: 0 });
 
-    // The pass writes the pod down, then its delete fails.
-    await expect(deleteSoloPod(String(workspace._id), String(ada._id), {
-      beforeDelete: async () => {
-        await AccountDeletion.updateOne({ _id: ada._id },
-          { $addToSet: { soloPodsDeleted: String(workspace._id) } }, { upsert: true });
-        throw new Error('down');
-      },
-    })).rejects.toThrow('down');
-    expect(await Pod.findById(workspace._id)).not.toBeNull();
-    expect((await Pod.findById(workspace._id).lean()).soloCheck?.closing).toBeUndefined();
+    await deleteOwnAccount(String(ada._id), '', password);
+    jest.restoreAllMocks();
 
-    // Someone else then writes there: it's theirs together now, and stays.
+    const receipt = await AccountDeletion.findById(ada._id).lean();
+    expect(receipt.soloPodsDeleted).toBeUndefined();
+    expect(receipt.soloPodIds).toEqual([String(workspace._id)]);
+
+    // Someone joins and works with the agent there, then an admin deletes the pod.
     await Pod.updateOne({ _id: workspace._id }, { $addToSet: { members: other._id } });
-    await say(workspace, other, 'hi');
-    expect(await deleteMemoryThatGoes({ agentName: 'scout', instanceId: 'default' }, String(ada._id),
-      async (podId) => {
-        const { soloVerdictById } = jest.requireActual('../../services/soloPodService');
-        const verdict = await soloVerdictById(podId, String(ada._id));
-        return verdict === 'gone' ? 'solo' : verdict;
-      })).toBe('kept');
+    await say(workspace, other, 'my turn');
+    await Pod.deleteOne({ _id: workspace._id });
+    await sweepAccountDeletions();
+
+    expect((await AccountDeletion.findById(ada._id).lean()).soloPodsDeletedAt).toBeInstanceOf(Date);
+    expect(await memoryOf('scout')).toHaveLength(1);
+  });
+
+  test('a pod whose deletion can\'t be written down still goes, and keeps the memory', async () => {
+    const { ada, workspace } = await alone();
+    const realUpdateOne = AccountDeletion.updateOne.bind(AccountDeletion);
+    jest.spyOn(AccountDeletion, 'updateOne').mockImplementation((filter, update, ...rest) => {
+      if (update?.$addToSet?.soloPodsDeleted) return Promise.reject(new Error('store down'));
+      return realUpdateOne(filter, update, ...rest);
+    });
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await deleteAccount(ada);
+
+    expect(await Pod.findById(workspace._id)).toBeNull();
+    expect(await memoryOf('scout')).toHaveLength(1);
+  });
+
+  test('a memory record with no stored updatedAt stays', async () => {
+    const { ada, workspace } = await alone();
+    await AgentMemory.collection.updateOne({ agentName: 'scout' }, { $unset: { updatedAt: 1 } });
+    const check = async (podId) => (String(podId) === String(workspace._id) ? 'solo' : 'gone');
+
+    expect(await deleteMemoryThatGoes({ agentName: 'scout', instanceId: 'default' }, String(ada._id), check))
+      .toBe('kept');
     expect(await memoryOf('scout')).toHaveLength(1);
   });
 });

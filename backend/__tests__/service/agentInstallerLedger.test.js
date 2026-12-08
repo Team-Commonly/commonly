@@ -84,15 +84,31 @@ describe('the installer ledger (F722)', () => {
   const installers = async (agentName, instanceId = 'default') => (
     (await installersOf([agentName], instanceId)).installers.sort()
   );
+  const podsOf = async (agentName, instanceId = 'default') => (
+    (await installersOf([agentName], instanceId)).pods.sort()
+  );
   const install = (where, by, extra = {}) => AgentInstallation.install('scout', where._id, {
     version: '1.0.0', installedBy: by._id, ...extra,
   });
 
   describe('every install path records its installer', () => {
-    test('install() on a new row', async () => {
+    test('install() on a new row, with its pod', async () => {
       const ada = await person();
-      await install(await pod(ada), ada);
+      const where = await pod(ada);
+      await install(where, ada);
       expect(await installers('scout')).toEqual([String(ada._id)]);
+      expect(await podsOf('scout')).toEqual([String(where._id)]);
+    });
+
+    test('the pod stays on the list after the pod and its install row are gone', async () => {
+      const ada = await person();
+      const first = await pod(ada);
+      const second = await pod(ada);
+      await install(first, ada);
+      await install(second, ada);
+      await AgentInstallation.deleteMany({ podId: first._id });
+      await Pod.deleteOne({ _id: first._id });
+      expect(await podsOf('scout')).toEqual([String(first._id), String(second._id)].sort());
     });
 
     test('install() bringing a row back on purpose, which also restamps installedBy', async () => {
@@ -142,6 +158,7 @@ describe('the installer ledger (F722)', () => {
       await AgentInstallation.upsert('scout', where._id, { version: '1.0.0', installedBy: bob._id });
 
       expect(await installers('scout')).toEqual([String(ada._id), String(bob._id)].sort());
+      expect(await podsOf('scout')).toEqual([String(where._id)]);
     });
 
     test('the Claude Code session attach, on a new row and when it brings one back', async () => {
@@ -163,6 +180,7 @@ describe('the installer ledger (F722)', () => {
       // The attach keeps installedBy when it brings a row back, so only the ledger has bob.
       expect(String((await AgentInstallation.findOne({ podId: where._id }).lean()).installedBy)).toBe(String(ada._id));
       expect(await installers('claude-code', 'happy')).toEqual([String(ada._id), String(bob._id)].sort());
+      expect(await podsOf('claude-code', 'happy')).toEqual([String(where._id)]);
     });
 
     test('the native-agent seed, for every agent it installs', async () => {
@@ -180,6 +198,8 @@ describe('the installer ledger (F722)', () => {
       for (const row of rows) {
         // eslint-disable-next-line no-await-in-loop
         expect(await installers(row.agentName)).toEqual([String(row.installedBy)]);
+        // eslint-disable-next-line no-await-in-loop
+        expect(await podsOf(row.agentName)).toEqual([String(demo._id)]);
       }
     });
 
@@ -240,6 +260,31 @@ describe('the installer ledger (F722)', () => {
     const { since } = await installersOf(['scout'], 'default');
     expect(since).toBeInstanceOf(Date);
     expect(since.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  // F722: the pod list is how a deleted pod still counts against clearing an
+  // agent's memory, so every production call names the pod it installs in.
+  test('every production ledger call names its pod', () => {
+    const root = path.join(__dirname, '../..');
+    const missing = [];
+    const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).forEach((entry) => {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!['node_modules', '__tests__', 'dist', 'coverage', '.cache'].includes(entry.name)) walk(full);
+        return;
+      }
+      if (!/\.(ts|js)$/.test(entry.name) || entry.name.endsWith('.d.ts')) return;
+      const text = fs.readFileSync(full, 'utf8');
+      const calls = /await recordInstaller\(([^;]*?)\);/g;
+      let match = calls.exec(text);
+      while (match) {
+        if (match[1].split(',').length < 4) missing.push(`${path.relative(root, full)}: ${match[0]}`);
+        match = calls.exec(text);
+      }
+    });
+    ['routes', 'services', 'controllers', 'models', 'scripts', 'utils', 'middleware', 'repositories']
+      .forEach((dir) => { if (fs.existsSync(path.join(root, dir))) walk(path.join(root, dir)); });
+    expect(missing).toEqual([]);
   });
 
   // A new way to create or bring back an install row has to write the ledger

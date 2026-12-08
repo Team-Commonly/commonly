@@ -325,7 +325,7 @@ const finishWorkspaceOnboarding = async (pod: any, userId: any, locale: string =
       const scoutInstanceId = `u${createHash('sha256').update(String(userId)).digest('hex').slice(0, 10)}`;
 
       // F722: the installer ledger first, so no install lands that it missed.
-      await recordInstaller(scoutApp.agentName, scoutInstanceId, userId);
+      await recordInstaller(scoutApp.agentName, scoutInstanceId, userId, pod._id);
       await AgentInstallation.findOneAndUpdate(
         { agentName: scoutApp.agentName, podId: pod._id, instanceId: scoutInstanceId },
         {

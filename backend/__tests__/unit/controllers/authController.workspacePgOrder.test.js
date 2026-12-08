@@ -38,10 +38,13 @@ describe('signup workspace exists in PG before Scout posts', () => {
       CREATE TABLE pod_members (pod_id text REFERENCES pods(id), user_id text REFERENCES users(_id), PRIMARY KEY(pod_id,user_id));
       CREATE TABLE messages (pod_id text REFERENCES pods(id), content text);
     `);
-    // Signup records the guide's installer before installing it (F722).
-    await pool.query(require('fs').readFileSync(
-      require('path').join(__dirname, '../../../config/migrations/0036_agent_installers.sql'), 'utf8',
-    ));
+    // Signup records the guide's installer and pod before installing it (F722).
+    for (const migration of ['0036_agent_installers.sql', '0039_agent_install_pods.sql']) {
+      // eslint-disable-next-line no-await-in-loop
+      await pool.query(require('fs').readFileSync(
+        require('path').join(__dirname, '../../../config/migrations', migration), 'utf8',
+      ));
+    }
     mockQuery.mockImplementation((...args) => pool.query(...args));
   });
   afterAll(async () => {

@@ -64,7 +64,8 @@ This prints counts only, never an id or a name:
 - the agents those people installed, and what F722's memory rule would say
   for each: goes, stays or unclear, broken down by cause. The backfill never
   deletes agent memory; only an account deletion written since F722 does (see
-  account-deletion). The ledger starts with the F719 deploy, so expect every agent from
+  account-deletion). The ledger starts with the F719 deploy and its pod list
+  with F722's (the rule uses the later), so expect every agent from
   before it to carry the "before the ledger" blocker. That alone makes a
   verdict unclear, but it isn't always the verdict: one that also finds another
   installer or a shared pod reads `stays`, which outranks it. The count of

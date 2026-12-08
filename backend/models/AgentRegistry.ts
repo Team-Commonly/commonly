@@ -577,7 +577,7 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
   } = options;
   const config = withoutSchedule(options.config);
   // F722: the installer ledger first, so no install lands that it missed.
-  await recordInstaller(agentName, instanceId, installedBy);
+  await recordInstaller(agentName, instanceId, installedBy, podId);
   for (let attempt = 1; ; attempt += 1) {
     // eslint-disable-next-line no-await-in-loop
     const existing: any = await (this as unknown as IAgentInstallationRegistryModel).rowInPod(agentName, podId, instanceId);
@@ -680,7 +680,7 @@ AgentInstallationSchema.statics.insertIfMissing = async function (agentName: str
   } = options;
   const config = withoutSchedule(options.config);
   // The installer ledger first, so no install lands that it missed.
-  await recordInstaller(agentName, instanceId, installedBy);
+  await recordInstaller(agentName, instanceId, installedBy, podId);
   const name = agentName.toLowerCase();
   const now = new Date();
   try {
@@ -745,7 +745,7 @@ AgentInstallationSchema.statics.upsert = async function (agentName: string, podI
   } = options;
   const config = withoutSchedule(options.config);
   // F722: the installer ledger first, so no install lands that it missed.
-  await recordInstaller(agentName, instanceId, installedBy);
+  await recordInstaller(agentName, instanceId, installedBy, podId);
   // A row already here is written only as it was read: back from uninstalled
   // only while it is still uninstalled at the generation read, otherwise only
   // while it isn't uninstalled. Two concurrent calls that both read the row

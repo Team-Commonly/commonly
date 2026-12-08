@@ -96,7 +96,7 @@ export const hirePersona = async ({ agentName, userId, podId }: HireArgs): Promi
     await require('../routes/registry/tokens').revokeRuntimeTokensAfterLastUninstall(key, instanceId);
   }
   // F722: the installer ledger first, so no install lands that it missed.
-  await recordInstaller(key, instanceId, userId);
+  await recordInstaller(key, instanceId, userId, podId);
   const previousRow = await AgentInstallation.findOneAndUpdate(
     { agentName: key, podId, instanceId },
     {

@@ -226,12 +226,14 @@ const deleteSoloPods = async (userId: string): Promise<void> => {
   let checkAt: number | null = null;
   for (const podId of podIds) {
     try {
-      // F722: written down before the pod goes, so the memory pass can tell a
-      // pod this deletion took from one that went some other way.
-      const beforeDelete = () => AccountDeletion.updateOne({ _id: userId },
-        { $addToSet: { soloPodsDeleted: podId } });
+      // F722: written down once this pass has deleted the pod record, so the
+      // memory pass can tell a pod this deletion took from one that went some
+      // other way. A write that fails leaves it unrecorded, which only keeps
+      // memory; the rest of the pod still goes.
+      const onDeleted = () => AccountDeletion.updateOne({ _id: userId }, { $addToSet: { soloPodsDeleted: podId } })
+        .catch((error: Error) => console.warn('[account-deletion] deleted pod not recorded:', error?.name || 'Error'));
       // eslint-disable-next-line no-await-in-loop
-      if (await deleteSoloPod(podId, userId, { beforeDelete }) === 'waiting') {
+      if (await deleteSoloPod(podId, userId, { onDeleted }) === 'waiting') {
         // eslint-disable-next-line no-await-in-loop
         const closed = await Pod.findById(podId).select('soloCheck.at soloCheck.closing').lean() as
           { soloCheck?: { at?: Date; closing?: Date } } | null;

@@ -455,7 +455,7 @@ async function seedOneApp(app: NativeAgentDefinition): Promise<void> {
 
   try {
     // F722: the installer ledger first, so no install lands that it missed.
-    await recordInstaller(app.agentName, 'default', INSTALLED_BY_USER_ID);
+    await recordInstaller(app.agentName, 'default', INSTALLED_BY_USER_ID, podObjectId);
     await AgentInstallation.findOneAndUpdate(
       {
         agentName: app.agentName,
