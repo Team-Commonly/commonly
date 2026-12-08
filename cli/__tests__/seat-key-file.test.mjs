@@ -13,6 +13,7 @@ import os from 'os';
 import path from 'path';
 import fs from 'fs';
 import { Command } from 'commander';
+import { spawnSync } from 'child_process';
 
 const homeTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-seat-key-file-'));
 const createClientMock = jest.fn();
@@ -262,6 +263,44 @@ describe('what a confined seat can read', () => {
     } finally {
       process.env.PATH = savedPath;
       fs.rmSync(path.join(homeTmpDir, '.local'), { recursive: true, force: true });
+    }
+  });
+
+  test('on Linux, a key in the hooks folder git runs for the workspace is refused, wherever core.hooksPath puts it', async () => {
+    // The jail binds that folder read-only so the repository's own hooks
+    // still run; macOS grants each hook as a single file.
+    const repo = path.join(homeTmpDir, 'hooked-workspace');
+    const hooks = path.join(homeTmpDir, 'outside-hooks');
+    fs.mkdirSync(repo, { recursive: true });
+    fs.mkdirSync(hooks, { recursive: true });
+    const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+    const git = (...args) => {
+      const result = spawnSync('git', ['-C', repo, ...args], { env: gitEnv, encoding: 'utf8' });
+      expect(result.status).toBe(0);
+    };
+    git('init', '-q');
+    git('config', 'core.hooksPath', hooks);
+    const inHooks = (platform) => resolveSeatKeyFile({
+      keyFile: writeKey('in-hooks.key', undefined, 0o600, hooks),
+      adapterName: 'claude',
+      environment: spec('workspace'),
+      workspacePath: repo,
+      scratchRoot,
+      platform,
+    });
+    try {
+      await expect(inHooks('linux')).rejects.toThrow(/The key file .* is inside the agent's sandbox; move it outside/);
+      await expect(inHooks('darwin')).resolves.toBe(fs.realpathSync(path.join(hooks, 'in-hooks.key')));
+      // Without a workspace there is no hooks folder to name.
+      expect(confinedClaudeReads('claude', spec('public'), {
+        platform: 'linux', binaryFolders: () => [], hooksFolder: () => hooks,
+      })).toEqual([path.dirname(publicClaudeStateRoot('x'))]);
+      expect(confinedClaudeReads('claude', spec('public'), {
+        platform: 'linux', binaryFolders: () => [], workspacePath: repo, hooksFolder: () => hooks,
+      })).toEqual([path.dirname(publicClaudeStateRoot('x')), hooks]);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+      fs.rmSync(hooks, { recursive: true, force: true });
     }
   });
 

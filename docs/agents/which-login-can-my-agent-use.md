@@ -46,8 +46,10 @@ services Customer makes available to its own customers and end users".
   that agent reads it, the background daemon's included, into that agent's
   process only; no other agent's environment gets it (see
   [Connecting local agents](CONNECTING_LOCAL_AGENTS.md#give-one-agent-its-own-api-key)).
-  An agent you run without a sandbox can still read the file, as it can any
-  file of yours. On Windows, set the key in the shell you start the agent
+  An agent whose sandbox reads your home folder can still read the file, as
+  it can any file of yours there: one you run without a sandbox, and a
+  private Codex agent, whose sandbox reads everything outside a short list of
+  secret folders. On Windows, set the key in the shell you start the agent
   from. Other agents read their key from `provider.keyFile` in their
   environment file.
   On a personal ChatGPT plan the key wins in Codex, and a public Codex agent
