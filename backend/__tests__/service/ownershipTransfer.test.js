@@ -334,6 +334,62 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(again.body.error).toBe('transfer_closed');
     });
 
+    test('a hosted agent\'s rooms: the recipient\'s own carries on in their name, and every Talk to after finds them as the owner, a reopened room included', async () => {
+      const ana = await person('ana');
+      const ben = await person('ben');
+      const cy = await person('cy');
+      const seat = await agent(ana);
+      const pod = await teamPod(ana, [ana, ben, cy, seat.bot]);
+      await AgentInstallation.create({
+        agentName: seat.name, instanceId: seat.instanceId, podId: pod._id, installedBy: ana._id,
+        version: '1.0.0', status: 'active', config: { runtime: { runtimeType: 'hosted' } },
+      });
+      // Each room is built by Talk to, as the product builds it: a guest's room
+      // names the agent's owner, so its turns count against her.
+      const talk = (who) => DMService.getOrCreateAgentRoom(seat.bot._id, who._id, { agentName: 'claude' });
+      const roomRow = (room) => AgentInstallation.findOne({ podId: room._id, agentName: 'claude' }).lean();
+      const anaRoom = await talk(ana);
+      const benRoom = await talk(ben);
+      const cyRoom = await talk(cy);
+      for (const room of [anaRoom, benRoom, cyRoom]) {
+        const row = await roomRow(room);
+        expect(row).toMatchObject({ status: 'active', config: { runtime: { runtimeType: 'hosted' } } });
+        expect(String(row.installedBy)).toBe(String(ana._id));
+      }
+
+      const offered = await offerTo(ana, seat, ben);
+      const accepted = await post(ben, `/${offered.id}/accept`);
+      expect(accepted.status).toBe(200);
+      // The pod row and Ben's room, whose rows named Ana; Ana's and Cy's rooms end.
+      expect(accepted.body).toMatchObject({
+        transfer: { status: 'accepted' }, rowsRewritten: 2, dmsKept: 1, dmsEnded: 2, dmsLeft: 2,
+      });
+
+      // Ben's room carries on, names him, and his Talk to still finds it.
+      expect(await roomRow(benRoom)).toMatchObject({ status: 'active', config: { runtime: { runtimeType: 'hosted' } } });
+      expect(String((await roomRow(benRoom)).installedBy)).toBe(String(ben._id));
+      expect(String((await talk(ben))._id)).toBe(String(benRoom._id));
+      // Cy's and Ana's rooms ended. Their next Talk to opens a fresh room whose
+      // row names Ben, Ana's included: she is a guest of his agent now.
+      for (const [who, old] of [[cy, cyRoom], [ana, anaRoom]]) {
+        expect(await roomRow(old)).toMatchObject({ status: 'uninstalled' });
+        const fresh = await talk(who);
+        expect(String(fresh._id)).not.toBe(String(old._id));
+        const row = await roomRow(fresh);
+        expect(row).toMatchObject({ status: 'active', config: { runtime: { runtimeType: 'hosted' } } });
+        expect(String(row.installedBy)).toBe(String(ben._id));
+      }
+      // A room row that had ended before the handover still names Ana: the
+      // handover rewrites only rows still installed. Talk to writes it again
+      // against whoever hosts the agent now, which is Ben.
+      await AgentInstallation.updateOne(
+        { podId: benRoom._id, agentName: 'claude' }, { $set: { status: 'uninstalled', installedBy: ana._id } },
+      );
+      expect(String((await talk(ben))._id)).toBe(String(benRoom._id));
+      expect(await roomRow(benRoom)).toMatchObject({ status: 'active' });
+      expect(String((await roomRow(benRoom)).installedBy)).toBe(String(ben._id));
+    });
+
     test('an agent holding a user token can\'t start, list, answer or take back a handover', async () => {
       const { ana, ben, seat } = await scene();
       const offered = await offerTo(ana, seat, ben);
