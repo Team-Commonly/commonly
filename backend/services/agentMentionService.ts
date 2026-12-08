@@ -266,10 +266,45 @@ const slugify = (value = ''): string => value
 // @claude-code-default reaches the one shown as "Claude Code (Default)". Every
 // other equal claim keeps the rule it had before ranks existed: the later
 // install wins.
+// F759: "later" is the newer row. The rows are taken in creation order, not the
+// order a read returned them in. Two rows of one agent whose instance differs
+// only by case ('ReviewSeat', 'reviewseat') are one agent's, and an event for
+// it must carry the spelling its runtime claims: a token reads its identity
+// lowercased and finds only the row spelled that way (agentRuntimeAuth), and
+// the inbox matches the instance exactly. So when the pod has the lowercase
+// row, every case variant routes to it (deliveredAs). Without one, the oldest
+// keeps what they share at an equal strength, except a label tie, which goes
+// by compareLabelClaimants like any other.
 const KEY_STRENGTH = {
   canonical: 6, explicit: 5, bare: 4, instance: 3, identity: 2, loose: 1,
 } as const;
 const RANKED_BY_LABEL: ReadonlySet<number> = new Set([KEY_STRENGTH.identity, KEY_STRENGTH.loose]);
+
+/** Rows in creation order (by id). Rows without an id keep the order they came in. */
+const inCreationOrder = (rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> => {
+  if (!rows.every((row) => row?._id)) return rows;
+  return [...rows].sort((a, b) => {
+    const x = String(a._id);
+    const y = String(b._id);
+    if (x === y) return 0;
+    return x < y ? -1 : 1;
+  });
+};
+
+/**
+ * The spelling an event for an agent is stored under (F759): its lowercase
+ * instance when the pod has a row spelled that way, the one a runtime token
+ * polls for; else the row's own. Every path that addresses an agent (a
+ * mention, a reply to it, a reply to the agent that just spoke) uses this.
+ * Settings are read elsewhere, from the oldest row.
+ */
+const deliverySpellingOf = (installations: Array<Record<string, unknown>>) => {
+  const spellings = new Set(installations.map((row) => `${row.agentName}\u0000${(row.instanceId as string) || 'default'}`));
+  return (agentName: string, instanceId: string): string => {
+    const tokenSpelling = instanceId.trim().toLowerCase();
+    return spellings.has(`${agentName}\u0000${tokenSpelling}`) ? tokenSpelling : instanceId;
+  };
+};
 
 const buildMentionMap = (
   installations: Array<Record<string, unknown>> = [],
@@ -279,18 +314,30 @@ const buildMentionMap = (
   const map = new Map<string, MentionTarget>();
   const byAgent = new Map<string, MentionMapEntry[]>();
   const strength = new Map<string, number>();
-  const claim = (key: string, target: MentionTarget, rank: number): void => {
+  // Who holds each key, spelled as its own row is. A tie is judged between the
+  // rows as they are, and only the winner is stored as its delivery spelling:
+  // judged as 'default', a 'Default' row would take a reserved default's place
+  // in compareLabelClaimants (F759).
+  const claimants = new Map<string, MentionTarget>();
+  const claim = (key: string, target: MentionTarget, rank: number, claimant: MentionTarget = target): void => {
     const held = strength.get(key) ?? 0;
     if (held > rank) return;
-    const holder = map.get(key);
-    if (held === rank && holder && RANKED_BY_LABEL.has(rank) && compareLabelClaimants(holder, target) <= 0) return;
+    const holder = claimants.get(key);
+    if (held === rank && holder && !RANKED_BY_LABEL.has(rank) && sameTarget(holder, claimant)) return;
+    if (held === rank && holder && RANKED_BY_LABEL.has(rank) && compareLabelClaimants(holder, claimant) <= 0) return;
     map.set(key, target);
+    claimants.set(key, claimant);
     strength.set(key, rank);
   };
 
-  installations.forEach((installation) => {
+  // The spelling an event for this agent carries (see F759 above).
+  const deliveredAs = deliverySpellingOf(installations);
+
+  inCreationOrder(installations).forEach((installation) => {
     const agentName = installation.agentName as string;
     const instanceId = (installation.instanceId as string) || 'default';
+    const own: MentionTarget = { agentName, instanceId };
+    const target: MentionTarget = { agentName, instanceId: deliveredAs(agentName, instanceId) };
     const profile = profiles.find(
       (p) => p.agentName === agentName && p.instanceId === instanceId,
     );
@@ -304,22 +351,22 @@ const buildMentionMap = (
     byAgent.set(agentName, list);
 
     // Always allow explicit instance references
-    claim(`${agentName}-${instanceId}`.toLowerCase(), { agentName, instanceId }, KEY_STRENGTH.explicit);
+    claim(`${agentName}-${instanceId}`.toLowerCase(), target, KEY_STRENGTH.explicit, own);
     // The canonical username: the agent's own username, which members and
     // message authors carry. When it is the bare agentName (default or
     // same-as-type instance) the single-install rule below governs it, so it
     // is not added here.
     const canonical = buildAgentUsername(agentName, instanceId);
     if (canonical !== agentName.toLowerCase()) {
-      claim(canonical, { agentName, instanceId }, KEY_STRENGTH.canonical);
+      claim(canonical, target, KEY_STRENGTH.canonical, own);
     }
-    claim(instanceId.toLowerCase(), { agentName, instanceId }, KEY_STRENGTH.instance);
+    claim(instanceId.toLowerCase(), target, KEY_STRENGTH.instance, own);
     const identitySlug = slugify(identityLabels.get(canonical) || '');
     if (identitySlug) {
-      claim(identitySlug, { agentName, instanceId }, KEY_STRENGTH.identity);
+      claim(identitySlug, target, KEY_STRENGTH.identity, own);
     }
     if (displaySlug) {
-      claim(displaySlug, { agentName, instanceId }, KEY_STRENGTH.loose);
+      claim(displaySlug, target, KEY_STRENGTH.loose, own);
     }
   });
 
@@ -1446,9 +1493,11 @@ const resolveImplicitReplyTarget = async (
     && String(installation.instanceId || 'default').toLowerCase() === instanceId
   ));
   if (!activeInstallation) return null;
+  // Stored under the spelling the agent's runtime polls for (F759).
+  const name = String(activeInstallation.agentName || agentName);
   return {
-    agentName: String(activeInstallation.agentName || agentName),
-    instanceId: String(activeInstallation.instanceId || instanceId),
+    agentName: name,
+    instanceId: deliverySpellingOf(installations)(name, String(activeInstallation.instanceId || instanceId)),
   };
 };
 
@@ -1577,10 +1626,12 @@ const resolveAdjacentReplyTarget = async ({
   const humans = memberRows.filter((row) => row && row.isBot !== true).map((row) => String(row._id));
   if (humans.length !== 1 || humans[0] !== String(userId)) return null;
 
+  // Stored under the spelling the agent's runtime polls for (F759).
+  const name = String(installation.agentName || agentName);
   return {
     target: {
-      agentName: String(installation.agentName || agentName),
-      instanceId: String(installation.instanceId || instanceId),
+      agentName: name,
+      instanceId: deliverySpellingOf(installations)(name, String(installation.instanceId || instanceId)),
     },
     podType: pod.type || null,
   };
@@ -2215,10 +2266,13 @@ const enqueueMentions = async ({
   let installations: Array<Record<string, unknown>> = [];
   let profiles: Array<Record<string, unknown>> = [];
   try {
-    installations = await AgentInstallation.find({
+    // Oldest first (F759): where two rows of one agent differ only by the case
+    // of their instance, a request's settings (asking the owner first) are
+    // read from the oldest, as AgentInstallation.rowInPod reads them.
+    installations = inCreationOrder(await AgentInstallation.find({
       podId,
       status: 'active',
-    }).lean();
+    }).lean());
     // Profiles feed the mention map only, so an unrouted message never needs
     // them. Kept behind the routed check to hold the added cost of reaching
     // this point on every message down to two queries rather than three.
@@ -2368,10 +2422,11 @@ const enqueueMentions = async ({
             },
           });
           if (adjacentOutcome === 'queued') implicitAdjacent.push(target.agentName);
-          // The adjacent agent is never a D8 opt-in (resolveAdjacentReplyTarget
-          // refuses those), so this exclusion only matters for duplicate
-          // installs sharing one identity. It is kept so no future widening of
-          // adjacency can deliver one message twice.
+          // resolveAdjacentReplyTarget matches a row not opted into D8, but
+          // the event goes to its agent's delivery spelling (F759), and that
+          // case variant may have opted in. This exclusion (lowercased, so it
+          // covers every variant) keeps it from a second wake, and keeps any
+          // future widening of adjacency from delivering one message twice.
           adjacentKeys = new Set([
             `${target.agentName.toLowerCase()}:${(target.instanceId || 'default').toLowerCase()}`,
           ]);
@@ -2521,11 +2576,13 @@ const enqueueMentions = async ({
   });
 
   const senderAgentName = sender?.isBot ? sender.botMetadata?.agentName?.toLowerCase() : null;
-  const senderInstanceId = sender?.isBot ? (sender.botMetadata?.instanceId || 'default') : null;
+  // Case-insensitive, as the reply paths match an author: a seat whose User
+  // row says 'ReviewSeat' is the one its mention reaches as 'reviewseat' (F759).
+  const senderInstanceId = sender?.isBot ? (sender.botMetadata?.instanceId || 'default').toLowerCase() : null;
   const isSelfMention = (target: MentionTarget): boolean => (
     !!senderAgentName
     && target.agentName.toLowerCase() === senderAgentName
-    && (target.instanceId || 'default') === senderInstanceId
+    && (target.instanceId || 'default').toLowerCase() === senderInstanceId
   );
 
   // #508 mutual bot<->bot loop dampener. Returns true when this mention
@@ -2572,7 +2629,7 @@ const enqueueMentions = async ({
     ? Array.from(mentionMap.entries())
       .filter(([key, target]) => key !== 'default'
         && target.agentName.toLowerCase() === senderAgentName
-        && (target.instanceId || 'default') === senderInstanceId)
+        && (target.instanceId || 'default').toLowerCase() === senderInstanceId)
       .map(([key]) => key)
     : [];
   const senderCanonicalHandle = senderAgentName
