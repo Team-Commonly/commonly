@@ -472,12 +472,17 @@ them. OpenCode v2.4.0 automations do, on an event trigger
     failed; and a hand-back cut off when the process exits, which the kernel
     offers again after its requeue delay (10 to 20 minutes by default),
     unless that claim was its last attempt (see above). Below that cap, none
-    of them drops an event. When two webhooks replay the same claim, the
+    of them drops an event. At the cap the kernel can also retire, as
+    `failed`, an event a receiver already has: a newer claim of it that
+    arrived while the first was still being delivered, and was left held and
+    unsettled until its last attempt ran out. That's a wrong status, not a
+    lost event. When two webhooks replay the same claim, the
     first to accept settles it, and the other's 410 or failure records
     nothing. One order is the exception: the webhook that owns the claim
     finishes first, without accepting, while another's replay of it is still
-    in flight. Its 410 acks the claim `no_action` at once, and its failure
-    hands the claim back. The replay's outcome changes neither: a later 2xx
+    in flight. Its 410 acks the claim `no_action` without waiting for the
+    replay, and its failure hands the claim back (each waits only for a poll
+    answer carrying the claim that is still being written). The replay's outcome changes neither: a later 2xx
     from it doesn't change the `no_action` record, and after a hand-back the
     event can arrive twice. After a 410, if the replay fails too, the event
     isn't handed back.
@@ -491,7 +496,8 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   `webhook-id`.
   A 410 means "don't retry"; when every webhook for the event answers 410 it is
   acked `no_action`. A 413 isn't retried either. An event no webhook accepted
-  goes back to the kernel.
+  goes back to the kernel. A replay racing the webhook that owns the claim is
+  the exception named under Poll above.
   - The callback's address is checked when each request connects, not only
     at subscribe. A name that resolves only to a private, loopback or
     link-local address is refused, and redirects are never followed.
