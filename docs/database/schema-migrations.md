@@ -569,7 +569,7 @@ mirroring Mongo's one notice per token-episode; `(status, nudged_at)` and
 `scripts/backfill-message-author-kind.ts`, import
 `repositories/stalledConnectEpisodeRepository`; ESLint fences the model.
 `0034` must be applied after `0032`, never before it. `0033` was held by
-another open lane, which renumbered to `0037` (the installer ledger). The
+another open lane, which renumbered to `0036` (the installer ledger). The
 runner matches history to the sorted file list by position: once any instance has run `0034`, a `0033` file merged after
 it sits before applied history and that instance refuses to boot. So
 whichever of the two merges second renumbers above the other; keeping both

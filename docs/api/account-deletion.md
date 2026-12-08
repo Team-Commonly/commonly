@@ -298,7 +298,7 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   identity, so it can't go with a person unless we can tell that the agent only
   ever worked with them. An install row can't tell: a pod delete removes its
   install rows, and bringing an uninstalled row back can overwrite
-  `installedBy`. So `agent_installers` (migration 0037, ADR-034's store for new
+  `installedBy`. So `agent_installers` (migration 0036, ADR-034's store for new
   state, read and written only through `repositories/agentInstallerRepository`)
   keeps one row per identity and per person an install path names as its
   installer, never deleted. `agent_installers_since` records when it started.

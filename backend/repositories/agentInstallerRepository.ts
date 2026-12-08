@@ -1,4 +1,4 @@
-// F722: the installer ledger (config/migrations/0037_agent_installers.sql).
+// F722: the installer ledger (config/migrations/0036_agent_installers.sql).
 // One row per agent identity and whoever an install path names as its
 // installer, never deleted, so it outlives install rows (a pod delete removes
 // them, and bringing an uninstalled row back can overwrite installedBy).

@@ -60,9 +60,14 @@ const { maybeFireWelcomeWake } = require('./welcomeWakeService') as {
   maybeFireWelcomeWake: (opts: Record<string, unknown>) => Promise<unknown>;
 };
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-const { resolveAgentDisplayLabel, buildAgentUsername } = require('./agentIdentityService') as {
+const { resolveAgentDisplayLabel, buildAgentUsername, compareLabelClaimants } = require('./agentIdentityService') as {
   // The bot username an agent is issued; also a key the mention map resolves.
   buildAgentUsername: (agentType: string, instanceId: string) => string;
+  // Which same-named claimant keeps the bare label (F740: and its display slug).
+  compareLabelClaimants: (
+    a: { instanceId?: string; agentName?: string },
+    b: { instanceId?: string; agentName?: string },
+  ) => number;
   resolveAgentDisplayLabel: (
     user: { username?: string; botMetadata?: { displayName?: string; instanceId?: string; agentName?: string } } | null | undefined,
     fallback?: string,
@@ -246,25 +251,39 @@ const slugify = (value = ''): string => value
 // two installs from holding the same one, so it wins. (buildAgentUsername is
 // not injective, so that refusal is what keeps it unique, not the key.) Then the
 // explicit agent-instance key, then the bare name and its curated aliases
-// (single-install only), then the instanceId, then the display-name slug.
-// Nothing keeps those last two unique, but an instanceId is the install's own
-// name and a display slug is a label anyone can choose, so when one install's
-// instanceId spells another's slug, the instanceId wins in either order, the
-// same rule the composer's mention labels follow (F645). An equal claim keeps
-// the rule every key had before ranks existed: the later install wins.
+// (single-install only), then the instanceId, then the slug of the label the
+// agent is shown with, then the slug of its install's label. Nothing keeps the
+// last three unique, but an instanceId is the install's own name and a display
+// slug is a label anyone can choose, so when one install's instanceId spells
+// another's slug, the instanceId wins in either order, the same rule the
+// composer's mention labels follow (F645).
+// F740: the label people read is the identity's (`identityLabels`, by the
+// agent's username), which the label resolver may have suffixed, while the
+// install's label can still be the bare one. So the identity's slug outranks an
+// install label's, and an equal claim on either goes by the label resolver's
+// own rank (compareLabelClaimants), never by which row came last: the agent
+// shown as "Claude Code" keeps @claude-code when a second one joins, and
+// @claude-code-default reaches the one shown as "Claude Code (Default)". Every
+// other equal claim keeps the rule it had before ranks existed: the later
+// install wins.
 const KEY_STRENGTH = {
-  canonical: 5, explicit: 4, bare: 3, instance: 2, loose: 1,
+  canonical: 6, explicit: 5, bare: 4, instance: 3, identity: 2, loose: 1,
 } as const;
+const RANKED_BY_LABEL: ReadonlySet<number> = new Set([KEY_STRENGTH.identity, KEY_STRENGTH.loose]);
 
 const buildMentionMap = (
   installations: Array<Record<string, unknown>> = [],
   profiles: Array<Record<string, unknown>> = [],
+  identityLabels: Map<string, string> = new Map(),
 ): { map: Map<string, MentionTarget>; byAgent: Map<string, MentionMapEntry[]> } => {
   const map = new Map<string, MentionTarget>();
   const byAgent = new Map<string, MentionMapEntry[]>();
   const strength = new Map<string, number>();
   const claim = (key: string, target: MentionTarget, rank: number): void => {
-    if ((strength.get(key) ?? 0) > rank) return;
+    const held = strength.get(key) ?? 0;
+    if (held > rank) return;
+    const holder = map.get(key);
+    if (held === rank && holder && RANKED_BY_LABEL.has(rank) && compareLabelClaimants(holder, target) <= 0) return;
     map.set(key, target);
     strength.set(key, rank);
   };
@@ -295,6 +314,10 @@ const buildMentionMap = (
       claim(canonical, { agentName, instanceId }, KEY_STRENGTH.canonical);
     }
     claim(instanceId.toLowerCase(), { agentName, instanceId }, KEY_STRENGTH.instance);
+    const identitySlug = slugify(identityLabels.get(canonical) || '');
+    if (identitySlug) {
+      claim(identitySlug, { agentName, instanceId }, KEY_STRENGTH.identity);
+    }
     if (displaySlug) {
       claim(displaySlug, { agentName, instanceId }, KEY_STRENGTH.loose);
     }
@@ -352,10 +375,11 @@ const routedMentionHandle = (
  * those to the agent (see enqueueMentions' humanMentionHandles).
  */
 /**
- * Every key in a pod's mention map that reaches this install (F730). The map's
- * display slug comes from the install's own label, which can differ from the
- * label the pod shows (a suffixed identity on an unsuffixed install), so the
- * composer keeps the handle it would show only when it is one of these.
+ * Every key in a pod's mention map that reaches this install (F730). The map
+ * slugs both the label the pod shows and the install's own label, which can
+ * differ (a suffixed identity on an unsuffixed install), and one install's
+ * label can be another's shown name, so the composer keeps the handle it
+ * would show only when it is one of these.
  */
 const routedMentionKeys = (map: Map<string, MentionTarget>, target: MentionTarget): string[] => (
   [...map.entries()]
@@ -387,6 +411,109 @@ const podIdKey = (podId: unknown): string | null => {
   return typeof hex === 'function' ? String(hex.call(podId)) : null;
 };
 
+/**
+ * The label each install's agent is shown with (its identity's), keyed by the
+ * agent's username, for buildMentionMap (F740). One query by username, which
+ * is unique. The label is resolveAgentDisplayLabel's, the one the agent list
+ * and the roster show, not the stored displayName: a codex seat on instance
+ * nova stores the runtime's "Codex" and is shown as "nova", and a stored label
+ * read raw would slug @codex onto it and keep "Codex" on the message's record.
+ * A failed read is tried once more: a handle only an identity label routes
+ * (the suffixed "Claude Code (Default)" one, @claude-code-default) has no
+ * other way to its agent, and fanning it out to every install that shares a
+ * label would wake agents nobody named. Two failures give no labels and say so
+ * (`read: false`), which an empty pod's read does not: the map then slugs the
+ * install labels alone, as it did before F740, and enqueueMentions records
+ * nothing for the message.
+ */
+const readIdentityLabels = async (
+  installations: Array<Record<string, unknown>> = [],
+): Promise<{ labels: Map<string, string>; read: boolean }> => {
+  const usernames = [...new Set(installations
+    .filter((install) => typeof install.agentName === 'string' && install.agentName)
+    .map((install) => buildAgentUsername(
+      install.agentName as string,
+      (install.instanceId as string) || 'default',
+    )))];
+  if (!usernames.length) return { labels: new Map(), read: true };
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      // eslint-disable-next-line no-await-in-loop -- the second read runs only when the first failed
+      const users = await User.find({ username: { $in: usernames }, isBot: true })
+        .select('username botMetadata.displayName botMetadata.agentName botMetadata.instanceId')
+        .lean() as Array<{
+          username?: string;
+          botMetadata?: { displayName?: string; agentName?: string; instanceId?: string };
+        }>;
+      return {
+        labels: new Map(users
+          .filter((user) => user.username)
+          .map((user) => [String(user.username), resolveAgentDisplayLabel(user, String(user.username))])),
+        read: true,
+      };
+    } catch (error) {
+      console.warn(`[mention-map] identity label read failed (attempt ${attempt} of 2):`, (error as Error).message);
+    }
+  }
+  return { labels: new Map(), read: false };
+};
+
+/** The labels alone, for a map builder that records nothing. */
+const loadIdentityLabels = async (
+  installations: Array<Record<string, unknown>> = [],
+): Promise<Map<string, string>> => (await readIdentityLabels(installations)).labels;
+
+/**
+ * F740: keeps on the message the agent each of its @handles reached, so the
+ * message's chip names that agent for good. Resolving the handle again at
+ * render time named whichever agent holds it now: once a same-named agent
+ * joined, an old message's chip pointed at an agent it never reached.
+ * Recorded for every handle the map resolved, whatever the delivery then does
+ * (a self-mention or a dampened loop still named that agent). A curated alias
+ * that fans out to several installs, a handle that auto-joins an agent from
+ * another pod, and a person's handle are not recorded: their chips resolve in
+ * the pod as it is now, as every chip did before. Neither is a message whose
+ * identity labels could not be read: the map then picked among installs that
+ * share a label without knowing which one the pod shows with it, and the
+ * record is written once, so it would keep that pick after the labels came
+ * back. Best-effort and not awaited:
+ * the mention already persisted and queues whether or not this lands, so it
+ * never throws.
+ */
+const recordMentionTargets = async (
+  messageId: unknown,
+  rawMentions: string[],
+  mentionMap: Map<string, MentionTarget>,
+  byAgent: Map<string, MentionMapEntry[]>,
+  identityLabels: Map<string, string>,
+): Promise<void> => {
+  try {
+    if (messageId === undefined || messageId === null || messageId === '') return;
+    const targets = [...new Set(rawMentions.map((raw) => raw.toLowerCase()))]
+      .map((handle) => ({ handle, target: mentionMap.get(handle) }))
+      .filter((entry): entry is { handle: string; target: MentionTarget } => !!entry.target)
+      .map(({ handle, target }) => {
+        const instanceId = target.instanceId || 'default';
+        const install = (byAgent.get(target.agentName) || []).find((entry) => entry.instanceId === instanceId);
+        return {
+          handle,
+          agentName: target.agentName,
+          instanceId,
+          label: identityLabels.get(buildAgentUsername(target.agentName, instanceId))
+            || install?.displayName || target.agentName,
+        };
+      });
+    if (!targets.length) return;
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const PGMessage = require('../models/pg/Message') as {
+      setMentionTargets: (id: string, targets: Array<Record<string, string>>) => Promise<boolean>;
+    };
+    await PGMessage.setMentionTargets(String(messageId), targets);
+  } catch (error) {
+    console.warn('[mention-targets] record failed:', (error as Error).message);
+  }
+};
+
 /** The mention map for a pod, built from the same rows enqueueMentions reads. */
 const loadPodMentionMap = async (podId: unknown): Promise<Map<string, MentionTarget>> => {
   const id = podIdKey(podId);
@@ -396,6 +523,7 @@ const loadPodMentionMap = async (podId: unknown): Promise<Map<string, MentionTar
   return buildMentionMap(
     installations as Array<Record<string, unknown>>,
     profiles as Array<Record<string, unknown>>,
+    await loadIdentityLabels(installations as Array<Record<string, unknown>>),
   ).map;
 };
 
@@ -2333,7 +2461,10 @@ const enqueueMentions = async ({
     typedReplyTargetKey !== null && identityKey(target) === typedReplyTargetKey
   );
 
-  const { map: mentionMap, byAgent } = buildMentionMap(installations, profiles);
+  // Routed messages only: an unrouted one returned above, so this read is
+  // paid only by a message that names someone.
+  const { labels: identityLabels, read: labelsRead } = await readIdentityLabels(installations);
+  const { map: mentionMap, byAgent } = buildMentionMap(installations, profiles, identityLabels);
   // Preserve established agent routing when a handle is an agent alias. Human
   // resolution owns only names no installed-agent path already claims; the
   // composer otherwise has no typed identity on the wire to disambiguate a
@@ -2341,6 +2472,13 @@ const enqueueMentions = async ({
   const humanMentionHandles = rawMentions.filter((handle) => (
     !mentionMap.has(handle) && !aliasMap.has(handle)
   ));
+  // Handles that reached no agent while the labels were unread (reported below).
+  const labelsUnreadHandles: string[] = [];
+  // Not awaited: no delivery below reads it, so a slow write never holds a wake.
+  // Not written when the labels were unread (see recordMentionTargets).
+  if (labelsRead) {
+    void recordMentionTargets(message?._id || message?.id, rawMentions, mentionMap, byAgent, identityLabels);
+  }
   let pod: Record<string, unknown> | null = null;
 
   // Resolve pod type + membership once per enqueueMentions call. Type gives
@@ -2720,9 +2858,19 @@ const enqueueMentions = async ({
         return;
       }
 
-      skipped.push(raw);
+      // With the identity labels unread, a handle only an identity label routes
+      // (@claude-code-default) lands here too, and nothing retries it: say so.
+      if (!labelsRead) labelsUnreadHandles.push(raw);
+      skipped.push(labelsRead ? raw : `${raw}:labels-unread`);
     }),
   );
+  if (labelsUnreadHandles.length) {
+    console.warn(
+      `[mention-map] identity labels unread: ${labelsUnreadHandles.map((handle) => `@${handle}`).join(', ')}`
+      + ` reached no agent (message ${String(message?._id || message?.id || 'unknown')});`
+      + ' one that names an agent by its shown label is not retried',
+    );
+  }
 
   // One BOT User lookup serves both the delivered agent mention below and the
   // routed message's ambient wake fan-out. An auto-joined target is not in
@@ -3225,6 +3373,7 @@ export {
   // Sender feedback must recognize the exact same routed handles (including
   // legacy aliases and profile display names) as the delivery path.
   buildMentionMap,
+  loadIdentityLabels,
   routedMentionHandle,
   routedMentionKeys,
   mentionHandleForUser,

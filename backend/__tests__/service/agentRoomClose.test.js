@@ -107,3 +107,18 @@ it('a write in the room reopens it', async () => {
   await reopenIfClosed(room._id);
   expect(await listIds(human)).toContain(String(room._id));
 });
+
+it('a write in a closed room whose agent left keeps it out of the list, with no install row to hide it (F758)', async () => {
+  // This room has no install row, so the uninstalled-agent filter can't hide it.
+  expect(await AgentInstallation.countDocuments({ podId: room._id })).toBe(0);
+  await request(app).post(`/api/pods/${room._id}/close`).set('Authorization', bearer(human));
+  // As an ownership transfer leaves it: the agent pulled from the members.
+  await Pod.updateOne({ _id: room._id }, { $pull: { members: agent._id } });
+
+  await reopenIfClosed(room._id);
+
+  expect(await listIds(human)).not.toContain(String(room._id));
+  // Its URL still opens for its person.
+  const read = await request(app).get(`/api/pods/${room._id}`).set('Authorization', bearer(human));
+  expect(read.status).toBe(200);
+});
