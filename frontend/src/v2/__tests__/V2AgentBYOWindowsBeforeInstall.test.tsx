@@ -124,7 +124,7 @@ describe('V2AgentBYO on Windows', () => {
     expect(install).toHaveClass('v2-byo__submit');
     expect(install).not.toHaveClass('v2-byo__submit--quiet');
     expect(screen.queryByTestId('byo-wont-answer-before-install')).not.toBeInTheDocument();
-    expect(screen.getByTestId('byo-quick-try')).toHaveTextContent(/^Quick try: you’ll run a command in PowerShell\. It needs Node 22\+ with npm and Claude Code signed in, and it stops when that window closes\./);
+    expect(screen.getByTestId('byo-quick-try')).toHaveTextContent(/^Quick try: you’ll run a command in PowerShell, and it stops when that window closes\./);
   });
 
   // F564: a Windows visitor who left within a minute saw "Connectors don’t work
@@ -158,19 +158,21 @@ describe('V2AgentBYO on Windows', () => {
     const listen = await issue();
     expect(listen).toHaveTextContent(/^在 PowerShell 里运行这段命令/);
     expect(screen.getByTestId('byo-listen-needs')).toHaveTextContent('三行都要在同一个 PowerShell 窗口里运行，换了窗口 $env 设置就失效。');
+    // F773: the safety line beside the command, the rest in the fold.
     const note = screen.getByTestId('byo-listen-windows');
-    expect(note).toHaveTextContent(/^Claude Code 在 Windows 上需要 CLI 0\.1\.243或更高版本，才能回复 @提及。Windows 上没有能给 \S+ 用的沙箱，/);
-    expect(note).not.toHaveTextContent('测试过');
-    expect(note).toHaveTextContent('--unsandboxed');
-    expect(note).toHaveTextContent('--allow write');
-    expect(note).toHaveTextContent('不能运行命令');
-    expect(note).toHaveTextContent('连接器授权');
-    expect(note).toHaveTextContent('就在「其他接入方式」里添加这台电脑');
+    expect(note).toHaveTextContent(/^Windows 上没有沙箱，所以 Commonly 改为限制 \S+ 能用的工具：它只能读取自己暂存文件夹里的文件，不能编辑文件，也不能运行命令。$/);
+    // The CLI refuses --allow write on Windows, so the line never offers it.
+    expect(note).not.toHaveTextContent('--allow write');
+    expect(screen.getByTestId('byo-listen-windows-before')).toHaveTextContent(/^运行之前/);
+    const more = screen.getByTestId('byo-listen-windows-more');
+    expect(more).toHaveTextContent(/^Claude Code 在 Windows 上需要 Commonly CLI 0\.1\.243或更高版本，才能回复 @提及。Windows 上没有能给 \S+ 用的沙箱，/);
+    expect(more).not.toHaveTextContent('测试过');
+    expect(more).toHaveTextContent('--unsandboxed');
+    expect(more).toHaveTextContent('连接器在 Windows 上暂时还用不了');
     expect(note).not.toHaveTextContent('commonly.cmd');
-    expect(note).toHaveTextContent('--allow');
     expect(screen.getByTestId('byo-listen-stops-on-close')).toHaveTextContent(/PowerShell 窗口/);
     expect(screen.getByTestId('byo-add-computer-windows')).toHaveTextContent(/^Windows 上没有沙箱。/);
-    expect(screen.getByTestId('byo-add-computer-windows')).toHaveTextContent('连接器授权');
+    expect(screen.getByTestId('byo-add-computer-windows')).toHaveTextContent('连接器在那里用不了');
     expect(note).not.toHaveTextContent(/您|代理/);
     expect(screen.queryByTestId('byo-listen-npm-hint')).toBeNull();
   });
@@ -180,7 +182,8 @@ describe('V2AgentBYO on Windows', () => {
     await act(async () => { await i18n.changeLanguage('zh-CN'); });
     renderPage();
     fireEvent.click(await screen.findByTestId('byo-mode-byo'));
-    expect(await screen.findByTestId('byo-quick-try')).toHaveTextContent(/^快速试用：你要在 PowerShell 里运行一条命令。需要 Node 22\+（含 npm）和已登录的 Claude Code/);
+    expect(await screen.findByTestId('byo-quick-try')).toHaveTextContent(/^快速试用：你要在 PowerShell 里运行一条命令，关闭那个窗口后它就会停止。/);
+    expect(screen.getByTestId('byo-prereq-tool')).toHaveTextContent('这台电脑上已登录的 Claude Code。');
   });
 
   test('zh-CN with Codex: the note is the Codex line alone, in Chinese', async () => {
@@ -190,10 +193,12 @@ describe('V2AgentBYO on Windows', () => {
     renderPage();
     await issue();
     const note = screen.getByTestId('byo-listen-windows');
-    expect(note).toHaveTextContent(/^Windows 上没有 Codex 在这里能用的沙箱/);
+    expect(note).toHaveTextContent(/^在 Windows 上，Codex 在这里用不了沙箱，所以 \S+ 不受任何限制。/);
+    expect(note).toHaveTextContent('它用你自己的权限访问文件、运行命令');
     expect(note).toHaveTextContent('这个 Pod 里的任何人，包括你之后邀请的人，都能指挥它');
-    expect(note).toHaveTextContent('连接器授权');
-    expect(note.querySelector('code')).toHaveTextContent('--unsandboxed');
+    const more = screen.getByTestId('byo-listen-windows-more');
+    expect(more).toHaveTextContent('连接器在 Windows 上暂时还用不了');
+    expect(more.querySelector('code')).toHaveTextContent('--unsandboxed');
   });
 
   // Decided 11-14: Codex on Windows lists every route that works: this pod
@@ -207,7 +212,8 @@ describe('V2AgentBYO on Windows', () => {
     await issue();
     const items = within(ways()).getAllByRole('listitem').map((li) => li.getAttribute('data-testid'));
     expect(items).toEqual(['byo-codex-way-invite', 'byo-codex-way-wsl', 'byo-codex-way-hosted']);
-    expect(screen.getByTestId('byo-codex-way-invite')).toHaveTextContent('run the lines below as given');
+    // F773: the ways now follow the command, so the lines are above them.
+    expect(screen.getByTestId('byo-codex-way-invite')).toHaveTextContent('run the lines above as given');
     expect(screen.getByTestId('byo-codex-way-wsl')).toHaveTextContent('wsl --install -d Ubuntu');
     expect(screen.getByTestId('byo-codex-way-wsl')).toHaveTextContent('sudo apt install bubblewrap');
     expect(screen.getByTestId('byo-codex-way-wsl')).toHaveTextContent('not yet inside WSL');
@@ -316,7 +322,7 @@ describe('V2AgentBYO on Windows', () => {
     await waitFor(() => expect(install).toBeEnabled());
     fireEvent.click(install);
     await screen.findByTestId('byo-listen');
-    expect(screen.getByTestId('byo-codex-way-invite')).toHaveTextContent('run the line below as given. It already has --unsandboxed');
+    expect(screen.getByTestId('byo-codex-way-invite')).toHaveTextContent('run the line above as given. It already has --unsandboxed');
     expect(screen.getByTestId('byo-codex-way-invite')).not.toHaveTextContent('last line');
     expect(screen.getByTestId('byo-codex-way-wsl')).toHaveTextContent('run that line in Ubuntu');
     expect(screen.getByTestId('byo-codex-way-wsl')).toHaveTextContent('sudo apt install bubblewrap');

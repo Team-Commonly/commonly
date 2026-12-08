@@ -100,12 +100,14 @@ describe('BYO connect paths: run is the quick try, the daemon keeps it running (
     renderPage();
     expect(await screen.findByTestId('byo-quick-try')).toHaveTextContent(/stops when that window closes/);
     expect(screen.getByTestId('byo-quick-try')).toHaveTextContent(/add this computer once with the command below/);
-    // F507: two newcomers created an agent and never ran its command. What the
-    // command needs is said here, before the agent exists, not only after.
-    expect(screen.getByTestId('byo-quick-try')).toHaveTextContent(/^Quick try: you’ll run a command in Terminal\. It needs Node 22\+ with npm and Claude Code signed in, and it stops when that window closes\./);
-    // The line names the harness picked, as the after-create needs line does.
+    // F507 said what the command needs before the agent exists; F773 moved
+    // that into the list above the button, so the quick try says how it runs.
+    expect(screen.getByTestId('byo-quick-try')).toHaveTextContent(/^Quick try: you’ll run a command in Terminal, and it stops when that window closes\./);
+    expect(screen.getByTestId('byo-quick-try')).not.toHaveTextContent(/Node 22/);
+    // The needs list names the harness picked, as the after-create needs line does.
+    expect(screen.getByTestId('byo-prereq-tool')).toHaveTextContent('Claude Code, signed in on this computer.');
     fireEvent.click(screen.getByRole('button', { name: /^Codex$/ }));
-    expect(screen.getByTestId('byo-quick-try')).toHaveTextContent(/It needs Node 22\+ with npm and the Codex CLI signed in/);
+    expect(screen.getByTestId('byo-prereq-tool')).toHaveTextContent('Codex, signed in on this computer.');
     fireEvent.click(screen.getByRole('button', { name: /^Claude Code$/ }));
     // F448: the form and its button lead; the daemon block follows the quick
     // try as the next step. In 14 days nobody copied the daemon line from the
@@ -244,8 +246,14 @@ describe('BYO connect paths: run is the quick try, the daemon keeps it running (
     expect(command.textContent).not.toContain('npm i -g');
     expect(command.textContent).toBe('npx.cmd -y @commonlyai/cli@latest daemon setup --instance https://api-dev.example.test --unsandboxed');
     // The flag is explained under the block it appears in.
+    // F773: plain words for --unsandboxed and for connectors.
     expect(screen.getByTestId('byo-add-computer-windows')).toHaveTextContent(
-      'On Windows there’s no sandbox. With --unsandboxed, nothing at the OS level confines the agents this computer runs. They get no connector grants, and Claude Code can’t run commands.',
+      'On Windows there’s no sandbox. With --unsandboxed you agree to run the agents on this computer without one. Connectors don’t work there, and Claude Code can’t run commands.',
+    );
+    expect(screen.getByTestId('byo-add-computer-windows')).not.toHaveTextContent(/connector grants|OS level/);
+    // The daemon is said in a few words where the block first names it.
+    expect(screen.getByTestId('byo-add-computer-recommended')).toHaveTextContent(
+      'That sets up the daemon, a background service that starts when you log in, keeps your agents running after you close the window, and brings them back if they stop.',
     );
     // The daemon opt-in reaches Codex too, so a person installing it for Claude Code is told.
     expect(screen.getByTestId('byo-add-computer-windows')).toHaveTextContent(
