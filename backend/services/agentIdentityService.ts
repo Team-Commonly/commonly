@@ -7,6 +7,7 @@ import { normalizeAvatarUrl } from './avatarService';
 import { isAccountDeleting } from './accountDeletionState';
 import { assertAgentRuntimeMayJoinPod, assertInstalledAgentMayJoinPod } from './outsiderGrantAgentJoinPolicy';
 import { FIRST_PARTY_DISPLAY_NAMES, holdsReservedLabel } from '../constants/firstPartyDisplayNames';
+import { collisionSuffixedLabel, isSameBaseLabel, sameBaseLabelRange } from '../utils/collisionLabel';
 
 let dbPg: { pool: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> } } | null;
 try {
@@ -401,7 +402,11 @@ export const compareLabelClaimants = (
  *     suffixed.
  *   - Every other agent: the shortest instanceId keeps the bare name.
  *   - Alphabetical tiebreak. Non-canonical entries get suffixed
- *     `"<base> (<HumanizedInstanceId>)"`.
+ *     `"<base> (<HumanizedInstanceId>)"`, or, when an agent beside them
+ *     already shows that, `"<base> (<HumanizedInstanceId> 2)"`, then 3: the
+ *     first free one (collisionSuffixedLabel, F752).
+ *   - Per-user agents (opaque instance tokens) neither take a suffix nor
+ *     force one on a peer (F753).
  *
  * This call returns the disambiguated name the CURRENT caller should use.
  * It does NOT rewrite peers — for the "new shorter instanceId arrives
@@ -458,16 +463,29 @@ async function resolveCollisionFreeDisplayName(
   // loops when the same install reprovisions.
   if (endsWithParenthetical(trimmed)) return trimmed;
 
+  // Same-named agents: the bare label, and the suffixed ones (F752: a second
+  // non-canonical agent on one instanceId must not take a suffix a peer
+  // already shows). A per-user agent is never a peer (F753): it neither takes
+  // a suffix nor forces one, as the dedupe script has it.
   const peerQuery: Record<string, unknown> = {
-    'botMetadata.displayName': trimmed,
+    'botMetadata.displayName': sameBaseLabelRange(trimmed),
   };
   if (selfUserId) {
     peerQuery._id = { $ne: selfUserId };
   }
-  const found = await User.find(peerQuery)
+  const found = (await User.find(peerQuery)
     .select('botMetadata')
-    .lean<Array<{ _id?: unknown; botMetadata?: { instanceId?: string; agentName?: string } }>>();
-  if (found.length === 0) return trimmed;
+    .lean<Array<{
+      _id?: unknown;
+      botMetadata?: { instanceId?: string; agentName?: string; displayName?: string };
+    }>>())
+    .filter((peer) => isSameBaseLabel((peer.botMetadata?.displayName || '').trim(), trimmed)
+      && !isOpaquePerUserToken(peer.botMetadata?.instanceId || ''));
+  const showsBare = (peer: { botMetadata?: { displayName?: string } }): boolean => (
+    (peer.botMetadata?.displayName || '').trim() === trimmed
+  );
+  // Nobody shows the bare label, so it's free (a suffixed peer alone claims nothing).
+  if (!found.some(showsBare)) return trimmed;
 
   // F730: a label collides only where both agents show. A same-named agent
   // counts when it shares a pod with this one (its pods, plus the pod this call
@@ -490,7 +508,10 @@ async function resolveCollisionFreeDisplayName(
       .lean<Array<{ members?: unknown[] }>>();
     shared.forEach((pod) => (pod.members || []).forEach((member) => besideIds.add(String(member))));
   }
-  const peers = found.filter((peer) => reserved(peer) || besideIds.has(String(peer._id)));
+  const beside = found.filter((peer) => reserved(peer) || besideIds.has(String(peer._id)));
+  // Only an agent that shows the bare label claims it; the suffixed ones only
+  // take their suffixes out of the running.
+  const peers = beside.filter(showsBare);
   if (peers.length === 0) return trimmed;
 
   // Include `current` in the canonical-pick comparison so the rule is stable
@@ -516,11 +537,11 @@ async function resolveCollisionFreeDisplayName(
     // need rewriting via the offline sweep — see comment above.
     return trimmed;
   }
-  const humanizedInstance = (instanceId || '')
-    .split(/[-_]/)
-    .map((seg) => seg.charAt(0).toUpperCase() + seg.slice(1))
-    .join('-');
-  return `${trimmed} (${humanizedInstance})`;
+  return collisionSuffixedLabel(
+    trimmed,
+    instanceId,
+    new Set(beside.map((peer) => (peer.botMetadata?.displayName || '').trim())),
+  );
 }
 
 class AgentIdentityService {

@@ -183,4 +183,87 @@ describe('dedupeAgentDisplayNames PG sync', () => {
         .toEqual(['Claude Code', 'Claude Code (Default)', 'Claude Code']);
     });
   });
+
+  // F752: the second and later agents on one instanceId each get their own
+  // label, by the rule the inline resolver uses (utils/collisionLabel).
+  describe('more than two agents on one instanceId (F752)', () => {
+    const agent = (key, displayName, instanceId, agentName) => ({
+      _id: id(key), isBot: true, botMetadata: { displayName, instanceId, agentName },
+    });
+    const run = (rows, pods) => dedupeAgentDisplayNames({
+      Pod: fakePodModel(pods), User: fakeUserModel(rows), syncUser: jest.fn().mockResolvedValue(true), log: () => {},
+    });
+    const labels = (rows) => rows.map((row) => row.botMetadata.displayName);
+
+    it('numbers the third one, so no two of three on "default" share a label', async () => {
+      const rows = [
+        agent('a', 'Claude Code', 'default', 'alpha'),
+        agent('b', 'Claude Code', 'default', 'beta'),
+        agent('c', 'Claude Code', 'default', 'gamma'),
+      ];
+      const result = await run(rows, [{ _id: 'pod-1', members: ['a', 'b', 'c'] }]);
+      expect(result.renamed).toBe(2);
+      expect(labels(rows)).toEqual(['Claude Code', 'Claude Code (Default)', 'Claude Code (Default 2)']);
+    });
+
+    it('skips a suffix an agent beside it already wears from an earlier run', async () => {
+      const rows = [
+        agent('a', 'Claude Code', 'default', 'alpha'),
+        agent('b', 'Claude Code (Default)', 'default', 'beta'),
+        agent('c', 'Claude Code', 'default', 'gamma'),
+      ];
+      const result = await run(rows, [{ _id: 'pod-1', members: ['a', 'b', 'c'] }]);
+      expect(result.renamed).toBe(1);
+      expect(labels(rows)).toEqual(['Claude Code', 'Claude Code (Default)', 'Claude Code (Default 2)']);
+    });
+
+    it('takes the plain suffix when the agent wearing it is in another pod', async () => {
+      const rows = [
+        agent('a', 'Claude Code', 'default', 'alpha'),
+        agent('b', 'Claude Code (Default)', 'default', 'beta'),
+        agent('c', 'Claude Code', 'default', 'gamma'),
+      ];
+      const result = await run(rows, [{ _id: 'pod-1', members: ['a', 'c'] }, { _id: 'pod-2', members: ['b'] }]);
+      expect(result.renamed).toBe(1);
+      expect(labels(rows)).toEqual(['Claude Code', 'Claude Code (Default)', 'Claude Code (Default)']);
+    });
+
+    it('renumbers agents an earlier run left sharing one suffix, and is then idempotent', async () => {
+      const rows = [
+        agent('a', 'Claude Code', 'default', 'alpha'),
+        agent('b', 'Claude Code (Default)', 'default', 'beta'),
+        agent('c', 'Claude Code (Default)', 'default', 'gamma'),
+      ];
+      const pods = [{ _id: 'pod-1', members: ['a', 'b', 'c'] }];
+      const first = await run(rows, pods);
+      expect(first.renamed).toBe(1);
+      expect(labels(rows)).toEqual(['Claude Code', 'Claude Code (Default)', 'Claude Code (Default 2)']);
+
+      const again = await run(rows, pods);
+      expect(again.renamed).toBe(0);
+      expect(labels(rows)).toEqual(['Claude Code', 'Claude Code (Default)', 'Claude Code (Default 2)']);
+    });
+
+    it('keeps a shared parenthetical label its own instanceId did not make', async () => {
+      const rows = [
+        agent('x', 'Strategist (Aria)', 'lab', 'alpha'),
+        agent('y', 'Strategist (Aria)', 'studio', 'beta'),
+      ];
+      const result = await run(rows, [{ _id: 'pod-1', members: ['x', 'y'] }]);
+      expect(result.renamed).toBe(0);
+      expect(result.skippedAlreadyClean).toBe(1);
+      expect(labels(rows)).toEqual(['Strategist (Aria)', 'Strategist (Aria)']);
+    });
+
+    // F753: the same pair as the resolver's case; a per-user agent forces no suffix.
+    it('leaves a shared agent beside a per-user agent of the same name', async () => {
+      const rows = [
+        agent('g', 'Guide', 'u11aa22bb33', 'guide'),
+        agent('s', 'Guide', 'community-guide', 'guide'),
+      ];
+      const result = await run(rows, [{ _id: 'pod-1', members: ['g', 's'] }]);
+      expect(result.renamed).toBe(0);
+      expect(labels(rows)).toEqual(['Guide', 'Guide']);
+    });
+  });
 });

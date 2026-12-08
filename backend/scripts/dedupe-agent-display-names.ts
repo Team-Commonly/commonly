@@ -21,9 +21,15 @@
  *      then _id. Deterministic across re-runs.
  *   3. For every user that isn't its own canonical, rewrite displayName to
  *      `<originalDisplayName> (<instanceId>)`. instanceId is humanized:
- *      `pixel-demo` → "Pixel-Demo", `inst-315667` → "inst-315667".
- *   4. Skip users whose displayName already contains a parenthetical
- *      suffix — the script is idempotent.
+ *      `pixel-demo` → "Pixel-Demo", `inst-315667` → "Inst-315667". When a
+ *      same-named agent beside it already shows that label (two agents on
+ *      one instanceId), the next free one: "(<Instance> 2)", then 3 (F752).
+ *      The inline resolver builds it the same way (utils/collisionLabel).
+ *   4. Skip users whose displayName already ends in a parenthetical, so the
+ *      script is idempotent, except a label this agent's own suffix made that
+ *      a peer beside it shares: one keeps it, the rest are renumbered from its
+ *      base (F752; before, the second and third agent on one instanceId all
+ *      took "<base> (<Instance>)").
  *
  * What it does NOT touch:
  *   - `botMetadata.agentName` / `instanceId` — these are stable identity
@@ -44,6 +50,7 @@
 /* eslint-disable no-console */
 import mongoose from 'mongoose';
 import { holdsReservedLabel } from '../constants/firstPartyDisplayNames';
+import { baseOfSuffixedLabel, collisionSuffixedLabel, isSameBaseLabel } from '../utils/collisionLabel';
 
 interface BotMeta {
   displayName?: string;
@@ -57,14 +64,12 @@ interface BotUser {
   botMetadata?: BotMeta;
 }
 
-const formatSuffix = (instanceId: string): string => instanceId
-  .split(/[-_]/)
-  .map((seg) => seg.charAt(0).toUpperCase() + seg.slice(1))
-  .join('-');
-
 const looksAlreadyDisambiguated = (displayName: string): boolean => (
   /\([^)]+\)\s*$/.test(displayName.trim())
 );
+
+/** "Claude Code (Default 2)" → "Claude Code": the label without one trailing parenthetical. */
+const withoutSuffix = (label: string): string => label.replace(/ \([^()]*\)$/, '');
 
 // Opaque per-user instance tokens (`u` + sha256(userId) prefix, or the
 // legacy long form) are machine identity, never human-facing copy. Their
@@ -127,6 +132,10 @@ export async function dedupeAgentDisplayNames(deps: DedupeDeps): Promise<DedupeR
     .lean<BotUser[]>();
 
   const groups = new Map<string, BotUser[]>();
+  // Each bot's label as this run leaves it, so a rename made earlier in the run
+  // counts when the next suffix is picked.
+  const labelOf = new Map<string, string>();
+  const eligible: BotUser[] = [];
   for (const u of bots) {
     const display = (u.botMetadata?.displayName || '').trim();
     if (!display) continue;
@@ -134,10 +143,15 @@ export async function dedupeAgentDisplayNames(deps: DedupeDeps): Promise<DedupeR
     if (isOpaquePerUserToken(u.botMetadata?.instanceId || '')) continue;
     if (!groups.has(display)) groups.set(display, []);
     groups.get(display)!.push(u);
+    labelOf.set(String(u._id), display);
+    eligible.push(u);
   }
 
-  // F730: which pods each same-named claimant shows in.
-  const claimants = [...groups.values()].filter((users) => users.length > 1).flat();
+  // F730: which pods each same-named claimant shows in, and (F752) each agent
+  // wearing a suffix on one of their names, whose label a new suffix must skip.
+  const shared = [...groups.entries()].filter(([, users]) => users.length > 1);
+  const bases = new Set(shared.map(([display]) => withoutSuffix(display)));
+  const claimants = eligible.filter((u) => bases.has(withoutSuffix(labelOf.get(String(u._id)) || '')));
   const podsOf = new Map<string, Set<string>>();
   if (claimants.length) {
     const pods = await Pod.find({ members: { $in: claimants.map((u) => u._id) } })
@@ -155,9 +169,14 @@ export async function dedupeAgentDisplayNames(deps: DedupeDeps): Promise<DedupeR
     return Boolean(mine && theirs && [...mine].some((podId) => theirs.has(podId)));
   };
 
+  // The labels on `base` that agents beside `u` show now.
+  const takenBeside = (u: BotUser, base: string): Set<string> => new Set(claimants
+    .filter((peer) => peer !== u && (isFirstPartyDefault(peer) || besides(u, peer)))
+    .map((peer) => labelOf.get(String(peer._id)) || '')
+    .filter((label) => isSameBaseLabel(label, base)));
+
   const result: DedupeResult = { renamed: 0, skippedAlreadyClean: 0, pgSyncFailed: 0 };
-  for (const [display, users] of groups) {
-    if (users.length < 2) continue;
+  for (const [display, users] of shared) {
     for (const u of users) {
       const collides = users.filter((peer) => peer !== u && (isFirstPartyDefault(peer) || besides(u, peer)));
       if (!collides.length) continue;
@@ -165,15 +184,20 @@ export async function dedupeAgentDisplayNames(deps: DedupeDeps): Promise<DedupeR
       if (u._id.equals(canonical._id)) continue;
       const instanceId = (u.botMetadata?.instanceId || '').trim();
       if (!instanceId) continue;
-      if (looksAlreadyDisambiguated(display)) {
+      // A label that already ends in a parenthetical is kept as written, unless
+      // it is the suffix this agent's own instanceId makes (F752): then it is
+      // renumbered from its base.
+      const base = looksAlreadyDisambiguated(display) ? baseOfSuffixedLabel(display, instanceId) : display;
+      if (base === null) {
         result.skippedAlreadyClean += 1;
         continue;
       }
-      const newDisplay = `${display} (${formatSuffix(instanceId)})`;
+      const newDisplay = collisionSuffixedLabel(base, instanceId, takenBeside(u, base));
       await User.updateOne(
         { _id: u._id },
         { $set: { 'botMetadata.displayName': newDisplay } },
       );
+      labelOf.set(String(u._id), newDisplay);
       log(`  renamed ${String(u._id).slice(-6)} ${u.username}: "${display}" → "${newDisplay}"`);
       result.renamed += 1;
       // F183: PG `users.username` holds this label (chatUsernameFor), so the
