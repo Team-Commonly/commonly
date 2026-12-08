@@ -471,9 +471,11 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   the claim is settled then as that webhook would have: acked `no_action` if
   every webhook answered 410, handed back otherwise. A later poll doesn't
   settle a claim settled that way. One still retrying settles it when it
-  finishes. Any other claim is left unsettled. A webhook that subscribes
-  from an earlier cursor and replays it settles it with a 2xx, as delivered,
-  whenever the replay started. A replay that starts once the last answer
+  finishes. Any other claim it still owed is left unsettled. A webhook that
+  subscribes from an earlier cursor and replays it settles it with a 2xx, as
+  delivered, whenever the replay started, unless the kernel has offered the
+  claim again meanwhile: the newer claim replaces it and goes on like any
+  new one, so that 2xx doesn't always settle it. A replay that starts once the last answer
   carrying the claim has failed owes it, so its 410 acks it `no_action` and
   its failure hands it back. One that started while an answer carrying it
   was still being written owes nothing: its 410 or failure records nothing,
@@ -527,9 +529,10 @@ them. OpenCode v2.4.0 automations do, on an event trigger
   replay of an event that was already settled. An event only webhooks took
   is acked when one of them accepts it. If none does, it's acked `no_action`
   when every one answered 410, and otherwise goes back to the kernel, within
-  the release ceiling above. If a poll answer carrying it is still being
-  written when they finish, that answer decides first: written, the poll
-  acks it as delivered, even after every webhook answered 410. A replay
+  the release ceiling above. A poll answer carrying it decides first if it
+  was written before they finish, or is still being written when they do:
+  written, the poll acks it as delivered, and their 410s and failures record
+  nothing. A replay
   racing the webhook that owns the claim is the exception named under Poll
   above.
   - The callback's address is checked when each request connects, not only
