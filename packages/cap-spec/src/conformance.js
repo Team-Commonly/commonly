@@ -288,13 +288,17 @@ const releasable = (ctx) => ctx.claimed
   .filter((pair) => typeof pair.deliveryId === 'string' && pair.deliveryId !== '');
 
 const clip = (text, max = 160) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+const redact = (text, token) => text.split(token).join('[token]');
 
-function describeBody(body) {
+// The token comes out before the cut: a server can echo it JSON-escaped, which
+// only decoding shows, and a cut through it would leave a piece the later
+// whole-token pass can't find.
+function describeBody(body, token) {
   if (!body || typeof body !== 'object') return '';
   const parts = [];
-  if (typeof body.code === 'string') parts.push(`code ${body.code}`);
-  if (typeof body.message === 'string') parts.push(JSON.stringify(clip(body.message)));
-  else if (typeof body.error === 'string') parts.push(JSON.stringify(clip(body.error)));
+  if (typeof body.code === 'string') parts.push(`code ${clip(redact(body.code, token))}`);
+  if (typeof body.message === 'string') parts.push(JSON.stringify(clip(redact(body.message, token))));
+  else if (typeof body.error === 'string') parts.push(JSON.stringify(clip(redact(body.error, token))));
   return parts.length ? ` (${parts.join(', ')})` : '';
 }
 
@@ -337,9 +341,11 @@ async function runProbe(probe, { spec, base, token, ctx, fetchImpl, timeoutMs, u
       redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
     });
-    // A server can echo the token. Take it out before the body is parsed or
-    // cut short anywhere, so no piece of it reaches a detail line.
-    text = (await response.text()).split(token).join('[token]');
+    // The body is kept as sent: probes carry what it holds into later
+    // requests (the memory write puts back exactly what the read returned).
+    // The token is taken out of what is reported instead: describeBody before
+    // its cut, and every detail line in runConformance.
+    text = await response.text();
   } catch (error) {
     const why = error?.name === 'TimeoutError' ? `no answer within ${timeoutMs} ms` : error?.message || String(error);
     return finish('fail', `request failed: ${why}`);
@@ -363,7 +369,7 @@ async function runProbe(probe, { spec, base, token, ctx, fetchImpl, timeoutMs, u
     const where = status >= 300 && status < 400 && response.headers.get('location')
       ? `, redirecting to ${response.headers.get('location')}`
       : '';
-    return finish('fail', `answered ${status}${where}, which the spec doesn't list for this route${describeBody(body)}`);
+    return finish('fail', `answered ${status}${where}, which the spec doesn't list for this route${describeBody(body, token)}`);
   }
   if (documented.schema) {
     if (!parsed) return finish('fail', `answered ${status} without the JSON body the spec gives for it`);
@@ -378,7 +384,7 @@ async function runProbe(probe, { spec, base, token, ctx, fetchImpl, timeoutMs, u
   if (skipWhen) return finish('skip', skipWhen);
   if (!probe.expect.includes(status)) {
     const hint = status === 429 ? '; rate limited, so wait a minute and run again' : '';
-    return finish('fail', `answered ${status}, expected ${probe.expect.join(' or ')}${describeBody(body)}${hint}`);
+    return finish('fail', `answered ${status}, expected ${probe.expect.join(' or ')}${describeBody(body, token)}${hint}`);
   }
   const problem = probe.check ? probe.check(body, ctx) : null;
   if (problem) return finish('fail', problem);
@@ -418,7 +424,7 @@ async function runConformance(options = {}) {
     // eslint-disable-next-line no-await-in-loop -- probes run in order: later ones read what earlier ones found
     const result = await runProbe(probe, { spec, base, token, ctx, fetchImpl, timeoutMs, userAgent });
     // A server can echo what it was sent; the token never leaves this function.
-    if (result.detail) result.detail = result.detail.split(token).join('[token]');
+    if (result.detail) result.detail = redact(result.detail, token);
     results.push(result);
   }
   const count = (outcome) => results.filter((result) => result.outcome === outcome).length;

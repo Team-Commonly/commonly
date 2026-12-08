@@ -99,6 +99,27 @@ test('the report never carries the token, even when the server echoes it', () =>
   assert.match(stdout, /bad token \[token\]/);
 }));
 
+test('a token the server echoes JSON-escaped is taken out before the message is cut', () => withStub({ breaks: ['echo-token-escaped'] }, async (stub) => {
+  const { code, stdout, stderr } = await run(['--url', stub.url, '--pod', POD], { CAP_TOKEN: TOKEN });
+  assert.equal(code, 1);
+  assert.ok(!stdout.includes(TOKEN.slice(0, 8)) && !stderr.includes(TOKEN.slice(0, 8)), 'a piece of the token reached the report');
+  assert.match(stdout, /bad token \[token\]/);
+}));
+
+test('memory holding the token is written back byte for byte, and the report never shows it', () => {
+  const memory = `notes ${TOKEN} end`;
+  return withStub({ memory }, async (stub) => {
+    const { code, stdout } = await run(['--url', stub.url, '--pod', POD, '--json'], { CAP_TOKEN: TOKEN });
+    assert.equal(code, 0);
+    const report = JSON.parse(stdout);
+    for (const id of ['memory.read', 'memory.write', 'memory.readback']) {
+      assert.equal(report.results.find((r) => r.id === id).outcome, 'pass', id);
+    }
+    assert.equal(stub.state.memory, memory);
+    assert.ok(!stdout.includes(TOKEN));
+  });
+});
+
 test('a server that is not there fails every probe that runs, by name', async () => {
   const { code, stdout } = await run(['--url', 'http://127.0.0.1:9', '--json', '--timeout', '2000'], { CAP_TOKEN: TOKEN });
   assert.equal(code, 1);

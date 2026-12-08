@@ -13,9 +13,9 @@ const isEventId = (id) => /^[a-fA-F0-9]{24}$/.test(id);
 const isPairList = (events) => Array.isArray(events) && events.length >= 1 && events.length <= 50
   && events.every((pair) => pair && isEventId(pair.eventId) && typeof pair.deliveryId === 'string' && pair.deliveryId);
 
-function startStub({ breaks = [] } = {}) {
+function startStub({ breaks = [], memory = 'stub memory' } = {}) {
   const broken = new Set(breaks);
-  const state = { memory: 'stub memory', claimed: false, requests: [] };
+  const state = { memory, claimed: false, requests: [] };
 
   const server = http.createServer((req, res) => {
     let raw = '';
@@ -65,6 +65,13 @@ function startStub({ breaks = [] } = {}) {
       if (route === 'GET /memory') {
         // The token sits where a 160-character cut would split it.
         if (broken.has('echo-token')) return send(500, { message: `${'x'.repeat(125)} bad token ${TOKEN}` });
+        // The same, with the token's first letter JSON-escaped: the raw text
+        // doesn't hold the token, and the decoded message does.
+        if (broken.has('echo-token-escaped')) {
+          res.writeHead(500, { 'content-type': 'application/json' });
+          res.end(`{"message":"${'x'.repeat(125)} bad token \\u${TOKEN.charCodeAt(0).toString(16).padStart(4, '0')}${TOKEN.slice(1)}"}`);
+          return undefined;
+        }
         return send(200, broken.has('memory-shape') ? { sections: {} } : { content: state.memory });
       }
       if (route === 'PUT /memory') {
