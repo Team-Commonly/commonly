@@ -547,6 +547,54 @@ then compare existing service behavior against a real database. A later storage
 switch belongs inside that module and needs its own authority/partial-write
 contract before dual writes begin.
 
+## Fourteenth model: StalledConnectEpisode
+
+`StalledConnectEpisode` (a seat installed whose newest runtime token was never
+used: the installer's private Needs-you row, its close, and the installer's
+digest and waiting-owner email lines) follows the same template. Its table is
+`stalled_connect_episodes` (`0034`): the Mongo `_id` as `id`,
+`installation_id` and `installed_by` (ObjectIds as hex), `pod_id`,
+`installer_username`, `agent_name`, `instance_id`, `display_name`,
+`token_issued_at`, `token_source`, `producer`, `nudged_at`,
+`nudge_message_id`, `noticed_at`, `resolved_at`, `resolution_message_id`,
+`digested_at`, `digested_again_at`, `status`, `created_at` and `updated_at`.
+`nudge_message_id` and `resolution_message_id` hold only the pod posts of
+episodes from before the Needs-you row replaced them; new episodes set
+`noticed_at` instead. `(installation_id, token_issued_at)` is unique,
+mirroring Mongo's one notice per token-episode; `(status, nudged_at)` and
+`(installed_by, status)` are plain; there is no TTL.
+`STORE_MODE_STALLED_CONNECT_EPISODE` selects the store. Its callers,
+`services/stalledConnectService.ts`, `services/dailyDigestService.ts`,
+`services/digestEmailService.ts`, `services/waitingOwnerEmailService.ts` and
+`scripts/backfill-message-author-kind.ts`, import
+`repositories/stalledConnectEpisodeRepository`; ESLint fences the model.
+`0034` must be applied after `0032`, never before it. `0033` is held by
+another open lane, and the runner matches history to the sorted file list
+by position: once any instance has run `0034`, a `0033` file merged after
+it sits before applied history and that instance refuses to boot. So
+whichever of the two merges second renumbers above the other; keeping both
+numbers passes the fresh-database `pgMigrations` test and still breaks an
+instance that already ran the higher one.
+
+- `claimStalledConnectEpisode(fields)` claims a token-episode before the
+  installer's row is written (null on a duplicate key);
+  `recordEpisodeNoticed(id, at)` and `resolveStalledConnectEpisode(id, fields)`
+  record the notice and the close.
+- `findExplainedEpisodes(agentNames)` and `findOpenEpisodesPage(after,
+  limit)` are the scan's reads, `findUnnoticedOpenEpisode(installationId,
+  tokenIssuedAt)` its retry of a claim whose notice never landed, and
+  `findEpisodeStatus(id)` its re-read after the write.
+- `findDueStalledEpisodes(cutoff)`, `findInstallerStalledEpisodes(userId,
+  cutoff)` and `markStalledEpisodeDigested(id, fields)` are the digest's.
+- `findNewestOpenEpisodes(limit)` is the waiting-owner email's read, and
+  `findEpisodeMessageFields(filter, fields)` the author-kind backfill's.
+
+In `mongo` each makes its pre-step-2 Mongoose call. In `dual` and `pg-read`
+the claim is the helper's `create` (Mongo's unique index decides, before any
+copy), the notice, close and marks are `setWhere`, and every read is
+`findPageMongo` on Mongo, since each decides what someone is told; the
+unbounded ones page in `_id` order. `pg` refuses them all until step 4.
+
 ## Verification
 
 The pg-mem suite executes ordering, retrofit, history and repeat-boot checks.

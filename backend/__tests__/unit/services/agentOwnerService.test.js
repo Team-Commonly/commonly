@@ -48,6 +48,31 @@ describe('agentOwnerService', () => {
     expect(displayOwnerId(owners)).toBe(String(lily._id));
   });
 
+  // The unique index is case-sensitive, so a legacy mixed-case row can be live
+  // beside the lowercase one, each with its own installer (#4481 gate).
+  it('reads the row the caller named, and the oldest when only a case variant matches', async () => {
+    const dave = await person('dave');
+    const seat = await agent('codex', 'reviewseat');
+    const older = new mongoose.Types.ObjectId();
+    const newer = new mongoose.Types.ObjectId();
+    // The newer row is written first, so only the sort makes the oldest win.
+    await AgentInstallation.create({
+      _id: newer, agentName: 'codex', instanceId: 'reviewseat', podId, installedBy: dave._id,
+      status: 'active', version: '1.0.0',
+    });
+    await AgentInstallation.create({
+      _id: older, agentName: 'codex', instanceId: 'ReviewSeat', podId, installedBy: lily._id,
+      status: 'active', version: '1.0.0',
+    });
+    const named = (instanceId) => resolveAgentOwners({ podId, agentUser: seat, agentName: 'codex', instanceId });
+    expect((await named('reviewseat')).installedBy).toBe(String(dave._id));
+    expect((await named('ReviewSeat')).installedBy).toBe(String(lily._id));
+    for (let i = 0; i < 3; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      expect((await named('REVIEWSEAT')).installedBy).toBe(String(lily._id));
+    }
+  });
+
   it('keeps both sources, and the installer is the one shown', async () => {
     const nova = await agent('openclaw', 'nova', { ownerUserId: String(sam._id) });
     await install('openclaw', 'nova', lily._id);

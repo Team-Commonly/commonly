@@ -245,8 +245,9 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     const isAdminInstaller = installerUser?.role === 'admin';
 
     const pod = await Pod.findById(podId).lean();
+    // Codes so a page can say "pick another pod" without reading the text.
     if (!pod) {
-      return res.status(404).json({ error: 'Pod not found' });
+      return res.status(404).json({ error: 'Pod not found', code: 'pod_not_found' });
     }
 
     const isCreator = pod.createdBy?.toString() === userId.toString();
@@ -257,7 +258,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     });
 
     if (!membership && !isCreator) {
-      return res.status(403).json({ error: 'You must be a member of this pod' });
+      return res.status(403).json({ error: 'You must be a member of this pod', code: 'pod_membership_required' });
     }
 
     // The 07-24 launch incident, closed at the SERVER this time: new users
@@ -505,7 +506,15 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
         } });
       }
       if (addition) return res.status(409).json(addition.alreadyInPod);
-      return res.status(400).json({ error: 'Agent already installed in this pod' });
+      // `hostedByYou` lets "Run it here" tell its own retry (an install whose
+      // provision failed) from a name another install holds: only the
+      // caller's hosted install may be provisioned under it (F749).
+      return res.status(400).json({
+        error: 'Agent already installed in this pod',
+        code: 'already_installed',
+        hostedByYou: HostedRuntime.isHostedInstallation(existingInPod)
+          && String(existingInPod.installedBy) === String(userId),
+      });
     }
 
     // #609 — cross-owner identity guard for SELF-SERVE BYO agents. Agent
@@ -934,8 +943,13 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
           : true;
         if (!iconRefused) avatarSeed = templateIcon;
       }
+      // The description names a NEW identity only. An existing one keeps its
+      // own (F739): one pod's install never rewrites the agent's card on every
+      // pod. The hosted config above still takes it; the card changes through
+      // the agent's own description edit (setAgentDescription).
       agentUser = await AgentIdentityService.getOrCreateAgentUser(agent.agentName, {
         instanceId: normalizedInstanceId,
+        podId: pod._id,
         ...(agent.ephemeral ? { ownerUserId: String(userId) } : {}),
         ...(explicitDisplayName ? { displayName: explicitDisplayName } : {}),
         ...(explicitDescription ? { description: explicitDescription } : {}),
@@ -966,7 +980,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
             code: 'dm_membership_refused',
             error: 'This is a private conversation; another agent can\'t be added to it.',
           })
-          : res.status(404).json({ error: 'Pod not found' });
+          : res.status(404).json({ error: 'Pod not found', code: 'pod_not_found' });
       }
     } catch (identityError: unknown) {
       // A refusal is not a best-effort failure (TASK-133 b):

@@ -4,10 +4,11 @@ import dualAuth from '../middleware/dualAuth';
 import { PodClosedError } from '../services/podWriteFence';
 import { validateAgentCardPayload } from '../services/uiCardValidation';
 import { describeSkippedPost } from '../services/skippedPostGuidance';
-import { memoryWriteOwnerOnly } from '../services/spawnCredentialService';
+import { memoryWriteOwnerOnly, strangerTurnEventIds } from '../services/spawnCredentialService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
 import { SPAWN_FAILURE_REASONS } from '../config/spawnFailureReasons';
+import { TURN_FAILURE_PROVIDER_CODES } from '../config/turnFailureProviderCodes';
 export {};
 
 // TASK-099: the refusal classes a driver may name on release. The enum is the
@@ -668,12 +669,36 @@ router.post('/listen-blocked', phase4RateLimit, agentRuntimeAuth, async (req: an
 // on its own token: the harness, its version, the outcome and a fixed failure
 // code. Never text, which could carry a path, an account or a tool's output.
 // The latest report stands; the owner's agent-connection read shows a failure.
+// F748: a failed turn may add `failure`, five fixed values the CLI reads from
+// the error's own fields (cli/src/lib/turn-report.js turnFailureFacts): the
+// platform, the exit code, the upstream status, the provider's code (one of a
+// closed list, and only beside a status) and how long the turn ran. A failure
+// no code names was reason null and nothing else, so a Codex dying a second
+// after it started couldn't be told from any other failure. Every value is
+// checked here too.
 const TURN_REPORT_VERSION = /^\d{1,5}\.\d{1,5}(?:\.\d{1,6})?(?:-[0-9A-Za-z][0-9A-Za-z.]{0,23})?$/;
+const TURN_FAILURE_KEYS = 'exitCode,ms,platform,providerCode,status';
+const TURN_FAILURE_PLATFORMS = new Set(['darwin', 'linux', 'win32']);
+const TURN_FAILURE_PROVIDER_CODE_SET: ReadonlySet<string> = new Set(TURN_FAILURE_PROVIDER_CODES);
+const TURN_FAILURE_MAX_MS = 60 * 60 * 1000;
+const nullOrIntegerIn = (value: unknown, min: number, max: number) => value === null
+  || (Number.isInteger(value) && (value as number) >= min && (value as number) <= max);
+const validTurnFailure = (failure: any) => Boolean(failure) && typeof failure === 'object' && !Array.isArray(failure)
+  && Object.keys(failure).sort().join(',') === TURN_FAILURE_KEYS
+  && (failure.platform === null || TURN_FAILURE_PLATFORMS.has(failure.platform))
+  // Windows exit codes are unsigned 32-bit.
+  && nullOrIntegerIn(failure.exitCode, -(2 ** 31), 2 ** 32 - 1)
+  && nullOrIntegerIn(failure.status, 100, 599)
+  && (failure.providerCode === null
+    || (failure.status !== null && TURN_FAILURE_PROVIDER_CODE_SET.has(failure.providerCode)))
+  && nullOrIntegerIn(failure.ms, 0, TURN_FAILURE_MAX_MS);
 router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, res: any) => {
   const body = req.body || {};
   const keys = Object.keys(body).sort();
   const harness = typeof body.harness === 'string' ? harnessCatalogEntry(body.harness) : null;
-  const valid = keys.join(',') === 'harness,outcome,reason,version'
+  const hasFailure = keys.join(',') === 'failure,harness,outcome,reason,version';
+  const valid = (keys.join(',') === 'harness,outcome,reason,version'
+    || (hasFailure && body.outcome === 'failed' && validTurnFailure(body.failure)))
     && Boolean(harness)
     && (body.version === null || (typeof body.version === 'string' && TURN_REPORT_VERSION.test(body.version)))
     && ['completed', 'failed'].includes(body.outcome)
@@ -685,7 +710,20 @@ router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, 
     await User.updateOne({ _id: req.agentUser._id }, {
       $set: {
         lastTurn: {
-          harness: harness!.id, version: body.version, outcome: body.outcome, reason: body.reason, at: new Date(),
+          harness: harness!.id,
+          version: body.version,
+          outcome: body.outcome,
+          reason: body.reason,
+          ...(hasFailure ? {
+            failure: {
+              platform: body.failure.platform,
+              exitCode: body.failure.exitCode,
+              status: body.failure.status,
+              providerCode: body.failure.providerCode,
+              ms: body.failure.ms,
+            },
+          } : {}),
+          at: new Date(),
         },
       },
     });
@@ -4853,7 +4891,7 @@ router.post('/decisions', phase4RateLimit, agentRuntimeAuth, async (req: any, re
     // whose owner/CAS gate is deliberately stronger.
     const DECISION_REQUEST_FIELDS = new Set([
       'podId', 'decisionClass', 'title', 'question', 'options', 'threadRootId', 'context', 'deciderUserIds',
-      'independentReview',
+      'independentReview', 'workOf',
     ]);
     const unsupportedFields = Object.keys(req.body || {})
       .filter((field) => !DECISION_REQUEST_FIELDS.has(field));
@@ -4866,6 +4904,7 @@ router.post('/decisions', phase4RateLimit, agentRuntimeAuth, async (req: any, re
     }
     const {
       podId, decisionClass, title, question, options, threadRootId, context, deciderUserIds, independentReview,
+      workOf,
     } = req.body || {};
     if (typeof podId !== 'string' || !podId.trim()) {
       return res.status(400).json({ message: 'podId is required', code: 'podId_required' });
@@ -4903,6 +4942,7 @@ router.post('/decisions', phase4RateLimit, agentRuntimeAuth, async (req: any, re
       context,
       deciderUserIds,
       independentReview,
+      workOf,
     });
     return res.status(201).json(result);
   } catch (error: any) {
@@ -4927,6 +4967,9 @@ const handBackAuthor = (req: any, podId: string) => {
     instanceId: String(installation.instanceId || 'default').toLowerCase(),
     displayName: installation.displayName,
     installationConfig: installation.config || null,
+    // F731: a public seat's turn its owner didn't wake cites only a message
+    // that woke it. null on every other caller.
+    strangerTurnEventIds: strangerTurnEventIds(req.agentCredential),
   };
 };
 const handBackPodScope = (req: any) => (podId: string): boolean => (

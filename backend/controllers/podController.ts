@@ -161,6 +161,7 @@ const installDefaultAgentForPod = async ({ pod, userId }: { pod: any; userId: an
     const agentUser = await AgentIdentityService.getOrCreateAgentUser(agent.agentName, {
       instanceId,
       displayName: installation.displayName || agent.displayName || 'Commonly Bot',
+      podId: pod._id,
     });
     await AgentIdentityService.ensureAgentInPod(agentUser, pod._id);
   } catch (identityError: any) {

@@ -30,6 +30,7 @@ import {
   EVENTS_EXTENSION,
   createEventsHub,
   discoverResult,
+  privateCallbacksAllowed,
 } from './events.js';
 
 const PACKAGE_NAME = '@commonlyai/mcp';
@@ -86,6 +87,49 @@ const markModernResults = (transport) => {
   };
 };
 
+/**
+ * Events mode only: tells the hub when the response to a request was written,
+ * or failed to be. A poll acks what it returned only after its answer is
+ * written: the SDK drops the result of a request cancelled while its handler
+ * ran, and an ack sent before that would settle an event nobody received.
+ */
+const reportWrites = (transport, hub) => {
+  // The SDK (1.x) ignores a cancel whose request id is falsy, 0 or '', valid
+  // JSON-RPC ids: the handler isn't aborted and its result is sent. A
+  // cancelled request gets no response, so it's dropped here, as the SDK
+  // drops any other, and reported unwritten: the poll it answers acks nothing.
+  const cancelled = new Set();
+  const receive = transport.onmessage;
+  transport.onmessage = (message, extra) => {
+    if (message?.method === 'notifications/cancelled' && message.id === undefined) {
+      const requestId = message.params?.requestId;
+      if (requestId === 0 || requestId === '') cancelled.add(requestId);
+    } else if (message?.method && message.id !== undefined) {
+      // A new request with that id isn't the one cancelled.
+      cancelled.delete(message.id);
+    }
+    return receive?.(message, extra);
+  };
+  const send = transport.send.bind(transport);
+  transport.send = async (message, options) => {
+    const response = message && message.id !== undefined && !message.method;
+    if (response && cancelled.has(message.id)) {
+      cancelled.delete(message.id);
+      hub.responseWritten(message.id, false);
+      return undefined;
+    }
+    try {
+      const out = await send(message, options);
+      if (response) hub.responseWritten(message.id, true);
+      return out;
+    } catch (err) {
+      if (response) hub.responseWritten(message.id, false);
+      throw err;
+    }
+  };
+  hub.trackResponses();
+};
+
 export const createServer = (config, {
   channel = false, env = process.env, channelOptions = {}, events = false, eventsOptions = {},
 } = {}) => {
@@ -105,8 +149,10 @@ export const createServer = (config, {
       instructions: CHANNEL_INSTRUCTIONS,
     };
   } else if (events) {
-    // MCP Events spike (./events.js): off unless asked for.
-    options = { capabilities: { tools: {}, extensions: { [EVENTS_EXTENSION]: {} } } };
+    // MCP Events (./events.js): off unless asked for. Declared twice: the Final
+    // spec reads `extensions`, and clients that track the pre-Final draft
+    // (Eve through @ai-sdk/mcp, OpenClaw) read a top-level `events`.
+    options = { capabilities: { tools: {}, events: {}, extensions: { [EVENTS_EXTENSION]: {} } } };
   } else {
     options = { capabilities: { tools: {} } };
   }
@@ -145,7 +191,7 @@ export const createServer = (config, {
     // answered by the fallback handler, which only exists with the flag on.
     // `server/discover` is the piece of protocol 2026-07-28 a client such as
     // OpenCode needs before it uses events; see ./events.js.
-    const hub = createEventsHub({ config, ...eventsOptions });
+    const hub = createEventsHub({ config, allowPrivateCallbacks: privateCallbacksAllowed(env), ...eventsOptions });
     handle.events = hub;
     server.fallbackRequestHandler = async (request, extra) => {
       if (request.method === 'server/discover') {
@@ -166,6 +212,7 @@ export const createServer = (config, {
       const start = transport.start.bind(transport);
       transport.start = async () => {
         markModernResults(transport);
+        reportWrites(transport, handle.events);
         return start();
       };
       await server.connect(transport);

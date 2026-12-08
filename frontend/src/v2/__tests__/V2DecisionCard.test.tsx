@@ -1,6 +1,6 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import V2DecisionCard, { toHandBackView, withCardRuling } from '../components/V2DecisionCard';
+import V2DecisionCard, { changedMessageId, toHandBackView, withCardRuling } from '../components/V2DecisionCard';
 import i18n, { i18nReady } from '../../i18n';
 
 const mockPost = jest.fn();
@@ -606,5 +606,113 @@ describe('V2DecisionCard', () => {
     expect(screen.getByText('Pin the clock.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Rule:/ })).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Your reason (required)')).not.toBeInTheDocument();
+  });
+  // F729: each part of a hand-back shows once, a changed message reads as a
+  // quote of it and opens it, and Next reads the agent's label.
+  describe('the hand-back card shows the work once (F729)', () => {
+    const resultCard = {
+      ...handBackCard,
+      detail: 'Changed:\n- message: 41 (the summary)\n\nChecked:\n- login spec: ran it 50 times',
+      handBack: {
+        ...handBackCard.handBack,
+        changed: [{ kind: 'message', ref: '41', note: 'the summary' }],
+      },
+    };
+
+    test('the server\'s plain-text copy of the record is not shown beside the record', () => {
+      const { unmount } = render(<V2DecisionCard decision={resultCard} />);
+      expect(screen.queryByText(/Changed:\s*- message/)).not.toBeInTheDocument();
+      expect(screen.getByText('login spec: ran it 50 times')).toBeInTheDocument();
+      unmount();
+      // Without the record (its read failed), the copy is all there is.
+      const { handBack: _record, ...unloaded } = resultCard;
+      render(<V2DecisionCard decision={unloaded} />);
+      expect(screen.getByText(/Changed:\s*- message: 41/)).toBeInTheDocument();
+    });
+
+    test('a changed message the thread has loaded shows who wrote it and how it starts, and opens it', () => {
+      const onOpenMessage = jest.fn();
+      const messagePreview = jest.fn((id) => (id === '41' ? { author: 'Alice Wu', text: 'Here is the summary of the fix' } : null));
+      render(<V2DecisionCard decision={resultCard} messageLinks={{ messagePreview, onOpenMessage }} />);
+      const quote = screen.getByRole('link', { name: /Alice Wu.*Here is the summary of the fix/ });
+      expect(quote).toHaveClass('v2-msg__quote');
+      expect(screen.getByText('the summary')).toBeInTheDocument();
+      expect(screen.queryByText(/message: 41/)).not.toBeInTheDocument();
+      fireEvent.click(quote);
+      expect(onOpenMessage).toHaveBeenLastCalledWith('41');
+      fireEvent.keyDown(quote, { key: 'Enter' });
+      expect(onOpenMessage).toHaveBeenCalledTimes(2);
+    });
+
+    test('a changed message the thread hasn\'t loaded still opens, and other refs stay as written', () => {
+      const onOpenMessage = jest.fn();
+      const decisionWithRefs = {
+        ...resultCard,
+        handBack: {
+          ...resultCard.handBack,
+          changed: [
+            { kind: 'message', ref: '#message-77' },
+            { kind: 'message', ref: 'the summary I posted' },
+            { kind: 'message', ref: 'standup-notes' },
+            { kind: 'file', ref: 'src/login.ts' },
+          ],
+        },
+      };
+      render(<V2DecisionCard decision={decisionWithRefs} messageLinks={{ messagePreview: () => null, onOpenMessage }} />);
+      fireEvent.click(screen.getByRole('link', { name: 'Open the message' }));
+      expect(onOpenMessage).toHaveBeenCalledWith('77');
+      expect(screen.getByText('message: the summary I posted')).toBeInTheDocument();
+      // A slug is the agent's words, not an id: it stays as written.
+      expect(screen.getByText('message: standup-notes')).toBeInTheDocument();
+      expect(screen.getAllByRole('link')).toHaveLength(1);
+      expect(screen.getByText('file: src/login.ts')).toBeInTheDocument();
+    });
+
+    test('outside a thread (Activity) a changed message stays a plain line', () => {
+      render(<V2DecisionCard decision={resultCard} />);
+      expect(screen.getByText('message: 41 (the summary)')).toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: /Open the message/ })).not.toBeInTheDocument();
+    });
+
+    test('in Chinese, an unloaded message reads 查看这条消息', async () => {
+      await i18n.changeLanguage('zh-CN');
+      try {
+        render(<V2DecisionCard decision={resultCard} messageLinks={{ messagePreview: () => null, onOpenMessage: jest.fn() }} />);
+        expect(screen.getByRole('link', { name: '查看这条消息' })).toBeInTheDocument();
+      } finally {
+        await i18n.changeLanguage('en');
+      }
+    });
+
+    test('changedMessageId takes a message id, bare or as an anchor, and nothing else', () => {
+      expect(changedMessageId('135324')).toBe('135324');
+      expect(changedMessageId(' #message-41 ')).toBe('41');
+      expect(changedMessageId('message-41')).toBe('41');
+      expect(changedMessageId('64b7f0c2e4b0a1d2c3e4f5a6')).toBe('64b7f0c2e4b0a1d2c3e4f5a6');
+      // An ObjectId in capitals comes back lowercase, as the transcript keys it.
+      expect(changedMessageId('#message-64B7F0C2E4B0A1D2C3E4F5A6')).toBe('64b7f0c2e4b0a1d2c3e4f5a6');
+      // Words and slugs an agent might write are not ids.
+      expect(changedMessageId('summary')).toBeNull();
+      expect(changedMessageId('standup-notes')).toBeNull();
+      expect(changedMessageId('message-standup')).toBeNull();
+      expect(changedMessageId('64b7f0c2e4b0a1d2c3e4f5')).toBeNull();
+      expect(changedMessageId('https://commonly.me/v2/pods/p#message-41')).toBeNull();
+      expect(changedMessageId('the summary I posted')).toBeNull();
+      expect(changedMessageId('')).toBeNull();
+    });
+
+    test('Next reads the agent\'s label, and the name it was handed to only without one', () => {
+      const handed = attempt('hb-3', {
+        status: 'handed_back', handedBackAt: '2026-12-01T13:00:00.000Z',
+        next: { agentUserId: 'agent-codex', agentName: 'codex', instanceId: 'default' },
+      });
+      const withLabel = toHandBackView(handed, {}, 'result', { byId: new Map([[handed.id, handed]]), names: { ...names, 'agent-codex': 'Reviewer' } });
+      expect(withLabel.nextAgent).toBe('Reviewer');
+      const withoutLabel = toHandBackView(handed, {}, 'result', { byId: new Map([[handed.id, handed]]), names });
+      expect(withoutLabel.nextAgent).toBe('codex');
+      // A username in `people` never outranks the install name.
+      const withHandle = toHandBackView(handed, { 'agent-codex': 'codex-bot' }, 'result', { byId: new Map([[handed.id, handed]]), names });
+      expect(withHandle.nextAgent).toBe('codex');
+    });
   });
 });

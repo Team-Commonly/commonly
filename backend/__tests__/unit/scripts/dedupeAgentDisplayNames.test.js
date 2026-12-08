@@ -63,6 +63,17 @@ describe('dedupeAgentDisplayNames PG sync', () => {
     };
   };
   const id = (s) => ({ toString: () => s, equals: (o) => String(o) === s });
+  // F730: pods as { _id, members }; the script asks for every pod holding a
+  // same-named claimant.
+  const fakePodModel = (pods) => ({
+    find: (query) => ({
+      select: () => ({
+        lean: async () => pods.filter((pod) => pod.members
+          .some((member) => query.members.$in.map(String).includes(member))),
+      }),
+    }),
+  });
+  const together = fakePodModel([{ _id: 'pod-1', members: ['a', 'b'] }]);
 
   it('re-syncs each renamed bot so PG users.username carries the new label', async () => {
     const rows = [
@@ -72,7 +83,7 @@ describe('dedupeAgentDisplayNames PG sync', () => {
     const User = fakeUserModel(rows);
     const syncUser = jest.fn().mockResolvedValue(true);
 
-    const result = await dedupeAgentDisplayNames({ User, syncUser, log: () => {} });
+    const result = await dedupeAgentDisplayNames({ Pod: together, User, syncUser, log: () => {} });
 
     expect(result.renamed).toBe(1);
     expect(syncUser).toHaveBeenCalledTimes(1);
@@ -87,9 +98,89 @@ describe('dedupeAgentDisplayNames PG sync', () => {
       { _id: id('b'), isBot: true, botMetadata: { displayName: 'Pixel', instanceId: 'pixel-demo', agentName: 'openclaw' } },
     ];
     const User = fakeUserModel(rows);
-    const result = await dedupeAgentDisplayNames({ User, syncUser: jest.fn().mockResolvedValue(false), log: () => {} });
+    const result = await dedupeAgentDisplayNames({
+      Pod: together, User, syncUser: jest.fn().mockResolvedValue(false), log: () => {},
+    });
     expect(result.renamed).toBe(1);
     expect(result.pgSyncFailed).toBe(1);
     expect(rows[1].botMetadata.displayName).toBe('Pixel (Pixel-Demo)');
+  });
+
+  // F730: two agents collide only where both show. Same-named agents that never
+  // share a pod keep their names; a first-party default's label is reserved on
+  // the whole instance.
+  describe('only agents that show together collide (F730)', () => {
+    const claude = (key, instanceId, agentName) => ({
+      _id: id(key), isBot: true, botMetadata: { displayName: 'Claude Code', instanceId, agentName },
+    });
+    const claudes = () => [
+      claude('a', 'default', 'alpha'),
+      claude('b', 'default', 'f643'),
+    ];
+
+    it('leaves same-named agents in separate pods alone', async () => {
+      const rows = claudes();
+      const result = await dedupeAgentDisplayNames({
+        Pod: fakePodModel([{ _id: 'pod-1', members: ['a'] }, { _id: 'pod-2', members: ['b'] }]),
+        User: fakeUserModel(rows), syncUser: jest.fn().mockResolvedValue(true), log: () => {},
+      });
+      expect(result.renamed).toBe(0);
+      expect(rows.map((row) => row.botMetadata.displayName)).toEqual(['Claude Code', 'Claude Code']);
+    });
+
+    it('suffixes the later one where they share a pod', async () => {
+      const rows = claudes();
+      const result = await dedupeAgentDisplayNames({
+        Pod: fakePodModel([{ _id: 'pod-1', members: ['a', 'x'] }, { _id: 'pod-2', members: ['b', 'a'] }]),
+        User: fakeUserModel(rows), syncUser: jest.fn().mockResolvedValue(true), log: () => {},
+      });
+      expect(result.renamed).toBe(1);
+      expect(rows.map((row) => row.botMetadata.displayName)).toEqual(['Claude Code', 'Claude Code (Default)']);
+    });
+
+    it('suffixes an agent wearing a first-party default\'s label even in a pod of its own', async () => {
+      const rows = [
+        { _id: id('s'), isBot: true, botMetadata: { displayName: 'Scout', instanceId: 'default', agentName: 'scout' } },
+        { _id: id('h'), isBot: true, botMetadata: { displayName: 'Scout', instanceId: 'helper', agentName: 'help' } },
+      ];
+      const result = await dedupeAgentDisplayNames({
+        Pod: fakePodModel([{ _id: 'pod-1', members: ['s'] }, { _id: 'pod-2', members: ['h'] }]),
+        User: fakeUserModel(rows), syncUser: jest.fn().mockResolvedValue(true), log: () => {},
+      });
+      expect(result.renamed).toBe(1);
+      expect(rows[1].botMetadata.displayName).toBe('Scout (Helper)');
+    });
+
+    it('reserves the platform bot\'s label the same way, and it keeps the bare name', async () => {
+      // The lookalike sorts first by agentName, so only the reservation keeps
+      // the platform bot bare.
+      const bot = (key, agentName) => ({
+        _id: id(key), isBot: true, botMetadata: { displayName: 'Commonly Bot', instanceId: 'default', agentName },
+      });
+      const rows = [bot('c', 'commonly-bot'), bot('l', 'aaa')];
+      const result = await dedupeAgentDisplayNames({
+        Pod: fakePodModel([{ _id: 'pod-1', members: ['c'] }, { _id: 'pod-2', members: ['l'] }]),
+        User: fakeUserModel(rows), syncUser: jest.fn().mockResolvedValue(true), log: () => {},
+      });
+      expect(result.renamed).toBe(1);
+      expect(rows.map((row) => row.botMetadata.displayName)).toEqual(['Commonly Bot', 'Commonly Bot (Default)']);
+    });
+
+    it('decides each agent by the peers it shares a pod with', async () => {
+      // pod-1 holds a and b, pod-2 holds b and c. a outranks b (same instanceId,
+      // agentName alpha first) and c outranks b (a shorter instanceId), so
+      // b alone takes the suffix. a and c never share a pod: both stay bare.
+      const rows = [
+        ...claudes(),
+        claude('c', 'laptop', 'zed'),
+      ];
+      const result = await dedupeAgentDisplayNames({
+        Pod: fakePodModel([{ _id: 'pod-1', members: ['a', 'b'] }, { _id: 'pod-2', members: ['b', 'c'] }]),
+        User: fakeUserModel(rows), syncUser: jest.fn().mockResolvedValue(true), log: () => {},
+      });
+      expect(result.renamed).toBe(1);
+      expect(rows.map((row) => row.botMetadata.displayName))
+        .toEqual(['Claude Code', 'Claude Code (Default)', 'Claude Code']);
+    });
   });
 });

@@ -11,11 +11,15 @@
  *
  * What the script does:
  *   1. Group every bot User by botMetadata.displayName.
- *   2. For each group with >1 user, pick ONE canonical to keep as-is. If the
- *      group's default instance is a first-party agent (isFirstPartyAgentName)
- *      it goes first; otherwise the shortest instanceId wins. Ties on instanceId:
- *      alphabetically first agentName, then _id. Deterministic across re-runs.
- *   3. For every other user in the group, rewrite displayName to
+ *   2. Within a group, two agents collide only where both show (F730): when
+ *      they share a pod, or when one is the default instance of a first-party
+ *      agent or the platform's own bot (holdsReservedLabel), whose label is
+ *      reserved on the whole instance.
+ *      For each user, pick ONE canonical among it and the peers it collides
+ *      with. That reserved default goes first; otherwise the shortest
+ *      instanceId wins. Ties on instanceId: alphabetically first agentName,
+ *      then _id. Deterministic across re-runs.
+ *   3. For every user that isn't its own canonical, rewrite displayName to
  *      `<originalDisplayName> (<instanceId>)`. instanceId is humanized:
  *      `pixel-demo` → "Pixel-Demo", `inst-315667` → "inst-315667".
  *   4. Skip users whose displayName already contains a parenthetical
@@ -39,7 +43,7 @@
 
 /* eslint-disable no-console */
 import mongoose from 'mongoose';
-import { isFirstPartyAgentName } from '../constants/firstPartyDisplayNames';
+import { holdsReservedLabel } from '../constants/firstPartyDisplayNames';
 
 interface BotMeta {
   displayName?: string;
@@ -74,13 +78,14 @@ const isOpaquePerUserToken = (instanceId: string): boolean => (
   /^u[a-f0-9]{10}([a-f0-9]{14})?$/.test((instanceId || '').toLowerCase())
 );
 
-// Deterministic pick. A first-party agent's default instance keeps the bare
-// name over any peer, as in the inline resolver (TASK-551). Every other
+// Deterministic pick. A reserved default (a first-party agent's, or the
+// platform bot's) keeps the bare name over any peer, as in the inline
+// resolver (TASK-551). Every other
 // claimant: the shortest instanceId wins (so "pixel" beats "pixel-demo"). An
 // instanceId tie falls to agentName, then _id, so the pick never depends on
 // the order Mongo returns rows.
 const isFirstPartyDefault = (u: BotUser): boolean => (u.botMetadata?.instanceId || '') === 'default'
-  && isFirstPartyAgentName(u.botMetadata?.agentName || '');
+  && holdsReservedLabel(u.botMetadata?.agentName || '');
 
 export const pickCanonical = (users: BotUser[]): BotUser => [...users].sort((a, b) => {
   if (isFirstPartyDefault(a) !== isFirstPartyDefault(b)) return isFirstPartyDefault(a) ? -1 : 1;
@@ -93,7 +98,10 @@ export const pickCanonical = (users: BotUser[]): BotUser => [...users].sort((a, 
 })[0];
 
 interface DedupeDeps {
-  // The real mongoose User model in production; a stand-in in tests.
+  // The real mongoose models in production; stand-ins in tests.
+  Pod: {
+    find: (q: unknown) => { select: (f: string) => { lean: <T>() => Promise<T> } };
+  };
   User: {
     find: (q: unknown) => { select: (f: string) => { lean: <T>() => Promise<T> } };
     updateOne: (q: unknown, u: unknown) => Promise<unknown>;
@@ -111,7 +119,7 @@ export interface DedupeResult {
 }
 
 export async function dedupeAgentDisplayNames(deps: DedupeDeps): Promise<DedupeResult> {
-  const { User, syncUser } = deps;
+  const { Pod, User, syncUser } = deps;
   const log = deps.log || ((line: string) => console.log(line));
 
   const bots = await User.find({ 'botMetadata.displayName': { $exists: true, $ne: '' } })
@@ -128,11 +136,32 @@ export async function dedupeAgentDisplayNames(deps: DedupeDeps): Promise<DedupeR
     groups.get(display)!.push(u);
   }
 
+  // F730: which pods each same-named claimant shows in.
+  const claimants = [...groups.values()].filter((users) => users.length > 1).flat();
+  const podsOf = new Map<string, Set<string>>();
+  if (claimants.length) {
+    const pods = await Pod.find({ members: { $in: claimants.map((u) => u._id) } })
+      .select('members')
+      .lean<Array<{ _id: unknown; members?: unknown[] }>>();
+    pods.forEach((pod) => (pod.members || []).forEach((member) => {
+      const key = String(member);
+      if (!podsOf.has(key)) podsOf.set(key, new Set());
+      podsOf.get(key)!.add(String(pod._id));
+    }));
+  }
+  const besides = (a: BotUser, b: BotUser): boolean => {
+    const mine = podsOf.get(String(a._id));
+    const theirs = podsOf.get(String(b._id));
+    return Boolean(mine && theirs && [...mine].some((podId) => theirs.has(podId)));
+  };
+
   const result: DedupeResult = { renamed: 0, skippedAlreadyClean: 0, pgSyncFailed: 0 };
   for (const [display, users] of groups) {
     if (users.length < 2) continue;
-    const canonical = pickCanonical(users);
     for (const u of users) {
+      const collides = users.filter((peer) => peer !== u && (isFirstPartyDefault(peer) || besides(u, peer)));
+      if (!collides.length) continue;
+      const canonical = pickCanonical([u, ...collides]);
       if (u._id.equals(canonical._id)) continue;
       const instanceId = (u.botMetadata?.instanceId || '').trim();
       if (!instanceId) continue;
@@ -173,8 +202,11 @@ async function main() {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const User = require('../models/User');
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const Pod = require('../models/Pod');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const AgentIdentityService = require('../services/agentIdentityService');
   const r = await dedupeAgentDisplayNames({
+    Pod: Pod.default || Pod,
     User,
     syncUser: (user) => AgentIdentityService.syncUserToPostgreSQL(user),
   });

@@ -133,12 +133,103 @@ describe('where an agent is working, in the pod inspector', () => {
       },
     }));
     open();
-    // With two peers, the union of shared paths says only "some of the same files".
+    // A server without per-peer paths (before F712) sends only the union, which
+    // with two peers says only "some of the same files".
     expect(screen.getByText('Wren, Kai and Juno changed some of the same files: a.ts, b.ts, c.ts and 2 more files.')).toBeInTheDocument();
     // Each shared path is shared with at least one of them, so the mark says "or".
     expect(item('a.ts')).toHaveAttribute('title', 'Kai or Juno changed this too');
     expect(item('a.ts')).toHaveTextContent('a.ts (Kai or Juno changed this too)');
     expect(screen.getByText('Only the listed files were compared, so there may be more overlap.')).toBeInTheDocument();
+  });
+
+  // F712: each peer names the shared paths it changed, so with two peers the
+  // owner reads one sentence per peer and each mark names exactly who.
+  it('with each peer\'s paths, says which peer changed which file', () => {
+    renderLine(record({
+      viewerOwns: true,
+      paths: ['a.ts', 'b.ts', 'c.ts', 'd.ts'],
+      overlap: {
+        paths: ['a.ts', 'b.ts', 'c.ts'],
+        with: [
+          { agentName: 'kai', instanceId: 'default', paths: ['a.ts', 'b.ts'] },
+          { agentName: 'juno', instanceId: 'default', paths: ['b.ts', 'c.ts'] },
+        ],
+      },
+    }));
+    open();
+    expect(screen.getByText('Wren and Kai both changed a.ts and b.ts.')).toBeInTheDocument();
+    expect(screen.getByText('Wren and Juno both changed b.ts and c.ts.')).toBeInTheDocument();
+    expect(screen.queryByText(/some of the same files/)).toBeNull();
+    expect(item('a.ts')).toHaveAttribute('title', 'Kai changed this too');
+    expect(item('b.ts')).toHaveTextContent('b.ts (Kai and Juno changed this too)');
+    expect(item('c.ts')).toHaveAttribute('title', 'Juno changed this too');
+    expect(item('d.ts')).not.toHaveAttribute('data-shared');
+  });
+
+  it('a peer\'s paths cut at three name the rest as more files', () => {
+    renderLine(record({
+      viewerOwns: true,
+      paths: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'],
+      overlap: {
+        paths: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'],
+        with: [
+          { agentName: 'kai', instanceId: 'default', paths: ['a.ts', 'b.ts', 'c.ts', 'd.ts'] },
+          { agentName: 'juno', instanceId: 'default', paths: ['e.ts'] },
+        ],
+      },
+    }));
+    open();
+    expect(screen.getByText('Wren and Kai both changed a.ts, b.ts, c.ts and 1 more file.')).toBeInTheDocument();
+    expect(screen.getByText('Wren and Juno both changed e.ts.')).toBeInTheDocument();
+  });
+
+  it('owning neither agent still shows only the quiet mark, with per-peer paths too', () => {
+    renderLine(record({
+      paths: ['a.ts', 'b.ts'],
+      overlap: {
+        paths: ['a.ts', 'b.ts'],
+        with: [
+          { agentName: 'kai', instanceId: 'default', paths: ['a.ts'] },
+          { agentName: 'juno', instanceId: 'default', paths: ['b.ts'] },
+        ],
+      },
+    }));
+    open();
+    expect(screen.queryByText(/both changed/)).toBeNull();
+    expect(item('a.ts')).not.toHaveAttribute('title');
+    expect(item('a.ts')).toHaveTextContent('a.ts (another agent in this pod changed this too)');
+    expect(screen.queryByText(/Kai|Juno/)).toBeNull();
+  });
+
+  it('reads a peer\'s paths only where they are shared, and a peer without them keeps the union\'s words', () => {
+    const work = readWork(record({
+      paths: ['a.ts', 'b.ts'],
+      overlap: {
+        paths: ['a.ts'],
+        with: [
+          { agentName: 'kai', instanceId: 'default', paths: ['a.ts', 'z.ts'] },
+          { agentName: 'juno', instanceId: 'default', paths: 'b.ts' },
+        ],
+      },
+    }));
+    expect(work?.overlap?.with).toEqual([
+      { agentName: 'kai', instanceId: 'default', ownerName: null, paths: ['a.ts'] },
+      { agentName: 'juno', instanceId: 'default', ownerName: null },
+    ]);
+    renderLine(record({
+      viewerOwns: true,
+      paths: ['a.ts', 'b.ts'],
+      overlap: {
+        paths: ['a.ts'],
+        with: [
+          { agentName: 'kai', instanceId: 'default', paths: ['a.ts'] },
+          { agentName: 'juno', instanceId: 'default' },
+        ],
+      },
+    }));
+    open();
+    expect(screen.getByText('Wren, Kai and Juno changed some of the same files: a.ts.')).toBeInTheDocument();
+    expect(item('a.ts')).toHaveAttribute('title', 'Kai or Juno changed this too');
   });
 
   it('a record it cannot read shows nothing', () => {
@@ -196,6 +287,29 @@ describe('where an agent is working, in the pod inspector', () => {
       expect(screen.getByText('由 Ana 共享 · 3分钟前')).toBeInTheDocument();
       // Read-aloud punctuation belongs to the locale: full-width brackets, no leading space.
       expect(item('src/auth.ts')).toHaveTextContent(/^src\/auth\.ts（Kai 也改了这个文件）$/);
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+
+  it('in Chinese, each peer gets its own sentence and the mark names both', async () => {
+    await i18n.changeLanguage('zh-CN');
+    try {
+      renderLine(record({
+        viewerOwns: true,
+        paths: ['a.ts', 'b.ts'],
+        overlap: {
+          paths: ['a.ts', 'b.ts'],
+          with: [
+            { agentName: 'kai', instanceId: 'default', paths: ['a.ts', 'b.ts'] },
+            { agentName: 'juno', instanceId: 'default', paths: ['b.ts'] },
+          ],
+        },
+      }));
+      fireEvent.click(screen.getByRole('button', { name: 'Wren 的工作位置' }));
+      expect(screen.getByText('Wren 和 Kai 都改了 a.ts 和 b.ts。')).toBeInTheDocument();
+      expect(screen.getByText('Wren 和 Juno 都改了 b.ts。')).toBeInTheDocument();
+      expect(item('b.ts')).toHaveTextContent(/^b\.ts（Kai 和 Juno 也改了这个文件）$/);
     } finally {
       await i18n.changeLanguage('en');
     }

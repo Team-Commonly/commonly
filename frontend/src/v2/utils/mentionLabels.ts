@@ -70,20 +70,93 @@ export const personDisplayLabel = (member: V2PodMember): string => (
   member.displayName?.trim() || member.username || ''
 );
 
+const MENTIONABLE_HANDLE = /^[a-z0-9_-]{2,}$/;
+
+/** True when the install's usual handle is its human-chosen instanceId, not its display slug. */
+const handleIsInstance = (agent: V2Agent): boolean => {
+  const name = rawAgentName(agent).toLowerCase();
+  const instance = (agent.instanceId || 'default').toLowerCase();
+  return Boolean(instance) && instance !== 'default' && instance !== name && !isOpaqueInstanceToken(instance);
+};
+
+const displaySlugOf = (agent: V2Agent): string => {
+  const name = rawAgentName(agent);
+  return slugifyAgentHandle(agent.displayName || agent.profile?.displayName || name) || name.toLowerCase();
+};
+
+/**
+ * Every key the backend's mention map can give this install
+ * (agentMentionService.buildMentionMap): its display slug, its instanceId, its
+ * bare name, its explicit `<agentName>-<instanceId>` key and its username.
+ */
+const mentionKeysOf = (agent: V2Agent): string[] => {
+  const name = rawAgentName(agent).toLowerCase();
+  const instance = (agent.instanceId || 'default').toLowerCase();
+  return [displaySlugOf(agent), instance, name, `${name}-${instance}`, buildAgentUsername(name, agent.instanceId)];
+};
+
+/**
+ * F730. The rank the backend's mention map gives this install for each key
+ * (agentMentionService.buildMentionMap, KEY_STRENGTH): its username 5 when it
+ * isn't the bare name, its explicit `<agentName>-<instanceId>` key 4, its bare
+ * name 3 while it is the agent's only install in the pod, its instanceId 2 and
+ * its display slug 1. A key goes to the highest rank, and a tie to whichever
+ * install the map reads last.
+ */
+const keyRanksOf = (agent: V2Agent, agents: V2Agent[]): Map<string, number> => {
+  const name = rawAgentName(agent).toLowerCase();
+  const instance = (agent.instanceId || 'default').toLowerCase();
+  const ranks = new Map<string, number>();
+  const claim = (key: string, rank: number) => {
+    if (key && rank > (ranks.get(key) ?? 0)) ranks.set(key, rank);
+  };
+  const canonical = buildAgentUsername(name, agent.instanceId);
+  if (canonical !== name) claim(canonical, 5);
+  claim(`${name}-${instance}`, 4);
+  if (!agents.some((other) => other !== agent && rawAgentName(other).toLowerCase() === name)) claim(name, 3);
+  claim(instance, 2);
+  claim(displaySlugOf(agent), 1);
+  return ranks;
+};
+
+/** True when the backend gives this key to this install: it outranks every other install's claim. */
+const routesHere = (agent: V2Agent, agents: V2Agent[], key: string): boolean => {
+  if (!MENTIONABLE_HANDLE.test(key)) return false;
+  const mine = keyRanksOf(agent, agents).get(key) ?? 0;
+  return mine > 0 && agents.every((other) => other === agent || (keyRanksOf(other, agents).get(key) ?? 0) < mine);
+};
+
 /**
  * The handle the composer inserts for an agent (`value`) and the handle it
  * would insert without a sibling install (`usualValue`). Mirrors the backend's
  * mention keys: a human-chosen instanceId, else the display slug.
+ *
+ * F730. The label this reads can differ from the one the server's map slugs:
+ * the roster shows the identity's label ("Claude Code (Default)"), while the
+ * map slugs the install's ("Claude Code"). So when the roster lists the keys
+ * that reach this install, a handle that isn't one of them gives way to one
+ * that is: the usual handle, then the server's own, then any routed key.
  */
 export const agentMentionValues = (agent: V2Agent, agents: V2Agent[]): { value: string; usualValue: string } => {
-  const name = rawAgentName(agent);
-  const label = agent.displayName || agent.profile?.displayName || name;
-  const instance = (agent.instanceId || 'default').toLowerCase();
-  const usualValue = instance && instance !== 'default' && instance !== name.toLowerCase()
-    && !isOpaqueInstanceToken(instance)
-    ? instance
-    : (slugifyAgentHandle(label) || name.toLowerCase());
-  return { value: mentionHandleFor(agent, agents) || usualValue, usualValue };
+  const usualValue = handleIsInstance(agent) ? (agent.instanceId || '').toLowerCase() : displaySlugOf(agent);
+  const name = rawAgentName(agent).toLowerCase();
+  const explicit = mentionHandleFor(agent, agents);
+  // Without the server's keys, the first handle the backend's ranks give this
+  // install: a slug or instanceId another install also claims (two "Claude
+  // Code" agents, two installs on `laptop`) gives way to the username, then
+  // the explicit key, which another install's explicit key can outrank.
+  const guess = [explicit, usualValue, buildAgentUsername(name, agent.instanceId),
+    `${name}-${(agent.instanceId || 'default').toLowerCase()}`]
+    .find((key) => key && routesHere(agent, agents, key))
+    || explicit
+    || usualValue;
+  const routed = (Array.isArray(agent.mentionKeys) ? agent.mentionKeys : [])
+    .map((key) => String(key || '').toLowerCase())
+    .filter((key) => MENTIONABLE_HANDLE.test(key));
+  if (!routed.length || routed.includes(guess)) return { value: guess, usualValue };
+  const value = [usualValue, (agent.mention || '').toLowerCase(), ...mentionKeysOf(agent)]
+    .find((key) => routed.includes(key)) || routed[0];
+  return { value, usualValue };
 };
 
 export const buildMentionLabels = (members: V2PodMember[] = [], agents: V2Agent[] = []): MentionLabels => {
@@ -101,16 +174,19 @@ export const buildMentionLabels = (members: V2PodMember[] = [], agents: V2Agent[
   });
   // Then every installed agent, by each handle that reaches it, with the same
   // name its author line shows. Effective handles (the username and the
-  // handle the composer inserts) go first for every install; a fallback
-  // `usualValue` fills only a key no install owns as its own handle, so a
-  // default's display slug can't take a sibling's instanceId handle.
+  // handle the composer inserts) go first for every install, then every key
+  // the server lists as reaching it (F730: a shared slug renders as the
+  // install it wakes); a fallback `usualValue` fills only a key no install owns
+  // as its own handle, so a default's display slug can't take a sibling's
+  // instanceId handle.
   const entries = agents.flatMap((agent) => {
     const name = rawAgentName(agent);
     if (!name) return [];
     const username = buildAgentUsername(name, agent.instanceId);
     const label = agentDisplayLabel(agent, memberByUsername.get(username));
     if (!label) return [];
-    return [{ label, username, ...agentMentionValues(agent, agents) }];
+    const routed = Array.isArray(agent.mentionKeys) ? agent.mentionKeys.map((key) => String(key || '')) : [];
+    return [{ label, username, routed, ...agentMentionValues(agent, agents) }];
   });
   const claim = (handle: string, label: string) => {
     const key = handle.toLowerCase();
@@ -119,6 +195,7 @@ export const buildMentionLabels = (members: V2PodMember[] = [], agents: V2Agent[
     labels.set(key, label);
   };
   entries.forEach(({ label, username, value }) => [username, value].forEach((handle) => claim(handle, label)));
+  entries.forEach(({ label, routed }) => routed.forEach((handle) => claim(handle, label)));
   entries.forEach(({ label, usualValue }) => claim(usualValue, label));
   // A bot member with no install row in this pod keeps the server's label.
   members.forEach((member) => {
@@ -132,7 +209,7 @@ export const buildMentionLabels = (members: V2PodMember[] = [], agents: V2Agent[
 // Only the fields the label map reads, so an equal pod read gives an equal key.
 const labelSignature = (members: V2PodMember[], agents: V2Agent[]): string => JSON.stringify([
   members.map((m) => [m?.username, m?.displayName, m?.displayLabel, m?.isBot]),
-  agents.map((a) => [rawAgentName(a), a.instanceId, a.displayName, a.profile?.displayName]),
+  agents.map((a) => [rawAgentName(a), a.instanceId, a.displayName, a.profile?.displayName, a.mention, a.mentionKeys]),
 ]);
 
 /**

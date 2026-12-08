@@ -1039,12 +1039,39 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect(mine.viewerOwns).toBe(true);
       expect(mine.overlap).toEqual({
         paths: ['src/auth.ts'],
-        with: [{ agentName: 'codex', instanceId: 'default', ownerName: bob.username }],
+        with: [{ agentName: 'codex', instanceId: 'default', ownerName: bob.username, paths: ['src/auth.ts'] }],
       });
       const theirs = await workOf(alice, pod, codex);
       expect(theirs.viewerOwns).toBe(false);
       expect(theirs.ownerName).toBe(bob.username);
       expect(theirs.overlap.paths).toEqual(['src/auth.ts']);
+    });
+
+    // F712: with two or more peers, the union alone can't say who changed
+    // which path, so each peer carries the paths it shares with this agent.
+    test('with two peers, each says which of the shared paths it changed', async () => {
+      const { alice, bob, claude, codex, pod } = await twoAgents();
+      const pi = await agent(bob, 'pi');
+      await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: pi.bot._id } });
+      await install(pi, pod);
+      await share(bob, pi, pod, 'files');
+      await report(claude, pod, tree(['src/auth.ts', 'src/login.ts', 'src/session.ts']));
+      await report(codex, pod, tree(['src/auth.ts', 'src/session.ts'], { branch: 'fix/auth' }));
+      await report(pi, pod, tree(['README.md', 'src/login.ts', 'src/session.ts'], { branch: 'docs' }));
+
+      const mine = await workOf(alice, pod, claude);
+      expect(mine.overlap.paths).toEqual(['src/auth.ts', 'src/login.ts', 'src/session.ts']);
+      expect(mine.overlap.with).toEqual(expect.arrayContaining([
+        {
+          agentName: 'codex', instanceId: 'default', ownerName: bob.username, paths: ['src/auth.ts', 'src/session.ts'],
+        },
+        { agentName: 'pi', instanceId: 'default', ownerName: bob.username, paths: ['src/login.ts', 'src/session.ts'] },
+      ]));
+      expect(mine.overlap.with).toHaveLength(2);
+      // From the codex side, pi shares only session.ts, and README.md (pi only) never shows.
+      const theirs = await workOf(alice, pod, codex);
+      expect(theirs.overlap.with.find((peer) => peer.agentName === 'pi').paths).toEqual(['src/session.ts']);
+      expect(theirs.overlap.paths).toEqual(['src/auth.ts', 'src/session.ts']);
     });
 
     test('different repos, and an agent shared at branch level, never overlap', async () => {

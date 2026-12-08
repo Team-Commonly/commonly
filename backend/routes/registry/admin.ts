@@ -387,21 +387,35 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       ? displayName
       : `${primaryLabel} (Claude Code)`;
 
-    const agentUser = await AgentIdentityService.getOrCreateAgentUser('claude-code', {
-      instanceId,
-      displayName: finalDisplayName,
-    });
-
-    // Ensure pod membership — plain ObjectId array per Pod.members invariant.
     // ADR-001 §3.10: DM pods are strictly 1:1, so an admin attaching a
     // claude-code session into an existing DM is rejected. The admin should
     // either pick a non-DM pod or spawn a fresh agent-dm/agent-room with the
-    // claude-code agent as one of the two members.
+    // claude-code agent as one of the two members. Refused before the identity
+    // is made: its label is checked against this pod and kept once saved
+    // (F739), so a refused attach must not leave an agent named for a pod it
+    // never joined. A session already in the DM still attaches.
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { DM_POD_TYPES_GUARD } = require('../../services/agentIdentityService');
+    const DM_ATTACH_REFUSED = 'DM pods are 1:1 — cannot attach a third agent. Use a chat pod or create a new DM.';
+    if (DM_POD_TYPES_GUARD.has(String(pod.type))) {
+      const agentType = AgentIdentityService.resolveAgentType('claude-code');
+      const username = AgentIdentityService.buildAgentUsername(agentType, instanceId);
+      const existing = await User.findOne({ username: { $eq: username } }).select('_id').lean();
+      const alreadyIn = !!existing && (pod.members || []).some((m: any) => String(m) === String(existing._id));
+      if (!alreadyIn) return res.status(403).json({ error: DM_ATTACH_REFUSED });
+    }
+
+    const agentUser = await AgentIdentityService.getOrCreateAgentUser('claude-code', {
+      instanceId,
+      displayName: finalDisplayName,
+      podId: pod._id,
+    });
+
+    // Ensure pod membership — plain ObjectId array per Pod.members invariant.
+    // The DM refusal above ran before the identity; this one holds for the
+    // read below (an identity that left the DM in between).
     const isMember = pod.members?.some((m: any) => m.toString() === agentUser._id.toString());
     if (!isMember) {
-      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-      const { DM_POD_TYPES_GUARD } = require('../../services/agentIdentityService');
-      const DM_ATTACH_REFUSED = 'DM pods are 1:1 — cannot attach a third agent. Use a chat pod or create a new DM.';
       if (DM_POD_TYPES_GUARD.has(String(pod.type))) {
         return res.status(403).json({ error: DM_ATTACH_REFUSED });
       }

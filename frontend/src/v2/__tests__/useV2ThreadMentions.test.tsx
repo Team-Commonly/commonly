@@ -179,6 +179,91 @@ describe('@ picker for an opaque-token sibling with no display name (F622)', () 
   });
 });
 
+// F730: two agents can both be "Claude Code" in one pod when each was named
+// where it was alone. The backend gives their shared slug to whichever install
+// claimed it last, so each inserts a handle only it answers to.
+describe('@ picker beside an agent with the same label (F730)', () => {
+  const alice = { agentName: 'alpha-claude', instanceId: 'default', displayName: 'Claude Code' };
+  const bob = { agentName: 'f643-claude', instanceId: 'default', displayName: 'Claude Code' };
+
+  const valuesFor = (podAgents, query = 'claude') => {
+    const draft = `@${query}`;
+    const inputRef = { current: { selectionStart: draft.length, focus: jest.fn(), setSelectionRange: jest.fn() } };
+    const wrapper = ({ children }) => <AuthContext.Provider value={auth('laruiss')}>{children}</AuthContext.Provider>;
+    const { result } = renderHook(() => useV2ThreadMentions({
+      members: [], agents: podAgents, agentStateByHandle: new Map(), draft, setDraft: jest.fn(), inputRef,
+    }), { wrapper });
+    act(() => { result.current.updateMentionState(draft, draft.length); });
+    return result.current.filteredMentions.map((item) => item.value);
+  };
+
+  test('each inserts its own name, never the shared @claude-code', () => {
+    const values = valuesFor([alice, bob]);
+    expect(values).toEqual(expect.arrayContaining(['alpha-claude', 'f643-claude']));
+    expect(values).not.toContain('claude-code');
+  });
+
+  test('alone, the agent keeps @claude-code', () => {
+    expect(valuesFor([alice])).toEqual(['claude-code']);
+  });
+
+  test('an instanceId that spells the slug keeps it, and the labelled agent steps aside', () => {
+    const values = valuesFor([alice, { agentName: 'helper', instanceId: 'claude-code' }]);
+    expect(values).toEqual(expect.arrayContaining(['claude-code', 'alpha-claude']));
+  });
+
+  test('beside another install of its own agent it inserts a key only it claims', () => {
+    // Its username is the bare `pixel`, which routes as its instanceId: the
+    // bare-name rule is off beside pixel-demo, and no other install claims it.
+    const demo = { agentName: 'pixel', instanceId: 'demo', displayName: 'Demo' };
+    const pixelSelf = { agentName: 'pixel', instanceId: 'pixel', displayName: 'Claude Code' };
+    const values = valuesFor([alice, demo, pixelSelf], 'c');
+    expect(values).toContain('pixel');
+    expect(values).toContain('alpha-claude');
+  });
+
+  test('beside another install of its own agent, with no key of its own but the explicit one, it inserts that', () => {
+    // `pixel/default`: its username is the bare name, which neither rule gives it here.
+    const demo = { agentName: 'pixel', instanceId: 'demo', displayName: 'Demo' };
+    const pixelDefault = { agentName: 'pixel', instanceId: 'default', displayName: 'Claude Code' };
+    expect(valuesFor([alice, demo, pixelDefault], 'c')).toContain('pixel-default');
+  });
+
+  // One agent's explicit key can spell another's bare name: alpha/default claims
+  // `alpha-default` at the explicit rank, above alpha-default's bare name.
+  test("a username another install's explicit key outranks gives way to its own explicit key, in either order", () => {
+    const alpha = { agentName: 'alpha', instanceId: 'default', displayName: 'Claude Code' };
+    const alphaDefault = { agentName: 'alpha-default', instanceId: 'default', displayName: 'Claude Code' };
+    expect(valuesFor([alpha, alphaDefault], 'c').sort()).toEqual(['alpha', 'alpha-default-default']);
+    expect(valuesFor([alphaDefault, alpha], 'c').sort()).toEqual(['alpha', 'alpha-default-default']);
+  });
+
+  test('two installs on one instanceId each insert their own username', () => {
+    const one = { agentName: 'codex', instanceId: 'laptop', displayName: 'Laptop' };
+    const two = { agentName: 'claude-code', instanceId: 'laptop', displayName: 'Laptop' };
+    expect(valuesFor([one, two], 'l').sort()).toEqual(['claude-code-laptop', 'codex-laptop']);
+    expect(valuesFor([one], 'l')).toEqual(['laptop']);
+  });
+
+  // The roster shows the identity's label, while routing slugs the install's.
+  // Here the second agent's identity carries the suffix and its install doesn't,
+  // so `claude-code` reaches it. The roster's routed keys say so.
+  const zed = { agentName: 'zz-claude', instanceId: 'default', displayName: 'Claude Code (Default)' };
+  const routedAlice = { ...alice, mention: 'alpha-claude', mentionKeys: ['alpha-claude', 'alpha-claude-default'] };
+  const routedZed = { ...zed, mention: 'zz-claude', mentionKeys: ['claude-code', 'zz-claude', 'zz-claude-default'] };
+
+  test("with labels that differ, each inserts a handle the server routes to it", () => {
+    // Alice's slug reaches Zed, and Zed's suffixed slug reaches no one, so each
+    // inserts the handle the server names for it.
+    expect(valuesFor([routedAlice, routedZed], 'c').sort()).toEqual(['alpha-claude', 'zz-claude']);
+  });
+
+  test('without routed keys from the server the picker keeps its own reading', () => {
+    const values = valuesFor([{ ...alice, mentionKeys: [] }, { ...zed, mentionKeys: [] }], 'c');
+    expect(values).toEqual(expect.arrayContaining(['claude-code', 'claude-code-default']));
+  });
+});
+
 // F645: the picker reads as the name people know and shows the handle it
 // inserts; the text still gets the handle, so the mention pipeline is unchanged.
 describe('@ picker shows display names', () => {

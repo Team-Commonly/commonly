@@ -8,7 +8,25 @@
 // point) because the helper is module-internal; this also doubles as a
 // regression test for the entire write path.
 
-jest.mock('../../../models/Pod', () => ({}));
+// F730: a label collides only with a same-named agent the new one shows
+// beside, so the resolver reads which pods share a member. `mockPods` holds
+// { _id, members }, and the mock answers the resolver's one query shape:
+// the agent's own pods (by id, or by membership) that hold any listed peer.
+let mockPods = [];
+jest.mock('../../../models/Pod', () => ({
+  find: (query) => ({
+    select: () => ({
+      lean: async () => mockPods.filter((pod) => {
+        const members = (pod.members || []).map(String);
+        const own = (clause) => (clause._id
+          ? clause._id.$in.map(String).includes(String(pod._id))
+          : members.includes(String(clause.members)));
+        const isOwn = query.$or ? query.$or.some(own) : own({ _id: query._id });
+        return isOwn && query.members.$in.map(String).some((id) => members.includes(id));
+      }),
+    }),
+  }),
+}));
 
 // Mongo User mock — minimal save() + find() shape sufficient for the
 // three branches in getOrCreateAgentUser. Each test seeds state into
@@ -88,7 +106,15 @@ const { default: AgentIdentityService } = require('../../../services/agentIdenti
 const { FIRST_PARTY_DISPLAY_NAMES } = require('../../../constants/firstPartyDisplayNames');
 const { FIRST_PARTY_APPS } = require('../../../config/native-agents/apps');
 
+// The install pod, holding every peer set so far.
+const SHARED_POD = 'a'.repeat(24);
+const inPod = () => {
+  mockPods = [{ _id: SHARED_POD, members: mockPeers.map((peer) => peer._id) }];
+  return { podId: SHARED_POD };
+};
+
 const reset = () => {
+  mockPods = [];
   mockPeers = [];
   mockExisting = null;
   mockSaved.length = 0;
@@ -197,8 +223,11 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     await AgentIdentityService.getOrCreateAgentUser('scout-3', { instanceId: 'scout', displayName: 'Scout' });
     expect(mockSaved[0].botMetadata.description).toBe('');
     reset();
+    // F739: the repair arm runs only when something needs repair; here, an owner to record.
     mockExisting = { _id: 'bot-id', username: 'scout-4-scout', isBot: true, botMetadata: { agentName: 'scout-4', instanceId: 'scout', displayName: 'Scout' } };
-    await AgentIdentityService.getOrCreateAgentUser('scout-4', { instanceId: 'scout', displayName: 'Scout' });
+    await AgentIdentityService.getOrCreateAgentUser('scout-4', {
+      instanceId: 'scout', displayName: 'Scout', ownerUserId: 'owner-1',
+    });
     expect(mockSaved[0].botMetadata.description).toBe('');
     expect(mockSaved[0].botMetadata.description).not.toMatch(/ agent$/);
   });
@@ -454,6 +483,7 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     await AgentIdentityService.getOrCreateAgentUser('openclaw', {
       instanceId: 'pixel-demo',
       displayName: 'Pixel',
+      ...inPod(),
     });
     expect(mockSaved.length).toBe(1);
     expect(mockSaved[0].botMetadata.displayName).toBe('Pixel (Pixel-Demo)');
@@ -505,6 +535,7 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     await AgentIdentityService.getOrCreateAgentUser('openclaw', {
       instanceId: 'pixel',
       displayName: 'Pixel',
+      ...inPod(),
     });
     expect(mockSaved.length).toBe(1);
     expect(mockSaved[0].botMetadata.displayName).toBe('Pixel');
@@ -519,7 +550,7 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
         botMetadata: { displayName: 'Scout', instanceId: 'scout' },
       },
     ];
-    await AgentIdentityService.getOrCreateAgentUser('scout', { displayName: 'Scout' });
+    await AgentIdentityService.getOrCreateAgentUser('scout', { displayName: 'Scout', ...inPod() });
     expect(mockSaved.length).toBe(1);
     expect(mockSaved[0].botMetadata.displayName).toBe('Scout');
   });
@@ -549,6 +580,7 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     await AgentIdentityService.getOrCreateAgentUser('helper', {
       instanceId: 'bot',
       displayName: 'Helper',
+      ...inPod(),
     });
     expect(mockSaved.length).toBe(1);
     expect(mockSaved[0].botMetadata.displayName).toBe('Helper');
@@ -561,6 +593,7 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     await AgentIdentityService.getOrCreateAgentUser('helper', {
       instanceId: 'default',
       displayName: 'Helper',
+      ...inPod(),
     });
     expect(mockSaved.length).toBe(1);
     expect(mockSaved[0].botMetadata.displayName).toBe('Helper (Default)');
@@ -587,6 +620,7 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     await AgentIdentityService.getOrCreateAgentUser('helper', {
       instanceId: 'lab',
       displayName: 'Helper',
+      ...inPod(),
     });
     expect(mockSaved.length).toBe(1);
     expect(mockSaved[0].botMetadata.displayName).toBe('Helper (Lab)');
@@ -628,8 +662,8 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
   });
 
   test('refresh keeps a user-set label ("My Scout") over the displayName a routine post sends (TASK-551)', async () => {
-    // No runtime on the stored row, so the refresh arm runs. A routine post
-    // sends the curated "Scout"; the label the user set must survive it.
+    // A routine post sends the curated "Scout"; the label the user set must
+    // survive it. F739: with nothing to repair, the post writes nothing at all.
     mockExisting = {
       _id: 'my-scout-bot',
       username: 'scout',
@@ -641,6 +675,9 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
       },
     };
     await AgentIdentityService.getOrCreateAgentUser('scout', { displayName: 'Scout' });
+    expect(mockSaved).toHaveLength(0);
+    // A repair (an owner to record) keeps the label as written too.
+    await AgentIdentityService.getOrCreateAgentUser('scout', { displayName: 'Scout', ownerUserId: 'owner-1' });
     expect(mockSaved).toHaveLength(1);
     expect(mockSaved[0].botMetadata.displayName).toBe('My Scout');
   });
@@ -663,18 +700,20 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
         displayName: 'Pixel (Pixel-Demo)',
       },
     };
-    // Preset still passes the bare "Pixel"
+    // Preset still passes the bare "Pixel". F739: a stored label is kept as
+    // written, so a routine reprovision writes nothing.
     await AgentIdentityService.getOrCreateAgentUser('openclaw', {
       instanceId: 'pixel-demo',
       displayName: 'Pixel',
       runtimeId: 'runtime-force-update',
     });
-    // The refresh branch should detect peer collision and re-apply suffix.
-    // The non-canonical pre-write check sees the existing reprovision-id
-    // self-excluded, but there are still no OTHER peers in this test, so
-    // the bare "Pixel" passes through. This is fine: in production the
-    // canonical openclaw-pixel exists as a peer and the suffix is re-applied.
+    expect(mockSaved.length).toBe(0);
+    // A repair keeps the suffixed name exactly, never "Pixel (Pixel-Demo) (Pixel-Demo)".
+    await AgentIdentityService.getOrCreateAgentUser('openclaw', {
+      instanceId: 'pixel-demo', displayName: 'Pixel', ownerUserId: 'owner-1',
+    });
     expect(mockSaved.length).toBe(1);
+    expect(mockSaved[0].botMetadata.displayName).toBe('Pixel (Pixel-Demo)');
   });
 
   test('already-disambiguated name passes through unchanged', async () => {
@@ -701,6 +740,7 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     await AgentIdentityService.getOrCreateAgentUser('codex', {
       instanceId: 'cody-bot',
       displayName: 'Cody',
+      ...inPod(),
     });
     expect(mockSaved[0].botMetadata.displayName).toBe('Cody (Cody-Bot)');
   });
@@ -718,7 +758,9 @@ describe('parenthetical display-name suffix scan', () => {
   ])('$label keeps suffix recognition semantics', async ({ name, suffix }) => {
     reset();
     mockPeers = [{ _id: 'peer', botMetadata: { displayName: name.trim(), instanceId: 'a' } }];
-    await AgentIdentityService.getOrCreateAgentUser('openclaw', { instanceId: 'probe-instance', displayName: name });
+    await AgentIdentityService.getOrCreateAgentUser('openclaw', {
+      instanceId: 'probe-instance', displayName: name, ...inPod(),
+    });
     expect(mockSaved[0].botMetadata.displayName).toBe(suffix ? name.trim() : `${name.trim()} (Probe-Instance)`);
   });
 });

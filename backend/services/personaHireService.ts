@@ -130,6 +130,7 @@ export const hirePersona = async ({ agentName, userId, podId }: HireArgs): Promi
     instanceId,
     displayName: manifest.displayName,
     description: manifest.description,
+    podId,
   });
 
   if (botUser?._id) {

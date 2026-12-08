@@ -18,7 +18,7 @@ import { createServer } from 'http';
 import { fileURLToPath } from 'url';
 import pi from '../src/lib/adapters/pi.js';
 import { detectSeatbelt } from '../src/lib/sandbox/seatbelt.js';
-import { PUBLIC_SEAT_WITHHELD_TOOLS } from '../src/lib/public-withheld-tools.js';
+import { HAND_BACK_TOOLS, PUBLIC_SEAT_WITHHELD_TOOLS } from '../src/lib/public-withheld-tools.js';
 
 const realSeatbeltTest = process.platform === 'darwin' ? test : test.skip;
 
@@ -92,7 +92,7 @@ realSeatbeltTest('the jailed pi, the MCP server it starts and its shell all stay
       mcp: 'EPERM:BLIND',
       shell: 'DENIED',
       key: 'proxied',
-      withheld: [...PUBLIC_SEAT_WITHHELD_TOOLS],
+      withheld: [...PUBLIC_SEAT_WITHHELD_TOOLS, ...HAND_BACK_TOOLS],
     });
   } finally {
     await rm(root, { recursive: true, force: true });

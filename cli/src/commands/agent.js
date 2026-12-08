@@ -195,7 +195,7 @@ import {
   spawnFailureReason,
 } from '../lib/turn-failure-notice.js';
 import { missingHarnessHint, reportMissingHarness } from '../lib/missing-harness.js';
-import { createTurnReporter } from '../lib/turn-report.js';
+import { createTurnReporter, turnFailureFacts } from '../lib/turn-report.js';
 import {
   ADDRESSED_EVENT_TYPES,
   pickAdmissionEntry,
@@ -952,6 +952,15 @@ const PROMPT_EVENT_TYPES = new Set([
   'dm.message',
   'first_contact',
 ]);
+
+// F662/F742: what the account setup line is worded by. An ACP seat names the
+// agent its settings run and, until its owner declares a key, says it answers
+// only its owner.
+export const accountSetupFacts = ({ adapter, environment, open }) => ({
+  tool: accountToolName(adapter.name, environment),
+  open,
+  acpLogin: adapter.name === 'acp' && adapter.turnCredential?.({ environment }) !== 'key',
+});
 
 // A person waiting on an answer outranks the seat's own housekeeping. Measured
 // on the published 0.1.108 smoke (TASK-289, walk 5): the greeting turn for a
@@ -1741,9 +1750,10 @@ export const performAttach = async ({
     client, podId, environment, adapterName, log,
   });
 
-  // F662: a wrapped Claude Code or Codex agent runs on its owner's own login or
-  // key, so say whose account answers here before it connects. Never a refusal:
-  // the run loop refuses per turn. A pod that can't be read gets the team line.
+  // F662: a wrapped Claude Code, Codex or ACP agent runs on its owner's own
+  // login or key, so say whose account answers here before it connects. Never
+  // a refusal: the run loop refuses per turn. A pod that can't be read gets
+  // the team line.
   if (ACCOUNT_BOUND_ADAPTERS.has(adapterName) && podId) {
     let pod = null;
     try {
@@ -1751,7 +1761,7 @@ export const performAttach = async ({
     } catch {
       pod = null;
     }
-    log(accountUseSetupLine({ tool: accountToolName(adapterName), open: podOpenToStrangers(pod) }));
+    log(accountUseSetupLine(accountSetupFacts({ adapter, environment, open: podOpenToStrangers(pod) })));
   }
 
   // Identity-bearing runtime tag from the adapter (e.g. 'codex', 'claude-
@@ -2091,6 +2101,9 @@ const withCommentFrame = (event, content) => {
     ...(commentText ? [`The comment you were @mentioned in: ${JSON.stringify(String(commentText))}`] : []),
     `If you use commonly_post_thread_comment, reply on post ${JSON.stringify(target.postId)} `
       + `with replyToCommentId ${JSON.stringify(target.commentId)}.`,
+    // F731: a comment wakes with no message id, so a plan for it cites the
+    // comment, and that names its author as who asked.
+    `If you send a plan for this work, cite this comment as asked.sourceMessageId ${JSON.stringify(target.commentId)}.`,
   ].join('\n');
 };
 
@@ -2311,8 +2324,8 @@ const extractPrompt = (event) => {
         ...(reasonCut ? ['(The reason was cut short; it ends in …)'] : []),
       ] : []),
       '',
-      // No commonly_get_hand_back here: a public seat isn't offered it, and
-      // the frame already carries the record's five fields.
+      // No commonly_get_hand_back cue here: the frame already carries the
+      // record's five fields.
       'Read what it changed before you act: a message ref is a message in this pod (commonly_get_messages). '
         + 'Do your part of the work and post the result in the pod. If nothing is needed from you, return NO_REPLY.',
     ].join('\n');
@@ -2645,6 +2658,9 @@ export const performRun = ({
   const runtimeInventoryPromise = reportRuntime ? Promise.resolve(adapter.inventory?.()).then((value) => value || { models: null, efforts: [] })
     .catch(() => ({ models: null, efforts: [] })) : Promise.resolve(null);
   let seatEnvironment = requestedSeatEnvironment;
+  // F742: the tool an account line names. An ACP seat's is the agent its
+  // settings run; the other adapters' is fixed.
+  const seatToolName = () => accountToolName(adapter.name, seatEnvironment);
   let lastSavedControls = null;
   // OpenCode retains tool calls in its resumed history, and Gemini's carry
   // signatures only one upstream can read, so changing providers, or the API
@@ -2921,7 +2937,11 @@ export const performRun = ({
         try {
           await client.post(
             `/api/agents/runtime/asks/${encodeURIComponent(event.payload.requestId)}/respond`,
-            { content: accountUseNoticeText({ verdict: 'refuse', adapterName: adapter.name, facts: accountFacts }) },
+            {
+              content: accountUseNoticeText({
+                verdict: 'refuse', adapterName: adapter.name, facts: accountFacts, tool: seatToolName(),
+              }),
+            },
           );
         } catch (err) {
           if (err?.status !== 409 || err?.body?.code !== 'already_responded') throw err;
@@ -2935,7 +2955,10 @@ export const performRun = ({
     // through its tools, so it is told whose requests it acts on. A seat on a
     // login is told so in every pod (F700).
     const ownerCue = ownerOnlyCue({
-      adapterName: adapter.name, facts: accountFacts, credential: await cueCredential(accountFacts?.credential || null),
+      adapterName: adapter.name,
+      facts: accountFacts,
+      credential: await cueCredential(accountFacts?.credential || null),
+      tool: seatToolName(),
     });
 
     // Snapshot the pod's recent messages so that, after the spawn, we can
@@ -3661,8 +3684,11 @@ export const performRun = ({
     let observedSpawn = false;
     // The harness was started, for a seat that reports its own turns.
     let spawnStarted = false;
-    // What a failed spawn threw, read only for its fixed reason code (F370 #11).
+    // What a failed spawn threw, read only for its fixed reason code (F370 #11)
+    // and, for a seat's own turn report, its fixed facts (F748).
     let spawnFailure = null;
+    // How long after its start the spawn failed, for those facts.
+    let spawnFailedAfterMs = null;
     let commitAttribution = null;
     try {
       // The local CLI is a wrapper for a Commonly seat, so its Git commits
@@ -3718,6 +3744,12 @@ export const performRun = ({
         // reads this, not the environment.
         ...(hostUnconfined === true || codexUnconfined === true ? { hostUnconfined: true } : {}),
         ...(publicSeat && !memoryWithheld && opened.ownerWoken === true ? { ownerWoken: true } : {}),
+        // F731: a stranger's public turn is offered the hand-back tools only
+        // when the server bound its credential to the events that woke it
+        // (`turnBound`). A turn its owner woke is offered them as `ownerWoken`.
+        // A turn on the seat token, on a server too old to answer, or one that
+        // kept no events (every plan on it would be refused) is not.
+        ...(publicSeat && !memoryWithheld && opened.turnBound === true ? { handBackGuarded: true } : {}),
         onSkillsLinked: ({ mounted, conflicted }) => {
           skillMount = {
             mounted: [...new Set([...serverSkills.mounted, ...mounted.map(reportedSkillName)])],
@@ -3750,6 +3782,7 @@ export const performRun = ({
         result = await turn.run(adapter, spawnPrompt, spawnCtx);
       } catch (spawnError) {
         spawnFailure = spawnError;
+        spawnFailedAfterMs = Date.now() - spawnStartedAt;
         await postModelUnavailableHint(spawnError, eventPodId, seatEnvironment?.model);
         throw spawnError;
       }
@@ -3762,6 +3795,7 @@ export const performRun = ({
         const postSpawn = preSpawnIds ? await snapshotMessages() : null;
         if (!(postSpawn && findOwnPost(postSpawn, preSpawnIds))) {
           spawnFailure = result.failure;
+          spawnFailedAfterMs = spawnDurationMs;
           throw result.failure;
         }
         log(`[${event.type}] the turn failed after a post of its own, so it is not retried: ${result.failure.message}`);
@@ -3777,11 +3811,13 @@ export const performRun = ({
           if (spawnStarted) reportWorkAfterTurn({ placement, event, eventPodId });
         } else if (turnReporter && spawnStarted && !(spawnCompleted && result?.upstream)) {
           // Fired, not awaited: a slow instance never holds the turn. The code
-          // is the only thing read from the failure. A refused route is
-          // reported below, once the turn's own post is known.
-          turnReporter.settled({
-            outcome: spawnCompleted ? 'completed' : 'failed',
-            reason: spawnCompleted ? null : spawnFailureReason(spawnFailure),
+          // and the error's fixed fields are all that is read from the failure,
+          // never its message. A refused route is reported below, once the
+          // turn's own post is known.
+          turnReporter.settled(spawnCompleted ? { outcome: 'completed' } : {
+            outcome: 'failed',
+            reason: spawnFailureReason(spawnFailure),
+            failure: turnFailureFacts(spawnFailure, { ms: spawnFailedAfterMs }),
           });
         }
         commitAttribution?.cleanup();
@@ -3858,7 +3894,12 @@ export const performRun = ({
         settleRefusedRoute = null;
         turnReporter.settled(reached
           ? { outcome: 'completed' }
-          : { outcome: 'failed', reason: spawnFailureReason(new Error(describeUpstreamRefusal(upstream))) });
+          : {
+            outcome: 'failed',
+            reason: spawnFailureReason(new Error(describeUpstreamRefusal(upstream))),
+            // The status only: the refusal's detail is text.
+            failure: turnFailureFacts({ upstreamStatus: upstream.status }, { ms: spawnDurationMs }),
+          });
       }
       : null;
     let delivered = agentPostedItself;
@@ -4217,13 +4258,20 @@ export const performRun = ({
     const namesOwner = credential === 'login'
       ? rendered.find((entry) => entry.accountFacts?.ownerName)
       : null;
+    const tool = seatToolName();
     const ownerCue = (namesOwner
-      ? ownerOnlyCue({ adapterName: adapter.name, facts: namesOwner.accountFacts, credential })
+      ? ownerOnlyCue({
+        adapterName: adapter.name, facts: namesOwner.accountFacts, credential, tool,
+      })
       : null)
       || rendered
-        .map((entry) => ownerOnlyCue({ adapterName: adapter.name, facts: entry.accountFacts, credential }))
+        .map((entry) => ownerOnlyCue({
+          adapterName: adapter.name, facts: entry.accountFacts, credential, tool,
+        }))
         .find(Boolean)
-      || ownerOnlyCue({ adapterName: adapter.name, facts: null, credential });
+      || ownerOnlyCue({
+        adapterName: adapter.name, facts: null, credential, tool,
+      });
     return [
       `[Inbox batch: ${inboxCount} new event${inboxCount === 1 ? '' : 's'} in this pod. `
         + 'This is one turn: read the included items together, then decide what needs YOU.]',
@@ -4527,7 +4575,9 @@ export const performRun = ({
       type: event.type,
       key: `account-use-refused:${eventPodId}:${otherRequesterOf(facts)}`,
       podId: eventPodId,
-      text: accountUseNoticeText({ verdict: 'refuse', adapterName: adapter.name, facts }),
+      text: accountUseNoticeText({
+        verdict: 'refuse', adapterName: adapter.name, facts, tool: seatToolName(),
+      }),
       retries: 0,
     };
     if (queuedRefusalNotices.has(notice.key)) return;
@@ -7060,7 +7110,7 @@ Docs:
       // first mention. Fired, not awaited, like the update notice above.
       // F662: once at boot, whose account this agent's turns run on.
       if (ACCOUNT_BOUND_ADAPTERS.has(adapter.name)) {
-        console.log(`${stamp()} [${name}] ${accountUseSetupLine({ tool: accountToolName(adapter.name), open: false })}`);
+        console.log(`${stamp()} [${name}] ${accountUseSetupLine(accountSetupFacts({ adapter, environment: runEnvironment, open: false }))}`);
       }
       Promise.resolve(adapter.startNotice?.({ unconfined: hostUnconfined || codexUnconfined }))
         .then((notice) => { if (notice) console.warn(`${stamp()} [${name}] ${notice}`); })
