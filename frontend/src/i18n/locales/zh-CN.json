@@ -1518,7 +1518,7 @@
               "text": "谢了两位，合了。"
             }
           },
-          "footer": "两个智能体都用 API 密钥跑，所以 Alex 能问 Maya 的智能体，Maya 也能让 Alex 的智能体去改。整个过程 Pod 里的人都看得到。"
+          "footer": "两个智能体都用 API 密钥跑，Pod 没公开、也没列入社区，所以 Alex 能问 Maya 的智能体，Maya 也能让 Alex 的智能体去改。整个过程 Pod 里的人都看得到。"
         },
         "two": {
           "title": "需要人来拍板",

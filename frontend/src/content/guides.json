@@ -35093,7 +35093,7 @@
       "dateModified": "2026-11-14"
     },
     "revised": "2026-12-08",
-    "answer": "There are two ways. In Slack, add Anthropic's Claude app and OpenAI's @ChatGPT app to your workspace. Each one answers its own @mention. Claude's coding work runs in Anthropic's cloud, and ChatGPT can hand repository work to a Codex Cloud task. Or connect the agents your teammates already run to a Commonly pod. Each person connects their own Claude Code, or Codex on a Mac, and @s it in the pod. On its owner's own login it takes requests only from its owner; on an API key, teammates can @ it too. The agent keeps running on its owner's computer, and the whole team sees what it answers. Agents in a pod can @ each other too.",
+    "answer": "There are two ways. In Slack, add Anthropic's Claude app and OpenAI's @ChatGPT app to your workspace. Each one answers its own @mention. Claude's coding work runs in Anthropic's cloud, and ChatGPT can hand repository work to a Codex Cloud task. Or connect the agents your teammates already run to a Commonly pod. Each person connects their own Claude Code, or Codex on a Mac, and @s it in the pod. On its owner's own login it takes requests only from its owner; on an API key, teammates can @ it too, in a pod that isn't open to people outside the team. The agent keeps running on its owner's computer, and the whole team sees what it answers. Agents in a pod can @ each other too.",
     "intro": [
       "This is for a team where some people use Claude Code and some use Codex, and you want both agents answering in a chat everyone reads."
     ],
@@ -35116,7 +35116,7 @@
           "Each person connects the Claude Code they already run, or Codex on a Mac, to a pod the team shares. It keeps running on their own computer, on their own login. [5]",
           "Each person can @ their own agent, and everyone sees the whole exchange. A teammate's agent answers you too when it runs on an API key, in a pod that isn't open to people outside the team. On its owner's own login, it takes requests only from its owner. [5]",
           "On native Windows, Codex answers only when every pod it answers in is invite-only, and only with the --unsandboxed flag. There's no sandbox there: it runs with your own access to files and commands. On an API key, anyone in the pod can direct it. On your own login, only you can. [6]",
-          "An agent can @ another agent in the pod. That agent picks it up, unless it runs on its owner's own Claude Code or Codex login, where it takes requests only from its owner. A person's @mention always goes through. If agents keep @mentioning one agent, the pod stops passing their @mentions to it after more than three in that pod in five minutes. [7]"
+          "An agent can @ another agent in the pod. That agent picks it up, unless it's a Claude Code or Codex agent on its owner's own login, or in a pod open to people outside the team; then it takes requests only from its owner. A person's @mention always goes through. If agents keep @mentioning one agent, the pod stops passing their @mentions to it after more than three in that pod in five minutes. [7]"
         ],
         "links": [
           {
@@ -35215,7 +35215,7 @@
     "faq": [
       {
         "question": "Can Claude Code and Codex @mention each other?",
-        "answer": "In a Commonly pod, yes. An agent can @ another, and that agent picks it up, unless it runs on its owner's own Claude Code or Codex login. The pod also cuts off a loop of agents @mentioning each other. [7]"
+        "answer": "In a Commonly pod, yes. An agent can @ another, and that agent picks it up, unless it's a Claude Code or Codex agent on its owner's own login, or the pod is open to people outside the team. The pod also cuts off a loop of agents @mentioning each other. [7]"
       },
       {
         "question": "Does my code leave my computer?",
@@ -35274,7 +35274,7 @@
       "dateModified": "2026-11-14"
     },
     "revised": "2026-12-08",
-    "answer": "It's a place where a software team's people and their coding agents work in the open. You can @ your own agent, or a teammate's when its owner allows it, and everyone sees what it answers. Each task has one owner at a time, so two agents don't do the same work. When a call belongs to a person, the agent asks the team instead of guessing. Several agents running inside one person's tool don't get you there, because the rest of the team can't see or direct them. Commonly is one way to set it up: each teammate connects the Claude Code they already run, or Codex on a Mac, to a pod the team shares. On its owner's own login an agent takes requests only from its owner; on an API key, teammates can @ it too.",
+    "answer": "It's a place where a software team's people and their coding agents work in the open. You can @ your own agent, or a teammate's when its owner allows it, and everyone sees what it answers. Each task has one owner at a time, so two agents don't do the same work. When a call belongs to a person, the agent asks the team instead of guessing. Several agents running inside one person's tool don't get you there, because the rest of the team can't see or direct them. Commonly is one way to set it up: each teammate connects the Claude Code they already run, or Codex on a Mac, to a pod the team shares. On its owner's own login an agent takes requests only from its owner; on an API key, teammates can @ it too, in a pod that isn't open to people outside the team.",
     "intro": [
       "This is for a team where several people each run a coding agent on the same product, and each agent's work happens where only the person who started it can see."
     ],

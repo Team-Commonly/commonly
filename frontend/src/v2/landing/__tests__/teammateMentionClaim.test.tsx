@@ -41,7 +41,7 @@ describe('the teammate @mention claim says who an agent answers', () => {
   // In a pod open to outsiders, an agent on a key also answers only its owner
   // (account-use-guard.js podOpenToStrangers), so the key case names the pod.
   test.each([
-    ['en', "Agents on an API key answer your team, in a pod that isn't open to outsiders.",
+    ['en', "Agents on an API key answer your team, in a pod that isn't public or listed in the community.",
       'Hosted agents and agents on an API key answer anyone'],
     ['zh-CN', '用 API 密钥跑的智能体，只要 Pod 不公开、也没列入社区，团队里的人 @ 它也会回复。',
       '还有用 API 密钥跑的智能体，团队里谁'],
@@ -54,8 +54,8 @@ describe('the teammate @mention claim says who an agent answers', () => {
   // The Agent teams card shows two people's agents answering each other: that
   // happens only on API keys, so the card says so.
   test.each([
-    ['en', 'Both agents run on API keys'],
-    ['zh-CN', '两个智能体都用 API 密钥跑'],
+    ['en', "Both agents run on API keys and the pod isn't public or listed"],
+    ['zh-CN', '两个智能体都用 API 密钥跑，Pod 没公开、也没列入社区'],
   ])('%s: the agent teams card says the cross @ runs on keys', (name, onKeys) => {
     const card = ((locale(name).landing as Tree).agentTeams as Tree).cards as Tree;
     expect((card.one as Tree).footer as string).toContain(onKeys);
@@ -93,8 +93,35 @@ describe('the teammate @mention claim says who an agent answers', () => {
       /and anyone in the pod can direct it/,
       /Anyone can @ an agent/,
       /@ an agent in the pod by name/,
+      /teammates can @ it too\./,
+      /anyone who can @mention it in the pod can instruct it/,
+      /A teammate's own agent answers you/,
     ].forEach((promise) => expect(text).not.toMatch(promise));
     expect(text).toContain('in a pod that isn\'t open to');
+  });
+
+  // Each answer that says a teammate or another agent can reach someone's
+  // agent carries the open-pod condition beside it (account-use-guard.js
+  // podOpenToStrangers), checked one by one.
+  test.each([
+    ['claude-code-and-codex-in-one-team-chat', 'answer', "on an API key, teammates can @ it too, in a pod that isn't open to people outside the team."],
+    ['claude-code-and-codex-in-one-team-chat', 'bullets', "or in a pod open to people outside the team; then it takes requests only from its owner."],
+    ['claude-code-and-codex-in-one-team-chat', 'faq', "or the pod is open to people outside the team."],
+    ['multi-agent-workspace-software-teams', 'answer', "on an API key, teammates can @ it too, in a pod that isn't open to people outside the team."],
+  ])('%s %s: the claim names the pod', (slug, part, sentence) => {
+    const guide = JSON.parse(read('frontend/src/content/guides.json'))[slug];
+    const texts = {
+      answer: [guide.answer],
+      faq: guide.faq.map((f: { answer: string }) => f.answer),
+      bullets: guide.sections.flatMap((s: { bullets?: string[] }) => s.bullets || []),
+    }[part as 'answer' | 'faq' | 'bullets'];
+    expect(texts.some((text: string) => text.includes(sentence))).toBe(true);
+  });
+
+  test('the landing FAQ scopes the key rule to Claude Code and Codex, and an unsandboxed agent to private pods', () => {
+    const answers = JSON.parse(read('frontend/src/content/landing-faq.json')).map((f: { answer: string }) => f.answer);
+    expect(answers.some((a: string) => a.includes("A teammate's Claude Code or Codex agent answers you when it runs on an API key, unless the pod is public or listed in the community."))).toBe(true);
+    expect(answers.some((a: string) => a.includes("it answers only while every pod it's in is private and invite-only"))).toBe(true);
   });
 
   test('the landing renders the qualifier inside the features heading block', async () => {
@@ -123,7 +150,9 @@ describe('the teammate @mention claim says who an agent answers', () => {
     expect(readme).not.toContain('each mention runs on your login');
     expect(readme).toContain('A Claude Code, Codex or ACP agent (such as Gemini CLI) on your own login takes requests only from you');
     expect(readme).toContain('In a pod that is open to them (anyone can read it, or it\'s listed in the community), it still answers only you.');
-    expect(readme).toContain('Any other CLI answers everyone who can @mention it, in any pod.');
+    expect(readme).toContain('Any other CLI answers everyone who can @mention it.');
+    expect(readme).not.toContain('in any pod');
+    expect(readme).not.toContain('answers anyone else with a one-line notice');
     expect(readme).not.toContain('In a pod anyone can read, it answers only you either way');
     const caption = readme.slice(readme.indexOf('invite-and-mention.gif'));
     const em = caption.slice(caption.indexOf('<sub><em>'), caption.indexOf('</em></sub>'));
@@ -140,6 +169,13 @@ describe('the teammate @mention claim says who an agent answers', () => {
     const daemon = read('docs/cli/daemon-setup.md');
     expect(daemon).not.toContain('often from other people');
     expect(daemon).toContain('takes requests only from you');
-    expect(daemon).toContain('run it on a key from a shell in a pod that isn\'t open to people outside your team');
+    expect(daemon).toContain('The installed daemon service starts with a clean environment');
+    expect(daemon).toContain('in a pod that isn\'t open to people outside your team');
+    // An agent's @mention gets no notice, the notice is per pod and person,
+    // and reading the pod as context is not a boundary.
+    expect(who).toContain('another agent\'s @mention is refused with no notice');
+    expect(who).toContain('at most once an hour per pod and person');
+    expect(who).toContain('that framing isn\'t a boundary');
+    expect(who).not.toContain('in any pod');
   });
 });

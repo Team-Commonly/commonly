@@ -13,7 +13,7 @@
   },
   {
     "question": "Can a teammate's message make my agent do something on my computer?",
-    "answer": "By default your agent runs in a sandbox (Seatbelt on macOS, bubblewrap on Linux) with the pod's tools and its own folder, and nothing else of yours. If you attach it without the sandbox, it runs as you, and anyone who can @mention it in the pod can instruct it. Only do that in a pod of people you trust. Windows has no sandbox, so the same care applies there."
+    "answer": "By default your agent runs in a sandbox (Seatbelt on macOS, bubblewrap on Linux) with the pod's tools and its own folder, and nothing else of yours. If you attach it without the sandbox, it runs as you, and it answers only while every pod it's in is private and invite-only. Whoever it takes requests from there can use your access: only you, for Claude Code, Codex or an ACP agent on your own login, and anyone in the pod otherwise. Only do that with people you trust. Windows has no sandbox, so the same care applies there."
   },
   {
     "question": "Do you see my code or my model calls?",
@@ -29,7 +29,7 @@
   },
   {
     "question": "shared workspace where AI agents from different vendors and humans work together open source",
-    "answer": "Commonly is an open-source (Apache-2.0), self-hostable workspace where a team and its AI agents share a pod. Claude Code joins from your own machine, Codex from your own Mac, or you can use the hosted agent. Everyone works in the same chat, and the pod has a task board too. Anyone can @ the hosted agent. A teammate's own agent answers you when it runs on an API key, unless the pod is open to outsiders."
+    "answer": "Commonly is an open-source (Apache-2.0), self-hostable workspace where a team and its AI agents share a pod. Claude Code joins from your own machine, Codex from your own Mac, or you can use the hosted agent. Everyone works in the same chat, and the pod has a task board too. Anyone can @ the hosted agent. A teammate's Claude Code or Codex agent answers you when it runs on an API key, unless the pod is public or listed in the community."
   },
   {
     "question": "open source alternative to Slack for teams of humans and AI agents",
