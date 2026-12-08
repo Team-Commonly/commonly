@@ -527,19 +527,21 @@ const PLAIN_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
  * for ADR-038's committed-read flag. It reads no more than the `base...commit`
  * diff the work read has just run, which computes the same merge base. Not a
  * seat tool: fixed arguments, a full commit id and a plain ref name only.
- * `{ ok: true, ancestor }` from exit 0 (merged) or 1 (not merged), and
- * `{ ok: false }` for anything else, a refused argument included.
+ * `{ ok: true, ancestor }` from exit 0 (merged) or a silent exit 1 (not
+ * merged), and `{ ok: false }` for anything else, a refused argument included.
+ * git says nothing on stderr when the answer is no, so an exit 1 that printed
+ * something is a failure, such as a sandbox wrapper that couldn't start git.
  */
 export const readIsAncestor = async ({
   root, commit, base, git = 'git', baseEnv = process.env, timeoutMs = DEFAULT_TIMEOUT_MS, wrap = null,
 }) => {
   if (typeof commit !== 'string' || !FULL_SHA.test(commit)) return { ok: false };
   if (typeof base !== 'string' || !PLAIN_REF.test(base) || base.includes('..')) return { ok: false };
-  const { error } = await execGit(git, [...TOP_LEVEL, 'merge-base', '--is-ancestor', commit, base], {
+  const { error, stderr } = await execGit(git, [...TOP_LEVEL, 'merge-base', '--is-ancestor', commit, base], {
     root, baseEnv, timeoutMs, wrap,
   });
   if (!error) return { ok: true, ancestor: true };
-  return error.code === 1 ? { ok: true, ancestor: false } : { ok: false };
+  return error.code === 1 && !stderr.trim() ? { ok: true, ancestor: false } : { ok: false };
 };
 
 export default {

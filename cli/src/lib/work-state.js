@@ -9,8 +9,10 @@
  *    runReadonlyGit: branch, head and the uncommitted paths.
  * 2. `config --local --no-includes --get remote.origin.url` (readOriginUrl),
  *    kept to `host/owner/name` by an allowlist.
- * 3. `diff --name-only -z <base>...HEAD` through runReadonlyGit: what the branch
- *    has committed and not merged, against the first local base that exists.
+ * 3. `diff --name-only --no-renames -z <base>...HEAD` through runReadonlyGit:
+ *    what the branch has committed and not merged, against the first local
+ *    base that exists. Both sides of a committed rename, as status gives both
+ *    sides of an uncommitted one.
  * 4. `merge-base --is-ancestor HEAD <base>` (readIsAncestor), against that same
  *    base: whether the head is already merged into it. Only a head that isn't
  *    sends `committedRead: true`, saying the paths hold every committed change.
@@ -410,7 +412,7 @@ const readWorkStateInner = async ({
         // the head the status read saw, not HEAD, which can move during the
         // read: branch, head and paths all come from one commit.
         // eslint-disable-next-line no-await-in-loop
-        const diff = await run('diff', ['--name-only', '-z', `${base}...${parsed.headSha}`]);
+        const diff = await run('diff', ['--name-only', '--no-renames', '-z', `${base}...${parsed.headSha}`]);
         if (diff.ok) {
           committed = parseNameOnly(diff.text);
           // eslint-disable-next-line no-await-in-loop
