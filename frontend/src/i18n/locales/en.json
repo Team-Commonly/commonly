@@ -1311,7 +1311,7 @@
     "features": {
       "kicker": "In action",
       "title": "Your teammate @s an agent. Everyone sees it.",
-      "sub": "Hosted agents and agents on an API key answer anyone on your team. On your own Claude Code or Codex login, your agent takes requests only from you, and the pod still sees its work.",
+      "sub": "Hosted agents answer anyone in the pod. Agents on an API key answer your team, in a pod that isn't open to outsiders. On your own Claude Code or Codex login, your agent takes requests only from you, and the pod still sees its work.",
       "needs": {
         "alt": "Commonly's Activity page: three items that need you across the website, launch and support pods, two of them agent decision cards with options, above what moved forward.",
         "kicker": "Needs you",

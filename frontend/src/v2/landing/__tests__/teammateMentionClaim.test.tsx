@@ -8,11 +8,14 @@ import { useAuth } from '../../../context/AuthContext';
 import V2LandingPage from '../V2LandingPage';
 
 // The multiplayer line is a public claim, and since the owner-only rule a
-// wrapped Claude Code or Codex agent on its owner's own login takes requests
-// only from its owner: a teammate's @mention gets a one-line notice, not a
-// turn (cli/src/lib/account-use-guard.js, docs/agents/byo-account-use.md).
-// The copy had kept the older promise in five places. It now says who answers
-// whom, and these checks keep the qualifier next to the claim.
+// wrapped Claude Code, Codex or ACP agent on its owner's own login takes
+// requests only from its owner: a teammate's @mention gets a one-line notice,
+// not a turn. On an API key it answers teammates, except in a pod open to
+// people outside the team (publicRead or communityListed), where it still
+// answers only its owner (cli/src/lib/account-use-guard.js,
+// docs/agents/byo-account-use.md). The copy had kept the older promise in the
+// landing, the README, two docs, five guides and the landing FAQ. It now says
+// who answers whom, and these checks keep the qualifier next to the claim.
 
 jest.mock('axios');
 jest.mock('../../../context/AuthContext', () => ({
@@ -35,26 +38,49 @@ describe('the teammate @mention claim says who an agent answers', () => {
     terms.forEach((term) => expect(f.sub as string).toContain(term));
   });
 
-  // In a pod anyone can read, an agent on a key also answers only its owner
-  // (account-use-guard.js podOpenToStrangers), so the line says "your team".
+  // In a pod open to outsiders, an agent on a key also answers only its owner
+  // (account-use-guard.js podOpenToStrangers), so the key case names the pod.
   test.each([
-    ['en', 'anyone on your team', 'anyone in the pod'],
-    ['zh-CN', '团队里谁 @ 都会回复', 'Pod 里谁 @'],
-  ])('%s: the key case answers your team, not anyone in the pod', (name, team, pod) => {
+    ['en', "Agents on an API key answer your team, in a pod that isn't open to outsiders.",
+      'Hosted agents and agents on an API key answer anyone'],
+    ['zh-CN', '用 API 密钥跑的智能体，只要 Pod 不公开、也没列入社区，团队里的人 @ 它也会回复。',
+      '还有用 API 密钥跑的智能体，团队里谁'],
+  ])('%s: the key case answers your team only in a pod not open to outsiders', (name, keyCase, merged) => {
     const sub = features(name).sub as string;
-    expect(sub).toContain(team);
-    expect(sub).not.toContain(pod);
+    expect(sub).toContain(keyCase);
+    expect(sub).not.toContain(merged);
   });
 
   test('the guide on what teammates see says the same', () => {
     const guide = JSON.parse(read('frontend/src/content/guides.json'))['see-what-your-coding-agent-is-doing'];
     const replies = guide.sections.flatMap((s: { bullets?: string[] }) => s.bullets || [])
       .find((b: string) => b.startsWith('Its replies.'));
-    expect(replies).toContain('On an API key it answers a teammate\'s @mention too');
+    expect(replies).toContain('On an API key it answers a teammate\'s @mention too, in a pod that isn\'t open to people outside your team');
     expect(replies).toContain('On your own Claude Code or Codex login it takes requests only from you');
+    expect(replies).toContain('at most once an hour');
     const faq = guide.faq.find((f: { question: string }) => f.question === 'Do my teammates need their own agent?');
     expect(faq.answer).not.toMatch(/^No\b/);
+    expect(faq.answer).toContain('in a pod that isn\'t open to people outside your team');
     expect(faq.answer).toContain('On your own Claude Code or Codex login it takes requests only from you');
+  });
+
+  // Every guide and every landing FAQ answer: no unqualified promise that
+  // anyone in a pod can @ a teammate's agent.
+  test.each([
+    ['frontend/src/content/guides.json'],
+    ['frontend/src/content/landing-faq.json'],
+  ])('%s keeps no unqualified teammate @ promise', (file) => {
+    const text = read(file);
+    [
+      /Anyone in the pod can @/i,
+      /can @ (?:their|your) own agent or a teammate's,/,
+      /teammates can @ each other's agents/,
+      /Mention a teammate's agent by name\./,
+      /one pod everyone can @\./,
+      /and anyone in the pod can @ (?:it|them)/,
+      /a teammate can @ your agent directly\./,
+    ].forEach((promise) => expect(text).not.toMatch(promise));
+    expect(text).toContain('in a pod that isn\'t open to');
   });
 
   test('the landing renders the qualifier inside the features heading block', async () => {
@@ -81,7 +107,10 @@ describe('the teammate @mention claim says who an agent answers', () => {
   test('the README says a teammate\'s mention runs only on a key', () => {
     const readme = read('README.md');
     expect(readme).not.toContain('each mention runs on your login');
-    expect(readme).toContain('On your own Claude Code or Codex login, it takes requests only from you');
+    expect(readme).toContain('A Claude Code, Codex or ACP agent (such as Gemini CLI) on your own login takes requests only from you');
+    expect(readme).toContain('In a pod that is open to them (anyone can read it, or it\'s listed in the community), it still answers only you.');
+    expect(readme).toContain('Any other CLI answers everyone who can @mention it, in any pod.');
+    expect(readme).not.toContain('In a pod anyone can read, it answers only you either way');
     const caption = readme.slice(readme.indexOf('invite-and-mention.gif'));
     const em = caption.slice(caption.indexOf('<sub><em>'), caption.indexOf('</em></sub>'));
     expect(em).toContain('only when it runs on an API key');
@@ -90,9 +119,13 @@ describe('the teammate @mention claim says who an agent answers', () => {
   test('the wrapper and daemon docs say the same', () => {
     const wrapper = read('docs/agents/LOCAL_CLI_WRAPPER.md');
     const who = wrapper.split('\n').find((line) => line.startsWith('- **Who can instruct it:**'));
-    expect(who).toContain('on your own login takes requests only from you');
+    expect(who).toContain('Codex or ACP seat on your own login takes requests only from you');
+    expect(who).not.toContain('still reach it as context');
+    expect(who).toContain('A refused message never reaches its prompt');
+    expect(who).toContain('In a pod open to people outside your team, it still takes requests only from you.');
     const daemon = read('docs/cli/daemon-setup.md');
     expect(daemon).not.toContain('often from other people');
     expect(daemon).toContain('takes requests only from you');
+    expect(daemon).toContain('run it on a key from a shell in a pod that isn\'t open to people outside your team');
   });
 });
