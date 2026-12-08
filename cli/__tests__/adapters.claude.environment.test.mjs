@@ -30,13 +30,14 @@ const claude = claudeModule.default;
 const { seatPermissionsText } = claudeModule;
 const { spawnSync } = await import('child_process');
 
-const fakeChild = ({ stdout = '', code = 0 } = {}) => {
+const fakeChild = ({ stdout = '', stderr = '', code = 0 } = {}) => {
   const proc = new EventEmitter();
   proc.stdout = new EventEmitter();
   proc.stderr = new EventEmitter();
   proc.kill = jest.fn();
   setTimeout(() => {
     if (stdout) proc.stdout.emit('data', Buffer.from(stdout));
+    if (stderr) proc.stderr.emit('data', Buffer.from(stderr));
     proc.emit('close', code);
   }, 0);
   return proc;
@@ -75,7 +76,7 @@ const publicLinuxClaude = () => {
   };
 };
 
-const makeSpawnImpl = ({ code = 0, stdout = 'ok' } = {}) => {
+const makeSpawnImpl = ({ code = 0, stdout = 'ok', stderr = '' } = {}) => {
   const calls = [];
   const impl = (cmd, args, opts) => {
     const configIndex = args.indexOf('--mcp-config');
@@ -92,7 +93,7 @@ const makeSpawnImpl = ({ code = 0, stdout = 'ok' } = {}) => {
       configMode: configPath ? fs.statSync(configPath).mode & 0o777 : null,
       configDirMode: configPath ? fs.statSync(path.dirname(configPath)).mode & 0o777 : null,
     });
-    return fakeChild({ stdout, code });
+    return fakeChild({ stdout, stderr, code });
   };
   return { impl, calls };
 };
@@ -1702,7 +1703,7 @@ describe('claude adapter — a workspace seat', () => {
       expect(allowed).not.toContain(tool);
       expect(denied).toContain(tool);
     }
-    expect(calls[0].args[calls[0].args.indexOf('--tools') + 1]).toBe('Read');
+    expect(calls[0].args[calls[0].args.indexOf('--tools') + 1]).toBe('Read,Grep,Glob');
   });
 
   // F766: a confined seat's built-in tools are an allowlist (`--tools`), so a
@@ -1719,7 +1720,7 @@ describe('claude adapter — a workspace seat', () => {
       ['an API key', { ANTHROPIC_API_KEY: 'sk-host-only' }, {
         _startProviderProxy: async () => ({ baseURL: 'http://127.0.0.1:41234/', token: 'per-turn-token', close: async () => {} }),
       }],
-    ])('a public seat on %s is offered Read and nothing else', async (_label, env, extra) => {
+    ])('a public seat on %s is offered the read tools and nothing else', async (_label, env, extra) => {
       const { impl, calls } = makeSpawnImpl();
       await claude.spawn('hi', {
         agentName: 'public-allowlist',
@@ -1736,7 +1737,7 @@ describe('claude adapter — a workspace seat', () => {
       // Which credential path ran: only the key seat reaches the model through the proxy.
       expect(opts.env.ANTHROPIC_BASE_URL === 'http://127.0.0.1:41234/').toBe(Boolean(env.ANTHROPIC_API_KEY));
       expect(args.filter((arg) => arg === '--tools')).toHaveLength(1);
-      expect(builtins(args)).toBe('Read');
+      expect(builtins(args)).toBe('Read,Grep,Glob');
       // The allowlist sits ahead of the allow and deny lists, which are unchanged.
       expect(args.indexOf('--tools')).toBeLessThan(args.indexOf('--allowedTools'));
       expect(args[args.indexOf('--allowedTools') + 1]).toBe('Read(./**)');
@@ -1744,10 +1745,10 @@ describe('claude adapter — a workspace seat', () => {
     });
 
     test.each([
-      [[], 'Read'],
-      [['web'], 'Read,WebFetch'],
-      [['write'], 'Read,Edit,Write,Bash'],
-      [['write', 'web'], 'Read,Edit,Write,Bash,WebFetch'],
+      [[], 'Read,Grep,Glob'],
+      [['web'], 'Read,Grep,Glob,WebFetch'],
+      [['write'], 'Read,Grep,Glob,Edit,Write,Bash'],
+      [['write', 'web'], 'Read,Grep,Glob,Edit,Write,Bash,WebFetch'],
     ])('a workspace seat granted %j is offered %s', async (allow, expected) => {
       const { impl, calls } = makeSpawnImpl();
       await workspaceSpawn(impl, { mode: 'workspace', trust: 'workspace', allow });
@@ -1757,14 +1758,20 @@ describe('claude adapter — a workspace seat', () => {
     test('the builder gives the bwrap and microVM seats the same list', () => {
       const linux = { platform: 'linux', home: '/home/seat' };
       const at = (args) => args[args.indexOf('--tools') + 1];
-      expect(at(claudeModule.buildPublicClaudePolicyArgs(['mcp__commonly__*'], linux))).toBe('Read');
+      expect(at(claudeModule.buildPublicClaudePolicyArgs(['mcp__commonly__*'], linux))).toBe('Read,Grep,Glob');
       expect(at(claudeModule.buildPublicClaudePolicyArgs(['mcp__commonly__*'], {
         ...linux, trust: 'workspace', allow: ['write'],
-      }))).toBe('Read,Edit,Write,Bash');
+      }))).toBe('Read,Grep,Glob,Edit,Write,Bash');
       // A public seat's record can't widen it.
       expect(at(claudeModule.buildPublicClaudePolicyArgs(['mcp__commonly__*'], {
         ...linux, trust: 'public', allow: ['write', 'web'],
-      }))).toBe('Read');
+      }))).toBe('Read,Grep,Glob');
+    });
+
+    test('a Claude Code too old to know --tools fails the turn with what fixes it', async () => {
+      const { impl } = makeSpawnImpl({ code: 1, stdout: '', stderr: "error: unknown option '--tools'\n" });
+      await expect(workspaceSpawn(impl, { mode: 'workspace', trust: 'public' }))
+        .rejects.toThrow(/too old for a confined seat.*claude update.*unknown option '--tools'/s);
     });
 
     // Private seats keep their tools: the allowlist is confined-only.

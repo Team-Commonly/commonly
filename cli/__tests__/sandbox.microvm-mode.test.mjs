@@ -307,8 +307,8 @@ describe('invariant 3: the claude adapter in a microVM', () => {
     // Claude runs in the guest, with the guest MCP config and the proxy.
     expect(turn.argv[0]).toBe(GUEST_CLAUDE);
     expect(turn.argv[turn.argv.indexOf('--mcp-config') + 1]).toBe(GUEST_MCP_CONFIG);
-    // F766: the guest's built-ins are an allowlist too: Read and nothing else.
-    expect(turn.argv[turn.argv.indexOf('--tools') + 1]).toBe('Read');
+    // F766: the guest's built-ins are an allowlist too: the read tools and nothing else.
+    expect(turn.argv[turn.argv.indexOf('--tools') + 1]).toBe('Read,Grep,Glob');
     expect(turn.env.ANTHROPIC_API_KEY).toBe(PROXY_TOKEN);
     expect(turn.env.ANTHROPIC_BASE_URL).toBe(`http://${GUEST_HOST}:${PROXY_PORT}/`);
     expect(mcp.mcpServers.commonly.args).toEqual([`${GUEST_TURN_DIR}/mcp-shim.js`, 'commonly']);

@@ -173,12 +173,12 @@ describeWithClaude('a confined Claude seat, on the real binary (F766)', () => {
 
   const policyFor = (options) => buildPublicClaudePolicyArgs(['mcp__commonly__*'], { home: seatHome, ...options });
 
-  test('a public seat starts with Read and its offered Commonly tools, and nothing else', async () => {
+  test('a public seat starts with the read tools and its offered Commonly tools, and nothing else', async () => {
     const { stdout, stderr } = await turn(policyFor({}));
     const tools = initTools(stdout);
     expect({ tools, stderr: tools ? '' : stderr }).toEqual({ tools: expect.any(Array), stderr: '' });
     expect(split(tools)).toEqual({
-      builtins: ['Read'],
+      builtins: ['Glob', 'Grep', 'Read'],
       mcp: OFFERED.map((name) => `mcp__commonly__${name}`).sort(),
     });
     // The request the model got carries the same tools. Claude Code 2.1.339
@@ -193,11 +193,19 @@ describeWithClaude('a confined Claude seat, on the real binary (F766)', () => {
 
   test('a workspace seat granted write starts with exactly the granted built-ins', async () => {
     const { stdout } = await turn(policyFor({ trust: 'workspace', allow: ['write'] }));
-    expect(split(initTools(stdout)).builtins).toEqual(['Bash', 'Edit', 'Read', 'Write']);
+    expect(split(initTools(stdout)).builtins).toEqual(['Bash', 'Edit', 'Glob', 'Grep', 'Read', 'Write']);
   });
 
-  // The control: without the allowlist the same binary offers the tools the
-  // public seat must not have, so the checks above are not passing vacuously.
+  // The control: the same policy with only the allowlist taken out offers what
+  // the walk found, so the checks above are not passing vacuously.
+  test('without the allowlist, the rest of the policy still offers the walk\'s tools', async () => {
+    const policy = policyFor({});
+    const at = policy.indexOf('--tools');
+    const { stdout } = await turn([...policy.slice(0, at), ...policy.slice(at + 2)]);
+    const { builtins } = split(initTools(stdout));
+    expect(builtins).toEqual(expect.arrayContaining(['SendMessage', 'CronCreate', 'Workflow', 'ScheduleWakeup']));
+  });
+
   // A private seat gets this argv shape and keeps its tools.
   test('a private seat keeps Claude Code\'s own tools', async () => {
     const { stdout } = await turn(['--allowedTools', 'mcp__commonly__*']);

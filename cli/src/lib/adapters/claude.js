@@ -749,10 +749,12 @@ export const buildPublicClaudePolicyArgs = (mcpToolPatterns, {
   // list, so one a later release adds is never offered. Leaving that to the
   // deny list did not hold: Claude Code 2.1.339 offered a public seat
   // CronCreate, ScheduleWakeup, Workflow, EnterWorktree and SendMessage, which
-  // reaches every Claude session on the computer. Read, plus what a workspace
-  // seat's grants add. MCP tools aren't built-ins, so `--tools` leaves them,
-  // and the allow patterns below admit the seat's own.
-  const builtinTools = [...new Set(['Read', ...granted.map((tool) => tool.replace(/\(.*$/, ''))])];
+  // reaches every Claude session on the computer. Read, Grep and Glob (the
+  // Read(...) rules below check all three by path, and Claude Code offers the
+  // last two once Bash is denied), plus what a workspace seat's grants add.
+  // MCP tools aren't built-ins, so `--tools` leaves them, and the allow
+  // patterns below admit the seat's own.
+  const builtinTools = [...new Set(['Read', 'Grep', 'Glob', ...granted.map((tool) => tool.replace(/\(.*$/, ''))])];
   const deniedReads = [
     ...commonlyDenies(),
     deny('.claude'),
@@ -1145,7 +1147,12 @@ const runClaude = ({
       // reduced to one named field. The status, when the tail names one, is
       // attached as `error.status` so a refusal classifies by field rather than
       // by regex.
-      const detail = [stderr.trim(), claudeFailureTail(stdout)].filter(Boolean).join(' | ');
+      // F766: a confined seat passes --tools, which a Claude Code too old to
+      // know it refuses as an unknown option. Say what fixes it first.
+      const tooOld = /unknown option ['"]?--tools\b/.test(stderr)
+        ? 'this Claude Code is too old for a confined seat, which needs --tools: run `claude update`'
+        : '';
+      const detail = [tooOld, stderr.trim(), claudeFailureTail(stdout)].filter(Boolean).join(' | ');
       return reject(adapterFailure('claude', detail, {
         credentials,
         exitCode: code,
