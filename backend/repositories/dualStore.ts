@@ -246,9 +246,11 @@ export function pgTableAdapter(
       const written = await pool.query(tombstoneSql, [rowId, version]);
       if ((written.rowCount ?? 0) > 0) return true;
       // Refused: the stored row is at this version or newer. A tombstone (a
-      // retried delete) is enough; a live row is not.
+      // retried delete) is enough; a live row is not, and neither is no row at
+      // all (deleted by hand between the two statements): the caller keeps
+      // its marker, so the next repair writes the tombstone.
       const { rows } = await pool.query(`SELECT pg_deleted FROM ${t} WHERE ${id} = $1`, [rowId]);
-      return !rows[0] || rows[0].pg_deleted === true;
+      return rows[0]?.pg_deleted === true;
     },
     async replace(row, version) {
       const result = await pool.query(replaceSql, [row[id], ...cols.map((c) => bind(row, c)), version]);
@@ -691,6 +693,18 @@ export function createDualStore(
    * the rest.
    */
   let repairAfter: Id = null;
+  /**
+   * While every page above `repairAfter` comes back full, a pass wraps only
+   * when one comes back short, so a document flagged below it (a delete or an
+   * update of an older document) would wait for as long as newer flags keep
+   * coming. So such a pass also gives a quarter of its page to a sweep of its
+   * own, from the lowest flagged document up to `repairBelowCeiling`, where
+   * the cursor stood when the sweep began, then from the bottom again. A
+   * document below the cursor is retried within two sweeps, each at most its
+   * share of the flagged documents below the cursor long.
+   */
+  let repairBelow: Id = null;
+  let repairBelowCeiling: Id = null;
 
   // Paths the schema hides (`select: false`). Mongo leaves them out of every
   // read that does not name them, so a copy, a compare or a backfill mapped
@@ -1591,12 +1605,29 @@ export function createDualStore(
         pgPending: { $exists: true }, ...(range && { _id: range }),
       })).sort({ _id: 1 }).limit(max).lean() as Promise<Doc[]>;
       const start = repairAfter;
-      let docs = await flaggedPage(start === null ? null : { $gt: start }, limit);
-      if (start !== null && docs.length < limit) {
+      // A page of 1 has no room to share; it keeps the plain walk.
+      const share = start === null || limit < 2 ? 0 : Math.max(1, Math.floor(limit / 4));
+      const upper = await flaggedPage(start === null ? null : { $gt: start }, limit - share);
+      let docs = upper;
+      if (start !== null && upper.length < limit - share) {
+        // Short above the cursor: wrap, and fill the page from the bottom.
         docs = docs.concat(await flaggedPage({ $lte: start }, limit - docs.length));
+        repairBelow = null;
+        repairBelowCeiling = null;
+      } else if (start !== null) {
+        if (repairBelowCeiling === null) repairBelowCeiling = start;
+        const below = await flaggedPage(repairBelow === null
+          ? { $lte: repairBelowCeiling }
+          : { $gt: repairBelow, $lte: repairBelowCeiling }, share);
+        docs = docs.concat(below);
+        // A short sweep reached its ceiling: the next one starts from the bottom.
+        repairBelow = below.length === share ? below[below.length - 1]._id : null;
+        if (repairBelow === null) repairBelowCeiling = null;
       }
       // A full page resumes after its last document; a short one saw them all.
-      repairAfter = docs.length === limit ? docs[docs.length - 1]._id : null;
+      // With a sweep below, the walk resumes after the last document above.
+      if (start !== null && upper.length === limit - share) repairAfter = upper[upper.length - 1]._id;
+      else repairAfter = docs.length === limit ? docs[docs.length - 1]._id : null;
       for (const doc of docs) {
         counts.scanned += 1;
         const version = doc.pgPending as number;

@@ -270,6 +270,36 @@ describe('dual-store helper (ADR-034 D3)', () => {
     expect(await s.repair({ limit: 10 })).toMatchObject({ scanned: 2, failed: 2 });
   });
 
+  it('4d. a delete flagged below the cursor is retried while newer flags fill every page above it', async () => {
+    process.env[ENV] = 'dual';
+    const pg = fakePg({ tombstones: true });
+    const s = store(pg);
+    const old = await s.create({ title: 'old' });
+    const flagMore = () => Widget.collection.insertMany(
+      Array.from({ length: 4 }, () => ({ title: 'new', pgVersion: 1, pgPending: 1 })),
+    );
+    await flagMore();
+    // A full page: the cursor now stands above the old document.
+    expect(await s.repair({ limit: 4 })).toMatchObject({ scanned: 4, copied: 4 });
+    pg.failNext('remove');
+    expect(await s.remove(old._id)).toBe(true);
+    expect(await Widget.findById(old._id).lean()).toMatchObject({ pgDeleted: true, pgPending: 2 });
+    // Four new flags before every pass: the page above the cursor is always full.
+    await flagMore();
+    expect(await s.repair({ limit: 4 })).toEqual({
+      scanned: 4, copied: 3, deleted: 1, failed: 0,
+    });
+    expect(await Widget.findById(old._id).lean()).toBeNull();
+    expect(pg.rows.get(String(old._id))).toMatchObject({ deleted: true, version: 2 });
+    // The walk above goes on where it stopped (the fourth new one, then two of
+    // the next four), and the sweep below has nothing left under its ceiling.
+    await flagMore();
+    expect(await s.repair({ limit: 4 })).toEqual({
+      scanned: 3, copied: 3, deleted: 0, failed: 0,
+    });
+    expect(await Widget.countDocuments({ pgPending: { $exists: true } })).toBe(2);
+  });
+
   it('4b. a toRow that throws after the Mongo write is a failed copy, never a failed write; repair goes on past it', async () => {
     process.env[ENV] = 'dual';
     const pg = fakePg();
@@ -1246,6 +1276,25 @@ describe('dual-store helper (ADR-034 D3)', () => {
         expect(() => pgTableAdapter({ ...base, presenceColumns: ['missing'] })).toThrow(/presenceColumns/);
         expect(() => pgTableAdapter({ ...base, presenceColumns: ['payload'] })).toThrow(/presenceColumns/);
         expect(() => pgTableAdapter({ ...base, presenceColumns: ['id'] })).toThrow(/presenceColumns/);
+      });
+
+      it('a refused tombstone counts as done only over a tombstone, not a live row and not a missing one', async () => {
+        const answers = [];
+        const pool = { query: async () => answers.shift() ?? { rows: [], rowCount: 0 } };
+        const tombstoned = pgTableAdapter({
+          pool, table: 'widgets', idColumn: 'id', columns: ['title'], tombstones: true,
+        });
+        const refused = { rows: [], rowCount: 0 };
+        // Deleted by hand between the guarded write and the check: no tombstone
+        // stands, so the caller keeps its marker for repair.
+        answers.push(refused, { rows: [], rowCount: 0 });
+        expect(await tombstoned.remove('w1', 3)).toBe(false);
+        answers.push(refused, { rows: [{ pg_deleted: false }], rowCount: 1 });
+        expect(await tombstoned.remove('w1', 3)).toBe(false);
+        answers.push(refused, { rows: [{ pg_deleted: true }], rowCount: 1 });
+        expect(await tombstoned.remove('w1', 3)).toBe(true);
+        answers.push({ rows: [], rowCount: 1 });
+        expect(await tombstoned.remove('w1', 3)).toBe(true);
       });
     });
 
@@ -2308,15 +2357,22 @@ describe('dual-store helper (ADR-034 D3)', () => {
       });
 
       it('refuses without deletes outside mongo, and in pg mode until step 4, before any write', async () => {
-        await Widget.create({ title: 'kept' });
+        const kept = await Widget.create({ title: 'kept' });
+        const before = await Widget.collection.findOne({ _id: kept._id });
+        // Every field, markers included: a refusal writes nothing at all.
+        const untouched = async () => expect(await Widget.collection.findOne({ _id: kept._id })).toEqual(before);
         const plainPg = fakePg();
         process.env[ENV] = 'dual';
         await expect(store(plainPg).removeWhere({ title: 'kept' })).rejects.toThrow(/refuses removeWhere in dual/);
+        await untouched();
         await expect(store(plainPg).removeManyWhere({ title: 'kept' })).rejects.toThrow(/refuses removeManyWhere in dual/);
+        await untouched();
         process.env[ENV] = 'pg';
         const pg = fakePg({ tombstones: true });
         await expect(store(pg).removeWhere({ title: 'kept' })).rejects.toThrow(/not supported in pg mode/);
+        await untouched();
         await expect(store(pg).removeManyWhere({ title: 'kept' })).rejects.toThrow(/not supported in pg mode/);
+        await untouched();
         expect(await Widget.countDocuments({ title: 'kept' })).toBe(1);
         expect([...plainPg.calls, ...pg.calls]).toEqual([]);
       });

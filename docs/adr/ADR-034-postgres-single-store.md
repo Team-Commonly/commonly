@@ -92,7 +92,7 @@ boundary holds.
 | Step | What | Rollback |
 |---|---|---|
 | 1. Extract | Callers move to the repository, which still reads and writes Mongo. No behaviour change. | Revert the PR. |
-| 2. Dual | Writes go to both stores. Reads stay on Mongo, and a sample is read from Postgres too, compared, and any mismatch logged. A per-model mode (`mongo`, `dual`, `pg-read`, `pg`; default `mongo`) selects the step. A backfill copies history. | Mode to `mongo`. Mongo is complete. The Postgres rows go stale and stay; `TRUNCATE` the table before the next backfill, which never discards rows itself (runbook). |
+| 2. Dual | Writes go to both stores. Reads stay on Mongo, and a sample is read from Postgres too, compared, and any mismatch logged. A per-model mode (`mongo`, `dual`, `pg-read`, `pg`; default `mongo`) selects the step. A backfill copies history. | Mode to `mongo`. Mongo is complete. The Postgres rows go stale and stay; reset the table before the next backfill, which never discards rows itself: `TRUNCATE` it, or for a tombstone store delete only its live rows, so each tombstone keeps the version that refuses a late copy (runbook). |
 | 3. Read cut | Reads come from Postgres; writes still go to both. | Mode to `dual`. Mongo is still complete. |
 | 4. Drop | Mongo writes stop, and the Mongo code is deleted one release later. | Before deletion: mode to `dual` plus a reverse backfill that carries each row's `pg_version` into the document's version. After: restore from backup. |
 
@@ -130,8 +130,9 @@ racing a delete never brings the row back. A Postgres row at a version Mongo nev
 rollback from `pg` without carrying `pg_version` back would produce, counts as a `pg-ahead` mismatch and
 keeps the document flagged, so reads stay on Mongo instead of serving the row. The same holds for a
 delete: a live row at or above the delete's version refuses its tombstone, so the delete and repair both
-keep the marked document rather than delete it and leave that row for `pg-read` to serve. A retried delete
-that finds its own tombstone already in place finishes.
+keep the marked document rather than delete it and leave that row for `pg-read` to serve. If the Mongo
+delete fails after the tombstone is written, repair finishes the delete. A retried `remove(id)` does not:
+it matches only documents not yet marked `pgDeleted`.
 
 Step 4 is the only one-way door, and it is taken per model. **A model reaches step 3 when the
 `commonly verify` scenarios pass against both stores and the compare log shows zero unexplained
