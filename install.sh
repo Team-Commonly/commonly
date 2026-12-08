@@ -57,9 +57,11 @@ echo ""
 $COMPOSE --env-file "$ENV_FILE" -f docker-compose.local.yml up -d --build
 
 # Where it listens and who can sign up, as .env sets them (the compose
-# defaults otherwise). Matching quotes around a value are dropped.
+# defaults otherwise). A trailing " # comment" and matching quotes around a
+# value are dropped.
 env_value() {
-  grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+  grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- \
+    | sed -e 's/[[:space:]]\{1,\}#.*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
 }
 BIND_ADDRESS=$(env_value COMMONLY_BIND_ADDRESS); BIND_ADDRESS=${BIND_ADDRESS:-127.0.0.1}
 APP_URL=$(env_value COMMONLY_APP_URL); APP_URL=${APP_URL:-http://localhost:3000}

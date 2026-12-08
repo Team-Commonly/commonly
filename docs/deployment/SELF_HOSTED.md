@@ -136,14 +136,19 @@ open the app and where their browsers reach the API, then run `./install.sh`
 again, which rebuilds the frontend. For a VPN address:
 
 ```dotenv
-COMMONLY_BIND_ADDRESS=100.64.0.10        # what ports 3000 and 5000 listen on; 0.0.0.0 is every address
-COMMONLY_APP_URL=http://100.64.0.10:3000 # where people open the app
-COMMONLY_API_URL=http://100.64.0.10:5000 # where their browsers reach the API
+# What ports 3000 and 5000 listen on; 0.0.0.0 is every address
+COMMONLY_BIND_ADDRESS=100.64.0.10
+# Where people open the app
+COMMONLY_APP_URL=http://100.64.0.10:3000
+# Where their browsers reach the API
+COMMONLY_API_URL=http://100.64.0.10:5000
 ```
 
 Behind a reverse proxy, leave `COMMONLY_BIND_ADDRESS` unset and set the two
 URLs to the proxy's addresses. Either way, keep sign-ups closed (above) on any
-address other people can reach.
+address other people can reach. **Create your own account before you widen the
+binding**: until the first account exists, whoever reaches the sign-up form
+first can make it. The same holds if every account is deleted.
 
 ## Optional local configuration
 
