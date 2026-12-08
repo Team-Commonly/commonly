@@ -314,13 +314,19 @@ const buildMentionMap = (
   const map = new Map<string, MentionTarget>();
   const byAgent = new Map<string, MentionMapEntry[]>();
   const strength = new Map<string, number>();
-  const claim = (key: string, target: MentionTarget, rank: number): void => {
+  // Who holds each key, spelled as its own row is. A tie is judged between the
+  // rows as they are, and only the winner is stored as its delivery spelling:
+  // judged as 'default', a 'Default' row would take a reserved default's place
+  // in compareLabelClaimants (F759).
+  const claimants = new Map<string, MentionTarget>();
+  const claim = (key: string, target: MentionTarget, rank: number, claimant: MentionTarget = target): void => {
     const held = strength.get(key) ?? 0;
     if (held > rank) return;
-    const holder = map.get(key);
-    if (held === rank && holder && !RANKED_BY_LABEL.has(rank) && sameTarget(holder, target)) return;
-    if (held === rank && holder && RANKED_BY_LABEL.has(rank) && compareLabelClaimants(holder, target) <= 0) return;
+    const holder = claimants.get(key);
+    if (held === rank && holder && !RANKED_BY_LABEL.has(rank) && sameTarget(holder, claimant)) return;
+    if (held === rank && holder && RANKED_BY_LABEL.has(rank) && compareLabelClaimants(holder, claimant) <= 0) return;
     map.set(key, target);
+    claimants.set(key, claimant);
     strength.set(key, rank);
   };
 
@@ -330,6 +336,7 @@ const buildMentionMap = (
   inCreationOrder(installations).forEach((installation) => {
     const agentName = installation.agentName as string;
     const instanceId = (installation.instanceId as string) || 'default';
+    const own: MentionTarget = { agentName, instanceId };
     const target: MentionTarget = { agentName, instanceId: deliveredAs(agentName, instanceId) };
     const profile = profiles.find(
       (p) => p.agentName === agentName && p.instanceId === instanceId,
@@ -344,22 +351,22 @@ const buildMentionMap = (
     byAgent.set(agentName, list);
 
     // Always allow explicit instance references
-    claim(`${agentName}-${instanceId}`.toLowerCase(), target, KEY_STRENGTH.explicit);
+    claim(`${agentName}-${instanceId}`.toLowerCase(), target, KEY_STRENGTH.explicit, own);
     // The canonical username: the agent's own username, which members and
     // message authors carry. When it is the bare agentName (default or
     // same-as-type instance) the single-install rule below governs it, so it
     // is not added here.
     const canonical = buildAgentUsername(agentName, instanceId);
     if (canonical !== agentName.toLowerCase()) {
-      claim(canonical, target, KEY_STRENGTH.canonical);
+      claim(canonical, target, KEY_STRENGTH.canonical, own);
     }
-    claim(instanceId.toLowerCase(), target, KEY_STRENGTH.instance);
+    claim(instanceId.toLowerCase(), target, KEY_STRENGTH.instance, own);
     const identitySlug = slugify(identityLabels.get(canonical) || '');
     if (identitySlug) {
-      claim(identitySlug, target, KEY_STRENGTH.identity);
+      claim(identitySlug, target, KEY_STRENGTH.identity, own);
     }
     if (displaySlug) {
-      claim(displaySlug, target, KEY_STRENGTH.loose);
+      claim(displaySlug, target, KEY_STRENGTH.loose, own);
     }
   });
 

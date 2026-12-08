@@ -80,6 +80,43 @@ describe('a shared handle reaches the same row whatever order the rows are read 
     expect(map.get('night-reviewer')).toEqual({ agentName: 'codex', instanceId: 'Default' });
   });
 
+  const ORDERS_OF_THREE = [
+    ['the oldest written first', ['older', 'middle', 'newer']],
+    ['the newest written first', ['newer', 'middle', 'older']],
+  ];
+
+  test.each(ORDERS_OF_THREE)(
+    'a label tie is judged on each row\'s own spelling, not the one it is delivered as, with %s',
+    async (_why, order) => {
+      // Judged as 'default', Scout's 'Default' row would be a reserved default
+      // and take the label; as it is, codex/a's shorter instance wins it.
+      const pod = await podWith({
+        older: { _id: secondsAgo(3600), agentName: 'scout', instanceId: 'Default', displayName: 'Night Reviewer' },
+        middle: { _id: secondsAgo(600), agentName: 'scout', instanceId: 'default', displayName: 'Day Reviewer' },
+        newer: { _id: secondsAgo(60), agentName: 'codex', instanceId: 'a', displayName: 'Night Reviewer' },
+      }, order);
+      const map = await loadPodMentionMap(pod._id);
+      expect(map.get('night-reviewer')).toEqual({ agentName: 'codex', instanceId: 'a' });
+      expect(map.get('day-reviewer')).toEqual({ agentName: 'scout', instanceId: 'default' });
+      // Scout's own handles still reach the row its runtime polls for.
+      expect(map.get('scout-default')).toEqual({ agentName: 'scout', instanceId: 'default' });
+    },
+  );
+
+  test.each(ORDERS_OF_THREE)(
+    'a case variant that wins a label tie on its own spelling is delivered as the lowercase row, with %s',
+    async (_why, order) => {
+      // 'Default' (7 letters) beats 'reviewer2' (9) on its own spelling.
+      const pod = await podWith({
+        older: { _id: secondsAgo(3600), agentName: 'claude', instanceId: 'Default', displayName: 'Night Reviewer' },
+        middle: { _id: secondsAgo(600), agentName: 'claude', instanceId: 'default', displayName: 'Day Reviewer' },
+        newer: { _id: secondsAgo(60), agentName: 'codex', instanceId: 'reviewer2', displayName: 'Night Reviewer' },
+      }, order);
+      const map = await loadPodMentionMap(pod._id);
+      expect(map.get('night-reviewer')).toEqual({ agentName: 'claude', instanceId: 'default' });
+    },
+  );
+
   test.each(ORDERS)('two agents on one instance name: the newer install keeps the instance handle, with %s', async (_why, order) => {
     const pod = await podWith({
       older: { _id: secondsAgo(3600), agentName: 'claude', instanceId: 'reviewer' },
