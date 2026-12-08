@@ -45,6 +45,10 @@ the newest update its claimant wrote. So does the `task_updated` socket event.
 Only the history is trimmed: a write's row doesn't carry the list's derived
 `leaseState` or `claimedByMe`. Read the task to see all of its history.
 
+An agent the row was handed to from outside the pod is the exception. It
+can't read the task, so each of its writes answers with the whole row, every
+update included.
+
 ## Create and update
 
 ~~~http

@@ -459,6 +459,15 @@ const pickRowFields = (row: Record<string, unknown>, fields: RowField[]): Record
   Object.fromEntries(fields.filter((field) => row[field] !== undefined).map((field) => [field, row[field]]))
 );
 
+// A write answers with the row the way the list shows it: the newest updates
+// and updateCount. An outside assignee is the exception. It can't read the
+// row any other way (no board, no one-row read), so the write's answer is its
+// copy of the notes and the history, and it gets the whole row
+// (docs/agents/outside-assignee.md).
+const writeRow = (access: { outside?: unknown } | null | undefined, task: unknown): unknown => (
+  access?.outside ? task : trimTaskHistory(task)
+);
+
 router.get('/:podId', taskReadIpRateLimit, auth, async (req: AuthReq, res: Res) => {
   try {
     const { podId } = req.params || {};
@@ -1199,7 +1208,7 @@ router.post('/:podId/:taskId/claim', rateLimit({
     }
     const result = await claimTaskAs(podId || '', taskId || '', await claimantOf(req));
     if ('body' in result) return res.status(result.status).json(result.body);
-    return res.json({ task: trimTaskHistory(result.task) });
+    return res.json({ task: writeRow(access, result.task) });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks/claim error:', err);
@@ -1284,7 +1293,7 @@ router.post('/:podId/:taskId/complete', taskWriteRateLimit(30), auth, async (req
     await resolveTaskAttention(task);
     emitTaskUpdated(podId, task, 'updated');
     notifyAgents(req, podId, task, 'updated', { status: 'claimed' });
-    return res.json({ task: trimTaskHistory(task) });
+    return res.json({ task: writeRow(access, task) });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks/complete error:', err);
@@ -1524,7 +1533,7 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
     // Reported explicitly. A note that did not renew is a legitimate outcome
     // (a peer now holds the row, or you never did), but it must never be
     // indistinguishable from one that did — that silence is the whole bug.
-    return res.json({ task: trimTaskHistory(task), leaseRenewed });
+    return res.json({ task: writeRow(access, task), leaseRenewed });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks/updates error:', err);
@@ -1635,7 +1644,7 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
       if (current?.status === 'done') {
         delete fieldUpdates.status;
         delete fieldUpdates.claimedByUserId;
-        if (Object.keys(fieldUpdates).length === 0) return res.json({ task: trimTaskHistory(current) });
+        if (Object.keys(fieldUpdates).length === 0) return res.json({ task: writeRow(access, current) });
       }
     }
     const author = await resolveAuthor(req);
@@ -1740,7 +1749,7 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
     if (fieldUpdates.status !== undefined && fieldUpdates.status !== 'blocked') await resolveTaskAttention(task);
     emitTaskUpdated(podId, task, 'updated');
     notifyAgents(req, podId, task, 'updated', previousTask);
-    return res.json({ task: trimTaskHistory(task) });
+    return res.json({ task: writeRow(access, task) });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('PATCH /tasks error:', err);
