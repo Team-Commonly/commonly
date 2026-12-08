@@ -212,7 +212,8 @@ the read back turns it into an ObjectId. Its watch must see each kind of writer 
 real one runs in the hour: an attachment URL mint, a connect-code redemption, a pod's visibility, join-policy,
 run-cap or name change, an admin's pod change and an owned registry entry's change. Look for
 `mismatch`/`repair` lines for `model=AuditLog`, and no rise in the callers' own failure lines
-(`auditService.logAttachmentTokenMint failed`, `Connect code audit write failed`, `[pods] … audit log write
+(`auditService.logAttachmentTokenMint failed`, `Connect code audit write failed`, the four `[pods] … audit
+log write failed` lines, `[admin/pods] audit log write failed` and `[registry] owned-entry audit log write
 failed`).
 
 **Migration order: `0024` must not be applied before `0023`, `0025` before `0024`, `0026` before `0025`, `0027` before `0026`, `0028` before `0027`, `0034` before `0032`, nor `0040` before `0036`.** The migration
