@@ -4,6 +4,8 @@
  * against a local stub instance. Then:
  * - SIGKILL, so no stop path runs: the seat must stop by itself. Before F738
  *   it kept polling until something signalled it.
+ * - SIGKILL mid-turn: the seat says the daemon is gone, finishes the turn,
+ *   posts and acks, and only then exits.
  * - SIGKILL before the seat has run any CLI code: the same. Its entry waits
  *   for the daemon to be gone before it loads the CLI, so that order holds
  *   however the two are scheduled.
@@ -31,8 +33,12 @@ const describePosix = process.platform === 'win32' ? describe.skip : describe;
 const GONE_LINE = /the daemon that started this agent \(pid \d+\) has stopped, so this run stops after the current turn/;
 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+// A seat whose daemon died is re-parented, and on Linux it can sit as a
+// zombie until its new parent reaps it: signal 0 still answers, so a zombie
+// counts as stopped.
 const isRunning = (pid) => {
-  try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
+  try { process.kill(pid, 0); } catch (error) { return error.code !== 'ESRCH'; }
+  try { return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return true; }
 };
 const waitFor = async (check, ms) => {
   const end = Date.now() + ms;
@@ -206,6 +212,23 @@ describePosix('a seat whose daemon is gone (F738)', () => {
     // not by an interval tick 5 s later.
     const stampOf = (pattern) => Date.parse(seatLog().split('\n').find((line) => pattern.test(line)).split(' ')[0]);
     expect(stampOf(GONE_LINE) - stampOf(/polling .* for events/)).toBeLessThan(2_000);
+  }, 60_000);
+
+  test('a daemon SIGKILLed mid-turn: the seat says so, finishes the turn, and only then exits', async () => {
+    await startDaemon();
+    expect(await waitFor(() => /polling .* for events/.test(seatLog()), 20_000)).toBe(true);
+    // The reply post is held 14 s, well past one watch interval, so the
+    // watch finds the daemon gone while the turn is still running.
+    stub.ctl.holdPostMs = 14_000;
+    stub.ctl.mentionOnce = true;
+    expect(await waitFor(() => stub.ctl.replyPosts === 1, 20_000)).toBe(true);
+    daemon.kill('SIGKILL');
+    expect(await waitFor(() => GONE_LINE.test(seatLog()), 12_000)).toBe(true);
+    expect(stub.ctl.repliesDone).toBe(0);
+    expect(await waitFor(() => !isRunning(seatPid), 25_000)).toBe(true);
+    // A seat that exited on the news would have cut the turn: no reply, no ack.
+    expect(stub.ctl.repliesDone).toBe(1);
+    expect(stub.ctl.acks).toEqual([MENTION._id]);
   }, 60_000);
 
   test("the daemon's own way out, mid-turn: the seat finishes the turn and doesn't also report the daemon gone", async () => {
