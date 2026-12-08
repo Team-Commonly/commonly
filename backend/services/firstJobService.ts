@@ -26,8 +26,8 @@ const { cleanTimeZone } = require('../utils/timeZone');
  * <pod>: ...") for someone who has been away.
  *
  * No model call decides it: the request must pass the same recurring-work test
- * as the new-pod proposal (workflowFromMessage) and also name a cadence, and the
- * job is the person's own words. Hosted turns are Commonly's spend and there is no paid tier, so:
+ * as the new-pod proposal (workflowFromMessage) and also ask for it daily, and
+ * the job is the person's own words. Hosted turns are Commonly's spend and there is no paid tier, so:
  * - one job per person, ever (`User.dailyJobOfferedAt`, claimed once);
  * - only for an account in its first week;
  * - it runs as a hosted heartbeat on the deployment's native model, under the
@@ -48,16 +48,16 @@ const isPgMessageId = (id: unknown): boolean => /^\d{1,10}$/.test(String(id ?? '
 // The new-pod proposal waits for a click, so its test also takes work nouns
 // ("send the report", "review my PR"). Here nothing waits: the job is set and
 // its first run starts. A one-off ask would be done twice at once and then
-// daily, so the request has to say how often.
-const EN_CADENCE = new RegExp('\\b(daily|weekly|monthly|nightly|weekdays|mornings|evenings'
-  + '|(every|each)\\s+(day|morning|afternoon|evening|night|week|weekday|month'
-  + '|monday|tuesday|wednesday|thursday|friday|saturday|sunday)'
-  + '|on\\s+(mondays|tuesdays|wednesdays|thursdays|fridays|saturdays|sundays))\\b', 'i');
-const ZH_CADENCE = /(每天|每日|每晚|每早|每周|每星期|每礼拜|每月|每个工作日|天天)/u;
+// daily, and a weekly one seven times a week, so the request has to ask for
+// the work daily. An adjective ("the daily standup notes") can still pass;
+// one job per person and a one-click stop bound that.
+const EN_DAILY = new RegExp('\\b(daily|nightly|everyday|weekdays|mornings|evenings'
+  + '|(every|each)\\s+(day|morning|afternoon|evening|night|weekday))\\b', 'i');
+const ZH_DAILY = /(每天|每日|每晚|每早|每个工作日|天天)/u;
 
-/** Recurring work that says how often: the only kind Scout turns into a daily job. */
-export const asksForRecurringWork = (content: string): boolean => workflowFromMessage(content)
-  && (EN_CADENCE.test(content) || ZH_CADENCE.test(content));
+/** Recurring work asked for daily: the only kind Scout turns into a daily job. */
+export const asksForDailyWork = (content: string): boolean => workflowFromMessage(content)
+  && (EN_DAILY.test(content) || ZH_DAILY.test(content));
 
 const scheduleOf = (installation: any): Record<string, unknown> | undefined => {
   const config = installation?.config;
@@ -131,7 +131,7 @@ export const offerFirstJobOnAnswer = async ({
     const author = asked?.userId?._id ?? asked?.userId;
     if (!asked || String(asked.pod_id) !== String(podId) || String(author) !== String(owner._id)) return null;
     const request = String(asked.content || '');
-    if (!asksForRecurringWork(request)) return null;
+    if (!asksForDailyWork(request)) return null;
     const prompt = jobPrompt(request);
     if (!prompt) return null;
 

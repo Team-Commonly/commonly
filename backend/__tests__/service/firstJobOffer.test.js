@@ -15,7 +15,7 @@ jest.mock('../../models/pg/Message', () => ({ findById: (...args) => mockFindMes
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const { AgentInstallation } = require('../../models/AgentRegistry');
-const { offerFirstJobOnAnswer, asksForRecurringWork } = require('../../services/firstJobService');
+const { offerFirstJobOnAnswer, asksForDailyWork } = require('../../services/firstJobService');
 const { dispatchSchedules } = require('../../services/agentScheduleService');
 
 // 22:05 on 2026-12-08 in Los Angeles is 06:05 on 12-09 in UTC.
@@ -101,9 +101,10 @@ describe('the first daily job', () => {
     expect(mockEnqueue).toHaveBeenCalledTimes(1);
   });
 
-  // Nothing waits for a click here: the job is set and its first run starts.
-  // So only a request that names a cadence counts, never one-off work that
-  // merely sounds like work.
+  // Nothing waits for a click here: the job is set and its first run starts,
+  // and it runs every day. So only a request for daily work counts: never
+  // one-off work that merely sounds like work, and never a weekly or monthly
+  // one, which would run seven times as often as asked.
   it.each([
     'Send the report to my boss',
     'Review my PR',
@@ -114,20 +115,35 @@ describe('the first daily job', () => {
     'Review each PR in this repo',
     '帮我回复一下这个客户的邮件',
     '整理一下这个项目的会议记录',
-  ])('a one-off request is not recurring work: %s', (request) => {
-    expect(asksForRecurringWork(request)).toBe(false);
+    'Check every time a PR opens',
+    'On Monday, send the report to my boss',
+    'Every Monday, send the weekly report to my boss',
+    'Send me a weekly report of open bugs',
+    'Each month, update the release docs',
+    '每周一汇总一下项目的问题',
+    '每月整理一次客户反馈',
+  ])('a one-off, weekly or monthly request is not daily work: %s', (request) => {
+    expect(asksForDailyWork(request)).toBe(false);
   });
 
   it.each([
     'Every morning, summarize the new GitHub issues for my team',
     'Triage new support tickets daily',
-    'Send me a weekly report of open bugs',
-    'Each Monday, review the open pull requests',
+    'review prs everyday',
+    'Each evening, check the deployments and report failures',
     'Check my inbox every weekday and flag customer emails',
     '每天早上整理新的客户反馈，发一份汇总',
-    '每周一汇总一下项目的问题',
-  ])('a request with a cadence is recurring work: %s', (request) => {
-    expect(asksForRecurringWork(request)).toBe(true);
+    '天天帮我整理客户反馈',
+  ])('a request for daily work is: %s', (request) => {
+    expect(asksForDailyWork(request)).toBe(true);
+  });
+
+  it('a weekly request offers nothing and leaves the offer unspent', async () => {
+    mockFindMessage.mockImplementation(async () => asked('Every Monday, send the weekly report to my boss'));
+    await expect(answer()).resolves.toBeNull();
+    expect(mockPost).not.toHaveBeenCalled();
+    expect(await scheduleOf()).toBeUndefined();
+    expect((await User.findById(owner._id).lean()).dailyJobOfferedAt).toBeUndefined();
   });
 
   it('a one-off request offers nothing and leaves the offer unspent', async () => {
