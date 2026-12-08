@@ -485,11 +485,16 @@ export const rewriteWorkSnapshots = async (input: {
     return result?.rowCount ?? 0;
   }
   if ((input.replaced ?? null) === (input.grant ?? null)) return 0;
+  // A wait set under the new grant (a hand-back filed between the consent
+  // write and this) is kept.
+  const waits: unknown[] = [podId, agentUserIds];
+  const notNew = input.grant == null
+    ? '' : `AND (work_snapshot_grant IS NULL OR work_snapshot_grant <> $${waits.push(input.grant)})`;
   await pool.query(
     `UPDATE hand_backs SET work_snapshot_due_by = NULL, work_snapshot_grant = NULL
       WHERE pod_id = $1 AND author_agent_user_id = ANY($2::text[])
-        AND work_snapshot IS NULL AND work_snapshot_due_by IS NOT NULL`,
-    [podId, agentUserIds],
+        AND work_snapshot IS NULL AND work_snapshot_due_by IS NOT NULL ${notNew}`,
+    waits,
   );
   const values: unknown[] = [podId, agentUserIds];
   const underReplaced = input.replaced == null

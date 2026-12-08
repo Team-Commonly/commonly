@@ -363,6 +363,18 @@ describe('a hand-back keeps the work its agent was observed doing (F765)', () =>
     await report(t, tree());
     expect((await columns(waiting)).work_snapshot).toBeNull();
 
+    // A wait set under the new grant before the change's cleanup ran is kept.
+    const raced = await team();
+    await share(raced, 'files');
+    const racedId = await handedBack(raced);
+    const { grantId } = await consentOf(raced);
+    await repo.rewriteWorkSnapshots({
+      podId: String(raced.pod._id), agentUserIds: [String(raced.claude.bot._id)], mode: 'files',
+      replaced: String(new mongoose.Types.ObjectId()), grant: String(grantId),
+    });
+    expect(await columns(racedId)).toMatchObject({ work_snapshot_grant: String(grantId) });
+    expect((await columns(racedId)).work_snapshot_due_by).toBeTruthy();
+
     const kept = await team();
     await share(kept, 'branch');
     const id = await handedBack(kept);
