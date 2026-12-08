@@ -242,7 +242,12 @@ offer.
      or not the new owner has saved since, and one that reads after it fails
      the installer check. A request that finds a profile changed stops there
      and answers 409 `installation_changed`; the profiles it wrote before
-     that stay, having been written while their time still held. Before any
+     that stay, having been written while their time still held. Two saves
+     by the same owner at once can meet this too: the later one has already
+     saved its installation rows when it finds a profile the other just
+     wrote, so it answers 409 and, until saved again, the rows hold its values
+     and that profile the other's. Saving again finishes it, since a new
+     request reads the profiles' current times. Before any
      profile, the route also checks that every row it saved still has the
      installer, fence and generation it saved.
    - The agent's DMs. Every DM row loses the old owner's endpoint and keys too.
@@ -386,9 +391,10 @@ earlier handover can't put back a creator a later handover wrote. The mirror
 repair job writes a creator it repairs with the pod's Mongo fence as its
 generation (never lowering the row's), so a slow write from an earlier
 handover can't replace a repaired creator either; and before it puts back a
-member row the mirror lacks, it reads Mongo's members again, so a member who
-left since its snapshot (the agents a handover takes out of DMs included) isn't
-put back. The old owner stays a member and can leave. A pod already the
+member row the mirror lacks, it reads Mongo's members again and skips anyone
+gone, so a member who left since its snapshot (the agents a handover takes out
+of DMs included) is put back only if they leave between that re-read and the
+add. The re-read narrows that window; it doesn't close it. The old owner stays a member and can leave. A pod already the
 recipient's (a rerun) only mirrors. When the move misses and the read after it
 finds the reason gone (a delete's stamp that went as that delete let go, with
 the pod still the old owner's and the recipient still in it), the move is

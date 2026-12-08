@@ -757,8 +757,11 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         // doesn't reach them. Asked again just before they're written: a
         // handover that moved a row this request saved (its installer or
         // fence), or a reinstall since, leaves the profiles to whoever holds
-        // the rows now. Narrows the race to this read and the write after
-        // it; it doesn't close it (docs/architecture/ownership-transfer.md).
+        // the rows now. The race between this read and the writes below is
+        // closed by writeProfiles' updatedAt fence, which a handover moves
+        // once it has rewritten the rows. What stays open is the handover's
+        // own window between that rewrite and that touch
+        // (docs/architecture/ownership-transfer.md, "Not covered in v1").
         if (installationsToUpdate.length) {
           const unchanged = await AgentInstallation.countDocuments({
             $or: installationsToUpdate.map((entry: any) => ({ _id: { $eq: entry._id }, ...asThisWriteLeftIt(entry) })),

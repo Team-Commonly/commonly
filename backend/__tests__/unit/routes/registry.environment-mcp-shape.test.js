@@ -30,12 +30,11 @@ jest.mock('../../../models/AgentRegistry', () => ({
   AgentInstallation: {
     findOne: jest.fn(),
     find: jest.fn(),
+    countDocuments: jest.fn(),
   },
 }));
 
-jest.mock('../../../models/AgentProfile', () => ({
-  updateMany: jest.fn(),
-}));
+jest.mock('../../../models/AgentProfile', () => require('../../utils/agentProfileFenceMock').agentProfileModel());
 
 jest.mock('../../../models/User', () => ({
   findById: jest.fn(),
@@ -50,6 +49,7 @@ jest.mock('../../../services/runtimeIdentityOwnership', () => ({
 const Pod = require('../../../models/Pod');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
 const AgentProfile = require('../../../models/AgentProfile');
+const { setProfileDefaults, setInstallationsUnchanged, profileWrite } = require('../../utils/agentProfileFenceMock');
 const User = require('../../../models/User');
 const AgentIdentityService = require('../../../services/agentIdentityService');
 const { ownsRuntimeIdentity } = require('../../../services/runtimeIdentityOwnership');
@@ -103,6 +103,8 @@ describe('agent config PATCH — write-time mcp entry shape (TASK-071)', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    setProfileDefaults(AgentProfile);
+    setInstallationsUnchanged(AgentInstallation);
     ownsRuntimeIdentity.mockResolvedValue({ owned: true });
     jest.spyOn(AgentIdentityService, 'renameAgentDisplayName').mockImplementation(async (_name, _instanceId, label) => ({
       displayName: label, mirrorSynced: true,
@@ -251,7 +253,9 @@ describe('agent config PATCH — write-time mcp entry shape (TASK-071)', () => {
 
     expect(res.status).toBe(200);
     expect(primary.save).toHaveBeenCalledTimes(1);
-    expect(AgentProfile.updateMany).toHaveBeenCalled();
+    expect(AgentProfile.updateOne).toHaveBeenCalledTimes(1);
+    expect(AgentProfile.updateOne).toHaveBeenCalledWith(
+      ...profileWrite('openclaw:curator', '6a00000000000000000000a1', { name: 'Renamed' }));
   });
 
   it('is unbothered by a body that does not mention the environment at all', async () => {

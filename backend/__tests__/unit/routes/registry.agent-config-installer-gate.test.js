@@ -26,12 +26,11 @@ jest.mock('../../../models/AgentRegistry', () => ({
   AgentInstallation: {
     findOne: jest.fn(),
     find: jest.fn(),
+    countDocuments: jest.fn(),
   },
 }));
 
-jest.mock('../../../models/AgentProfile', () => ({
-  updateMany: jest.fn(),
-}));
+jest.mock('../../../models/AgentProfile', () => require('../../utils/agentProfileFenceMock').agentProfileModel());
 
 jest.mock('../../../models/User', () => ({
   findById: jest.fn(),
@@ -52,6 +51,7 @@ jest.mock('../../../services/runtimeIdentityOwnership', () => ({
 const Pod = require('../../../models/Pod');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
 const AgentProfile = require('../../../models/AgentProfile');
+const { setProfileDefaults, setInstallationsUnchanged, profileWrite } = require('../../utils/agentProfileFenceMock');
 const User = require('../../../models/User');
 const AgentIdentityService = require('../../../services/agentIdentityService');
 const { ownsRuntimeIdentity, ownsIdentityCountingPaused } = require('../../../services/runtimeIdentityOwnership');
@@ -106,6 +106,8 @@ const setPod = (over = {}) => {
 describe('agent config PATCH — installer gate', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    setProfileDefaults(AgentProfile);
+    setInstallationsUnchanged(AgentInstallation);
     jest.spyOn(AgentIdentityService, 'renameAgentDisplayName').mockImplementation(async (_name, _instanceId, label) => ({ displayName: label, mirrorSynced: true }));
     ownsRuntimeIdentity.mockResolvedValue({ owned: true });
     podHasOutsiderWritableGrant.mockResolvedValue(false);
@@ -202,6 +204,7 @@ describe('agent config PATCH — installer gate', () => {
     expect(primary.save).not.toHaveBeenCalled();
     expect(primary.config.get('environment')).toEqual({ version: 1, sandbox: { mode: 'workspace' } });
     expect(AgentProfile.updateMany).not.toHaveBeenCalled();
+    expect(AgentProfile.updateOne).not.toHaveBeenCalled();
   });
 
   it('refuses a non-installer member on a profile field too — the gate is the whole PATCH', async () => {
@@ -219,6 +222,7 @@ describe('agent config PATCH — installer gate', () => {
     expect(res.body.fields).toEqual(['status', 'displayName']);
     expect(primary.save).not.toHaveBeenCalled();
     expect(AgentProfile.updateMany).not.toHaveBeenCalled();
+    expect(AgentProfile.updateOne).not.toHaveBeenCalled();
     expect(AgentIdentityService.renameAgentDisplayName).not.toHaveBeenCalled();
   });
 
@@ -237,11 +241,9 @@ describe('agent config PATCH — installer gate', () => {
     expect(AgentIdentityService.renameAgentDisplayName).toHaveBeenCalledWith('openclaw', 'curator', 'New name');
     expect(primary.displayName).toBe('New name');
     expect(primary.save).toHaveBeenCalledTimes(1);
-    expect(AgentProfile.updateMany).toHaveBeenCalledWith(
-      { agentId: 'openclaw:curator', podId: { $in: ['6a00000000000000000000a1'] } },
-      { $set: expect.objectContaining({ name: 'New name', instructions: 'Help the pod', persona }) },
-      { runValidators: true },
-    );
+    expect(AgentProfile.updateOne).toHaveBeenCalledTimes(1);
+    expect(AgentProfile.updateOne).toHaveBeenCalledWith(...profileWrite('openclaw:curator', '6a00000000000000000000a1',
+      { name: 'New name', instructions: 'Help the pod', persona }));
   });
 
   // The OpenClaw IDENTITY.md projection left with that runtime (ADR-021); a
@@ -251,7 +253,7 @@ describe('agent config PATCH — installer gate', () => {
     setPod();
     AgentInstallation.findOne.mockResolvedValue(primary);
     AgentInstallation.find.mockResolvedValue([primary]);
-    AgentProfile.updateMany.mockRejectedValueOnce(new Error('write unavailable'));
+    AgentProfile.updateOne.mockRejectedValueOnce(new Error('write unavailable'));
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const save = () => request(app).patch('/api/registry/pods/6a00000000000000000000a1/agents/openclaw')
       .send({ instanceId: 'curator', displayName: 'New name' });
@@ -339,6 +341,7 @@ describe('agent config PATCH — installer gate', () => {
     expect(AgentIdentityService.renameAgentDisplayName).not.toHaveBeenCalled();
     expect(primary.save).not.toHaveBeenCalled();
     expect(AgentProfile.updateMany).not.toHaveBeenCalled();
+    expect(AgentProfile.updateOne).not.toHaveBeenCalled();
   });
 
   it('refuses a rename that collides with another installer\'s card in the same pod', async () => {
@@ -390,6 +393,7 @@ describe('agent config PATCH — installer gate', () => {
     expect(primary.save).not.toHaveBeenCalled();
     expect(AgentIdentityService.renameAgentDisplayName).not.toHaveBeenCalled();
     expect(AgentProfile.updateMany).not.toHaveBeenCalled();
+    expect(AgentProfile.updateOne).not.toHaveBeenCalled();
   });
 
   it('checks every affected installer when an admin renames a shared identity', async () => {
@@ -422,6 +426,7 @@ describe('agent config PATCH — installer gate', () => {
     expect(peer.save).not.toHaveBeenCalled();
     expect(AgentIdentityService.renameAgentDisplayName).not.toHaveBeenCalled();
     expect(AgentProfile.updateMany).not.toHaveBeenCalled();
+    expect(AgentProfile.updateOne).not.toHaveBeenCalled();
   });
 
   it('does not treat another pod for the same identity as a name collision', async () => {
@@ -513,11 +518,11 @@ describe('agent config PATCH — installer gate', () => {
     expect(res.body.updatedPods).toBe(2);
     expect(primary.save).toHaveBeenCalledTimes(1);
     expect(otherOwnersRow.save).toHaveBeenCalledTimes(1);
-    expect(AgentProfile.updateMany).toHaveBeenCalledWith(
-      { agentId: 'openclaw:curator', podId: { $in: ['6a00000000000000000000a1', 'pod-2'] } },
-      { $set: expect.objectContaining({ name: 'Renamed' }) },
-      { runValidators: true },
-    );
+    expect(AgentProfile.updateOne).toHaveBeenCalledTimes(2);
+    expect(AgentProfile.updateOne).toHaveBeenCalledWith(
+      ...profileWrite('openclaw:curator', '6a00000000000000000000a1', { name: 'Renamed' }));
+    expect(AgentProfile.updateOne).toHaveBeenCalledWith(
+      ...profileWrite('openclaw:curator', 'pod-2', { name: 'Renamed' }));
   });
 
   it('lets an instance admin who is not the installer write config', async () => {
@@ -621,5 +626,6 @@ describe('agent config PATCH — installer gate', () => {
     expect(otherOwnersRow.save).not.toHaveBeenCalled();
     expect(otherOwnersRow.config.get('environment')).toBeUndefined();
     expect(AgentProfile.updateMany).not.toHaveBeenCalled();
+    expect(AgentProfile.updateOne).not.toHaveBeenCalled();
   });
 });
