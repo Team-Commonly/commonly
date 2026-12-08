@@ -370,6 +370,20 @@ class PodContextService {
     return result;
   }
 
+  /** The asset with its content cut to fit `budget` tokens, with a note; unchanged when it fits. */
+  static fitToTokenBudget(asset: AssetDoc, budget: number): AssetDoc {
+    const content = asset.content || '';
+    if (!budget || budget <= 0 || PodContextService.estimateTokens(content) <= budget) return asset;
+    const note = '\n… (cut to fit this read\'s token budget)';
+    const keep = Math.max(budget * CHARS_PER_TOKEN - note.length, 0);
+    let cut = '';
+    for (const point of content) {
+      if (cut.length + point.length > keep) break;
+      cut += point;
+    }
+    return { ...asset, content: `${cut}${note}` };
+  }
+
   static async getPodContext({
     podId,
     userId,
@@ -527,13 +541,12 @@ class PodContextService {
     // The pod's MEMORY.md is written once and then updated in place, so its
     // creation time never moves, and in a busy pod the newest-first page drops
     // it. It is read on its own and leads the page, which keeps its size: every
-    // agent in the pod reads the pod's memory however old it is. An agent's
-    // own private MEMORY.md, if it has one, leads beside it.
-    const memoryQuery = PodAssetService.applyVisibilityFilter(
-      { podId, status: 'active', type: 'memory', title: 'MEMORY.md' },
-      visibilityFilter,
-    );
-    const [summaries, newestAssets, memoryAssets] = await Promise.all([
+    // agent in the pod reads the pod's memory however old it is. The calling
+    // agent's own private MEMORY.md, if it has one, comes next. One row of
+    // each, the newest, so a duplicate pod row can't push the private one out.
+    const memoryBase = { podId, status: 'active', type: 'memory', title: 'MEMORY.md' };
+    const caller = PodAssetService.normalizeAgentContext(agentContext);
+    const [summaries, newestAssets, podMemory, ownMemory] = await Promise.all([
       Summary.find({ podId, type: 'chats' })
         .sort({ createdAt: -1 })
         .limit(summaryLimit)
@@ -542,11 +555,23 @@ class PodContextService {
         .sort({ createdAt: -1 })
         .limit(assetLimit)
         .lean() as Promise<AssetDoc[]>,
-      PodAsset.find(memoryQuery)
+      PodAsset.find({ ...memoryBase, 'metadata.scope': { $ne: 'agent' } })
         .sort({ updatedAt: -1 })
-        .limit(Math.min(2, assetLimit))
+        .limit(1)
         .lean() as Promise<AssetDoc[]>,
+      caller
+        ? PodAsset.find({
+          ...memoryBase,
+          'metadata.scope': 'agent',
+          'metadata.agentName': caller.agentName,
+          'metadata.instanceId': caller.instanceId,
+        })
+          .sort({ updatedAt: -1 })
+          .limit(1)
+          .lean() as Promise<AssetDoc[]>
+        : Promise.resolve([] as AssetDoc[]),
     ]);
+    const memoryAssets = [...podMemory, ...ownMemory].slice(0, assetLimit);
     const memoryIds = new Set(memoryAssets.map((asset) => String(asset._id)));
     const otherAssets = newestAssets
       .filter((asset) => !memoryIds.has(String(asset._id)))
@@ -603,6 +628,12 @@ class PodContextService {
       skillModeUsed = 'none';
     }
 
+    // Skills are written for the whole pod, so an agent's private assets (its
+    // own MEMORY.md above all) never feed them.
+    const sharedAssets = rankedAssets.filter(
+      (asset) => (asset.metadata as Record<string, unknown> | undefined)?.scope !== 'agent',
+    );
+
     if (shouldRefreshSkills) {
       const synthesisResult = await PodSkillService.synthesizeSkills({
         pod: podDescriptor,
@@ -611,7 +642,7 @@ class PodContextService {
       recentMessages,
         task,
         summaries: rankedSummaries,
-        assets: rankedAssets,
+        assets: sharedAssets,
         skillLimit,
         taskTokens,
       });
@@ -656,7 +687,7 @@ class PodContextService {
 
     const synthesizedSkills: AssetDoc[] = skillModeUsed === 'heuristic'
       ? buildSkillCandidates({
-        assets: rankedAssets,
+        assets: sharedAssets,
         summariesWithTags: rankedSummaries,
         maxSkills: skillLimit,
       }).map((skill) => ({
@@ -693,8 +724,13 @@ class PodContextService {
       finalSummaries = PodContextService.truncateToTokenBudget(
         rankedSummaries, summaryBudget, (s) => s.content as string || '',
       );
+      // Memory leads, and the budget always keeps its first item, so a memory
+      // larger than the whole asset budget is cut to fit it, with a note.
+      const fitted = rankedAssets.map((asset) => (memoryIds.has(String(asset._id))
+        ? PodContextService.fitToTokenBudget(asset, assetBudget)
+        : asset));
       finalAssets = PodContextService.truncateToTokenBudget(
-        rankedAssets, assetBudget, (a) => a.content || a.title || '',
+        fitted, assetBudget, (a) => a.content || a.title || '',
       );
       finalSkills = PodContextService.truncateToTokenBudget(
         skills, skillBudget, (s) => s.content || s.title || '',

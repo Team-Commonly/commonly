@@ -215,4 +215,40 @@ describe('PodContextService', () => {
       'metadata.instanceId': 'inst-a',
     });
   });
+
+  // Skills are visible to the whole pod, so an agent's private assets (its
+  // own MEMORY.md above all, which now always leads the page) never feed them.
+  it('keeps an agent\'s private assets out of skill synthesis', async () => {
+    mockPodFindById({ _id: 'pod-1', name: 'Pod', type: 'chat', members: ['agent-user'] });
+    mockSummaryFind([]);
+    mockLatestSkill(null);
+    const privateMemory = {
+      _id: 'mem-own', podId: 'pod-1', type: 'memory', title: 'MEMORY.md', content: 'private notes',
+      tags: [], metadata: { scope: 'agent', agentName: 'openclaw', instanceId: 'inst-a' },
+    };
+    const shared = {
+      _id: 'asset-1', podId: 'pod-1', type: 'file', title: 'runbook', content: 'shared', tags: ['runbook'],
+      metadata: { scope: 'pod' },
+    };
+    PodAsset.find.mockImplementation((query) => {
+      if (query?.type === 'skill') return buildFindChain([]);
+      if (query?.title === 'MEMORY.md') {
+        return buildFindChain(query['metadata.scope'] === 'agent' ? [privateMemory] : []);
+      }
+      return buildFindChain([shared]);
+    });
+
+    const result = await PodContextService.getPodContext({
+      podId: 'pod-1',
+      userId: 'agent-user',
+      agentContext: { agentName: 'openclaw', instanceId: 'inst-a' },
+      task: 'runbook',
+      skillMode: 'llm',
+    });
+
+    expect(result.assets.map((asset) => asset._id)).toEqual(['mem-own', 'asset-1']);
+    expect(PodSkillService.synthesizeSkills).toHaveBeenCalled();
+    const { assets } = PodSkillService.synthesizeSkills.mock.calls[0][0];
+    expect(assets.map((asset) => asset._id)).toEqual(['asset-1']);
+  });
 });

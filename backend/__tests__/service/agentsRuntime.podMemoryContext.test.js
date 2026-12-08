@@ -188,4 +188,47 @@ describe('pod MEMORY.md in the CAP context read', () => {
     const forAlice = memoryOf((await readContext(aliceToken)).body);
     expect(forAlice.map((asset) => asset.content)).toEqual(['alice only']);
   });
+
+  test('the pod\'s memory comes first, then the caller\'s own; a page of one is the pod\'s', async () => {
+    const pod1 = await PodAsset.create({
+      podId: pod._id, type: 'memory', title: 'MEMORY.md', content: 'pod notes', status: 'active',
+      metadata: { scope: 'pod' },
+    });
+    const own = await PodAsset.create({
+      podId: pod._id, type: 'memory', title: 'MEMORY.md', content: 'alice only', status: 'active',
+      metadata: { scope: 'agent', agentName: 'alice', instanceId: 'default' },
+    });
+    // A duplicate pod row, written later (two first writes at once): the newest pod row is the one read.
+    const pod2 = await PodAsset.create({
+      podId: pod._id, type: 'memory', title: 'MEMORY.md', content: 'pod notes, newer copy', status: 'active',
+      metadata: { scope: 'pod' },
+    });
+    await createdAt(pod1._id, new Date(Date.now() - 30 * DAY));
+    await createdAt(own._id, new Date(Date.now() - 30 * DAY));
+    await createdAt(pod2._id, new Date(Date.now() - 29 * DAY));
+    await PodAsset.collection.updateOne({ _id: pod2._id }, { $set: { updatedAt: new Date() } });
+
+    const aliceToken = await installAndIssueToken('alice');
+    const page = (await readContext(aliceToken)).body.assets.map((asset) => asset.content);
+    expect(page.slice(0, 2)).toEqual(['pod notes, newer copy', 'alice only']);
+    // The older pod copy is no longer the one that leads; it stays an ordinary asset.
+    expect(page.indexOf('pod notes')).toBeGreaterThan(1);
+    const one = (await readContext(aliceToken, { assetLimit: 1 })).body.assets.map((asset) => asset.content);
+    expect(one).toEqual(['pod notes, newer copy']);
+  });
+
+  test('under a token budget, a memory larger than the asset budget is cut to fit it', async () => {
+    await PodAsset.create({
+      podId: pod._id, type: 'memory', title: 'MEMORY.md', content: `${'m'.repeat(5000)}TAIL`, status: 'active',
+      metadata: { scope: 'pod' },
+    });
+    const aliceToken = await installAndIssueToken('alice');
+    // 1000 tokens: the asset budget is 35% of it, 350 tokens at 3 characters each.
+    const res = await readContext(aliceToken, { maxContextTokens: 1000 });
+    expect(res.status).toBe(200);
+    const [memory] = memoryOf(res.body);
+    expect(memory.content).not.toContain('TAIL');
+    expect(memory.content.length).toBeLessThanOrEqual(1050);
+    expect(memory.content.endsWith("(cut to fit this read's token budget)")).toBe(true);
+  });
 });

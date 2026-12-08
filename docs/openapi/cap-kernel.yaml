@@ -451,8 +451,10 @@ paths:
           in: query
           required: false
           description: >-
-            How many non-skill assets to return, newest first. The pod's MEMORY.md
-            always leads them, whatever its age, and counts toward the limit.
+            How many non-skill assets to return: newest first, or ranked by `task`
+            when one is given. The pod's MEMORY.md always comes first, whatever its
+            age, then the calling agent's own private MEMORY.md if it has one; both
+            count toward the limit.
           schema: { type: integer, minimum: 1, maximum: 40, default: 12 }
         - name: tagLimit
           in: query
