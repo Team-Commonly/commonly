@@ -54,6 +54,13 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       message_id TEXT NOT NULL, user_id VARCHAR(24) NOT NULL, emoji VARCHAR(32) NOT NULL)`);
     if (process.env.INTEGRATION_TEST !== 'true') {
       await mockPg.query(fs.readFileSync(path.join(__dirname, '../../config/migrations/0029_hand_backs.sql'), 'utf8'));
+      // The two tables a pod's delete empties by FK cascade (0001). pg-mem has
+      // no cascade, so only a real Postgres run sees them go.
+      await mockPg.query(`CREATE TABLE IF NOT EXISTS thread_user_state (id SERIAL PRIMARY KEY,
+        thread_root_id VARCHAR(24) NOT NULL, user_id VARCHAR(255) NOT NULL, pod_id VARCHAR(255) NOT NULL,
+        following BOOLEAN, collapsed BOOLEAN NOT NULL DEFAULT TRUE)`);
+      await mockPg.query(`CREATE TABLE IF NOT EXISTS pod_message_revisions (pod_id VARCHAR(24) PRIMARY KEY,
+        revision BIGINT NOT NULL DEFAULT 0)`);
     }
   });
   beforeEach(() => {
@@ -67,6 +74,8 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
     await mockPg.query('DELETE FROM message_claims');
     await mockPg.query('DELETE FROM message_reactions');
     await mockPg.query('DELETE FROM hand_backs');
+    await mockPg.query('DELETE FROM thread_user_state');
+    await mockPg.query('DELETE FROM pod_message_revisions');
   });
   afterAll(async () => {
     await closeMongoDb();
@@ -143,6 +152,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       const ada = await person();
       const scout = await agent();
       const edited = await pod(ada, [ada, scout]);
+      const editedAtOnce = await pod(ada, [ada, scout]);
       const untouched = await pod(ada, [ada, scout]);
       const theirs = await pod(ada, [ada]);
       const made = new Date(Date.now() - DAY);
@@ -151,15 +161,17 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
         createdAt: made, updatedAt,
       });
       await asset(edited, scout._id, 'agent', new Date());
+      // Saved again half a second after it was made: still a change.
+      await asset(editedAtOnce, scout._id, 'agent', new Date(made.getTime() + 500));
       await asset(untouched, scout._id, 'agent', made);
       await asset(theirs, ada._id, 'user', new Date());
       await deletedEarlier(ada);
 
       const plan = await planBackfill();
 
-      expect(plan.pods.solo).toBe(3);
-      expect(plan.pods.soloWithChangedAgentAssets).toBe(1);
-      expect(summarize(plan)).toContain('holding an agent-made asset changed after it was made: 1');
+      expect(plan.pods.solo).toBe(4);
+      expect(plan.pods.soloWithChangedAgentAssets).toBe(2);
+      expect(summarize(plan)).toContain('holding an agent-made asset changed after it was made: 2');
     });
 
     test('a person who wrote and left still makes the pod shared', async () => {
@@ -429,6 +441,25 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       expect(unrecorded).toEqual({ verdict: 'unclear', blockers: ['no installer recorded'] });
       expect(other).toEqual({ verdict: 'stays', blockers: ['another installer'] });
     });
+
+    test('the default instance, however it is spelled, takes in the rows stored with no instance id', async () => {
+      const ada = await person();
+      const bob = await person();
+      await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() - DAY)]);
+      await bot('scout');
+      await memory('scout');
+      await recordInstaller('scout', 'default', ada._id);
+      // An install from before instance ids were stored, by someone else.
+      const theirs = await pod(bob, [bob]);
+      await AgentInstallation.collection.insertOne({
+        agentName: 'scout', podId: theirs._id, installedBy: bob._id, version: '1.0.0', status: 'active',
+        createdAt: new Date(),
+      });
+
+      const found = await memoryVerdict({ agentName: 'scout', instanceId: 'Default' }, String(ada._id), async () => 'solo');
+
+      expect(found).toEqual({ verdict: 'stays', blockers: ['another installer'] });
+    });
   });
 
   describe('the apply', () => {
@@ -522,6 +553,13 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
         fileName: `backfill-${workspace._id}.txt`, originalName: 'notes.txt', contentType: 'text/plain',
         size: 5, data: Buffer.from('notes'), uploadedBy: ada._id, podId: workspace._id, createdAt: new Date(),
       });
+      // Rows the delete removes by FK cascade: a thread's per-person state
+      // goes with its root message, and the pod's message counter with the pod.
+      const [{ id: rootId }] = (await mockPg.query('SELECT id FROM messages WHERE pod_id = $1', [String(workspace._id)])).rows;
+      await mockPg.query(`INSERT INTO thread_user_state (thread_root_id, user_id, pod_id, following, collapsed)
+        VALUES ($1, $2, $3, true, false)`, [rootId, String(ada._id), String(workspace._id)]);
+      await mockPg.query(`INSERT INTO pod_message_revisions (pod_id, revision) VALUES ($1, 7)
+        ON CONFLICT (pod_id) DO UPDATE SET revision = 7`, [String(workspace._id)]);
       jest.spyOn(console, 'log').mockImplementation(() => {});
 
       const report = await runBackfill({ apply: true, planPath, backupDir });
@@ -530,6 +568,10 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
         planned: 1, deleted: 1, kept: 0, waiting: 0, alreadyGone: 0, failed: 0, backups: 1,
       });
       expect(await exists(workspace)).toBe(false);
+      if (process.env.INTEGRATION_TEST === 'true') {
+        expect(await pgCount('SELECT 1 FROM thread_user_state WHERE pod_id = $1', workspace)).toBe(0);
+        expect(await pgCount('SELECT 1 FROM pod_message_revisions WHERE pod_id = $1', workspace)).toBe(0);
+      }
       expect(await pgCount('SELECT 1 FROM messages WHERE pod_id = $1', workspace)).toBe(0);
       expect(await pgCount('SELECT 1 FROM pods WHERE id = $1', workspace)).toBe(0);
       const [copy, ...more] = copiesIn(backupDir);
@@ -540,6 +582,10 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       expect(body.mongo.Pod).toHaveLength(1);
       expect(body.pg.messages.map((row) => row.content)).toEqual(['hello']);
       expect(body.pg.pods).toHaveLength(1);
+      expect(body.pg.thread_user_state.map((row) => [String(row.thread_root_id), row.user_id, row.following, row.collapsed]))
+        .toEqual([[String(rootId), String(ada._id), true, false]]);
+      expect(body.pg.pod_message_revisions.map((row) => [row.pod_id, Number(row.revision)]))
+        .toEqual([[String(workspace._id), 7]]);
       expect(body.mongo.Integration).toHaveLength(1);
       expect(body.mongo.Announcement).toHaveLength(1);
       expect(body.mongo.AgentInstallation).toHaveLength(1);
@@ -770,13 +816,35 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       expect(await runBackfill({ apply: true, planPath, backupDir }))
         .toEqual({ planned: 1, deleted: 0, kept: 0, waiting: 1, alreadyGone: 0, failed: 0, backups: 0 });
       expect(await exists(workspace)).toBe(true);
-      expect(log.mock.calls.flat().join('\n')).toMatch(/1 pod\(s\) waiting: run the same --apply again after \d{4}-/);
+      expect(log.mock.calls.flat().join('\n'))
+        .toMatch(/1 pod\(s\) waiting: run the same --apply again after \d{4}-.* and before \d{4}-/);
       await Pod.updateOne({ _id: workspace._id },
         { $set: { 'soloCheck.at': new Date(Date.now() - SETTLE - 1000) } }, { timestamps: false });
 
       expect(await runBackfill({ apply: true, planPath, backupDir }))
         .toEqual({ planned: 1, deleted: 1, kept: 0, waiting: 0, alreadyGone: 0, failed: 0, backups: 1 });
       expect(await exists(workspace)).toBe(false);
+    });
+
+    test('the time to run again comes from the earliest close still waiting, not the end of the pass', async () => {
+      soloPodSettle.ms = SETTLE;
+      const { planPath, backupDir, workspace } = await ready();
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      await runBackfill({ apply: true, planPath, backupDir });
+      // A close made 8 minutes ago, as by the start of a long pass: still in
+      // its wait, and reused by this run.
+      const closedAt = new Date(Date.now() - 8 * 60 * 1000);
+      await Pod.updateOne({ _id: workspace._id }, { $set: { 'soloCheck.at': closedAt } }, { timestamps: false });
+      log.mockClear();
+
+      expect(await runBackfill({ apply: true, planPath, backupDir })).toMatchObject({ waiting: 1 });
+
+      const line = log.mock.calls.flat().join('\n').match(/again after (\S+) and before (\S+)/);
+      expect(line).not.toBeNull();
+      expect(new Date(line[1]).getTime()).toBe(closedAt.getTime() + SETTLE);
+      expect(new Date(line[2]).getTime()).toBe(closedAt.getTime() + 25 * 60 * 1000);
+      // That close is still the pod's: run in the window, the next pass reuses it.
+      expect((await Pod.findById(workspace._id).lean()).soloCheck.at.getTime()).toBe(closedAt.getTime());
     });
   });
 });

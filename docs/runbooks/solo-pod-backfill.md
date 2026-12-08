@@ -39,9 +39,11 @@ This prints counts only, never an id or a name:
   account-deletion; the lead weighs this number before the go;
 - the agents those people installed, and what F722's memory rule would say
   for each: goes, stays or unclear, broken down by cause. Nothing deletes agent
-  memory today. The ledger starts with this deploy, so every agent is expected
-  to read unclear, "before the ledger". The count of agents held back only by
-  that is printed on its own line.
+  memory today. The ledger starts with this deploy, so expect every agent from
+  before it to carry the "before the ledger" blocker. That alone makes a
+  verdict unclear, but it isn't always the verdict: one that also finds another
+  installer or a shared pod reads `stays`, which outranks it. The count of
+  agents held back only by "before the ledger" is printed on its own line.
 
 `plan.json` freezes the solo set (pod and person ids), readable by its owner
 alone. The script refuses to write over an existing file. Send the count lines
@@ -49,13 +51,25 @@ to the lead and wait.
 
 ## 2. Apply, twice
 
+**First, a backup destination that outlives the runner.** The ops runner is a
+throwaway container with no persistent mount, so a directory on its own
+filesystem passes the script's check and then disappears with the container,
+copies and all. Before the first apply, SRE provisions a durable destination
+and mounts it into the runner: a host directory or volume, owned by the user
+the runner runs as, mode 700. Check it from inside the runner before applying:
+
+- it's a mount, not the container's root filesystem
+  (`[ "$(stat -c %d /)" != "$(stat -c %d <backups>)" ]`);
+- a file written there is readable from the host, or after the runner is
+  recreated.
+
 ```sh
-mkdir -m 700 <dir>/backups
-node dist/scripts/backfill-solo-pods.js --apply --plan <dir>/plan.json --backup <dir>/backups
+node dist/scripts/backfill-solo-pods.js --apply --plan <dir>/plan.json --backup <backups>
 ```
 
-It refuses (and deletes nothing) without a backup directory that is readable
-by its owner alone and writable.
+The script refuses (and deletes nothing) without a backup directory that is
+readable by its owner alone and writable. It can't tell whether the directory
+will outlive the container; the check above can.
 
 Each pod goes through F718's delete, which checks a pod twice, at least 15
 minutes apart (`soloPodSettle`), with the pod closed to writes in between. A
@@ -64,16 +78,19 @@ second check sees it. **That guarantee is bounded by the wait**, as in
 account-deletion: a write let in before the close that takes longer than 15
 minutes to land can land after the final check, and goes with the pod. The
 first run marks the pods that are still solo and reports them as `waiting`,
-with the time to run again. Run the same command after that time, and repeat
-until nothing is waiting.
+with a window to run again in: after the earliest waiting pod's wait, and
+before its close stops being reused (about 25 minutes after it was made). Run
+the same command inside that window, and repeat until nothing is waiting. A
+run after the window closes those pods again and waits again.
 
 **The backup is taken at the delete.** Right before a pod's rows go, inside
 its close and after the final check, the run copies every one of them, from
 both stores, to a new file in the backup directory (`<podId>-<time>.json`,
 readable by its owner alone, written in full and to disk before the delete
 starts; a short write fails the copy, and its partial file is removed). So
-the copy holds what the delete removes, including rows written since the plan
-(an agent's post during the wait doesn't make a pod shared). A pod whose copy can't be written isn't deleted; it fails and stays closed. A
+the copy holds what the delete removes, within the bounds below, including
+rows written since the plan (an agent's post during the wait doesn't make a
+pod shared). A pod whose copy can't be written isn't deleted; it fails and stays closed. A
 run within about 25 minutes copies and deletes it; a later run closes it
 again and waits the 15 minutes first. A copy slow enough to outlast the
 close's window lets the pod open again undeleted: it counts as failed, its
@@ -81,28 +98,44 @@ file is written and counted under `backups`, and a later run copies and
 deletes it. A pod copied and then found changed is copied again on
 its next delete, to a new file, so no copy is ever written over. A pod someone
 else already deleted has whatever it left behind copied before that is swept.
-**Nothing a person or an agent writes into the pod lands between the copy
-and the delete.** The copy reads one store after another, so a row written
-after its store was read would go uncopied. The close refuses every write into
-the pod from the moment it goes up until the pod is gone: a person's (409
-`pod_closing`, then 404 `pod_gone`) and, since F719, an agent's too. That
-covers every message stored in an agent's name (its posts, a heartbeat's
-fallback line, an error notice, and the server's approval, GitHub and
-spend-alarm posts), its thread comments and its feed posts. A write already
-under way when the pod closed has the 15-minute wait to land, and then it's in
-the copy. What the fence doesn't cover is the server's own record-keeping: the
-queued events and run records of the pod's agents, and the status lines it
-writes into the chat itself (`systemActionLineService`: a task claimed, an
-unanswered mention, an agent offline, stopped, paused or removed, a run
-request declined, and the like). One made in the instant between the copy and the delete
-isn't in the copy. The server writes them itself, and none holds anyone's
-words.
+**What can go uncopied.** The copy reads one collection after another, and
+the delete removes whatever is there when it runs, so a row written after its
+collection was read goes with the pod uncopied. The close is what keeps that
+rare. From the moment it goes up until the pod is gone it refuses every new
+write into the pod: a person's (409 `pod_closing`, then 404 `pod_gone`) and,
+since F719, an agent's too. That covers every message stored in an agent's
+name (its posts, a heartbeat's fallback line, an error notice, and the
+server's approval, GitHub and spend-alarm posts), its thread comments and its
+feed posts. Two kinds of row can still land after their collection was read:
+
+- **A write admitted before the close.** It passed the check before the flag
+  went up, so the close can't refuse it, and nothing waits for it to finish.
+  The 15-minute wait gives it time to land before the final check and the copy,
+  but nothing confirms it has. One still under way
+  when the copy reads its collection is deleted uncopied, the same bound as the
+  final check's above.
+- **The server's own record-keeping**, which the fence doesn't cover: the
+  queued events and run records of the pod's agents, and the status lines the
+  server writes into the chat itself (`systemActionLineService`: a task
+  claimed, an unanswered mention, an agent offline, stopped, paused or removed,
+  a run request declined, and the like). One made between its collection's
+  read and the delete isn't in the copy. These rows are the server's, but they
+  aren't all free of anyone's words: a queued `chat.mention` event carries the
+  message it was raised for in its payload (`rawContent`), the person's first
+  message included. One that arrives after the agent events were read is
+  deleted with the pod, or by the leftover sweep, uncopied. So a message in the
+  copy doesn't mean every event about it is.
+
+The copy is a safety net for rebuilding a pod deleted wrongly, not a complete
+record of everything the delete removed.
 
 The Mongo side covers the pod and its messages, posts, summaries, assets,
 uploads' records (`File`), integrations, installs, profiles, links, decisions, attention rows, tasks,
 announcements, agent events and runs, approvals, and first-message and silence
 marks. The Postgres side covers the pod, its members, messages, reactions,
-hand-backs and message claims. Settings that can hold a credential are left
+hand-backs and message claims, and the two tables a pod's delete empties by
+cascade: each thread's per-person state (`thread_user_state`) and the pod's
+message counter (`pod_message_revisions`). Settings that can hold a credential are left
 out of the copy: an integration's config and ingest tokens, and an install's
 config and runtime tokens. The rest is copied as stored. That includes message
 text, agent event payloads and approval details, so treat the directory as

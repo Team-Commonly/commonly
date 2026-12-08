@@ -91,6 +91,16 @@ export const soloPodSettle = { ms: 15 * 60 * 1000 };
 const CLOSE_MARGIN_MS = 5 * 60 * 1000;
 
 /**
+ * When a close made at `at` can be finished: once its wait is over, and
+ * before a later check stops reusing it (that check closes the pod again and
+ * waits again), with time to spare before the fence lets the flag go.
+ */
+export const soloCloseWindow = (at: Date): { from: Date; until: Date } => ({
+  from: new Date(at.getTime() + soloPodSettle.ms),
+  until: new Date(at.getTime() + POD_CLOSING_TTL_MS / 2 - CLOSE_MARGIN_MS),
+});
+
+/**
  * 'solo', 'shared' or 'unclear', and for the last two the kind of record that
  * decided it ('members', 'messages', 'tasks', …). Only 'solo' is deleted.
  */
@@ -354,7 +364,7 @@ export const deleteSoloPod = async (
     // This person's close, at this version, still up and young enough to finish in time.
     const closedForThis = markedAt && closingToken && mark?.closing instanceof Date
       && String(mark.personId) === String(personId) && (mark.version ?? null) === version
-      && Date.now() - markedAt.getTime() < POD_CLOSING_TTL_MS / 2 - CLOSE_MARGIN_MS;
+      && Date.now() < soloCloseWindow(markedAt).until.getTime();
     let since = closedForThis ? markedAt : null;
     let token = closedForThis ? closingToken : null;
     if (!since || !token) {

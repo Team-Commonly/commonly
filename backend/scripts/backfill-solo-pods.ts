@@ -12,7 +12,9 @@
  *     is deleted by F718's delete, which checks it twice, at least
  *     soloPodSettle (15 minutes) apart: the first --apply marks the pods still
  *     solo, and the same --apply run again after the wait deletes the ones
- *     that still are. Run it until nothing is waiting. Right before a pod's
+ *     that still are. Each run that leaves pods waiting prints when to run
+ *     again: after the earliest one's wait and before its close stops being
+ *     reused. Run it until nothing is waiting. Right before a pod's
  *     rows go, inside its close, every one of them is copied to a new 0600
  *     file in the backup directory; a pod whose copy fails isn't deleted.
  *
@@ -29,7 +31,9 @@
 /* eslint-disable no-console */
 import fs from 'fs';
 import mongoose from 'mongoose';
-import { soloVerdict, deleteSoloPod, soloPodSettle } from '../services/soloPodService';
+import {
+  soloVerdict, deleteSoloPod, soloCloseWindow,
+} from '../services/soloPodService';
 import {
   memoryVerdict, identitiesWithMemoryInstalledBy, type MemoryVerdict, type PodCheck,
 } from '../services/agentMemoryRetention';
@@ -185,12 +189,12 @@ export const planBackfill = async (now: Date = new Date()): Promise<BackfillPlan
   for (const { podId, personId } of plan.planned) {
     // In a solo pod every maker is an agent or the person, so an asset made by
     // anyone but the person, or marked agent-made, is an agent's. Changed means
-    // saved more than a second after it was made.
+    // saved after it was made, however soon: a new asset's two times are equal.
     // eslint-disable-next-line no-await-in-loop
     const changed = await PodAsset.exists({
       podId: new mongoose.Types.ObjectId(podId),
       $or: [{ createdByType: 'agent' }, { createdBy: { $nin: [null, new mongoose.Types.ObjectId(personId)] } }],
-      $expr: { $gt: ['$updatedAt', { $add: ['$createdAt', 1000] }] },
+      $expr: { $gt: ['$updatedAt', '$createdAt'] },
     });
     if (changed) plan.pods.soloWithChangedAgentAssets += 1;
   }
@@ -257,6 +261,14 @@ const PG_EXPORTS: { table: string; sql: string }[] = [
   },
   { table: 'hand_backs', sql: 'SELECT * FROM hand_backs WHERE pod_id = $1' },
   { table: 'message_claims', sql: 'SELECT * FROM message_claims WHERE pod_id = $1' },
+  // Both go by FK cascade, not by any delete this script runs: a thread's
+  // per-person state with its root message, and the pod's message counter
+  // with the pod row.
+  {
+    table: 'thread_user_state',
+    sql: 'SELECT t.* FROM thread_user_state t JOIN messages m ON m.id = t.thread_root_id WHERE m.pod_id = $1',
+  },
+  { table: 'pod_message_revisions', sql: 'SELECT * FROM pod_message_revisions WHERE pod_id = $1' },
 ];
 
 const modelOf = (name: string) => {
@@ -388,6 +400,7 @@ export const applyPlan = async (plan: BackfillPlan, backupDir: string): Promise<
   const report: ApplyReport = {
     planned: plan.planned.length, deleted: 0, kept: 0, waiting: 0, alreadyGone: 0, failed: 0, backups: 0,
   };
+  const waitingPods: string[] = [];
   for (const { podId, personId } of plan.planned) {
     try {
       // eslint-disable-next-line no-await-in-loop
@@ -401,11 +414,25 @@ export const applyPlan = async (plan: BackfillPlan, backupDir: string): Promise<
       // A pod already gone still has its leftovers swept; it's counted apart.
       const outcome = existed ? result : 'alreadyGone';
       report[outcome] += 1;
+      if (outcome === 'waiting') waitingPods.push(podId);
       console.log(`[backfill-solo-pods] ${podId} ${OUTCOME_LINE[outcome]}`);
     } catch (error) {
       report.failed += 1;
       console.log(`[backfill-solo-pods] ${podId} failed: ${(error as Error).message}`);
     }
+  }
+  if (waitingPods.length) {
+    // When to run again, from the earliest close still waiting, not the end of
+    // this pass: a long pass could otherwise name a time after that close
+    // stops being reused, and its pod would close and wait all over again.
+    // Pods closed later in the pass may still wait then; the run after takes them.
+    const closes = await Pod.find({ _id: { $in: waitingPods } }).select('soloCheck.at').lean() as
+      { soloCheck?: { at?: unknown } }[];
+    const times = closes.map((pod) => pod.soloCheck?.at).filter((at): at is Date => at instanceof Date)
+      .map((at) => at.getTime());
+    const window = soloCloseWindow(new Date(times.length ? Math.min(...times) : Date.now()));
+    console.log(`[backfill-solo-pods] ${report.waiting} pod(s) waiting: run the same --apply again after `
+      + `${window.from.toISOString()} and before ${window.until.toISOString()}`);
   }
   return report;
 };
@@ -426,10 +453,6 @@ export const runBackfill = async (options: RunOptions): Promise<BackfillPlan | A
     const report = await applyPlan(plan, backupDir as string);
     console.log(`[backfill-solo-pods] ${JSON.stringify(report)}`);
     if (report.failed) throw new Error(`${report.failed} pod(s) failed; re-run the same plan to retry them`);
-    if (report.waiting) {
-      const after = new Date(Date.now() + soloPodSettle.ms).toISOString();
-      console.log(`[backfill-solo-pods] ${report.waiting} pod(s) waiting: run the same --apply again after ${after}`);
-    }
     return report;
   }
   const plan = await planBackfill();

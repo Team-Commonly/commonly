@@ -234,8 +234,12 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   below), and freezes the solo set. An apply deletes the set, and copies each
   pod's rows, without credentials, to an owner-only backup directory right
   before they go (`deleteSoloPod`'s `beforeDelete`, inside the close, after
-  the final scan), so the copy holds what the delete removes. Every step
-  needs Postgres. Steps and gates are in the
+  the final scan). The copy doesn't hold everything the delete removes. It has
+  each upload's `File` record but not the bytes in the object store, which the
+  pod's delete removes (F726). A row that lands after its collection was read
+  goes uncopied: a write admitted before the close that is still under way, or
+  the server's own record-keeping, which the close doesn't fence. Every step
+  needs Postgres. The full scope, steps and gates are in the
   [runbook](../runbooks/solo-pod-backfill.md).
 - **The installer ledger (F722).** Agent memory (ADR-003) is one record per
   identity, so it can't go with a person unless we can tell that the agent only
@@ -251,8 +255,13 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   install. A DM pod is made before its agents' rows, so there the open answers
   `503 dm_provisioning_incomplete` instead of returning a DM the agent can't
   post in, and the next open of that agent-room or agent-dm writes any row
-  that's missing (`DMService.ensureRoomRow`, `writeAgentDmRows`); an open with
-  every row in place only reads. `agentInstallerLedger.test.js` fails on a new production write that
+  that's missing (`DMService.ensureRoomRow`, `writeAgentDmRows`). That write
+  only inserts (`AgentInstallation.insertIfMissing`), paused in the same write
+  when the agent is, so a row another open wrote in the meantime, and its owner
+  may have paused, stays as it is. When every row is in place the check skips
+  this provisioning, though the open itself can still write: it clears a
+  closed room's `closedAt` on reopen, and brings back a hosted room row that
+  ended when its owner is live (`restoreHostedRoomRow`). `agentInstallerLedger.test.js` fails on a new production write that
   creates or brings back an install row without a ledger call before it. Names
   and instances are stored lowercased. An install made by a replica still on
   the old image during the deploy that adds the ledger has no ledger row; its
@@ -377,8 +386,11 @@ row, a note, a claim, a change, a completion, an outside assignee), an
 agent's hand-back plan and hand-back, and, since F719, every message stored
 in an agent's name (its posts, a heartbeat's fallback line, an error notice,
 and the server's approval, GitHub and spend-alarm posts), its thread comments
-and its feed posts (the CAP routes answer 409 `pod_closing`, then 404
-`pod_gone`). Each one refuses before it writes, so a
+and its feed posts. While the pod closes, the CAP routes answer all three with
+409 `pod_closing`. Once it's gone, a message or feed post into it answers 404
+`pod_gone`, but a comment answers 404 `Thread not found` with no code: its
+thread went with the pod, and the route looks the thread up first. Each one
+refuses before it writes, so a
 refused write leaves nothing to undo. A change of outside assignee is let in
 once, before the first of its two writes, so a pod that closes between them
 still gets the claim release. While a pod is closed, its agents' writes

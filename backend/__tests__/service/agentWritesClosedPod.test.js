@@ -21,6 +21,18 @@ const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentMessageService = require('../../services/agentMessageService');
 
 jest.mock('../../config/socket', () => ({ getIO: () => ({ to: () => ({ emit: jest.fn() }) }) }));
+// The /bot/* routes take a person's API token for a bot user; here the test
+// names the bot user. The runtime routes use their own token auth.
+// The rest of the module (agentRuntimeAuth uses touchLastActive) stays real.
+jest.mock('../../middleware/auth', () => {
+  const actual = jest.requireActual('../../middleware/auth');
+  const fake = (req, _res, next) => {
+    req.userId = req.get('x-test-bot-user');
+    req.user = { id: req.userId };
+    next();
+  };
+  return Object.assign(fake, actual, { default: fake });
+});
 
 const app = express();
 app.use(express.json());
@@ -112,6 +124,43 @@ describe('an agent writing into a pod that is being deleted (F719)', () => {
     expect(await messagesIn(seat.pod)).toBe(0);
     expect((await Post.findById(seat.thread._id).lean()).comments).toHaveLength(0);
     expect(await Post.countDocuments({ podId: seat.pod._id })).toBe(1);
+  });
+
+  test('the bot-user routes refuse the same chat post and comment while the pod closes, and a pod that\'s gone answers pod_gone', async () => {
+    const seat = await seatInPod();
+    const asBot = (req) => req.set('x-test-bot-user', String(seat.bot._id));
+    await close(seat.pod);
+
+    const message = await asBot(request(app).post(`/api/agents/runtime/bot/pods/${seat.pod._id}/messages`))
+      .send({ content: 'written while the pod closes', continueAnyway: true });
+    const comment = await asBot(request(app).post(`/api/agents/runtime/bot/threads/${seat.thread._id}/comments`))
+      .send({ content: 'a comment while the pod closes' });
+
+    for (const res of [message, comment]) {
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ code: 'pod_closing' });
+    }
+    expect(await messagesIn(seat.pod)).toBe(0);
+    expect((await Post.findById(seat.thread._id).lean()).comments).toHaveLength(0);
+
+    // Gone: the pod row is deleted while the install row is still there.
+    await Pod.deleteOne({ _id: seat.pod._id });
+    const late = await asBot(request(app).post(`/api/agents/runtime/bot/pods/${seat.pod._id}/messages`))
+      .send({ content: 'written after the pod went', continueAnyway: true });
+    const lateRuntime = await as(seat)(request(app).post(`/api/agents/runtime/pods/${seat.pod._id}/messages`))
+      .send({ content: 'written after the pod went', continueAnyway: true });
+    const latePost = await as(seat)(request(app).post('/api/agents/runtime/posts'))
+      .send({ content: 'a post after the pod went', podId: String(seat.pod._id) });
+    for (const res of [late, lateRuntime, latePost]) {
+      expect(res.status).toBe(404);
+      expect(res.body).toMatchObject({ code: 'pod_gone' });
+    }
+    // A comment's thread goes with the pod, and the route looks the thread up first.
+    await Post.deleteOne({ _id: seat.thread._id });
+    const lateComment = await as(seat)(request(app).post(`/api/agents/runtime/threads/${seat.thread._id}/comments`))
+      .send({ content: 'a comment after the pod went' });
+    expect(lateComment.status).toBe(404);
+    expect(lateComment.body).toEqual({ message: 'Thread not found' });
   });
 
   test('a heartbeat that would post its fallback line, and a service posting straight through, are refused too', async () => {

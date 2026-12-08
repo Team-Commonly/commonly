@@ -47,12 +47,20 @@ const namesOf = (agentName: string): string[] => {
   return [...new Set([agentName, ...(names || [])].map((name) => String(name).toLowerCase()))];
 };
 
-const instanceFilter = (instanceId: string) => (instanceId === 'default'
+// An instance id can come stored mixed-case (it predates the normalized
+// intake), and the reads below are case-blind, but the legacy rows with no
+// instance id at all belong to the default instance whatever its spelling.
+const isDefaultInstance = (instanceId: unknown): boolean => {
+  const id = String(instanceId ?? '').trim().toLowerCase();
+  return !id || id === 'default';
+};
+
+const instanceFilter = (instanceId: string) => (isDefaultInstance(instanceId)
   ? { $or: [{ instanceId: 'default' }, { instanceId: null }] }
   : { instanceId });
 
 // A default-instance bot can carry no instanceId at all.
-const botInstanceFilter = (instanceId: string) => (instanceId === 'default'
+const botInstanceFilter = (instanceId: string) => (isDefaultInstance(instanceId)
   ? { $or: [{ 'botMetadata.instanceId': 'default' }, { 'botMetadata.instanceId': null }] }
   : { 'botMetadata.instanceId': instanceId });
 

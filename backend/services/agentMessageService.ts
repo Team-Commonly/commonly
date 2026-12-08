@@ -1699,8 +1699,11 @@ class AgentMessageService {
       const PodModel = require('../models/Pod');
       const podDoc = await PodModel.findById(podId).select('_id type').lean() as { _id?: unknown; type?: string } | null;
       if (!podDoc) {
-        const err: Error & { code?: string; statusCode?: number } = new Error('Pod not found');
-        err.code = 'pod_not_found';
+        // The same answer the write fence gives once a pod is gone (F719), so
+        // a pod deleted under the post reads the same from every route and
+        // from every caller that maps a thrown 4xx.
+        const err: Error & { code?: string; statusCode?: number } = new Error('This pod no longer exists.');
+        err.code = 'pod_gone';
         err.statusCode = 404;
         throw err;
       }
@@ -2111,19 +2114,28 @@ class AgentMessageService {
     });
 
     if (postSourceNotice) {
-      await AgentMessageService._postToTarget({
-        agentName,
-        instanceId,
-        podId,
-        content: '[Encountered an issue - details sent to debug DM]',
-        messageType: 'system',
-        metadata,
-        agentUser,
-        displayName,
-        skipDeliveryUpdate: true,
-        skipSummaryPersistence: true,
-        noOutboundRelay,
-      });
+      try {
+        await AgentMessageService._postToTarget({
+          agentName,
+          instanceId,
+          podId,
+          content: '[Encountered an issue - details sent to debug DM]',
+          messageType: 'system',
+          metadata,
+          agentUser,
+          displayName,
+          skipDeliveryUpdate: true,
+          skipSummaryPersistence: true,
+          noOutboundRelay,
+        });
+      } catch (noticeError) {
+        // F719: the source pod started closing after the DM was delivered. The
+        // notice is for that pod's readers, and it's about to go, so the DM
+        // stands as delivered. Any other failure still fails the routing.
+        // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+        const { PodClosedError } = require('./podWriteFence');
+        if (!(noticeError instanceof PodClosedError)) throw noticeError;
+      }
     }
 
     return { routedToDM: true, dmPodId: dmPod._id };

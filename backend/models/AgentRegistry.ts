@@ -270,6 +270,7 @@ interface IAgentInstallationRegistryModel extends Model<IAgentInstallationRegist
   rowInPod(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<IAgentInstallationRegistry | null>;
   install(agentName: string, podId: Types.ObjectId, options: { version: string; config?: Map<string, unknown>; scopes?: string[]; githubIssueWrite?: boolean; installedBy: Types.ObjectId; instanceId?: string; displayName?: string; stampInstaller?: boolean; keepStoredConfig?: string[] }): Promise<IAgentInstallationRegistry>;
   upsert(agentName: string, podId: Types.ObjectId, options: { version: string; config?: Map<string, unknown>; scopes?: string[]; githubIssueWrite?: boolean; installedBy: Types.ObjectId; instanceId?: string; displayName?: string }): Promise<IAgentInstallationRegistry>;
+  insertIfMissing(agentName: string, podId: Types.ObjectId, options: { version: string; config?: Map<string, unknown>; scopes?: string[]; installedBy: Types.ObjectId; instanceId?: string; displayName?: string; status?: 'active' | 'paused' }): Promise<boolean>;
   uninstall(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<mongoose.UpdateWriteOpResult>;
   reviveDmRows(agentName: string, instanceId: string, config?: unknown): Promise<void>;
 }
@@ -606,6 +607,64 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
   });
   await reviveDmRows(this, agentName, instanceId, config);
   return created;
+};
+
+/**
+ * F722: writes the row only when none is there, in one write that carries its
+ * status, and never changes a row that is: its status, config and installer
+ * stay as they are. For a repair that runs because a read found no row, when
+ * another writer may have made the row since and its owner paused it. The
+ * caller reads the row first (rowInPod, which also finds a legacy spelling);
+ * this write is on the exact key. True when this call inserted the row.
+ */
+AgentInstallationSchema.statics.insertIfMissing = async function (agentName: string, podId: Types.ObjectId, options: {
+  version: string;
+  config?: Map<string, unknown>;
+  scopes?: string[];
+  installedBy: Types.ObjectId;
+  instanceId?: string;
+  displayName?: string;
+  status?: 'active' | 'paused';
+}): Promise<boolean> {
+  const {
+    version, scopes, installedBy, instanceId = 'default', displayName, status = 'active',
+  } = options;
+  const config = withoutSchedule(options.config);
+  // The installer ledger first, so no install lands that it missed.
+  await recordInstaller(agentName, instanceId, installedBy);
+  const name = agentName.toLowerCase();
+  const now = new Date();
+  try {
+    const result: any = await this.findOneAndUpdate(
+      { agentName: name, podId, instanceId },
+      {
+        $setOnInsert: {
+          agentName: name,
+          podId,
+          instanceId,
+          displayName,
+          version,
+          config,
+          scopes,
+          installedBy,
+          status,
+          // What the save hook stamps on a new row, which this write skips.
+          ...(declaredRuntimeIdentity(config) ? { runtimeIdentityAt: now } : {}),
+          createdAt: now,
+          updatedAt: now,
+        },
+      },
+      // No timestamps: they would $set updatedAt on a row that is already here.
+      {
+        upsert: true, new: true, setDefaultsOnInsert: true, rawResult: true, timestamps: false,
+      },
+    );
+    return !result?.lastErrorObject?.updatedExisting;
+  } catch (error) {
+    // Another writer's insert won the unique key: its row stands.
+    if ((error as { code?: number })?.code === 11000) return false;
+    throw error;
+  }
 };
 
 /**

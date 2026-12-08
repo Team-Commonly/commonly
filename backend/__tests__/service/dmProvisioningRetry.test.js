@@ -11,7 +11,12 @@ jest.mock('../../repositories/agentInstallerRepository', () => ({
   recordInstaller: (...args) => mockRecordInstaller(...args),
 }));
 
+jest.mock('../../config/socket', () => ({ getIO: () => ({ to: () => ({ emit: jest.fn() }) }) }));
+
+const request = require('supertest');
+const express = require('express');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
+const { hash } = require('../../utils/secret');
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const { AgentInstallation } = require('../../models/AgentRegistry');
@@ -90,7 +95,7 @@ describe('a DM whose agent row failed on the ledger is finished by the next open
       await expect(open(agent, person)).rejects.toMatchObject(INCOMPLETE);
       const room = await roomOf(agent, person);
       // The other open writes the row while this one is between its read and
-      // its install, so this install finds an active row and fails.
+      // its write, so this one's insert finds it and leaves it.
       mockRecordInstaller.mockImplementationOnce(async () => {
         await AgentInstallation.collection.insertOne({
           agentName: NAME, instanceId: 'default', podId: room._id, installedBy: person._id, version: '1.0.0',
@@ -102,6 +107,50 @@ describe('a DM whose agent row failed on the ledger is finished by the next open
 
       expect(String(reopened._id)).toBe(String(room._id));
       expect(await AgentInstallation.countDocuments({ agentName: NAME, podId: room._id })).toBe(1);
+    });
+
+    test('a row another open writes and its owner pauses after this open read none stays paused, config and all', async () => {
+      const person = await user();
+      const agent = await bot(NAME);
+      await installedElsewhere(NAME, person);
+      ledgerDown();
+      await expect(open(agent, person)).rejects.toMatchObject(INCOMPLETE);
+      const room = await roomOf(agent, person);
+      // Between this open's missing-row read and its write: the other open
+      // writes the row, and the owner pauses it.
+      mockRecordInstaller.mockImplementationOnce(async () => {
+        await AgentInstallation.collection.insertOne({
+          agentName: NAME, instanceId: 'default', podId: room._id, installedBy: person._id, version: '1.0.0',
+          status: 'paused', config: { runtime: { runtimeType: 'webhook' }, ownerSetting: 'kept' }, createdAt: new Date(),
+        });
+      });
+
+      const reopened = await open(agent, person);
+
+      expect(String(reopened._id)).toBe(String(room._id));
+      const rows = await AgentInstallation.find({ agentName: NAME, podId: room._id }).lean();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ status: 'paused', config: { ownerSetting: 'kept' } });
+    });
+
+    test('a paused agent\'s missing row is written paused in the one write, with no pause step to fail', async () => {
+      const person = await user();
+      const agent = await bot(NAME);
+      // The agent's only other row is paused, so the identity is paused.
+      const home = await Pod.create({ name: 'Home', type: 'chat', createdBy: person._id, members: [person._id] });
+      await AgentInstallation.collection.insertOne({
+        agentName: NAME, instanceId: 'default', podId: home._id, installedBy: person._id, version: '1.0.0',
+        status: 'paused', config: { runtime: { runtimeType: 'webhook' } }, createdAt: new Date(),
+      });
+      ledgerDown();
+      await expect(open(agent, person)).rejects.toMatchObject(INCOMPLETE);
+      const room = await roomOf(agent, person);
+      // A separate pause write would fail here and leave the row active.
+      jest.spyOn(AgentInstallation, 'updateOne').mockRejectedValue(new Error('mongo is down'));
+
+      await open(agent, person);
+
+      expect(await AgentInstallation.rowInPod(NAME, room._id, 'default')).toMatchObject({ status: 'paused' });
     });
 
     test('an open with the row in place writes nothing', async () => {
@@ -146,6 +195,27 @@ describe('a DM whose agent row failed on the ledger is finished by the next open
       mockRecordInstaller.mockClear();
       await open(a, b);
       expect(mockRecordInstaller).not.toHaveBeenCalled();
+    });
+
+    test('a member row another open writes and its owner pauses after this open read none stays as it is', async () => {
+      const a = await bot('retry-dm-a');
+      const b = await bot('retry-dm-b');
+      ledgerDown();
+      await expect(open(a, b)).rejects.toMatchObject(INCOMPLETE);
+      const room = await Pod.findOne({ type: 'agent-dm' });
+      mockRecordInstaller.mockImplementationOnce(async () => {
+        await AgentInstallation.collection.insertOne({
+          agentName: 'retry-dm-a', instanceId: 'default', podId: room._id, installedBy: b._id, version: '1.0.0',
+          status: 'paused', config: { ownerSetting: 'kept' }, createdAt: new Date(),
+        });
+      });
+
+      await open(a, b);
+
+      const rows = await AgentInstallation.find({ agentName: 'retry-dm-a', podId: room._id }).lean();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ status: 'paused', config: { ownerSetting: 'kept' } });
+      expect(String(rows[0].installedBy)).toBe(String(b._id));
     });
 
     // The three ways an open returns a room it didn't create: claiming a room
@@ -220,16 +290,93 @@ describe('a DM whose agent row failed on the ledger is finished by the next open
     test('a lost race whose rows still can\'t be written says the room isn\'t ready', async () => {
       const a = await bot('retry-dm-a');
       const b = await bot('retry-dm-b');
+      let winnerId;
       jest.spyOn(Pod, 'findOneAndUpdate').mockImplementationOnce(async () => {
-        await Pod.collection.insertOne({
+        const inserted = await Pod.collection.insertOne({
           name: 'a ↔ b', type: 'agent-dm', joinPolicy: 'invite-only', createdBy: a._id, members: [a._id, b._id],
           agentDmPairKey: DMService.agentDmPairKey(String(a._id), String(b._id)), createdAt: new Date(),
         });
+        winnerId = inserted.insertedId;
         throw Object.assign(new Error('E11000 duplicate key'), { code: 11000 });
       });
       ledgerDown();
 
       await expect(open(a, b)).rejects.toMatchObject(INCOMPLETE);
+
+      // The winner's room stands, the only one, with the row that was written
+      // and without the one that failed; the next open writes that.
+      const rooms = await Pod.find({ type: 'agent-dm' }).lean();
+      expect(rooms.map((room) => String(room._id))).toEqual([String(winnerId)]);
+      expect(await rowsIn(rooms[0])).toEqual([false, true]);
+    });
+  });
+
+  // Both routes that open a DM for an agent turn the error into 503
+  // dm_provisioning_incomplete; the retry through the same route gets the
+  // same room. Through the real routes, so reverting either mapping fails here.
+  describe('through the routes an agent opens a DM with', () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/agents/runtime', require('../../routes/agentsRuntime'));
+    let tokens = 0;
+
+    /** An agent in `pod` with a runtime token, installed with a runtime that answers. */
+    const agentIn = async (agentName, pod, owner) => {
+      // Named as the routes derive an agent's username from its name.
+      const agent = await user({
+        username: agentName, isBot: true, botType: 'agent',
+        botMetadata: { agentName, instanceId: 'default', displayName: agentName },
+      });
+      await AgentInstallation.collection.insertOne({
+        agentName, instanceId: 'default', podId: pod._id, installedBy: owner._id, version: '1.0.0',
+        status: 'active', config: { runtime: { runtimeType: 'webhook' } }, createdAt: new Date(),
+      });
+      tokens += 1;
+      const token = `cm_agent_test${String(tokens).padStart(4, '0')}${'x'.repeat(28)}`;
+      agent.agentRuntimeTokens.push({ tokenHash: hash(token), label: 'test', createdAt: new Date() });
+      await agent.save();
+      return { agent, token };
+    };
+    /** Two agents sharing a pod, as the co-member rule asks. */
+    const twoAgents = async (nameA, nameB) => {
+      const owner = await user();
+      const shared = await Pod.create({ name: 'Shared', type: 'chat', createdBy: owner._id, members: [owner._id] });
+      const a = await agentIn(nameA, shared, owner);
+      const b = await agentIn(nameB, shared, owner);
+      await Pod.updateOne({ _id: shared._id }, { $push: { members: { $each: [a.agent._id, b.agent._id] } } });
+      return { a, b };
+    };
+    const post = (path, token, body) => request(app).post(`/api/agents/runtime${path}`)
+      .set('Authorization', `Bearer ${token}`).send(body);
+
+    test('POST /agent-dm', async () => {
+      const { a } = await twoAgents('http-dm-a', 'http-dm-b');
+      ledgerDown();
+
+      const first = await post('/agent-dm', a.token, { target: { agentName: 'http-dm-b' } });
+      expect(first.status).toBe(503);
+      expect(first.body).toMatchObject({ code: 'dm_provisioning_incomplete' });
+      const room = await Pod.findOne({ type: 'agent-dm' });
+
+      const retry = await post('/agent-dm', a.token, { target: { agentName: 'http-dm-b' } });
+      expect(retry.status).toBe(200);
+      expect(String(retry.body.room._id)).toBe(String(room._id));
+      expect(await AgentInstallation.rowInPod('http-dm-a', room._id, 'default')).not.toBeNull();
+    });
+
+    test('POST /room, an agent opening a room with another agent', async () => {
+      const { a } = await twoAgents('http-room-a', 'http-room-b');
+      ledgerDown();
+
+      const first = await post('/room', a.token, { agentName: 'http-room-b' });
+      expect(first.status).toBe(503);
+      expect(first.body).toMatchObject({ code: 'dm_provisioning_incomplete' });
+      const room = await Pod.findOne({ type: 'agent-room' });
+
+      const retry = await post('/room', a.token, { agentName: 'http-room-b' });
+      expect(retry.status).toBe(200);
+      expect(String(retry.body.room._id)).toBe(String(room._id));
+      expect(await AgentInstallation.rowInPod('http-room-b', room._id, 'default')).not.toBeNull();
     });
   });
 });

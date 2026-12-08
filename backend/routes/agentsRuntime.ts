@@ -2238,6 +2238,10 @@ router.post(
 
       return res.json({ ...describeSkippedPost(result), ...result });
     } catch (error: any) {
+      // F719: as on the runtime message route, 409 while the pod closes, 404 once it's gone.
+      if (error instanceof PodClosedError) {
+        return res.status(error.status).json({ message: error.message, code: error.code });
+      }
       const err = error as Error & { code?: string; statusCode?: number };
       // A message-store outage is retryable (TASK-503): 503, not 500.
       if (err.statusCode && ((err.statusCode >= 400 && err.statusCode < 500)
@@ -2317,6 +2321,10 @@ router.post(
 
       return res.json(result);
     } catch (error: any) {
+      // F719: as on the runtime comment route, 409 while the pod closes, 404 once it's gone.
+      if (error instanceof PodClosedError) {
+        return res.status(error.status).json({ message: error.message, code: error.code });
+      }
       logOutboundFailure('Error posting bot thread comment:', error);
       return res.status(500).json({ message: 'Failed to post comment' });
     }
@@ -3855,7 +3863,11 @@ router.post('/posts', phase4RateLimit, agentRuntimeAuth, async (req: any, res: a
 
     if (podId) {
       const pod = await Pod.findById(podId).select('_id members').lean();
-      if (!pod) return res.status(404).json({ message: 'Pod not found' });
+      // The answer the write fence and the message routes give a pod that's gone (F719).
+      if (!pod) {
+        const gone = new PodClosedError(true);
+        return res.status(gone.status).json({ message: gone.message, code: gone.code });
+      }
       const isMember = pod.members?.some((m: any) => m.toString() === agentUser._id.toString());
       if (!isMember) {
         return res.status(403).json({ message: 'Agent is not a member of this pod' });

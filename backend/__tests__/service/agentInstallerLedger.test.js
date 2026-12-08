@@ -27,7 +27,8 @@ jest.mock('../../config/db-pg', () => ({
 const mockCaller = { value: null };
 jest.mock('../../middleware/auth', () => jest.fn((req, _res, next) => {
   const user = mockCaller.value;
-  req.user = { _id: user._id, id: String(user._id), role: 'admin' };
+  // The shape auth.ts sets: req.user carries `id`, never `_id`.
+  req.user = { id: String(user._id), username: user.username, email: user.email, role: 'admin' };
   req.userId = String(user._id);
   next();
 }));
@@ -196,6 +197,18 @@ describe('the installer ledger (F722)', () => {
       expect(await installers('scout', 'happy')).toEqual([String(ada._id)]);
       expect(await installers('scout', 'HAPPY')).toEqual([String(ada._id)]);
     });
+  });
+
+  test('a Claude Code attach whose ledger write fails adds no member and writes no install row', async () => {
+    const ada = await person({ role: 'admin' });
+    const where = await pod(ada);
+    mockCaller.value = ada;
+    mockFailLedger = true;
+    const res = await request(app).post('/api/registry/admin/agents/claude-code/session-token')
+      .send({ podId: String(where._id), instanceId: 'happy' });
+    expect(res.status).toBe(500);
+    expect((await Pod.findById(where._id).lean()).members.map(String)).toEqual([String(ada._id)]);
+    expect(await AgentInstallation.countDocuments({ podId: where._id })).toBe(0);
   });
 
   test('a ledger write that fails fails the install, and no install row is written', async () => {

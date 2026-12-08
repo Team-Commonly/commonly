@@ -72,8 +72,25 @@ interface AgentDmUpsertResult {
 }
 
 
+/** What an agent's row in its room carries, whichever way it is written. */
+const roomRowFields = (
+  inherited: Record<string, unknown> | null, installedBy: unknown, instanceId: string, label?: string,
+) => ({
+  version: '1.0.0',
+  config: {
+    ...(inherited || {}),
+    heartbeat: { enabled: false },
+    autoJoinSource: AGENT_ROOM_AUTO_JOIN_SOURCE,
+  } as unknown as Map<string, unknown>,
+  scopes: ['context:read', 'summaries:read', 'messages:write'],
+  installedBy: installedBy as Types.ObjectId,
+  instanceId,
+  displayName: label,
+});
+
 /**
- * The installation that lets an agent post in its agent-room. `stampInstaller`
+ * The installation that lets an agent post in its agent-room, brought back
+ * from uninstalled (restoreHostedRoomRow). `stampInstaller`
  * is for a row coming back: it names whoever hosts the agent now, not whoever it
  * named when it ended.
  */
@@ -90,16 +107,7 @@ const writeRoomRow = async ({
   stampInstaller?: boolean;
 }): Promise<void> => {
   await AgentInstallation.install(agentName.toLowerCase(), podId as Types.ObjectId, {
-    version: '1.0.0',
-    config: {
-      ...(inherited || {}),
-      heartbeat: { enabled: false },
-      autoJoinSource: AGENT_ROOM_AUTO_JOIN_SOURCE,
-    } as unknown as Map<string, unknown>,
-    scopes: ['context:read', 'summaries:read', 'messages:write'],
-    installedBy: installedBy as Types.ObjectId,
-    instanceId,
-    displayName: label,
+    ...roomRowFields(inherited, installedBy, instanceId, label),
     stampInstaller,
   });
   if (paused) {
@@ -154,14 +162,12 @@ const writeRoomRowFor = async ({
     console.warn(`[dm-service] retired moltbot runtime for agent-room pod=${podId}; no installation written`);
     return false;
   }
-  await writeRoomRow({
-    agentName,
-    instanceId,
-    podId,
-    inherited: plan.inherited,
-    installedBy: plan.hostedOwner?.ownerId || requestingUserId,
-    label,
-    paused: plan.paused || Boolean(plan.hostedOwner?.paused),
+  // Insert only, paused in the same write when it should be: a row another
+  // open wrote since this one read none, and its owner may have paused, stays
+  // as it is, and no row is ever left active between a write and its pause.
+  await AgentInstallation.insertIfMissing(agentName.toLowerCase(), podId as Types.ObjectId, {
+    ...roomRowFields(plan.inherited, plan.hostedOwner?.ownerId || requestingUserId, instanceId, label),
+    status: plan.paused || plan.hostedOwner?.paused ? 'paused' : 'active',
   });
   return true;
 };
@@ -525,8 +531,10 @@ class DMService {
    * pod was made, such as on a ledger failure) gets it on the next open, the
    * same way create writes it. A row that's there, whatever its status, is
    * left to the rest (restoreHostedRoomRow brings back an ended hosted one).
-   * Reads only, unless the row is missing. Throws DmProvisioningIncompleteError
-   * when the write fails again, so the open says so; the open after retries.
+   * Writes only when the row is missing, and then only inserts, paused in the
+   * same write when the agent is: a row another open wrote meanwhile stays as
+   * it is. Throws DmProvisioningIncompleteError when the write fails again, so
+   * the open says so; the open after retries.
    */
   static async ensureRoomRow(
     room: { _id: unknown; name?: string }, agentName: string, instanceId: string, requestingUserId: unknown,
@@ -540,8 +548,8 @@ class DMService {
         podId: room._id, agentName, instanceId, requestingUserId, label: room.name, plan,
       });
     } catch (installErr) {
-      // Two opens can both find no row; the one that loses the race fails on
-      // the row the other just wrote, and the room is ready after all.
+      // A write that failed for another reason may still find a row another
+      // open wrote; that row is the room's, as written.
       if (await AgentInstallation.rowInPod(agentName.toLowerCase(), room._id as Types.ObjectId, instanceId)) return;
       console.error(
         `[dm-service] AgentInstallation.install failed again for agent-room pod=${room._id}:`,
@@ -876,7 +884,7 @@ class DMService {
         if (onlyMissing && await AgentInstallation.rowInPod(
           member.agentName.toLowerCase(), dmPod._id as Types.ObjectId, member.instanceId || 'default',
         )) continue;
-        await AgentInstallation.upsert(member.agentName.toLowerCase(), dmPod._id as Types.ObjectId, {
+        const fields = {
           version: '1.0.0',
           config: {
             heartbeat: { enabled: false },
@@ -886,7 +894,14 @@ class DMService {
           installedBy: creatorId as unknown as import('mongoose').Types.ObjectId,
           instanceId: member.instanceId || 'default',
           displayName: member.displayName || member.agentName,
-        });
+        };
+        // The repair inserts only: a row another open wrote after this one
+        // read none, then paused by its owner, keeps its status and config.
+        if (onlyMissing) {
+          await AgentInstallation.insertIfMissing(member.agentName.toLowerCase(), dmPod._id as Types.ObjectId, fields);
+        } else {
+          await AgentInstallation.upsert(member.agentName.toLowerCase(), dmPod._id as Types.ObjectId, fields);
+        }
       } catch (installErr) {
         // A concurrent open may have written this row first.
         if (await AgentInstallation.rowInPod(
