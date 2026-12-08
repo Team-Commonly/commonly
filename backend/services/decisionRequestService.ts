@@ -8,7 +8,7 @@ import {
 } from './decisionOwnerRule';
 import { resolveAgentOwnersOrThrow, humanMemberIds, isOwner } from './agentOwnerService';
 import AgentIdentityService from './agentIdentityService';
-import { IDENTITY_COLLATION } from './agentInstallationIdentity';
+import { IDENTITY_COLLATION, OLDEST_FIRST } from './agentInstallationIdentity';
 
 // eslint-disable-next-line global-require
 const DecisionRequest = require('../models/DecisionRequest');
@@ -324,7 +324,7 @@ const workAgentIdentity = async (
     isBot: true,
     'botMetadata.agentName': { $in: names },
     'botMetadata.instanceId': { $in: instance === 'default' ? ['default', null] : [reviewed.instanceId] },
-  }).collation(IDENTITY_COLLATION).select(fields).lean();
+  }).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST).select(fields).lean();
   if (inPod) return inPod;
   const named = await User.findOne({
     username: AgentIdentityService.buildAgentUsername(

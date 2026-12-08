@@ -266,10 +266,26 @@ const slugify = (value = ''): string => value
 // @claude-code-default reaches the one shown as "Claude Code (Default)". Every
 // other equal claim keeps the rule it had before ranks existed: the later
 // install wins.
+// F759: "later" is the newer row. The rows are taken in creation order, not the
+// order a read returned them in, and two rows of one agent whose instance
+// differs only by case ('ReviewSeat', 'reviewseat') are one agent's: the oldest
+// keeps what they share, as AgentInstallation.rowInPod and the owner lookup
+// read them.
 const KEY_STRENGTH = {
   canonical: 6, explicit: 5, bare: 4, instance: 3, identity: 2, loose: 1,
 } as const;
 const RANKED_BY_LABEL: ReadonlySet<number> = new Set([KEY_STRENGTH.identity, KEY_STRENGTH.loose]);
+
+/** Rows in creation order (by id). Rows without an id keep the order they came in. */
+const inCreationOrder = (rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> => {
+  if (!rows.every((row) => row?._id)) return rows;
+  return [...rows].sort((a, b) => {
+    const x = String(a._id);
+    const y = String(b._id);
+    if (x === y) return 0;
+    return x < y ? -1 : 1;
+  });
+};
 
 const buildMentionMap = (
   installations: Array<Record<string, unknown>> = [],
@@ -283,12 +299,13 @@ const buildMentionMap = (
     const held = strength.get(key) ?? 0;
     if (held > rank) return;
     const holder = map.get(key);
+    if (held === rank && holder && sameTarget(holder, target)) return;
     if (held === rank && holder && RANKED_BY_LABEL.has(rank) && compareLabelClaimants(holder, target) <= 0) return;
     map.set(key, target);
     strength.set(key, rank);
   };
 
-  installations.forEach((installation) => {
+  inCreationOrder(installations).forEach((installation) => {
     const agentName = installation.agentName as string;
     const instanceId = (installation.instanceId as string) || 'default';
     const profile = profiles.find(
