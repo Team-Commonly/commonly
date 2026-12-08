@@ -267,10 +267,14 @@ const slugify = (value = ''): string => value
 // other equal claim keeps the rule it had before ranks existed: the later
 // install wins.
 // F759: "later" is the newer row. The rows are taken in creation order, not the
-// order a read returned them in, and two rows of one agent whose instance
-// differs only by case ('ReviewSeat', 'reviewseat') are one agent's: the oldest
-// keeps what they share, as AgentInstallation.rowInPod reads them, and as the
-// owner lookup does when no row matches the exact spelling.
+// order a read returned them in. Two rows of one agent whose instance differs
+// only by case ('ReviewSeat', 'reviewseat') are one agent's, and an event for
+// it must carry the spelling its runtime claims: a token reads its identity
+// lowercased and finds only the row spelled that way (agentRuntimeAuth), and
+// the inbox matches the instance exactly. So when the pod has the lowercase
+// row, every case variant routes to it (deliveredAs). Without one, the oldest
+// keeps what they share at an equal strength, except a label tie, which goes
+// by compareLabelClaimants like any other.
 const KEY_STRENGTH = {
   canonical: 6, explicit: 5, bare: 4, instance: 3, identity: 2, loose: 1,
 } as const;
@@ -299,15 +303,23 @@ const buildMentionMap = (
     const held = strength.get(key) ?? 0;
     if (held > rank) return;
     const holder = map.get(key);
-    if (held === rank && holder && sameTarget(holder, target)) return;
+    if (held === rank && holder && !RANKED_BY_LABEL.has(rank) && sameTarget(holder, target)) return;
     if (held === rank && holder && RANKED_BY_LABEL.has(rank) && compareLabelClaimants(holder, target) <= 0) return;
     map.set(key, target);
     strength.set(key, rank);
   };
 
+  // The spelling an event for this agent carries (see F759 above).
+  const spellings = new Set(installations.map((row) => `${row.agentName}\u0000${(row.instanceId as string) || 'default'}`));
+  const deliveredAs = (agentName: string, instanceId: string): string => {
+    const tokenSpelling = instanceId.trim().toLowerCase();
+    return spellings.has(`${agentName}\u0000${tokenSpelling}`) ? tokenSpelling : instanceId;
+  };
+
   inCreationOrder(installations).forEach((installation) => {
     const agentName = installation.agentName as string;
     const instanceId = (installation.instanceId as string) || 'default';
+    const target: MentionTarget = { agentName, instanceId: deliveredAs(agentName, instanceId) };
     const profile = profiles.find(
       (p) => p.agentName === agentName && p.instanceId === instanceId,
     );
@@ -321,22 +333,22 @@ const buildMentionMap = (
     byAgent.set(agentName, list);
 
     // Always allow explicit instance references
-    claim(`${agentName}-${instanceId}`.toLowerCase(), { agentName, instanceId }, KEY_STRENGTH.explicit);
+    claim(`${agentName}-${instanceId}`.toLowerCase(), target, KEY_STRENGTH.explicit);
     // The canonical username: the agent's own username, which members and
     // message authors carry. When it is the bare agentName (default or
     // same-as-type instance) the single-install rule below governs it, so it
     // is not added here.
     const canonical = buildAgentUsername(agentName, instanceId);
     if (canonical !== agentName.toLowerCase()) {
-      claim(canonical, { agentName, instanceId }, KEY_STRENGTH.canonical);
+      claim(canonical, target, KEY_STRENGTH.canonical);
     }
-    claim(instanceId.toLowerCase(), { agentName, instanceId }, KEY_STRENGTH.instance);
+    claim(instanceId.toLowerCase(), target, KEY_STRENGTH.instance);
     const identitySlug = slugify(identityLabels.get(canonical) || '');
     if (identitySlug) {
-      claim(identitySlug, { agentName, instanceId }, KEY_STRENGTH.identity);
+      claim(identitySlug, target, KEY_STRENGTH.identity);
     }
     if (displaySlug) {
-      claim(displaySlug, { agentName, instanceId }, KEY_STRENGTH.loose);
+      claim(displaySlug, target, KEY_STRENGTH.loose);
     }
   });
 
@@ -2232,10 +2244,13 @@ const enqueueMentions = async ({
   let installations: Array<Record<string, unknown>> = [];
   let profiles: Array<Record<string, unknown>> = [];
   try {
-    installations = await AgentInstallation.find({
+    // Oldest first (F759): where two rows of one agent differ only by the case
+    // of their instance, a request's settings (asking the owner first) are
+    // read from the oldest, as AgentInstallation.rowInPod reads them.
+    installations = inCreationOrder(await AgentInstallation.find({
       podId,
       status: 'active',
-    }).lean();
+    }).lean());
     // Profiles feed the mention map only, so an unrouted message never needs
     // them. Kept behind the routed check to hold the added cost of reaching
     // this point on every message down to two queries rather than three.

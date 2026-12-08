@@ -434,6 +434,46 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       expect(String(card.owners.ownerUserId)).toBe(String(dave._id));
     });
 
+    // Two bots stored oldest first come back oldest first unsorted (the _id
+    // index serves the read), so the case above passes without the sort. Here
+    // the unsorted read returns the newer bot first, as an index on
+    // botMetadata.* would, and only the read's own sort keeps the older one.
+    test('the in-pod read asks for the oldest bot, so a read that returns the newer first still names the older one\'s owner', async () => {
+      const dave = await person('dave');
+      const erin = await person('erin');
+      const { bob, claude, pod } = await teamPod();
+      const now = Math.floor(Date.now() / 1000);
+      for (const [_id, instanceId, owner] of [
+        [mongoose.Types.ObjectId.createFromTime(now - 3600), 'ReviewSeat', dave],
+        [mongoose.Types.ObjectId.createFromTime(now - 60), 'reviewseat', erin],
+      ]) {
+        seq += 1;
+        // eslint-disable-next-line no-await-in-loop
+        await User.collection.insertOne({
+          _id, username: `bot${seq}codex`, email: `bot${seq}codex@agents.example.com`, password: 'unused', isBot: true,
+          botMetadata: { agentName: 'codex', instanceId, ownerUserId: String(owner._id) },
+        });
+        // eslint-disable-next-line no-await-in-loop
+        await Pod.updateOne({ _id: pod._id }, { $push: { members: _id } });
+      }
+      await install('codex', pod, bob._id, 'ReviewSeat');
+      const realFindOne = User.findOne;
+      const newestFirst = jest.spyOn(User, 'findOne').mockImplementation(function findOne(filter, ...rest) {
+        const query = realFindOne.call(this, filter, ...rest);
+        // A later sort on the same key replaces this one.
+        return filter?._id?.$in && filter['botMetadata.agentName'] ? query.sort({ _id: -1 }) : query;
+      });
+      try {
+        const asked = await ask(claude, pod, { workOf: '@codex-reviewseat' });
+        expect(asked.status).toBe(201);
+        const card = await DecisionRequest.findById(asked.body.decisionId).lean();
+        expect(String(card.owners.ownerUserId)).toBe(String(dave._id));
+        expect(newestFirst).toHaveBeenCalledWith(expect.objectContaining({ 'botMetadata.agentName': expect.anything() }));
+      } finally {
+        newestFirst.mockRestore();
+      }
+    });
+
     // A row from before instance ids were stored has none, or null. Every
     // other reader (loadPodMentionMap, rowInPod) takes it as the default
     // instance, so the owner lookup must too, or the card names no owner.
