@@ -6,6 +6,7 @@ import {
 } from 'node:path';
 import { effectiveSandboxTrust } from './environment.js';
 import { resolveProviderKeyFile } from './provider-proxy.js';
+import { claudeJailBinaryFolders } from './adapters/claude.js';
 import { publicClaudeStateRoot } from './sandbox/seatbelt.js';
 
 /**
@@ -89,9 +90,13 @@ const expandHome = (entry) => {
  * write-outside, and its own folder under ~/.commonly/claude-homes. The whole
  * claude-homes folder is named, so no agent name is needed to find the seat's.
  * The shared check reads bwrap's binds on Linux but only Seatbelt's baseline on
- * macOS, so the declared folders are named here for both.
+ * macOS, so the declared folders are named here for both. On Linux the jail
+ * also binds the folders its binaries run from (claudeJailBinaryFolders), so
+ * a key beside `claude` or `node` would be readable there too.
  */
-export const confinedClaudeReads = (adapterName, environment) => {
+export const confinedClaudeReads = (adapterName, environment, {
+  platform = process.platform, binaryFolders = claudeJailBinaryFolders,
+} = {}) => {
   if (adapterName !== 'claude') return null;
   const trust = effectiveSandboxTrust(environment?.sandbox?.trust);
   if (trust !== 'public' && trust !== 'workspace') return null;
@@ -101,7 +106,9 @@ export const confinedClaudeReads = (adapterName, environment) => {
     .filter((entry) => typeof entry === 'string')
     .map(expandHome)
     .filter((entry) => isAbsolute(entry));
-  return [dirname(publicClaudeStateRoot('seat')), ...declared];
+  return [
+    dirname(publicClaudeStateRoot('seat')), ...declared, ...(platform === 'linux' ? binaryFolders() : []),
+  ];
 };
 
 /**
@@ -126,7 +133,7 @@ export const resolveSeatKeyFile = async ({
   // The shared check resolves each folder's real path, so it has to exist;
   // `agent run` creates it anyway before the first turn.
   mkdirSync(scratchRoot, { recursive: true });
-  const seatReads = confinedClaudeReads(adapterName, environment);
+  const seatReads = confinedClaudeReads(adapterName, environment, { platform });
   const sandbox = seatReads ? { sandboxed: true, seatDirectories: seatReads } : {};
   try {
     let real = null;

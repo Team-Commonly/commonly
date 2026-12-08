@@ -99,6 +99,78 @@ describe('the pasted connect command with a signed-out Claude Code (F515)', () =
   }, 90_000);
 });
 
+// F784: a first run that brings its own key file (`agent run --key-file`) on a
+// computer whose Claude Code is signed out, with no saved record and no key in
+// the shell. The key file is the login, so the run loads it and starts
+// waiting; a file that fails its checks still stops it before it waits.
+describe('the pasted connect command with --key-file and a signed-out Claude Code (F784)', () => {
+  let root;
+  let stub;
+  let env;
+  beforeEach(async () => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'cli-f784-')));
+    for (const dir of ['home', 'bin', 'work', 'keys']) mkdirSync(join(root, dir));
+    const claude = join(root, 'bin', 'claude');
+    writeFileSync(claude, '#!/bin/sh\ncase "$1" in\n  --version) echo "2.1.0 (Claude Code)"; exit 0 ;;\n  auth) exit 1 ;;\nesac\nexit 0\n');
+    chmodSync(claude, 0o755);
+    stub = await stubInstance();
+    env = {
+      HOME: join(root, 'home'),
+      PATH: `${join(root, 'bin')}:${dirname(process.execPath)}:/usr/bin:/bin`,
+      COMMONLY_API_URL: stub.url,
+      COMMONLY_AGENT_TOKEN: 'cm_agent_fake_f784',
+      NO_UPDATE_NOTIFIER: '1',
+    };
+  });
+  afterEach(async () => {
+    await new Promise((done) => stub.server.close(done));
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const writeKey = (mode) => {
+    const file = join(root, 'keys', 'newbie.key');
+    writeFileSync(file, 'sk-ant-fake-f784-not-a-key\n', { mode });
+    chmodSync(file, mode);
+    return file;
+  };
+
+  posixTest('loads the key file and starts waiting', async () => {
+    const keyFile = writeKey(0o600);
+    const child = spawn(process.execPath, [CLI, 'agent', 'run', 'newbie', '--adapter', 'claude', '--key-file', keyFile], {
+      env, cwd: join(root, 'work'),
+    });
+    let stderr = '';
+    let stdout = '';
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.stdout.on('data', (d) => { stdout += d; });
+    let exited = false;
+    child.on('close', () => { exited = true; });
+    const waiting = () => stub.seen.some((r) => r.path === '/api/agents/runtime/events');
+    for (let waited = 0; waited < 60_000 && !waiting() && !exited; waited += 100) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((done) => { setTimeout(done, 100); });
+    }
+    child.kill('SIGKILL');
+    expect({ waiting: waiting(), stderr }).toEqual({ waiting: true, stderr: expect.not.stringContaining('not signed in') });
+    expect(`${stdout}${stderr}`).toContain(keyFile);
+    expect(`${stdout}${stderr}`).not.toContain('sk-ant-fake-f784');
+    expect(stub.seen.some((r) => r.path === '/api/agents/runtime/listen-blocked')).toBe(false);
+  }, 90_000);
+
+  posixTest('a key file that fails its checks still stops the run before it waits', async () => {
+    const keyFile = writeKey(0o644);
+    const result = await run(['agent', 'run', 'newbie', '--adapter', 'claude', '--key-file', keyFile], {
+      env, cwd: join(root, 'work'),
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('The key file must have mode 0600.');
+    expect(result.stderr).not.toContain('not signed in');
+    expect(result.stderr).toContain('run this command again without --key-file to use your own login');
+    expect(stub.seen.some((r) => r.path === '/api/agents/runtime/events')).toBe(false);
+    expect(existsSync(join(root, 'home', '.commonly', 'tokens', 'newbie.json'))).toBe(false);
+  }, 90_000);
+});
+
 // F689: a first run with a Codex below the seat's floor started, listened, and
 // refused every turn; the person saw one line in the room and then silence.
 // It now stops before waiting, as a signed-out harness does.

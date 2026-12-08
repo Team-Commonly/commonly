@@ -92,8 +92,9 @@ describe('a Seatbelt Claude seat\'s state folder (F153)', () => {
     baseURL: 'http://127.0.0.1:41553/', token: 'per-turn-f153', port: 41553, close: async () => {},
   });
 
-  const seatbeltSpawn = (impl, { key = false, trust = 'public' } = {}) => claude.spawn('hi', {
+  const seatbeltSpawn = (impl, { key = false, trust = 'public', seatKey } = {}) => claude.spawn('hi', {
     agentName: 'f153-seat',
+    ...(seatKey ? { seatKey } : {}),
     sessionId: null,
     cwd,
     skillMountDir: root,
@@ -246,11 +247,19 @@ describe('a Seatbelt Claude seat\'s state folder (F153)', () => {
     const error = await seatbeltSpawn(impl).catch((err) => err);
     expect(error).toBeInstanceOf(Error);
     expect(error.message).toMatch(/Not logged in/);
-    expect(error.message).toContain('or give the agent an API key in a file: `commonly agent config ');
+    expect(error.message).toContain('or give the agent an API key in a file: `commonly agent config f153-seat ');
     expect(error.message).toContain(' --key-file <path>` (the background daemon uses it too)');
     // F171: daemon install never writes ANTHROPIC_API_KEY into the service
     // file, so the hint must not point there.
     expect(error.message).not.toMatch(/service env/);
+  });
+
+  test('a named instance is told the config command for its own record, by its seat key', async () => {
+    // `agent config` loads the local record by its exact name, and a named
+    // instance's record is saved under its seat key, not the bare agent name.
+    const { impl } = okImpl({ code: 1, stdout: 'Not logged in · Please run /login' });
+    const error = await seatbeltSpawn(impl, { seatKey: 'f153-seat@alpha' }).catch((err) => err);
+    expect(error.message).toContain('`commonly agent config f153-seat@alpha --key-file <path>`');
   });
 
   test('a key seat\'s failure carries no key hint: it already has one', async () => {

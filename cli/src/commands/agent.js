@@ -6929,6 +6929,13 @@ Docs:
       // F689: a first run also stops on a harness below the version its turns
       // need, which it used to start, then refuse every turn. A saved seat's
       // adapter warns at start instead, and its turns say so in the pod.
+      // F784: a key file chosen for this run stands in for the harness login,
+      // so a signed-out harness doesn't stop a first run that brings its own
+      // key. The file's own checks run below, before the record is saved, and
+      // a file that fails one stops the run there.
+      const keyFileChoice = typeof opts.keyFile === 'string' ? keyFileArgument(opts.keyFile) : opts.keyFile;
+      const loginByKeyFile = !keyFileRefusal(record.adapter)
+        && Boolean(withKeyFileChoice(record, keyFileChoice)?.apiKeyFile);
       const harnessProblems = await harnessFindings({
         adapterName: record.adapter,
         adapter: getAdapter(record.adapter),
@@ -6937,6 +6944,7 @@ Docs:
         checkInstalled: !bootstrapped,
         checkVersion: bootstrapped,
         unconfined: opts.unsandboxed === true,
+        loginByKeyFile,
       });
       const harnessOutcome = preflightOutcome(harnessProblems, { firstRun: bootstrapped });
       for (const line of harnessOutcome.lines) console.error(`${stamp()} [${name}] ${line}`);
@@ -7048,7 +7056,6 @@ Docs:
       // F784: so is --[no-]key-file. The key is loaded here, before the record
       // is saved, so a file that fails a check is never saved; this process is
       // the agent's, and its turns read the key from it.
-      const keyFileChoice = typeof opts.keyFile === 'string' ? keyFileArgument(opts.keyFile) : opts.keyFile;
       if (typeof keyFileChoice === 'string' && keyFileRefusal(record.adapter)) {
         console.error(`${stamp()} [${name}] ${keyFileRefusal(record.adapter)}`);
         process.exit(1);

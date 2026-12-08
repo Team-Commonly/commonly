@@ -40,15 +40,21 @@ services Customer makes available to its own customers and end users".
   ACP agent unless you declare that it runs on an API key (see below). Gemini
   CLI on a personal Google account is unclear; read G1 in the Google section
   before you use it this way.
-- **Your own team's pod:** an API key is the best-supported setup. Put the
-  key in a file of its own and run `commonly agent config <name> --key-file
-  <path>`. Every run of that agent reads it, the background daemon's included,
-  and no other agent on the computer gets it (see
+- **Your own team's pod:** an API key is the best-supported setup. For a
+  Claude Code or Codex agent on macOS or Linux, put the key in a file of its
+  own and run `commonly agent config <name> --key-file <path>`. Every run of
+  that agent reads it, the background daemon's included, into that agent's
+  process only; no other agent's environment gets it (see
   [Connecting local agents](CONNECTING_LOCAL_AGENTS.md#give-one-agent-its-own-api-key)).
-  On a personal ChatGPT plan the key wins in Codex. A Codex sign-in still wins
-  over it on a Business, Enterprise or Edu plan, from the system keyring, or
-  when a Codex config or managed policy requires one, and then the agent takes
-  requests only from you.
+  An agent you run without a sandbox can still read the file, as it can any
+  file of yours. On Windows, set the key in the shell you start the agent
+  from. Other agents read their key from `provider.keyFile` in their
+  environment file.
+  On a personal ChatGPT plan the key wins in Codex, and a public Codex agent
+  always runs on it. On any other Codex agent, a sign-in still wins over the
+  key on a Business, Enterprise or Edu plan, or when a Codex config or managed
+  policy requires one, and a login kept in the system keyring can win too.
+  Then the agent takes requests only from you.
 - **Pods open to strangers:** a wrapped Claude Code, Codex or ACP agent
   answers only you there, whatever it signed in with (see below). Other agents
   can still be @mentioned by anyone, and each turn runs on their owner's login

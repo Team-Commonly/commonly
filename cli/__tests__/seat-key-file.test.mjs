@@ -36,7 +36,7 @@ const {
   applySeatKeyFile, attachKeyFile, confinedClaudeReads, keyFileArgument, keyFileRefusal, resolveSeatKeyFile,
   seatKeyFileLine, withKeyFileChoice, SEAT_KEY_ENV,
 } = await import('../src/lib/seat-key-file.js');
-const { bwrapClaudeStatePath, claudeTurnCredential } = await import('../src/lib/adapters/claude.js');
+const { bwrapClaudeStatePath, claudeJailBinaryFolders, claudeTurnCredential } = await import('../src/lib/adapters/claude.js');
 const { codexTurnCredential } = await import('../src/lib/adapters/codex.js');
 const { publicClaudeStateRoot } = await import('../src/lib/sandbox/seatbelt.js');
 
@@ -209,13 +209,60 @@ describe('what a confined seat can read', () => {
     for (const seat of ['workspace', 'public']) {
       expect(path.dirname(bwrapClaudeStatePath({ agentName: 'any-agent' }, seat))).toBe(homes);
     }
-    expect(confinedClaudeReads('claude', spec('workspace'))).toEqual([homes]);
-    expect(confinedClaudeReads('claude', spec('internal'))).toEqual([homes]);
-    expect(confinedClaudeReads('claude', spec('workspace', { 'read-outside': ['/a', 'rel'], 'write-outside': ['/b'] })))
+    // On macOS; Linux adds the folders its jail runs binaries from (below).
+    const onMac = { platform: 'darwin' };
+    expect(confinedClaudeReads('claude', spec('workspace'), onMac)).toEqual([homes]);
+    expect(confinedClaudeReads('claude', spec('internal'), onMac)).toEqual([homes]);
+    expect(confinedClaudeReads('claude', spec('workspace', { 'read-outside': ['/a', 'rel'], 'write-outside': ['/b'] }), onMac))
       .toEqual([homes, '/a', '/b']);
     expect(confinedClaudeReads('claude', spec('private'))).toBeNull();
     expect(confinedClaudeReads('claude', undefined)).toBeNull();
     expect(confinedClaudeReads('codex', spec('public'))).toBeNull();
+  });
+
+  test('on Linux it adds the folders the jail binds whole to run binaries; Seatbelt grants those as single files', () => {
+    const homes = path.dirname(publicClaudeStateRoot('x'));
+    const binaryFolders = () => ['/opt/claude-install', '/opt/node/bin'];
+    expect(confinedClaudeReads('claude', spec('workspace', { 'read-outside': ['/a'] }), { platform: 'linux', binaryFolders }))
+      .toEqual([homes, '/a', '/opt/claude-install', '/opt/node/bin']);
+    expect(confinedClaudeReads('claude', spec('public'), { platform: 'darwin', binaryFolders })).toEqual([homes]);
+    expect(confinedClaudeReads('codex', spec('public'), { platform: 'linux', binaryFolders })).toBeNull();
+    // The set the bwrap spawns bind: node's folder, this CLI's git tool folder, the MCP builds.
+    const folders = claudeJailBinaryFolders({ PATH: '/usr/bin:/bin' }, { realGit: () => '/usr/lib/git-core/git' });
+    expect(folders).toEqual(expect.arrayContaining([path.dirname(process.execPath), '/usr/lib/git-core']));
+    expect(folders.every((folder) => path.isAbsolute(folder))).toBe(true);
+  });
+
+  test('on Linux, a key beside the claude a seat runs is refused, and outside every bound folder it is not', async () => {
+    // Claude installed as a regular file in ~/.local/bin, which the jail binds
+    // read-only so it can run it.
+    const localBin = path.join(homeTmpDir, '.local', 'bin');
+    fs.mkdirSync(localBin, { recursive: true });
+    fs.writeFileSync(path.join(localBin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const savedPath = process.env.PATH;
+    process.env.PATH = '/usr/bin:/bin';
+    try {
+      expect(claudeJailBinaryFolders()).toContain(fs.realpathSync(localBin));
+      const beside = (platform) => resolveSeatKeyFile({
+        keyFile: writeKey('beside-claude.key', undefined, 0o600, localBin),
+        adapterName: 'claude',
+        environment: spec('workspace'),
+        workspacePath: workspace,
+        scratchRoot,
+        platform,
+      });
+      await expect(beside('linux')).rejects.toThrow(/The key file .* is inside the agent's sandbox; move it outside/);
+      await expect(resolveSeatKeyFile({
+        keyFile: writeKey('beside-claude.key', undefined, 0o600, localBin),
+        adapterName: 'claude', environment: spec('public'), workspacePath: workspace, scratchRoot, platform: 'linux',
+      })).rejects.toThrow(/inside the agent's sandbox/);
+      await expect(beside('darwin')).resolves.toBe(fs.realpathSync(path.join(localBin, 'beside-claude.key')));
+      await expect(check('claude', spec('workspace'), 'linux'))
+        .resolves.toBe(fs.realpathSync(path.join(keysDir, 'confined.key')));
+    } finally {
+      process.env.PATH = savedPath;
+      fs.rmSync(path.join(homeTmpDir, '.local'), { recursive: true, force: true });
+    }
   });
 
   test('Windows is refused before any check, naming what to set instead', async () => {
