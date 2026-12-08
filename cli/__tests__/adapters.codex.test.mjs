@@ -831,7 +831,8 @@ describe('codex adapter — spawn()', () => {
       // spawn's exact -c list above proves the private seat keeps it.)
       // F45: nor catch_up, which moves the read cursor past history unread.
       // F118: nor self-install or any memory write (log_cycle included); the
-      // memory read stays offered.
+      // memory read stays offered. F731: the hand-back tools only on a turn
+      // the server guards, which this one isn't.
       expect(args).toContain('mcp_servers.commonly.disabled_tools=["commonly_attach_file","commonly_catch_up",'
         + '"commonly_self_install_into_pod","commonly_write_agent_memory","commonly_save_my_memory","commonly_log_cycle",'
         + '"commonly_delete_message","commonly_send_plan","commonly_hand_back","commonly_get_hand_back",'
@@ -847,6 +848,45 @@ describe('codex adapter — spawn()', () => {
       // still denies package-manager credential files.
       expect(args.join(' ')).toContain('**/.npmrc');
       expect(args.join(' ')).toContain('**/.yarnrc*');
+    } finally {
+      if (prior === undefined) delete process.env.COMMONLY_MCP_HOME;
+      else process.env.COMMONLY_MCP_HOME = prior;
+      await rm(home, { recursive: true, force: true });
+      await rm(publicHome, { recursive: true, force: true });
+    }
+  });
+
+  // F731: a stranger's turn the server bound to its events is offered the
+  // hand-back tools, and still nothing else that stays withheld.
+  test('a public turn the server guards for hand-backs is offered all four', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'commonly-codex-mcp-home-'));
+    const publicHome = await mkdtemp(join(tmpdir(), 'commonly-codex-public-home-'));
+    const pkgDir = join(home, '0.3.13', 'node_modules', '@commonlyai', 'mcp');
+    await mkdir(join(pkgDir, 'src'), { recursive: true });
+    await writeFile(join(pkgDir, 'package.json'), JSON.stringify({
+      name: '@commonlyai/mcp', version: '0.3.13', bin: { 'commonly-mcp': 'src/index.js' },
+    }));
+    await writeFile(join(pkgDir, 'src', 'index.js'), '');
+    await writeFile(join(home, 'current'), '0.3.13\n');
+    await writeFile(join(home, '.warm.lock'), 'warming\n');
+    const prior = process.env.COMMONLY_MCP_HOME;
+    process.env.COMMONLY_MCP_HOME = home;
+    try {
+      const { impl, calls } = makeSpawnImpl({ outputContents: 'ok' });
+      await codex.spawn('hi', {
+        cwd: '/tmp/public-workspace',
+        environment: { model: 'test-model',
+          sandbox: { trust: 'public', mode: 'workspace' },
+          mcp: [{ name: 'commonly', transport: 'stdio', command: ['npx', '-y', '@commonlyai/mcp@latest'] }],
+        },
+        memoryLongTerm: '',
+        handBackGuarded: true,
+        _publicCodexHome: publicHome,
+        _spawnImpl: impl,
+      });
+      expect(calls[0].args).toContain('mcp_servers.commonly.disabled_tools=["commonly_attach_file","commonly_catch_up",'
+        + '"commonly_self_install_into_pod","commonly_write_agent_memory","commonly_save_my_memory","commonly_log_cycle",'
+        + '"commonly_delete_message"]');
     } finally {
       if (prior === undefined) delete process.env.COMMONLY_MCP_HOME;
       else process.env.COMMONLY_MCP_HOME = prior;

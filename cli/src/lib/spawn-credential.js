@@ -199,6 +199,10 @@ export const revokeOrphanedSpawnCredentials = async ({ client, log = () => {} })
  * `ownerWoken` (F145) is true only when the server said exactly that. A seat
  * token can't be marked, and an older backend doesn't answer, so both read as
  * false and the memory tools stay withheld.
+ *
+ * `turnBound` (F731) is true only when the server said it binds this public
+ * turn's hand-back plans to the events that woke it. A seat token, or an older
+ * backend, reads false, and a public seat's hand-back tools stay withheld.
  */
 export const openSpawnCredential = async ({
   client,
@@ -236,13 +240,13 @@ export const openSpawnCredential = async ({
     if (isCapacityRefusal(status === null ? undefined : status)) {
       log(`spawn credential unavailable (${status === null ? 'no response' : `HTTP ${status}`}) — spawning with the seat token`);
       return {
-        token: seatToken, credentialId: null, source: 'seat-fallback', expiresAt: null, grantedSeconds: null, ownerWoken: false,
+        token: seatToken, credentialId: null, source: 'seat-fallback', expiresAt: null, grantedSeconds: null, ownerWoken: false, turnBound: false,
       };
     }
     if (isRouteAbsentRefusal(status, err?.body)) {
       log('spawn credential route absent on this backend (HTTP 404 with no code) — spawning with the seat token');
       return {
-        token: seatToken, credentialId: null, source: 'seat-fallback', expiresAt: null, grantedSeconds: null, ownerWoken: false, reason: 'route-absent',
+        token: seatToken, credentialId: null, source: 'seat-fallback', expiresAt: null, grantedSeconds: null, ownerWoken: false, turnBound: false, reason: 'route-absent',
       };
     }
     const code = err?.body?.code ? ` code=${err.body.code}` : '';
@@ -262,7 +266,7 @@ export const openSpawnCredential = async ({
   if (typeof minted?.token !== 'string' || !minted.token.trim()) {
     log('spawn credential response carried no token — spawning with the seat token');
     return {
-      token: seatToken, credentialId: null, source: 'seat-fallback', expiresAt: null, grantedSeconds: null, ownerWoken: false, reason: 'no-token',
+      token: seatToken, credentialId: null, source: 'seat-fallback', expiresAt: null, grantedSeconds: null, ownerWoken: false, turnBound: false, reason: 'no-token',
     };
   }
 
@@ -276,6 +280,7 @@ export const openSpawnCredential = async ({
     expiresAt: minted.expiresAt || null,
     grantedSeconds,
     ownerWoken: minted.ownerWoken === true,
+    turnBound: minted.turnBound === true,
   };
 };
 

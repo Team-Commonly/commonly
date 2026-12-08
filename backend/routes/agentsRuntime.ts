@@ -4,7 +4,7 @@ import dualAuth from '../middleware/dualAuth';
 import { PodClosedError } from '../services/podWriteFence';
 import { validateAgentCardPayload } from '../services/uiCardValidation';
 import { describeSkippedPost } from '../services/skippedPostGuidance';
-import { memoryWriteOwnerOnly } from '../services/spawnCredentialService';
+import { memoryWriteOwnerOnly, strangerTurnEventIds } from '../services/spawnCredentialService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
 import { SPAWN_FAILURE_REASONS } from '../config/spawnFailureReasons';
@@ -4967,6 +4967,9 @@ const handBackAuthor = (req: any, podId: string) => {
     instanceId: String(installation.instanceId || 'default').toLowerCase(),
     displayName: installation.displayName,
     installationConfig: installation.config || null,
+    // F731: a public seat's turn its owner didn't wake cites only a message
+    // that woke it. null on every other caller.
+    strangerTurnEventIds: strangerTurnEventIds(req.agentCredential),
   };
 };
 const handBackPodScope = (req: any) => (podId: string): boolean => (

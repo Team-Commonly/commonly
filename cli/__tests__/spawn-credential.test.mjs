@@ -406,6 +406,39 @@ describe('F145: a public seat\'s lease asks whether its owner woke the turn', ()
     expect(opened.ownerWoken).toBe(false);
   });
 
+  // F731: the hand-back tools follow `turnBound`, read the same strict way.
+  test('carries a turn the server bound to its events', async () => {
+    const opened = await openSpawnCredential({
+      client: client(async () => ({ token: CHILD, credentialId: 'c1', expiresAt: mintedAt(), turnBound: true })),
+      seatToken: SEAT, spawnId: 's', publicSeat: true, eventIds: ids,
+    });
+    expect(opened.turnBound).toBe(true);
+  });
+
+  test.each([
+    ['an older backend that doesn\'t answer', undefined],
+    ['a false answer', false],
+    ['a truthy answer that isn\'t true', 'true'],
+  ])('reads %s as not bound to the turn', async (_name, turnBound) => {
+    const opened = await openSpawnCredential({
+      client: client(async () => ({ token: CHILD, credentialId: 'c1', expiresAt: mintedAt(), turnBound })),
+      seatToken: SEAT, spawnId: 's', publicSeat: true, eventIds: ids,
+    });
+    expect(opened.turnBound).toBe(false);
+  });
+
+  test.each([
+    ['a 503', async () => { throw httpError(503); }],
+    ['a route-absent 404', async () => { throw httpError(404); }],
+    ['a success with no token, even one claiming it', async () => ({ turnBound: true })],
+  ])('a seat-token fallback on %s is never bound to the turn', async (_name, post) => {
+    const opened = await openSpawnCredential({
+      client: client(post), seatToken: SEAT, spawnId: 's', publicSeat: true, eventIds: ids,
+    });
+    expect(opened.source).toBe('seat-fallback');
+    expect(opened.turnBound).toBe(false);
+  });
+
   test('the lease passes both through and hands the answer back', async () => {
     const seen = client(async () => ({ token: CHILD, credentialId: 'c1', expiresAt: mintedAt(), ownerWoken: true }));
     const lease = createSpawnCredentialLease({
