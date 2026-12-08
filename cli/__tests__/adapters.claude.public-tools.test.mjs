@@ -196,14 +196,20 @@ describeWithClaude('a confined Claude seat, on the real binary (F766)', () => {
     expect(split(initTools(stdout)).builtins).toEqual(['Bash', 'Edit', 'Glob', 'Grep', 'Read', 'Write']);
   });
 
-  // The control: the same policy with only the allowlist taken out offers what
-  // the walk found, so the checks above are not passing vacuously.
-  test('without the allowlist, the rest of the policy still offers the walk\'s tools', async () => {
+  // The control: the same policy with only the allowlist taken out offers
+  // built-ins beyond Read, Grep and Glob, and the allowlist takes every one of
+  // them away, so the checks above are not passing vacuously. Which built-ins
+  // those are depends on the Claude Code version (2.1.339 offered SendMessage,
+  // CronCreate, Workflow and ScheduleWakeup; older ones lack some), so the
+  // test compares the two runs rather than naming them.
+  test('without the allowlist, the rest of the policy offers more built-ins, and the allowlist removes them', async () => {
     const policy = policyFor({});
     const at = policy.indexOf('--tools');
-    const { stdout } = await turn([...policy.slice(0, at), ...policy.slice(at + 2)]);
-    const { builtins } = split(initTools(stdout));
-    expect(builtins).toEqual(expect.arrayContaining(['SendMessage', 'CronCreate', 'Workflow', 'ScheduleWakeup']));
+    const without = split(initTools((await turn([...policy.slice(0, at), ...policy.slice(at + 2)])).stdout)).builtins;
+    const withList = split(initTools((await turn(policy)).stdout)).builtins;
+    const extra = without.filter((name) => !['Glob', 'Grep', 'Read'].includes(name));
+    expect(extra.length).toBeGreaterThan(0);
+    expect(withList.filter((name) => extra.includes(name))).toEqual([]);
   });
 
   // A private seat gets this argv shape and keeps its tools.
