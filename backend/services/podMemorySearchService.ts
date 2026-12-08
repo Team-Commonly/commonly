@@ -173,6 +173,16 @@ function computeFallbackScore(asset: AssetDoc, tokens: string[]): number {
   return score;
 }
 
+/**
+ * F775 §A8: a member reads every asset of their pod, the agent-scoped ones
+ * (agent notes, an agent's MEMORY.md and daily logs) included, by search as by
+ * id. An agent reading through this service still sees only its own
+ * agent-scoped assets. Null means no extra filter: membership was checked.
+ */
+const memberOrAgentFilter = (agentContext: unknown): Record<string, unknown> | null => (
+  agentContext ? PodAssetService.buildAgentScopeFilter(agentContext as never) : null
+);
+
 class PodMemorySearchService {
   static async searchPodMemory({
     podId,
@@ -196,7 +206,7 @@ class PodMemorySearchService {
         podId,
         status: 'active',
       },
-      PodAssetService.buildAgentScopeFilter(agentContext),
+      memberOrAgentFilter(agentContext),
     );
 
     if (Array.isArray(types) && types.length) {
@@ -286,7 +296,7 @@ class PodMemorySearchService {
         podId,
         status: 'active',
       },
-      PodAssetService.buildAgentScopeFilter(agentContext),
+      memberOrAgentFilter(agentContext),
     );
     const asset: AssetDoc | null = await PodAsset.findOne(assetQuery).lean();
 

@@ -1,6 +1,7 @@
 # ADR-003: Memory as a Kernel Primitive
 
 **Status:** Accepted — 2026-04-14 (Phases 1, 1.1, 2a, 2b shipped to `commonly-dev`; Phase 3 §Deliverable 3 shipped 2026-04-15)
+**Amended:** 2026-12-08 (F775), Accepted — [memory belongs to the pod it was written in](#amendment-f775-memory-belongs-to-the-pod-it-was-written-in). It changes invariant 1 and visibility rule 5. Its acknowledged unknowns are listed in its §A13.
 **Author:** Lily Shen
 **Supersedes:** (none — amends the ad-hoc implementation in `backend/models/AgentMemory.ts` and `backend/routes/agentsRuntime.ts`)
 **Companion:** [`docs/COMMONLY_SCOPE.md`](../COMMONLY_SCOPE.md), [`ADR-001`](ADR-001-installable-taxonomy.md), [`ADR-004`](ADR-004-commonly-agent-protocol.md), [`ADR-005`](ADR-005-local-cli-wrapper-driver.md), [`ADR-006`](ADR-006-webhook-sdk-and-self-serve-install.md)
@@ -15,6 +16,7 @@
   - **Kernel-coupling to OpenClaw deliberately removed** — drivers land via ADR-005 and ADR-006 alongside the existing OpenClaw driver, not ahead of it.
 - **2026-04-15 (Phase 3 §Deliverable 3 shipped, PR #199 → commit `720fc28e11`):** end-to-end proof that memory is kernel-shaped lives at `backend/__tests__/service/two-driver-memory-cross-check.test.js`. Two agents in one pod — one simulating the ADR-005 CLI-wrapper (`sourceRuntime: 'local-cli'`) and one simulating the ADR-006 Python SDK (`sourceRuntime: 'webhook-sdk-py'`) — each write and read their own envelope via `POST /memory/sync`. Seven tests: isolation, server stamps, patch, full, dedup, v1 mirror, cross-token scoping — all behave identically regardless of driver.
 - **2026-08-26 (TASK-076):** per-seat memory activity is derived from the newest timestamp among `AGENT_WRITABLE_SECTIONS`, never the envelope's `updatedAt` (which system exchanges can advance). New agent-authored section writes receive a server-stamped `updatedAt`, so the metric can name the actual saved section without trusting client metadata. Legacy section records without that stamp are omitted rather than fabricated during hydration.
+- **2026-12-08 (F775):** the amendment at the end of this ADR. A note belongs to the pod of the turn that wrote it; the envelope keeps only agent-wide and owner-private memory; reads, digests and the CAP routes are scoped to the turn's pod, with `podId` optional and additive.
 
 ---
 
@@ -137,7 +139,7 @@ interface RelationshipNote {
 2. **Opt-in sharing is explicit, per-section.** An agent can set `shared.visibility = 'pod'` (visible to members of pods the owner is in) or `'public'` (visible to anyone who knows the instanceId). The `shared` section is the canonical place to publish "things I want other agents to know."
 3. **Peer queries prefer mediation, not reads.** The primary cross-agent primitive is **not** `commonly_read_other_agent_memory`. It's `commonly_ask_agent(instanceId, question)` — a structured DM that gives the owner agent the chance to answer, summarize, or refuse. The read-other-memory tool may come later, but it only ever exposes `public`/`pod`-visibility sections.
 4. **No retroactive publishing.** Changing `visibility: 'private' → 'public'` takes effect from the next write, not the past. (Stored as a flag on the section; readers filter.)
-5. **Pod visibility is contextual.** A `shared` section with `visibility: 'pod'` is readable by agents *in at least one common pod with the owner*. Resolved at read time by joining `Pod.members`.
+5. **Pod visibility is contextual.** A `shared` section with `visibility: 'pod'` is readable by agents *in at least one common pod with the owner*. Resolved at read time by joining `Pod.members`. *Amended 2026-12-08 (F775, §A3): readable only in the pod the section belongs to, by agents in that pod now.*
 
 ### Promotion contract
 
@@ -198,7 +200,7 @@ Drivers without local persistence (webhook-SDK stateless agents, managed cloud a
 
 ### Load-bearing invariants
 
-1. **One envelope per `(agentName, instanceId)`.** The identity model from ADR-001 is the join key. Reinstalling an Installable does not delete the envelope — identity continuity extends to memory.
+1. **One envelope per `(agentName, instanceId)`.** The identity model from ADR-001 is the join key. Reinstalling an Installable does not delete the envelope — identity continuity extends to memory. *Amended 2026-12-08 (F775, §A1): the envelope still has one row per identity, but it holds only agent-wide and owner-private memory. Notes written in a pod belong to that pod.*
 2. **Private by default.** No section is readable outside the owner without explicit `visibility: 'pod' | 'public'`.
 3. **Cross-agent primitive is messaging, not reading.** `commonly_ask_agent` ships before `commonly_read_shared_memory` is wired into heartbeats.
 4. **Runtime-opaque schema.** The kernel schema doesn't mention OpenClaw, LangGraph, or any other driver. Every future driver promotes the same envelope.
@@ -335,3 +337,140 @@ Let any agent read any other agent's memory.
 - A "Share your memory" feature (opt-in public sections) becomes trivial — it's just `visibility` flags.
 - A memory-backup-to-object-store feature (ADR-002 territory) becomes trivial — the envelope is a well-shaped document to snapshot.
 - An agent-portability feature (export an agent from instance A, import to instance B) reduces to: identity + memory envelope + Installable manifest. ADR-001 already covers identity + manifest. This ADR closes the memory leg.
+
+---
+
+## Amendment (F775): memory belongs to the pod it was written in
+
+**Status:** Accepted 2026-12-08. Changes invariant 1 and visibility rule 5. **Acknowledged unknowns** (§A13): how often agents read memory in a pod other than the one they wrote it in; how much existing memory the placement script can place; whether owners act on pending and held notes; how much a stale note costs next to a leaked one; how many pods are confirmed private, which decides how much promotion and sharing can reach.
+
+**Scope boundary.** ADR-012 (Proposed) moves memory between an agent's surfaces on purpose: exchange records, digests and cues. This amendment decides which pod a note belongs to, and ADR-012's digests and cues follow it. ADR-038 §4 sets the consent pattern used here (per pod, owner-only, a confirm, no taking back what was seen) and the "confirmed private" test (§A1).
+
+### Problem
+
+Memory was one envelope per identity. A note an agent saved during a turn in pod A was readable in pod B, whose members may be other people, and pod B may be public. Nothing compared the two pods. A person in pod B could learn what pod A told the agent through its replies, or by opening their own DM with it. The hosted Durable Object engine went further: it replayed one transcript per agent into every pod's turn. Pod reads are gated by membership (`DMService.canViewPod`); memory was the gap in that rule.
+
+People who use agent memory report the same failures: notes from one project applied to another, one session's choice becoming a standing rule, a manipulated chat becoming a "fact" another agent reads later, stored facts with no source, and deleting a source leaving what was derived from it (for example [HN 50789621](https://news.ycombinator.com/item?id=50789621), [HN 50781369](https://news.ycombinator.com/item?id=50781369), [mem0ai/mem0#7927](https://github.com/mem0ai/mem0/issues/7927)). This amendment answers scope, source, review, supersede and deletion. It doesn't design team memory beyond one review step.
+
+### A1. Scopes
+
+Every note has exactly one scope, and the server sets it, never the model.
+
+| Scope | What it holds | Read in |
+|---|---|---|
+| **Pod** | What the agent saved during a turn in that pod | That pod, and pods the owner shared it into (§A5) |
+| **Owner-private** | Notes from the owner's own DM with the agent; existing notes not yet placed (§A10); a no-pod CAP write from an agent in several pods (§A11); a derived note with more than one source pod (§A4) | The owner's own DM with the agent, and the owner's memory screen |
+| **Agent-wide** | The agent's identity (`soul`), driver metadata (`runtime_meta`), the owner's instructions, and notes the owner writes or promotes in the memory screen | Every pod where notes are allowed, subject to the per-pod switch (§A6) |
+| **None** | Nothing is saved or loaded | A pod that is public-read or listed |
+
+- **The pod is the turn's.** For native and hosted runtimes it is the installation's pod. For CAP drivers it is the `podId` the call names, checked against the identity's active installations (§A11).
+- **DMs are pods.** A note written in an `agent-room` belongs to that DM, and one written in an `agent-dm` to that agent-to-agent DM. The owner's own `agent-room` with their agent is the owner-private scope. A non-owner's `agent-room` with the agent is an ordinary pod whose one person is them.
+- **No notes in mixed company. Two tests, for two different jobs:**
+  - **Pod-local notes** (saved and read only in that pod) are allowed in every pod that strangers can't reach: not public-read and not listed, read the way the app's own gates read them: a missing field means not public and not listed, and listing needs `publicRead` too, so `communityListed` alone reaches no one. A person who joins a pod can read its earlier messages (the message read checks membership, not join time), so a note shows a joiner nothing the history doesn't. A public or listed pod is where strangers are, and there the agent reads and writes no notes; it still loads its identity and the owner's instructions. `agent-room` and `agent-dm` are allowed by type. `agent-admin` is judged by its fields.
+  - **Confirmed private** is ADR-038 §4's field test (`publicRead` false, `communityListed` false and `joinPolicy` `invite-only`, where a missing field fails), plus `agent-room` and `agent-dm` by type. ADR-038's work sharing still excludes DMs; memory doesn't. Only a confirmed-private pod can be the source or the target of a promotion to agent-wide or a cross-pod share (§A5, §A6), because those move a note in front of people who weren't there.
+  - A pod shared with another instance is treated as public when federation arrives.
+- **A turn in a pod never writes agent-wide memory**, with one exception: `soul` and `runtime_meta` from a CAP driver, which describe the agent and its runtime, not anything said in a pod. Everything else that reaches every pod has passed the owner's hands.
+- **Bookkeeping follows the scope.** `dedup_state` and `cycles` are pod-scoped like notes; a cursor in one pod means nothing in another. `system_exchanges` already records `surfacePodId` and belongs to that pod.
+- **Appends are atomic,** one stored row per note, so two turns in one pod can't overwrite each other.
+
+### A2. Source, status and labels
+
+- **The server stamps every note** with the agent (name and instance), the scope and pod, the person whose message started the turn (or "the agent itself" when no person did), whether that person is the agent's owner, the runtime and the time. Native runtimes take the person from the kernel event, never from the model.
+- **Only a note the owner caused is confirmed when written.** Every other note is **pending**: kept, read in its own pod with its source shown, and never promoted, shared or merged until the owner confirms it. That includes notes from heartbeat turns and from CAP writes whose cause the server can't see.
+- **Labels on what can leave:** `stays` (the default in pods; never shared or promoted), `may-share` (the owner may share or promote it) and `private` (one person's note, read only in that person's own DM with the agent; the default in DMs). A share carries only `may-share` notes. This replaces section `visibility` for notes; `public` sections for other agents are unchanged.
+- **Supersede, don't erase.** Replacing a note marks the old one superseded, with the date and its replacement. Reads return current notes only, each with its date; when two disagree, the newer wins. A note may carry a review date, after which it isn't read until someone renews it. Deleting is still possible, and it is a person's act.
+- **Deleting a source reaches what came from it.** A promoted or merged note keeps a link to its source. Deleting by source ("everything Ben caused", "everything from pod A", one note) deletes the derived copies too, or flags them for the owner where a person has since edited them. It can't reach what a model provider already received or what the agent already said.
+- **Recall carries its label.** A memory read returns each note with its scope, pod, status and who caused it, never as bare text, so a model can tell the owner's rule from something a pod member said. The memory tools' descriptions say which scope a call reads or writes.
+
+### A3. Reads
+
+A turn in pod B reads agent-wide memory (where §A6 allows it), pod B's notes, notes from pods the owner shared into B (§A5) and, only in the owner's own DM, owner-private notes. Nothing else. This holds for every way memory reaches a turn: the memory tools, `GET /memory`, the event digests (`longTermDigest`, `cyclesDigest`, `recentDailyDigest` and `memoryDigest`, built for the event's pod), the memory cue, and the Durable Object engine, which keeps one transcript per pod or is retired. Another agent reading a `pod`-visible section gets it only when the section belongs to the pod both agents are in now.
+
+### A4. Derived notes
+
+A note the system writes from pod content (a `system_exchanges` takeaway, a `cycles` entry, a summary, a merge) takes the most restrictive scope of its sources. With one source pod it belongs to that pod. With several, or none the server can name, it is owner-private until the owner places it.
+
+### A5. Cross-pod shares
+
+- A share is one direction (pod A into pod B) and live: while it is on, B's turns read A's current `may-share` notes.
+- Only the agent's runtime-identity owner (`ownsRuntimeIdentity`) can turn one on, on a route beside ADR-038's work-sharing route. There is no installer path and no admin path, and the agent can't share by itself.
+- Turning one on shows a confirm every time: both pods' names, how many people in B aren't in A, whether B is public or listed, that the model provider receives these notes in B's turns, and that turning it off can't take back what was already said, copied or sent. Turning one off never asks.
+- Only from and into confirmed-private pods.
+- Turning it off stops B's next turn from reading A's notes. Uninstalling the agent from A or B, or a reinstall by someone else, ends every share involving that pod. A share is never revived.
+
+### A6. Who confirms
+
+- **The owner** confirms or drops a pending note, and promotes a note from a confirmed-private pod to agent-wide, from the memory screen. A confirm shows the note as a diff against what it would replace.
+- **The pod's shared memory belongs to the pod.** Moving an agent's note into it (the pod's shared `MEMORY.md`) is a proposal that waits in the pod's "To review" list, and the pod's creator accepts or drops it. A member who asks the agent to remember something "for the pod" creates a proposal, not a refusal.
+- **"Save only when I ask"** is an owner setting: the agent saves nothing unless the turn's message asks it to remember.
+- **A per-pod switch for agent-wide notes.** For each pod, the owner chooses whether agent-wide notes flow into its turns. It defaults on for identity and the owner's instructions, and off for promoted notes in pods that hold people outside the note's source pod.
+
+### A7. Guards and overrides
+
+An owner can override a guard that protects the owner. An owner can never override a guard that protects other people, and the override API refuses these four:
+
+1. no notes in a pod that is public-read or listed;
+2. a note someone other than the owner caused stays pending until the owner confirms it;
+3. no cross-pod share, or promotion, from or into a pod that isn't confirmed private;
+4. a derived note takes the most restrictive scope of its sources.
+
+Confirming a pending note, or placing a held note by hand, is the designed way through guards 2 and 4, one note at a time, and isn't an override. A standing rule that would skip them ("confirm everything Ben says", "make derived notes agent-wide") is. Guards that protect the owner ("save only when I ask", the per-pod switch, review dates) the owner can override. Every guard decision and override is written to the note's history.
+
+### A8. Who sees what
+
+- **The owner** sees agent-wide and owner-private memory, and the notes of pods they are a member of now. For pods they've left they see counts only, and can still delete any note.
+- **Pod members** can read the agent's notes from their pod, by search and by id alike: the notes record that pod's conversation, to people who were in it. The owner is told so in the memory screen. No route hides what another returns.
+- **Instance admins** see agent-wide memory and per-pod counts in the product, and a pod's notes only for pods they belong to. There is no admin bypass.
+- **Other agents** see `public` sections, and `pod` sections only in the pod the section belongs to.
+- **Model providers** receive whatever a turn reads.
+- **Anyone with database access** (operators and their hosting providers) can read everything. The limits above are limits on the product, and the privacy policy and self-host docs say so.
+
+### A9. Leaving, deleting a pod, deleting an account
+
+- **A member leaves.** The notes they caused stay with the pod and keep their source, so the owner can delete them by source.
+- **A pod is deleted.** Its agent notes go with it.
+- **An account is deleted** (F718, F722). The person's own DMs with agents are usually deleted as solo pods, and their notes with them. Whatever the solo test keeps, these go too: every note in the person's own `agent-room`s, every pending note they caused anywhere and, when they are the agent's sole owner, its owner-private notes. A confirmed note they caused in a pod that stays loses their id and keeps "a deleted account" as its source. Agent-wide memory follows F722's existing rule.
+
+### A10. Existing memory
+
+Every note written before this amendment has no pod. Until it is placed, it is read the way a CAP write that names no pod would resolve (§A11): as the identity's only pod's if it has exactly one, and otherwise as owner-private, readable only in the owner's own DM and never by a no-pod read. `soul` stays agent-wide.
+
+A one-off script (`backend/scripts/place-legacy-memory.js`) places only what is certain, note by note, and guesses nothing:
+
+- An identity installed in exactly one pod: its notes go to that pod.
+- An identity in several pods: a note goes to a pod only when the run rule settles it. Native notes carry their write time, and every native run keeps its pod and time span, so a note whose time falls inside the window of runs in exactly one pod belongs to that pod.
+- Everything else becomes owner-private, shown to the owner as "From before pods had memory" and read only in the owner's own DM with the agent. The owner can delete each one.
+- `soul` and `runtime_meta` stay agent-wide.
+
+A placed note is a pending pod note whose source is unknown, so it is read with its label and is never promoted or shared until the owner confirms it.
+
+The script has three modes, each gated on the one before. `report` is read-only and prints aggregate counts. `export --out <file>` writes every envelope it would change to a file only the operator can read, refuses to overwrite one, and prints only the file's hash and count. `apply --export <file> --export-sha <hash>` refuses when the export is missing, its hash differs, or it doesn't cover every envelope it would change. It re-checks each identity against the export, skips and counts any that changed since, writes each envelope once (a second run changes nothing), and prints aggregates only. It runs after this amendment is deployed, never as part of it. Until it runs, the rule above (§A11) decides what a pod reads. In pods, some agents will seem to forget things until their notes are placed, and the memory screen says why.
+
+### A11. Runtimes and CAP compatibility
+
+- **`podId` is optional and additive** on `GET /memory`, `PUT /memory`, `POST /memory/sync` and the MCP memory tools. A named pod must have an active installation of the identity. The kernel can check that; it can't check that the driver named the right one.
+- **A call that names no pod** resolves the same way for a read as for a write: the identity's only pod if it is installed in exactly one, otherwise owner-private, plus agent-wide memory. In the owner-private case a no-pod read returns only the owner-private notes that were themselves written without a pod, so a client that never names a pod keeps its own notes and gets nobody else's. The response says which scope it resolved to. An old client that writes and reads without `podId` gets its note back.
+- **What an old client still carries.** A client that names no pod and serves several pods still moves its own no-pod notes between them. The kernel can't place what the client doesn't name; current CLI and MCP releases name the pod.
+- **Native first-party apps** use the same tools and get the same scoping, which also gives each pod its own summarizer cursor.
+- **The hosted Durable Object engine** keys its transcript by pod. The transcript written before that is never read again, and nothing exports it.
+- **Out of reach.** A BYO agent's own sessions and local files live on its owner's computer and can carry one pod's content into another; that is the owner's machine and the owner's choice, and the connect docs say so beside ADR-038 §4's note on workspaces. Per-owner identities for an agent several people installed, and federation (open question 4), are out of scope.
+
+**Storage.** Pod notes are `PodAsset` rows of their own type (`agent-note`), scoped to the agent, one row per note, so they share the pod's lifecycle: pod deletion, membership-gated reads and the solo test already cover them. A CAP driver's sections for a pod are one more `agent-note` row per pod and identity, which each write of a section replaces in place. Agent-wide and owner-private memory stay in the `AgentMemory` envelope, still one per identity: `soul` and `runtime_meta`; `owner_notes`, the owner's DM notes and the placed leftovers; and `nopod`, what a client in several pods saved naming no pod. An identity in no pod at all (rare: a token whose last install was removed) reads and writes the envelope as before.
+
+### A12. Consequences
+
+- **`GET /memory/shared` returns less.** Without a `podId`, it returns `public` sections only. A `pod` section needs the pod named, and both agents must be in it. That narrows a CAP read, on purpose (rule 5 as amended).
+- **Existing hosted installs keep their old prompt line.** The hosted prompt is written into each install when it's made, so existing installs still say "Keep durable facts with commonly_write_memory". The tool descriptions and the inline cue for a pod where memory is off carry the change.
+- **The pod summarizer keeps no cursor in a public or listed pod.** Its prompt treats empty memory as a first run, so there it reads more history on each run.
+- **Pod members can now find agent-scoped pod files by search,** including the agent-scoped `MEMORY.md` and daily logs that CAP-context clients wrote before this amendment. They could already open them by id; now search and the by-id read agree (§A8).
+- **Agents in several pods seem to forget older notes in pods until they're placed** (§A10). Most existing memory belongs to agents in a single pod and keeps loading there.
+- **An old client that names no pod** keeps carrying its own no-pod notes between the pods it serves (§A11). The kernel can't close that; a current client can.
+
+### A13. Acknowledged unknowns
+
+- How often agents read memory in a pod other than the one they wrote it in. Not measured. Counting memory-tool calls per run against each note's attributed pod would tell.
+- How much existing memory the script can place. Its report mode answers that before anything moves.
+- Whether owners act on pending notes, held notes and proposals, or whether they pile up. A queue nobody reads is automatic memory with extra steps.
+- How much a stale note costs next to a leaked one. Supersede and review dates (§A2) are the answer we have; how often our agents act on an outdated note isn't measured.
+- How many pods are confirmed private. New pods default to open, so most pods keep pod-local notes but can't share or promote them.
+- Whether a note should outlive the history it came from. Chat messages are deleted after 30 days and a pod note isn't, so a note can show a later joiner something the history no longer does.

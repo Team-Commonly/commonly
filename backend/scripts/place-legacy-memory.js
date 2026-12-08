@@ -1,0 +1,525 @@
+#!/usr/bin/env node
+/**
+ * F775: place memory written before pods had memory in the pod it came from
+ * (ADR-003 amendment §A10). Plain Node, no build step: it needs only the
+ * `mongodb` driver, which the backend's runtime image already installs.
+ *
+ *   node scripts/place-legacy-memory.js report [--json]
+ *   node scripts/place-legacy-memory.js export --out <file>
+ *   node scripts/place-legacy-memory.js apply --export <file> --export-sha <sha256>
+ *
+ * MONGO_URI comes from the environment and is never printed. Output is
+ * aggregates only: no note text, no names, no ids. A failure prints only the
+ * error's class name.
+ *
+ * The rule (no guessing, ever: a guessed pod is the leak):
+ * - A note is placeable when the moment it was written falls inside native
+ *   runs (AgentRun rows) of that agent in exactly one pod. Runs in two pods,
+ *   or none, leave it over. An identity installed in one pod places every note
+ *   there; one in no pod places none.
+ * - A placed note becomes an 'agent-note' row in its pod, pending, cause
+ *   unknown. Every note left over goes to the envelope's `owner_notes`, read
+ *   only in the owner's own DM and shown on the owner screen under "From
+ *   before pods had memory".
+ * - `soul`, `runtime_meta`, `relationships` and `dedup_state` aren't touched.
+ *
+ * `report` and `export` hold only `readOnlyDb(...)`, which exposes find,
+ * countDocuments, distinct and aggregate (without $out or $merge). `apply`
+ * holds `placementWriter(...)`, which adds the three writes it makes.
+ */
+/* eslint-disable max-classes-per-file -- two error classes, see ReadOnlyViolation below */
+const crypto = require('crypto');
+const fs = require('fs');
+
+const READ_METHODS = new Set(['find', 'findOne', 'countDocuments', 'distinct', 'aggregate']);
+const WRITE_STAGES = ['$out', '$merge'];
+
+// Two error classes on purpose: the entry point prints a refusal's message and
+// only the class name of anything else, so the two must stay distinguishable.
+
+class ReadOnlyViolation extends Error {}
+class PlacementRefused extends Error {}
+
+const guardedCollection = (collection, allowed) => new Proxy({}, {
+  get(_target, prop) {
+    if (typeof prop !== 'string' || !allowed[prop]) {
+      return () => { throw new ReadOnlyViolation(`place-legacy-memory: ${String(prop)} refused`); };
+    }
+    return allowed[prop](collection);
+  },
+  set: () => { throw new ReadOnlyViolation('place-legacy-memory: handle is fixed'); },
+  defineProperty: () => { throw new ReadOnlyViolation('place-legacy-memory: handle is fixed'); },
+});
+
+const readMethods = () => {
+  const methods = {};
+  READ_METHODS.forEach((name) => {
+    methods[name] = (collection) => (...args) => collection[name](...args);
+  });
+  methods.aggregate = (collection) => (pipeline, options) => {
+    const writes = (stage) => WRITE_STAGES.some((key) => Object.prototype.hasOwnProperty.call(stage || {}, key));
+    if ((pipeline || []).some(writes)) throw new ReadOnlyViolation('place-legacy-memory: $out/$merge refused');
+    return collection.aggregate(pipeline, options);
+  };
+  return methods;
+};
+
+const readOnlyDb = (db) => Object.freeze({
+  collection: (name) => guardedCollection(db.collection(name), readMethods()),
+});
+
+/** apply's handle: reads, plus exactly the writes placement makes, each on its own collection. */
+const placementWriter = (db) => Object.freeze({
+  collection: (name) => {
+    const methods = readMethods();
+    if (name === 'podassets') {
+      methods.updateOne = (collection) => (filter, update, options) => {
+        if (filter?.type !== 'agent-note' || !filter['note.placementKey']) throw new ReadOnlyViolation('place-legacy-memory: only placed notes');
+        return collection.updateOne(filter, update, options);
+      };
+      methods.deleteMany = (collection) => (filter) => {
+        if (filter?.type !== 'agent-note' || !filter['note.placementKey']?.$in) throw new ReadOnlyViolation('place-legacy-memory: only placed notes');
+        return collection.deleteMany(filter);
+      };
+    }
+    if (name === 'agentmemories') {
+      methods.updateOne = (collection) => (filter, update) => {
+        if (!filter?._id) throw new ReadOnlyViolation('place-legacy-memory: one envelope at a time');
+        return collection.updateOne(filter, update);
+      };
+    }
+    return guardedCollection(db.collection(name), methods);
+  },
+});
+
+const COLLATION = { locale: 'en', strength: 2 };
+const RUN_GRACE_MS = 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const NOTE_START = /^\[(\d{4}-\d{2}-\d{2}T[^\]]+)\] /;
+const SECTIONS = ['long_term', 'daily', 'cycles', 'shared'];
+// The envelope fields placement reads and changes. Compared whole to the export.
+const LEGACY_FIELDS = ['content', 'sections.long_term', 'sections.daily', 'sections.cycles', 'sections.shared'];
+
+const toTime = (value) => {
+  if (!value) return null;
+  const time = new Date(value).getTime();
+  return Number.isFinite(time) ? time : null;
+};
+
+const getPath = (doc, dotted) => dotted.split('.').reduce((value, key) => (value == null ? undefined : value[key]), doc);
+
+/**
+ * The legacy notes of one envelope, each with the time span it was written in
+ * (`null` when nothing says when). Native notes in long_term are `[ISO] text`
+ * blocks; any other long_term text is one block with no time.
+ */
+const legacyNotesOf = (envelope) => {
+  const sections = envelope?.sections || {};
+  const notes = [];
+  const envelopeText = typeof envelope?.content === 'string' ? envelope.content : '';
+  const longTerm = typeof sections.long_term?.content === 'string' ? sections.long_term.content : envelopeText;
+  if (longTerm.trim()) {
+    longTerm.split(/\n\n(?=\[\d{4}-\d{2}-\d{2}T[^\]]+\] )/).forEach((block) => {
+      if (!block.trim()) return;
+      const match = NOTE_START.exec(block);
+      const at = match ? toTime(match[1]) : null;
+      notes.push({
+        section: 'long_term', from: at, to: at, content: match ? block.slice(match[0].length) : block,
+      });
+    });
+  }
+  (Array.isArray(sections.daily) ? sections.daily : []).forEach((entry) => {
+    if (!entry || !String(entry.content || '').trim()) return;
+    const at = toTime(entry.updatedAt);
+    const day = toTime(`${entry.date}T00:00:00Z`);
+    const content = `${entry.date}: ${entry.content}`;
+    if (at !== null) {
+      notes.push({
+        section: 'daily', from: at, to: at, content,
+      });
+    } else {
+      notes.push({
+        section: 'daily', from: day, to: day === null ? null : day + DAY_MS - 1, content,
+      });
+    }
+  });
+  (sections.cycles?.entries || []).forEach((entry) => {
+    if (!entry || entry.podId) return; // a cycle with a pod is already placed
+    const at = toTime(entry.ts);
+    notes.push({
+      section: 'cycles', from: at, to: at, content: String(entry.content || ''),
+    });
+  });
+  if (String(sections.shared?.content || '').trim()) {
+    const at = toTime(sections.shared.updatedAt) ?? toTime(sections.shared.source?.writtenAt);
+    notes.push({
+      section: 'shared', from: at, to: at, content: sections.shared.content,
+    });
+  }
+  return notes.map((note, index) => ({
+    ...note,
+    key: crypto.createHash('sha256').update(`${envelope._id}|${note.section}|${index}|${note.content}`).digest('hex'),
+  }));
+};
+
+/** The pod a note goes to under the run rule, or null when runs don't settle it. */
+const podForNote = (note, runs) => {
+  if (note.from === null || note.to === null) return null;
+  const pods = new Set(runs
+    .filter((run) => run.start <= note.to && note.from <= run.end)
+    .map((run) => run.podId));
+  return pods.size === 1 ? [...pods][0] : null;
+};
+
+const ENVELOPE_PROJECTION = {
+  agentName: 1,
+  instanceId: 1,
+  content: 1,
+  'sections.long_term': 1,
+  'sections.daily': 1,
+  'sections.cycles': 1,
+  'sections.shared': 1,
+};
+
+const identityFilter = (envelope) => {
+  const instanceId = envelope.instanceId || 'default';
+  return {
+    agentName: envelope.agentName,
+    ...(instanceId === 'default' ? { $or: [{ instanceId: 'default' }, { instanceId: null }] } : { instanceId }),
+  };
+};
+
+/** Where each of an envelope's legacy notes goes: a pod id, or null for owner_notes. */
+const placeEnvelope = async (db, envelope) => {
+  const notes = legacyNotesOf(envelope);
+  const podIds = (await db.collection('agentinstallations').distinct('podId', identityFilter(envelope), { collation: COLLATION }))
+    .filter(Boolean);
+  if (podIds.length <= 1) {
+    return { podCount: podIds.length, notes: notes.map((note) => ({ ...note, podId: podIds[0] || null })) };
+  }
+  const runRows = await db.collection('agentruns').find(
+    { agentName: envelope.agentName, instanceId: envelope.instanceId || 'default' },
+    { projection: { podId: 1, startedAt: 1, completedAt: 1 }, collation: COLLATION },
+  ).toArray();
+  const spans = runRows.map((run) => {
+    const start = toTime(run.startedAt);
+    const end = toTime(run.completedAt) ?? start;
+    return start === null || !run.podId ? null : { podId: run.podId, start, end: end + RUN_GRACE_MS };
+  }).filter(Boolean);
+  const byKey = new Map(spans.map((span) => [String(span.podId), span.podId]));
+  const keyed = spans.map((span) => ({ ...span, podId: String(span.podId) }));
+  return {
+    podCount: podIds.length,
+    notes: notes.map((note) => {
+      const pod = podForNote(note, keyed);
+      return { ...note, podId: pod ? byKey.get(pod) : null };
+    }),
+  };
+};
+
+const emptySectionCounts = () => Object.fromEntries(SECTIONS.map((s) => [s, { placeable: 0, leftOver: 0 }]));
+
+/** Envelopes with legacy notes, one at a time. */
+const eachLegacyEnvelope = async (db, visit) => {
+  const cursor = db.collection('agentmemories').find({}, { projection: ENVELOPE_PROJECTION });
+  // A cursor, not toArray: envelopes are large and read one at a time.
+  // eslint-disable-next-line no-restricted-syntax
+  for await (const envelope of cursor) {
+    if (legacyNotesOf(envelope).length) await visit(envelope);
+  }
+};
+
+const buildReport = async (db) => {
+  const report = {
+    identitiesWithLegacyNotes: 0,
+    inNoPod: 0,
+    inOnePod: 0,
+    inTwoOrMorePods: 0,
+    twoOrMorePods: { allPlaceable: 0, somePlaceable: 0, nonePlaceable: 0 },
+    notesAll: emptySectionCounts(),
+    notesTwoOrMorePods: emptySectionCounts(),
+  };
+  await eachLegacyEnvelope(db, async (envelope) => {
+    report.identitiesWithLegacyNotes += 1;
+    const { podCount, notes } = await placeEnvelope(db, envelope);
+    if (podCount === 0) report.inNoPod += 1;
+    else if (podCount === 1) report.inOnePod += 1;
+    else report.inTwoOrMorePods += 1;
+    let placed = 0;
+    notes.forEach((note) => {
+      const key = note.podId ? 'placeable' : 'leftOver';
+      if (note.podId) placed += 1;
+      report.notesAll[note.section][key] += 1;
+      if (podCount > 1) report.notesTwoOrMorePods[note.section][key] += 1;
+    });
+    if (podCount > 1) {
+      if (placed === notes.length) report.twoOrMorePods.allPlaceable += 1;
+      else if (placed > 0) report.twoOrMorePods.somePlaceable += 1;
+      else report.twoOrMorePods.nonePlaceable += 1;
+    }
+  });
+  return report;
+};
+
+const formatReport = (report) => {
+  const lines = [
+    'Memory written before pods had memory (aggregates only)',
+    `identities with legacy notes: ${report.identitiesWithLegacyNotes}`,
+    `  in no pod: ${report.inNoPod}`,
+    `  in one pod: ${report.inOnePod}`,
+    `  in 2+ pods: ${report.inTwoOrMorePods}`,
+    'identities in 2+ pods, by run records:',
+    `  every note placeable: ${report.twoOrMorePods.allPlaceable}`,
+    `  some placeable, some left over: ${report.twoOrMorePods.somePlaceable}`,
+    `  none placeable: ${report.twoOrMorePods.nonePlaceable}`,
+  ];
+  const table = (title, counts) => {
+    lines.push(title);
+    SECTIONS.forEach((section) => {
+      const label = section === 'cycles' ? 'cycles (no podId)' : section;
+      lines.push(`  ${label}: placeable ${counts[section].placeable}, left over ${counts[section].leftOver}`);
+    });
+  };
+  table('notes, identities in 2+ pods:', report.notesTwoOrMorePods);
+  table('notes, all identities (one pod = placeable, no pod = left over):', report.notesAll);
+  return lines.join('\n');
+};
+
+// ── export ───────────────────────────────────────────────────────────────────
+
+const ejson = () => require('mongodb').BSON.EJSON; // eslint-disable-line global-require
+const sha256 = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex');
+
+/**
+ * Write every envelope with legacy notes, whole, to `out` (created 0600,
+ * never overwritten). Returns the file's sha256 and the envelope count only.
+ */
+const exportEnvelopes = async (db, out) => {
+  if (!out) throw new PlacementRefused('export needs --out <file>');
+  const ids = [];
+  await eachLegacyEnvelope(db, async (envelope) => { ids.push(envelope._id); });
+  const full = ids.length
+    ? await db.collection('agentmemories').find({ _id: { $in: ids } }).sort({ _id: 1 }).toArray()
+    : [];
+  const body = Buffer.from(ejson().stringify({ kind: 'f775-legacy-memory-export', version: 1, envelopes: full }, { relaxed: false }));
+  const fd = fs.openSync(out, 'wx', 0o600); // 'wx' fails if the file exists
+  try {
+    fs.writeSync(fd, body);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return { sha256: sha256(body), envelopes: full.length };
+};
+
+// ── apply ────────────────────────────────────────────────────────────────────
+
+const legacyFingerprint = (envelope) => ejson().stringify(
+  LEGACY_FIELDS.map((field) => getPath(envelope, field) ?? null),
+  { relaxed: false },
+);
+
+/** The export, checked: it exists, its sha matches. Returns its envelopes by id. */
+const readExport = (file, expectedSha) => {
+  if (!file || !expectedSha) throw new PlacementRefused('apply needs --export <file> and --export-sha <sha256>');
+  if (!fs.existsSync(file)) throw new PlacementRefused('export file not found');
+  const body = fs.readFileSync(file);
+  if (sha256(body) !== String(expectedSha).toLowerCase()) throw new PlacementRefused('export sha does not match');
+  const parsed = ejson().parse(body.toString('utf8'), { relaxed: false });
+  if (parsed?.kind !== 'f775-legacy-memory-export' || !Array.isArray(parsed.envelopes)) {
+    throw new PlacementRefused('not a placement export');
+  }
+  return new Map(parsed.envelopes.map((envelope) => [String(envelope._id), envelope]));
+};
+
+const placedRow = (envelope, note, now) => ({
+  podId: note.podId,
+  type: 'agent-note',
+  title: 'note',
+  content: note.content,
+  tags: [],
+  sourceType: null,
+  metadata: {
+    scope: 'agent',
+    agentName: String(envelope.agentName || '').toLowerCase(),
+    instanceId: envelope.instanceId || 'default',
+  },
+  createdBy: null,
+  createdByType: 'agent',
+  status: 'active',
+  note: {
+    kind: 'note',
+    status: 'pending',
+    label: 'stays',
+    causedBy: null,
+    causedByKind: 'unknown',
+    dmPersonId: null,
+    via: 'placement',
+    placementKey: note.key,
+    history: [{ at: now, action: 'placed', by: null }],
+  },
+  createdAt: note.from !== null ? new Date(note.from) : now,
+  updatedAt: now,
+});
+
+const ownerNoteEntry = (note, now) => ({
+  id: note.key,
+  ts: note.from !== null ? new Date(note.from) : now,
+  content: note.content,
+  status: 'pending',
+  causedByKind: 'unknown',
+  via: 'placement',
+});
+
+/** The envelope as it stands now, matched field by field to what was exported. */
+const unchangedFilter = (exported) => {
+  const filter = { _id: exported._id };
+  LEGACY_FIELDS.forEach((field) => {
+    const value = getPath(exported, field);
+    filter[field] = value === undefined ? { $exists: false } : value;
+  });
+  return filter;
+};
+
+const applyPlacement = async (db, { exportFile, exportSha, now = new Date() }) => {
+  const exported = readExport(exportFile, exportSha);
+  const todo = [];
+  await eachLegacyEnvelope(db, async (envelope) => { todo.push(envelope._id); });
+  const missing = todo.filter((id) => !exported.has(String(id)));
+  if (missing.length) throw new PlacementRefused(`export misses ${missing.length} envelope(s) apply would change`);
+
+  const result = {
+    envelopesPlaced: 0,
+    envelopesSkippedChanged: 0,
+    notesToPods: emptySectionCounts(),
+  };
+  const memories = db.collection('agentmemories');
+  const assets = db.collection('podassets');
+  // eslint-disable-next-line no-restricted-syntax
+  for (const id of todo) {
+    const before = exported.get(String(id));
+    // eslint-disable-next-line no-await-in-loop
+    const current = await memories.findOne({ _id: id });
+    if (!current || legacyFingerprint(current) !== legacyFingerprint(before)) {
+      result.envelopesSkippedChanged += 1;
+      continue; // eslint-disable-line no-continue
+    }
+    // eslint-disable-next-line no-await-in-loop
+    const { notes } = await placeEnvelope(db, before);
+    const placed = notes.filter((note) => note.podId);
+    const leftOver = notes.filter((note) => !note.podId);
+    // Rows first, keyed per note, so a rerun after a crash upserts the same rows.
+    // eslint-disable-next-line no-restricted-syntax
+    for (const note of placed) {
+      // eslint-disable-next-line no-await-in-loop
+      await assets.updateOne(
+        { type: 'agent-note', 'note.placementKey': note.key },
+        { $setOnInsert: placedRow(before, note, now) },
+        { upsert: true },
+      );
+    }
+    const keptCycles = (before.sections?.cycles?.entries || []).filter((entry) => entry?.podId);
+    const update = {
+      $set: {
+        content: '',
+        ...(before.sections?.cycles ? { 'sections.cycles.entries': keptCycles } : {}),
+        ...(leftOver.length ? { 'sections.owner_notes.visibility': 'private', 'sections.owner_notes.updatedAt': now } : {}),
+      },
+      $unset: { 'sections.long_term': '', 'sections.daily': '', 'sections.shared': '' },
+      ...(leftOver.length
+        ? { $push: { 'sections.owner_notes.entries': { $each: leftOver.map((note) => ownerNoteEntry(note, now)) } } }
+        : {}),
+    };
+    // eslint-disable-next-line no-await-in-loop
+    const changed = await memories.updateOne(unchangedFilter(before), update);
+    if (changed.modifiedCount !== 1) {
+      // Changed between the check and the write: take back this envelope's rows.
+      // eslint-disable-next-line no-await-in-loop
+      if (placed.length) await assets.deleteMany({ type: 'agent-note', 'note.placementKey': { $in: placed.map((n) => n.key) } });
+      result.envelopesSkippedChanged += 1;
+      continue; // eslint-disable-line no-continue
+    }
+    result.envelopesPlaced += 1;
+    notes.forEach((note) => { result.notesToPods[note.section][note.podId ? 'placeable' : 'leftOver'] += 1; });
+  }
+  return result;
+};
+
+const formatApply = (result) => [
+  'Placement applied (aggregates only)',
+  `envelopes placed: ${result.envelopesPlaced}`,
+  `envelopes skipped, changed since the export: ${result.envelopesSkippedChanged}`,
+  ...SECTIONS.map((section) => `  ${section === 'cycles' ? 'cycles (no podId)' : section}: to pods ${result.notesToPods[section].placeable}, to owner_notes ${result.notesToPods[section].leftOver}`),
+].join('\n');
+
+// ── entry point ──────────────────────────────────────────────────────────────
+
+const argValue = (args, name) => {
+  const index = args.indexOf(name);
+  return index >= 0 ? args[index + 1] : undefined;
+};
+
+/** Runs one mode against a client's db. Returns the text to print. */
+const run = async (rawDb, args) => {
+  const mode = args[0] || 'report';
+  if (mode === 'report') {
+    const report = await buildReport(readOnlyDb(rawDb));
+    return args.includes('--json') ? JSON.stringify(report, null, 2) : formatReport(report);
+  }
+  if (mode === 'export') {
+    const { sha256: digest, envelopes } = await exportEnvelopes(readOnlyDb(rawDb), argValue(args, '--out'));
+    return `export sha256: ${digest}\nenvelopes: ${envelopes}`;
+  }
+  if (mode === 'apply') {
+    return formatApply(await applyPlacement(placementWriter(rawDb), {
+      exportFile: argValue(args, '--export'), exportSha: argValue(args, '--export-sha'),
+    }));
+  }
+  throw new PlacementRefused('mode is report, export or apply');
+};
+
+const main = async () => {
+  // eslint-disable-next-line global-require
+  const { MongoClient } = require('mongodb');
+  const uri = process.env.MONGO_URI;
+  if (!uri) {
+    console.error('Set MONGO_URI.');
+    process.exit(2);
+  }
+  const args = process.argv.slice(2).filter((arg) => arg !== '-');
+  const mode = args[0] || 'report';
+  // Reads may go to a secondary; apply re-reads and writes on the primary.
+  const client = new MongoClient(uri, { readPreference: mode === 'apply' ? 'primary' : 'secondaryPreferred' });
+  try {
+    await client.connect();
+    console.log(await run(client.db(), args));
+  } finally {
+    await client.close();
+  }
+};
+
+module.exports = {
+  applyPlacement,
+  buildReport,
+  exportEnvelopes,
+  formatApply,
+  formatReport,
+  legacyNotesOf,
+  placementWriter,
+  PlacementRefused,
+  podForNote,
+  readOnlyDb,
+  ReadOnlyViolation,
+  run,
+};
+
+// Run as a file (`node scripts/...`) or piped in (`node - < ...`), not when required.
+if (require.main === module || module.id === '[stdin]') {
+  main().catch((error) => {
+    // A refusal says why (it carries no content); anything else only its class,
+    // since a driver error can carry the connection string.
+    console.error(error instanceof PlacementRefused
+      ? `place-legacy-memory refused: ${error.message}`
+      : `place-legacy-memory failed: ${error?.name || 'Error'}`);
+    process.exit(1);
+  });
+}

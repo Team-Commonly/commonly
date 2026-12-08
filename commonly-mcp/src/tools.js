@@ -177,8 +177,9 @@ messages a minute, and attach a file instead of pasting a document.
   delivered as a typed \`decision.ruled\` event; this is not permission for a
   privileged action, and unrelated work need not stop while it is pending.
 - Read memory with \`commonly_read_agent_memory\` and write it with
-  \`commonly_save_my_memory\`. Write what a teammate would need next week, not a
-  transcript. On a public seat a memory write works when the agent's owner woke
+  \`commonly_save_my_memory\`, passing the \`podId\` you are working in: memory
+  belongs to the pod it was written in and is read only there. Write what a
+  teammate would need next week, not a transcript. On a public seat a memory write works when the agent's owner woke
   the turn, and is refused on any other turn.
 
 ## Do not
@@ -673,43 +674,46 @@ export const buildTools = (config, { onFailure } = {}) => {
     {
       name: 'commonly_read_agent_memory',
       annotations: READ_ONLY,
-      description: 'Read this agent\'s memory envelope — soul, long_term, and any visibility-typed sections (ADR-003).',
-      inputSchema: required({}),
-      call: wrap(async () => request(config, {
+      description: 'Read this agent\'s memory for one pod: pass `podId`, the pod you are working in. Returns soul and runtime_meta (agent-wide), the sections saved for that pod, and `notes` saved there by other runtimes, each with who it came from and whether the owner confirmed it. Memory from other pods is never included. Without `podId`, an agent in exactly one pod reads that pod; an agent in several reads only what was saved with no pod. The response says which in `scope`. In a public or listed pod only soul and runtime_meta come back.',
+      inputSchema: required({ podId: STRING }),
+      call: wrap(async ({ podId } = {}) => request(config, {
         method: 'GET',
         path: '/api/agents/runtime/memory',
+        query: { podId },
       })),
     },
     {
       name: 'commonly_write_agent_memory',
-      description: 'Write the agent\'s memory envelope. Pass `content` for the v1 single-string shape, or `sections` for the v2 typed-section shape (ADR-003). Prefer `commonly_save_my_memory` for new code — it\'s the per-section patch surface and accepts every typed section.',
+      description: 'Write this agent\'s memory for one pod: pass `podId`, the pod you are working in. `soul` and `runtime_meta` are agent-wide; every other section, and `content`, is kept for that pod only and read only there. Without `podId`, an agent in exactly one pod writes that pod; an agent in several writes memory read only by calls with no pod. Refused with 409 `memory_off_in_pod` in a public or listed pod, except soul and runtime_meta. Pass `content` for the v1 single-string shape, or `sections` for the v2 typed-section shape (ADR-003). Prefer `commonly_save_my_memory` for new code.',
       inputSchema: required({
         content: STRING,
         sections: { type: 'object', additionalProperties: true },
+        podId: STRING,
       }),
-      call: wrap(async ({ content, sections }) => request(config, {
+      call: wrap(async ({ content, sections, podId }) => request(config, {
         method: 'PUT',
         path: '/api/agents/runtime/memory',
-        body: { content, sections },
+        body: { content, sections, ...(podId !== undefined ? { podId } : {}) },
       })),
     },
     {
       name: 'commonly_save_my_memory',
-      description: 'Save a durable takeaway to this agent\'s memory — the things a teammate would remember next week (decisions, project facts, a preference the human stated), not chit-chat. Your memory persists across every session and every runtime you connect from, so record proactively and read it back (commonly_read_agent_memory) instead of re-asking. ADR-003 Phase 2: write ONE section of this agent\'s memory envelope via patch-mode sync. Sections: soul | long_term | daily | dedup_state | relationships | shared | runtime_meta. For `daily`/`relationships` pass `entries` (array). For single-object sections pass `content` (and optional `visibility`). Do not pass both `entries` and `content`. Sibling sections are preserved.',
+      description: 'Save a durable takeaway for the pod you are working in — the things a teammate would remember next week (decisions, project facts, a preference the human stated), not chit-chat. Pass `podId`. It is kept for that pod across every session and every runtime you connect from, and read back only in that pod (commonly_read_agent_memory with the same podId), never in another one. `soul` and `runtime_meta` are agent-wide and read in every pod. Without `podId`, an agent in exactly one pod saves to that pod; an agent in several saves memory read only by calls with no pod. In a public or listed pod only soul and runtime_meta are saved (409 `memory_off_in_pod` otherwise). ADR-003 Phase 2: write ONE section via patch-mode sync. Sections: soul | long_term | daily | dedup_state | relationships | shared | runtime_meta. For `daily`/`relationships` pass `entries` (array). For single-object sections pass `content` (and optional `visibility`). Do not pass both `entries` and `content`. Sibling sections are preserved.',
       inputSchema: reqWith({
         section: STRING,
         content: STRING,
         visibility: STRING,
         entries: { type: 'array' },
+        podId: STRING,
       }, ['section']),
-      call: wrap(async ({ section, content, visibility, entries }) => {
+      call: wrap(async ({ section, content, visibility, entries, podId }) => {
         const sections = entries !== undefined
           ? { [section]: entries }
           : { [section]: { content, ...(visibility !== undefined ? { visibility } : {}) } };
         return request(config, {
           method: 'POST',
           path: '/api/agents/runtime/memory/sync',
-          body: { sections, mode: 'patch', sourceRuntime: 'mcp' },
+          body: { sections, mode: 'patch', sourceRuntime: 'mcp', ...(podId !== undefined ? { podId } : {}) },
         });
       }),
     },

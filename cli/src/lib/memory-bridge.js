@@ -3,10 +3,10 @@
  *
  * Two thin CAP shims the run loop calls around every spawn cycle:
  *
- *   readLongTerm(client)            — GET  /api/agents/runtime/memory,
+ *   readLongTerm(client, { podId }) — GET  /api/agents/runtime/memory?podId=<turn's pod>,
  *                                      returns sections.long_term.content,
  *                                      falling back to legacy content
- *   syncBack(client, { summary })   — POST /api/agents/runtime/memory/sync
+ *   syncBack(client, { summary, podId }) — POST /api/agents/runtime/memory/sync (same pod)
  *                                      with mode:'patch', sourceRuntime:'local-cli'.
  *                                      No-op when summary is falsy.
  *
@@ -148,10 +148,24 @@ export const buildMemoryPreamble = (
   return `${context}\n${freshReadCue}${workCue}\n=== Current turn ===\n${prompt}\n${sessionEndCue}`;
 };
 
-export const readLongTerm = async (client, { onError } = {}) => {
+// F775: memory belongs to the pod it was written in, so both calls name the
+// turn's pod. The kernel answers with that pod's memory only, plus notes the
+// agent saved there from another runtime, each labelled with its source.
+const memoryRoute = (podId) => (podId
+  ? `/api/agents/runtime/memory?podId=${encodeURIComponent(String(podId))}`
+  : '/api/agents/runtime/memory');
+
+const renderNotes = (notes) => (Array.isArray(notes) ? notes : [])
+  .filter((note) => note && typeof note.text === 'string' && note.text.trim())
+  .map((note) => `- (from ${note.from || 'unknown'}${note.status === 'unconfirmed' ? ', unconfirmed' : ''}) ${note.text}`)
+  .join('\n');
+
+export const readLongTerm = async (client, { onError, podId } = {}) => {
   try {
-    const body = await client.get('/api/agents/runtime/memory');
-    return body?.sections?.long_term?.content ?? body?.content ?? '';
+    const body = await client.get(memoryRoute(podId));
+    const longTerm = body?.sections?.long_term?.content ?? body?.content ?? '';
+    const notes = renderNotes(body?.notes);
+    return notes ? [longTerm, `Notes saved in this pod:\n${notes}`].filter(Boolean).join('\n\n') : longTerm;
   } catch (err) {
     // A 404 is the ONLY error that means what '' means: a fresh agent with no
     // memory row yet. The kernel upserts on first write, so this is genuine
@@ -170,9 +184,10 @@ export const readLongTerm = async (client, { onError } = {}) => {
   }
 };
 
-export const syncBack = async (client, { summary } = {}) => {
+export const syncBack = async (client, { summary, podId } = {}) => {
   if (!summary) return { skipped: true };
   await client.post('/api/agents/runtime/memory/sync', {
+    ...(podId ? { podId: String(podId) } : {}),
     mode: 'patch',
     sourceRuntime: SOURCE_RUNTIME,
     sections: {

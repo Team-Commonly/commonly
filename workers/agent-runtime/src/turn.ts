@@ -31,6 +31,9 @@ export interface TurnDeps {
     put(key: string, value: unknown): Promise<void>;
   };
   apiKey: string;
+  // F775: the pod this turn answers in. The transcript is kept per pod, so a
+  // turn in one pod never carries another pod's conversation.
+  podId: string;
   // Which pi-ai provider the key belongs to. BYOK per instance; the operator
   // picks. DeepSeek is OpenAI-completions-shaped and cheap — the guide agent
   // already runs on it in the cluster.
@@ -47,7 +50,9 @@ export interface TurnDeps {
   timeoutMs?: number;
 }
 
-const TRANSCRIPT_KEY = 'transcript';
+// F775: one transcript per pod. The single 'transcript' key written before
+// is never read again (ADR-003 amendment §A11).
+export const transcriptKeyFor = (podId: string): string => `transcript:${podId}`;
 const DEFAULT_MODEL: Record<ModelProvider, string> = {
   anthropic: 'claude-sonnet-5',
   deepseek: 'deepseek-v4-flash',
@@ -162,7 +167,9 @@ export const runTurn = async (deps: TurnDeps, userText: string): Promise<string>
     throw new Error(`model unavailable: ${provider}/${modelId}`);
   }
 
-  let transcript = (await deps.storage.get<AgentMessage[]>(TRANSCRIPT_KEY)) || [];
+  if (!deps.podId) throw new Error('turn has no pod — refusing to run without a transcript scope');
+  const transcriptKey = transcriptKeyFor(deps.podId);
+  let transcript = (await deps.storage.get<AgentMessage[]>(transcriptKey)) || [];
 
   const contextWindow = (model as { contextWindow?: number }).contextWindow || 200_000;
   transcript = tailBound(transcript, Math.floor(contextWindow * 0.6));
@@ -202,6 +209,6 @@ export const runTurn = async (deps: TurnDeps, userText: string): Promise<string>
       : 'turn ended without assistant text');
   }
   const merged = byteBound([...transcript, ...turnMessages], TRANSCRIPT_BYTE_BUDGET);
-  await deps.storage.put(TRANSCRIPT_KEY, merged);
+  await deps.storage.put(transcriptKey, merged);
   return text;
 };

@@ -56,7 +56,7 @@ const runOneTurn = async ({
       if (installations instanceof Error) throw installations;
       return { installations };
     }
-    if (route === '/api/agents/runtime/memory') return { sections: { long_term: { content: 'notes from the project' } } };
+    if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: { long_term: { content: 'notes from the project' } } };
     if (route.endsWith('/messages')) return { messages: [] };
     if (route.endsWith('/context')) return { focus: { podId: 'pod-ws', revision: 0, focus: null } };
     return {};
@@ -129,7 +129,7 @@ describe('performRun workspace turn placement', () => {
     expect(ctx.environment.sandbox.trust).toBe('public');
     expect(ctx.memoryWithheld).toBe(true);
     expect(ctx.memoryLongTerm).toBeUndefined();
-    expect(get.mock.calls.some(([route]) => route === '/api/agents/runtime/memory')).toBe(false);
+    expect(get.mock.calls.some(([route]) => route.split('?')[0] === '/api/agents/runtime/memory')).toBe(false);
   });
 
   test('F145: a turn that runs public asks for no memory writes, and gets none whatever the mint says', async () => {
@@ -267,7 +267,7 @@ describe('performRun workspace turn placement for Claude Code on Linux', () => {
     });
     expect(logs.some((line) => /^turn refused, because /.test(line) && why.test(line)
       && /bubblewrap sandbox, which is not available here/.test(line))).toBe(true);
-    expect(get.mock.calls.some(([route]) => route === '/api/agents/runtime/memory')).toBe(false);
+    expect(get.mock.calls.some(([route]) => route.split('?')[0] === '/api/agents/runtime/memory')).toBe(false);
     expect(posted(post)).toHaveLength(0);
   });
 
@@ -295,7 +295,7 @@ describe('performRun workspace turn placement for Claude Code on Linux', () => {
       && /retrying 1 held event/.test(line))).toBe(true);
     expect(logs.some((line) => /^turn refused, because /.test(line))).toBe(false);
     expect(post.mock.calls.some(([route]) => /\/ack$/.test(route))).toBe(false);
-    expect(get.mock.calls.some(([route]) => route === '/api/agents/runtime/memory')).toBe(false);
+    expect(get.mock.calls.some(([route]) => route.split('?')[0] === '/api/agents/runtime/memory')).toBe(false);
     expect(posted(post)).toHaveLength(0);
   });
 });
@@ -353,7 +353,7 @@ describe.each(['win32', 'linux'])('performRun: a Codex run opted in on private p
     // The person already passed the flag, so the refusal must not offer it again.
     expect(logs.some((line) => /--unsandboxed/.test(line))).toBe(false);
     expect(logs.some((line) => /runs as a public seat/.test(line))).toBe(false);
-    expect(get.mock.calls.some(([route]) => route === '/api/agents/runtime/memory')).toBe(false);
+    expect(get.mock.calls.some(([route]) => route.split('?')[0] === '/api/agents/runtime/memory')).toBe(false);
     expect(post.mock.calls.filter(([route]) => /\/messages$/.test(route))).toHaveLength(0);
   });
 

@@ -107,3 +107,14 @@
   .v2m-grp > summary { pointer-events: none; cursor: default; }
   .v2m-grp > summary .v2m-info { pointer-events: auto; }
 }
+
+/* F775: notes grouped by the pod they live in. */
+.v2m-pods { margin-top: 6px; }
+.v2m-pod { padding: 10px 14px; border-top: 1px solid var(--v2-border-soft); }
+.v2m-pod:first-of-type { border-top: 0; }
+.v2m-podhead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13.5px; }
+.v2m-podname { font-weight: 600; color: var(--v2-text-primary); overflow-wrap: anywhere; }
+/* Its own class: .v2m-ct is the sidebar's count, hidden outside the phone layout. */
+.v2m-podct { font: 500 11.5px/1 var(--v2-font-mono); color: var(--v2-text-muted); }
+.v2m-pnote { grid-template-columns: 22px minmax(0, 1fr) auto; }
+.v2m-del { margin-left: auto; }

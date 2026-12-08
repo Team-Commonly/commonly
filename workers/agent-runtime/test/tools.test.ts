@@ -38,7 +38,7 @@ describe('CAP tools', () => {
     const loop = (async (_p: unknown, context: { tools?: unknown[] }) => { seen.push(context.tools); return [{ role: 'assistant', content: [{ type: 'text', text: 'ok' }] }]; }) as never;
     const storage = { get: async () => undefined, put: async () => {} } as unknown as DurableObjectStorage;
     const tools = buildCapTools(cfg, 'p');
-    await runTurn({ storage, apiKey: 'k', systemPrompt: 's', loop, tools }, 'hi');
+    await runTurn({ storage, apiKey: 'k', podId: 'pod-a', systemPrompt: 's', loop, tools }, 'hi');
     expect((seen[0] as unknown[]).length).toBe(1);
     expect(((seen[0] as { name: string }[])[0]).name).toBe('read_pod_context');
   });

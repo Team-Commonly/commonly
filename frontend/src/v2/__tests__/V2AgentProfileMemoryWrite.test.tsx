@@ -75,7 +75,7 @@ describe('V2AgentProfile memory-write visibility', () => {
     renderProfile();
 
     expect(await screen.findByTestId('agent-profile-memory')).toHaveTextContent(
-      /^2 memories, carried into every pod and runtime it joins\. Last saved \d+h ago\.$/,
+      /^2 memories, each kept in the pod it was written in\. Last saved \d+h ago\.$/,
     );
   });
 

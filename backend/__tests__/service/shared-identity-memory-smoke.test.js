@@ -29,6 +29,8 @@ const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
 const AgentMemory = require('../../models/AgentMemory');
+const PodAsset = require('../../models/PodAsset');
+const { memoryOwners } = require('../utils/agentMemoryRows');
 const AgentProfile = require('../../models/AgentProfile');
 
 const registryRoutes = require('../../routes/registry');
@@ -77,6 +79,7 @@ describe('WEDGE — shared identity converges memory across tools', () => {
   beforeEach(async () => {
     await AgentInstallation.deleteMany({});
     await AgentMemory.deleteMany({});
+    await PodAsset.deleteMany({ type: 'agent-note' });
     await AgentProfile.deleteMany({});
     await AgentRegistry.deleteMany({ ephemeral: true });
     await User.updateMany({ isBot: true }, { $set: { agentRuntimeTokens: [] } });
@@ -170,9 +173,10 @@ describe('WEDGE — shared identity converges memory across tools', () => {
     expect(r.body.sections.shared.content).toContain('teammates');
     expect(r.body.sections.dedup_state.content).toContain('5a05c421');
 
-    // Exactly ONE envelope exists for the shared identity — not one per tool.
-    const docs = await AgentMemory.find({ agentName: 'project-brain' }).lean();
-    expect(docs).toHaveLength(1);
+    // Exactly ONE record holds the shared identity's memory — not one per tool.
+    // (F775: the identity is in one pod, so that record is the pod's row.)
+    expect(await memoryOwners({ agentName: 'project-brain' })).toEqual(['project-brain']);
+    expect(await PodAsset.countDocuments({ type: 'agent-note', 'note.kind': 'envelope', 'metadata.agentName': 'project-brain' })).toBe(1);
   });
 
   it('a later tool sees an earlier tool\'s update (read-after-write across tools)', async () => {
@@ -203,9 +207,7 @@ describe('WEDGE — shared identity converges memory across tools', () => {
     expect(otherContent).not.toContain('SECRET project context');
 
     // The wedge requires SAME token. Different tokens => different brains.
-    const names = (await AgentMemory.find({}).select('agentName').lean())
-      .map((m) => m.agentName)
-      .sort();
+    const names = await memoryOwners();
     expect(names).toContain('project-brain');
   });
 });

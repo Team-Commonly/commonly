@@ -9,6 +9,7 @@ const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const AgentMemory = require('../../models/AgentMemory');
+const PodAsset = require('../../models/PodAsset');
 const AgentCredential = require('../../models/AgentCredential');
 const AgentMessageService = require('../../services/agentMessageService');
 const { AgentInstallation, AgentRegistry } = require('../../models/AgentRegistry');
@@ -46,7 +47,7 @@ describe('hosted memory copied into a local agent', () => {
   });
   afterAll(async () => { if (server) await new Promise((resolve) => server.close(resolve)); await closeMongoDb(); });
   beforeEach(async () => {
-    await AgentMemory.deleteMany({}); await AgentInstallation.deleteMany({});
+    await AgentMemory.deleteMany({}); await AgentInstallation.deleteMany({}); await PodAsset.deleteMany({ type: 'agent-note' });
     await AgentCredential.deleteMany({ tokenHash: hash(RAW_TOKEN) });
     await User.updateOne({ username: 'local-handoff' }, { $set: { agentRuntimeTokens: [{ tokenHash: hash(RAW_TOKEN), label: 'test', createdAt: new Date() }] } });
     for (const agentName of ['hosted-handoff', 'local-handoff']) {
@@ -608,9 +609,11 @@ describe('hosted memory copied into a local agent', () => {
       .set('Authorization', `Bearer ${RAW_TOKEN}`).send({ content: 'existing legacy local note' });
     expect(written.status).toBe(200);
     await expect(runCopy(owner)).rejects.toThrow(/empty private target/);
+    // F775: a one-pod runtime's content write lands in its pod's row, and the copy leaves it.
     const local = await AgentMemory.findOne({ agentName: 'local-handoff' }).lean();
-    expect(local.content).toBe('existing legacy local note');
     expect(local.sections.long_term.content).toBe('');
+    const podRow = await PodAsset.findOne({ type: 'agent-note', 'note.kind': 'envelope', 'metadata.agentName': 'local-handoff' }).lean();
+    expect(podRow.content).toBe('existing legacy local note');
   });
   it('preserves an actual runtime content-only write after server preflight', async () => {
     await AgentMemory.create({ agentName: 'local-handoff', instanceId: 'default', content: '', sections: {
@@ -624,10 +627,11 @@ describe('hosted memory copied into a local agent', () => {
       return original(...args);
     });
     try {
-      await expect(runCopy(owner)).rejects.toThrow();
-      const local = await AgentMemory.findOne({ agentName: 'local-handoff' }).lean();
-      expect(local.content).toBe('late legacy local note');
-      expect(local.sections.long_term.content).toBe('');
+      // F775: the late runtime write goes to its pod's row, not the envelope the
+      // copy fills, so the copy can no longer erase it: both are kept.
+      await runCopy(owner);
+      const podRow = await PodAsset.findOne({ type: 'agent-note', 'note.kind': 'envelope', 'metadata.agentName': 'local-handoff' }).lean();
+      expect(podRow.content).toBe('late legacy local note');
     } finally { save.mockRestore(); }
   });
   it('a concurrent write between target read and copy wins', async () => {

@@ -113,6 +113,38 @@ describe('readLongTerm', () => {
   });
 });
 
+// F775 test 19 (CLI): both calls name the turn's pod.
+describe('memory is read and written for the turn\'s pod', () => {
+  test('readLongTerm asks for the pod and reads its labelled notes after long_term', async () => {
+    const client = makeClient({
+      memoryPayload: {
+        sections: { long_term: { content: 'pod long term' } },
+        notes: [
+          { text: 'owner said so', from: 'your owner', status: 'confirmed' },
+          { text: 'ben said so', from: '@ben, not your owner', status: 'unconfirmed' },
+        ],
+      },
+    });
+    const got = await readLongTerm(client, { podId: '507f1f77bcf86cd799439011' });
+    expect(client.get).toHaveBeenCalledWith('/api/agents/runtime/memory?podId=507f1f77bcf86cd799439011');
+    expect(got).toBe('pod long term\n\nNotes saved in this pod:\n'
+      + '- (from your owner) owner said so\n- (from @ben, not your owner, unconfirmed) ben said so');
+  });
+
+  test('syncBack sends the pod with the summary', async () => {
+    const client = makeClient();
+    await syncBack(client, { summary: 'kept', podId: '507f1f77bcf86cd799439011' });
+    expect(client.post.mock.calls[0][1]).toMatchObject({ podId: '507f1f77bcf86cd799439011', mode: 'patch' });
+  });
+
+  test('the run loop passes the event\'s pod to both', async () => {
+    const { readFileSync } = await import('node:fs');
+    const source = readFileSync(new URL('../src/commands/agent.js', import.meta.url), 'utf8');
+    expect(source).toContain('await readLongTerm(client, { onError, podId: eventPodId });');
+    expect(source).toContain('await syncBack(client, { summary: result.memorySummary, podId: eventPodId });');
+  });
+});
+
 describe('syncBack', () => {
   test('POSTs patch with sourceRuntime:local-cli and content+visibility only', async () => {
     const client = makeClient();

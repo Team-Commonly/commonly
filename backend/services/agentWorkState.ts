@@ -15,6 +15,7 @@ import AgentRuntimeObservation from '../models/AgentRuntimeObservation';
 import { IDENTITY_COLLATION, OLDEST_FIRST } from './agentInstallationIdentity';
 import { ownsRuntimeIdentity } from './runtimeIdentityOwnership';
 import { seatEnvironmentKey } from './seatEnvironmentProjection';
+import { confirmedPrivateFields } from './podPrivacy';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Pod = require('../models/Pod');
@@ -45,9 +46,7 @@ type PodPrivacy = { type?: string; publicRead?: unknown; communityListed?: unkno
  */
 export const podCarriesWork = (pod: PodPrivacy | null | undefined): boolean => Boolean(pod)
   && !DM_POD_TYPES.has(String(pod!.type || ''))
-  && pod!.publicRead === false
-  && pod!.communityListed === false
-  && pod!.joinPolicy === 'invite-only';
+  && confirmedPrivateFields(pod);
 
 const memberIdOf = (member: unknown): string => String(
   member && typeof member === 'object' ? ((member as { _id?: unknown })._id ?? member) : member ?? '',

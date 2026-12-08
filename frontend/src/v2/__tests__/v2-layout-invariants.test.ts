@@ -7327,3 +7327,17 @@ describe('agent access page layout', () => {
     expect(phone.slice(ring, phone.indexOf('}', ring))).toContain('box-shadow: 0 0 0 3px var(--v2-accent-soft), 0 0 0 1px var(--v2-accent);');
   });
 });
+
+// F775: a pod row's note count on the owner Memory page. It once reused
+// .v2m-ct, the sidebar count that V2AgentMemory.css hides outside the phone
+// layout, so no pod showed how many notes it held on a desktop (browser check,
+// 12-08). The pod rows keep their own class, and nothing hides it.
+describe('the Memory page shows each pod\'s note count', () => {
+  it('renders the count with .v2m-podct, which no rule sets to display: none', () => {
+    const tsx = read('../agents/V2AgentMemory.tsx');
+    expect(tsx).toMatch(/className="v2m-podct">\{t\('agentProfile\.memory\.pods\.noteCount'/);
+    const css = read('../agents/V2AgentMemory.css').replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(css).toMatch(/\.v2m-podct\s*\{[^}]*color:/);
+    expect(css).not.toMatch(/\.v2m-podct[^{]*\{[^}]*display:\s*none/);
+  });
+});
