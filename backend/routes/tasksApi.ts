@@ -443,6 +443,8 @@ const isRowField = (name: string): name is RowField => (ROW_FIELDS as readonly s
 const parseRowFields = (raw: unknown): { fields: RowField[] | null; error?: string } => {
   if (typeof raw !== 'string' || !raw.trim()) return { fields: null };
   const names = [...new Set(raw.split(',').map((name) => name.trim()).filter(Boolean))];
+  // `?fields=,` names nothing, so it reads the whole row like `?fields=`.
+  if (names.length === 0) return { fields: null };
   const unknown = names.filter((name) => !isRowField(name));
   if (unknown.length) {
     return {

@@ -119,7 +119,7 @@ describe('task reads by field, and writes that answer with a list row (F762)', (
   });
 
   test('without fields, or with a value that isn\'t one string, the list is the whole row', async () => {
-    for (const query of ['', '?fields=', '?fields=title&fields=status']) {
+    for (const query of ['', '?fields=', '?fields=,', '?fields=%20,%20', '?fields=title&fields=status']) {
       // eslint-disable-next-line no-await-in-loop
       const res = await get(query);
       expect(res.status).toBe(200);

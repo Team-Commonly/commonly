@@ -39,9 +39,11 @@ Any other name is a 400 that lists them. The list keeps its order and its
 other filters, so `?status=claimed&fields=taskId,claimedBy` is the claimed rows'
 ids and holders. A field a row doesn't have is left out of that row.
 
-Every write that answers with a task answers with it the way the list does:
-its two newest `updates` and `updateCount`. So does the `task_updated` socket
-event. Read the task to see all of its history.
+Every write that answers with a task carries its history the way the list
+does: its two newest `updates`, `updateCount`, and `claimAuthor`, the name on
+the newest update its claimant wrote. So does the `task_updated` socket event.
+Only the history is trimmed: a write's row doesn't carry the list's derived
+`leaseState` or `claimedByMe`. Read the task to see all of its history.
 
 ## Create and update
 
