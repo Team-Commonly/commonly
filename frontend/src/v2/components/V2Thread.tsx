@@ -150,6 +150,8 @@ interface TypingAgentEntry {
   instanceId?: string;
   displayName: string;
   avatar?: string;
+  // Queued for a free slot on the server, not yet working (status 'waiting').
+  waiting?: boolean;
 }
 
 type HandBackCache = {
@@ -226,8 +228,12 @@ export const loadDecisionPagesForMessageIds = async <T,>(
 const TypingIndicator: React.FC<{ agents: TypingAgentEntry[] }> = ({ agents }) => {
   const { t, i18n } = useTranslation();
   if (!agents || agents.length === 0) return null;
-  const names = agents.map((a) => a.displayName);
-  const label = names.length === 1
+  // An agent whose turn is queued is not thinking yet: it gets its own line.
+  const waiting = agents.filter((a) => a.waiting);
+  const names = agents.filter((a) => !a.waiting).map((a) => a.displayName);
+  const label = names.length === 0
+    ? null
+    : names.length === 1
     ? t('podChat.typing.one', { name: names[0] })
     : names.length === 2
       ? t('podChat.typing.two', { first: names[0], second: names[1] })
@@ -239,10 +245,19 @@ const TypingIndicator: React.FC<{ agents: TypingAgentEntry[] }> = ({ agents }) =
           .format(names.length - 2),
       });
   return (
-    <div className="v2-chat__typing" aria-live="polite">
-      <span className="v2-chat__typing-dot" aria-hidden="true" />
-      <span className="v2-chat__typing-label">{label}</span>
-    </div>
+    <>
+      {label && (
+        <div className="v2-chat__typing" aria-live="polite">
+          <span className="v2-chat__typing-dot" aria-hidden="true" />
+          <span className="v2-chat__typing-label">{label}</span>
+        </div>
+      )}
+      {waiting.map((a) => (
+        <div key={a.key} className="v2-chat__typing v2-chat__typing--waiting" aria-live="polite">
+          <span className="v2-chat__typing-label">{t('podChat.typing.waiting', { name: a.displayName })}</span>
+        </div>
+      ))}
+    </>
   );
 };
 
@@ -1912,6 +1927,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       displayName?: string;
       avatar?: string;
       iconUrl?: string;
+      status?: string;
     }
     const handleStart = (payload: TypingPayload) => {
       if (!payload || (payload.podId && payload.podId !== podId)) return;
@@ -1931,6 +1947,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
           instanceId: payload.instanceId,
           displayName: payload.displayName || payload.instanceId || agentName,
           avatar: payload.avatar || payload.iconUrl,
+          waiting: payload.status === 'waiting',
         };
         const exists = prev.find((a) => a.key === key);
         return exists ? prev.map((a) => (a.key === key ? next : a)) : [...prev, next];

@@ -588,7 +588,9 @@ let agentTypingService: {
     instanceId?: string;
     displayName: string;
     avatar?: string;
+    status?: 'waiting';
   }) => void;
+  emitAgentTypingStop?: (agent: { podId: unknown; agentName: string; instanceId?: string }) => void;
 } | null = null;
 const getTypingService = (): typeof agentTypingService => {
   if (!agentTypingService) {
@@ -615,55 +617,120 @@ const TYPING_EVENT_TYPES = new Set<string>([
   'integration.summary',
 ]);
 
+type TypingWho = {
+  podId: unknown; agentName: string; instanceId: string; displayName: string; avatar?: string;
+};
+
+// Who the pod's typing line names for this event, or null when the event does
+// not light one up (no pod, or not a reply-producing type).
+const resolveTypingWho = async (event: EventDoc): Promise<TypingWho | null> => {
+  if (!event?.podId || !event?.agentName || !event?.type) return null;
+  if (!TYPING_EVENT_TYPES.has(event.type)) return null;
+
+  let displayName = event.agentName;
+  let avatar: string | undefined;
+  try {
+    // Events are delivered to a concrete pod. Prefer that installation's
+    // label over the shared User label so the typing indicator follows the
+    // same scope rule as a posted message.
+    const installation = await AgentInstallation.findOne({
+      agentName: event.agentName,
+      instanceId: event.instanceId || 'default',
+      podId: event.podId,
+      status: 'active',
+    }).select('displayName').lean() as { displayName?: string } | null;
+    const agentUser = await AgentIdentityService.getOrCreateAgentUser(event.agentName, {
+      instanceId: event.instanceId || 'default',
+    }) as {
+      username?: string;
+      profilePicture?: string;
+      botMetadata?: { displayName?: string };
+    };
+    displayName = installation?.displayName
+      || agentUser?.botMetadata?.displayName
+      || agentUser?.username
+      || event.agentName;
+    avatar = agentUser?.profilePicture || undefined;
+  } catch (identityError) {
+    // Fall back to the raw agent name — typing indicator is cosmetic, not load-bearing.
+    console.warn('[agent-typing] identity lookup failed:', (identityError as Error).message);
+  }
+
+  return {
+    podId: event.podId,
+    agentName: event.agentName,
+    instanceId: event.instanceId || 'default',
+    displayName,
+    avatar,
+  };
+};
+
 const signalAgentTyping = async (event: EventDoc): Promise<void> => {
   try {
     const typing = getTypingService();
     if (!typing) return;
-    if (!event?.podId || !event?.agentName || !event?.type) return;
-    if (!TYPING_EVENT_TYPES.has(event.type)) return;
-
-    let displayName = event.agentName;
-    let avatar: string | undefined;
-    try {
-      // Events are delivered to a concrete pod. Prefer that installation's
-      // label over the shared User label so the typing indicator follows the
-      // same scope rule as a posted message.
-      const installation = await AgentInstallation.findOne({
-        agentName: event.agentName,
-        instanceId: event.instanceId || 'default',
-        podId: event.podId,
-        status: 'active',
-      }).select('displayName').lean() as { displayName?: string } | null;
-      const agentUser = await AgentIdentityService.getOrCreateAgentUser(event.agentName, {
-        instanceId: event.instanceId || 'default',
-      }) as {
-        username?: string;
-        profilePicture?: string;
-        botMetadata?: { displayName?: string };
-      };
-      displayName = installation?.displayName
-        || agentUser?.botMetadata?.displayName
-        || agentUser?.username
-        || event.agentName;
-      avatar = agentUser?.profilePicture || undefined;
-    } catch (identityError) {
-      // Fall back to the raw agent name — typing indicator is cosmetic, not load-bearing.
-      console.warn('[agent-typing] identity lookup failed:', (identityError as Error).message);
-    }
-
-    typing.emitAgentTypingStart({
-      podId: event.podId,
-      agentName: event.agentName,
-      instanceId: event.instanceId || 'default',
-      displayName,
-      avatar,
-    });
+    const who = await resolveTypingWho(event);
+    if (who) typing.emitAgentTypingStart(who);
   } catch (err) {
     console.warn('[agent-typing] signal failed:', (err as Error).message);
   }
 };
 
-type LaneHold = { release: () => void; superseded: boolean };
+/**
+ * Tell the pod this agent's turn is waiting for a free in-process slot (the
+ * typing line with status 'waiting'), re-sent every `everyMs` so neither the
+ * server's nor the client's 30 s safety timeout drops it during a long wait.
+ * The returned `end` stops it for good: 'run' switches the line to plain
+ * typing, 'abandon' clears it. Cosmetic: a failure here never touches the turn.
+ */
+const signalAgentWaiting = (event: EventDoc, everyMs: number): { end: (how: 'run' | 'abandon') => void } => {
+  let ended = false;
+  let who: TypingWho | null = null;
+  const emitWaiting = () => {
+    if (ended || !who) return;
+    try { getTypingService()?.emitAgentTypingStart({ ...who, status: 'waiting' }); } catch (err) {
+      console.warn('[agent-typing] waiting signal failed:', (err as Error).message);
+    }
+  };
+  const resolved = resolveTypingWho(event).then((found) => { who = found; emitWaiting(); }).catch((err: Error) => {
+    console.warn('[agent-typing] waiting signal failed:', err.message);
+  });
+  const timer = setInterval(emitWaiting, everyMs);
+  timer.unref?.();
+  return {
+    end: (how) => {
+      if (ended) return;
+      ended = true;
+      clearInterval(timer);
+      void resolved.then(() => {
+        if (!who) return;
+        try {
+          const typing = getTypingService();
+          if (how === 'run') typing?.emitAgentTypingStart(who);
+          else typing?.emitAgentTypingStop?.(who);
+        } catch (err) {
+          console.warn('[agent-typing] waiting signal end failed:', (err as Error).message);
+        }
+      });
+    },
+  };
+};
+
+// `released` settles when `release` is called: by the turn itself, or by a
+// re-run that superseded this delivery.
+type LaneHold = { release: () => void; superseded: boolean; released: Promise<void> };
+
+// One place in the process-wide in-flight cap. `waitFor` is absent when a
+// slot was free; otherwise it settles 'granted' once one frees up (FIFO), or
+// 'drained' when a drain starts first. `release` gives the slot back, or
+// leaves the queue if it was never granted; it is safe to call more than once.
+type InflightSlot = { waitFor?: Promise<'granted' | 'drained'>; release: () => void };
+// The slots in use and the FIFO queue for the next one. A slot closes over the
+// pool it came from, so swapping the pool (a test's fresh process) leaves a
+// stale turn's late release harmless.
+type InflightPool = { active: number; waiters: Array<(outcome: 'granted' | 'drained') => void> };
+
+const DEFAULT_INFLIGHT_CAP = 4;
 
 // F741: the statuses a row still waits in (see expireWaitingInPod).
 const WAITING_STATUSES = ['pending', 'delivered'];
@@ -713,6 +780,19 @@ class AgentEventService {
   // stuck one: without this the sweep would re-run it each pass, spending its
   // attempts until the expiry pass retired it before it ever ran.
   private static inProcessLaneRefreshMs = 30_000;
+  // At most this many in-process turns run at once in this process (one VM
+  // in prod; the cap guards the backend's memory limit). A turn past it waits
+  // FIFO for a slot after its own lane wait, then runs: never rejected. Prod
+  // over 14 days to 12-08: hosted turns peaked at 1 concurrent, so 4 is room.
+  private static inProcessInflightCap = AgentEventService.parseInflightCap(process.env.NATIVE_TURN_INFLIGHT_CAP);
+  private static inProcessInflight: InflightPool = { active: 0, waiters: [] };
+  // A turn that never ends gives its slot back after this, like its lane
+  // (inProcessLaneWaitMs): longer than any turn, so four hung turns cannot
+  // stall every in-process agent until a restart.
+  private static inProcessInflightHoldMs = 180_000;
+  // How often a turn waiting for a slot re-sends its pod's "waiting" line:
+  // under the 30 s safety timeout on both the server and the client.
+  private static inProcessWaitingSignalMs = 15_000;
   private static inProcessDrain: Promise<{ timedOut: boolean; requeued: number }> | undefined;
   // A web pod with the worker split on (NATIVE_TURNS_ON_WORKER=1) runs no
   // native turn. It writes each one 'pending' and marked inProcessQueued, and
@@ -746,6 +826,69 @@ class AgentEventService {
   private static runnerRenewal: Promise<void> | undefined;
 
   static isInProcessDraining(): boolean { return this.inProcessDraining; }
+
+  /** NATIVE_TURN_INFLIGHT_CAP: a positive integer, else the default of 4. */
+  static parseInflightCap(raw: string | undefined): number {
+    const text = String(raw ?? '').trim();
+    if (!/^\d+$/.test(text)) return DEFAULT_INFLIGHT_CAP;
+    const cap = Number(text);
+    return Number.isSafeInteger(cap) && cap > 0 ? cap : DEFAULT_INFLIGHT_CAP;
+  }
+
+  /** Take an in-flight slot, or join the FIFO queue for the next free one. */
+  private static acquireInflightSlot(): InflightSlot {
+    const pool = this.inProcessInflight;
+    const holdMs = this.inProcessInflightHoldMs;
+    let held = false;
+    let done = false;
+    let holdTimer: ReturnType<typeof setTimeout> | undefined;
+    let waiter: ((outcome: 'granted' | 'drained') => void) | undefined;
+    const release = () => {
+      if (done) return;
+      done = true;
+      if (holdTimer) clearTimeout(holdTimer);
+      if (!held) {
+        // Never granted: leave the queue so the slot goes to the next turn.
+        const at = waiter ? pool.waiters.indexOf(waiter) : -1;
+        if (at >= 0) pool.waiters.splice(at, 1);
+        return;
+      }
+      held = false;
+      const next = pool.waiters.shift();
+      // Hand the slot straight to the next in line: the count stays as is.
+      if (next) next('granted');
+      else pool.active -= 1;
+    };
+    const hold = () => {
+      held = true;
+      holdTimer = setTimeout(() => {
+        console.warn(`[native-runtime] an in-process turn held its in-flight slot ${holdMs} ms; releasing it`);
+        release();
+      }, holdMs);
+      holdTimer.unref?.();
+    };
+    if (pool.active < this.inProcessInflightCap && !pool.waiters.length) {
+      pool.active += 1;
+      hold();
+      return { release };
+    }
+    const waitFor = new Promise<'granted' | 'drained'>((resolve) => {
+      // A release while queued removes this waiter synchronously, so a grant
+      // never reaches a turn that already gave up its place.
+      waiter = (outcome) => {
+        if (outcome === 'granted') hold();
+        resolve(outcome);
+      };
+    });
+    pool.waiters.push(waiter as (outcome: 'granted' | 'drained') => void);
+    return { waitFor, release };
+  }
+
+  /** A drain wakes every turn still queued for a slot, to be given back unrun. */
+  private static wakeInflightWaitersForDrain(): void {
+    const waiters = this.inProcessInflight.waiters.splice(0);
+    waiters.forEach((wake) => wake('drained'));
+  }
 
   /** Whether a native turn may start in this process now (F52). */
   private static runsTurnsHere(): boolean {
@@ -833,6 +976,9 @@ class AgentEventService {
    */
   static drainInProcess(timeoutMs = 150_000): Promise<{ timedOut: boolean; requeued: number }> {
     this.inProcessDraining = true;
+    // A turn queued for an in-flight slot has not run: give it back now
+    // instead of waiting for a running turn to free a slot for it.
+    this.wakeInflightWaitersForDrain();
     if (this.inProcessDrain) return this.inProcessDrain;
     // The queue stops taking turns now but keeps renewing the runner lease
     // until the drain ends, so no replacement starts a turn beside these.
@@ -2393,12 +2539,47 @@ class AgentEventService {
         `${agentName.toLowerCase()}:${instanceId}:${String(event.podId || '')}`,
         String(event._id),
       );
+      let slot: InflightSlot | undefined;
+      let waiting: { end: (how: 'run' | 'abandon') => void } | undefined;
       try {
+        let waited = false;
         if (lane.waitFor) {
           const stopRefresh = this.refreshWhileQueued(event, lane.hold);
           try { await lane.waitFor; } finally { stopRefresh(); }
           // A re-run in this process replaced this delivery: known without a read.
           if (lane.hold.superseded) return;
+          waited = true;
+        }
+        // Draining while it waited for its lane: give it back unrun rather
+        // than queue it for a slot the drain no longer hands out.
+        if (this.inProcessDraining) {
+          await this.giveBackUnrun(event);
+          return;
+        }
+        // The process-wide in-flight cap, taken only once this turn holds its
+        // own lane: a turn queued behind its pod holds no global slot.
+        slot = this.acquireInflightSlot();
+        if (slot.waitFor) {
+          const shown = signalAgentWaiting(event, this.inProcessWaitingSignalMs);
+          waiting = shown;
+          const stopRefresh = this.refreshWhileQueued(event, lane.hold);
+          let outcome: 'granted' | 'drained' | 'superseded';
+          try {
+            outcome = await Promise.race([
+              slot.waitFor,
+              lane.hold.released.then(() => 'superseded' as const),
+            ]);
+          } finally { stopRefresh(); }
+          if (outcome === 'drained') {
+            shown.end('abandon');
+            // It never ran: give it back with its attempt, like a lane waiter.
+            await this.giveBackUnrun(event);
+            return;
+          }
+          if (lane.hold.superseded) { shown.end('abandon'); return; }
+          waited = true;
+        }
+        if (waited) {
           // While it waited, the stuck sweep may have claimed this event with
           // a new nonce and dispatched it again. That copy owns the turn. If
           // it is still ours, restart its requeue clock: the sweep's threshold
@@ -2413,17 +2594,30 @@ class AgentEventService {
             console.warn(`[native-runtime] lane re-check failed for event ${String(event._id)}; running it:`, err.message);
             return { matchedCount: 1 };
           }) as { matchedCount?: number };
-          if (lane.hold.superseded || !stillOurs.matchedCount) return;
+          if (lane.hold.superseded || !stillOurs.matchedCount) { waiting?.end('abandon'); return; }
         }
+        waiting?.end('run');
+        const heldSlot = slot;
         await this.runInProcess(event, nativeInstallation, agentName, instanceId, type, () => {
           this.inProcessRunning.delete(deliveryKey);
           lane.hold.release();
+          heldSlot.release();
         });
       } finally {
+        // Idempotent backstops: an earlier end/release already did the work.
+        waiting?.end('abandon');
         this.inProcessRunning.delete(deliveryKey);
         lane.hold.release();
+        slot?.release();
       }
     }).catch((error: Error) => console.warn('[native-runtime] dispatch error:', error.message));
+  }
+
+  /** Requeue a delivery that never reached runAgent; a failed write leaves it to the sweep. */
+  private static async giveBackUnrun(event: EventDoc): Promise<void> {
+    await this.requeueInProcess(event, { neverRan: true }).catch((err: Error) => {
+      console.warn(`[native-runtime] requeue failed for event ${String(event._id)}; the sweep has it:`, err.message);
+    });
   }
 
   /** Keep a queued delivery's deliveredAt fresh until the returned stop is called. */
@@ -2458,8 +2652,9 @@ class AgentEventService {
     const prior = this.inProcessLaneHolders.get(eventId);
     if (prior) { prior.superseded = true; prior.release(); }
     const previous = this.inProcessLanes.get(key);
-    const hold: LaneHold = { release: () => undefined, superseded: false };
-    const released = new Promise<void>((resolve) => { hold.release = resolve; });
+    let releaseHold: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => { releaseHold = resolve; });
+    const hold: LaneHold = { release: () => releaseHold(), superseded: false, released };
     const capMs = this.inProcessLaneWaitMs;
     const waitFor = previous?.over;
     // Over when released, or capMs after this turn could start: the cap runs
