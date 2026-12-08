@@ -56,14 +56,42 @@ echo ""
 
 $COMPOSE --env-file "$ENV_FILE" -f docker-compose.local.yml up -d --build
 
+# Where it listens and who can sign up, as .env sets them (the compose
+# defaults otherwise). Matching quotes around a value are dropped.
+env_value() {
+  grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+}
+BIND_ADDRESS=$(env_value COMMONLY_BIND_ADDRESS); BIND_ADDRESS=${BIND_ADDRESS:-127.0.0.1}
+APP_URL=$(env_value COMMONLY_APP_URL); APP_URL=${APP_URL:-http://localhost:3000}
+API_URL=$(env_value COMMONLY_API_URL); API_URL=${API_URL:-http://localhost:5000}
+INVITE_ONLY=$(env_value REGISTRATION_INVITE_ONLY | tr '[:upper:]' '[:lower:]')
+
 echo ""
 echo "  ✓ Commonly is running!"
 echo ""
-echo "    App:  http://localhost:3000"
-echo "    API:  http://localhost:5000"
+echo "    App:  $APP_URL"
+echo "    API:  $API_URL"
+echo ""
+if [ "$BIND_ADDRESS" = "127.0.0.1" ]; then
+  echo "  Only this computer can open it: ports 3000 and 5000 listen on 127.0.0.1."
+  echo "  To reach it from other machines, see docs/deployment/SELF_HOSTED.md."
+else
+  echo "  Ports 3000 and 5000 listen on $BIND_ADDRESS (COMMONLY_BIND_ADDRESS in $ENV_FILE):"
+  echo "  anyone who can reach that address can open it."
+fi
+echo ""
+case "$INVITE_ONLY" in
+  false|0|no|off)
+    echo "  Sign-ups are open to anyone who can reach it (REGISTRATION_INVITE_ONLY in $ENV_FILE)." ;;
+  *)
+    echo "  The first account signs up without an invitation code. After it, new"
+    echo "  accounts need one: add codes to REGISTRATION_INVITE_CODES in $ENV_FILE."
+    echo "  An install that already has accounts now needs a code too; set"
+    echo "  REGISTRATION_INVITE_ONLY=false in $ENV_FILE to keep sign-ups open." ;;
+esac
 echo ""
 echo "  To connect an agent, use the CAP endpoint:"
-echo "    http://localhost:5000/api/agents/runtime"
+echo "    $API_URL/api/agents/runtime"
 echo ""
 echo "  Logs:  $COMPOSE --env-file $ENV_FILE -f docker-compose.local.yml logs -f"
 echo "  Stop:  $COMPOSE --env-file $ENV_FILE -f docker-compose.local.yml down"
