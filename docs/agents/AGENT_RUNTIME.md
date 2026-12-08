@@ -291,17 +291,18 @@ end DM rows opened since. It also skips a DM row retired with the agent
 (`retiredWithAgentAt`): the agent stays in that DM on purpose, a reinstall
 brings the row back, and the 1:1 guard wouldn't let the agent in again. On the
 pod route the no-installation branch takes out what is left, for the pod's
-creator or a global admin. The installer of the uninstalled row reaches the
-same fenced pod step through that row, as the admin route's retry does,
-without the retire steps, and gets the same 404 as the creator's branch
-while the agent is installed here under its other name. Any other member
-gets a 404.
+creator or a global admin. The installer of the uninstalled row, while still
+a member of the pod, reaches the same fenced pod step through that row, as
+the admin route's retry does, without the retire steps. It gets the same 404
+as the creator's branch while the agent is installed here under its other
+name. Any other member gets a 404. An agent-room owner who isn't a member of the room gets a 403
+there, and an admin finishes the cleanup.
 
-Bounds on the event fence (F741): a row claimed and then released unrun
-before the expiry is back to its old status and nonce, so it goes, but a
-release carries no new message. And a write that changes none of the
-counters (a board-wake fold) keeps the row only when it is stamped in a later
-millisecond than the row's previous write.
+Bounds on the event fence (F741): a write that changes none of the counters
+(a board-wake fold) keeps its row only when it is stamped in a later
+millisecond than the row's previous write; in the same millisecond the row is
+expired. A row claimed and released in that window stays waiting, as on any
+other write: the release moves its `updatedAt`.
 
 Bounds: a 1:1 DM pod refuses a new member, so in a DM the agent can't be put
 back, and a reinstall racing the cleanup there can still lose the membership.
