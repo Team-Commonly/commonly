@@ -28,6 +28,9 @@ const startOwnershipTransferStore = async () => {
   });
   const { Pool } = db.adapters.createPg();
   const pool = new Pool();
+  // The migration adds a column to the pods mirror, which an earlier migration
+  // makes; only the columns the handover writes are here.
+  await pool.query('CREATE TABLE pods (id TEXT PRIMARY KEY, created_by TEXT, updated_at TIMESTAMPTZ)');
   await pool.query(fs.readFileSync(MIGRATION, 'utf8'));
   return pool;
 };

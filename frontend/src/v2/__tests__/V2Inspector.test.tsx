@@ -533,6 +533,20 @@ describe('V2Inspector', () => {
     expect(mockGet).toHaveBeenCalledWith('/api/activity/decision-queue?podId=pod-1&limit=50');
   });
 
+  test('a handover offer opens Activity at its row, where Accept and Decline are', async () => {
+    mockGet.mockImplementation((url: string) => Promise.resolve(url.startsWith('/api/activity/decision-queue?podId=pod-1')
+      ? { items: [{
+        id: 'transfer-1', attentionItemId: 'row-9', sourceType: 'ownership_transfer', kind: 'approval',
+        title: 'Ana wants to hand you Team', podId: 'pod-1',
+      }] }
+      : { tasks: [] }));
+    renderInspector({ attentionCount: 1, attentionItems: [] });
+
+    fireEvent.click(await screen.findByRole('button', { name: /Ana wants to hand you Team/ }));
+    expect(mockNavigate).toHaveBeenCalledWith('/v2/activity?item=row-9');
+    expect(mockNavigate).not.toHaveBeenCalledWith(expect.stringContaining('/v2/pods/'));
+  });
+
   test('F372: two requests from one person read apart by their detail, on the same row', async () => {
     mockGet.mockImplementation((url: string) => Promise.resolve(url.startsWith('/api/activity/decision-queue?podId=pod-1')
       ? { items: [

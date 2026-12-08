@@ -350,6 +350,11 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
   };
 
   const openAttention = (item: V2AttentionItem) => {
+    // A handover offer has no message: its Accept and Decline are on Activity.
+    if (item.sourceType === 'ownership_transfer') {
+      navigate(`/v2/activity${item.attentionItemId ? `?item=${encodeURIComponent(item.attentionItemId)}` : ''}`);
+      return;
+    }
     const target = item.threadRootId || item.messageId;
     navigate(`/v2/pods/${item.podId}${target ? `#message-${target}` : ''}`);
   };

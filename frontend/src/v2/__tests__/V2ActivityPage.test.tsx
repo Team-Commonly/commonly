@@ -590,7 +590,7 @@ describe('V2ActivityPage', () => {
       mockPost.mockRejectedValueOnce({ response: { status: 409, data: { error: 'recipient_not_in_every_pod' } } });
       renderPage();
       fireEvent.click(await screen.findByRole('button', { name: 'Accept' }));
-      expect(await screen.findByText('This handover ended because you\'re not in every pod the agent is in. Ask the owner to send it again once you are.')).toBeInTheDocument();
+      expect(await screen.findByText('This handover ended because you\'re not in every pod the agent is in. Its DMs don\'t count. Ask the owner to send it again once you are.')).toBeInTheDocument();
       mockPost.mockRejectedValueOnce({ response: { status: 409, data: { error: 'accept_in_progress' } } });
       fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
       expect(await screen.findByText('This handover is still being finished. Try again in a minute.')).toBeInTheDocument();

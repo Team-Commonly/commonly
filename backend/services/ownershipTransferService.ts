@@ -93,6 +93,40 @@ const RELEASED_BINDING = {
 
 /** How long an accepting run holds its record before another may carry it on. */
 export const ACCEPT_LEASE_MS = 2 * 60 * 1000;
+/** How long an admin's retirement holds the agent against a handover. */
+const RETIRE_HOLD_MS = ACCEPT_LEASE_MS;
+
+/**
+ * A handover run that still holds its record found the agent held by a
+ * retirement. Not a refusal: the run lets go, and the next Accept or the sweep
+ * carries the handover on once the retirement has ended.
+ */
+class AcceptPaused extends Error {}
+
+/**
+ * Raises the agent's or pod's fence to this run's generation, never lowering
+ * it. Every move matches only its own run's fence, so once a later run (or a
+ * retirement) has stamped, an earlier run moves nothing, however long it
+ * stalled after its last check.
+ */
+const stampFence = async (
+  model: { updateOne: (...args: any[]) => Promise<{ matchedCount: number }> },
+  id: unknown,
+  generation: number,
+  extra: Record<string, unknown> = {},
+): Promise<boolean> => (await model.updateOne(
+  { _id: id, ownershipFence: { $not: { $gt: generation } }, ...extra },
+  { $set: { ownershipFence: generation } },
+  { timestamps: false },
+)).matchedCount > 0;
+
+/** A run whose fence was raised past it: it lost its record, or a retirement holds the agent. */
+const fenceLost = async (transfer: Transfer): Promise<never> => {
+  if (!(await transfers.holdsAccepting(transfer.id, transfer.acceptLease))) {
+    return fail(409, 'accept_in_progress', 'This handover is still being finished');
+  }
+  throw new AcceptPaused();
+};
 /** How long an offer may go without its Activity row before the sweep steps in. */
 export const NOTICE_GRACE_MS = 2 * 60 * 1000;
 
@@ -137,10 +171,15 @@ const isAdmin = async (userId: unknown): Promise<boolean> => {
 };
 
 /** A person (not an agent) with a live account. */
+/**
+ * A person who can answer an offer. A suspended account can't: auth refuses
+ * it Accept and Decline alike, so an offer to it would hold the agent or pod
+ * until it expired.
+ */
 const livePerson = async (userId: unknown) => {
   if (!validId(userId)) return null;
-  const user = await User.findById(userId).select('_id username displayName isBot accountDeletionRequestedAt').lean();
-  if (!user || user.isBot || user.accountDeletionRequestedAt) return null;
+  const user = await User.findById(userId).select('_id username displayName isBot banned accountDeletionRequestedAt').lean();
+  if (!user || user.isBot || user.banned || user.accountDeletionRequestedAt) return null;
   return user;
 };
 
@@ -458,7 +497,7 @@ export const startAgentTransfer = async (input: {
   if (!recipient || sameId(recipient._id, ownerId)) return fail(400, 'recipient_not_eligible', 'Choose another person');
   const missing = missingFrom(pods, recipient._id);
   if (missing.length) {
-    return fail(409, 'recipient_not_in_every_pod', 'They need to be in every pod this agent is in', { pods: missing.length });
+    return fail(409, 'recipient_not_in_every_pod', 'They need to be in every pod this agent is in, apart from its DMs', { pods: missing.length });
   }
   const targetKey = agentTargetKey(name, instance);
   await expireIfDue(targetKey);
@@ -535,9 +574,12 @@ export const offerOrphanedPods = async (userId: string): Promise<number> => {
     const memberIds = (pod.members || []).map((member: unknown) => String((member as { _id?: unknown })?._id || member));
     // eslint-disable-next-line no-await-in-loop
     const people = await User.find({ _id: { $in: memberIds }, isBot: { $ne: true } })
-      .select('_id accountDeletionRequestedAt').lean();
-    const live = new Set(people.filter((p: { accountDeletionRequestedAt?: unknown }) => !p.accountDeletionRequestedAt)
-      .map((p: { _id: unknown }) => String(p._id)));
+      .select('_id banned accountDeletionRequestedAt').lean();
+    // A suspended account can neither accept nor decline, so it would hold the
+    // pod's one open offer until it expired, and be picked again after.
+    const live = new Set(people.filter((p: { banned?: boolean; accountDeletionRequestedAt?: unknown }) => (
+      !p.banned && !p.accountDeletionRequestedAt
+    )).map((p: { _id: unknown }) => String(p._id)));
     // Pod.members grows by appending on join, so its order is join order.
     const heir = memberIds.find((id: string) => id !== String(userId) && live.has(id) && !declined.has(id));
     if (!heir) continue;
@@ -655,6 +697,14 @@ const acceptAgent = async (transfer: Transfer) => {
   const { bot, rows, podRows, ownerId } = await agentContext(String(transfer.agentName), String(transfer.instanceId));
   const from = String(transfer.fromUserId);
   const to = String(transfer.toUserId);
+  // This run's fence goes on the agent before anything is read for a decision:
+  // a later run that refuses (and cancels) has stamped first, so this run's
+  // move can't land after it. Refused while a retirement holds the agent.
+  const generation = transfer.acceptGeneration;
+  if (generation === null || !(await stampFence(User, bot._id, generation, { retiringUntil: { $not: { $gt: new Date() } } }))) {
+    return fenceLost(transfer);
+  }
+  const ours = { _id: bot._id, ownershipFence: generation };
   const resumed = Boolean(bot.botMetadata?.ownerUserId) && sameId(bot.botMetadata?.ownerUserId, to);
   let moved = resumed;
   const fenced: Record<string, unknown> = {};
@@ -667,11 +717,12 @@ const acceptAgent = async (transfer: Transfer) => {
     }
     const missing = await podsWithout(podRows, to);
     if (missing.length) {
-      return fail(409, 'recipient_not_in_every_pod', 'You need to be in every pod this agent is in', { pods: missing.length });
+      return fail(409, 'recipient_not_in_every_pod', 'You need to be in every pod this agent is in, apart from its DMs', { pods: missing.length });
     }
-    // Still the last owner's: the same test the owner swap below uses.
+    // Still the last owner's, and still this run's: the same test the owner
+    // swap below uses.
     const lastOwners = {
-      _id: bot._id,
+      ...ours,
       $or: [
         { 'botMetadata.ownerUserId': from },
         ...(bot.botMetadata?.ownerUserId ? [] : [{ 'botMetadata.ownerUserId': { $in: [null] } }]),
@@ -689,6 +740,7 @@ const acceptAgent = async (transfer: Transfer) => {
       if (await User.exists(lastOwners)) return true;
       const now = await User.findById(bot._id).select('botMetadata.ownerUserId').lean();
       if (sameId(now?.botMetadata?.ownerUserId, to)) return false;
+      if (!(await User.exists(ours))) return fenceLost(transfer);
       return fail(409, 'owner_changed', 'The agent\'s owner changed since this was offered');
     };
     // The last owner's access ends before the owner moves, so a step that fails
@@ -736,11 +788,14 @@ const acceptAgent = async (transfer: Transfer) => {
       if (!movedNow.modifiedCount) {
         const now = await User.findById(bot._id).select('botMetadata.ownerUserId').lean();
         if (!sameId(now?.botMetadata?.ownerUserId, to)) {
+          if (!(await User.exists(ours))) return fenceLost(transfer);
           return fail(409, 'owner_changed', 'The agent\'s owner changed since this was offered');
         }
       }
     }
   }
+  // A run a later one took over leaves the rows to it.
+  if (!(await User.exists(ours))) return fenceLost(transfer);
   // From here the agent is the recipient's. The last owner's rows that are
   // still installed name the recipient: their pod rows, and the DMs that carry
   // on (the ones the recipient is in; the rest ended above). Compare-and-set on
@@ -839,20 +894,29 @@ const endLastOwnersDms = async (agentUserId: unknown, dmRows: AgentRow[], to: st
 const acceptPod = async (transfer: Transfer) => {
   const from = String(transfer.fromUserId);
   const to = String(transfer.toUserId);
+  // As for an agent: this run's fence first, and the move only while it is
+  // still this run's, so a run that stalled before the move never moves a pod
+  // a later handover has since moved on.
+  const generation = transfer.acceptGeneration;
+  if (generation === null || !(await stampFence(Pod, transfer.podId, generation))) {
+    if (!(await Pod.exists({ _id: transfer.podId }))) return fail(404, 'pod_not_found', 'Pod not found');
+    return fenceLost(transfer);
+  }
   const moved = await Pod.updateOne(
-    { _id: transfer.podId, createdBy: from, members: to },
+    { _id: transfer.podId, createdBy: from, members: to, ownershipFence: generation },
     { $set: { createdBy: to } },
   );
   if (!moved.modifiedCount) {
     const pod = await Pod.findById(transfer.podId).select('_id createdBy members').lean();
     if (!pod) return fail(404, 'pod_not_found', 'Pod not found');
+    if (!(await Pod.exists({ _id: transfer.podId, ownershipFence: generation }))) return fenceLost(transfer);
     if (!sameId(pod.createdBy, to)) {
       if (!isListedPodMember(pod, to)) return fail(409, 'recipient_not_eligible', 'You\'re no longer a member of this pod');
       return fail(409, 'owner_changed', 'The pod\'s owner changed since this was offered');
     }
   }
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-  const mirrored = await require('./pgMirrorWrite').mirrorPodOwnerChanged(String(transfer.podId), to);
+  const mirrored = await require('./pgMirrorWrite').mirrorPodOwnerChanged(String(transfer.podId), to, generation);
   return { mirrored };
 };
 
@@ -903,7 +967,13 @@ const carryOut = async (transfer: Transfer, actorId: unknown) => {
     } catch (releaseError) {
       console.error('[ownership] releasing the accept lease failed:', (releaseError as Error).message);
     }
-    if (held) await audit('accept_incomplete', transfer, actorId);
+    // A run that lost its lease answers with what the record says now: the
+    // run that took it over may have finished it, or still be working.
+    if (!held) return answerAfterLostLease(transfer);
+    await audit('accept_incomplete', transfer, actorId);
+    if (error instanceof AcceptPaused) {
+      return fail(409, 'agent_busy', 'This agent is being changed right now. Try again in a moment.');
+    }
     throw error;
   }
   const done = await transfers.finishAccepting(transfer.id, transfer.acceptLease, 'accepted');
@@ -1017,8 +1087,6 @@ const finishUnshownOffers = async (now: Date): Promise<void> => {
     try {
       // eslint-disable-next-line no-await-in-loop
       await writeOffer(transfer);
-      // eslint-disable-next-line no-await-in-loop
-      await transfers.markNoticeShown(transfer.id);
     } catch (error) {
       console.error('[ownership] offer=%s still has no row; ending it:', transfer.id, (error as Error).message);
       try {
@@ -1033,7 +1101,13 @@ const finishUnshownOffers = async (now: Date): Promise<void> => {
       } catch (endError) {
         console.error('[ownership] ending offer=%s failed; the next pass tries again:', transfer.id, (endError as Error).message);
       }
+      // eslint-disable-next-line no-continue
+      continue;
     }
+    // The row is written: a failed stamp leaves the offer open, and the next
+    // pass writes the same row again and stamps it.
+    // eslint-disable-next-line no-await-in-loop
+    await stampShown(transfer);
   }
 };
 
@@ -1131,6 +1205,7 @@ export const transferOptions = async (input: {
   const people = await User.find({
     _id: { $in: memberIds.filter((id) => id !== ownerId && validId(id)) },
     isBot: { $ne: true },
+    banned: { $ne: true },
     accountDeletionRequestedAt: { $exists: false },
   }).select('_id username displayName').lean();
   await expireIfDue(targetKey);
@@ -1167,11 +1242,44 @@ export const retireOrphanedAgent = async (input: { actorId: string; agentName: s
       return fail(409, 'owner_unknown', 'This agent has no owner on record, and someone who installed it is still here');
     }
   }
-  await User.updateOne({ _id: bot._id }, {
-    $set: { 'botMetadata.machineId': null, 'botMetadata.requestedMachineId': null, removedMachine: null, lastTurn: null },
-  });
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-  await require('../routes/registry/tokens').revokeEveryIdentityToken(name, instance);
+  // The agent is held while the access ends, and only while its owner is
+  // still the one read above. The generation is above every handover run
+  // already under way, so none of them can move the agent once this lands,
+  // and a later one can't start moving it while the hold lasts. Clearing the
+  // binding and ending the keys of an agent that changed hands in between
+  // would cut off its new owner.
+  const generation = await transfers.nextGeneration();
+  // The owner on record as read (none, for an agent whose only installer
+  // stands in as its owner).
+  const sameOwner = bot.botMetadata?.ownerUserId
+    ? { 'botMetadata.ownerUserId': String(bot.botMetadata.ownerUserId) }
+    : { 'botMetadata.ownerUserId': { $in: [null] } };
+  const held = await User.updateOne(
+    { _id: bot._id, ...sameOwner, ownershipFence: { $not: { $gt: generation } } },
+    { $set: { ownershipFence: generation, retiringUntil: new Date(Date.now() + RETIRE_HOLD_MS) } },
+    { timestamps: false },
+  );
+  if (!held.matchedCount) {
+    if (await User.exists({ _id: bot._id, ...sameOwner })) {
+      return fail(409, 'accept_in_progress', 'Someone is accepting this agent right now');
+    }
+    return fail(409, 'owner_changed', 'This agent\'s owner changed while it was being retired');
+  }
+  const ours = { _id: bot._id, ownershipFence: generation };
+  try {
+    await User.updateOne(ours, { $set: RELEASED_BINDING });
+    // The keys end only while the hold still stands: past it, a handover may
+    // have moved the agent, and its new owner's keys would end too.
+    if (!(await User.exists({ ...ours, retiringUntil: { $gt: new Date() } }))) {
+      return fail(409, 'retire_interrupted', 'Retiring this agent took too long, so its keys were left alone. Try again.');
+    }
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    await require('../routes/registry/tokens').revokeEveryIdentityToken(name, instance);
+  } finally {
+    await User.updateOne(ours, { $unset: { retiringUntil: 1 } }, { timestamps: false }).catch((error: Error) => {
+      console.error('[ownership] ending the retirement hold failed; it runs out on its own:', error.message);
+    });
+  }
   try {
     await AuditLog.create({
       action: 'ownership.agent.retire',

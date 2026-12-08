@@ -86,16 +86,22 @@ class Pod {
     return result.rows[0] as unknown as PodRow | undefined;
   }
 
-  /** F659: the pod's creator changed hands. Mongo's `createdBy` is the record; this mirrors it. */
-  static async updateCreator(id: string, createdBy: string): Promise<PodRow | undefined> {
+  /**
+   * F659: the pod's creator changed hands. Mongo's `createdBy` is the record;
+   * this mirrors it. `generation` is the handover run's: a write from an older
+   * run than the one that last set it changes nothing, so a run that stalled
+   * never puts back a creator a later handover replaced.
+   */
+  static async updateCreator(id: string, createdBy: string, generation: number): Promise<PodRow | undefined> {
     const query = `
       UPDATE pods
       SET created_by = $1,
+          owner_generation = $3,
           updated_at = CURRENT_TIMESTAMP
-      WHERE id = $2
+      WHERE id = $2 AND (owner_generation IS NULL OR owner_generation <= $3)
       RETURNING *
     `;
-    const result = await (pool as PgPool).query(query, [createdBy, id]);
+    const result = await (pool as PgPool).query(query, [createdBy, id, generation]);
     return result.rows[0] as unknown as PodRow | undefined;
   }
 

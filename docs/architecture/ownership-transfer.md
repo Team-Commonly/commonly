@@ -28,8 +28,11 @@ first, and the list of a person's offers leaves overdue ones out.
 The `ownershipTransferExpiry` job (minute 29 each hour) does four things:
 - ends the overdue pending offers;
 - writes the Activity row of an offer that has had none for 2 minutes, or ends
-  the offer (audit reason `offer_not_shown`) if that fails again;
-- carries on an accept that stopped partway (below);
+  the offer (audit reason `offer_not_shown`) if that fails again. Once the row
+  is written, a failure to record that leaves the offer open: the next pass
+  writes the same row again and records it;
+- carries on an accept that stopped partway (below), the ones tried longest
+  ago first, so a few that keep failing never hold back the rest;
 - closes the Activity row of an offer that has ended, when closing it failed
   at the time. It reads every open row, a page of 500 at a time in id order,
   so rows that stay open never hide an ended offer's row behind them. A row
@@ -88,9 +91,13 @@ minute).
 | | Agent | Pod |
 |---|---|---|
 | Owner | `botMetadata.ownerUserId`, else the one person who installed it in a pod | `Pod.createdBy` |
-| Owner may start | always | always, except a DM pod or an agent's admin channel (`pod_not_transferable`) |
+| Owner may start | while they're in every pod the agent is installed in, DMs aside (`owner_not_in_every_pod`) | always, except a DM pod or an agent's admin channel (`pod_not_transferable`) |
 | Admin may start | only when the owner is gone (deleted, deletion requested) or in none of the agent's pods | only when the creator is gone or no longer a member |
 | Recipient must be | a live person in **every** non-DM pod the agent is installed in | a live member of the pod |
+
+A live person is one who isn't deleted, hasn't asked for deletion and isn't
+suspended. A suspended person is never a candidate, can't be offered
+anything, and is passed over when a deleted person's pods are offered.
 
 "Deletion requested" there is the request's own marker, not the receipt the
 key rule reads below. That is on purpose: a deletion whose billing step fails
@@ -135,7 +142,16 @@ left the pod is refused with `not_member`.
    refused (`accept_in_progress` while a run holds it). An accepting record
    still holds the agent, so no second handover of it starts until this one is
    done. Each claim names the run that holds it (`accept_lease`); only that run
-   finishes, cancels or lets go of the record.
+   finishes, cancels or lets go of the record. Each claim, and each takeover
+   of a stalled one, also takes a generation from one Postgres sequence
+   (`accept_generation`). Before its checks the run stamps that generation on
+   the agent (`User.ownershipFence`, hidden), only ever raising it, and every
+   later step and the move itself require the stamp to still be its own. So a
+   run that stalls is stopped by the next one's stamp, even when it stalls
+   between its last check and its write. If it has also lost the record, it
+   answers with what the record says now, as in step 7; otherwise it lets go
+   and answers `409 agent_busy`, and the next Accept or the hourly job carries
+   the handover on.
 2. The checks run again: the owner is still the one who offered it, nobody
    else installed it (the recipient included: their own row would lose its
    keys below), and the recipient is in every pod it's in. A refusal here
@@ -223,8 +239,12 @@ left the pod is refused with `not_member`.
    owner's) stays and the request answers `409 token_changed`. Scope rewrites
    run one at a time per token: each leaves a marker
    (`User.apiTokenScopesPending`, hidden) naming its revision, its token and
-   the scopes it replaced, for up to 30 seconds. Another rewrite while it
-   stands answers `409 token_changed` and writes nothing, and a put-back
+   the scopes it replaced, with a hold of 30 seconds (its `until`). Another
+   rewrite while the hold lasts answers `409 token_changed` and writes
+   nothing. Once the hold has passed, the marker may still be stored, and the
+   next rewrite takes it over. A rewrite that settles removes its marker and
+   moves the token's scope revision on, so a rewrite that read the token
+   before that settle can't write after it. A put-back
    restores the scopes from before its own rewrite, never ones another
    request wrote. A rewrite isn't in force until it settles: while its
    marker stands for the stored token, `auth` gives the token the scopes from
@@ -252,8 +272,9 @@ left the pod is refused with `not_member`.
 
 Any other failure leaves the record `accepting`. If this run still holds the
 record, it lets go of it and writes an `ownership.transfer.accept_incomplete`
-audit row; a run that outlived its lease does neither, and leaves both to the
-run that took over. The recipient's Activity row stays, so their next
+audit row; a run that outlived its lease does neither, leaves both to the
+run that took over, and answers with what the record says now, as in step 7.
+The recipient's Activity row stays, so their next
 Accept carries it on, and so does the hourly job otherwise. A run holds the
 record for at most 2 minutes before another may take it over. While a record is
 accepting, Decline and Take it back answer `accept_in_progress`: the recipient
@@ -267,9 +288,14 @@ agent, a second handover can't start in between and end a room the first
 recipient keeps.
 
 **A pod.** The same claim, then one compare-and-set: `createdBy` moves from the
-old owner to the recipient, but only while the recipient is still a member. The
-Postgres mirror follows (`mirrorPodOwnerChanged`). The old owner stays a member
-and can leave. A pod already the recipient's (a rerun) only mirrors.
+old owner to the recipient, but only while the recipient is still a member,
+and only while the pod carries this run's generation (`Pod.ownershipFence`,
+stamped first, as for an agent). The Postgres mirror follows
+(`mirrorPodOwnerChanged`) in the same order: it writes `pods.owner_generation`
+with the creator and never overwrites a later one, so a slow write from an
+earlier handover can't put back a creator a later handover wrote. The old owner
+stays a member and can leave. A pod already the recipient's (a rerun) only
+mirrors.
 
 ## Account deletion
 
@@ -292,6 +318,17 @@ memberships and history stay, so it can still change hands later. With no
 owner on record, every person who installed it must be gone; otherwise it is
 refused with `owner_unknown`, so a shared identity's other copies keep their
 credentials.
+
+A retirement and an accept of the same agent never interleave. The retirement
+takes a generation from the accepts' sequence and, in one compare-and-set on
+the owner it read, stamps it on the agent with a hold (`User.retiringUntil`,
+hidden) of the accept lease's 2 minutes. A retirement that finds an accept
+under way is refused, with `accept_in_progress` while the owner is unchanged
+and `owner_changed` once it has moved. An accept that starts while the hold
+stands doesn't stamp the agent: it lets go of the record and answers `409
+agent_busy`, and carries on once the retirement is done. The retirement checks
+that its hold still stands before it revokes any credential
+(`retire_interrupted` otherwise), and lifts the hold when it ends.
 
 ## Not covered in v1
 

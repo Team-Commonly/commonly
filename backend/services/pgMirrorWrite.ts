@@ -124,11 +124,13 @@ export const mirrorPodRenamed = (
 
 /**
  * F659: a pod's creator changed hands in Mongo. Without this the nightly repair
- * reads the old `created_by` as a new mismatch and pages SRE.
+ * reads the old `created_by` as a new mismatch and pages SRE. `generation` is
+ * the handover run's, so the mirror keeps the latest handover's creator
+ * whatever order the writes land in.
  */
-export const mirrorPodOwnerChanged = (podId: string, createdBy: string): Promise<boolean> => attempt(
+export const mirrorPodOwnerChanged = (podId: string, createdBy: string, generation: number): Promise<boolean> => attempt(
   `owner pod=${podId}`,
-  () => pgPod().updateCreator(podId, createdBy),
+  () => pgPod().updateCreator(podId, createdBy, generation),
 );
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports

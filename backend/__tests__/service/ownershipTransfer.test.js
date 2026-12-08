@@ -702,6 +702,31 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect((await profileIn(podB)).instructions).toBe('from the admin');
     });
 
+    test('a resume whose second save fails puts the first row it resumed back to paused before the error', async () => {
+      const { cy, seat, podA, podB } = await scene();
+      await User.updateOne({ _id: cy._id }, { $set: { role: 'admin' } });
+      await AgentInstallation.updateMany({ agentName: seat.name, podId: { $in: [podA._id, podB._id] } }, { $set: { status: 'paused' } });
+      const { save } = AgentInstallation.prototype;
+      let saves = 0;
+      const spy = jest.spyOn(AgentInstallation.prototype, 'save').mockImplementation(async function failSecond(...args) {
+        saves += 1;
+        if (saves === 2) throw new Error('write failed');
+        return save.apply(this, args);
+      });
+      let res;
+      try {
+        res = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(cy))
+          .send({ instanceId: seat.instanceId, status: 'active' });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(saves).toBe(2);
+      expect(res.status).toBe(500);
+      const statusIn = async (pod) => (await AgentInstallation.findOne({ agentName: seat.name, podId: pod._id }).lean()).status;
+      expect(await statusIn(podA)).toBe('paused');
+      expect(await statusIn(podB)).toBe('paused');
+    });
+
     test('an admin\'s resume of a row whose installer is gone is refused before anything is saved', async () => {
       const { ben, cy, seat, podA } = await scene();
       await User.updateOne({ _id: cy._id }, { $set: { role: 'admin' } });
@@ -1062,6 +1087,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       const { ana, ben, seat } = await scene();
       const offered = await offerTo(ana, seat, ben);
       await setTransfer(offered.id, 'status', 'accepting');
+      await setTransfer(offered.id, 'accept_lease', 'another-run');
       await setTransfer(offered.id, 'updated_at', new Date());
       const res = await post(ben, `/${offered.id}/accept`);
       expect(res.status).toBe(409);
@@ -1326,6 +1352,35 @@ describe('handing an agent or a pod to another person (F659)', () => {
         }])).rejects.toMatchObject({ code: 'mint_authority_lost' });
         expect(second).toMatchObject({ code: 'token_changed', status: 409 });
         expect(await stored(seat)).toMatchObject({ apiTokenHash: before, apiTokenScopes: ['agent:events:read'] });
+        const marker = await User.findById(seat.bot._id).select('+apiTokenScopesPending').lean();
+        expect(marker.apiTokenScopesPending).toBeUndefined();
+      });
+
+      test('an edit that read while another\'s hold had run out is refused once that one settles, and can\'t widen what it set', async () => {
+        const { seat, podA } = await scene();
+        const before = await start(seat);
+        // Every scope, as a token minted without any.
+        await User.updateOne({ _id: seat.bot._id }, { $unset: { apiTokenScopes: 1 } });
+        let release;
+        const gate = new Promise((resolve) => { release = resolve; });
+        let reachedRead;
+        const read = new Promise((resolve) => { reachedRead = resolve; });
+        let second;
+        // The first edit narrows the token, and its hold runs out before it
+        // settles. The second reads then (taking the first's put-back value,
+        // every scope, as its own) and stops before its write. The first
+        // settles; then the second writes, and its caller loses the agent.
+        const first = issue(seat, podA, ['agent:messages:read'], [true, true, async () => {
+          await User.updateOne({ _id: seat.bot._id }, { $set: { 'apiTokenScopesPending.until': new Date(Date.now() - 1000) } });
+          second = issue(seat, podA, ['agent:context:read'], [true, async () => { reachedRead(); await gate; return true; }, false])
+            .catch((error) => error);
+          await read;
+          return true;
+        }]);
+        await expect(first).resolves.toMatchObject({ scopes: ['agent:messages:read'] });
+        release();
+        expect(await second).toMatchObject({ code: 'token_changed', status: 409 });
+        expect(await stored(seat)).toMatchObject({ apiTokenHash: before, apiTokenScopes: ['agent:messages:read'] });
         const marker = await User.findById(seat.bot._id).select('+apiTokenScopesPending').lean();
         expect(marker.apiTokenScopesPending).toBeUndefined();
       });
@@ -1746,6 +1801,66 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(await transferRepo.finishAccepting(offered.id, third.acceptLease, 'accepted')).toMatchObject({ status: 'accepted' });
     });
 
+    test('a run that stalls after its last check moves nothing once a later run has refused and ended the handover', async () => {
+      const { ana, ben, seat, podA, podB } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      const realUpdate = User.updateOne;
+      let stalled = false;
+      let second;
+      // The first run has passed every check and is about to move the owner.
+      // Its lease runs out, Ben leaves a pod, and Ben's next Accept takes the
+      // record over, is refused, and ends it. Then the first run's move goes on.
+      const spy = jest.spyOn(User, 'updateOne').mockImplementation(async function stallBeforeMove(...args) {
+        if (!stalled && args[1]?.$set?.['botMetadata.ownerUserId']) {
+          stalled = true;
+          await leaseRunsOut(offered.id);
+          await Pod.updateOne({ _id: podA._id }, { $pull: { members: ben._id } });
+          second = await post(ben, `/${offered.id}/accept`);
+        }
+        return realUpdate.apply(User, args);
+      });
+      let first;
+      try {
+        first = await post(ben, `/${offered.id}/accept`);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(stalled).toBe(true);
+      expect(second.status).toBe(409);
+      expect(second.body.error).toBe('recipient_not_in_every_pod');
+      // The first run answers with the ended handover, and moved nothing.
+      expect(first.status).toBe(409);
+      expect(first.body.error).toBe('transfer_closed');
+      expect(await transferStatus(offered.id)).toBe('cancelled');
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
+      expect(await AgentInstallation.countDocuments({
+        agentName: seat.name, podId: { $in: [podA._id, podB._id] }, installedBy: ana._id,
+      })).toBe(2);
+      expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.accept' })).toBe(0);
+    });
+
+    test('the sweep takes the accepts tried longest ago first, so ones that keep failing never crowd out the rest', async () => {
+      const ago = (minutes) => new Date(Date.now() - minutes * 60_000);
+      const make = (n) => transferRepo.create({
+        kind: 'pod', targetKey: `pod:${'c'.repeat(23)}${n}`, podId: `${'c'.repeat(23)}${n}`, fromUserId: 'from', toUserId: 'to',
+        starter: 'system', noticePodId: `${'c'.repeat(23)}${n}`,
+      });
+      const abandoned = await make(1);
+      const failing = await make(2);
+      // One run stopped partway and never let go; the other failed and let go.
+      await transferRepo.claimAccepting(abandoned.id, ago(30));
+      const run = await transferRepo.claimAccepting(failing.id, ago(20));
+      expect(await transferRepo.releaseAccepting(failing.id, run.acceptLease, ago(19))).toBe(true);
+      const staleBefore = ago(2);
+      const line = async () => (await transferRepo.listStalledAccepting(staleBefore)).map((record) => record.id);
+      expect(await line()).toEqual([abandoned.id, failing.id]);
+      // The sweep takes the first, and it fails too: now it waits behind the other.
+      const again = await transferRepo.leaseAccepting(abandoned.id, staleBefore, ago(1));
+      expect(again.acceptGeneration).toBeGreaterThan(run.acceptGeneration);
+      expect(await transferRepo.releaseAccepting(abandoned.id, again.acceptLease, ago(1))).toBe(true);
+      expect(await line()).toEqual([failing.id, abandoned.id]);
+    });
+
     test('a run that outlived its lease after the owner moved stops, and a user token the recipient made since stays', async () => {
       const { ana, ben, cy, seat, podA } = await scene();
       const offered = await offerTo(ana, seat, ben);
@@ -1914,11 +2029,15 @@ describe('handing an agent or a pod to another person (F659)', () => {
         throw new Error('db down');
       });
       jest.spyOn(console, 'error').mockImplementation(() => {});
+      let res;
       try {
-        expect((await post(ben, `/${offered.id}/accept`)).status).toBe(500);
+        res = await post(ben, `/${offered.id}/accept`);
       } finally {
         console.error.mockRestore();
       }
+      // It answers with the record as it stands: another run holds it.
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('accept_in_progress');
       expect(other).not.toBeNull();
       expect(await transferRepo.holdsAccepting(offered.id, other.acceptLease)).toBe(true);
       expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.accept_incomplete' })).toBe(0);
@@ -2064,6 +2183,29 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(await AttentionItem.countDocuments({ 'source.type': 'ownership_transfer', status: 'open' })).toBe(0);
     });
 
+    test('an offer whose row the sweep wrote stays open when stamping it fails, and the next pass stamps it', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      await setTransfer(offered.id, 'notice_shown_at', null);
+      await setTransfer(offered.id, 'created_at', new Date(Date.now() - ownershipTransferService.NOTICE_GRACE_MS - 1000));
+      const noStamp = jest.spyOn(transferRepo, 'markNoticeShown').mockRejectedValueOnce(new Error('store down'));
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await ownershipTransferService.expireTransfers();
+      } finally {
+        noStamp.mockRestore();
+        console.error.mockRestore();
+      }
+      expect(await transferStatus(offered.id)).toBe('pending');
+      expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.cancel' })).toBe(0);
+      expect(await AttentionItem.countDocuments({ recipientUserId: ben._id, status: 'open' })).toBe(1);
+      expect((await transferRepo.findById(offered.id)).noticeShownAt).toBeNull();
+      await ownershipTransferService.expireTransfers();
+      expect((await transferRepo.findById(offered.id)).noticeShownAt).toBeInstanceOf(Date);
+      expect(await AttentionItem.countDocuments({ recipientUserId: ben._id, status: 'open' })).toBe(1);
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+    });
+
     test('a row written after its offer ended is closed at once', async () => {
       const { ana, ben, seat } = await scene();
       const offered = await offerTo(ana, seat, ben);
@@ -2120,6 +2262,114 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect((await AgentCredential.findById(seat.runtime._id).lean()).status).toBe('revoked');
     });
 
+    test('a retirement whose agent changed hands after its check leaves the new owner\'s computer and keys alone', async () => {
+      const { ana, ben, seat } = await scene();
+      const admin = await person('admin', { role: 'admin' });
+      await User.updateOne({ _id: ana._id }, { $set: { accountDeletionRequestedAt: new Date() } });
+      const realNext = transferRepo.nextGeneration;
+      let bens;
+      // The retirement has found the owner gone. Before it holds the agent, an
+      // admin's offer to Ben is accepted, and Ben connects the agent.
+      const spy = jest.spyOn(transferRepo, 'nextGeneration').mockImplementationOnce(async () => {
+        const started = await post(admin, '', { kind: 'agent', agentName: 'claude', toUserId: String(ben._id) });
+        expect(started.status).toBe(201);
+        expect((await post(ben, `/${started.body.transfer.id}/accept`)).status).toBe(200);
+        await User.updateOne({ _id: seat.bot._id }, { $set: { 'botMetadata.machineId': 'ben-mac' } });
+        bens = await AgentCredential.create({
+          tokenHash: hash(`cm_agent_${'f'.repeat(40)}`), kind: 'runtime',
+          ownerUserId: ben._id, agentUserId: seat.bot._id, scopes: ['agent:runtime'],
+        });
+        return realNext();
+      });
+      let res;
+      try {
+        res = await post(admin, '/retire-agent', { agentName: 'claude' });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('owner_changed');
+      const bot = await User.findById(seat.bot._id).select('+retiringUntil').lean();
+      expect(String(bot.botMetadata.ownerUserId)).toBe(String(ben._id));
+      expect(bot.botMetadata.machineId).toBe('ben-mac');
+      expect(bot.retiringUntil).toBeUndefined();
+      expect((await AgentCredential.findById(bens._id).lean()).status).toBe('active');
+      expect(await AuditLog.countDocuments({ action: 'ownership.agent.retire' })).toBe(0);
+    });
+
+    test('a retirement that starts while a later Accept is under way is refused, and the Accept finishes', async () => {
+      const { ana, ben, seat } = await scene();
+      const admin = await person('admin', { role: 'admin' });
+      await User.updateOne({ _id: ana._id }, { $set: { accountDeletionRequestedAt: new Date() } });
+      const started = await post(admin, '', { kind: 'agent', agentName: 'claude', toUserId: String(ben._id) });
+      expect(started.status).toBe(201);
+      const { id } = started.body.transfer;
+      let reached;
+      const atGrants = new Promise((resolve) => { reached = resolve; });
+      let resume;
+      const gate = new Promise((resolve) => { resume = resolve; });
+      stallInGrants(async () => { reached(); await gate; });
+      const realNext = transferRepo.nextGeneration;
+      let accepting;
+      // The retirement takes its generation; then Ben's Accept starts (with a
+      // later one) and stops partway, before the retirement holds the agent.
+      const spy = jest.spyOn(transferRepo, 'nextGeneration').mockImplementationOnce(async () => {
+        const generation = await realNext();
+        accepting = post(ben, `/${id}/accept`).then((response) => response);
+        await atGrants;
+        return generation;
+      });
+      let res;
+      let accepted;
+      try {
+        res = await post(admin, '/retire-agent', { agentName: 'claude' });
+      } finally {
+        spy.mockRestore();
+        // Let the Accept finish whatever the retirement answered, so a failure
+        // here never leaves a request open.
+        resume();
+        accepted = await accepting;
+      }
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('accept_in_progress');
+      expect(accepted.status).toBe(200);
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ben._id));
+      expect(await AuditLog.countDocuments({ action: 'ownership.agent.retire' })).toBe(0);
+    });
+
+    test('an Accept while an admin retires the agent waits for the retirement, and goes through after it', async () => {
+      const { ana, ben, seat } = await scene();
+      const admin = await person('admin', { role: 'admin' });
+      await User.updateOne({ _id: ana._id }, { $set: { accountDeletionRequestedAt: new Date() } });
+      const started = await post(admin, '', { kind: 'agent', agentName: 'claude', toUserId: String(ben._id) });
+      expect(started.status).toBe(201);
+      const { id } = started.body.transfer;
+      const tokens = require('../../routes/registry/tokens');
+      const realRevoke = tokens.revokeEveryIdentityToken;
+      let during;
+      // Ben presses Accept while the retirement holds the agent and is ending its keys.
+      const spy = jest.spyOn(tokens, 'revokeEveryIdentityToken').mockImplementationOnce(async (...args) => {
+        during = await post(ben, `/${id}/accept`);
+        return realRevoke(...args);
+      });
+      let res;
+      try {
+        res = await post(admin, '/retire-agent', { agentName: 'claude' });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(res.status).toBe(200);
+      expect(during.status).toBe(409);
+      expect(during.body.error).toBe('agent_busy');
+      expect(await transferStatus(id)).toBe('accepting');
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
+      expect((await User.findById(seat.bot._id).select('+retiringUntil').lean()).retiringUntil).toBeUndefined();
+      // The run let go when it stopped, so Ben's next Accept carries it on at once.
+      const after = await post(ben, `/${id}/accept`);
+      expect(after.status).toBe(200);
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ben._id));
+    });
+
     test('an admin retires an agent whose owner is gone; it stops running and stays', async () => {
       const { ana, seat } = await scene();
       const admin = await person('admin', { role: 'admin' });
@@ -2159,7 +2409,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
         delete process.env.PG_HOST;
       }
       expect(String((await Pod.findById(pod._id).lean()).createdBy)).toBe(String(ben._id));
-      expect(PGPod.updateCreator).toHaveBeenCalledWith(String(pod._id), String(ben._id));
+      expect(PGPod.updateCreator).toHaveBeenCalledWith(String(pod._id), String(ben._id), expect.any(Number));
       // Ana now can't remove a member; Ben can; and Ana can leave.
       expect((await request(app).delete(`/api/pods/${pod._id}/members/${cy._id}`).set(as(ana))).status).toBe(403);
       expect((await request(app).post(`/api/pods/${pod._id}/leave`).set(as(ana))).status).toBe(200);
@@ -2182,6 +2432,50 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(String((await Pod.findById(pod._id).lean()).createdBy)).toBe(String(ana._id));
     });
 
+    test('a run that stalls before its move never moves a pod a later handover has moved on', async () => {
+      const ana = await person('ana');
+      const ben = await person('ben');
+      const pod = await teamPod(ana, [ana, ben]);
+      const offered = await post(ana, '', { kind: 'pod', podId: String(pod._id), toUserId: String(ben._id) });
+      expect(offered.status).toBe(201);
+      const { id } = offered.body.transfer;
+      PGPod.updateCreator.mockClear();
+      const realUpdate = Pod.updateOne;
+      let stalled = false;
+      // The first run stalls before its move. Its lease runs out, Ben's next
+      // Accept finishes the handover, Ben hands the pod back, and Ana accepts.
+      // Then the first run's move goes on.
+      const spy = jest.spyOn(Pod, 'updateOne').mockImplementation(async function stallBeforeMove(...args) {
+        if (!stalled && args[1]?.$set?.createdBy) {
+          stalled = true;
+          await setTransfer(id, 'updated_at', new Date(0));
+          expect((await post(ben, `/${id}/accept`)).status).toBe(200);
+          const back = await post(ben, '', { kind: 'pod', podId: String(pod._id), toUserId: String(ana._id) });
+          expect(back.status).toBe(201);
+          expect((await post(ana, `/${back.body.transfer.id}/accept`)).status).toBe(200);
+        }
+        return realUpdate.apply(Pod, args);
+      });
+      let res;
+      process.env.PG_HOST = 'pg.test';
+      try {
+        res = await post(ben, `/${id}/accept`);
+      } finally {
+        delete process.env.PG_HOST;
+        spy.mockRestore();
+      }
+      expect(stalled).toBe(true);
+      // It answers with the handover the other run finished, and moved nothing.
+      expect(res.status).toBe(200);
+      expect(res.body.transfer.status).toBe('accepted');
+      expect(String((await Pod.findById(pod._id).lean()).createdBy)).toBe(String(ana._id));
+      expect(await AuditLog.countDocuments({ target: id, action: 'ownership.transfer.accept' })).toBe(1);
+      // The mirror heard the two handovers that moved it, in order, and nothing from the stalled run.
+      const calls = PGPod.updateCreator.mock.calls;
+      expect(calls.map(([, createdBy]) => createdBy)).toEqual([String(ben._id), String(ana._id)]);
+      expect(calls[1][2]).toBeGreaterThan(calls[0][2]);
+    });
+
     test('a deleted creator\'s pod is offered to the earliest-joined person still in it, once', async () => {
       const ana = await person('ana');
       const ben = await person('ben');
@@ -2202,6 +2496,28 @@ describe('handing an agent or a pod to another person (F659)', () => {
       const row = await AttentionItem.findOne({ recipientUserId: cy._id }).lean();
       expect(row.i18n.title).toEqual({ key: 'ownershipOfferPodOrphaned', params: { pod: pod.name } });
       expect(row.actorName).toBeUndefined();
+    });
+
+    test('a deleted creator\'s pod skips a suspended member for the next one, and nobody can offer to a suspended account', async () => {
+      const ana = await person('ana');
+      const sus = await person('sus', { banned: true });
+      const cy = await person('cy');
+      // Sus joined first, but can neither accept nor decline.
+      const pod = await teamPod(ana, [ana, sus, cy]);
+      expect(await ownershipTransferService.offerOrphanedPods(String(ana._id))).toBe(1);
+      const [offer] = await transferRecords('pending');
+      expect(String(offer.podId)).toBe(String(pod._id));
+      expect(String(offer.toUserId)).toBe(String(cy._id));
+      // An owner's own offer to a suspended account is refused too.
+      const own = await teamPod(ana, [ana, sus]);
+      const res = await post(ana, '', { kind: 'pod', podId: String(own._id), toUserId: String(sus._id) });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('recipient_not_eligible');
+      expect(await transferRecords('pending')).toHaveLength(1);
+      // And the owner isn't offered them as a choice.
+      const options = await request(app).get('/api/ownership-transfers/options')
+        .query({ kind: 'pod', podId: String(own._id) }).set(as(ana));
+      expect(options.body.candidates).toEqual([]);
     });
 
     test('an admin hands on a pod whose creator left; not before', async () => {

@@ -51,7 +51,7 @@ describe('handing an agent or a pod to someone (F659)', () => {
     expect(client.get).toHaveBeenCalledWith('/api/ownership-transfers/options', {
       params: { kind: 'agent', agentName: 'claude', instanceId: 'default' },
     });
-    expect(screen.getByText("Choose someone who's in every pod it's in. They become its owner once they accept.")).toBeInTheDocument();
+    expect(screen.getByText("Choose someone who's in every pod it's in. Its DMs don't count. They become its owner once they accept.")).toBeInTheDocument();
     fireEvent.change(who, { target: { value: CY.id } });
     fireEvent.click(screen.getByRole('button', { name: 'Offer it' }));
     const dialog = await screen.findByRole('alertdialog');
@@ -127,7 +127,7 @@ describe('handing an agent or a pod to someone (F659)', () => {
     unmount();
     client.get.mockResolvedValueOnce({ data: { candidates: [], pending: null } });
     render(<V2HandOverBody target={agentTarget} />);
-    expect(await screen.findByTestId('hand-over-nobody')).toHaveTextContent("Nobody else is in every pod it's in yet.");
+    expect(await screen.findByTestId('hand-over-nobody')).toHaveTextContent("Nobody else is in every pod it's in yet. Its DMs don't count.");
   });
 
   test('an owner who left one of its pods is told why, in English and Chinese, with nobody to pick', async () => {
@@ -176,7 +176,7 @@ describe('handing an agent or a pod to someone (F659)', () => {
     render(<V2HandOverBody target={agentTarget} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Offer it' }));
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Offer it' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent("They need to be in every pod it's in first.");
+    expect(await screen.findByRole('alert')).toHaveTextContent("They need to be in every pod it's in first. Its DMs don't count.");
   });
 
   test('a failed reread after an offer keeps a retry the owner can press, outside the hidden row', async () => {
@@ -207,7 +207,7 @@ describe('handing an agent or a pod to someone (F659)', () => {
     fireEvent.change(who, { target: { value: CY.id } });
     fireEvent.click(screen.getByRole('button', { name: 'Offer it' }));
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Offer it' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent("They need to be in every pod it's in first.");
+    expect(await screen.findByRole('alert')).toHaveTextContent("They need to be in every pod it's in first. Its DMs don't count.");
     await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(
       within(screen.getByLabelText('Who gets it')).getAllByRole('option').map((option) => option.textContent),

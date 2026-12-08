@@ -690,10 +690,14 @@ const issueUserTokenForInstallation = async ({
       },
     );
     if (!written?.matchedCount) throw new TokenChangedDuringWrite();
-    // Only this edit's marker is cleared, whatever the edit's outcome.
+    // Only this edit's marker is cleared, whatever the edit's outcome, and the
+    // scopes' revision moves in the same write. An edit that read while this
+    // one's hold had run out took this one's put-back value as its own; once
+    // this one settles, that read is stale, and its write must not land on the
+    // scopes this one put in force.
     const settle = () => User.updateOne(
       { _id: agentUser._id, 'apiTokenScopesPending.rev': revision },
-      { $unset: { apiTokenScopesPending: 1 } },
+      { $unset: { apiTokenScopesPending: 1 }, $set: { apiTokenScopesRev: randomSecret(12) } },
     );
     // The put-back takes a fresh revision, so a request that read the scopes
     // before this one wrote can't land on them once they are put back. It also

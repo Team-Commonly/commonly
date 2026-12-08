@@ -15,6 +15,7 @@ const POD = 'aaaaaaaaaaaaaaaaaaaaaa91';
 const OTHER_POD = 'aaaaaaaaaaaaaaaaaaaaaa92';
 const OLD_OWNER = 'bbbbbbbbbbbbbbbbbbbbbb01';
 const NEW_OWNER = 'bbbbbbbbbbbbbbbbbbbbbb02';
+const LATER_OWNER = 'bbbbbbbbbbbbbbbbbbbbbb03';
 
 real('a pod\'s new creator on real PostgreSQL (F659)', () => {
   let database;
@@ -41,13 +42,25 @@ real('a pod\'s new creator on real PostgreSQL (F659)', () => {
   it('moves created_by on that pod only', async () => {
     await addPod(POD);
     await addPod(OTHER_POD);
-    const row = await PGPod.updateCreator(POD, NEW_OWNER);
+    const row = await PGPod.updateCreator(POD, NEW_OWNER, 1);
     expect(row).toMatchObject({ id: POD, created_by: NEW_OWNER });
     expect(await creatorOf(POD)).toBe(NEW_OWNER);
     expect(await creatorOf(OTHER_POD)).toBe(OLD_OWNER);
   });
 
   it('answers nothing for a pod the mirror doesn\'t have', async () => {
-    expect(await PGPod.updateCreator(POD, NEW_OWNER)).toBeUndefined();
+    expect(await PGPod.updateCreator(POD, NEW_OWNER, 1)).toBeUndefined();
+  });
+
+  it('a slow write from an earlier handover never puts back the creator a later one wrote', async () => {
+    await addPod(POD);
+    // The later handover's write lands first; the earlier one's, held up, after.
+    expect(await PGPod.updateCreator(POD, LATER_OWNER, 8)).toMatchObject({ created_by: LATER_OWNER });
+    expect(await PGPod.updateCreator(POD, NEW_OWNER, 5)).toBeUndefined();
+    expect(await creatorOf(POD)).toBe(LATER_OWNER);
+    // The same handover writing again (a retry) still lands, and so does a later one.
+    expect(await PGPod.updateCreator(POD, LATER_OWNER, 8)).toMatchObject({ created_by: LATER_OWNER });
+    expect(await PGPod.updateCreator(POD, OLD_OWNER, 9)).toMatchObject({ created_by: OLD_OWNER });
+    expect(await creatorOf(POD)).toBe(OLD_OWNER);
   });
 });

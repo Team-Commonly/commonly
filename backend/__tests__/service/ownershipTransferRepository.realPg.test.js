@@ -118,7 +118,7 @@ real('handover records on real PostgreSQL (F659)', () => {
       if (claim) await claim.catch(() => undefined);
     }
     expect((await repo.findById(record.id)).status).toBe('pending');
-  }, 20000);
+  });
 
   it('finds who declined a system offer of the target', async () => {
     const first = await offer(repo, 'cy');
@@ -145,6 +145,28 @@ real('handover records on real PostgreSQL (F659)', () => {
     expect(await repo.releaseAccepting(record.id, first.acceptLease)).toBe(false);
     expect(await repo.leaseAccepting(record.id, leaseBefore)).toBeNull();
     expect((await repo.finishAccepting(record.id, second.acceptLease, 'accepted')).status).toBe('accepted');
+  });
+
+  it('the sweep takes the accepts tried longest ago first, so ones that keep failing go to the back', async () => {
+    const first = await offer(repo, 'cy');
+    // One open record per target, so the second is for another pod.
+    const second = await offer(repo, 'dan', {
+      targetKey: 'pod:aaaaaaaaaaaaaaaaaaaaaa82', podId: 'aaaaaaaaaaaaaaaaaaaaaa82', noticePodId: 'aaaaaaaaaaaaaaaaaaaaaa82',
+    });
+    const leaseBefore = new Date(Date.now() - 120_000);
+    // Both were tried and let go: the first an hour ago, the second a minute ago.
+    const a = await repo.claimAccepting(first.id, new Date(Date.now() - 3_600_000));
+    const b = await repo.claimAccepting(second.id, new Date(Date.now() - 60_000));
+    expect(await repo.releaseAccepting(first.id, a.acceptLease)).toBe(true);
+    expect(await repo.releaseAccepting(second.id, b.acceptLease)).toBe(true);
+    expect((await repo.listStalledAccepting(leaseBefore)).map((r) => r.id)).toEqual([first.id, second.id]);
+    // The sweep tries the first again, and it fails again: it goes behind the second.
+    const again = await repo.leaseAccepting(first.id, leaseBefore);
+    expect(again.acceptGeneration).toBeGreaterThan(a.acceptGeneration);
+    expect(await repo.releaseAccepting(first.id, again.acceptLease)).toBe(true);
+    expect((await repo.listStalledAccepting(leaseBefore)).map((r) => r.id)).toEqual([second.id, first.id]);
+    // A limit of one reaches the second, not the first again.
+    expect((await repo.listStalledAccepting(leaseBefore, 1)).map((r) => r.id)).toEqual([second.id]);
   });
 
   it('an offer is unshown until stamped, and stamped once', async () => {

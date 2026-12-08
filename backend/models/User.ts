@@ -152,6 +152,12 @@ export interface IUser extends Document {
   apiTokenScopesPending?: {
     rev: string; for: string | null; until: Date; had: boolean; scopes: string[];
   };
+  // F659: the generation of the last handover run (or retirement) that took
+  // this agent. Raised only; a handover moves the owner only while it is that
+  // run's own, so a run a later one took over moves nothing.
+  ownershipFence?: number;
+  // F659: while an admin retires the agent, no handover moves it.
+  retiringUntil?: Date | null;
   // F476: the computer whose removal unbound this agent, until a daemon adopts
   // it or its owner releases it. Kept out of botMetadata, which many reads send
   // to other people whole; select: false so only the owner's placement read sees it.
@@ -411,6 +417,10 @@ const userSchema = new Schema<IUser>({
   // holds, and the scopes it replaced, which its put-back restores (F659).
   // Hidden, as it names the token's digest.
   apiTokenScopesPending: { type: Schema.Types.Mixed, select: false, default: undefined },
+  // F659: see the interface. Declared or stripped; select: false, as the
+  // fields around it are.
+  ownershipFence: { type: Number, select: false, default: undefined },
+  retiringUntil: { type: Date, select: false, default: undefined },
   removedMachine: {
     type: new Schema({ name: { type: String, required: true }, at: { type: Date, required: true } }, { _id: false }),
     default: undefined,

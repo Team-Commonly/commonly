@@ -563,13 +563,23 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     }
     const effectiveDisplayName = renamedIdentity?.displayName;
     try {
-      for (const targetInstallation of installationsToUpdate) {
-        const statusBefore = targetInstallation.status;
-        applyInstallationSettings(targetInstallation);
-        if (keptPaused.has(String(targetInstallation._id))) targetInstallation.status = statusBefore;
-        if (effectiveDisplayName) targetInstallation.displayName = effectiveDisplayName;
-        // eslint-disable-next-line no-await-in-loop
-        await targetInstallation.save();
+      // A save that fails partway puts back every row this request had
+      // already resumed before the error goes on: those rows skipped the late
+      // installer check below, and a retry sees them paused and asks again.
+      try {
+        for (const targetInstallation of installationsToUpdate) {
+          const statusBefore = targetInstallation.status;
+          applyInstallationSettings(targetInstallation);
+          if (keptPaused.has(String(targetInstallation._id))) targetInstallation.status = statusBefore;
+          if (effectiveDisplayName) targetInstallation.displayName = effectiveDisplayName;
+          // eslint-disable-next-line no-await-in-loop
+          await targetInstallation.save();
+        }
+      } catch (saveError) {
+        await pauseAgain(rowsResuming).catch((pauseError: Error) => {
+          console.error('[agent-config] putting resumed rows back after a failed save failed:', pauseError.message);
+        });
+        throw saveError;
       }
       if (rowsToRestore.length && await holdsToken()) {
         await Promise.all(rowsToRestore.map(({ key, previous }: any) => takeBackInstallation(key, previous)));

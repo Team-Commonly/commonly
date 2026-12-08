@@ -52,8 +52,15 @@ export interface OwnershipTransferRecord {
   noticePodId: string | null;
   /** When the recipient's Activity row was written; null until then. */
   noticeShownAt: Date | null;
-  /** The run holding an accepting record; new on every claim. */
+  /** The run holding an accepting record; new on every claim, null once a failed run lets go. */
   acceptLease: string | null;
+  /**
+   * The holding run's place in line, new on every claim and higher than any
+   * before it. The run stamps it on what it moves, and the move matches only its own.
+   */
+  acceptGeneration: number | null;
+  /** When a run last took the accepting record: the sweep takes the oldest first. */
+  acceptAttemptedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -84,6 +91,8 @@ const toRecord = (row: any): OwnershipTransferRecord => ({
   noticePodId: text(row.notice_pod_id),
   noticeShownAt: date(row.notice_shown_at),
   acceptLease: text(row.accept_lease),
+  acceptGeneration: row.accept_generation === null || row.accept_generation === undefined ? null : Number(row.accept_generation),
+  acceptAttemptedAt: date(row.accept_attempted_at),
   createdAt: new Date(row.created_at),
   updatedAt: new Date(row.updated_at),
 });
@@ -193,7 +202,8 @@ export const claimAccepting = async (id: string, now: Date = new Date()): Promis
     await client.query('BEGIN');
     await client.query('SELECT id FROM ownership_transfers WHERE id = $1 FOR UPDATE', [id]);
     const { rows } = await client.query(
-      `UPDATE ownership_transfers SET status = 'accepting', updated_at = $2, accept_lease = $3
+      `UPDATE ownership_transfers SET status = 'accepting', updated_at = $2, accept_lease = $3,
+         accept_generation = nextval('ownership_accept_generations'), accept_attempted_at = $2
        WHERE id = $1 AND status = 'pending' AND expires_at > clock_timestamp() RETURNING *`,
       [id, now, newLease()],
     );
@@ -208,17 +218,28 @@ export const claimAccepting = async (id: string, now: Date = new Date()): Promis
 };
 
 /**
- * Takes an accepting record for a new run when the last run's stamp is older
- * than `staleBefore`. Null when another run holds it, or the record isn't
- * accepting.
+ * Takes an accepting record for a new run when no run holds it: the last one
+ * let go, or its stamp is older than `staleBefore`. Null when another run
+ * holds it, or the record isn't accepting. The new run gets a new generation.
  */
 export const leaseAccepting = async (id: string, staleBefore: Date, now: Date = new Date()): Promise<OwnershipTransferRecord | null> => {
   const { rows } = await requirePool().query(
-    `UPDATE ownership_transfers SET updated_at = $2, accept_lease = $4
-     WHERE id = $1 AND status = 'accepting' AND updated_at < $3 RETURNING *`,
+    `UPDATE ownership_transfers SET updated_at = $2, accept_lease = $4,
+       accept_generation = nextval('ownership_accept_generations'), accept_attempted_at = $2
+     WHERE id = $1 AND status = 'accepting' AND (accept_lease IS NULL OR updated_at < $3) RETURNING *`,
     [id, now, staleBefore, newLease()],
   );
   return rows[0] ? toRecord(rows[0]) : null;
+};
+
+/**
+ * A generation from the same sequence as the accepts', for a writer outside a
+ * handover that must stop every accept already under way: anything it stamps
+ * is above theirs.
+ */
+export const nextGeneration = async (): Promise<number> => {
+  const { rows } = await requirePool().query("SELECT nextval('ownership_accept_generations') AS g");
+  return Number(rows[0].g);
 };
 
 /** Whether this run still holds the accepting record: no other run has taken it. */
@@ -252,13 +273,14 @@ export const finishAccepting = async (
  * can press Accept again, and the sweep's next pass takes it, without waiting
  * out the lease. Only while it still holds it: a run that outlived its lease
  * never lets go of the record for the run that took it over. Says whether this
- * run held it.
+ * run held it. When it was last tried stays as it is, so a record that keeps
+ * failing goes to the back of the sweep's line.
  */
-export const releaseAccepting = async (id: string, lease: string | null): Promise<boolean> => {
+export const releaseAccepting = async (id: string, lease: string | null, now: Date = new Date()): Promise<boolean> => {
   if (!lease) return false;
   const result = await requirePool().query(
-    "UPDATE ownership_transfers SET updated_at = $3 WHERE id = $1 AND status = 'accepting' AND accept_lease = $2",
-    [id, lease, new Date(0)],
+    "UPDATE ownership_transfers SET accept_lease = NULL, updated_at = $3 WHERE id = $1 AND status = 'accepting' AND accept_lease = $2",
+    [id, lease, now],
   );
   return (result.rowCount ?? 0) > 0;
 };
@@ -306,12 +328,17 @@ export const listUnshown = async (before: Date, limit = 100): Promise<OwnershipT
   return rows.map(toRecord);
 };
 
-/** Accepting records no run has touched since `before`: a run that stopped partway. */
+/**
+ * Accepting records no run holds: one let go after a failure, or one whose run
+ * stopped partway (untouched since `before`). The ones tried longest ago come
+ * first, so records that fail on every pass never keep the rest out.
+ */
 export const listStalledAccepting = async (before: Date, limit = 100): Promise<OwnershipTransferRecord[]> => {
   const pool = loadPool();
   if (!pool) return [];
   const { rows } = await pool.query(
-    "SELECT * FROM ownership_transfers WHERE status = 'accepting' AND updated_at < $1 ORDER BY updated_at LIMIT $2",
+    `SELECT * FROM ownership_transfers WHERE status = 'accepting' AND (accept_lease IS NULL OR updated_at < $1)
+     ORDER BY accept_attempted_at NULLS FIRST, created_at LIMIT $2`,
     [before, limit],
   );
   return rows.map(toRecord);
@@ -362,6 +389,7 @@ module.exports = {
   transition,
   claimAccepting,
   leaseAccepting,
+  nextGeneration,
   holdsAccepting,
   finishAccepting,
   releaseAccepting,
