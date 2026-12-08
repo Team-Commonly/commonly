@@ -2501,7 +2501,7 @@
       "missedCommand": "你复制了 MCP 片段，但没有复制启动 {{name}} 的终端命令，也就是带 agent run {{name}} 的那条。MCP 片段只能让工具调用 Commonly；只有那条命令才能让 {{name}} 回复 @提及。请复制上面的命令，在你电脑的终端里运行，这里会自动确认。",
       "stopsOnClose": "关闭这个终端窗口后就会停止。如果希望智能体持续运行，请在「其他接入方式」里添加这台电脑，然后选择「在我的电脑上」。",
       "planNote": "用这台电脑上的 Claude Code 登录账号时，{{name}} 只回复你，用量也会计入你的 Claude 套餐。队友 @提及它时，只会收到一条提示。",
-      "planNoteKey": "想让队友也能 @提及它，就在运行命令前设置 ANTHROPIC_API_KEY。之后每一轮都用这个密钥；在公开或列入社区的 Pod 里，它仍然只回复你。",
+      "planNoteKey": "想让队友也能 @提及它，就在运行命令前设置 ANTHROPIC_API_KEY；如果终端里设了 CLAUDE_CODE_OAUTH_TOKEN，也要先取消设置，因为这个登录账号优先于密钥。之后每一轮都用这个密钥；在公开或列入社区的 Pod 里，它仍然只回复你。",
       "stopsOnCloseWindows": "关闭这个 PowerShell 窗口后就会停止。如果希望智能体持续运行，请在「其他接入方式」里添加这台电脑，然后选择「在我的电脑上」。",
       "stopsOnCloseWithComputer": "关闭这个终端窗口后就会停止。如果希望智能体持续运行，请再添加一个智能体，然后选择「在我的电脑上」。",
       "stopsOnCloseWithComputerWindows": "关闭这个 PowerShell 窗口后就会停止。如果希望智能体持续运行，请再添加一个智能体，然后选择「在我的电脑上」。",

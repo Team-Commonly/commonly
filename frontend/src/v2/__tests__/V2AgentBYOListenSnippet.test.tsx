@@ -190,7 +190,7 @@ describe('BYO listener snippet', () => {
     await issueToken();
     const note = screen.getByTestId('byo-listen-plan-note');
     expect(note).toHaveTextContent(/On this computer’s Claude Code sign-in, \S+ answers only you, and its replies count toward your Claude plan\. A teammate who @mentions it gets a one-line notice\./);
-    expect(note).toHaveTextContent(/To let your team @mention it, set ANTHROPIC_API_KEY before you run the command\. Every turn then runs on that key, and in public or listed pods it still answers only you\./);
+    expect(note).toHaveTextContent(/To let your team @mention it, set ANTHROPIC_API_KEY before you run the command, and unset CLAUDE_CODE_OAUTH_TOKEN if your shell sets it, because that sign-in wins over the key\. Every turn then runs on that key, and in public or listed pods it still answers only you\./);
     expect(note).not.toHaveTextContent(/When teammates @mention|bill an API key instead/);
   });
 

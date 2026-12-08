@@ -3681,9 +3681,10 @@ const V2AgentBYO: React.FC = () => {
                 cli/src/lib/account-use-guard.js). The API-key sentence shows on
                 a Mac only: there a set ANTHROPIC_API_KEY makes the seat a key
                 seat (claudeTurnCredential), so it answers the team except in
-                public or listed pods, while an --unsandboxed Windows seat
-                drops the key from its environment, so it stays on the
-                sign-in. */}
+                public or listed pods. A CLAUDE_CODE_OAUTH_TOKEN in the same
+                shell wins over the key, so the sentence says to unset it. An
+                --unsandboxed Windows seat drops the key from its environment,
+                so it stays on the sign-in. */}
             {listenerAvailable && listenAdapter === 'claude' && (
               <p className="v2-byo__listen-note" data-testid="byo-listen-plan-note">
                 {t('agentByo.listen.planNote', { name: issued.agentName })}
