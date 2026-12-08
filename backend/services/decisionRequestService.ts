@@ -319,6 +319,8 @@ const workAgentIdentity = async (
   const fields = '_id username isBot botMetadata';
   const names = AgentIdentityService.identityNames(reviewed.agentName);
   const instance = reviewed.instanceId.toLowerCase();
+  // The sort pins the oldest row. Only the _id index serves this read today; it
+  // keeps the order if an index on botMetadata.* is ever added.
   const inPod = await User.findOne({
     _id: { $in: pod?.members || [] },
     isBot: true,

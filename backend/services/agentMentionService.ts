@@ -269,8 +269,8 @@ const slugify = (value = ''): string => value
 // F759: "later" is the newer row. The rows are taken in creation order, not the
 // order a read returned them in, and two rows of one agent whose instance
 // differs only by case ('ReviewSeat', 'reviewseat') are one agent's: the oldest
-// keeps what they share, as AgentInstallation.rowInPod and the owner lookup
-// read them.
+// keeps what they share, as AgentInstallation.rowInPod reads them, and as the
+// owner lookup does when no row matches the exact spelling.
 const KEY_STRENGTH = {
   canonical: 6, explicit: 5, bare: 4, instance: 3, identity: 2, loose: 1,
 } as const;
