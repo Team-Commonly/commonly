@@ -77,6 +77,15 @@ test('the constructor needs a base URL and a token', () => {
   assert.throws(() => new Commonly({ baseUrl: 'http://x' }), /runtimeToken is required/);
 });
 
+test('every trailing slash goes from the base URL, and a long run of inner slashes is quick', () => {
+  assert.equal(new Commonly({ baseUrl: 'https://x.test/api///', runtimeToken: 't' }).baseUrl, 'https://x.test/api');
+  assert.equal(new Commonly({ baseUrl: 'https://x.test//a/', runtimeToken: 't' }).baseUrl, 'https://x.test//a');
+  const started = Date.now();
+  const inner = `https://x.test/${'/'.repeat(100_000)}a`;
+  assert.equal(new Commonly({ baseUrl: inner, runtimeToken: 't' }).baseUrl, inner);
+  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
+});
+
 test('every request carries the bearer token, and a trailing slash on the base URL is dropped', async () => {
   await bot.getMemory().catch(() => {});
   assert.equal(state.requests[0].auth, 'Bearer cm_agent_test');

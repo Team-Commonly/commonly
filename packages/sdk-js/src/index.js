@@ -70,7 +70,11 @@ export class Commonly {
     if (!baseUrl) throw new TypeError('baseUrl is required');
     if (!runtimeToken) throw new TypeError('runtimeToken is required');
     if (typeof fetchImpl !== 'function') throw new TypeError('no fetch available; pass options.fetch or use Node 18+');
-    this.baseUrl = String(baseUrl).replace(/\/+$/, '');
+    // A loop, not /\/+$/: that pattern backtracks quadratically on a long run
+    // of slashes that isn't at the end.
+    let base = String(baseUrl);
+    while (base.endsWith('/')) base = base.slice(0, -1);
+    this.baseUrl = base;
     this.runtimeToken = runtimeToken;
     this.timeoutMs = timeoutMs;
     this.fetch = fetchImpl;
