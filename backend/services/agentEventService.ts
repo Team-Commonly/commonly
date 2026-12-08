@@ -43,6 +43,8 @@ const AgentMemory = require('../models/AgentMemory');
 const {
   buildMemoryDigestBundle,
 } = require('./agentMemoryService');
+// eslint-disable-next-line global-require
+const { digestSnapshotFor } = require('./agentMemoryScope');
 
 // At the 10–30 minute heartbeat cadence, cycles' 40-entry retention window
 // represents roughly 7–20 hours of normal activity. A day-old cursor is not
@@ -3256,7 +3258,24 @@ class AgentEventService {
       .lean() as { revision?: number; lastSeenRevision?: number; sections?: unknown } | null;
     const currentRevision = memoryDoc?.revision ?? 0;
     const lastSeenRevision = memoryDoc?.lastSeenRevision ?? 0;
-    const digestBundle = buildMemoryDigestBundle(memoryDoc || {}, lastSeenRevision);
+    // F775: each event gets its own pod's memory, never the whole envelope's.
+    // A pod where notes are off (public or listed), or an event with no pod,
+    // gets only the revision.
+    const digestByPod = new Map<string, ReturnType<typeof buildMemoryDigestBundle>>();
+    const digestFor = async (podId: unknown) => {
+      const key = podId ? String(podId) : '';
+      if (!digestByPod.has(key)) {
+        const snapshot = key
+          ? await digestSnapshotFor({ agentName: safeAgentName, instanceId: safeInstanceId }, key, memoryDoc as any)
+            .catch((err: Error) => {
+              console.warn('[agent-event] scoped digest skipped:', err.name || 'Error');
+              return { revision: memoryDoc?.revision, lastSeenRevision: memoryDoc?.lastSeenRevision, sections: {} };
+            })
+          : { revision: memoryDoc?.revision, lastSeenRevision: memoryDoc?.lastSeenRevision, sections: {} };
+        digestByPod.set(key, buildMemoryDigestBundle(snapshot as any, lastSeenRevision));
+      }
+      return digestByPod.get(key)!;
+    };
 
     const claimed: EventDoc[] = [];
     for (const [index, candidate] of candidates.entries()) {
@@ -3324,7 +3343,9 @@ class AgentEventService {
       })
       : null;
     const postedSince = await this.postedSinceMarks(claimed, safeAgentName, safeInstanceId);
-    const events = claimed.map((event) => {
+    const digests = await Promise.all(claimed.map((event) => digestFor(event?.podId)));
+    const events = claimed.map((event, eventIndex) => {
+      const digestBundle = digests[eventIndex];
       const messageId = event?.payload?.messageId;
       const basePayload = this.withPostedSinceMark(
         withCoalesced(event?.payload) || {},

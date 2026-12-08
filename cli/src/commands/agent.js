@@ -3553,7 +3553,7 @@ export const performRun = ({
     // turn reads in an unconfirmed room must not reach the next workspace turn.
     // The adapter also denies the memory tools for it (memoryWithheld).
     const memoryWithheld = Boolean(placement.reason);
-    const memoryLongTerm = memoryWithheld ? undefined : await readLongTerm(client, { onError });
+    const memoryLongTerm = memoryWithheld ? undefined : await readLongTerm(client, { onError, podId: eventPodId });
     // F118: a public seat reads its memory, and its summary is never synced
     // back: that summary is its own output, which a stranger in the pod can
     // steer. Its memory tools are withheld unless the kernel says the owner woke
@@ -4147,7 +4147,7 @@ export const performRun = ({
     }
     if (result.memorySummary && !memoryWriteWithheld) {
       try {
-        await syncBack(client, { summary: result.memorySummary });
+        await syncBack(client, { summary: result.memorySummary, podId: eventPodId });
         log(`[${event.type}] memory synced (${Buffer.byteLength(result.memorySummary)} bytes)`);
       } catch (err) {
         // Memory-sync failure is non-fatal: the turn already posted, and the

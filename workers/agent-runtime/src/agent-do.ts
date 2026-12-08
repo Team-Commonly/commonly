@@ -200,7 +200,7 @@ export class AgentRuntimeDO implements DurableObject {
     const { reply } = await resolveStagedReply(
       store,
       event._id,
-      () => this.runTurn(store, String(event.payload?.content || ''), buildCapTools(cfg, podId)),
+      () => this.runTurn(store, String(podId), String(event.payload?.content || ''), buildCapTools(cfg, podId)),
     );
     // NO_REPLY contract: total-match suppression, same as every runtime.
     if (reply.trim() !== 'NO_REPLY') {
@@ -214,6 +214,7 @@ export class AgentRuntimeDO implements DurableObject {
   // as text until CAP tools land (next slice).
   private async runTurn(
     store: GenerationStorage,
+    podId: string,
     prompt: string,
     tools: ReturnType<typeof buildCapTools> = [],
   ): Promise<string> {
@@ -224,6 +225,7 @@ export class AgentRuntimeDO implements DurableObject {
     const userText = `You were mentioned with: ${prompt}`;
     return runTurn({
       storage: store,
+      podId,
       apiKey: key,
       provider,
       modelId: this.env.MODEL_ID,

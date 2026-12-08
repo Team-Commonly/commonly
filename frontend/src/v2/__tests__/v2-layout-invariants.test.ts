@@ -7288,3 +7288,17 @@ describe('a bare link in plain text reads as a link', () => {
     expect(body).toContain('overflow-wrap: anywhere;');
   });
 });
+
+// F775: a pod row's note count on the owner Memory page. It once reused
+// .v2m-ct, the sidebar count that V2AgentMemory.css hides outside the phone
+// layout, so no pod showed how many notes it held on a desktop (browser check,
+// 12-08). The pod rows keep their own class, and nothing hides it.
+describe('the Memory page shows each pod\'s note count', () => {
+  it('renders the count with .v2m-podct, which no rule sets to display: none', () => {
+    const tsx = read('../agents/V2AgentMemory.tsx');
+    expect(tsx).toMatch(/className="v2m-podct">\{t\('agentProfile\.memory\.pods\.noteCount'/);
+    const css = read('../agents/V2AgentMemory.css').replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(css).toMatch(/\.v2m-podct\s*\{[^}]*color:/);
+    expect(css).not.toMatch(/\.v2m-podct[^{]*\{[^}]*display:\s*none/);
+  });
+});

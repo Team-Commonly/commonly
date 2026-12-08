@@ -25,6 +25,8 @@ const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
 const AgentMemory = require('../../models/AgentMemory');
+const PodAsset = require('../../models/PodAsset');
+const { storedMemory, memoryOwners } = require('../utils/agentMemoryRows');
 const AgentProfile = require('../../models/AgentProfile');
 
 const registryRoutes = require('../../routes/registry');
@@ -91,6 +93,7 @@ describe('ADR-003 Phase 3 — two-driver memory cross-check', () => {
   beforeEach(async () => {
     await AgentInstallation.deleteMany({});
     await AgentMemory.deleteMany({});
+    await PodAsset.deleteMany({ type: 'agent-note' });
     await AgentProfile.deleteMany({});
     await AgentRegistry.deleteMany({ ephemeral: true });
     // Reset runtime tokens between tests — bot User rows survive (identity continuity)
@@ -224,8 +227,8 @@ describe('ADR-003 Phase 3 — two-driver memory cross-check', () => {
       });
 
     const [cliMem, webhookMem] = await Promise.all([
-      AgentMemory.findOne({ agentName: 'cli-wrapper-agent' }).lean(),
-      AgentMemory.findOne({ agentName: 'webhook-sdk-agent' }).lean(),
+      storedMemory('cli-wrapper-agent'),
+      storedMemory('webhook-sdk-agent'),
     ]);
 
     // Both at schemaVersion 2
@@ -459,9 +462,8 @@ describe('ADR-003 Phase 3 — two-driver memory cross-check', () => {
       .set('Authorization', `Bearer ${webhookToken}`);
     expect(webhookRead.body.sections.long_term.content).not.toContain('cli only');
 
-    // DB-level: both agents have distinct AgentMemory documents
-    const names = (await AgentMemory.find({}).select('agentName').lean())
-      .map((m) => m.agentName).sort();
+    // DB-level: both agents have distinct stored memory (F775: each in its own pod's row)
+    const names = await memoryOwners();
     expect(names).toEqual(['cli-wrapper-agent', 'webhook-sdk-agent']);
   });
 });
