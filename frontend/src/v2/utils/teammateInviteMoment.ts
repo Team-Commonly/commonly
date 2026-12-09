@@ -65,10 +65,15 @@ const authorIdOf = (message: V2Message): string | undefined => (
  */
 export function teammateInviteMoment(
   messages: V2Message[], viewerId: string, ownAgentKeys: Set<string>, scoutKeys: Set<string>, workspace: boolean,
-  { tasks = [], ownBoards = new Map<string, string>() }: {
+  { tasks = [], ownBoards = new Map<string, string>(), historyAbove = false }: {
     tasks?: TeammateMomentTask[];
     /** The person's own agents: board name (what a task's assignee holds) to username. */
     ownBoards?: Map<string, string>;
+    /**
+     * Older messages exist above `messages`. A task finished before the first
+     * of them is above the window too, and counts once that history loads.
+     */
+    historyAbove?: boolean;
   } = {},
 ): TeammateInviteMomentResult | null {
   const source: TeammateInviteSource = workspace ? 'workspace-own-agent' : 'first-agent-post';
@@ -106,12 +111,13 @@ export function teammateInviteMoment(
   let fromTask: (TeammateInviteMomentResult & { at: number }) | null = null;
   const boardOf = (task: TeammateMomentTask) => String(task.assignee || '').replace(/^@/, '').trim().toLowerCase();
   if (messages.length) {
+    const windowStart = historyAbove ? timeOf(messages[0]) : NaN;
     const done = tasks
       .filter((task) => task.status === 'done' && task.taskId && task.completedAt && ownBoards.has(boardOf(task))
         // Nor do Scout's tasks in the workspace, for the same reason.
         && !(workspace && scoutKeys.has(ownBoards.get(boardOf(task)) || '')))
       .map((task) => ({ task, at: Date.parse(String(task.completedAt)) }))
-      .filter(({ at }) => Number.isFinite(at))
+      .filter(({ at }) => Number.isFinite(at) && !(at < windowStart))
       .sort((a, b) => a.at - b.at)[0];
     if (done) {
       // The card follows the last message posted by the time the task was done.

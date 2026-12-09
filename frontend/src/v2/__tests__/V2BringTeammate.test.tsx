@@ -440,6 +440,41 @@ describe('a work moment on the card and its invite', () => {
       localStorage.removeItem('v2.teammate.dropped.pod.first-agent-post');
     }
   });
+  describe('a record of a dropped highlight ends once the work checks out again', () => {
+    const dropKey = 'v2.teammate.dropped.pod.first-agent-post';
+    const plain = 'c'.repeat(32);
+    beforeEach(() => {
+      localStorage.setItem(dropKey, JSON.stringify({ key: 'task-done:TASK-7', token: plain }));
+    });
+    afterEach(() => localStorage.removeItem(dropKey));
+    test('a new link the server takes the highlight on', async () => {
+      mockPost.mockResolvedValue({ token, highlight: { kind: 'task-done', refId: 'TASK-7' } });
+      render(<V2BringTeammate {...momentProps} />);
+      expect(screen.queryByText('teammate.moment.taskDone')).not.toBeInTheDocument();
+      await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(1));
+      press();
+      await screen.findByText('teammate.live');
+      expect(screen.getByText('teammate.moment.taskDone')).toBeInTheDocument();
+      expect(localStorage.getItem(dropKey)).toBeNull();
+    });
+    test('a link the lookup finds that names the work', async () => {
+      const live = new Date(Date.now() + 60000).toISOString();
+      mockGet.mockResolvedValue([
+        { token, source: 'first-agent-post', createdBy: 'person', expiresAt: live, highlight: { kind: 'task-done', refId: 'TASK-7' } },
+      ]);
+      render(<V2BringTeammate {...momentProps} />);
+      expect(await screen.findByText('teammate.moment.taskDone')).toBeInTheDocument();
+      expect(localStorage.getItem(dropKey)).toBeNull();
+    });
+    test('the plain link it recorded keeps the record', async () => {
+      const live = new Date(Date.now() + 60000).toISOString();
+      mockGet.mockResolvedValue([{ token: plain, source: 'first-agent-post', createdBy: 'person', expiresAt: live }]);
+      render(<V2BringTeammate {...momentProps} />);
+      await screen.findByDisplayValue(`${window.location.origin}/v2/invite/${plain}`);
+      expect(screen.queryByText('teammate.moment.taskDone')).not.toBeInTheDocument();
+      expect(localStorage.getItem(dropKey)).not.toBeNull();
+    });
+  });
   test('a server that says nothing about the highlight keeps the card naming the work', async () => {
     render(<V2BringTeammate {...momentProps} />);
     await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(1));

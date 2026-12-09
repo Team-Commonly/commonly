@@ -103,6 +103,15 @@ const BringTeammateContent: React.FC<Props> = ({
   const dropped = useRef(savedDrop);
   const [droppedKey, setDroppedKey] = useState(savedDrop?.key || '');
   const serverDropped = Boolean(highlightKey) && droppedKey === highlightKey;
+  // A link that does carry the highlight for that work (a new one the server
+  // took it on, or one the lookup found) ends the record: the work checks out
+  // again, and the card names it.
+  const forgetDrop = useCallback((key: string) => {
+    if (!key || dropped.current?.key !== key) return;
+    dropped.current = null;
+    setDroppedKey('');
+    try { localStorage.removeItem(droppedStoreKey); } catch { /* the record goes with this mount */ }
+  }, [droppedStoreKey]);
   // The pod the link opens. In the workspace it is the pod a press created,
   // kept so a retry or a reload reuses it rather than making another.
   // One saved pod per workspace and agent, so a second agent's card never
@@ -199,8 +208,9 @@ const BringTeammateContent: React.FC<Props> = ({
         && (!row.expiresAt || Date.parse(row.expiresAt) > Date.now())
         && (row.maxUses == null || (row.uses || 0) < row.maxUses);
     });
+    if (existing?.highlight) forgetDrop(highlightKey);
     return existing ? `${window.location.origin}/v2/invite/${existing.token}` : '';
-  }, [highlightKey, inNewPod, podId, source, userId]);
+  }, [forgetDrop, highlightKey, inNewPod, podId, source, userId]);
 
   useEffect(() => {
     generation.current += 1;
@@ -264,6 +274,8 @@ const BringTeammateContent: React.FC<Props> = ({
             dropped.current = drop;
             setDroppedKey(drop.key);
             try { localStorage.setItem(droppedStoreKey, JSON.stringify(drop)); } catch { /* this mount still has it */ }
+          } else if (highlight && created.highlight && stillHere()) {
+            forgetDrop(highlightKey);
           }
         }
       }

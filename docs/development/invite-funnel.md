@@ -27,8 +27,12 @@ and picks the earliest of these in view:
   again when a message arrives, when the pod's `task_updated` event comes and
   when the socket reconnects, so a task finished without a post still shows.
   The card waits for the first read to answer (a failed read answers with
-  none), so in a long pod a task finished before a file in view is weighed
-  before the card is placed there.
+  none, or with what an earlier read of the pod found). In a long pod it
+  settles on a message only from the read that covers the thread as shown and
+  every task change heard, so a task finished before a file in view is weighed
+  before the card is placed there. A task finished before the first message in
+  view doesn't count while older pages are unread: it belongs to history the
+  card can't place it in.
 - **came-back**: the person asked on a later UTC day than their first message
   in view, and their agent's next post answered it. An unprompted post on a
   later day doesn't count, and neither does a second post after an answered ask.
@@ -52,7 +56,13 @@ reassigned, the agent uninstalled) drops the line, and a bad highlight never
 fails the invite. The create answer says what was stored (`highlight`, or
 `null` when it was dropped). On `null` the card stops saying the invite names
 the work, and keeps that link (in local storage, per pod and placement) to
-reuse for the same work instead of making one per press.
+reuse for the same work instead of making one per press. That record ends when
+a link for the same work comes back with its highlight, new or found, since
+the work checks out again. The pod's invite list re-checks each highlight on
+the caller's own links the same way, and returns it only while it checks out;
+another member's links, and links past their date, list none. So a card never
+reuses a link for work that no longer checks out: it makes a new one and gets
+the `null`.
 
 Disclosure differs by reader. The anonymous `GET /api/invites/:token/preview`
 returns the kind and the agent's name only, because an invite link can be

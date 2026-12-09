@@ -111,6 +111,10 @@ describe('an invite that names what the inviter\'s agent did (F781)', () => {
     const list = await request(app).get(`/api/pods/${pod.id}/invites`).set('x-user', ana.id).expect(200);
     expect(list.body.find((row) => row.token === res.body.token).highlight)
       .toEqual({ kind: 'file-shared', refId: shared.fileName });
+    // Only its maker's card reads it: another member's list carries none.
+    const theirs = await request(app).get(`/api/pods/${pod.id}/invites`).set('x-user', ben.id)
+      .set('authorization', ownKey()).expect(200);
+    expect(theirs.body.find((row) => row.token === res.body.token).highlight).toBeNull();
   });
 
   test('a long title is capped at 80 characters', async () => {
@@ -203,6 +207,16 @@ describe('an invite that names what the inviter\'s agent did (F781)', () => {
     test('the task was reassigned to another person\'s agent', async () => {
       await Task.updateOne({ _id: done._id }, { assignee: 'benbot' });
       expect((await resolve(token)).body.highlight).toBeUndefined();
+      // The maker's own list drops it too, so their card makes a new link.
+      const list = await request(app).get(`/api/pods/${pod.id}/invites`).set('x-user', ana.id)
+        .set('authorization', ownKey()).expect(200);
+      expect(list.body.find((row) => row.token === token).highlight).toBeNull();
+    });
+    test('the link is past its date', async () => {
+      await PodInvite.updateOne({ token }, { expiresAt: new Date(Date.now() - 1000) });
+      const list = await request(app).get(`/api/pods/${pod.id}/invites`).set('x-user', ana.id)
+        .set('authorization', ownKey()).expect(200);
+      expect(list.body.find((row) => row.token === token).highlight).toBeNull();
     });
     test('the agent was uninstalled from the pod', async () => {
       await AgentInstallation.updateOne({ podId: pod._id, agentName: 'helper' }, { status: 'uninstalled' });

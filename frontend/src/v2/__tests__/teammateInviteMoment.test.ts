@@ -92,6 +92,22 @@ test('a task not done, or done by someone else, is not one', () => {
   expect(teammateInviteMoment(messages, 'person', own, noScout, false, { tasks, ownBoards: boards })).toBeNull();
 });
 
+test('with older history above, a task finished before the first loaded message waits for it', () => {
+  const messages = [reply('2', at(2, 1)), reply('3', at(2, 40), `Done ${upload}`)];
+  const before = [{ taskId: 'TASK-1', title: 'Old', status: 'done', assignee: 'helper', completedAt: at(1, 10) }];
+  // Above the window: the file in view is the first moment.
+  expect(teammateInviteMoment(messages, 'person', own, noScout, false, { tasks: before, ownBoards: boards, historyAbove: true })?.moment.kind)
+    .toBe('file-shared');
+  // With the whole history loaded, it follows the first message.
+  expect(teammateInviteMoment(messages, 'person', own, noScout, false, { tasks: before, ownBoards: boards })).toMatchObject({
+    messageId: '2', moment: { kind: 'task-done', refId: 'TASK-1' },
+  });
+  // One finished inside the window still counts.
+  const inside = [{ taskId: 'TASK-2', title: 'New', status: 'done', assignee: 'helper', completedAt: at(2, 10) }];
+  expect(teammateInviteMoment(messages, 'person', own, noScout, false, { tasks: inside, ownBoards: boards, historyAbove: true })?.moment.kind)
+    .toBe('task-done');
+});
+
 test('the earliest work moment wins, a file or a task', () => {
   const messages = [ask('1', at(1)), reply('2', at(1, 1)), reply('3', at(1, 40), `Done ${upload}`)];
   const early = [{ taskId: 'TASK-1', title: 'Early', status: 'done', assignee: '@helper', completedAt: at(1, 10) }];

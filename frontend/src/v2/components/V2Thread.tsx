@@ -2048,10 +2048,13 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   }, [agentStates, agentStatesPodId, agents, pod?._id]);
   // The pod's finished tasks, for the card's task moments. `podId` marks a
   // read that has answered for that pod (a failed read answers with none), so
-  // the card waits for it before choosing a moment.
-  const [momentTasks, setMomentTasks] = useState<{ podId: string; tasks: TeammateMomentTask[] } | null>(null);
+  // the card waits for it before choosing a moment. `key` says which read
+  // answered: the thread's last post and the task changes heard by then. The
+  // card is pinned only from a read whose key is the current one.
+  const [momentTasks, setMomentTasks] = useState<{ podId: string; key: string; tasks: TeammateMomentTask[] } | null>(null);
   const [momentTaskReads, setMomentTaskReads] = useState(0);
   const lastMessageId = messages.length ? String(messages[messages.length - 1].id) : '';
+  const momentReadKey = `${pod?._id || ''}|${lastMessageId}|${momentTaskReads}`;
   const momentPinnedHere = teammateMomentPin.current?.key === `${pod?._id}.${currentUser?._id || ''}`;
   // The card shows only in a pod where the person is the one human.
   const momentSoloPod = pod ? isSoloHumanPod(pod, members || [], currentUser?._id || '') : false;
@@ -2060,15 +2063,17 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     const podId = pod?._id;
     if (!podId || !readsMomentTasks) return undefined;
     let live = true;
+    const key = `${podId}|${lastMessageId}|${momentTaskReads}`;
     // Re-read as the thread moves (a finished task often lands with a post),
     // and when a task changes or the socket reconnects (below).
     void api.get<{ tasks?: TeammateMomentTask[] }>(
       `/api/v1/tasks/${encodeURIComponent(podId)}?status=done&fields=taskId,title,status,assignee,completedAt`,
     ).then((data) => {
-      if (live) setMomentTasks({ podId, tasks: Array.isArray(data?.tasks) ? data.tasks : [] });
+      if (live) setMomentTasks({ podId, key, tasks: Array.isArray(data?.tasks) ? data.tasks : [] });
     }).catch(() => {
       // Keep what an earlier read of this pod found; otherwise answer with none.
-      if (live) setMomentTasks((now) => (now?.podId === podId ? now : { podId, tasks: [] }));
+      // Either way this read has answered.
+      if (live) setMomentTasks((now) => (now?.podId === podId ? { ...now, key } : { podId, key, tasks: [] }));
     });
     return () => { live = false; };
   }, [api, pod?._id, readsMomentTasks, lastMessageId, momentTaskReads]);
@@ -2137,7 +2142,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   // work moment may be above the window: the card then follows the first work
   // moment in view and stays on that message for this pod, so newer posts or
   // older pages don't move it. It waits for the first task read, so a task
-  // finished before a file in view is weighed before the card is placed.
+  // finished before a file in view is weighed before the card is placed, and
+  // it is pinned only from the read that covers the thread as shown and every
+  // task change heard: until then it can show, but a newer read may move it.
   const momentKey = `${pod._id}.${currentUserId || ''}`;
   if (teammateMomentPin.current?.key !== momentKey) teammateMomentPin.current = null;
   const pinnedMoment = teammateMomentPin.current?.moment || null;
@@ -2149,8 +2156,10 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     rawTeammateMoment = teammateInviteMoment(messages, currentUserId || '', ownAgents.keys, scoutKeys, scoutWorkspace, {
       tasks: momentTasks?.podId === pod._id ? momentTasks.tasks : [],
       ownBoards: ownAgents.boards,
+      historyAbove: Boolean(hasMore),
     });
-    if (rawTeammateMoment && hasMore) teammateMomentPin.current = { key: momentKey, moment: rawTeammateMoment };
+    const tasksCurrent = ownAgents.boards.size === 0 || momentTasks?.key === momentReadKey;
+    if (rawTeammateMoment && hasMore && tasksCurrent) teammateMomentPin.current = { key: momentKey, moment: rawTeammateMoment };
   }
   const momentAuthor = rawTeammateMoment?.username.toLowerCase() || '';
   const momentAgent = momentAuthor ? (agents || []).find((agent) => agent.agentName !== 'scout' && (

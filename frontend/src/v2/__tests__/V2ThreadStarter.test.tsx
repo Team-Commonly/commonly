@@ -800,6 +800,81 @@ describe('second-person prompt placements', () => {
     expect(screen.queryByText(CARD_TEXT)).not.toBeInTheDocument();
     expect(rowsBeforeCard()).toBe(2);
   });
+  test('in a long pod a task finished above the first message in view doesn\'t take the card from a file in view', async () => {
+    axios.get.mockImplementation((url) => Promise.resolve({ data: /\/invites$/.test(url) ? []
+      : /\/agent-states$/.test(url) ? { agents: OWN_STATES }
+        : url.startsWith('/api/v1/tasks/p1?') ? { tasks: [
+          { taskId: 'TASK-4', title: 'Draft the pricing page', status: 'done', assignee: 'scout', completedAt: '2026-10-24T09:00:00Z' },
+        ] } : {} }));
+    const detail = withReply();
+    detail.hasMore = true;
+    detail.messages = [agentPost('20', 'Looking into it'), agentPost('30', `Here ${FILE}`)];
+    renderChat(detail);
+    expect(await screen.findByText(CARD_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(/Scout finished/)).not.toBeInTheDocument();
+  });
+  test('in a long pod a task read that fails still settles the card, so older pages don\'t move it', async () => {
+    axios.get.mockImplementation((url) => (url.startsWith('/api/v1/tasks/p1?')
+      ? Promise.reject(new Error('Server error'))
+      : Promise.resolve({ data: /\/invites$/.test(url) ? [] : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} })));
+    const detail = withReply();
+    detail.hasMore = true;
+    detail.messages = [agentPost('20', `Here ${FILE}`), agentPost('30')];
+    const view = renderChat(detail);
+    expect(await screen.findByText(CARD_TEXT)).toBeInTheDocument();
+    expect(rowsBeforeCard()).toBe(1);
+    // An older page with an earlier file loads; the card stays where it settled.
+    view.rerender(<AuthContext.Provider value={authValue}><MemoryRouter>
+      <V2Thread detail={{ ...detail, hasMore: false, messages: [...messages, ...detail.messages] }} />
+    </MemoryRouter></AuthContext.Provider>);
+    expect(rowsBeforeCard()).toBe(3);
+  });
+  test('in a long pod the card settles only on the read after a task change, so a task finished before a later file comes first', async () => {
+    const socket = fakeSocket();
+    mockSocketState.socket = socket;
+    try {
+      const waiting = [];
+      // Every read before the task change answers at once with none; the
+      // reads after it wait until the test answers them.
+      let changed = false;
+      axios.get.mockImplementation((url) => {
+        if (!url.startsWith('/api/v1/tasks/p1?')) {
+          return Promise.resolve({ data: /\/invites$/.test(url) ? [] : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} });
+        }
+        if (!changed) return Promise.resolve({ data: { tasks: [] } });
+        return new Promise((resolve) => { waiting.push(() => resolve({ data: { tasks: [
+          { taskId: 'TASK-4', title: 'Draft the pricing page', status: 'done', assignee: 'scout', completedAt: '2026-10-25T10:25:00Z' },
+        ] } })); });
+      });
+      const detail = withReply();
+      detail.hasMore = true;
+      detail.messages = [messages[0], agentPost('20', 'Looking into it')];
+      const view = renderChat(detail);
+      await waitFor(() => expect(axios.get.mock.calls.some(([url]) => url.startsWith('/api/v1/tasks/p1?'))).toBe(true));
+      await act(async () => { await Promise.resolve(); });
+      expect(document.querySelector('.v2-teammate')).toBeNull();
+
+      // The task is finished at 10:25; the agent shares a file at 10:30
+      // before the read the change asked for answers.
+      changed = true;
+      await act(async () => { socket.fire('task_updated', { podId: 'p1' }); });
+      const withFile = { ...detail, messages: [...detail.messages, agentPost('30', `Here ${FILE}`)] };
+      view.rerender(<AuthContext.Provider value={authValue}><MemoryRouter>
+        <V2Thread detail={withFile} />
+      </MemoryRouter></AuthContext.Provider>);
+      await act(async () => { waiting.forEach((answer) => answer()); });
+      expect(await screen.findByText(/Scout finished “Draft the pricing page”/)).toBeInTheDocument();
+      expect(screen.queryByText(CARD_TEXT)).not.toBeInTheDocument();
+      // Settled there: a newer post doesn't move it.
+      view.rerender(<AuthContext.Provider value={authValue}><MemoryRouter>
+        <V2Thread detail={{ ...withFile, messages: [...withFile.messages, agentPost('40')] }} />
+      </MemoryRouter></AuthContext.Provider>);
+      expect(screen.getByText(/Scout finished “Draft the pricing page”/)).toBeInTheDocument();
+      expect(rowsBeforeCard()).toBe(2);
+    } finally {
+      mockSocketState.socket = null;
+    }
+  });
   test('a task finished with no new post brings the card when the pod hears of it, or on reconnect', async () => {
     const socket = fakeSocket();
     mockSocketState.socket = socket;

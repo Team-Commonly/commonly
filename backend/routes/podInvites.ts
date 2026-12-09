@@ -150,7 +150,20 @@ router.get('/pods/:podId/invites', inviteReadRateLimit, auth, async (req: any, r
       .sort({ createdAt: -1 })
       .populate('createdBy', 'username profilePicture')
       .lean();
-    return res.json(invites.map((invite: any) => ({
+    // F781: the card reuses its own link only for the same highlight, and only
+    // while that highlight still checks out, by the preview's own re-check. A
+    // link someone else made, or one past its date, carries none: only its
+    // maker's card reads it, and it reuses no expired link.
+    const now = Date.now();
+    const highlights = await Promise.all(invites.map(async (invite: any) => {
+      const stored = invite.highlight;
+      const creator = invite.createdBy?._id || invite.createdBy;
+      if (!stored?.kind || !stored.refId || String(creator) !== String(userId)) return null;
+      if (invite.expiresAt && new Date(invite.expiresAt).getTime() <= now) return null;
+      const shown = await showHighlight({ ...invite, createdBy: creator }, { withTitle: false });
+      return shown ? { kind: stored.kind, refId: stored.refId } : null;
+    }));
+    return res.json(invites.map((invite: any, index: number) => ({
       token: invite.token,
       createdBy: invite.createdBy,
       createdAt: invite.createdAt,
@@ -158,8 +171,7 @@ router.get('/pods/:podId/invites', inviteReadRateLimit, auth, async (req: any, r
       maxUses: invite.maxUses,
       uses: Number(invite.useCount) || 0,
       source: invite.source || null,
-      // F781: the card reuses its own link only for the same highlight.
-      highlight: invite.highlight ? { kind: invite.highlight.kind, refId: invite.highlight.refId } : null,
+      highlight: highlights[index],
     })));
   } catch (err: any) {
     logOutboundFailure('List invites failed:', err);
