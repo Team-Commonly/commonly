@@ -3408,16 +3408,17 @@ describe('handing an agent or a pod to another person (F659)', () => {
           ownerUserId: ana._id, machineId: other, scopes: ['machine:heartbeat', 'agents:adopt'],
         });
         const offered = await offerTo(ana, seat, ben);
-        // The handover lands right after the move asks the other computer to
-        // take the agent.
+        // The handover lands just before the move asks the other computer to
+        // take the agent, after the move's check. Its own owner change clears
+        // a placement that already exists, so landing first leaves the one the
+        // move then writes for the move's own check after the write to take back.
         const realUpdateOne = User.updateOne.bind(User);
         let accepted;
         jest.spyOn(User, 'updateOne').mockImplementation(async (filter, update, ...rest) => {
-          const result = await realUpdateOne(filter, update, ...rest);
           if (update?.$set?.['botMetadata.requestedMachineId'] === other && !accepted) {
             accepted = await post(ben, `/${offered.id}/accept`);
           }
-          return result;
+          return realUpdateOne(filter, update, ...rest);
         });
         const res = await move(ana, { to: 'machine', machineId: other });
         jest.restoreAllMocks();
@@ -3427,6 +3428,39 @@ describe('handing an agent or a pod to another person (F659)', () => {
         const bot = await User.findById(seat.bot._id).lean();
         expect(bot.botMetadata.requestedMachineId).toBeNull();
         expect(bot.botMetadata.machineId).toBeNull();
+      });
+
+      test('a move that starts after the handover changed the agent\'s owner, before it rewrote the rows, is refused', async () => {
+        const { ana, ben, seat } = await scene();
+        const other = `mach-other-${seq += 1}`;
+        await Machine.create({ ownerUserId: ana._id, machineId: other, name: 'Mac two' });
+        await AgentCredential.create({
+          tokenHash: hash(`cm_daemon_${String(seq).padStart(4, '0')}${'f'.repeat(28)}`), kind: 'daemon',
+          ownerUserId: ana._id, machineId: other, scopes: ['machine:heartbeat', 'agents:adopt'],
+        });
+        const offered = await offerTo(ana, seat, ben);
+        // The accept moves the agent's owner first and the installations after.
+        // The move runs in between, while Ana still installed every row.
+        const realUpdateOne = User.updateOne.bind(User);
+        let moved;
+        let installedByAnaThen;
+        jest.spyOn(User, 'updateOne').mockImplementation(async (filter, update, ...rest) => {
+          const result = await realUpdateOne(filter, update, ...rest);
+          if (!moved && String(update?.$set?.['botMetadata.ownerUserId'] || '') === String(ben._id)) {
+            installedByAnaThen = await AgentInstallation.countDocuments({ agentName: 'claude', installedBy: ana._id });
+            moved = await move(ana, { to: 'machine', machineId: other });
+          }
+          return result;
+        });
+        const accepted = await post(ben, `/${offered.id}/accept`);
+        jest.restoreAllMocks();
+        expect(installedByAnaThen).toBeGreaterThan(0);
+        expect(accepted.status).toBe(200);
+        expect(moved.status).toBe(409);
+        expect(moved.body.code).toBe('mint_authority_lost');
+        const bot = await User.findById(seat.bot._id).lean();
+        expect(bot.botMetadata.requestedMachineId ?? null).toBeNull();
+        expect(String(bot.botMetadata.ownerUserId)).toBe(String(ben._id));
       });
     });
 
