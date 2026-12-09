@@ -366,6 +366,13 @@ if (startServices) mongoose.connection.once('open', () => {
         console.error('[local-dev-login] Error:', localDevLoginError.message);
       }
 
+      // Self-host: who can sign up, so an upgrade that closes sign-ups says so.
+      try {
+        await require('./controllers/authController').logRegistrationPolicyAtBoot();
+      } catch (registrationLogError: any) {
+        console.warn('[registration] Could not read the sign-up rule:', registrationLogError.message);
+      }
+
       try {
         const indexes = await AgentInstallation.collection.indexes();
         const legacyIndex = indexes.find(
