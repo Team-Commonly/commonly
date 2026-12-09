@@ -7,9 +7,11 @@
  *   1. claim the move (`User.agentMove`, a seq fence with a deadline);
  *   2. unbind the agent from its computer, so the old daemon drops it from its
  *      work list and can no longer mint for it;
- *   3. revoke every runtime key with reason `agent_moved`, so the old copy is
- *      told it moved and stops (a key with no ledger row gets a revoked one),
- *      clear the agent's user token, and close its agent sockets;
+ *   3. revoke every key the agent held when this move read them, under each
+ *      name it goes by, with reason `agent_moved`, so the old copy is told it
+ *      moved and stops (a key with no ledger row gets a revoked one); clear
+ *      the agent's user token, and close its agent sockets. A key made after
+ *      that read (another move's, once this one's hold lapsed) is left alone;
  *   4. hand what the old seat held back to pending at once;
  *   5. set the new seat: a placement request for the chosen computer, whose
  *      daemon adopts it, or a fresh key (and a connect code) for a new one;
@@ -29,6 +31,7 @@ import { emitMovedLine } from './systemActionLineService';
 import AgentEventService from './agentEventService';
 import { AGENT_MOVED } from './runtimeRevokeReasons';
 import { machineHasLiveAuthorization } from './machineService';
+import { installationIdentityFilterForNames, IDENTITY_COLLATION } from './agentInstallationIdentity';
 
 /* eslint-disable @typescript-eslint/no-require-imports, global-require */
 const User = require('../models/User');
@@ -37,8 +40,8 @@ const AgentCredential = require('../models/AgentCredential');
 const { AgentInstallation } = require('../models/AgentRegistry');
 const AgentIdentityService = require('./agentIdentityService');
 const {
-  revokeRuntimeTokensForAgent,
-  revokeAgentUserToken,
+  readIdentityTokens,
+  revokeIdentityTokensRead,
   runsInProcess,
   issueRuntimeTokenForAgent,
 } = require('../routes/registry/tokens');
@@ -136,8 +139,12 @@ const connectCodeFor = async (agentUserId: unknown, rawToken: string) => {
 };
 
 const tellPods = async (agentUser: any, agentName: string, instanceId: string): Promise<number> => {
-  const rows = await AgentInstallation.find({ agentName, instanceId, status: 'active' })
-    .select('podId').lean() as Array<{ podId?: unknown }>;
+  // Every active row of the identity, read as revocation reads it: under each
+  // name it goes by, a default-instance row with no instanceId included.
+  const rows = await AgentInstallation.find({
+    ...installationIdentityFilterForNames(AgentIdentityService.identityNames(agentName), instanceId),
+    status: 'active',
+  }).collation(IDENTITY_COLLATION).select('podId').lean() as Array<{ podId?: unknown }>;
   const podIds = Array.from(new Set(rows.map((row) => String(row.podId || '')).filter(Boolean)));
   const agentLabel = AgentIdentityService.resolveAgentDisplayLabel(agentUser, agentName);
   let told = 0;
@@ -214,13 +221,13 @@ export const moveAgentSeat = async ({
     const unbound = await User.updateOne(mine, { $set: { 'botMetadata.machineId': null, 'botMetadata.requestedMachineId': null } });
     if (unbound.matchedCount !== 1) throw lostHold();
 
-    // 3. Revoke every runtime key, saying why.
-    const fresh = await User.findById(agentUser._id);
-    await revokeRuntimeTokensForAgent(
-      { agentUser: fresh, agentName, instanceId },
-      { reason: AGENT_MOVED.code, tombstoneOwner: ownerUserId },
-    );
-    await revokeAgentUserToken(agentUser._id);
+    // 3. Revoke every key the agent holds, under each name it goes by, saying
+    // why. Only the keys read here, and only while the hold is still this
+    // move's: a move that stalled past its hold, while another took the agent
+    // and made a key, must not end that key.
+    const read = await readIdentityTokens(agentName, instanceId, { agentUserId: agentUser._id });
+    if (!(await User.exists(mine))) throw lostHold();
+    await revokeIdentityTokensRead(read, { reason: AGENT_MOVED.code, tombstoneOwner: ownerUserId });
     try {
       // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
       const agentWebSocketService = require('./agentWebSocketService');
@@ -262,6 +269,9 @@ export const moveAgentSeat = async ({
         if (error?.code === 'mint_authority_lost') throw ownerChanged();
         throw error;
       });
+      // A key already there was made by whatever took the agent after this
+      // move's hold lapsed (another move to a new computer): not this move's.
+      if (minted?.existing) throw lostHold();
       if (!minted?.token) throw new Error('The new key was not minted');
       result.token = minted.token;
       const code = await connectCodeFor(agentUser._id, minted.token);
@@ -277,6 +287,11 @@ export const moveAgentSeat = async ({
       .catch((error: Error) => console.warn('[agent-move] ending the hold failed; it lapses on its own:', error.message));
   }
 
-  result.podsTold = await tellPods(agentUser, agentName, instanceId);
+  // The move is done and its key (for a new computer) is in `result`; a
+  // failed lookup of the pods to tell must not turn that into an error.
+  result.podsTold = await tellPods(agentUser, agentName, instanceId).catch((error: Error) => {
+    console.warn('[agent-move] telling the pods failed:', error.message);
+    return 0;
+  });
   return result;
 };

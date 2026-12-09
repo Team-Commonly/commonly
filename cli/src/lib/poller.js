@@ -19,6 +19,9 @@ import { clampHoldToLiveness, longPollWaitMs as defaultLongPollWaitMs, wasHeld }
 // runner; a missing required nonce means this runner is misconfigured. Neither
 // can become healthy by immediately fetching and retrying more work.
 export const terminalDeliveryAckError = (ackErr, eventId, runner = 'poller') => {
+  // F782: the move can land while a turn runs, so its ack is the first request
+  // to hear it. Stop there, before the next event starts on a revoked key.
+  if (isAgentMoved(ackErr)) return agentMovedError(ackErr);
   if (ackErr?.status === 409 && ackErr?.body?.code === 'stale_delivery') {
     return Object.assign(
       new Error(`Delivery ${eventId} was superseded — stopping ${runner}.`),

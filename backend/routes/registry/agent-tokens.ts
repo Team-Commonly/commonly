@@ -298,6 +298,11 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
     if ((error as { code?: string })?.code === 'mint_authority_lost') {
       return res.status(409).json({ code: 'mint_authority_lost', error: (error as Error).message });
     }
+    // F782: a move holds the agent, so no key is made now. Nothing was
+    // written; the page can ask again once the move is done.
+    if ((error as { code?: string })?.code === 'agent_moving') {
+      return res.status(409).json({ code: 'agent_moving', error: (error as Error).message });
+    }
     console.error('Error issuing agent runtime token:', error);
     return res.status(500).json({ error: 'Failed to issue runtime token' });
   }
