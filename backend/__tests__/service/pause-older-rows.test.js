@@ -13,6 +13,8 @@ const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const agentConfig = require('../../routes/registry/agent-config');
+const { decidingRows, decidingKey } = require('../../services/agentWorkState');
+const { setIdentityOlderRowsStatus } = require('../../services/runtimeIdentityOwnership');
 
 const SECRET = 'pause-older-rows-test';
 const NAME = 'older-rows-agent';
@@ -44,11 +46,12 @@ describe('pausing and resuming an agent reach its older rows in the same pod', (
     app = express();
     app.use(express.json());
     app.use('/api/registry', agentConfig);
-    owner = await User.create({ username: 'older-rows-owner', email: 'older-rows-owner@test.com', password: 'password123' });
-    other = await User.create({ username: 'older-rows-other', email: 'older-rows-other@test.com', password: 'password123' });
-    admin = await User.create({
-      username: 'older-rows-admin', email: 'older-rows-admin@test.com', password: 'password123', role: 'admin',
+    const person = (name, extra = {}) => User.create({
+      username: `older-rows-${name}`, email: `older-rows-${name}@test.com`, password: 'password123', ...extra,
     });
+    owner = await person('owner');
+    other = await person('other');
+    admin = await person('admin', { role: 'admin' });
   });
 
   afterAll(async () => closeMongoDb());
@@ -97,13 +100,22 @@ describe('pausing and resuming an agent reach its older rows in the same pod', (
     expect(stillActive).toEqual([]);
   });
 
-  it('brings the older rows back on resume, so the pod\'s settings stay on the row that held them', async () => {
-    // Settings such as work-sharing consent are read from the pod's oldest
-    // active row, which here is the older one.
+  it('brings the older rows back on resume, so the pod\'s consent stays the owner\'s latest choice', async () => {
+    // Work-sharing consent is read from the pod's oldest active row, which here
+    // is the older one: it holds the owner's latest choice, off, while the
+    // agent's own row still carries an earlier files grant. Were the older row
+    // left paused, that earlier grant would decide.
     await AgentInstallation.collection.updateOne(
       { agentName: NAME, podId: pods.noId._id, instanceId: { $exists: false } },
-      { $set: { workSharing: { mode: 'summary', setBy: owner._id } } },
+      { $set: { workSharing: { mode: 'off', setBy: owner._id } } },
     );
+    await AgentInstallation.updateOne(
+      { agentName: NAME, podId: pods.noId._id, instanceId: 'default' },
+      { $set: { workSharing: { mode: 'files', setBy: owner._id } } },
+    );
+    const consent = async () => (await decidingRows([{ agentName: NAME, instanceId: 'default' }], [pods.noId._id]))
+      .get(decidingKey({ agentName: NAME, instanceId: 'default' }, pods.noId._id))?.workSharing?.mode;
+    expect(await consent()).toBe('off');
     expect((await setStatus(owner, pods.noId._id, 'paused')).status).toBe(200);
     expect((await setStatus(owner, pods.noId._id, 'active')).status).toBe(200);
 
@@ -117,7 +129,7 @@ describe('pausing and resuming an agent reach its older rows in the same pod', (
     const row = await AgentInstallation.rowInPod(NAME, pods.noId._id);
     expect(String(row._id)).toBe(String(olderRow._id));
     expect(row.status).toBe('active');
-    expect(row.workSharing.mode).toBe('summary');
+    expect(await consent()).toBe('off');
   });
 
   it('keeps an older row paused on resume where a row of its own would be refused', async () => {
@@ -135,6 +147,25 @@ describe('pausing and resuming an agent reach its older rows in the same pod', (
     expect((await setStatus(owner, native._id, 'active')).status).toBe(200);
     expect(await statuses(native._id)).toEqual([['(none)', 'paused'], ['default', 'active']]);
     // The rows with nothing in their way came back.
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'active'], ['default', 'active'], ['second', 'active']]);
+  });
+
+  it('leaves a row someone else installed between the read and the write', async () => {
+    // The row is uninstalled and installed again by another member while the
+    // owner's pause is between its read and its write.
+    const realUpdateMany = AgentInstallation.updateMany.bind(AgentInstallation);
+    const spy = jest.spyOn(AgentInstallation, 'updateMany').mockImplementationOnce(async (filter, update) => {
+      await AgentInstallation.collection.updateOne(
+        { agentName: NAME, podId: pods.noId._id, instanceId: { $exists: false } },
+        { $set: { installedBy: other._id } },
+      );
+      return realUpdateMany(filter, update);
+    });
+    try {
+      expect(await setIdentityOlderRowsStatus(NAME, 'default', 'paused', [pods.noId._id], owner._id)).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
     expect(await statuses(pods.noId._id)).toEqual([['(none)', 'active'], ['default', 'active'], ['second', 'active']]);
   });
 

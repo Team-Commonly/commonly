@@ -323,10 +323,11 @@ describe('the owner hears when their agent is down (F783)', () => {
       expect((await reach()).state).toBe('reachable');
     });
 
-    // F794: pausing in a pod writes the agent's own row only, so a legacy
-    // default row beside it stays active, and mentions still reach the agent
-    // through it. Reach reads that row: listening when the agent answers there,
-    // dark when it stopped, so the offline line and the hand-off still come.
+    // F794: a legacy default row can stay active beside the agent's paused
+    // own row (a pause moves only the older rows its caller installed, F795),
+    // and mentions still reach the agent through it. Reach reads that row:
+    // listening when the agent answers there, dark when it stopped, so the
+    // offline line and the hand-off still come.
     it.each(['paused', 'error', 'stale'])('reads the active legacy row while its own row is %s', async (status) => {
       const { bot, pod } = await world();
       const canonical = await AgentInstallation.findOne({ agentName: 'ada-agent' }).lean();

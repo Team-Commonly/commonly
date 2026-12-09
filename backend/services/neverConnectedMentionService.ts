@@ -37,8 +37,9 @@ type NeverConnectedAgent = {
  * none, and an older id can be in another case. Mentions still reach such a
  * row (they go to every active row in the pod, by its stored id, or `default`
  * where it has none), so it says whether the agent is there. That holds when
- * the agent's own row is paused: pausing in a pod other than a DM writes only
- * that row, and the agent answers through the older one.
+ * the agent's own row is paused: a pause moves the older rows its caller
+ * installed, every one for an instance admin (setIdentityOlderRowsStatus), so
+ * one another person installed can stay active, and the agent answers there.
  *
  * A native or push webhook row with no stored instance id reads `unknown`:
  * its events carry `default`, which the in-process runtime and the webhook

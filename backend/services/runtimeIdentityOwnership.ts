@@ -361,7 +361,9 @@ const rowMayResume = async (
   if (tokenHeld && configRunsInProcess(row.config)) return false;
   if (isHostedInstallation(row) && await resumeCapRefusal(row.installedBy, agentName, instanceId)) return false;
   try {
-    await assertAgentRuntimeMayJoinPod(row.podId, runtimeTypeFromConfig(row.config), hostedEngineInEffect({ config: row.config }));
+    await assertAgentRuntimeMayJoinPod(
+      row.podId, runtimeTypeFromConfig(row.config), hostedEngineInEffect({ config: row.config }),
+    );
     return true;
   } catch (error) {
     if ((error as { code?: string })?.code === 'outsider_grant_non_native_agent_join') return false;
@@ -417,7 +419,10 @@ export const setIdentityDmRowsStatus = async (
  * (rowMayResume). An older row can be the pod's oldest active row, which is
  * where settings such as work-sharing consent are read (rowInPod,
  * decidingRows), so leaving it paused would move those decisions to the own
- * row. Only a running or paused row moves. `installedBy`, when given, limits it
+ * row. A row that fails a check stays paused, and the own row then decides
+ * there. Since the own row has just passed the same checks, that takes two rows
+ * of one agent in one pod on different runtimes (the hosted cap passes an
+ * identity its owner already holds). Only a running or paused row moves. `installedBy`, when given, limits it
  * to rows that person installed, as the write itself is limited. Returns how
  * many rows moved.
  */
@@ -428,11 +433,12 @@ export const setIdentityOlderRowsStatus = async (
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { AgentInstallation } = require('../models/AgentRegistry');
   const from = status === 'paused' ? 'active' : 'paused';
+  const installers = installedBy ? { installedBy: { $eq: installedBy } } : {};
   const rows: Array<MovingRow & { instanceId?: string | null }> = await AgentInstallation.find({
     ...installationIdentityFilter(agentName, instanceId),
     podId: { $in: podIds },
     status: from,
-    ...(installedBy ? { installedBy: { $eq: installedBy } } : {}),
+    ...installers,
   }).collation(RUNTIME_INSTALLATION_COLLATION).select('podId config installedBy instanceId').lean();
   let older = rows.filter((row) => row.instanceId !== instanceId);
   if (status === 'active' && older.length) {
@@ -441,8 +447,10 @@ export const setIdentityOlderRowsStatus = async (
     older = older.filter((_row, index) => allowed[index]);
   }
   if (!older.length) return 0;
+  // Asked again here, since a row can be uninstalled and installed again by
+  // someone else between the read and this write.
   const { modifiedCount } = await AgentInstallation.updateMany(
-    { _id: { $in: older.map((row) => row._id) }, status: from },
+    { _id: { $in: older.map((row) => row._id) }, status: from, ...installers },
     { $set: { status } },
   );
   return modifiedCount;
