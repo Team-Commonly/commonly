@@ -358,8 +358,11 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   none stored keeps the memory). The verdict reads the memory before the
   ledger and the install rows: someone else who installs the agent records it
   in the ledger first, so a write for them that the ledger read missed lands
-  after the memory read and the delete can't match it. A record written since
-  the read stays, and the next sweep judges again. Pausing a runtime doesn't
+  after the memory read and the delete can't match it. The install rows and
+  the pods are read after the memory too, so someone who reaches the agent
+  without a ledger row (a hosted agent's own pod, whose row names its owner,
+  or a handover, which rewrites `installedBy`) is seen there the same way. A
+  record written since the read stays, and the next sweep judges again. Pausing a runtime doesn't
   stop a write already past its auth check, so the pass marks itself done
   (`memoryCheckedAt`) only on a round that finds nothing to delete at least
   the solo-pod settle time (`soloPodSettle`) after the last round that deleted
@@ -377,8 +380,10 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   For the deploy, the pod list's coverage starts a day after its marker
   (`POD_LIST_ROLLOUT_MARGIN_MS`), so an identity created while older replicas
   were still serving reads as from before the ledger and keeps its memory. A
-  rollback past the ledger isn't covered: roll back past it only with the
-  memory pass in mind.
+  deploy left half done for more than a day, with older replicas still taking
+  installs, isn't covered: finish or roll back a stuck deploy before then. A
+  rollback past the ledger isn't covered either: roll back past it only with
+  the memory pass in mind.
 
 ## Failures and retries
 

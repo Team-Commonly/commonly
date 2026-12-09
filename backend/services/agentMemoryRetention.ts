@@ -101,7 +101,10 @@ const judge = async (
   // ledger read that misses them came before any such write, and that write
   // lands after this read, where the delete can't match it. Read the other
   // way round, their write could land between the two reads and be deleted
-  // as the leaving person's.
+  // as the leaving person's. The install rows and the pods are read after the
+  // memory too, so someone who reaches the agent without a ledger row (a
+  // hosted agent's own pod, whose row names its owner, or a handover, which
+  // rewrites installedBy) is seen there by the same argument.
   const memories = await (AgentMemory.find({ agentName: { $in: names }, ...instanceFilter(instanceId) })
     .collation(IDENTITY_COLLATION)
     .select('_id createdAt updatedAt sections.system_exchanges.entries.surfacePodId sections.cycles.entries.podId')
