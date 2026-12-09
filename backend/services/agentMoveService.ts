@@ -366,15 +366,29 @@ export const moveAgentSeat = async ({
           .catch((undo: Error) => console.warn('[agent-move] ending the unused key failed:', undo.message));
         throw lostHold();
       }
-      if (!(await stillMine())) throw lostHold();
-      // A handover doesn't touch the hold, and can land after the mint's own
-      // last owner check: then this key and code are the old owner's, for an
-      // agent that isn't theirs. End both (only this move's own) and say so.
-      // A handover landing after this check is caught by its own revoke.
+      // From here the key and its code are stored, and the owner gets them
+      // only if both checks below pass. On any other way out, end both (only
+      // this move's own), so no key is left that nobody was given: one left
+      // would answer "a key exists" to the owner's next request.
       const endOwnSeat = async () => {
         await revokeRuntimeTokenEverywhere(hash(minted.token));
         if (code) await removeConnectCode(code.code);
       };
+      let held: boolean;
+      try {
+        held = await stillMine();
+      } catch (error) {
+        await endOwnSeat().catch((undo: Error) => console.warn('[agent-move] ending the new key failed:', undo.message));
+        throw error;
+      }
+      if (!held) {
+        await endOwnSeat();
+        throw lostHold();
+      }
+      // A handover doesn't touch the hold, and can land after the mint's own
+      // last owner check: then this key and code are the old owner's, for an
+      // agent that isn't theirs. End both and say so. A handover landing
+      // after this check is caught by its own revoke.
       let owns: boolean;
       try {
         owns = !stillOwner || await stillOwner();
