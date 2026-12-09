@@ -81,10 +81,41 @@ describe('GET /api/pods/:podId/agent-states: whose turns an ask spends (F781)', 
     expect((await states(pod, guest)).legacy.askCost).toBeUndefined();
   });
 
-  it('a row a mention pulled in names whose turns it spends, and says the agent is not theirs', async () => {
-    const pod = await podWith([owner, guest]);
-    await install(pod, 'pulled', { runtimeType: 'hosted' }, { autoJoinSource: 'mention-resolution' });
-    expect((await states(pod, guest)).pulled.askCost).toEqual({ kind: 'owner-turns', owner: 'Ana', ownsAgent: false });
+  describe('a row a mention pulled in (written with no runtime, routed like its sibling)', () => {
+    // As agentMentionService writes it: no runtime, the mentioner as installer.
+    // Routing runs it on the runtime of the identity's newest row that has one.
+    const pulledBeside = async (agentName, siblingRuntime) => {
+      const pod = await podWith([owner, guest]);
+      if (siblingRuntime) {
+        const home = await podWith([outsider]);
+        await AgentInstallation.create({
+          agentName, instanceId: 'default', podId: home._id, version: '1', installedBy: outsider._id,
+          config: new Map([['runtime', siblingRuntime]]),
+        });
+      }
+      await AgentInstallation.create({
+        agentName, instanceId: 'default', podId: pod._id, version: '1', installedBy: owner._id,
+        config: new Map([['heartbeat', { enabled: false }], ['autoJoinSource', 'mention-resolution']]),
+      });
+      return pod;
+    };
+
+    it('beside a hosted sibling, names whose turns it spends and says the agent is not theirs', async () => {
+      const pod = await pulledBeside('pulled', { runtimeType: 'hosted' });
+      expect((await states(pod, guest)).pulled.askCost)
+        .toEqual({ kind: 'owner-turns', owner: 'Ana', ownsAgent: false });
+    });
+
+    it('beside a sibling its owner runs, reads as the owner\'s own setup', async () => {
+      const pod = await pulledBeside('pulledbyo', BYO);
+      expect((await states(pod, guest)).pulledbyo.askCost)
+        .toEqual(expect.objectContaining({ kind: 'own-setup', ownsAgent: false }));
+    });
+
+    it('with no sibling that declares a runtime, gets no line', async () => {
+      const pod = await pulledBeside('pulledalone', null);
+      expect((await states(pod, guest)).pulledalone.askCost).toBeUndefined();
+    });
   });
 
   it('never names an agent as the person whose turns it spends', async () => {

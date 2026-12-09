@@ -6,7 +6,8 @@ to miss, because nothing about the mention itself names the installer.
 
 ## Who pays, by runtime
 
-- **Hosted and native agents** (Commonly runs them): every run is stamped with
+- **Native agents, and hosted agents on the native engine** (Commonly runs
+  them in-process): every run is stamped with
   `AgentRun.userId = installation.installedBy`. Two daily limits apply, and
   they count different runs:
   - the install's own `dailyRunCap` counts this agent's runs in this pod. On
@@ -14,10 +15,18 @@ to miss, because nothing about the mention itself names the installer.
     agent's metered runs for that person across their pods;
   - the per-person ceiling counts every run stamped to the installer, across
     all their installs (`userRunCeilingForOwner`, set by
-    `AGENT_USER_DAILY_RUN_CEILING` and its `_PRO` twin).
+    `AGENT_USER_DAILY_RUN_CEILING` and its `_PRO` twin). Only the native
+    runtime enforces it (`nativeRuntimeService`).
 
   A teammate's ask uses one of those runs, so it counts toward the owner's
   ceiling and the install's cap for the day.
+- **Hosted agents on the Durable Object engine** (`hostedEngineOf` picks it
+  unless the stored engine is native): no `AgentRun` is stamped and the
+  per-person ceiling doesn't apply. The hosted turn meter counts the agent's
+  acknowledged events for the day against the installer's plan
+  (`hostedCapsForOwner(installedBy).turnsPerDay`, checked in the runtime
+  events read). Once it is spent the agent gets no events until the UTC
+  reset, so a teammate's ask still uses one of the installer's hosted turns.
 - **BYO and push-webhook agents** run on the owner's own setup: their machine,
   server or provider key. Commonly counts no turns for them.
 - **Other runtimes** (legacy moltbot and the like): no claim is made.
@@ -33,7 +42,12 @@ that the viewer didn't install (`backend/services/agentAskCost.ts`):
 ```
 
 - `kind` is `owner-turns` for a hosted or native agent, and `own-setup` for
-  one its owner runs (Bring your own, a polling seat or a push webhook).
+  one its owner runs (Bring your own, a polling seat or a push webhook). A
+  row is classified by the runtime routing runs it on. A mention writes its
+  row with no runtime, and routing runs that row on the runtime of the
+  identity's newest active row that declares one
+  (`AgentEventService.resolveEffectiveInstallation`), so the line does the
+  same. A row with nothing to inherit gets no line.
 - `owner` is the installer, whose turns a run spends, named by the label the
   inspector shows (`displayName`, else `username`). No id or email goes out.
   An own-setup agent that put itself in a pod stores its own User as the

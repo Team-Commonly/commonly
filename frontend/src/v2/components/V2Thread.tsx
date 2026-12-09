@@ -977,6 +977,22 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     return () => { socket.off('agentWorkChanged', onWorkChanged); };
   }, [pod?._id, socket]);
 
+  // Each install's own row, by (agentName, instanceId), this pod's rows only.
+  // An install's reach is read here, never through a handle: a handle can
+  // route to a sibling install of the same agent.
+  const agentStateByInstall = useMemo(() => {
+    const map = new Map<string, AgentStateRow>();
+    if (!pod?._id || agentStatesPodId !== pod._id) return map;
+    agentStates.forEach((s) => {
+      const agentName = typeof s?.agentName === 'string' ? s.agentName.toLowerCase() : '';
+      if (agentName) map.set(`${agentName}:${String(s.instanceId || 'default').toLowerCase()}`, s);
+    });
+    return map;
+  }, [agentStates, agentStatesPodId, pod?._id]);
+  const installStateOf = useCallback((agent: (typeof agents)[number]) => agentStateByInstall.get(
+    `${rawAgentName(agent).toLowerCase()}:${String(agent.instanceId || 'default').toLowerCase()}`,
+  ), [agentStateByInstall]);
+
   // Lookup by every handle a mention could use: instanceId (what the
   // dropdown inserts for non-default instances) and agentName.
   const agentStateByHandle = useMemo(() => {
@@ -1020,25 +1036,19 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     // the server names. Each key routes to one install, so the last write is
     // the only one. A key routed to an install with no state here shows nothing
     // rather than another install's line. `default` stays out, as above: it is
-    // every default install's instanceId, and a lookup by instanceId (the
-    // post-send hint's) would read one agent's row for another.
-    const stateOf = new Map<string, AgentStateRow>();
-    agentStates.forEach((s) => {
-      const agentName = typeof s?.agentName === 'string' ? s.agentName.toLowerCase() : '';
-      if (agentName) stateOf.set(`${agentName}:${String(s.instanceId || 'default').toLowerCase()}`, s);
-    });
+    // every default install's instanceId.
     podAgents.forEach((agent) => {
       const routed = (Array.isArray(agent.mentionKeys) ? agent.mentionKeys : [])
         .map((key) => String(key || '').toLowerCase()).filter((key) => key && key !== 'default');
       if (!routed.length) return;
-      const state = stateOf.get(`${rawAgentName(agent).toLowerCase()}:${String(agent.instanceId || 'default').toLowerCase()}`);
+      const state = installStateOf(agent);
       routed.forEach((key) => {
         if (state) map.set(key, state);
         else map.delete(key);
       });
     });
     return map;
-  }, [agentStates, agentStatesPodId, pod?._id, agents]);
+  }, [agentStates, agentStatesPodId, pod?._id, agents, installStateOf]);
 
   // F781: a person who just joined by invite sees a one-time hint to ask an
   // agent someone else installed here, until they post or dismiss it.
@@ -2439,11 +2449,11 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         // Suggest only an agent that can answer: one whose reach says it is not
         // running would contradict its own liveness row on the same screen.
         // An agent with no reach row (older backend, failed read) keeps the
-        // install-status rule.
+        // install-status rule. Reach is the install's own row: a handle can
+        // route to a sibling install of the same agent.
         const canAnswer = (agent: (typeof agents)[number]) => {
           if (agent?.status !== 'active') return false;
-          const reach = (agent.instanceId && agentStateByHandle.get(String(agent.instanceId).toLowerCase()))
-            || agentStateByHandle.get(String(agent.agentName || '').toLowerCase());
+          const reach = installStateOf(agent);
           return !reach || REACH_IS_ACTIVE.has(reach.state);
         };
         const unwokenAgent = anyWoken && wokenNames.size > 0
