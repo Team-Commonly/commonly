@@ -572,6 +572,38 @@ describe('a hand-back keeps the work its agent was observed doing (F765)', () =>
     expect((await shown(t))[0]).not.toHaveProperty('workSnapshot');
   });
 
+  // Ownership is read again with the pod, so someone else installing the
+  // agent while the first lookup runs hides it in that same response.
+  test('a giver who stops owning the agent during the read is caught by the ownership read after it', async () => {
+    const t = await team();
+    await share(t, 'files');
+    await handedBack(t);
+    await report(t, tree());
+    expect((await shown(t))[0].workSnapshot).toBeTruthy();
+
+    const owns = agentWorkState.giverOwnsAgent;
+    let installed = false;
+    jest.spyOn(agentWorkState, 'giverOwnsAgent').mockImplementation(async (...args) => {
+      const owned = await owns(...args);
+      if (!installed) {
+        installed = true;
+        const elsewhere = await Pod.create({
+          name: `Bob's room ${seq}`, type: 'team', createdBy: t.bob._id, members: [t.bob._id, t.claude.bot._id],
+          publicRead: false, communityListed: false, joinPolicy: 'invite-only',
+        });
+        await AgentInstallation.create({
+          agentName: t.claude.name, instanceId: 'default', podId: elsewhere._id, installedBy: t.bob._id,
+          version: '1.0.0', status: 'active', config: { runtime: { runtimeType: 'wrapper', adapter: 'claude-code' } },
+        });
+      }
+      return owned;
+    });
+    const listed = await shown(t);
+    expect(installed).toBe(true);
+    expect(listed[0]).not.toHaveProperty('workSnapshot');
+    expect(JSON.stringify(listed)).not.toContain('src/login.ts');
+  });
+
   // The report's receive time is taken before its own live write: one
   // received before the filing never fills the wait, even if it lands after.
   test('a report received before the hand-back was filed never fills it', async () => {

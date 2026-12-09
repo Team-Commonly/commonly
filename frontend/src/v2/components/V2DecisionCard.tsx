@@ -224,7 +224,10 @@ const NEVER_LISTED = /^(?:\.env(?:\..*)?|\.npmrc|\.yarnrc.*|\.commonly|\.codex)$
 export const reportedClaim = (paths: string[], ref: string): boolean => {
   const claim = claimedPath(ref);
   if (!claim) return true;
-  const claims = [...new Set([claimedPath(ref, true), claim])].filter(Boolean);
+  // Also with only a `#L` reference dropped: `notes/build:12#L3` is line 3 of
+  // a file named `notes/build:12`.
+  const withoutLine = claimedPath(String(ref || '').trim().replace(/#L\d+(?:-L?\d+)?$/i, ''), true);
+  const claims = [...new Set([claimedPath(ref, true), withoutLine, claim])].filter(Boolean);
   if (claims.some((one) => one.split('/').some((segment) => NEVER_LISTED.test(segment)))) return true;
   return claims.some((one) => {
     const forms = /^[ab]\//.test(one) ? [one, one.slice(2)] : [one];

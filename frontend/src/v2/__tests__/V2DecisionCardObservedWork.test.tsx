@@ -152,6 +152,9 @@ describe('a hand-back card shows the work its computer reported (F765)', () => {
     }
     expect(reportedClaim(paths, 'notes/build:13')).toBe(false);
     expect(reportedClaim(['notes/build'], 'notes/build:12')).toBe(true);
+    // A line of a file whose name ends like a line reference.
+    expect(reportedClaim(['notes/build:12'], 'notes/build:12#L3')).toBe(true);
+    expect(reportedClaim(['notes/build:12'], 'notes/build:13#L3')).toBe(false);
   });
 
   // Its computer never lists these names, so a claim under one is never

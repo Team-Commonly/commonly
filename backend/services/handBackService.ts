@@ -860,9 +860,9 @@ const purgeSnapshot = (stored: Parameters<typeof repo.purgeWorkSnapshot>[0]): vo
  * grant, with sharing on; that row still the one that decides the agent's
  * consent in the pod (its oldest active row, as for the live record); and
  * that consent still standing (its giver in the pod and owning the agent).
- * The pod and the deciding row are read again after the ownership lookups,
- * and every check that uses them runs on those reads, as the live record's
- * does. The mode now decides the shape, so `branch` drops paths. A snapshot
+ * The pod, the deciding row and the giver's ownership are read again after
+ * the first ownership lookups, and every check that uses them runs on those
+ * reads, as the live record's does. The mode now decides the shape, so `branch` drops paths. A snapshot
  * that can never show again is deleted here as well as by the sweep. A
  * failed read shows none.
  */
@@ -890,16 +890,22 @@ const withWorkSnapshots = async (
     }
     if (!owned.length) return records;
     // Read again after the lookups above, since any of it can change while
-    // they run: the viewer or the giver can leave, the pod can open up, and
-    // an older install row can become active and decide the agent's consent.
+    // they run: the viewer or the giver can leave, the pod can open up, an
+    // older install row can become active and decide the agent's consent, and
+    // someone else can install the agent (which pauses its consent).
     const podId = String(pod._id);
-    const [podNow, decides] = await Promise.all([
+    const finalMemo = new Map<string, Promise<boolean>>();
+    const [podNow, decides, ownedNow] = await Promise.all([
       Pod.findById(podId).select('type publicRead communityListed joinPolicy members').lean(),
       agentWorkState.decidingRows(owned.map(({ install }) => install), [podId]),
+      Promise.all(owned.map(({ install }) => (
+        agentWorkState.giverOwnsAgent(install.agentName, install.instanceId, install.workSharing, finalMemo)
+      ))),
     ]);
     if (!podNow || !agentWorkState.podCarriesWork(podNow) || !isListedPodMember(podNow, viewerUserId)) return records;
     const shown = new Map<string, any>();
-    for (const { row, install } of owned) {
+    for (const [index, { row, install }] of owned.entries()) {
+      if (!ownedNow[index]) continue;
       // The row that decides now must be the one the snapshot was taken
       // under, under the same grant: a consent on a newer duplicate, or on a
       // row an older one has overtaken, shows nothing.
