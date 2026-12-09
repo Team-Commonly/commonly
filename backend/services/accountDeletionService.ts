@@ -471,12 +471,12 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         // Before revokeOwnedAccess removes their memberships (deleteSoloPods).
         soloPodsStep,
         () => revokeOwnedAccess(userId),
-        // F722. It checks for itself that the pods are done and that no
-        // runtime of theirs is still active, so a round where the step above
-        // failed before its pause leaves it for a later round.
-        () => deleteMemoryOnlyTheyUsed(userId),
         // F775: the agent notes they caused or kept in their DMs (§A9).
         () => deleteAgentNotesFor(userId),
+        // F722. It checks for itself that the pods are done and that no
+        // runtime of theirs is still active, so a round where revokeOwnedAccess
+        // failed before its pause leaves it for a later round.
+        () => deleteMemoryOnlyTheyUsed(userId),
         () => anonymizeChatAuthor(userId),
         // Receipts stay, so this round also catches a late line: an agent that
         // outlives its owner keeps botMetadata.ownerUserId, and that must stay,
@@ -640,14 +640,14 @@ export const deleteOwnAccount = async (
     console.warn('[account-deletion] solo pods not deleted yet:', (error as Error)?.name || 'Error');
   }
   await revokeOwnedAccess(userId);
-  // Agent memory is left to the sweep (deleteMemoryOnlyTheyUsed): it waits
-  // for the pods, which are usually still waiting here.
   // F775: as in the sweep, right after access goes; a failure is retried there.
   try {
     await deleteAgentNotesFor(userId);
   } catch (error) {
     console.warn('[account-deletion] agent notes not cleared yet:', (error as Error)?.name || 'Error');
   }
+  // Agent memory is left to the sweep (deleteMemoryOnlyTheyUsed): it waits
+  // for the pods, which are usually still waiting here.
 
   await deleteOwnedUploads(userId);
 
