@@ -9,7 +9,7 @@ import {
 } from '@jest/globals';
 import { spawn } from 'child_process';
 import {
-  mkdtemp, readdir, rm, stat,
+  mkdtemp, readFile, readdir, rm, stat, writeFile,
 } from 'fs/promises';
 import http from 'http';
 import { tmpdir } from 'os';
@@ -17,12 +17,16 @@ import { join } from 'path';
 import {
   MEASURED_PUBLIC_CODEX_TOOLS,
   PUBLIC_CODEX_TOOLS_CODE,
+  catalogReplacesCodexOwn,
   checkOfferedTools,
+  codexCatalogEntry,
   forgetOfferedTools,
   nestedToolNames,
   offeredToolNames,
   publicCodexToolsError,
   readOfferedTools,
+  readSeatModelCatalog,
+  signedInDefaultModel,
   unmeasuredTools,
 } from '../src/lib/adapters/codex-tool-probe.js';
 import { SPAWN_FAILURE_CLASS, classifySpawnFailure } from '../src/lib/spawn-retry.js';
@@ -262,7 +266,7 @@ describe('readOfferedTools', () => {
         runTurn, version: '0.162.1', model: 'gpt-5.5', scratchParent, startModelStub,
       }).catch((e) => e);
       expectRetriedSetupFailure(error, 'EADDRINUSE');
-      expect(error.message).toContain('the dry turn could not be set up: EADDRINUSE');
+      expect(error.message).toContain('its model stub could not start: EADDRINUSE');
       expect(runTurn).not.toHaveBeenCalled();
       expect(await readdir(scratchParent)).toEqual([]);
     });
@@ -281,11 +285,248 @@ describe('readOfferedTools', () => {
         runTurn, version: '0.162.1', model: 'gpt-5.5', scratchParent, startModelStub,
       }).catch((e) => e);
       expectRetriedSetupFailure(error, 'ENOENT');
-      expect(error.message).toContain('the dry turn could not be set up: ENOENT');
+      expect(error.message).toContain('the dry turn\'s files could not be written: ENOENT');
       expect(error.message).not.toContain(scratchParent);
       expect(close).toHaveBeenCalledTimes(1);
       expect(runTurn).not.toHaveBeenCalled();
     });
+
+    // A close that fails can't replace what the turn showed, nor leave the folder.
+    test.each([
+      ['a check that passed', async () => {}, null],
+      ['a turn that failed', async () => { throw new Error('codex exited 1'); }, /Codex sent no request|codex exited 1/],
+    ])('a stub close that fails keeps the outcome of %s, and the folder is removed', async (_label, turn, refusal) => {
+      const requests = [];
+      const startModelStub = jest.fn(async () => ({
+        requests,
+        url: 'http://127.0.0.1:9',
+        close: jest.fn(async () => { throw new Error('close failed'); }),
+      }));
+      const runTurn = jest.fn(async () => {
+        if (!refusal) requests.push({ tools: [fn('exec_command')] });
+        await turn();
+      });
+      const outcome = readOfferedTools({
+        runTurn, version: '0.162.1', model: 'gpt-5.5', scratchParent, startModelStub,
+      });
+      if (refusal) {
+        const error = await outcome.catch((e) => e);
+        expect(error.code).toBe(PUBLIC_CODEX_TOOLS_CODE);
+        expect(error.message).toMatch(refusal);
+      } else {
+        await expect(outcome).resolves.toEqual(['exec_command']);
+      }
+      expect(await readdir(scratchParent)).toEqual([]);
+    });
+  });
+
+  // F791: the seat's own model catalog reaches the dry turn as a file.
+  test('a catalog is written for the dry turn, its models only, and its path handed over', async () => {
+    let seen;
+    let written;
+    const catalog = [{ slug: 'gpt-5.5', tool_mode: 'code_mode_only' }];
+    const runTurn = jest.fn(async (turn) => {
+      seen = turn;
+      written = JSON.parse(await readFile(turn.modelCatalog, 'utf8'));
+      await post(turn.env, { tools: [fn('exec_command')] });
+    });
+    await readOfferedTools({
+      runTurn, version: '0.162.1', model: 'gpt-5.5', catalog,
+    });
+    expect(seen.modelCatalog).toBe(join(seen.root, 'catalog.json'));
+    expect(written).toEqual({ models: catalog });
+    await expect(stat(seen.root)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  test('with no catalog the dry turn is handed none', async () => {
+    let seen;
+    let files;
+    const runTurn = jest.fn(async (turn) => {
+      seen = turn;
+      files = await readdir(turn.root);
+      await post(turn.env, { tools: [fn('exec_command')] });
+    });
+    await readOfferedTools({ runTurn, version: '0.162.1', model: 'gpt-5.5' });
+    expect(seen.modelCatalog).toBeNull();
+    expect(files).toEqual(expect.arrayContaining(['mcp.mjs', 'workspace']));
+    expect(files).not.toContain('catalog.json');
+  });
+});
+
+describe('readSeatModelCatalog', () => {
+  let home;
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'seat-catalog-'));
+  });
+  afterEach(async () => {
+    await rm(home, { recursive: true, force: true });
+  });
+
+  const listed = { slug: 'gpt-6.1-sol', visibility: 'list', experimental_supported_tools: ['clock'] };
+  const hidden = { slug: 'codex-auto-review', visibility: 'hide' };
+  const cache = (fields) => writeFile(join(home, 'models_cache.json'), JSON.stringify({
+    fetched_at: '2026-12-09T00:00:00Z', etag: '"e"', client_version: '0.162.1', identity: { account: 'someone' }, ...fields,
+  }));
+
+  test('reads the models list Codex cached, and nothing else from the file', async () => {
+    const models = [listed, hidden];
+    await cache({ models });
+    await expect(readSeatModelCatalog(home, { version: '0.162.1' })).resolves.toEqual(models);
+  });
+
+  test.each([
+    ['no file', null],
+    ['a file that is not JSON', '{'],
+    ['a file with no models list', JSON.stringify({ models: 'none' })],
+  ])('%s is no catalog', async (_label, text) => {
+    if (text !== null) await writeFile(join(home, 'models_cache.json'), text);
+    await expect(readSeatModelCatalog(home)).resolves.toBeNull();
+  });
+
+  // Codex merges a list that lists no model into its own catalog, each entry
+  // replacing its own of the same name; the dry turn's override refuses an
+  // empty one before Codex sends anything.
+  test.each([
+    ['an empty list', [], 'gpt-5.5'],
+    ['a list with no listed model and none for the seat\'s', [hidden], 'gpt-5.5'],
+    ['a list with no listed model, for a seat that names none', [hidden], null],
+  ])('%s is no catalog', async (_label, models, model) => {
+    await cache({ models });
+    await expect(readSeatModelCatalog(home, { version: '0.162.1', model })).resolves.toBeNull();
+  });
+
+  // Codex runs a model on the entry whose name is the longest the model
+  // starts with, or, for `<namespace>/<model>`, the one for the rest of it.
+  test.each([
+    ['the seat\'s model', 'gpt-5.5'],
+    ['a dated name of it', 'gpt-5.5-2026-12-01'],
+    ['it under one namespace', 'custom/gpt-5.5'],
+  ])('a list with no listed model is read when it has an entry Codex picks for %s', async (_label, model) => {
+    const seatEntry = { slug: 'gpt-5.5', visibility: 'hide', tool_mode: 'code_mode_only' };
+    await cache({ models: [hidden, seatEntry] });
+    await expect(readSeatModelCatalog(home, { version: '0.162.1', model })).resolves.toEqual([hidden, seatEntry]);
+  });
+
+  test.each([
+    ['a name the entry\'s does not start', 'gpt-5'],
+    ['two namespaces', 'a/b/gpt-5.5'],
+    ['a name with a slash after the namespace', 'a/gpt-5.5/x'],
+  ])('a list with no listed model and no entry Codex picks for %s is no catalog', async (_label, model) => {
+    await cache({ models: [hidden, { slug: 'gpt-5.5', visibility: 'hide' }] });
+    await expect(readSeatModelCatalog(home, { version: '0.162.1', model })).resolves.toBeNull();
+  });
+
+  test('a list that lists a model is read whatever the seat\'s model: it replaces Codex\'s own catalog', async () => {
+    await cache({ models: [listed] });
+    await expect(readSeatModelCatalog(home, { version: '0.162.1', model: 'gpt-5.5' })).resolves.toEqual([listed]);
+  });
+
+  // Codex skips a cache another version wrote, and fetches again.
+  test.each([
+    ['another version', '0.161.0', null],
+    ['the same version with a pre-release part', '0.162.1-alpha.2', [listed]],
+    ['no version to compare', null, [listed]],
+  ])('a seat on %s', async (_label, version, expected) => {
+    await cache({ models: [listed] });
+    await expect(readSeatModelCatalog(home, { version })).resolves.toEqual(expected);
+  });
+
+  test('a cache with no version is skipped when the seat\'s is known', async () => {
+    await cache({ models: [listed], client_version: undefined });
+    await expect(readSeatModelCatalog(home, { version: '0.162.1' })).resolves.toBeNull();
+  });
+
+  test('no home is no catalog', async () => {
+    await expect(readSeatModelCatalog(null)).resolves.toBeNull();
+  });
+});
+
+// Codex's own pick, from codex-rs/models-manager (manager.rs) in 0.162.1, and
+// measured offline on that binary: `gpt-5.5-2026-12-01` and `custom/gpt-5.5`
+// were both sent with the tools of a hidden `gpt-5.5` entry.
+describe('codexCatalogEntry', () => {
+  const entry = (slug, more = {}) => ({ slug, ...more });
+  const models = [entry('gpt-5'), entry('gpt-5.5'), entry('gpt-5.5-mini'), entry('other')];
+  test.each([
+    ['an exact name', 'gpt-5.5', 'gpt-5.5'],
+    ['the longest name the model starts with', 'gpt-5.5-2026-12-01', 'gpt-5.5'],
+    ['a longer one when it fits', 'gpt-5.5-mini-x', 'gpt-5.5-mini'],
+    ['one namespace stripped when nothing else fits', 'custom/gpt-5.5-x', 'gpt-5.5'],
+    ['a namespace of letters, digits, _ and -', 'my_org-2/gpt-5.5', 'gpt-5.5'],
+  ])('%s', (_label, model, slug) => {
+    expect(codexCatalogEntry(model, models)?.slug).toBe(slug);
+  });
+
+  test('a name the model starts with wins over the namespace retry', () => {
+    expect(codexCatalogEntry('other/gpt-5.5', models)?.slug).toBe('other');
+  });
+
+  test('of two entries with the same name, the first', () => {
+    const first = entry('gpt-5.5', { n: 1 });
+    expect(codexCatalogEntry('gpt-5.5-x', [first, entry('gpt-5.5', { n: 2 })])).toBe(first);
+  });
+
+  test.each([
+    ['no entry it starts with', 'claude-x'],
+    ['two namespaces', 'a/b/gpt-5.5'],
+    ['a slash after the namespace', 'custom/gpt-5.5/x'],
+    ['a namespace with another character', 'my.org/gpt-5.5'],
+    ['an empty namespace', '/gpt-5.5'],
+    ['no model', null],
+    ['an empty model', ''],
+  ])('%s is no entry', (_label, model) => {
+    expect(codexCatalogEntry(model, models)).toBeNull();
+  });
+
+  test('a list that is not one has no entry', () => {
+    expect(codexCatalogEntry('gpt-5.5', null)).toBeNull();
+  });
+});
+
+describe('catalogReplacesCodexOwn', () => {
+  test.each([
+    ['a list that lists a model', [{ slug: 'a', visibility: 'hide' }, { slug: 'b', visibility: 'list' }], true],
+    ['a list that lists none', [{ slug: 'a', visibility: 'hide' }], false],
+    ['no list', null, false],
+  ])('%s', (_label, models, expected) => {
+    expect(catalogReplacesCodexOwn(models)).toBe(expected);
+  });
+});
+
+// The model a ChatGPT sign-in starts on with none named. Measured offline on
+// codex-cli 0.162.1 with an API key: it skipped a model with
+// `supported_in_api: false` for the next, failed "No models are available"
+// when every one was, and ran on one named with `--model` either way.
+describe('signedInDefaultModel', () => {
+  const m = (slug, priority, more = {}) => ({
+    slug, priority, visibility: 'list', supported_in_api: true, ...more,
+  });
+  test('the first listed model by priority, whatever the catalog\'s order', () => {
+    expect(signedInDefaultModel([m('b', 2), m('a', 1), m('c', 3)])).toBe('a');
+  });
+
+  test('a model only a ChatGPT sign-in can use is kept', () => {
+    expect(signedInDefaultModel([m('api', 2), m('chat-only', 1, { supported_in_api: false })])).toBe('chat-only');
+  });
+
+  test('a hidden model is passed over for a listed one', () => {
+    expect(signedInDefaultModel([m('hidden', 1, { visibility: 'hide' }), m('listed', 2)])).toBe('listed');
+  });
+
+  test('with none listed, the first by priority', () => {
+    expect(signedInDefaultModel([m('b', 2, { visibility: 'hide' }), m('a', 1, { visibility: 'hide' })])).toBe('a');
+  });
+
+  test('of equal priority, the catalog\'s order', () => {
+    expect(signedInDefaultModel([m('first', 1), m('second', 1)])).toBe('first');
+  });
+
+  test.each([
+    ['an empty list', []],
+    ['no list', null],
+    ['an entry with no name', [{ priority: 1, visibility: 'list' }]],
+  ])('%s names none', (_label, models) => {
+    expect(signedInDefaultModel(models)).toBeNull();
   });
 });
 
@@ -339,6 +580,74 @@ describe('checkOfferedTools', () => {
     expect(otherModel).toHaveBeenCalledWith(expect.objectContaining({ version: '0.162.1', model: 'gpt-6-astra' }));
     expect(otherVersion).toHaveBeenCalledWith(expect.objectContaining({ version: '0.163.0', model: 'gpt-5.5' }));
     expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  // F791: the seat's catalog, sandbox mode and effort are part of what was read.
+  test('a seat\'s catalog is handed to the read, and a changed one is read again', async () => {
+    const read = jest.fn(async () => ['exec_command']);
+    const catalog = [{ slug: 'gpt-5.5', tool_mode: 'code_mode_only' }];
+    const check = (extra) => checkOfferedTools({
+      version: '0.162.1', model: 'gpt-5.5', runTurn, read, ...extra,
+    });
+    await check({ catalog });
+    await check({ catalog: [{ ...catalog[0] }] });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ catalog }));
+    await check({ catalog: [{ slug: 'gpt-5.5', tool_mode: 'code_mode' }] });
+    await check({});
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(read.mock.calls[2][0].catalog).toBeNull();
+  });
+
+  test.each([
+    ['sandbox mode', { sandboxMode: 'workspace' }, { sandboxMode: 'bwrap' }],
+    ['effort', { effort: 'low' }, { effort: 'high' }],
+  ])('another %s is read again', async (_label, first, second) => {
+    const read = jest.fn(async () => ['exec_command']);
+    await checkOfferedTools({ version: '0.162.1', model: 'gpt-5.5', runTurn, read, ...first });
+    await checkOfferedTools({ version: '0.162.1', model: 'gpt-5.5', runTurn, read, ...first });
+    await checkOfferedTools({ version: '0.162.1', model: 'gpt-5.5', runTurn, read, ...second });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  test('a tool the catalog brings is refused, and the refusal says so', async () => {
+    const read = async () => ['exec', 'send_user_message_async'];
+    const error = await checkOfferedTools({
+      version: '0.162.1', model: 'gpt-6.1-sol', runTurn, read, catalog: [{ slug: 'gpt-6.1-sol' }],
+    }).catch((e) => e);
+    expect(error.code).toBe(PUBLIC_CODEX_TOOLS_CODE);
+    expect(error.unmeasuredTools).toEqual(['send_user_message_async']);
+    expect(error.message).toContain('with the model catalog its ChatGPT sign-in fetched, Codex 0.162.1 offers '
+      + 'gpt-6.1-sol a tool this seat has not been checked with: send_user_message_async.');
+    expect(error.message).toContain('Give the agent a model whose tools were measured, run it on an API key, '
+      + 'or update the Commonly CLI');
+  });
+
+  test('a seat that stops ends its own wait, and the read goes on for another seat', async () => {
+    let release;
+    const read = jest.fn(() => new Promise((resolve) => { release = () => resolve(['exec_command']); }));
+    const stopping = new AbortController();
+    const stopped = checkOfferedTools({
+      version: '0.162.1', model: 'gpt-5.5', runTurn, read, signal: stopping.signal,
+    });
+    const staying = checkOfferedTools({ version: '0.162.1', model: 'gpt-5.5', runTurn, read });
+    const reason = new Error('seat stopped');
+    stopping.abort(reason);
+    await expect(stopped).rejects.toBe(reason);
+    release();
+    await expect(staying).resolves.toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  test('a seat already stopped is not checked', async () => {
+    const read = jest.fn(async () => ['exec_command']);
+    const stopping = new AbortController();
+    const reason = new Error('seat stopped');
+    stopping.abort(reason);
+    await expect(checkOfferedTools({
+      version: '0.162.1', model: 'gpt-5.5', runTurn, read, signal: stopping.signal,
+    })).rejects.toBe(reason);
+    expect(read).not.toHaveBeenCalled();
   });
 
   test('a refusal is remembered too, so a later turn is refused without a dry turn', async () => {

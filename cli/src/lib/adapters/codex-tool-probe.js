@@ -17,9 +17,21 @@
 // Nothing leaves this computer. It has one MCP server, a stub
 // with one tool, because every real seat has Commonly's and Codex adds built-ins
 // when a seat has any (tool_search, the MCP resource tools).
+//
+// A seat signed in with ChatGPT runs on the model catalog its Codex fetched
+// from ChatGPT and cached as models_cache.json in its Codex home, and the
+// catalog decides tools per model (tool_mode, experimental_supported_tools and
+// others). It can change with no Codex release. The API-key route ignores a
+// cached or served catalog, so the dry turn is handed the seat's own through
+// `-c model_catalog_json` (measured on codex-cli 0.162.1: a catalog turning
+// gpt-5.5 to code mode brought `exec` and the gpt-6 tools into the dry turn).
+// A changed catalog changes the cache key, so it is read again (F791).
 
+import { createHash } from 'node:crypto';
 import http from 'node:http';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdtemp, mkdir, readFile, rm, writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -179,34 +191,135 @@ const setupFailure = (version, model, step, error) => Object.assign(
   { cause: error },
 );
 
+// Codex's pick of a catalog entry for a model (codex-rs/models-manager,
+// manager.rs, 0.162.1): the longest slug the model starts with, the first of
+// equal length, so `gpt-5.5-2026-12-01` runs on `gpt-5.5`'s entry. Failing
+// that, the same for a model named `<namespace>/<model>`, with one namespace
+// of ASCII letters, digits, `_` and `-`.
+const longestPrefixEntry = (model, models) => {
+  let best = null;
+  for (const entry of models) {
+    const slug = entry?.slug;
+    if (typeof slug !== 'string' || !model.startsWith(slug)) continue;
+    if (!best || slug.length > best.slug.length) best = entry;
+  }
+  return best;
+};
+
+export const codexCatalogEntry = (model, models) => {
+  if (typeof model !== 'string' || !model || !Array.isArray(models)) return null;
+  const entry = longestPrefixEntry(model, models);
+  if (entry) return entry;
+  const cut = model.indexOf('/');
+  if (cut < 0) return null;
+  const suffix = model.slice(cut + 1);
+  if (suffix.includes('/') || !/^[A-Za-z0-9_-]+$/.test(model.slice(0, cut))) return null;
+  return longestPrefixEntry(suffix, models);
+};
+
+/** A fetched list that lists a model: Codex runs on it alone, in place of its own. */
+export const catalogReplacesCodexOwn = (models) => Array.isArray(models)
+  && models.some((entry) => entry?.visibility === 'list');
+
+/**
+ * The model a Codex signed in with ChatGPT starts on when the seat names none
+ * (models-manager, 0.162.1: build_available_models, then
+ * mark_default_by_picker_visibility): the catalog in order of `priority`, the
+ * first one it lists, or the first if it lists none. A ChatGPT sign-in keeps
+ * every model. An API key keeps only those with `supported_in_api`, so the dry
+ * turn left to pick would start on another, or on none ("No models are
+ * available"), and is told this one instead (CodeRabbit on #4558).
+ */
+export const signedInDefaultModel = (models) => {
+  if (!Array.isArray(models)) return null;
+  const rank = (entry) => (Number.isFinite(entry?.priority) ? entry.priority : 0);
+  const ordered = models.map((entry, at) => ({ entry, at }))
+    .sort((a, b) => (rank(a.entry) - rank(b.entry)) || (a.at - b.at))
+    .map(({ entry }) => entry);
+  const pick = ordered.find((entry) => entry?.visibility === 'list') || ordered[0];
+  return typeof pick?.slug === 'string' && pick.slug ? pick.slug : null;
+};
+
+/**
+ * The model catalog a seat's Codex cached in its home (`models_cache.json`),
+ * as its `models` list, or null when the seat's model runs on Codex's own
+ * entry: no file, one that isn't JSON or has no list, one another Codex
+ * version wrote, or one that neither lists a model nor has an entry Codex
+ * would pick for the seat's (codexCatalogEntry). The dry turn then runs on
+ * Codex's own catalog. Only `models` is kept; the file's other fields (the
+ * account it was fetched for among them) are never copied.
+ *
+ * By Codex's own rules (codex-rs/models-manager, 0.162.1): it skips a cache
+ * another version wrote, and fetches again (cache.rs). A fetched list that
+ * lists a model replaces its own catalog (catalogReplacesCodexOwn), and the
+ * dry turn is handed it whole (`model_catalog_json`). One that lists none is
+ * merged into it, each entry replacing Codex's own of the same name
+ * (manager.rs, apply_remote_models), and the seat's model runs on the entry
+ * whose name is the longest the model starts with, from either list. That may
+ * be the cached one or Codex's own, so the caller checks the model on both.
+ * An empty list, which the dry turn's override refuses outright, is never
+ * handed over.
+ */
+export const readSeatModelCatalog = async (codexHome, { version = null, model = null } = {}) => {
+  if (!codexHome) return null;
+  let text;
+  try {
+    text = await readFile(join(codexHome, 'models_cache.json'), 'utf8');
+  } catch {
+    return null;
+  }
+  let cached;
+  try {
+    cached = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const models = cached?.models;
+  if (!Array.isArray(models)) return null;
+  if (!catalogReplacesCodexOwn(models) && !codexCatalogEntry(model, models)) return null;
+  // Codex compares its version without a pre-release part (client_version_to_whole).
+  const whole = typeof version === 'string' ? version.split(/[-+]/)[0] : null;
+  if (whole && cached.client_version !== whole) return null;
+  return models;
+};
+
+const catalogHash = (models) => (models
+  ? createHash('sha256').update(JSON.stringify(models)).digest('hex').slice(0, 32)
+  : '');
+
 /**
  * Runs the dry turn and returns the built-in tool names Codex offered, top
- * level and nested. `runTurn({ env, root, timeoutMs, mcp })` is the adapter's
- * own public spawn: `env` routes the model to the stub, `root` is a scratch
- * folder holding `workspace`, and `mcp` is the stub MCP server to declare.
- * `scratchParent` is where that folder is made, and `startModelStub` starts
- * the model stub (tests replace it).
+ * level and nested. `runTurn({ env, root, timeoutMs, mcp, modelCatalog })`
+ * is the adapter's own public spawn: `env` routes the model to the stub, `root`
+ * is a scratch folder holding `workspace`, `mcp` is the stub MCP server to
+ * declare, and `modelCatalog` is the path of the seat's catalog, or null.
+ * `catalog` is that catalog's `models` list. `scratchParent` is where the
+ * folder is made, and `startModelStub` starts the model stub (tests replace it).
  */
 export const readOfferedTools = async ({
   runTurn, version, model, timeoutMs = PROBE_TIMEOUT_MS, path, node = process.execPath, scratchParent = tmpdir(),
-  startModelStub = startStub,
+  startModelStub = startStub, catalog = null,
 }) => {
   // The folder first, so a failure making it leaves no stub listening.
   const root = await mkdtemp(join(scratchParent, 'commonly-codex-tool-probe-')).catch((error) => {
     throw setupFailure(version, model, 'its scratch folder could not be made', error);
   });
   let stub = null;
+  const modelCatalog = catalog ? join(root, 'catalog.json') : null;
   try {
+    stub = await startModelStub().catch((error) => {
+      throw setupFailure(version, model, 'its model stub could not start', error);
+    });
     try {
-      stub = await startModelStub();
       await Promise.all(['workspace', 'home', 'operator'].map((dir) => mkdir(join(root, dir))));
       await writeFile(
         join(root, 'operator', 'auth.json'),
         JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'commonly-tool-probe' }),
       );
       await writeFile(join(root, 'mcp.mjs'), PROBE_MCP_SERVER);
+      if (modelCatalog) await writeFile(modelCatalog, JSON.stringify({ models: catalog }));
     } catch (error) {
-      throw setupFailure(version, model, 'the dry turn could not be set up', error);
+      throw setupFailure(version, model, 'the dry turn\'s files could not be written', error);
     }
     const mcp = [{ name: 'commonly', transport: 'stdio', command: [node, join(root, 'mcp.mjs')] }];
     const env = {
@@ -222,7 +335,7 @@ export const readOfferedTools = async ({
     };
     try {
       await runTurn({
-        env, root, timeoutMs, mcp,
+        env, root, timeoutMs, mcp, modelCatalog,
       });
     } catch (error) {
       // A turn that sent its requests and then failed still showed its tools.
@@ -239,7 +352,10 @@ export const readOfferedTools = async ({
     if (!nested) throw probeFailure(version, model, 'the tools nested under exec could not be listed');
     return builtIn([...top, ...nested]);
   } finally {
-    await stub?.close();
+    // A close that fails must not replace the turn's own outcome, nor skip the rm.
+    try {
+      await stub?.close();
+    } catch { /* the listener goes with the process */ }
     await rm(root, { recursive: true, force: true }).catch(() => {});
   }
 };
@@ -250,11 +366,20 @@ export const unmeasuredTools = (names, measured = MEASURED_PUBLIC_CODEX_TOOLS) =
   return [...new Set(names)].filter((name) => !known.has(name));
 };
 
-export const publicCodexToolsError = ({ version, model, tools }) => {
-  const error = new Error(`public seat refused this turn: Codex ${version} offers ${model ? `${model} ` : ''}`
+export const publicCodexToolsError = ({
+  version, model, tools, catalog = false,
+}) => {
+  const error = new Error('public seat refused this turn: '
+    + `${catalog ? 'with the model catalog its ChatGPT sign-in fetched, ' : ''}`
+    + `Codex ${version} offers ${model ? `${model} ` : ''}`
     + `${tools.length === 1 ? 'a tool' : 'tools'} this seat has not been checked with: ${tools.join(', ')}. `
-    + 'A public seat answers strangers, so it runs only with tools that were measured. Install a Codex version '
-    + 'that a released Commonly CLI was checked with, or update the Commonly CLI, then start the agent again.');
+    + 'A public seat answers strangers, so it runs only with tools that were measured. '
+    + (catalog
+      // The tool may come from the catalog or from Codex itself.
+      ? 'Give the agent a model whose tools were measured, run it on an API key, or update the Commonly CLI, '
+        + 'then start it again.'
+      : 'Install a Codex version that a released Commonly CLI was checked with, or update the Commonly CLI, '
+        + 'then start the agent again.'));
   error.code = PUBLIC_CODEX_TOOLS_CODE;
   error.unmeasuredTools = tools;
   return error;
@@ -266,24 +391,44 @@ export const publicCodexToolsError = ({ version, model, tools }) => {
 // failed is forgotten, so the next turn asks again.
 const offered = new Map();
 
+// The caller's own wait, ended by its signal. The dry turn is shared by the
+// seats waiting on it, so one seat stopping doesn't stop it; its own timeout
+// (PROBE_TIMEOUT_MS) bounds it.
+const untilAborted = (promise, signal) => {
+  if (!signal) return promise;
+  const cancelled = () => signal.reason || new Error('the tool check was cancelled');
+  if (signal.aborted) return Promise.reject(cancelled());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(cancelled());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+};
+
 /**
  * Throws a PUBLIC_CODEX_TOOLS_CODE error when this Codex offers a public seat a
- * tool outside the measured set, or when the tools can't be read.
+ * tool outside the measured set, or when the tools can't be read. `catalog` is
+ * the seat's model catalog (readSeatModelCatalog), or null for Codex's own;
+ * `sandboxMode` and `effort` are the seat's, which the dry turn runs with.
+ * `signal` ends this seat's wait.
  */
 export const checkOfferedTools = async ({
   version, model, runTurn, path, read = readOfferedTools, measured = MEASURED_PUBLIC_CODEX_TOOLS,
+  catalog = null, sandboxMode = null, effort = null, signal,
 }) => {
-  const key = `${version}\u0000${model || ''}`;
+  // A seat already stopped starts no dry turn.
+  if (signal?.aborted) throw signal.reason || new Error('the tool check was cancelled');
+  const key = [version, model || '', sandboxMode || '', effort || '', catalogHash(catalog)].join('\u0000');
   let names = offered.get(key);
   if (!names) {
     names = read({
-      runTurn, version, model, path,
+      runTurn, version, model, path, catalog,
     });
     offered.set(key, names);
     names.catch(() => { if (offered.get(key) === names) offered.delete(key); });
   }
-  const tools = unmeasuredTools(await names, measured);
-  if (tools.length > 0) throw publicCodexToolsError({ version, model, tools });
+  const tools = unmeasuredTools(await untilAborted(names, signal), measured);
+  if (tools.length > 0) throw publicCodexToolsError({ version, model, tools, catalog: Boolean(catalog) });
 };
 
 /** For tests: forget every read. */
