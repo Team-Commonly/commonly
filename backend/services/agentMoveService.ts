@@ -45,7 +45,9 @@ const {
   revokeIdentityTokensRead,
   runsInProcess,
   issueRuntimeTokenForAgent,
+  revokeRuntimeTokenEverywhere,
 } = require('../routes/registry/tokens');
+const { hash } = require('../utils/secret');
 /* eslint-enable @typescript-eslint/no-require-imports, global-require */
 
 /** How long a move may hold the agent before its hold lapses on its own. */
@@ -143,6 +145,13 @@ const connectCodeFor = async (agentUserId: unknown, rawToken: string, claimedAt:
     console.warn('[agent-move] connect code mint failed:', (error as { code?: string }).code || (error as Error).message);
     return null;
   }
+};
+
+/** Take back a code this move stored, by its own hash only. */
+const removeConnectCode = async (code: string): Promise<void> => {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const codes = require('../repositories/agentConnectCodeRepository');
+  await codes.remove(hash(code));
 };
 
 // Commonly runs it, on either hosted engine: a computer's work list never
@@ -293,18 +302,32 @@ export const moveAgentSeat = async ({
       // that ran the agent before kept a record, whose key step 3 ended, and
       // its daemon starts a saved key unless told to refresh it. It applies a
       // directive once (it records which), keeping its adapter and settings.
-      const requested = await User.updateOne(mine, {
+      // Only while the agent is still unbound: a move that stalled past its
+      // hold after step 2 can find another computer adopted it meanwhile (an
+      // adopt needs only an unbound agent and a lapsed hold, and doesn't take
+      // the hold's seq). A placement then would name a computer that can't
+      // adopt it. (`null` also matches a missing field.)
+      const requested = await User.updateOne({ ...mine, 'botMetadata.machineId': null }, {
         $set: { 'botMetadata.requestedMachineId': target, 'botMetadata.reconnectRequestedAt': new Date() },
       });
       if (requested.matchedCount !== 1) throw lostHold();
-      if (stillOwner && !(await stillOwner())) {
-        // A handover landed after the check above: take the placement back,
-        // unless something has replaced it since. Their computer's adopt
-        // checks the owner too, so a placement left behind binds nothing.
-        await User.updateOne(
-          { _id: agentUser._id, 'botMetadata.requestedMachineId': target },
-          { $set: { 'botMetadata.requestedMachineId': null } },
-        );
+      // A handover landed after the check above, or the check didn't answer:
+      // take the placement back, only while it is still this move's (its hold
+      // and its target). Their computer's adopt checks the owner too, so a
+      // placement left behind binds nothing.
+      const takeBack = () => User.updateOne(
+        { ...mine, 'botMetadata.requestedMachineId': target },
+        { $set: { 'botMetadata.requestedMachineId': null } },
+      );
+      let owns: boolean;
+      try {
+        owns = !stillOwner || await stillOwner();
+      } catch (error) {
+        await takeBack().catch((undo: Error) => console.warn('[agent-move] taking the placement back failed:', undo.message));
+        throw error;
+      }
+      if (!owns) {
+        await takeBack();
         throw ownerChanged();
       }
       result.machineId = target;
@@ -321,10 +344,11 @@ export const moveAgentSeat = async ({
       });
       let minted = await mint();
       if (minted?.existing && await stillMine()) {
-        // A key stored after step 3's read while this move still holds the
-        // agent: a mint that read the agent before the move claimed it (that
-        // mint's own second look takes it back too). End it as step 3 does,
-        // and mint once more.
+        // A key stored after step 3's read while this move's seq is still the
+        // stored one: a mint that read the agent before the move claimed it
+        // (that mint's own second look takes it back too), or the owner's own
+        // page key, minted once this move's deadline passed with nothing else
+        // claiming the agent. End it as step 3 does, and mint once more.
         await retireRead();
         minted = await mint();
       }
@@ -337,6 +361,25 @@ export const moveAgentSeat = async ({
       // lapsed, and ended this move's key): this move set nothing up.
       if (code && 'superseded' in code) throw lostHold();
       if (!(await stillMine())) throw lostHold();
+      // A handover doesn't touch the hold, and can land after the mint's own
+      // last owner check: then this key and code are the old owner's, for an
+      // agent that isn't theirs. End both (only this move's own) and say so.
+      // A handover landing after this check is caught by its own revoke.
+      const endOwnSeat = async () => {
+        await revokeRuntimeTokenEverywhere(hash(minted.token));
+        if (code) await removeConnectCode(code.code);
+      };
+      let owns: boolean;
+      try {
+        owns = !stillOwner || await stillOwner();
+      } catch (error) {
+        await endOwnSeat().catch((undo: Error) => console.warn('[agent-move] ending the new key failed:', undo.message));
+        throw error;
+      }
+      if (!owns) {
+        await endOwnSeat();
+        throw ownerChanged();
+      }
       result.token = minted.token;
       if (code) {
         result.connectCode = code.code;

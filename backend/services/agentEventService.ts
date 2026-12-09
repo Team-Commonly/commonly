@@ -346,6 +346,7 @@ export interface HeldForMove {
   _id: unknown;
   deliveryNonce: string | null;
   attempts: number;
+  deliveryMode?: 'wake' | 'digest';
 }
 
 interface ListOptions {
@@ -3399,9 +3400,14 @@ class AgentEventService {
       status: 'delivered',
       inProcessQueued: { $ne: true },
       $or: [{ attempts: { $lt: attemptCap } }, { attempts: { $exists: false } }],
-    }).select('_id deliveryNonce attempts').lean() as Array<{ _id: unknown; deliveryNonce?: string | null; attempts?: number }>;
+    }).select('_id deliveryNonce attempts deliveryMode').lean() as Array<{
+      _id: unknown; deliveryNonce?: string | null; attempts?: number; deliveryMode?: 'wake' | 'digest';
+    }>;
     return rows.map((row) => ({
-      _id: row._id, deliveryNonce: row.deliveryNonce ?? null, attempts: Number(row.attempts) || 0,
+      _id: row._id,
+      deliveryNonce: row.deliveryNonce ?? null,
+      attempts: Number(row.attempts) || 0,
+      ...(row.deliveryMode ? { deliveryMode: row.deliveryMode } : {}),
     }));
   }
 
@@ -3409,7 +3415,13 @@ class AgentEventService {
   // back before it ran gets its attempt back (requeueInProcess): otherwise a
   // claim the old seat's in-flight poll lands after the move can take a row
   // released one short of the cap to it, and the sweep retires it unanswered
-  // instead of requeuing it to the new seat. Returns how many moved.
+  // instead of requeuing it to the new seat. Never below one, though: a row
+  // with no attempt reads as never claimed, which the notice pass leaves to
+  // the mention-time notices, and those were skipped while the old seat was
+  // listening. At one, a new seat that never starts still gets the person
+  // told (noticeUnclaimedReleases). A digest gets nothing back: its attempts
+  // aren't a seat's claims, and the requeue paths leave them alone too.
+  // Returns how many moved.
   static async releaseHeldForMove(
     agentName: string,
     instanceId: string,
@@ -3432,7 +3444,7 @@ class AgentEventService {
         },
         {
           $set: { status: 'pending', deliveredAt: null, deliveryNonce: null, releasedAt: null },
-          ...(row.attempts > 0 ? { $inc: { attempts: -1 } } : {}),
+          ...(row.attempts > 1 && row.deliveryMode !== 'digest' ? { $inc: { attempts: -1 } } : {}),
         },
       ) as { modifiedCount?: number };
       moved += result?.modifiedCount || 0;

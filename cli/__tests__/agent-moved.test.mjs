@@ -219,6 +219,39 @@ describe('agent run (performRun)', () => {
     expect(run.scheduled).toHaveLength(0);
   });
 
+  // The provider refused one pod's batch for its content, so its items run one
+  // at a time; the first one's context read hears the agent moved. That is a
+  // stop, not a failure to retry, and the batch's items go back to the server.
+  test('a moved answer while a refused batch runs its items alone stops the run and hands both back', async () => {
+    let contextReads = 0;
+    const server = workServer({
+      page: [wake('evt-a', 'pod-a'), wake('evt-b', 'pod-a')],
+      context: (podId) => {
+        contextReads += 1;
+        // The composite turn's read answers; the first item's own read hears the move.
+        if (contextReads === 1) return Promise.resolve({ focus: { podId, revision: 0, focus: null } });
+        return Promise.reject(movedRefusal());
+      },
+    });
+    const spawn = jest.fn(async () => {
+      throw new Error('codex turn failed: This content was flagged for possible cybersecurity risk. '
+        + 'If this seems wrong, try rephrasing your request.');
+    });
+    const run = startRun({ spawn });
+    await drain();
+    await run.runScheduled();
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(contextReads).toBe(2);
+    expect(run.errors).toContainEqual(expect.objectContaining({ message: MOVED_TEXT, code: 'agent_moved' }));
+    expect(run.errors.filter((error) => error.code === 'agent_spawn_retry_scheduled')).toHaveLength(0);
+    expect(run.scheduled).toHaveLength(0);
+    expect(server.post.mock.calls.filter(([route]) => String(route).endsWith('/ack'))).toHaveLength(0);
+    const released = server.post.mock.calls
+      .filter(([route]) => route === '/api/agents/runtime/events/release')
+      .flatMap(([, body]) => body.events.map((entry) => entry.eventId));
+    expect(released).toEqual(expect.arrayContaining(['evt-a', 'evt-b']));
+  });
+
   // An open circuit walks its wait in one-minute inbox checks. A check that
   // hears the agent moved stops there, not after the whole wait.
   test('a moved answer during a circuit wait stops the run at that check', async () => {
