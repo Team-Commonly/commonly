@@ -1107,6 +1107,64 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       expect(forBob.body.items[0].closedBy).toEqual({ name: 'Alice Chen' });
     });
 
+    test('a person\'s withdraw looks up their handle before it takes the card\'s ruling lock, so a slow read never holds the lock (F735)', async () => {
+      const { alice, bob, claude, pod } = await teamPod();
+      const sent = await sendHandBack(claude, pod, bob);
+      // eslint-disable-next-line global-require
+      const decisions = require('../../services/decisionRequestService');
+      const claim = jest.spyOn(decisions, 'claimRulingLock');
+      // The withdraw's own read of Alice's handle (the route passes no
+      // username) is held open until the test lets it go.
+      let letGo;
+      const gate = new Promise((resolve) => { letGo = resolve; });
+      let reached;
+      const lookupReached = new Promise((resolve) => { reached = resolve; });
+      const realFind = User.find.bind(User);
+      const lookup = jest.spyOn(User, 'find').mockImplementation((filter, ...args) => {
+        const query = realFind(filter, ...args);
+        const ids = (filter?._id?.$in || []).map(String);
+        if (!ids.includes(String(alice._id))) return query;
+        const realSelect = query.select.bind(query);
+        query.select = (fields, ...rest) => {
+          const selected = realSelect(fields, ...rest);
+          if (fields !== '_id username displayName isBot botMetadata') return selected;
+          const realLean = selected.lean.bind(selected);
+          selected.lean = async (...a) => {
+            reached();
+            await gate;
+            return realLean(...a);
+          };
+          return selected;
+        };
+        return query;
+      });
+      let withdrawn;
+      let lockedWhileLooking;
+      try {
+        const pending = request(app).post(`/api/hand-backs/${sent.body.handBack.id}/withdraw`)
+          .set('Authorization', `Bearer ${jwtFor(alice)}`).send({})
+          .then((res) => res);
+        await lookupReached;
+        lockedWhileLooking = claim.mock.calls.length;
+        // Let the read go whatever the count says, so a lock taken too early
+        // fails the expectation below instead of leaving the request hanging.
+        letGo();
+        withdrawn = await pending;
+      } finally {
+        letGo();
+        lookup.mockRestore();
+      }
+      const lockedAfter = claim.mock.calls.length;
+      claim.mockRestore();
+      expect(lockedWhileLooking).toBe(0);
+      expect(lockedAfter).toBe(1);
+      expect(withdrawn.status).toBe(200);
+      const row = await DecisionRequest.findOne({ 'subject.type': 'hand_back' }).lean();
+      expect(row.status).toBe('closed');
+      expect(String(row.closedBy.userId)).toBe(String(alice._id));
+      expect(row.closedBy.username).toBe(alice.username);
+    });
+
     test('a hand-back its agent withdrew reads withdrawn, with no closer (F735)', async () => {
       const { bob, claude, pod } = await teamPod();
       const sent = await sendHandBack(claude, pod, bob);
