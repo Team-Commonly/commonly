@@ -240,6 +240,7 @@ bubblewrap resolves a path bind when the jail starts, after the check. A seat wh
 - **It opens the checked realpath and the project's own git folder,** never following a link at the last step, and refuses anything that is not a folder or a regular file.
 - **It checks each descriptor's path** against the realpath. A swap before the open refuses the turn.
 - **It hands bwrap the open folders** as fd 3 and 4. A swap after the open moves nothing: bwrap mounts the folder that was checked, confirms the mount landed on it, and closes the descriptor before the agent starts.
+- **The repository's git hooks folder is held the same way (F793),** as the next descriptor after those. Each turn of a seat with a key file checks that folder against the key (`seat-key-file.js` `checkTurnHooks`), resolving it once, and the adapter mounts exactly the folder that check compared, at the hooks path. A link on the hooks path pointed at the key's folder after the check can't move the mount there, and a checked folder replaced by a link before the open refuses the turn. Without descriptors, the checked folder is the bind source rather than the path.
 
 Debian 12 (0.8.0) and Ubuntu 24.04 (0.9.0) keep the path binds and that startup gap. The CLI reads support from `bwrap --help`. Code: `cli/src/lib/sandbox/bind-fd.js`; the swap is run for real on Debian 13 (0.12) by `.github/workflows/bwrap-bind-fd.yml`.
 

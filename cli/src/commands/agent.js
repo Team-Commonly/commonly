@@ -138,8 +138,8 @@ import {
   commitAttributionEnabled, prepareCommitAttribution, withCommitAttributionChoice,
 } from '../lib/commit-attribution.js';
 import {
-  applySeatKeyFile, attachKeyFile, keyFileArgument, keyFileRefusal, keyInsideTurnHooks, seatKeyFileLine,
-  withKeyFileChoice,
+  applySeatKeyFile, attachKeyFile, checkTurnHooks, keyFileArgument, keyFileRefusal, KEY_IN_HOOKS_REASON,
+  seatKeyFileLine, withKeyFileChoice,
 } from '../lib/seat-key-file.js';
 import { detectBwrap } from '../lib/sandbox/bwrap.js';
 import { resolveCodexSandboxMode, resolvePublicSandboxMode } from '../lib/sandbox/mode.js';
@@ -2490,10 +2490,10 @@ export const performRun = ({
   commitAttribution: commitAttributionOn = true,
   // F784: the real path of the key file `agent run` loaded into this process,
   // or null. Each confined Claude turn checks it against the git hooks folder
-  // that turn binds (seat-key-file.js keyInsideTurnHooks).
+  // that turn binds (seat-key-file.js checkTurnHooks).
   seatKeyFile = null,
   // Tests only: the check above, so a test can run it as Linux.
-  keyInsideTurnHooksImpl = keyInsideTurnHooks,
+  checkTurnHooksImpl = checkTurnHooks,
   // F642: called after each turn that delivered an answer to a person who was
   // waiting on one. `agent run` uses it to say once how to keep the agent
   // running. A throw here never fails the turn.
@@ -3727,15 +3727,19 @@ export const performRun = ({
       }
       // F784: the hooks folder this turn's jail binds is read for this turn's
       // folder, and the turn before could have moved it onto the key file's.
-      const hooksHoldKey = keyInsideTurnHooksImpl({
+      // F793: the jail mounts the folder this check compared, not the path
+      // again, and a key inside it is a setup fault: retrying can't move the
+      // key, so the turn is acked as refused instead of held for a retry.
+      const hooks = checkTurnHooksImpl({
         keyFile: seatKeyFile,
         adapterName: adapter?.name,
         environment: placement.environment,
         hooksPath: commitAttribution?.sandboxEnv?.COMMONLY_AGENT_ORIGINAL_HOOKS_PATH,
       });
-      if (hooksHoldKey) {
-        throw new Error(`the key file is inside ${hooksHoldKey}, the git hooks folder this turn's sandbox would read, `
-          + 'so the turn was not started. Move the key file, or point core.hooksPath somewhere else');
+      if (hooks.holdsKey) {
+        log(`[${event.type}] the key file is inside ${hooks.folder}, the git hooks folder this turn's sandbox would `
+          + 'read, so the turn was not started. Move the key file, or point core.hooksPath somewhere else');
+        return claudeSetupFaultResult({ reason: KEY_IN_HOOKS_REASON });
       }
       await runtimeConnected;
       let providerKey;
@@ -3762,6 +3766,9 @@ export const performRun = ({
         skillMountDir: scratchCwd,
         env: commitAttribution?.env || process.env,
         commitAttributionEnv: commitAttribution?.sandboxEnv || null,
+        // F793: the hooks folder the check above compared, which the jail
+        // mounts at the hooks path. Only set where that jail binds one.
+        ...(hooks.folder ? { originalHooksSource: hooks.folder } : {}),
         memoryLongTerm,
         memoryWithheld,
         // A public seat's Commonly server writes nothing once Commonly is
