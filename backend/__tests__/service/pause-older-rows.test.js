@@ -221,6 +221,47 @@ describe('pausing and resuming an agent reach its older rows in the same pod', (
     expect(await statuses(dm._id)).toEqual([['default', 'paused']]);
   });
 
+  // The second look after the write can't be answered: every row the resume
+  // moved goes back to paused before the error goes on, and a retry finds it
+  // paused and asks again.
+  const lookupsFailAfterTheWrite = () => {
+    const realUpdateMany = AgentInstallation.updateMany.bind(AgentInstallation);
+    let lookups;
+    const write = jest.spyOn(AgentInstallation, 'updateMany').mockImplementationOnce(async (filter, update) => {
+      const result = await realUpdateMany(filter, update);
+      lookups = jest.spyOn(AccountDeletion, 'find').mockImplementation(() => { throw new Error('lookup failed'); });
+      return result;
+    });
+    return () => { write.mockRestore(); lookups?.mockRestore(); };
+  };
+
+  it('an older row goes back to paused when the look after the resume fails, and a retry brings it back', async () => {
+    await AgentInstallation.collection.updateOne(
+      { agentName: NAME, podId: pods.theirs._id, instanceId: { $exists: false } }, { $set: { status: 'paused' } },
+    );
+    const restore = lookupsFailAfterTheWrite();
+    try {
+      await expect(setIdentityOlderRowsStatus(NAME, 'default', 'active', [pods.theirs._id])).rejects.toThrow('lookup failed');
+    } finally {
+      restore();
+    }
+    expect(await statuses(pods.theirs._id)).toEqual([['(none)', 'paused'], ['default', 'active']]);
+    expect(await setIdentityOlderRowsStatus(NAME, 'default', 'active', [pods.theirs._id])).toBe(1);
+    expect(await statuses(pods.theirs._id)).toEqual([['(none)', 'active'], ['default', 'active']]);
+  });
+
+  it('a DM row goes back to paused when the look after the resume fails', async () => {
+    const dm = await Pod.create({ name: 'Older rows failed look', type: 'agent-room', createdBy: other._id, members: [other._id] });
+    await AgentInstallation.create({ ...own(dm._id), installedBy: other._id, status: 'paused' });
+    const restore = lookupsFailAfterTheWrite();
+    try {
+      await expect(setIdentityDmRowsStatus(NAME, 'default', 'active')).rejects.toThrow('lookup failed');
+    } finally {
+      restore();
+    }
+    expect(await statuses(dm._id)).toEqual([['default', 'paused']]);
+  });
+
   it('pauses another person\'s older row for an instance admin', async () => {
     const res = await setStatus(admin, pods.theirs._id, 'paused');
     expect(res.status).toBe(200);

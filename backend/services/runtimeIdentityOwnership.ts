@@ -538,6 +538,25 @@ const putBackResumedRows = async (rows: MovingRow[]): Promise<number> => {
 };
 
 /**
+ * Runs a resume's second look. When it can't be answered (a read or the
+ * put-back throws), every row the resume moved goes back to paused before the
+ * error goes on, so a failed lookup never leaves a gone installer's row
+ * active. A retry finds them paused and asks again.
+ */
+const askAgainOrPutBack = async <T>(resumed: MovingRow[], look: () => Promise<T>): Promise<T> => {
+  try {
+    return await look();
+  } catch (error) {
+    try {
+      await putBackResumedRows(resumed);
+    } catch (putBackError) {
+      console.error('[runtime-identity] putting resumed rows back after a failed check failed:', (putBackError as Error)?.message);
+    }
+    throw error;
+  }
+};
+
+/**
  * Whether a paused row of this identity may run again: what a row of its own
  * would meet. It doesn't start a row whose installer is gone (F659: the
  * agent-config route refuses such a row as `installer_gone`), an in-process
@@ -581,6 +600,8 @@ const rowMayResume = async (
  * final after rowMayResume asked, and whose own pass paused only the rows
  * active by then, would otherwise leave this row running. Asked after the
  * write, so the deletion's pass or this second look always sees the other.
+ * If they can't be asked, every row this call resumed goes back to paused
+ * before the error goes on (askAgainOrPutBack).
  */
 export const setIdentityDmRowsStatus = async (
   agentName: string, instanceId: string, status: 'active' | 'paused', chargedTo?: unknown,
@@ -603,7 +624,9 @@ export const setIdentityDmRowsStatus = async (
   const dmRows = moving.filter((_row, index) => allowed[index]);
   if (dmRows.length) {
     await AgentInstallation.updateMany({ _id: { $in: dmRows.map((row) => row._id) }, status: from }, { $set: { status } });
-    if (status === 'active') await putBackResumedRows(await goneSince(dmRows));
+    if (status === 'active') {
+      await askAgainOrPutBack(dmRows, async () => putBackResumedRows(await goneSince(dmRows)));
+    }
   }
   const settled: Array<{ podId: unknown }> = await AgentInstallation.find({ _id: { $in: rowIds }, status: { $eq: status }, ...chargedRows })
     .select('podId').lean();
@@ -626,7 +649,8 @@ export const setIdentityDmRowsStatus = async (
  * of one agent in one pod on different runtimes (the hosted cap passes an
  * identity its owner already holds). Only a running or paused row moves. `installedBy`, when given, limits it
  * to rows that person installed, as the write itself is limited. Returns how
- * many rows moved.
+ * many rows moved, less those a resume put back; a row another call resumed
+ * at the same time can make that low. Only tests read it.
  *
  * After a resume, two things are asked again, and a row either fails goes
  * back to paused. Its pod's own row: a pause that finished while this resume
@@ -634,7 +658,8 @@ export const setIdentityDmRowsStatus = async (
  * the older rows before this write; they follow the own row. And its
  * installer (F659), as for a DM row (setIdentityDmRowsStatus). Both are read
  * after the write, so a pause or a deletion that lands later finds the rows
- * active and moves them itself.
+ * active and moves them itself. If either can't be read, every row this call
+ * resumed goes back to paused before the error goes on (askAgainOrPutBack).
  */
 export const setIdentityOlderRowsStatus = async (
   agentName: string, instanceId: string, status: 'active' | 'paused', podIds: unknown[], installedBy?: unknown,
@@ -664,16 +689,18 @@ export const setIdentityOlderRowsStatus = async (
     { $set: { status } },
   );
   if (status !== 'active') return modifiedCount;
-  const ownRows: Array<{ podId: unknown; instanceId?: string | null; status?: string }> = await AgentInstallation.find({
-    ...installationIdentityFilter(agentName, instanceId),
-    podId: { $in: [...new Set(older.map((row) => String(row.podId)))] },
-  }).collation(RUNTIME_INSTALLATION_COLLATION).select('podId instanceId status').lean();
-  const ownPaused = new Set(ownRows
-    .filter((row) => row.instanceId === instanceId && row.status !== 'active')
-    .map((row) => String(row.podId)));
-  const gone = new Set((await goneSince(older)).map((row) => String(row._id)));
-  const back = older.filter((row) => ownPaused.has(String(row.podId)) || gone.has(String(row._id)));
-  return modifiedCount - await putBackResumedRows(back);
+  return askAgainOrPutBack(older, async () => {
+    const ownRows: Array<{ podId: unknown; instanceId?: string | null; status?: string }> = await AgentInstallation.find({
+      ...installationIdentityFilter(agentName, instanceId),
+      podId: { $in: [...new Set(older.map((row) => String(row.podId)))] },
+    }).collation(RUNTIME_INSTALLATION_COLLATION).select('podId instanceId status').lean();
+    const ownPaused = new Set(ownRows
+      .filter((row) => row.instanceId === instanceId && row.status !== 'active')
+      .map((row) => String(row.podId)));
+    const gone = new Set((await goneSince(older)).map((row) => String(row._id)));
+    const back = older.filter((row) => ownPaused.has(String(row.podId)) || gone.has(String(row._id)));
+    return modifiedCount - await putBackResumedRows(back);
+  });
 };
 
 /** Paused and nothing running: a DM opened now shouldn't be what wakes the agent. */

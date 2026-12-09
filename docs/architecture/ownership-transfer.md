@@ -103,9 +103,13 @@ again to close its row as it answers `transfer_closed`, so a row left up when
 closing it failed doesn't stay actionable once a close lands. If that close
 fails too, the answer is still `transfer_closed` and the row stays open: the
 queue lists it, and a reload shows its actions again, until a later close
-lands. An offer read as past its date is expired by the reader only once the
-database's clock has passed that date too, the clock an Accept's claim reads,
-so an app clock running ahead never ends an offer an Accept could still claim. The row stays on Activity while the offer stands, even
+lands. When Activity's read-back finds an offer past its date, it expires the
+offer only once the database's clock has passed that date too, the clock an
+Accept's claim reads, so an app clock running ahead can't make that read-back
+end an offer an Accept could still claim. The sweep, a Decline or Cancel, and
+an Accept that reads the offer as past its date still expire it on the app's
+clock; each ends it only while it is pending, so one that lost to an Accept's
+claim answers `accept_in_progress`. The row stays on Activity while the offer stands, even
 if the recipient has since left the pod it was shown in; Accept says why if
 that now refuses it. It also stays when that pod is deleted: a pod's delete
 leaves every handover row (an agent's offer is shown in one of its pods but
@@ -297,6 +301,12 @@ offer.
      last owner can't land after a handover finished, whether that was
      before or after the rename's own read, and can't put back the last
      owner or their computer's binding (409 `installation_changed`). The
+     card's sentence, which is also on the agent's User row, is fenced the
+     same way, read as its write finds the agent, so a handover that
+     finished in between keeps the new owner's sentence. That write comes
+     after the rows and the DM profiles, so its 409 leaves those saved and
+     the pods' profiles as they were, as a profile found changed does
+     (below). The
      same goes for a pod: a creator's change of its parent lands only while
      they still created it (409 `pod_changed`). So the new owner, who passes the
      installer check once the rewrite has landed, is refused while the mark
