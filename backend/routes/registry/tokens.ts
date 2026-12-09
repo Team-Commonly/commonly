@@ -613,6 +613,17 @@ const refuseWhileMoving = async (agentUserId: unknown): Promise<void> => {
   if (moveHoldsAgent(await readAgentMove(agentUserId), null)) throw new AgentMovingTokenRefused();
 };
 
+/** A key's copy is still on a bot User or an installation, as read now. */
+const runtimeKeyStillStored = async (tokenHash: string): Promise<boolean> => {
+  if (!tokenHash) return false;
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const User = require('../../models/User');
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { AgentInstallation } = require('../../models/AgentRegistry');
+  if (await User.exists({ 'agentRuntimeTokens.tokenHash': tokenHash })) return true;
+  return Boolean(await AgentInstallation.exists({ 'runtimeTokens.tokenHash': tokenHash }));
+};
+
 const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installation: any = null, issuer: any = null) => {
   const ownerId = issuer?.ownerUserId || installation?.installedBy;
   const refuseDeletingOwner = async (tokenHash?: string, mintedHere = false) => {
@@ -692,6 +703,11 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
       ).catch((err: Error) => console.warn('Credential backfill failed:', err.message));
     }
     await refuseDeletingOwner(existingToken.tokenHash);
+    // F782: the key was read from documents loaded before the fence above. A
+    // move that ran to the end in between (its hold over, so the fence passed)
+    // has ended it, and a caller told to reuse it would hold a dead key. Ask
+    // again of current storage; gone, the caller retries, as during a move.
+    if (!await runtimeKeyStillStored(existingToken.tokenHash)) throw new AgentMovingTokenRefused();
     return {
       existing: true,
       label: existingToken.label,
