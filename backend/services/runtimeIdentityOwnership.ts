@@ -508,12 +508,15 @@ type MovingRow = { _id: unknown; podId: unknown; config?: unknown; installedBy?:
 
 /**
  * Whether a paused row of this identity may run again: what a row of its own
- * would meet. It doesn't start an in-process row beside a token, one a grant
- * now keeps out of its pod, or a hosted row past its owner's cap.
+ * would meet. It doesn't start a row whose installer is gone (F659: the
+ * agent-config route refuses such a row as `installer_gone`), an in-process
+ * row beside a token, one a grant now keeps out of its pod, or a hosted row
+ * past its owner's cap.
  */
 const rowMayResume = async (
   agentName: string, instanceId: string, tokenHeld: boolean, row: MovingRow,
 ): Promise<boolean> => {
+  if (row.installedBy && (await goneInstallers([row.installedBy])).has(String(row.installedBy))) return false;
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { configRunsInProcess, hostedEngineInEffect } = require('./hostedEngine');
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
@@ -538,8 +541,8 @@ const rowMayResume = async (
  * those are. The status write only reaches rows its caller installed, and a
  * paused agent should go quiet in a guest's DM as well. Only a running or paused
  * row moves. A resume applies what a row of its own would meet: it doesn't start
- * an in-process row beside a token, one a grant now keeps out of its pod, or a
- * hosted row past its owner's cap.
+ * a row whose installer is gone, an in-process row beside a token, one a grant
+ * now keeps out of its pod, or a hosted row past its owner's cap.
  * The pods come from the rows now at `status`, so a retry after a failed profile
  * write catches up, and a row retired meanwhile stays out.
  */

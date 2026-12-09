@@ -741,7 +741,9 @@ still its own, and lifts the hold when it ends.
     installer's row takes the rest of the write (settings, its profile's
     fields) and keeps its status, and so does the agent's row in an older
     shape in that pod, which a resume otherwise brings back with the agent's
-    own row (`setIdentityOlderRowsStatus`). The take-back after saving sets the status
+    own row (`setIdentityOlderRowsStatus`). Wherever a resume reaches, an
+    older row or a DM row whose own installer is gone stays paused
+    (`rowMayResume`). The take-back after saving sets the status
     back and nothing else, only while the row is still active under the same
     installer, so a settings write that landed in between stands; the rest of
     that request's write stands too, and it answers 409. When the question

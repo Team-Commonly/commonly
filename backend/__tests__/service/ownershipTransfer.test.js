@@ -1972,6 +1972,49 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(await olderIn(podB)).toBe('paused');
     });
 
+    test('an admin\'s resume leaves paused an older row whose own installer is gone, in a pod whose own row comes back', async () => {
+      const { ana, ben, cy, seat, podA } = await scene();
+      const AgentProfile = require('../../models/AgentProfile');
+      await User.updateOne({ _id: cy._id }, { $set: { role: 'admin' } });
+      await AgentInstallation.updateOne({ agentName: seat.name, podId: podA._id }, { $set: { status: 'paused' } });
+      // Two older rows in pod A: one with no instance id that Ana installed,
+      // and one with the id in another case that Ben installed.
+      const longAgo = Math.floor(Date.parse('2025-01-01T00:00:00Z') / 1000);
+      await AgentInstallation.collection.insertMany([
+        {
+          _id: mongoose.Types.ObjectId.createFromTime(longAgo), agentName: seat.name, podId: podA._id,
+          version: '1', installedBy: ana._id, status: 'paused', config: {},
+        },
+        {
+          _id: mongoose.Types.ObjectId.createFromTime(longAgo + 1), agentName: seat.name, instanceId: 'Default',
+          podId: podA._id, version: '1', installedBy: ben._id, status: 'paused', config: {},
+        },
+      ]);
+      await AgentProfile.create({
+        agentId: `${seat.name.toLowerCase()}:${seat.instanceId}`, agentName: seat.name, podId: podA._id,
+        name: seat.name, purpose: 'help', status: 'paused', createdBy: cy._id,
+      });
+      await require('../../models/AccountDeletion').create({ _id: ben._id });
+      const res = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(cy))
+        .send({ instanceId: seat.instanceId, status: 'active' });
+      expect(res.status).toBe(200);
+      const rowsHere = await AgentInstallation.collection.find({ agentName: seat.name, podId: podA._id })
+        .sort({ _id: 1 }).toArray();
+      expect(rowsHere.map((row) => [row.instanceId ?? '(none)', row.status])).toEqual([
+        ['(none)', 'active'], ['Default', 'paused'], [seat.instanceId, 'active'],
+      ]);
+    });
+
+    test('resuming the agent leaves paused a DM row whose own installer is gone, and brings the others back', async () => {
+      const { ana, ben, seat, dm, benDm } = await scene();
+      await AgentInstallation.updateMany({ agentName: seat.name, podId: { $in: [dm._id, benDm._id] } }, { $set: { status: 'paused' } });
+      await require('../../models/AccountDeletion').create({ _id: ben._id });
+      await setIdentityDmRowsStatus(seat.name, seat.instanceId, 'active');
+      const statusIn = async (pod) => (await AgentInstallation.findOne({ agentName: seat.name, podId: pod._id }).lean()).status;
+      expect(String((await AgentInstallation.findOne({ podId: dm._id }).lean()).installedBy)).toBe(String(ana._id));
+      expect([await statusIn(dm), await statusIn(benDm)]).toEqual(['active', 'paused']);
+    });
+
     test('an admin\'s resume alone isn\'t held up by the locked profile of a pod whose row stays paused; a write that would reach it is', async () => {
       const { ben, cy, seat, podA, podB } = await scene();
       const AgentProfile = require('../../models/AgentProfile');

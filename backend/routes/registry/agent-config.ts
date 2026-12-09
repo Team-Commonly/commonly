@@ -796,9 +796,10 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         return res.status(409).json(installerGone);
       }
       // The rows above are read by the exact id, so an older row of this agent
-      // in the same pod would stay active and keep answering there. A resume
-      // leaves alone a pod whose own row stayed paused because its installer
-      // left, so the older row there stays paused too.
+      // in the same pod would stay active and keep answering there. The older
+      // rows follow their pod's own row: a resume leaves out a pod whose own
+      // row stayed paused because its installer left. In the pods it reaches,
+      // an older row whose own installer is gone stays paused too (rowMayResume).
       if (status === 'active' || status === 'paused') {
         const olderRowPodIds = status === 'active'
           ? writablePodIds.filter((id) => !keptPausedPodIds.has(String(id)))
