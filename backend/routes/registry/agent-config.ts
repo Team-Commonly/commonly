@@ -608,12 +608,22 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     // that write stands. Only while the row is still active and as this write
     // left it, so a reinstall since (even by the same installer) isn't paused,
     // and only while it still carries this request's resumeOp (set by the save
-    // below), so a resume another request saved since stands.
+    // below), so a resume another request saved since stands. It waits for
+    // every put-back to settle before it rejects, so no error goes out while a
+    // put-back is still in flight. It rejects with the first failure, which
+    // its caller logs, and logs every other failure here.
     const resumeOp = randomUUID();
-    const pauseAgain = (rows: any[]) => Promise.all(rows.map(({ previous }: any) => AgentInstallation.updateOne(
-      { _id: { $eq: previous._id }, status: 'active', resumeOp: { $eq: resumeOp }, ...asThisWriteLeftIt(previous) },
-      { $set: { status: previous.status } },
-    )));
+    const pauseAgain = async (rows: any[]) => {
+      const settled = await Promise.allSettled(rows.map(({ previous }: any) => AgentInstallation.updateOne(
+        { _id: { $eq: previous._id }, status: 'active', resumeOp: { $eq: resumeOp }, ...asThisWriteLeftIt(previous) },
+        { $set: { status: previous.status } },
+      )));
+      const failures = settled.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
+      failures.slice(1).forEach((result) => {
+        console.error('[agent-config] another put-back of a resumed row failed:', (result.reason as Error)?.message);
+      });
+      if (failures.length) throw failures[0].reason;
+    };
     const installerGone = {
       code: 'installer_gone',
       error: 'The person who added this agent to this pod has deleted their account or is deleting it, so it can\'t be resumed here.',
