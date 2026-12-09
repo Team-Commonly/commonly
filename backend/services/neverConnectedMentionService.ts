@@ -2,6 +2,7 @@ import {
   emitNotConnectedLine, emitOfflineLine, hasNotConnectedLineToday, hasOfflineLineSince,
 } from './systemActionLineService';
 import { classifyRuntime, deriveAgentState, type AgentReachState } from './agentStateService';
+import { IDENTITY_COLLATION, installationIdentityFilter } from './agentInstallationIdentity';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const User = require('../models/User');
@@ -27,15 +28,27 @@ type NeverConnectedAgent = {
  * listener. Its mention is still delivered and retried, so handing the ask to
  * another agent would answer it twice once the endpoint is back. The pod's
  * status line says the delivery failed (agent-states).
+ *
+ * The install is read in every shape it is stored in, as runtime auth and
+ * rowInPod read it: a default row from before instance ids were stored has
+ * none, and an older id can be mixed-case. Where a canonical and a legacy row
+ * are both active, the canonical one is read.
  */
 export async function agentReach({
   podId, agentName, instanceId, now = new Date(),
 }: {
   podId: string; agentName: string; instanceId: string; now?: Date;
 }): Promise<{ agent: NeverConnectedAgent; state: AgentReachState; mcpOnly?: true } | null> {
-  const install = await AgentInstallation.findOne({
-    podId, agentName, instanceId, status: 'active',
-  }).lean() as Record<string, unknown> | null;
+  const install = await AgentInstallation.findOne(
+    {
+      ...installationIdentityFilter(String(agentName).toLowerCase(), String(instanceId || 'default').toLowerCase()),
+      podId,
+      status: 'active',
+    },
+    null,
+    // A stored id sorts above a missing one, so the canonical row comes first.
+    { collation: IDENTITY_COLLATION, sort: { instanceId: -1, _id: 1 } },
+  ).lean() as Record<string, unknown> | null;
   if (!install) return null;
 
   const agent = await User.findOne({

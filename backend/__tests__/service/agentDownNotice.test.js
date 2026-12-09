@@ -29,7 +29,7 @@ const Pod = require('../../models/Pod');
 const {
   noteAgentDark, noteAgentSignedOut, sweepAgentDownRows, EMAIL_NOTICE,
 } = require('../../services/agentDownNoticeService');
-const { noteOfflineMention } = require('../../services/neverConnectedMentionService');
+const { agentReach, noteOfflineMention } = require('../../services/neverConnectedMentionService');
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = new Date('2026-12-08T15:00:00Z');
@@ -231,6 +231,56 @@ describe('the owner hears when their agent is down (F783)', () => {
       }
       expect(await rowsFor(owner._id)).toHaveLength(1);
     });
+
+    // F792: the line and the owner's row read the install in every stored shape.
+    it('is reached for a default install from before instance ids were stored', async () => {
+      const { owner, asker, pod } = await world();
+      await AgentInstallation.collection.updateOne({ agentName: 'ada-agent' }, { $unset: { instanceId: 1 } });
+      await noteOfflineMention({
+        podId: String(pod._id), agentName: 'ada-agent', instanceId: 'default', senderId: String(asker._id), messageId: 'm1',
+      });
+      expect(mockOfflineLine).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 50 && !(await rowsFor(owner._id)).length; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => { setTimeout(resolve, 20); });
+      }
+      expect(await rowsFor(owner._id)).toHaveLength(1);
+    });
+  });
+
+  // F792: every reader of an agent's reach (the room's lines, the stranded
+  // event sweep, the ask hand-off and these rows) reads one install row.
+  describe('agentReach reads the install in every stored shape', () => {
+    it('finds a default install with no instance id, and an instance id stored in another case', async () => {
+      const { bot, pod } = await world();
+      const reach = () => agentReach({ podId: pod._id, agentName: 'ada-agent', instanceId: 'default', now: NOW });
+      await AgentInstallation.collection.updateOne({ agentName: 'ada-agent' }, { $unset: { instanceId: 1 } });
+      expect(await reach()).toMatchObject({ state: 'gone-dark', agent: { _id: bot._id } });
+
+      await AgentInstallation.collection.updateOne({ agentName: 'ada-agent' }, { $set: { instanceId: 'ReviewSeat' } });
+      await User.updateOne({ _id: bot._id }, { $set: { 'botMetadata.instanceId': 'reviewseat' } });
+      expect(await agentReach({ podId: pod._id, agentName: 'ada-agent', instanceId: 'reviewseat', now: NOW }))
+        .toMatchObject({ state: 'gone-dark' });
+      // Another instance's row is not this one's.
+      expect(await reach()).toBeNull();
+    });
+
+    it('reads the canonical row where a legacy row is active beside it, and only an active row', async () => {
+      const { pod } = await world();
+      const canonical = await AgentInstallation.findOne({ agentName: 'ada-agent' }).lean();
+      const { _id, instanceId, ...legacy } = canonical;
+      await AgentInstallation.collection.insertOne({
+        ...legacy, config: { runtime: { runtimeType: 'native' } },
+      });
+      const reach = () => agentReach({ podId: pod._id, agentName: 'ada-agent', instanceId: 'default', now: NOW });
+      // The canonical row is the Bring your own one; the legacy one would read as native.
+      expect((await reach()).state).toBe('gone-dark');
+
+      await AgentInstallation.updateOne({ _id }, { $set: { status: 'uninstalled' } });
+      expect((await reach()).state).toBe('reachable');
+      await AgentInstallation.collection.updateMany({ agentName: 'ada-agent' }, { $set: { status: 'paused' } });
+      expect(await reach()).toBeNull();
+    });
   });
 
   describe('a turn failed on the login', () => {
@@ -355,6 +405,34 @@ describe('the owner hears when their agent is down (F783)', () => {
       await AgentInstallation.deleteMany({});
       expect((await sweepAgentDownRows({ now: NOW })).resolved).toBe(1);
       expect((await rowsFor(owner._id))[0]).toMatchObject({ status: 'resolved', resolvedBy: 'actioned' });
+    });
+
+    // F792: a canonical row uninstalled while the agent's legacy default row
+    // stays active. The agent is still in the pod, so the row waits for it to
+    // listen again, which it then reads off the legacy row.
+    it('closes a dark row when the agent listens again on its legacy row, its canonical one uninstalled', async () => {
+      const { owner, asker, bot, pod } = await world();
+      await noteAgentDark({ podId: pod._id, agent: bot, senderId: asker._id, now: NOW });
+      const canonical = await AgentInstallation.findOne({ agentName: 'ada-agent' }).lean();
+      const { _id, instanceId, ...legacy } = canonical;
+      await AgentInstallation.collection.insertOne(legacy);
+      await AgentInstallation.updateOne({ _id }, { $set: { status: 'uninstalled' } });
+      expect(await sweepAgentDownRows({ now: NOW })).toEqual({ checked: 1, resolved: 0, aged: 0 });
+
+      await User.updateOne({ _id: bot._id }, { $set: { 'agentRuntimeTokens.0.lastListenedAt': new Date() } });
+      expect(await sweepAgentDownRows()).toEqual({ checked: 1, resolved: 1, aged: 0 });
+      expect((await rowsFor(owner._id))[0]).toMatchObject({ status: 'resolved', resolvedBy: 'actioned' });
+    });
+
+    it.each(['paused', 'error', 'stale'])('leaves a dark row open while a legacy default install is %s', async (status) => {
+      const { owner, asker, bot, pod } = await world();
+      await noteAgentDark({ podId: pod._id, agent: bot, senderId: asker._id, now: NOW });
+      await AgentInstallation.collection.updateMany({}, { $unset: { instanceId: 1 }, $set: { status } });
+      await User.updateOne({ _id: bot._id }, { $set: { 'agentRuntimeTokens.0.lastListenedAt': new Date() } });
+      expect(await sweepAgentDownRows({ now: NOW })).toEqual({ checked: 1, resolved: 0, aged: 0 });
+      expect((await rowsFor(owner._id))[0].status).toBe('open');
+      await AgentInstallation.collection.updateMany({}, { $set: { status: 'uninstalled' } });
+      expect((await sweepAgentDownRows({ now: NOW })).resolved).toBe(1);
     });
 
     // Paused is still installed, and hasn't come back: only leaving the pod or
