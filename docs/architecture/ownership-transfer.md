@@ -452,7 +452,10 @@ about the owner rather than "you" (F788).
    after this step is taken back by its issuer: `issueRuntimeTokenForAgent`
    and `issueUserTokenForInstallation` read the caller's rule again once the
    key is stored (`stillAuthorized`) and refuse with `mint_authority_lost`,
-   taking back only the token that request stored. A rotation or scope
+   taking back only the token that request stored. A move to another
+   computer (F782) does the same with its new key and clears its placement,
+   and it also reads the rule after taking its hold and before it sets up the
+   new seat (`docs/agents/moving-an-agent.md`). A rotation or scope
    rewrite reads the rule once more before it writes anything (the daemon's
    rotation just before it revokes), and a scope rewrite names the token it
    read and puts the scopes back if the caller is refused once it has

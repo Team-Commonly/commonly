@@ -370,7 +370,12 @@ describe('agent runtime tokens', () => {
     // The rotation goes on with the User row as stored after its revoke.
     const reloaded = { _id: 'agent-user-1', agentRuntimeTokens: [], save: jest.fn().mockResolvedValue(true) };
     const readRow = User.findById.getMockImplementation();
-    User.findById.mockImplementation((id) => (id === 'agent-user-1' ? Promise.resolve(reloaded) : readRow(id)));
+    // Awaited directly by the revoke's reload, and read as a query by the
+    // mint's move check (F782).
+    const asQuery = (doc) => Object.assign(Promise.resolve(doc), {
+      select: () => ({ lean: () => Promise.resolve(doc) }),
+    });
+    User.findById.mockImplementation((id) => (id === 'agent-user-1' ? asQuery(reloaded) : readRow(id)));
     AgentInstallation.findOne.mockResolvedValue(installation);
     AgentIdentityService.getOrCreateAgentUser.mockResolvedValue(agentUser);
     AgentIdentityService.ensureAgentInPod.mockResolvedValue(true);

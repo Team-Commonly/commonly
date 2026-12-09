@@ -20,6 +20,7 @@ Moving to hosted (Commonly runs it) is the next step and isn't covered here.
 | 409 `target_revoked` | that computer can't pick the agent up: its daemon key was revoked or ran out, or its sign-in was revoked (the same test the failover move uses) |
 | 409 `in_process_agent_no_token` | Commonly runs this agent (hosted or native), so it has no computer to move from |
 | 409 `move_in_progress` | another move of this agent, or a daemon minting its key, holds it; or this move ran past its hold and another took over |
+| 409 `mint_authority_lost` | the agent changed hands (a handover was accepted) while the move ran; nothing is set up for the person who started it |
 
 ## The order, and why
 
@@ -38,6 +39,7 @@ The old copy is retired before the new one can claim anything. Otherwise the two
 - **Adopt.** The daemon's adopt write refuses while `agentMove.until` is in the future, and answers 409 `agent_moving`.
 - **Mint.** `issueRuntimeTokenForAgent` refuses with `AgentMovingTokenRefused` (409 `agent_moving`) unless the issuer carries this move's seq. It reads the move again after saving the key, and takes the key back if a move started or the seq changed meanwhile.
 - **A daemon's own rotate and mint.** `POST /api/agent-binding/runtime-token` revokes the agent's keys (with `rotate: true`) and mints one for its computer. It does both under the same hold a move takes, claimed with the computer's binding in the filter. A move can't land between the daemon's binding check and its revoke (the claim fails and the daemon gets 409 `agent_moving`), and a move asked for while the daemon mints answers `move_in_progress`. Without this, an old computer that passed its check just before a move could revoke the moved key and keep a live one of its own.
+- **A handover (F659).** Accepting a handover doesn't wait for the hold, and its revoke can run before a move's new key exists. So the move reads the owner again (`stillOwner`, the route's ownership rule) after its claim, before it sets up the new seat, and once the new key or placement is written. A handover that finished meanwhile ends the move with 409 `mint_authority_lost`: a key already stored is taken back (`issueRuntimeTokenForAgent`'s `stillAuthorized`), and a placement on the old owner's computer is cleared, unless something replaced it since. While the hold lasts, the new owner's first key waits (409 `agent_moving`), so the move's revoke can't end it. A move that stalls past its hold between its first check and its revoke can still end a key the new owner made meanwhile; that fails closed, and the new owner makes another.
 
 ## What the old copy sees
 
@@ -54,5 +56,6 @@ Anything local to the old computer: CLI sessions (the first turns on the new com
 ## Tests
 
 - `backend/__tests__/service/agent-move.test.js`: both targets, old-key refusals (including a post and a legacy key), the user token and sockets, held-event release, a wake after the move, memory kept, one line per active pod, every refusal, and the fences (adopt, mint, a raced mint taken back, a daemon mint racing a move both ways, a failed step ending the hold, a hold another move took over, a lapsed hold, a claim that lost the seq race).
+- `backend/__tests__/service/ownershipTransfer.test.js` ("a move the handover overtakes"): a handover that lands during a move to a new computer, one that lands while its key is stored, and one that lands after a placement on another computer; and a daemon rotation's hold making the new owner's first key wait.
 - `cli/__tests__/agent-moved.test.mjs`: both loops stop on the first moved answer, and other 401s keep three tries.
 - `frontend/src/v2/__tests__/V2AgentMoveSeat.test.tsx`: offers, the confirm copy, both targets' results, refusal words and zh-CN.

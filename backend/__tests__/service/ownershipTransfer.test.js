@@ -2847,6 +2847,12 @@ describe('handing an agent or a pod to another person (F659)', () => {
       agentUserId: seat.bot._id, kind: 'runtime', status: 'active', ownerUserId: owner._id,
     });
     const userTokenOf = async (seat) => (await User.findById(seat.bot._id).select('+apiTokenHash').lean()).apiTokenHash;
+    // A daemon mint holds the agent against every other key's mint until it
+    // ends (F782). A key that lands in the middle of a rotation is one made
+    // after that hold ran out, as for a rotation that stalls past it.
+    const holdRunsOut = (seat) => User.updateOne(
+      { _id: seat.bot._id }, { $set: { 'agentMove.until': new Date(Date.now() - 1000) } },
+    );
 
     test('keys the last owner makes from the browser while the pod rows change hands end with the handover', async () => {
       const { ana, ben, seat, podA } = await scene();
@@ -3237,6 +3243,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
           const { lean } = selected;
           selected.lean = async (...a) => {
             accepted = await post(ben, `/${offered.id}/accept`);
+            await holdRunsOut(seat);
             bens = await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'Ben', null, { ownerUserId: ben._id });
             return lean.apply(selected, a);
           };
@@ -3336,6 +3343,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
         if (fired || !filter?.['botMetadata.machineId']) return found;
         fired = true;
         accepted = await post(ben, `/${offered.id}/accept`);
+        await holdRunsOut(seat);
         bens = await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'Ben', await rowInA(), { ownerUserId: ben._id });
         return found;
       });
@@ -3353,6 +3361,135 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(stored).toEqual([hash(bens.token)]);
       expect(await copies()).toEqual([hash(bens.token)]);
       expect((await AgentCredential.findOne({ tokenHash: hash(anas.token) }).lean()).status).toBe('revoked');
+    });
+
+    test('while the last owner\'s rotation holds the agent, the new owner\'s first key waits for it, and the rotation still ends as hers', async () => {
+      const { ana, ben, seat } = await scene();
+      const tokens = require('../../routes/registry/tokens');
+      await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'Ana', null, { ownerUserId: ana._id });
+      const offered = await offerTo(ana, seat, ben);
+      const realFind = AgentInstallation.find.bind(AgentInstallation);
+      let fired = false;
+      let accepted;
+      let refused;
+      jest.spyOn(AgentInstallation, 'find').mockImplementation((...args) => {
+        const query = realFind(...args);
+        const { select } = query;
+        query.select = (fields, ...rest) => {
+          const selected = select.call(query, fields, ...rest);
+          if (fields !== 'runtimeTokens' || fired) return selected;
+          fired = true;
+          const { lean } = selected;
+          selected.lean = async (...a) => {
+            accepted = await post(ben, `/${offered.id}/accept`);
+            refused = await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'Ben', null, { ownerUserId: ben._id })
+              .then(() => null, (error) => error);
+            return lean.apply(selected, a);
+          };
+          return selected;
+        };
+        return query;
+      });
+      const res = await request(app).post('/api/agent-binding/runtime-token')
+        .set('Authorization', `Bearer ${seat.daemon}`).send({ agentName: 'claude', instanceId: 'default', rotate: true });
+      jest.restoreAllMocks();
+      expect(fired).toBe(true);
+      expect(accepted.status).toBe(200);
+      expect(refused?.code).toBe('agent_moving');
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('mint_authority_lost');
+      expect(await activeKeysOf(seat, ana)).toBe(0);
+      // The hold ended with the rotation: Ben's key is made now.
+      const bens = await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'Ben', null, { ownerUserId: ben._id });
+      expect(bens.token).toMatch(/^cm_agent_/);
+    });
+
+    describe('a move the handover overtakes (F782)', () => {
+      const AgentEventService = require('../../services/agentEventService').default
+        || require('../../services/agentEventService');
+      const move = (owner, body) => request(app).post('/api/agent-binding/move-agent').set(as(owner))
+        .send({ agentName: 'claude', instanceId: 'default', ...body });
+      const acceptDuringStep = (offered, ben) => {
+        const realRelease = AgentEventService.releaseHeldForMove.bind(AgentEventService);
+        const seen = {};
+        jest.spyOn(AgentEventService, 'releaseHeldForMove').mockImplementationOnce(async (...args) => {
+          seen.accepted = await post(ben, `/${offered.id}/accept`);
+          return realRelease(...args);
+        });
+        return seen;
+      };
+
+      test('a move to a new computer that a handover lands in mints nothing for the last owner', async () => {
+        const { ana, ben, seat } = await scene();
+        const offered = await offerTo(ana, seat, ben);
+        const seen = acceptDuringStep(offered, ben);
+        const res = await move(ana, { to: 'new' });
+        jest.restoreAllMocks();
+        expect(seen.accepted.status).toBe(200);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('mint_authority_lost');
+        expect(res.body.token).toBeUndefined();
+        expect(await activeKeysOf(seat, ana)).toBe(0);
+        expect((await User.findById(seat.bot._id).lean()).botMetadata.machineId).toBeNull();
+        // Its hold ended with it: the new owner's first key is made.
+        const tokens = require('../../routes/registry/tokens');
+        const bens = await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'Ben', null, { ownerUserId: ben._id });
+        expect(bens.token).toMatch(/^cm_agent_/);
+      });
+
+      test('a handover that lands while the move\'s new key is being stored takes that key back', async () => {
+        const { ana, ben, seat } = await scene();
+        const offered = await offerTo(ana, seat, ben);
+        const realCreate = AgentCredential.create.bind(AgentCredential);
+        let accepted;
+        let movedKey;
+        jest.spyOn(AgentCredential, 'create').mockImplementation(async (doc, ...rest) => {
+          if (doc?.label === 'Moved to a new computer' && !accepted) {
+            accepted = await post(ben, `/${offered.id}/accept`);
+            movedKey = doc.tokenHash;
+          }
+          return realCreate(doc, ...rest);
+        });
+        const res = await move(ana, { to: 'new' });
+        jest.restoreAllMocks();
+        expect(accepted.status).toBe(200);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('mint_authority_lost');
+        expect(res.body.token).toBeUndefined();
+        expect((await AgentCredential.findOne({ tokenHash: movedKey }).lean()).status).toBe('revoked');
+        expect(await activeKeysOf(seat, ana)).toBe(0);
+        expect((await User.findById(seat.bot._id).lean()).agentRuntimeTokens.map((row) => row.tokenHash)).not.toContain(movedKey);
+      });
+
+      test('a move to another of the last owner\'s computers that a handover lands in leaves no placement on it', async () => {
+        const { ana, ben, seat } = await scene();
+        const other = `mach-other-${seq += 1}`;
+        await Machine.create({ ownerUserId: ana._id, machineId: other, name: 'Mac two' });
+        await AgentCredential.create({
+          tokenHash: hash(`cm_daemon_${String(seq).padStart(4, '0')}${'e'.repeat(28)}`), kind: 'daemon',
+          ownerUserId: ana._id, machineId: other, scopes: ['machine:heartbeat', 'agents:adopt'],
+        });
+        const offered = await offerTo(ana, seat, ben);
+        // The handover lands right after the move asks the other computer to
+        // take the agent.
+        const realUpdateOne = User.updateOne.bind(User);
+        let accepted;
+        jest.spyOn(User, 'updateOne').mockImplementation(async (filter, update, ...rest) => {
+          const result = await realUpdateOne(filter, update, ...rest);
+          if (update?.$set?.['botMetadata.requestedMachineId'] === other && !accepted) {
+            accepted = await post(ben, `/${offered.id}/accept`);
+          }
+          return result;
+        });
+        const res = await move(ana, { to: 'machine', machineId: other });
+        jest.restoreAllMocks();
+        expect(accepted.status).toBe(200);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('mint_authority_lost');
+        const bot = await User.findById(seat.bot._id).lean();
+        expect(bot.botMetadata.requestedMachineId).toBeNull();
+        expect(bot.botMetadata.machineId).toBeNull();
+      });
     });
 
     test('a rotation\'s new key is added to the stored list, so a key stored after its revoke stays', async () => {
