@@ -212,6 +212,16 @@ describe('a hand-back keeps the work its agent was observed doing (F765)', () =>
        work_snapshot_generation, work_snapshot_giver, work_snapshot_revision FROM hand_backs WHERE id = $1`,
     [id],
   )).rows[0];
+  // The read deletes a snapshot it hides without waiting for the write. On real
+  // databases under a loaded CI runner that write can take well over 200 ms,
+  // so wait up to five seconds for it before asserting it landed.
+  const snapshotCleared = async (id) => {
+    for (let i = 0; i < 100 && (await columns(id)).work_snapshot; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => { setTimeout(resolve, 50); });
+    }
+    return (await columns(id)).work_snapshot;
+  };
   const shown = async (t, viewer = t.bob) => {
     const res = await request(app).get(`/api/pods/${t.pod._id}/hand-backs`).set(as(viewer));
     expect(res.status).toBe(200);
@@ -356,11 +366,7 @@ describe('a hand-back keeps the work its agent was observed doing (F765)', () =>
 
     await AgentInstallation.updateOne({ podId: t.pod._id }, { $set: { 'workSharing.mode': 'off' } });
     expect((await shown(t))[0]).not.toHaveProperty('workSnapshot');
-    for (let i = 0; i < 20 && (await columns(id)).work_snapshot; i += 1) {
-      // eslint-disable-next-line no-await-in-loop
-      await new Promise((resolve) => { setTimeout(resolve, 10); });
-    }
-    expect((await columns(id)).work_snapshot).toBeNull();
+    expect(await snapshotCleared(id)).toBeNull();
   });
 
   test('an agent in the pod reading with its own user token gets no snapshot', async () => {
@@ -505,12 +511,7 @@ describe('a hand-back keeps the work its agent was observed doing (F765)', () =>
     await report(t, tree());
     await AgentInstallation.updateOne({ podId: t.pod._id }, { $set: { status: 'uninstalled' } });
     expect((await shown(t))[0]).not.toHaveProperty('workSnapshot');
-    // The read deletes it without waiting; give that write a moment.
-    for (let i = 0; i < 20 && (await columns(id)).work_snapshot; i += 1) {
-      // eslint-disable-next-line no-await-in-loop
-      await new Promise((resolve) => { setTimeout(resolve, 10); });
-    }
-    expect((await columns(id)).work_snapshot).toBeNull();
+    expect(await snapshotCleared(id)).toBeNull();
     await AgentInstallation.updateOne({ podId: t.pod._id }, { $set: { status: 'active' } });
     expect((await shown(t))[0]).not.toHaveProperty('workSnapshot');
   });
