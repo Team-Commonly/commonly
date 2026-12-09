@@ -90,6 +90,62 @@ describe('reactivating an installation', () => {
     expect(await stored()).toMatchObject({ status: 'uninstalled', installedBy: original });
   });
 
+  describe('an undo of a write that dropped a resume\'s stamp (F659)', () => {
+    // A resume has stamped the row; then a write sets it active, native, and unstamped.
+    const stampedThenActivated = async () => {
+      await AgentInstallation.collection.insertOne({
+        ...key, podId, installedBy: original, status: 'active', version: '1.0.0',
+        config: { runtime: { runtimeType: 'webhook' } }, resumeOp: 'resume-1',
+      });
+      const previous = await AgentInstallation.findOne({ ...key, podId }).lean();
+      expect(previous.resumeOp).toBe('resume-1');
+      await AgentInstallation.updateOne({ ...key, podId }, {
+        $set: { status: 'active', 'config.runtime': { runtimeType: 'native' } }, $unset: { resumeOp: 1 },
+      });
+      return { previous, asLeft: await AgentInstallation.findOne({ ...key, podId }).lean() };
+    };
+
+    it('puts the stamp back, so the resume\'s put-back can still find the row', async () => {
+      const { previous } = await stampedThenActivated();
+      await takeBackInstallation({ ...key, podId }, previous);
+      expect(await stored()).toMatchObject({
+        status: 'active', resumeOp: 'resume-1', config: { runtime: { runtimeType: 'webhook' } },
+      });
+    });
+
+    it('keeps a stamp a later resume left since', async () => {
+      const { previous } = await stampedThenActivated();
+      await AgentInstallation.updateOne({ ...key, podId }, { $set: { resumeOp: 'resume-2' } });
+      await takeBackInstallation({ ...key, podId }, previous);
+      expect(await stored()).toMatchObject({ resumeOp: 'resume-2', config: { runtime: { runtimeType: 'webhook' } } });
+    });
+
+    it('puts the stamp back when the undo keeps later edits too', async () => {
+      const { previous, asLeft } = await stampedThenActivated();
+      await takeBackInstallation({ ...key, podId }, previous, {}, asLeft);
+      expect(await stored()).toMatchObject({ resumeOp: 'resume-1', config: { runtime: { runtimeType: 'webhook' } } });
+    });
+
+    it('keeps a later resume\'s stamp when the undo keeps later edits too', async () => {
+      const { previous, asLeft } = await stampedThenActivated();
+      await AgentInstallation.updateOne({ ...key, podId }, { $set: { resumeOp: 'resume-2' } });
+      await takeBackInstallation({ ...key, podId }, previous, {}, asLeft);
+      expect((await stored()).resumeOp).toBe('resume-2');
+    });
+
+    it('leaves an unstamped row unstamped', async () => {
+      await AgentInstallation.collection.insertOne({
+        ...key, podId, installedBy: original, status: 'paused', version: '1.0.0', config: {},
+      });
+      const previous = await AgentInstallation.findOne({ ...key, podId }).lean();
+      await AgentInstallation.updateOne({ ...key, podId }, { $set: { status: 'active' } });
+      await takeBackInstallation({ ...key, podId }, previous);
+      const row = await stored();
+      expect(row.status).toBe('paused');
+      expect(row).not.toHaveProperty('resumeOp');
+    });
+  });
+
   describe('an undo that keeps the edits another write made since (F659)', () => {
     const webhook = { runtimeType: 'webhook', webhookUrl: 'https://ana.example.com/hook', webhookSecret: 'whsec-ana' };
     // The row before a save moved it to native, and as that save left it.

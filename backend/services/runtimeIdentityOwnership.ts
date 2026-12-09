@@ -233,8 +233,13 @@ export const identityIsDormant = async (agentName: string, instanceId: string): 
   return Boolean(await statusRow('uninstalled')) && !(await statusRow('active'));
 };
 
+// resumeOp too (F659): a write that sets a row active drops an unfinished
+// resume's stamp. If that write is taken back and the resume then fails, the
+// resume's put-back matches the row only by its stamp, so the stamp has to be
+// there for the row to be paused again.
 const RESTORED_FIELDS = [
   'status', 'staleSince', 'version', 'displayName', 'scopes', 'config', 'githubIssueWrite', 'installedBy',
+  'resumeOp',
 ];
 
 /** A stored value as plain JSON with sorted keys, so two reads of one value compare equal. */
@@ -302,7 +307,16 @@ export const takeBackInstallation = async (
     return { $set, ...(Object.keys($unset).length ? { $unset } : {}) };
   };
   if (!asLeft) {
-    await AgentInstallation.updateOne(row, writeBack(Object.fromEntries(RESTORED_FIELDS.map((field) => [field, previous[field]]))));
+    const restored = Object.fromEntries(RESTORED_FIELDS.map((field) => [field, previous[field]]));
+    // The stamp goes back only while the row carries none, as the write left
+    // it: a stamp there now is a later resume's, and that resume's put-back
+    // needs it. Without a stamp to restore, the field is left as it is.
+    const { resumeOp: stamp, ...rest } = restored;
+    if (stamp !== undefined && stamp !== null) {
+      const written = await AgentInstallation.updateOne({ ...row, resumeOp: { $in: [null] } }, writeBack(restored));
+      if (written.matchedCount) return;
+    }
+    await AgentInstallation.updateOne(row, writeBack(rest));
     return;
   }
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require

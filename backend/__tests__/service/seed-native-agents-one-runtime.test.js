@@ -137,6 +137,57 @@ describe('seedNativeAgents and the one-runtime check', () => {
     expect((await AgentInstallation.findById(stamped._id).lean()).status).toBe('active');
   });
 
+  it('a write it takes back gets a resume\'s stamp back, so the resume\'s put-back pauses it (F659)', async () => {
+    // A resume has set this row active and stamped it, and hasn't finished.
+    const stamped = await AgentInstallation.create({
+      agentName: CONFLICT,
+      podId: demoPodId,
+      instanceId: 'default',
+      version: '1.0.0',
+      status: 'active',
+      installedBy: creator._id,
+      config: { runtime: { runtimeType: 'webhook' } },
+      resumeOp: 'resume-1',
+    });
+    expect((await AgentInstallation.findById(stamped._id).lean()).resumeOp).toBe('resume-1');
+    // The seed's token lookup works before its write and fails after it.
+    const username = AgentIdentityService.buildAgentUsername(
+      AgentIdentityService.resolveAgentType(CONFLICT), 'default',
+    );
+    const realExists = User.exists.bind(User);
+    let lookups = 0;
+    jest.spyOn(User, 'exists').mockImplementation((filter, ...rest) => {
+      if (filter?.username === username && filter.$or) {
+        lookups += 1;
+        if (lookups > 1) return Promise.reject(new Error('lookup failed'));
+      }
+      return realExists(filter, ...rest);
+    });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    await seedNativeAgents();
+
+    expect(lookups).toBe(2);
+    const takenBack = await AgentInstallation.findById(stamped._id).lean();
+    expect(takenBack.config.runtime.runtimeType).toBe('webhook');
+    expect(takenBack.resumeOp).toBe('resume-1');
+    // The resume's installer lookup fails too, and its put-back matches the row
+    // by its own stamp, as the route's does.
+    const putBack = await AgentInstallation.updateOne(
+      {
+        _id: stamped._id,
+        status: 'active',
+        resumeOp: { $eq: 'resume-1' },
+        installedBy: { $eq: creator._id },
+        ownershipFence: { $in: [null] },
+        installGeneration: { $in: [null, 0] },
+      },
+      { $set: { status: 'paused' } },
+    );
+    expect(putBack.modifiedCount).toBe(1);
+    expect((await AgentInstallation.findById(stamped._id).lean()).status).toBe('paused');
+  });
+
   it('seeds every first-party app when no identity holds a token', async () => {
     await seedNativeAgents();
 

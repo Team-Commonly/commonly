@@ -336,6 +336,11 @@ const finishWorkspaceOnboarding = async (pod: any, userId: any, locale: string =
             scopes: ['context:read', 'messages:write', 'memory:read', 'memory:write'],
             config: buildInstallationConfig(scoutApp),
           },
+          // F659: the 201 goes out before this write, so the person can install
+          // the guide here under this instance id and resume it first. A row
+          // this sets active drops that resume's stamp, so its put-back, if it
+          // fails later, can't pause the row again.
+          $unset: { resumeOp: 1 },
           $setOnInsert: {
             agentName: scoutApp.agentName,
             podId: pod._id,

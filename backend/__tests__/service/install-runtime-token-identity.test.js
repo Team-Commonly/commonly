@@ -652,6 +652,7 @@ describe('installing an in-process runtime on an identity that holds a token', (
       const stamped = await inProcessRow(persona.agentName, {
         podId: privatePod._id, instanceId, status: 'paused', resumeOp: 'resume-1',
       });
+      expect((await AgentInstallation.findById(stamped._id).lean()).resumeOp).toBe('resume-1');
 
       await expect(hire()).resolves.toMatchObject({ instanceId });
 
