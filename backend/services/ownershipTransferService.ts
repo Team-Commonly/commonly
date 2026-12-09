@@ -162,9 +162,12 @@ const profileIdsOf = (agentName: string, instanceId: string): string[] => {
  * marks the profile itself. That makes it correct whenever it runs:
  * install calls it right after its upsert, and every clear calls it
  * again, so a lock an install left (it stopped before settling) doesn't
- * last past the next handover or retirement. With no agent account no
- * handover can be under way. A failed read leaves the lock: the profile
- * is refused rather than written.
+ * last past the next handover or retirement. Without an id (an install
+ * whose identity setup failed), the agent is found by its username, as a
+ * handover finds it. If it has no account at all, no handover can be under
+ * way: one starts only on an agent with an account, and marks it, then
+ * every profile it has, this one included. A failed read leaves the lock:
+ * the profile is refused rather than written.
  */
 export const settleNewAgentProfiles = async (
   botId: unknown,
@@ -178,15 +181,20 @@ export const settleNewAgentProfiles = async (
     agentId: { $in: profileIdsOf(agentName, instanceId) }, handoverBirthLock: true, ...(podId ? { podId } : {}),
   }).select('_id').lean() as Array<{ _id: unknown }>;
   if (!locked.length) return;
-  let marked = 0;
-  let cleared = 0;
-  if (botId) {
-    const agent = await User.findById(botId).select('+handoverMarkedThrough +handoverClearedThrough')
-      .lean() as { handoverMarkedThrough?: number; handoverClearedThrough?: number } | null;
-    if (!agent) return;
-    marked = agent.handoverMarkedThrough || 0;
-    cleared = agent.handoverClearedThrough || 0;
-  }
+  // An install whose identity setup failed passes no id. The agent is then
+  // found the way a handover finds it (loadAgent), by its username: settling
+  // on zero marks would unlock a profile made during a handover.
+  const fields = '+handoverMarkedThrough +handoverClearedThrough';
+  const agent = (botId
+    ? await User.findById(botId).select(fields).lean()
+    : await User.findOne({
+      username: AgentIdentityService.buildAgentUsername(AgentIdentityService.resolveAgentType(agentName), instanceId),
+      isBot: true,
+    }).select(fields).lean()) as { handoverMarkedThrough?: number; handoverClearedThrough?: number } | null;
+  // A given id with no row leaves the lock.
+  if (botId && !agent) return;
+  const marked = agent?.handoverMarkedThrough || 0;
+  const cleared = agent?.handoverClearedThrough || 0;
   await AgentProfile.updateMany(
     { _id: { $in: locked.map(({ _id }) => _id) }, handoverBirthLock: true },
     [{

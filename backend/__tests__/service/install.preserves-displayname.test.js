@@ -165,6 +165,34 @@ describe('Install endpoint preserves curated displayName (cycle-of-Aria regressi
     );
   });
 
+  it('settles on the agent\'s marks when its identity setup fails, finding the agent by name', async () => {
+    // An install whose identity setup fails logs it and goes on, so it has no
+    // agent id to settle with. Zero marks would unlock a profile made during
+    // a handover; the agent's own row is found by its username instead.
+    await User.updateOne({ username: 'codex-aria' }, { $set: { handoverMarkedThrough: 7, handoverClearedThrough: 6 } });
+    // eslint-disable-next-line global-require
+    const AgentIdentityService = require('../../services/agentIdentityService');
+    const failing = jest.spyOn(AgentIdentityService, 'getOrCreateAgentUser')
+      .mockRejectedValueOnce(new Error('identity store down'));
+    try {
+      const res = await request(app)
+        .post('/api/registry/install')
+        .set('Authorization', `Bearer ${installerToken}`)
+        .send({
+          agentName: 'codex', instanceId: 'aria', podId: pod._id.toString(), version: '1.0.0',
+          scopes: ['context:read', 'summaries:read', 'messages:write'],
+        });
+      expect(res.status).toBe(200);
+      expect(failing).toHaveBeenCalled();
+      const profile = await AgentProfile.findOne({ podId: pod._id, agentName: 'codex', instanceId: 'aria' }).lean();
+      expect(profile.handoverBirthLock).toBeUndefined();
+      expect([profile.handoverMarkedThrough, profile.handoverClearedThrough]).toEqual([7, 6]);
+    } finally {
+      failing.mockRestore();
+      await User.updateOne({ username: 'codex-aria' }, { $unset: { handoverMarkedThrough: 1, handoverClearedThrough: 1 } });
+    }
+  });
+
   it('does not promote a legacy runtime-shaped User displayName into either higher-precedence label', async () => {
     await User.create({
       username: 'codex-nova',
