@@ -254,8 +254,9 @@ describe('moving an agent to another seat (F782)', () => {
     const held = await AgentEvent.create({
       agentName: NAME, instanceId: 'default', podId: room._id, type: 'chat.mention', status: 'delivered',
       deliveredAt: new Date(), deliveryNonce: 'old-seat-nonce', attempts: 1, payload: {},
-      // Handed back once before and claimed again: the move must clear the
-      // stamp, not merely find it already empty.
+      // Handed back once before and claimed again: the move stamps it afresh
+      // as a hand-back, so the notice pass reads it whatever the new seat's
+      // listen history (the old key's went with it).
       releasedAt: new Date(Date.now() - 60_000),
     });
     const inProcess = await AgentEvent.create({
@@ -278,7 +279,8 @@ describe('moving an agent to another seat (F782)', () => {
     // the mention-time notices, so the person is still told if no seat claims
     // it again.
     expect(back).toEqual(expect.objectContaining({ status: 'pending', deliveryNonce: null, deliveredAt: null, attempts: 1 }));
-    expect(back.releasedAt).toBeNull();
+    expect(back.releasedAt).toBeInstanceOf(Date);
+    expect(back.releasedAt.getTime()).toBeGreaterThan(Date.now() - 30_000);
     expect((await AgentEvent.findById(inProcess._id).lean()).status).toBe('delivered');
     // At the requeue cap it stays for the sweep to retire, as the requeue leaves it.
     expect((await AgentEvent.findById(atCap._id).lean()).status).toBe('delivered');
@@ -1312,6 +1314,32 @@ describe('moving an agent to another seat (F782)', () => {
       expect(await AgentCredential.countDocuments({ agentUserId: bot._id, kind: 'runtime', status: 'active' })).toBe(0);
       expect((await User.findById(bot._id).lean()).agentRuntimeTokens).toHaveLength(0);
       expect(await redeemConnectCode(made.code)).toEqual(expect.objectContaining({ outcome: 'unknown' }));
+    });
+
+    // A newer code is already there (a page mint that stored its code after
+    // this move claimed the agent): the move answers 409 and sets nothing up,
+    // so the key it minted for the code is ended before it answers.
+    it('a move to a new computer whose code is superseded ends the key it minted', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Superseded code pod');
+      await boundAgent(owner, a, [room]);
+      // eslint-disable-next-line global-require
+      const codeService = require('../../services/agentConnectCodeService');
+      let mintedKey = null;
+      jest.spyOn(codeService, 'mintConnectCode').mockImplementation(async ({ rawToken }) => {
+        mintedKey = rawToken;
+        throw Object.assign(new Error('A newer code is there'), { code: 'connect_code_superseded' });
+      });
+
+      await expect(agentMoveService.moveAgentSeat({
+        ownerUserId: String(owner._id), agentName: NAME, instanceId: 'default', to: 'new',
+      })).rejects.toMatchObject({ status: 409, code: 'move_in_progress' });
+
+      expect(mintedKey).toMatch(/^cm_agent_/);
+      expect((await agentCall(mintedKey)).status).toBe(401);
+      expect(await AgentCredential.findOne({ tokenHash: hash(mintedKey) }).lean())
+        .toEqual(expect.objectContaining({ status: 'revoked' }));
     });
 
     // The move hands back only the claim it read: a delivery the next seat

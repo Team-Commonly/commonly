@@ -43,6 +43,13 @@ jest.mock('../../../routes/registry/helpers', () => ({
   normalizeSkillEnvEntries: jest.fn(),
   userHasPodAccess: jest.fn(),
 }));
+// The rest of a provision that got its key: nothing to set up, nothing to start.
+jest.mock('../../../services/dmService', () => ({ getOrCreateAdminDMPod: jest.fn().mockResolvedValue(null) }));
+jest.mock('../../../services/agentProvisionerService', () => ({
+  provisionAgentRuntime: jest.fn().mockResolvedValue({ accountId: null, configPath: null, restartRequired: false }),
+  startAgentRuntime: jest.fn().mockResolvedValue({ started: false }),
+  restartAgentRuntime: jest.fn(),
+}));
 jest.mock('../../../routes/registry/tokens', () => ({
   ...jest.requireActual('../../../routes/registry/tokens'),
   issueRuntimeTokenForAgent: jest.fn(),
@@ -100,11 +107,24 @@ describe('a provision while the agent is being moved (F782)', () => {
 
   it('a forced provision with no move under way still replaces the key', async () => {
     readRuntimeTokens.mockResolvedValue({ hashes: ['old-key'], ledgerIds: [] });
-    revokeRuntimeTokensRead.mockResolvedValue({ agentUser: { _id: mockBotId }, installation: null });
+    // The revoke hands back the rows loaded again, as the real one does.
+    revokeRuntimeTokensRead.mockResolvedValue({
+      agentUser: { _id: mockBotId },
+      installation: {
+        status: 'active', config: { runtime: {} }, runtimeTokens: [], save: jest.fn().mockResolvedValue(undefined),
+      },
+    });
     User.findById.mockReturnValue({
       select: () => ({ lean: async () => ({ _id: mockBotId, agentMove: { seq: 2, until: null } }) }),
     });
-    await request(app).post(`/api/registry/pods/${POD_ID}/agents/mover/provision`).send({ force: true });
+    // The hold is over, so the mint goes through: not the shared refusal above.
+    issueRuntimeTokenForAgent.mockResolvedValueOnce({
+      token: 'cm_agent_new', label: 'x', existing: false, createdAt: new Date(),
+    });
+    const res = await request(app).post(`/api/registry/pods/${POD_ID}/agents/mover/provision`).send({ force: true });
     expect(revokeRuntimeTokensRead).toHaveBeenCalledTimes(1);
+    expect(issueRuntimeTokenForAgent).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe(200);
+    expect(res.body.runtimeToken).toBe('cm_agent_new');
   });
 });

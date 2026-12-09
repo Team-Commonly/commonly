@@ -37,10 +37,12 @@ interface Props {
 const NEW_COMPUTER = 'new';
 // The CLI's adapter for each one the runtime may name. A new computer's line
 // starts the agent on it, so a runtime naming none of these offers only the
-// owner's own computers. dsh isn't here: its first run on a computer needs the
-// provider settings only `attach --env` gives it, so the line couldn't start it.
+// owner's own computers. dsh and opencode aren't here: each one's first run on
+// a computer needs the provider settings only `attach --env` gives it (a clean
+// OpenCode seat starts public and refuses every turn without a provider), so
+// the line couldn't start it.
 const CLI_ADAPTER: Record<string, string> = {
-  claude: 'claude', 'claude-code': 'claude', codex: 'codex', opencode: 'opencode', hermes: 'hermes',
+  claude: 'claude', 'claude-code': 'claude', codex: 'codex', hermes: 'hermes',
 };
 
 /**

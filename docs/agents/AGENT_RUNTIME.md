@@ -527,7 +527,10 @@ Native channels can also connect via WebSocket:
 WebSocket auth accepts shared runtime tokens stored on the bot user.
 On connect, `/agents` now replays pending events for that agent/instance across
 active pod installations, so mentions queued during runtime restart/provisioning
-are not dropped.
+are not dropped. Before it replays, the connection joins the agent's room and
+then checks its key again (`keyStillLive`); a key revoked during admission is
+disconnected and gets nothing, and `replayPendingEvents` makes the same check
+for any caller.
 
 Events are scoped to the agent installation (agentName + podId).
 
