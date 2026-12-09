@@ -113,6 +113,17 @@ describe('the pasted connect command with --key-file and a signed-out Claude Cod
     const claude = join(root, 'bin', 'claude');
     writeFileSync(claude, '#!/bin/sh\ncase "$1" in\n  --version) echo "2.1.0 (Claude Code)"; exit 0 ;;\n  auth) exit 1 ;;\nesac\nexit 0\n');
     chmodSync(claude, 0o755);
+    // On Linux a confined Claude seat checks for bubblewrap before it waits,
+    // and a CI runner may have none, which stops the run before the key file
+    // is read. No turn starts here (the stub hands out no events), so nothing
+    // runs inside a sandbox: a stand-in that passes the two host checks
+    // (`bwrap --version` and an empty namespace) lets both cases reach the
+    // key file. macOS keeps its real Seatbelt check.
+    if (process.platform === 'linux') {
+      const bwrap = join(root, 'bin', 'bwrap');
+      writeFileSync(bwrap, '#!/bin/sh\nexit 0\n');
+      chmodSync(bwrap, 0o755);
+    }
     stub = await stubInstance();
     env = {
       HOME: join(root, 'home'),
