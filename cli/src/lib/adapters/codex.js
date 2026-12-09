@@ -2733,7 +2733,7 @@ const codexAdapter = {
         // since that route ignores a fetched catalog.
         const onSignIn = !route && await codexAuthKind(operatorCodexHome(ctx), routeEnv) !== 'apikey';
         const catalog = onSignIn
-          ? await readSeatModelCatalog(await seatCatalogHome(ctx), { version: codexVersion })
+          ? await readSeatModelCatalog(await seatCatalogHome(ctx), { version: codexVersion, model: seatModel })
           : null;
         await (ctx._checkOfferedTools || checkOfferedTools)({
           version: codexVersion,

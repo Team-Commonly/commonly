@@ -380,14 +380,28 @@ describe('readSeatModelCatalog', () => {
     await expect(readSeatModelCatalog(home)).resolves.toBeNull();
   });
 
-  // Codex adds a list that lists no model to its own catalog, and the dry
-  // turn's override refuses an empty one before Codex sends anything.
+  // Codex merges a list that lists no model into its own catalog, each entry
+  // replacing its own of the same name; the dry turn's override refuses an
+  // empty one before Codex sends anything.
   test.each([
-    ['an empty list', []],
-    ['a list with no listed model', [hidden]],
-  ])('%s is no catalog', async (_label, models) => {
+    ['an empty list', [], 'gpt-5.5'],
+    ['a list with no listed model and none for the seat\'s', [hidden], 'gpt-5.5'],
+    ['a list with no listed model, for a seat that names none', [hidden], null],
+  ])('%s is no catalog', async (_label, models, model) => {
     await cache({ models });
-    await expect(readSeatModelCatalog(home, { version: '0.162.1' })).resolves.toBeNull();
+    await expect(readSeatModelCatalog(home, { version: '0.162.1', model })).resolves.toBeNull();
+  });
+
+  test('a list with no listed model is read when it has the seat\'s model: that entry replaces Codex\'s own', async () => {
+    const seatEntry = { slug: 'gpt-5.5', visibility: 'hide', tool_mode: 'code_mode_only' };
+    await cache({ models: [hidden, seatEntry] });
+    await expect(readSeatModelCatalog(home, { version: '0.162.1', model: 'gpt-5.5' }))
+      .resolves.toEqual([hidden, seatEntry]);
+  });
+
+  test('a list that lists a model is read whatever the seat\'s model: it replaces Codex\'s own catalog', async () => {
+    await cache({ models: [listed] });
+    await expect(readSeatModelCatalog(home, { version: '0.162.1', model: 'gpt-5.5' })).resolves.toEqual([listed]);
   });
 
   // Codex skips a cache another version wrote, and fetches again.

@@ -3055,6 +3055,23 @@ describe('codex adapter — the check of the tools a public seat is offered', ()
       }));
     });
 
+    test('a hidden entry for the seat\'s own model is read: it replaces Codex\'s own', async () => {
+      await signIn();
+      await mkdir(join(root, 'public'), { recursive: true });
+      const own = [{ slug: 'gpt-5.5', visibility: 'hide', tool_mode: 'code_mode_only' }];
+      const other = [{ slug: 'gpt-6.1-sol', visibility: 'hide', tool_mode: 'code_mode_only' }];
+      const check = jest.fn(async () => {});
+      for (const entries of [own, other]) {
+        // eslint-disable-next-line no-await-in-loop
+        await writeFile(join(root, 'public', 'models_cache.json'), JSON.stringify({ client_version: '0.162.1', models: entries }), 'utf8');
+        const { impl } = makeSpawnImpl({ outputContents: 'ok' });
+        // eslint-disable-next-line no-await-in-loop
+        await seat(check, { impl });
+      }
+      expect(check.mock.calls[0][0].catalog).toEqual(own);
+      expect(check.mock.calls[1][0].catalog).toBeNull();
+    });
+
     test('a catalog another Codex version cached is not the one this seat runs on', async () => {
       await signIn();
       await mkdir(join(root, 'public'), { recursive: true });

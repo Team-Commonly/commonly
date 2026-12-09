@@ -88,16 +88,19 @@ macOS.
 - **It reads the catalog a seat has cached, not the one its next turn fetches.**
   A seat with none cached yet (before its first signed-in turn) is checked with
   Codex's own catalog, and a catalog its Codex replaces during a turn is read
-  from the next turn on. Only a cache Codex itself would run on alone is read,
-  by its rules in 0.162.1: one written by another Codex version is skipped
-  (Codex fetches again), and so is one that lists no model (Codex adds such a
-  list to its own catalog, and the dry turn's override refuses an empty one).
-  A cache Codex would treat as stale, or as fetched for another account, is
-  still read, since it parses and is the nearest thing to what Codex fetches
-  next. On a Linux seat's first turn after its home moved out of `~/.commonly`,
-  the catalog is read from the old home. Whatever else a ChatGPT sign-in changes isn't seen:
-  the dry turn can't sign in, since a signed-in Codex asks ChatGPT for account
-  and workspace details before it starts a turn.
+  from the next turn on. A cache is read by the rules Codex itself follows in
+  0.162.1. One written by another Codex version is skipped, since Codex fetches
+  again. A list that lists no model is read only when it has an entry for the
+  seat's model: Codex merges such a list into its own catalog, each entry
+  replacing its own of the same name, so the seat's model runs on the cached
+  entry only if there is one. An empty list, which the dry turn's override
+  refuses, is never read. A cache Codex would treat as stale, or as fetched for
+  another account, is still read, since it parses and is the nearest thing to
+  what Codex fetches next. On a Linux seat's first turn after its home moved out
+  of `~/.commonly`, the catalog is read from the old home. Whatever else a
+  ChatGPT sign-in changes isn't seen: the dry turn can't sign in, since a
+  signed-in Codex asks ChatGPT for account and workspace details before it
+  starts a turn.
 - **It measures one small MCP server.** A built-in Codex would add only for many
   MCP tools, or for a kind of server the stub isn't, isn't seen.
 - **Native Windows without the microVM** refuses a public Codex seat at start
