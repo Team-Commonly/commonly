@@ -158,7 +158,8 @@ served from.
 Behind a reverse proxy, leave `COMMONLY_BIND_ADDRESS` unset and set the two
 URLs to the proxy's addresses. The app's image policy allows uploaded images
 from `api.` plus the app's host name, or, when the app's name starts with
-`app.`, from `api.` plus the rest of it. So name the API one of those ways:
+`app.`, from `api.` plus the rest of it (and for `app-dev.`, from `api-dev.`
+plus the rest). So name the API one of those ways:
 the app at `https://app.example.com` with the API at `https://api.example.com`,
 or the app at `https://chat.example.com` with the API at
 `https://api.chat.example.com`. The policy reads the host name the browser

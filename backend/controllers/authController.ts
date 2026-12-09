@@ -88,8 +88,8 @@ const logRegistrationPolicyAtBoot = async (log: (line: string) => void = console
   log('[registration] Sign-ups need an invitation code: this instance already has an account. '
     + 'To let anyone who can reach it sign up, set REGISTRATION_INVITE_ONLY=false in .env. '
     + 'To invite someone, add a code to REGISTRATION_INVITE_CODES in .env and share it. '
-    + 'Apply either change with: docker compose --env-file .env -f docker-compose.local.yml up -d. '
-    + 'A value exported in the shell that runs it wins over .env, so unset an exported one first.');
+    + 'A value exported in the shell wins over .env, so unset an exported one first. '
+    + 'Apply either change with: docker compose --env-file .env -f docker-compose.local.yml up -d');
 };
 
 const getInvitationCodes = () => (process.env.REGISTRATION_INVITE_CODES || '')

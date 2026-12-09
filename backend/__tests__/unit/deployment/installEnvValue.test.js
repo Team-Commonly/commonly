@@ -46,6 +46,7 @@ describe('install.sh env_value reads what Compose uses', () => {
     ['REGISTRATION_INVITE_ONLY = false\n'],
     ['  REGISTRATION_INVITE_ONLY=false\n'],
     ['export REGISTRATION_INVITE_ONLY=false\n'],
+    ['REGISTRATION_INVITE_ONLY: false\n'],
   ])('%j reads as false', (envText) => {
     expect(read(envText, 'REGISTRATION_INVITE_ONLY')).toBe('false');
   });
@@ -53,6 +54,12 @@ describe('install.sh env_value reads what Compose uses', () => {
   test('an address with spaces around its = is read, so the report never claims 127.0.0.1 for an open port', () => {
     expect(read('COMMONLY_BIND_ADDRESS = 0.0.0.0\n', 'COMMONLY_BIND_ADDRESS')).toBe('0.0.0.0');
     expect(read('COMMONLY_BIND_ADDRESS=0.0.0.0\n', 'COMMONLY_BIND_ADDRESS')).toBe('0.0.0.0');
+    expect(read('COMMONLY_BIND_ADDRESS: 0.0.0.0\n', 'COMMONLY_BIND_ADDRESS')).toBe('0.0.0.0');
+  });
+
+  test('a URL keeps its own colons', () => {
+    expect(read('COMMONLY_API_URL=http://100.64.0.10:5000\n', 'COMMONLY_API_URL')).toBe('http://100.64.0.10:5000');
+    expect(read('COMMONLY_API_URL: http://100.64.0.10:5000\n', 'COMMONLY_API_URL')).toBe('http://100.64.0.10:5000');
   });
 
   test('a longer name that starts with the same letters is not read', () => {

@@ -99,7 +99,8 @@ describe('self-host: the first account signs up, then sign-ups need a code', () 
       expect(lines[0]).toContain('REGISTRATION_INVITE_ONLY=false');
       expect(lines[0]).toContain('REGISTRATION_INVITE_CODES');
       // How to apply it: Compose recreates the backend, and an exported value would win over .env.
-      expect(lines[0]).toContain('docker compose --env-file .env -f docker-compose.local.yml up -d.');
+      // The command ends the line, so copying it takes no stray full stop.
+      expect(lines[0]).toMatch(/: docker compose --env-file \.env -f docker-compose\.local\.yml up -d$/);
       expect(lines[0]).toContain('exported in the shell');
     });
 
