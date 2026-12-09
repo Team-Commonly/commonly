@@ -8,8 +8,11 @@ import {
   afterEach, beforeEach, describe, expect, jest, test,
 } from '@jest/globals';
 import { spawn } from 'child_process';
-import { stat } from 'fs/promises';
+import {
+  mkdtemp, readdir, rm, stat,
+} from 'fs/promises';
 import http from 'http';
+import { tmpdir } from 'os';
 import { join } from 'path';
 import {
   MEASURED_PUBLIC_CODEX_TOOLS,
@@ -22,6 +25,7 @@ import {
   readOfferedTools,
   unmeasuredTools,
 } from '../src/lib/adapters/codex-tool-probe.js';
+import { SPAWN_FAILURE_CLASS, classifySpawnFailure } from '../src/lib/spawn-retry.js';
 
 // The stub's own MCP tool, as Codex names it on each model.
 const STUB_TOOL_FLAT = 'mcp__commonly__commonly_tool_probe';
@@ -209,15 +213,79 @@ describe('readOfferedTools', () => {
     expect(error.message).toContain('Codex 0.170.0');
   });
 
-  test('a scratch folder that cannot be made leaves no stub listening', async () => {
+  // A failed setup is a check that couldn't run, so it is retried as runtime.
+  // A raw ENOENT would read as a missing binary and wait out the 15-minute
+  // circuit (CodeRabbit on #4543).
+  const expectRetriedSetupFailure = (error, cause) => {
+    expect(error.code).toBe(PUBLIC_CODEX_TOOLS_CODE);
+    expect(error.unmeasuredTools).toEqual([]);
+    expect(error.cause?.code).toBe(cause);
+    expect(classifySpawnFailure(error)).toBe(SPAWN_FAILURE_CLASS.RUNTIME);
+  };
+
+  test('a scratch folder that cannot be made leaves no stub listening, and is retried', async () => {
     const servers = () => process.getActiveResourcesInfo().filter((kind) => kind === 'TCPServerWrap').length;
     const before = servers();
     const runTurn = jest.fn();
-    await expect(readOfferedTools({
-      runTurn, version: '0.162.1', model: 'gpt-5.5', scratchParent: join(process.cwd(), 'no-such-folder-for-the-probe'),
-    })).rejects.toMatchObject({ code: 'ENOENT' });
+    const startModelStub = jest.fn();
+    const error = await readOfferedTools({
+      runTurn,
+      version: '0.162.1',
+      model: 'gpt-5.5',
+      scratchParent: join(process.cwd(), 'no-such-folder-for-the-probe'),
+      startModelStub,
+    }).catch((e) => e);
+    expectRetriedSetupFailure(error, 'ENOENT');
+    expect(error.message).toContain('its scratch folder could not be made: ENOENT');
+    // The scratch path stays out of the refusal.
+    expect(error.message).not.toContain('no-such-folder-for-the-probe');
+    expect(startModelStub).not.toHaveBeenCalled();
     expect(runTurn).not.toHaveBeenCalled();
     expect(servers()).toBe(before);
+  });
+
+  describe('a setup step that fails after the folder is made', () => {
+    let scratchParent;
+    beforeEach(async () => {
+      scratchParent = await mkdtemp(join(tmpdir(), 'probe-setup-'));
+    });
+    afterEach(async () => {
+      await rm(scratchParent, { recursive: true, force: true });
+    });
+
+    test('a stub that cannot listen is retried, and its folder is removed', async () => {
+      const runTurn = jest.fn();
+      const startModelStub = jest.fn(async () => {
+        throw Object.assign(new Error('listen EADDRINUSE: address already in use 127.0.0.1'), { code: 'EADDRINUSE' });
+      });
+      const error = await readOfferedTools({
+        runTurn, version: '0.162.1', model: 'gpt-5.5', scratchParent, startModelStub,
+      }).catch((e) => e);
+      expectRetriedSetupFailure(error, 'EADDRINUSE');
+      expect(error.message).toContain('the dry turn could not be set up: EADDRINUSE');
+      expect(runTurn).not.toHaveBeenCalled();
+      expect(await readdir(scratchParent)).toEqual([]);
+    });
+
+    test('a folder removed under the stub is retried, and the stub is closed', async () => {
+      const runTurn = jest.fn();
+      const close = jest.fn(async () => {});
+      // The stub starts, then the scratch folder goes, so its first mkdir fails.
+      const startModelStub = jest.fn(async () => {
+        await Promise.all((await readdir(scratchParent)).map((name) => rm(join(scratchParent, name), {
+          recursive: true, force: true,
+        })));
+        return { requests: [], url: 'http://127.0.0.1:9', close };
+      });
+      const error = await readOfferedTools({
+        runTurn, version: '0.162.1', model: 'gpt-5.5', scratchParent, startModelStub,
+      }).catch((e) => e);
+      expectRetriedSetupFailure(error, 'ENOENT');
+      expect(error.message).toContain('the dry turn could not be set up: ENOENT');
+      expect(error.message).not.toContain(scratchParent);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(runTurn).not.toHaveBeenCalled();
+    });
   });
 });
 

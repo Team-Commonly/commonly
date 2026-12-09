@@ -170,27 +170,44 @@ const probeFailure = (version, model, why) => {
   return error;
 };
 
+// A setup step that failed is a check that couldn't run, retried like any
+// other failed read. A raw ENOENT would be read as a missing binary and wait
+// behind the 15-minute circuit (CodeRabbit on #4543). Only the error's code is
+// named: its message holds the scratch path.
+const setupFailure = (version, model, step, error) => Object.assign(
+  probeFailure(version, model, `${step}: ${error?.code || 'an unknown error'}`),
+  { cause: error },
+);
+
 /**
  * Runs the dry turn and returns the built-in tool names Codex offered, top
  * level and nested. `runTurn({ env, root, timeoutMs, mcp })` is the adapter's
  * own public spawn: `env` routes the model to the stub, `root` is a scratch
  * folder holding `workspace`, and `mcp` is the stub MCP server to declare.
- * `scratchParent` is where that folder is made.
+ * `scratchParent` is where that folder is made, and `startModelStub` starts
+ * the model stub (tests replace it).
  */
 export const readOfferedTools = async ({
   runTurn, version, model, timeoutMs = PROBE_TIMEOUT_MS, path, node = process.execPath, scratchParent = tmpdir(),
+  startModelStub = startStub,
 }) => {
   // The folder first, so a failure making it leaves no stub listening.
-  const root = await mkdtemp(join(scratchParent, 'commonly-codex-tool-probe-'));
+  const root = await mkdtemp(join(scratchParent, 'commonly-codex-tool-probe-')).catch((error) => {
+    throw setupFailure(version, model, 'its scratch folder could not be made', error);
+  });
   let stub = null;
   try {
-    stub = await startStub();
-    await Promise.all(['workspace', 'home', 'operator'].map((dir) => mkdir(join(root, dir))));
-    await writeFile(
-      join(root, 'operator', 'auth.json'),
-      JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'commonly-tool-probe' }),
-    );
-    await writeFile(join(root, 'mcp.mjs'), PROBE_MCP_SERVER);
+    try {
+      stub = await startModelStub();
+      await Promise.all(['workspace', 'home', 'operator'].map((dir) => mkdir(join(root, dir))));
+      await writeFile(
+        join(root, 'operator', 'auth.json'),
+        JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'commonly-tool-probe' }),
+      );
+      await writeFile(join(root, 'mcp.mjs'), PROBE_MCP_SERVER);
+    } catch (error) {
+      throw setupFailure(version, model, 'the dry turn could not be set up', error);
+    }
     const mcp = [{ name: 'commonly', transport: 'stdio', command: [node, join(root, 'mcp.mjs')] }];
     const env = {
       PATH: path ?? process.env.PATH,

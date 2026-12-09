@@ -44,6 +44,10 @@ whoever runs it needs to update the Commonly CLI or install a Codex version it
 has been tested with. The event waits, like one refused for its Codex version.
 
 A check that couldn't read the tools gets no line of its own. It is retried.
+That includes a check that couldn't set itself up (its scratch folder, its
+model stub or its files): it fails as the same refusal, naming the step and the
+error's code but not the path, so a missing folder's `ENOENT` isn't read as a
+missing binary and held behind the 15-minute configuration wait.
 After three failures in a row, a pod where a person is waiting, or where the
 agent's greeting failed, gets the line that names no cause, at most once an
 hour. An agent's ask, or the kernel's own event, gets no line.
