@@ -1,0 +1,258 @@
+/**
+ * F782: the owner moves an agent to another seat: one of their other computers,
+ * or a new one. The agent keeps its identity (its bot User row), so its memory,
+ * pods and history are where they were; only where it runs changes.
+ *
+ * The old seat is retired before the new one can hold anything:
+ *   1. claim the move (`User.agentMove`, a seq fence with a deadline);
+ *   2. unbind the agent from its computer, so the old daemon drops it from its
+ *      work list and can no longer mint for it;
+ *   3. revoke every runtime key with reason `agent_moved`, so the old copy is
+ *      told it moved and stops (a key with no ledger row gets a revoked one),
+ *      clear the agent's user token, and close its agent sockets;
+ *   4. hand what the old seat held back to pending at once;
+ *   5. set the new seat: a placement request for the chosen computer, whose
+ *      daemon adopts it, or a fresh key (and a connect code) for a new one;
+ *   6. end the move, then post one line in each pod the agent is in.
+ * While the move holds the agent nothing else may adopt it or mint it a key
+ * (routes/agentBinding.ts adopt, routes/registry/tokens.ts mint). A daemon's
+ * rotate-and-mint takes the same hold (claimSeatHold), with its binding in the
+ * claim, so a move and a daemon mint never interleave. A move that
+ * fails part-way ends its hold, so the owner can run it again; every step is
+ * safe to repeat.
+ *
+ * One edge is accepted on purpose: the owner can still start the agent on the
+ * old computer again with a new key they issue themselves. A move retires the
+ * seat it found; it doesn't forbid a seat the owner chooses later.
+ */
+import { emitMovedLine } from './systemActionLineService';
+import AgentEventService from './agentEventService';
+import { AGENT_MOVED } from './runtimeRevokeReasons';
+import { machineHasLiveAuthorization } from './machineService';
+
+/* eslint-disable @typescript-eslint/no-require-imports, global-require */
+const User = require('../models/User');
+const Machine = require('../models/Machine');
+const AgentCredential = require('../models/AgentCredential');
+const { AgentInstallation } = require('../models/AgentRegistry');
+const AgentIdentityService = require('./agentIdentityService');
+const {
+  revokeRuntimeTokensForAgent,
+  revokeAgentUserToken,
+  runsInProcess,
+  issueRuntimeTokenForAgent,
+} = require('../routes/registry/tokens');
+/* eslint-enable @typescript-eslint/no-require-imports, global-require */
+
+/** How long a move may hold the agent before its hold lapses on its own. */
+export const MOVE_WINDOW_MS = 60_000;
+
+export type MoveTarget = 'machine' | 'new';
+
+export class AgentMoveRefused extends Error {
+  status: number;
+
+  code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = 'AgentMoveRefused';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export interface MoveResult {
+  moved: true;
+  to: MoveTarget;
+  machineId?: string;
+  /** A new computer: the agent's fresh key, for the page's key lines. */
+  token?: string;
+  connectCode?: string;
+  connectCodeExpiresAt?: Date;
+  /** Pods told about the move. */
+  podsTold: number;
+}
+
+// The same test the failover move uses (routes/agentBinding.ts /move): an
+// unexpired daemon key, and a computer whose sign-in still stands.
+const targetIsLive = async (ownerUserId: string, machineId: string): Promise<boolean> => Boolean(
+  await AgentCredential.exists({
+    kind: 'daemon', machineId, ownerUserId, status: 'active',
+    $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
+  }),
+) && machineHasLiveAuthorization(machineId, ownerUserId);
+
+/**
+ * Take the agent's seat hold: one compare-and-set on `User.agentMove`. The seq
+ * read with `agentUser` must still be the stored one, and no other hold may be
+ * live (one whose deadline passed has lapsed). `also` narrows the claim: a
+ * daemon mint adds its binding, so a move that already unbound the agent wins.
+ * Returns the held seq, or null when the claim lost.
+ */
+export const claimSeatHold = async (
+  agentUser: { _id: unknown; agentMove?: { seq?: number } | null },
+  to: MoveTarget | null,
+  also: Record<string, unknown> = {},
+): Promise<number | null> => {
+  const now = new Date();
+  const prevSeq = Number(agentUser.agentMove?.seq || 0);
+  const seq = prevSeq + 1;
+  const claim = await User.updateOne(
+    {
+      _id: agentUser._id,
+      ...also,
+      $or: prevSeq
+        ? [{ 'agentMove.seq': prevSeq, 'agentMove.until': { $not: { $gt: now } } }]
+        : [{ 'agentMove.seq': { $exists: false } }, { agentMove: null }],
+    },
+    { $set: { agentMove: { seq, until: new Date(now.getTime() + MOVE_WINDOW_MS), at: now, to } } },
+  );
+  return claim.modifiedCount === 1 ? seq : null;
+};
+
+/** End a hold, only if it is still `seq`'s: a lapsed hold another took stays. */
+export const endSeatHold = async (agentUserId: unknown, seq: number): Promise<void> => {
+  await User.updateOne({ _id: agentUserId, 'agentMove.seq': seq }, { $set: { 'agentMove.until': null } });
+};
+
+const lostHold = () => new AgentMoveRefused(409, 'move_in_progress', 'This agent is already being moved. Try again in a minute.');
+
+/** The new computer's connect code, when this instance issues them (F525). */
+const connectCodeFor = async (agentUserId: unknown, rawToken: string) => {
+  if (process.env.BYO_CONNECT_CODE !== '1') return null;
+  try {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { mintConnectCode } = require('./agentConnectCodeService');
+    return await mintConnectCode({ agentUserId, rawToken });
+  } catch (error) {
+    // The key itself still goes back; the page shows its key lines.
+    console.warn('[agent-move] connect code mint failed:', (error as { code?: string }).code || (error as Error).message);
+    return null;
+  }
+};
+
+const tellPods = async (agentUser: any, agentName: string, instanceId: string): Promise<number> => {
+  const rows = await AgentInstallation.find({ agentName, instanceId, status: 'active' })
+    .select('podId').lean() as Array<{ podId?: unknown }>;
+  const podIds = Array.from(new Set(rows.map((row) => String(row.podId || '')).filter(Boolean)));
+  const agentLabel = AgentIdentityService.resolveAgentDisplayLabel(agentUser, agentName);
+  let told = 0;
+  await Promise.all(podIds.map(async (podId) => {
+    try {
+      await emitMovedLine({
+        podId,
+        actorUserId: String(agentUser._id),
+        actorUsername: agentUser.username,
+        actorAvatarUrl: agentUser.profilePicture || null,
+        actorIsBot: true,
+        agentLabel,
+        agentKey: `${agentName}:${instanceId}`,
+      });
+      told += 1;
+    } catch (error) {
+      // The move is done; a pod that misses its line is told nothing worse.
+      console.warn('[agent-move] pod line failed:', (error as Error).message);
+    }
+  }));
+  return told;
+};
+
+/**
+ * Move `agentName:instanceId` to `to`. The caller has already checked that
+ * `ownerUserId` owns the agent. Throws AgentMoveRefused for a refusal that
+ * changes nothing.
+ */
+export const moveAgentSeat = async ({
+  ownerUserId, agentName, instanceId, to, machineId,
+}: {
+  ownerUserId: string;
+  agentName: string;
+  instanceId: string;
+  to: MoveTarget;
+  machineId?: string | null;
+}): Promise<MoveResult> => {
+  const identity = { isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId };
+  const agentUser = await User.findOne(identity).select('+agentMove');
+  if (!agentUser) throw new AgentMoveRefused(404, 'agent_not_found', 'Agent identity not found');
+  if (await runsInProcess(agentUser, null)) {
+    throw new AgentMoveRefused(409, 'in_process_agent_no_token', 'Commonly runs this agent, so it has no computer to move from.');
+  }
+
+  const target = to === 'machine' ? String(machineId || '').trim() : '';
+  if (to === 'machine') {
+    const machine = await Machine.findOne({ ownerUserId, machineId: target }).select('_id').lean();
+    if (!machine) throw new AgentMoveRefused(404, 'machine_not_found', 'That computer isn\'t one of yours.');
+    if (agentUser.botMetadata?.machineId === target || agentUser.botMetadata?.requestedMachineId === target) {
+      throw new AgentMoveRefused(409, 'same_target', 'The agent already runs on that computer.');
+    }
+    if (!await targetIsLive(ownerUserId, target)) {
+      throw new AgentMoveRefused(409, 'target_revoked', 'That computer is disconnected. Set it up again first.');
+    }
+  }
+
+  // 1. Claim. Anything else holding the agent is a move (or a daemon mint)
+  // under way.
+  const seq = await claimSeatHold(agentUser, to);
+  if (seq === null) throw lostHold();
+  const mine = { _id: agentUser._id, 'agentMove.seq': seq };
+
+  const result: MoveResult = { moved: true, to, podsTold: 0 };
+  try {
+    // 2. Unbind, before any key is revoked: an old daemon that still holds the
+    // binding could otherwise mint a replacement between the two.
+    const unbound = await User.updateOne(mine, { $set: { 'botMetadata.machineId': null, 'botMetadata.requestedMachineId': null } });
+    if (unbound.matchedCount !== 1) throw lostHold();
+
+    // 3. Revoke every runtime key, saying why.
+    const fresh = await User.findById(agentUser._id);
+    await revokeRuntimeTokensForAgent(
+      { agentUser: fresh, agentName, instanceId },
+      { reason: AGENT_MOVED.code, tombstoneOwner: ownerUserId },
+    );
+    await revokeAgentUserToken(agentUser._id);
+    try {
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const agentWebSocketService = require('./agentWebSocketService');
+      AgentIdentityService.identityNames(agentName)
+        .forEach((name: string) => agentWebSocketService.disconnectIdentity(name, instanceId));
+    } catch (error) {
+      // The keys are revoked; a socket that stays open fails its next auth.
+      console.warn('[agent-move] closing agent sockets failed:', (error as Error).message);
+    }
+
+    // 4. What the old seat held goes back to pending now, not after the sweep.
+    await AgentEventService.releaseHeldForMove(agentName, instanceId);
+
+    // 5. The new seat.
+    if (to === 'machine') {
+      const requested = await User.updateOne(mine, { $set: { 'botMetadata.requestedMachineId': target } });
+      if (requested.matchedCount !== 1) throw lostHold();
+      result.machineId = target;
+    } else {
+      const forNew = await User.findById(agentUser._id);
+      const minted = await issueRuntimeTokenForAgent(forNew, 'Moved to a new computer', null, {
+        ownerUserId, moveSeq: seq,
+      }).catch((error: { code?: string }) => {
+        // Another move took the agent after this one's hold lapsed.
+        if (error?.code === 'agent_moving') throw lostHold();
+        throw error;
+      });
+      if (!minted?.token) throw new Error('The new key was not minted');
+      result.token = minted.token;
+      const code = await connectCodeFor(agentUser._id, minted.token);
+      if (code) {
+        result.connectCode = code.code;
+        result.connectCodeExpiresAt = code.expiresAt;
+      }
+    }
+  } finally {
+    // 6. End the hold, success or not: a failed move can be run again at once,
+    // and every step above is safe to repeat. Only this move's own hold.
+    await endSeatHold(agentUser._id, seq)
+      .catch((error: Error) => console.warn('[agent-move] ending the hold failed; it lapses on its own:', error.message));
+  }
+
+  result.podsTold = await tellPods(agentUser, agentName, instanceId);
+  return result;
+};

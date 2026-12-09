@@ -21,6 +21,9 @@ import { daemonRevokedReasonsForMachines, machineHasLiveAuthorization } from '..
 import { createRateLimitRejectionLog, RateLimitedRequest } from '../utils/rateLimitLog';
 import { DUPLICATE_DAEMON_429_ERROR } from '../utils/daemonDuplicates';
 import { projectWorkSharing } from '../services/agentWorkState';
+import {
+  AgentMoveRefused, claimSeatHold, endSeatHold, moveAgentSeat,
+} from '../services/agentMoveService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const auth = require('../middleware/auth');
@@ -39,6 +42,10 @@ const {
 } = require('./registry/tokens');
 
 const router = express.Router();
+
+// F782: a move holds the agent while it retires the old seat (about a minute
+// at most). Said the same way by adopt and the mint.
+const AGENT_MOVING_MESSAGE = 'This agent is being moved to another computer. Try again in a minute.';
 
 // F631: a rejection names its client in the log, once per key per minute.
 const logBindingRejection = createRateLimitRejectionLog('binding');
@@ -175,12 +182,18 @@ router.post('/adopt', bindingRateLimit, daemonAuth('agents:adopt'), async (req: 
     }
     // The CAS: only an UNBOUND identity transitions. matchedCount 0 with an
     // existing identity means someone else holds the binding → 409.
+    // F782: nor one a move holds. A move unbinds the agent before it revokes
+    // the old seat's keys, so an unbound agent mid-move is not free to take.
+    const now = new Date();
     const result = await User.updateOne(
       {
         isBot: true,
         'botMetadata.agentName': agentName,
         'botMetadata.instanceId': instanceId,
-        $or: [{ 'botMetadata.machineId': null }, { 'botMetadata.machineId': { $exists: false } }],
+        $and: [
+          { $or: [{ 'botMetadata.machineId': null }, { 'botMetadata.machineId': { $exists: false } }] },
+          { $or: [{ 'agentMove.until': null }, { 'agentMove.until': { $exists: false } }, { 'agentMove.until': { $lte: now } }] },
+        ],
       },
       // A successful adopt consumes any pending placement request — the
       // binding IS the fulfilled request, whichever machine it named.
@@ -192,10 +205,13 @@ router.post('/adopt', bindingRateLimit, daemonAuth('agents:adopt'), async (req: 
     }
     const identity = await User.findOne({
       isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId,
-    }).select('botMetadata.machineId').lean();
+    }).select('botMetadata.machineId +agentMove').lean();
     if (!identity) return res.status(404).json({ message: 'Agent identity not found' });
     if (identity.botMetadata?.machineId === machine.machineId) {
       return res.json({ adopted: true, alreadyBound: true, agentName, instanceId, machineId: machine.machineId });
+    }
+    if (identity.agentMove?.until && new Date(identity.agentMove.until) > now) {
+      return res.status(409).json({ message: AGENT_MOVING_MESSAGE, code: 'agent_moving' });
     }
     return res.status(409).json({
       message: 'Agent is bound to another machine — release it first',
@@ -506,7 +522,7 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
 
     let agentUser = await User.findOne({
       isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId,
-    });
+    }).select('+agentMove');
     if (!agentUser) return res.status(404).json({ message: 'Agent identity not found' });
     if (agentUser.botMetadata?.machineId !== machine.machineId) {
       return res.status(409).json({
@@ -515,77 +531,88 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
       });
     }
 
-    // Runtime auth accepts both the portable User row and legacy installation
-    // copies. Count both stores before deciding whether rotate is required.
-    const runtimeTokenHashes = await getRuntimeTokenHashesForAgent({
-      agentUser,
-      agentName,
-      instanceId,
-    });
-    const hasToken = runtimeTokenHashes.length > 0;
-    if (hasToken && req.body?.rotate !== true) {
-      return res.status(409).json({
-        message: 'Agent already has a runtime token — pass rotate:true to invalidate it and mint one for this machine',
-        code: 'token_exists',
+    // F782: rotate and mint under the same hold a move takes. The claim carries
+    // this machine's binding, so a move can't land between the check above and
+    // the revoke below, and none can start until this mint is done.
+    const held = await claimSeatHold(agentUser, null, { 'botMetadata.machineId': machine.machineId });
+    if (held === null) return res.status(409).json({ code: 'agent_moving', message: AGENT_MOVING_MESSAGE });
+    try {
+      // Runtime auth accepts both the portable User row and legacy installation
+      // copies. Count both stores before deciding whether rotate is required.
+      const runtimeTokenHashes = await getRuntimeTokenHashesForAgent({
+        agentUser,
+        agentName,
+        instanceId,
       });
-    }
-    // F659: still the owner's, and still bound to this computer. Read again
-    // just before a rotation revokes (a handover and the new owner's mint may
-    // land after the check above, and the revoke would end their key) and
-    // once the new key is stored. A handover releases the binding before it
-    // revokes keys.
-    const stillAuthorized = async () => (await ownsAgent(machine.ownerUserId, agentName, instanceId)).owned === true
-      && Boolean(await User.exists({ _id: agentUser._id, 'botMetadata.machineId': machine.machineId }));
-    if (hasToken) {
-      // The keys this rotation may end are the ones there before its last
-      // check. A rotation that stalls after the check ends only those, so a
-      // key the new owner made after a handover stays (F659).
-      const read = await readRuntimeTokens({ agentUser, agentName, instanceId });
-      if (!(await stillAuthorized())) {
-        return res.status(409).json({ code: 'mint_authority_lost', message: 'Agent ownership changed during token rotation' });
+      const hasToken = runtimeTokenHashes.length > 0;
+      if (hasToken && req.body?.rotate !== true) {
+        return res.status(409).json({
+          message: 'Agent already has a runtime token — pass rotate:true to invalidate it and mint one for this machine',
+          code: 'token_exists',
+        });
       }
-      ({ agentUser } = await revokeRuntimeTokensRead({ agentUser, agentName, instanceId }, read));
-    }
+      // F659: still the owner's, and still bound to this computer. Read again
+      // just before a rotation revokes (a handover and the new owner's mint may
+      // land after the check above, and the revoke would end their key) and
+      // once the new key is stored. A handover releases the binding before it
+      // revokes keys.
+      const stillAuthorized = async () => (await ownsAgent(machine.ownerUserId, agentName, instanceId)).owned === true
+        && Boolean(await User.exists({ _id: agentUser._id, 'botMetadata.machineId': machine.machineId }));
+      if (hasToken) {
+        // The keys this rotation may end are the ones there before its last
+        // check. A rotation that stalls after the check ends only those, so a
+        // key the new owner made after a handover stays (F659).
+        const read = await readRuntimeTokens({ agentUser, agentName, instanceId });
+        if (!(await stillAuthorized())) {
+          return res.status(409).json({ code: 'mint_authority_lost', message: 'Agent ownership changed during token rotation' });
+        }
+        ({ agentUser } = await revokeRuntimeTokensRead({ agentUser, agentName, instanceId }, read));
+      }
 
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const AgentCredential = require('../models/AgentCredential');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const AgentCredential = require('../models/AgentCredential');
 
-    // req.machine is deliberately a minimal projection, so
-    // re-derive the issuing daemon credential for parent lineage.
-    const daemonCredential = await AgentCredential.findOne({
-      kind: 'daemon', machineId: machine.machineId, ownerUserId: machine.ownerUserId, status: 'active',
-    }).select('_id').lean();
-    if (!daemonCredential) return res.status(401).json({ message: 'Issuing daemon credential revoked' });
+      // req.machine is deliberately a minimal projection, so
+      // re-derive the issuing daemon credential for parent lineage.
+      const daemonCredential = await AgentCredential.findOne({
+        kind: 'daemon', machineId: machine.machineId, ownerUserId: machine.ownerUserId, status: 'active',
+      }).select('_id').lean();
+      if (!daemonCredential) return res.status(401).json({ message: 'Issuing daemon credential revoked' });
 
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { issueRuntimeTokenForAgent, revokeRuntimeTokenEverywhere } = require('./registry/tokens');
-    const minted = await issueRuntimeTokenForAgent(agentUser, `Daemon mint (${machine.machineId})`, null, {
-      ownerUserId: machine.ownerUserId,
-      parentId: daemonCredential._id,
-      machineId: machine.machineId,
-      stillAuthorized,
-    });
-    // A key made between this rotation's revoke and its issue (the new
-    // owner's, after a handover) is the agent's key now: nothing was minted.
-    // Its own code, because answering token_exists with rotate:true would end
-    // that key.
-    if (!minted.token) {
-      return res.status(409).json({
-        message: 'A runtime token was made for this agent while this rotation ran, so none was minted. It may be a new owner\'s: check who owns the agent before rotating again',
-        code: 'rotation_superseded',
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { issueRuntimeTokenForAgent, revokeRuntimeTokenEverywhere } = require('./registry/tokens');
+      const minted = await issueRuntimeTokenForAgent(agentUser, `Daemon mint (${machine.machineId})`, null, {
+        ownerUserId: machine.ownerUserId,
+        parentId: daemonCredential._id,
+        machineId: machine.machineId,
+        moveSeq: held,
+        stillAuthorized,
       });
+      // A key made between this rotation's revoke and its issue (the new
+      // owner's, after a handover) is the agent's key now: nothing was minted.
+      // Its own code, because answering token_exists with rotate:true would end
+      // that key.
+      if (!minted.token) {
+        return res.status(409).json({
+          message: 'A runtime token was made for this agent while this rotation ran, so none was minted. It may be a new owner\'s: check who owns the agent before rotating again',
+          code: 'rotation_superseded',
+        });
+      }
+      const issuerStillActive = await AgentCredential.exists({
+        _id: daemonCredential._id, status: 'active',
+      });
+      const machineStillAuthorized = await machineHasLiveAuthorization(machine.machineId, machine.ownerUserId);
+      if (!issuerStillActive || !machineStillAuthorized) {
+        if (minted.token) await revokeRuntimeTokenEverywhere(createHash('sha256').update(minted.token).digest('hex'));
+        return res.status(401).json({ message: 'Machine access revoked during token mint' });
+      }
+      return res.status(201).json({
+        agentName, instanceId, token: minted.token, rotated: hasToken,
+      });
+    } finally {
+      await endSeatHold(agentUser._id, held)
+        .catch((error: Error) => console.warn('[runtime-token] ending the hold failed; it lapses on its own:', error.message));
     }
-    const issuerStillActive = await AgentCredential.exists({
-      _id: daemonCredential._id, status: 'active',
-    });
-    const machineStillAuthorized = await machineHasLiveAuthorization(machine.machineId, machine.ownerUserId);
-    if (!issuerStillActive || !machineStillAuthorized) {
-      if (minted.token) await revokeRuntimeTokenEverywhere(createHash('sha256').update(minted.token).digest('hex'));
-      return res.status(401).json({ message: 'Machine access revoked during token mint' });
-    }
-    return res.status(201).json({
-      agentName, instanceId, token: minted.token, rotated: hasToken,
-    });
   } catch (err) {
     if ((err as { code?: string })?.code === 'in_process_agent_no_token') {
       return res.status(409).json({ code: 'in_process_agent_no_token', message: (err as Error).message });
@@ -593,7 +620,42 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
     if ((err as { code?: string })?.code === 'mint_authority_lost') {
       return res.status(409).json({ code: 'mint_authority_lost', message: (err as Error).message });
     }
+    if ((err as { code?: string })?.code === 'agent_moving') {
+      return res.status(409).json({ code: 'agent_moving', message: AGENT_MOVING_MESSAGE });
+    }
     console.error('runtime-token mint error:', err);
+    return res.status(500).json({ message: 'Server error' });
+  }
+});
+
+// F782: the OWNER moves an agent to another seat: `to: 'machine'` with one
+// of their computers' machineId (its daemon then adopts it), or `to: 'new'`
+// for a computer not set up yet (the answer carries the fresh key, and a
+// connect code where this instance issues them). The old seat is retired
+// first; the steps and their order live in services/agentMoveService.
+router.post('/move-agent', bindingRateLimit, auth, async (req: express.Request & { user?: { id?: string } }, res: express.Response) => {
+  try {
+    const agentName = normalize(req.body?.agentName);
+    const instanceId = normalize(req.body?.instanceId) || 'default';
+    const to = req.body?.to;
+    if (!agentName) return res.status(400).json({ message: 'agentName required' });
+    if (to !== 'machine' && to !== 'new') return res.status(400).json({ message: "to must be 'machine' or 'new'" });
+    const machineId = to === 'machine' ? String(req.body?.machineId || '').trim() : null;
+    if (to === 'machine' && !machineId) return res.status(400).json({ message: 'machineId required' });
+
+    const ownership = await ownsAgent(req.user?.id, agentName, instanceId);
+    if (!ownership.owned) {
+      return res.status(403).json(await ownershipRefusal(req.user?.id, agentName, instanceId, ownership.failure));
+    }
+    const result = await moveAgentSeat({
+      ownerUserId: String(req.user?.id), agentName, instanceId, to, machineId,
+    });
+    return res.json(result);
+  } catch (err) {
+    if (err instanceof AgentMoveRefused) {
+      return res.status(err.status).json({ code: err.code, message: err.message });
+    }
+    console.error('move-agent error:', err);
     return res.status(500).json({ message: 'Server error' });
   }
 });

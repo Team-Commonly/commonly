@@ -11,6 +11,7 @@ import ConnectorLogo, { connectorName } from '../connectors/ConnectorLogo';
 import V2RuntimeControls, { runtimeNotReady, RuntimeSettings, RuntimeUpdate } from './V2RuntimeControls';
 import { browserIsWindows, daemonSetupCommandFor } from '../utils/daemonSetupCommand';
 import { usePhone } from '../connectors/usePhone';
+import V2AgentMoveSeat from './V2AgentMoveSeat';
 import V2DaemonRevokedReason, {
   hasDaemonRevokedReasonText, revokedComputerSetup, RevokedComputerHost, V2KeepsUnsandboxedNote, V2UnsandboxedUnknownNote,
 } from './V2DaemonRevokedReason';
@@ -130,14 +131,19 @@ const V2AgentRuntimeBody: React.FC<Props> = ({
     return next;
   }, [api, name, instanceId]);
 
+  const details = useMemo(() => describeRuntime(runtime), [runtime]);
+  // F782: an agent run from a terminal reads where it runs too, for Move this
+  // agent. Only its owner may read that, so a refusal there leaves the move
+  // out rather than showing an error.
+  const readsPlacement = runtime.runtimeType === 'wrapper' || details.mode === 'cli';
   useEffect(() => {
-    if (runtime.runtimeType !== 'wrapper') return;
+    if (!readsPlacement) return;
     setPlacement(null);
     setPlacementError('');
-    void loadPlacement().catch((error) => setPlacementError(placementFailure(error, 'agentManage.runtime.placementError')));
-  }, [runtime.runtimeType, loadPlacement, t]);
-
-  const details = useMemo(() => describeRuntime(runtime), [runtime]);
+    void loadPlacement().catch((error) => {
+      if (runtime.runtimeType === 'wrapper') setPlacementError(placementFailure(error, 'agentManage.runtime.placementError'));
+    });
+  }, [readsPlacement, runtime.runtimeType, loadPlacement, t]);
   const moveAgent = async () => {
     if (!placement || !machineChoice || moving) return;
     setMoving(true);
@@ -255,6 +261,20 @@ const V2AgentRuntimeBody: React.FC<Props> = ({
               <span className="ac" />
             </div>
           ))}
+          {/* F782: the owner moves the agent to another computer. Offered
+              whenever the failover move above isn't showing. */}
+          {placement && (details.mode === 'daemon' || details.mode === 'cli') && (
+            <V2AgentMoveSeat
+              name={name}
+              instanceId={instanceId}
+              adapter={runtime.adapter || runtime.runtimeType || null}
+              boundMachineId={placement.boundMachineId}
+              activeMachines={placement.activeMachines}
+              offered={!(showsPlacement && canMove)}
+              onMoved={loadPlacement}
+              failureText={placementFailure}
+            />
+          )}
           {placementError && alertRow(placementError)}
           <V2RuntimeControls runtime={runtime} onSave={onSaveRuntime} />
         </div>

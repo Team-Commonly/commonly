@@ -29,6 +29,7 @@ import { createHash } from 'crypto';
 import { requireSeatModel } from '../lib/adapters/seat-model.js';
 import { createClient } from '../lib/api.js';
 import { connectCodeRefusalLine, redeemConnectCode, savedKeyNote } from '../lib/connect-code.js';
+import { agentMovedError, isAgentMoved } from '../lib/agent-moved.js';
 import {
   buildSpawnId,
   createSpawnCredentialLease,
@@ -6019,6 +6020,13 @@ export const performRun = ({
         }
       }
     } catch (err) {
+      // F782: the owner moved this agent to another computer. This copy is
+      // retired on purpose: stop now, with the server's words.
+      if (isAgentMoved(err)) {
+        onError?.(agentMovedError(err));
+        running = false;
+        return;
+      }
       if (err?.status === 401 || err?.status === 403) {
         consecutiveAuthErrors += 1;
         if (consecutiveAuthErrors >= MAX_AUTH_ERRORS) {
