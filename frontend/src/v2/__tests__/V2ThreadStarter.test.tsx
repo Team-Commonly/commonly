@@ -831,6 +831,42 @@ describe('second-person prompt placements', () => {
       mockSocketState.socket = null;
     }
   });
+  test('a task read that fails still lets the card show on the work in view', async () => {
+    axios.get.mockImplementation((url) => (url.startsWith('/api/v1/tasks/p1?')
+      ? Promise.reject(Object.assign(new Error('Too many requests'), { response: { status: 429 } }))
+      : Promise.resolve({ data: /\/invites$/.test(url) ? [] : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} })));
+    const detail = withReply();
+    detail.hasMore = true;
+    detail.messages = [messages[0], agentPost('20', `Here ${FILE}`), agentPost('30')];
+    renderChat(detail);
+    expect(await screen.findByText(CARD_TEXT)).toBeInTheDocument();
+    expect(axios.get.mock.calls.some(([url]) => url.startsWith('/api/v1/tasks/p1?status=done'))).toBe(true);
+  });
+  test('a later task read that fails keeps what the earlier read of this pod found', async () => {
+    const socket = fakeSocket();
+    mockSocketState.socket = socket;
+    try {
+      let fail = false;
+      axios.get.mockImplementation((url) => (url.startsWith('/api/v1/tasks/p1?')
+        ? (fail ? Promise.reject(new Error('Server error')) : Promise.resolve({ data: { tasks: [
+          { taskId: 'TASK-4', title: 'Draft the pricing page', status: 'done', assignee: 'scout', completedAt: '2026-10-25T10:01:30Z' },
+        ] } }))
+        : Promise.resolve({ data: /\/invites$/.test(url) ? [] : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} })));
+      const reads = () => axios.get.mock.calls.filter(([url]) => url.startsWith('/api/v1/tasks/p1?status=done')).length;
+      const detail = withReply();
+      detail.messages = [messages[0], { ...messages[1], content: 'Here is the first plan' }];
+      renderChat(detail);
+      expect(await screen.findByText(/Scout finished “Draft the pricing page”/)).toBeInTheDocument();
+      const before = reads();
+      fail = true;
+      await act(async () => { socket.fire('task_updated', { podId: 'p1' }); });
+      await waitFor(() => expect(reads()).toBe(before + 1));
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.getByText(/Scout finished “Draft the pricing page”/)).toBeInTheDocument();
+    } finally {
+      mockSocketState.socket = null;
+    }
+  });
   test('an agent the person doesn\'t own never carries the card, file or not', async () => {
     axios.get.mockImplementation((url) => Promise.resolve({ data: /\/invites$/.test(url) ? []
       : /\/agent-states$/.test(url) ? { agents: [{ agentName: 'scout', instanceId: 'default', state: 'reachable', isOwner: false }] } : {} }));

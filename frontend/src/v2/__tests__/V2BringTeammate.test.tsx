@@ -419,6 +419,27 @@ describe('a work moment on the card and its invite', () => {
     await waitFor(() => expect(mockWrite).toHaveBeenCalledTimes(2));
     expect(mockPost).toHaveBeenCalledTimes(1);
   });
+  test('a press that outlives its moment never records its drop over the drop of the work now shown', async () => {
+    const fileMoment = { kind: 'file-shared' as const, refId: 'plan.pdf', title: 'plan.pdf' };
+    const fileDrop = JSON.stringify({ key: 'file-shared:plan.pdf', token: 'c'.repeat(32) });
+    localStorage.setItem('v2.teammate.dropped.pod.first-agent-post', fileDrop);
+    try {
+      let made!: (value: { token: string; highlight: null }) => void;
+      mockPost.mockReturnValueOnce(new Promise((resolve) => { made = resolve; }));
+      const view = render(<V2BringTeammate {...momentProps} />);
+      await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(1));
+      press();
+      await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(1));
+      view.rerender(<V2BringTeammate {...momentProps} moment={fileMoment} />);
+      expect(screen.queryByText('teammate.moment.fileShared')).not.toBeInTheDocument();
+      await act(async () => { made({ token: 'e'.repeat(32), highlight: null }); });
+      await waitFor(() => expect(screen.getByRole('button', { name: 'teammate.act' })).not.toBeDisabled());
+      expect(screen.queryByText('teammate.moment.fileShared')).not.toBeInTheDocument();
+      expect(localStorage.getItem('v2.teammate.dropped.pod.first-agent-post')).toBe(fileDrop);
+    } finally {
+      localStorage.removeItem('v2.teammate.dropped.pod.first-agent-post');
+    }
+  });
   test('a server that says nothing about the highlight keeps the card naming the work', async () => {
     render(<V2BringTeammate {...momentProps} />);
     await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(1));

@@ -61,7 +61,8 @@ workspace card's invite opens a new pod, so it never carries a highlight, and
 a returning card reuses a link only when it names the same work, or is the
 link the server made without it for that work. When the card's moment
 changes, the link it found for the old work is dropped and the press state
-resets; a press still under way for the old work leaves the button on.
+resets. A press still under way for the old work turns the button back on
+when it ends, and records nothing about the work now shown.
 
 An impression performs only GET. A press reuses this user's usable link for the
 same placement, or creates one with a seven-day expiry. Clipboard refusal keeps

@@ -257,7 +257,9 @@ const BringTeammateContent: React.FC<Props> = ({
           if (!/^[a-f0-9]{32}$/.test(created.token)) throw new Error('invalid invite token');
           destination = `${window.location.origin}/v2/invite/${created.token}`;
           // `null` is the server saying it stored none; an older server says nothing.
-          if (highlight && created.highlight === null) {
+          // A press that outlived its moment records nothing: the one record
+          // slot may hold the drop of the work now shown.
+          if (highlight && created.highlight === null && stillHere()) {
             const drop = { key: highlightKey, token: created.token };
             dropped.current = drop;
             setDroppedKey(drop.key);
