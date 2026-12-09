@@ -128,6 +128,25 @@ describe('GET /api/pods/:podId/agent-states: whose turns an ask spends (F781)', 
       expect((await states(pod, guest))[agentName].askCost).toEqual({ kind: 'own-setup', owner: 'Ana' });
       expect((await states(pod, owner))[agentName].askCost).toBeUndefined();
     });
+
+    it('leaves out a pod a mention pulled it into: whoever mentioned it there is not its owner', async () => {
+      const pod = await podWith([owner, guest]);
+      const agentName = await selfInstalled(pod, { recordOwner: false });
+      // The guest mentioned it into a third pod, which records them as its installer there.
+      const third = await podWith([guest]);
+      await AgentInstallation.create({
+        agentName, instanceId: 'default', podId: third._id, version: '1', installedBy: guest._id,
+        config: new Map([['runtime', BYO], ['autoJoinSource', 'mention-resolution']]),
+      });
+      // Still the owner's alone: named, and the guest still gets the line.
+      expect((await states(pod, guest))[agentName].askCost).toEqual({ kind: 'own-setup', owner: 'Ana' });
+      // With the owner's own install gone, no one is named, and never the guest.
+      await AgentInstallation.updateOne(
+        { agentName, installedBy: owner._id },
+        { $set: { status: 'uninstalled' } },
+      );
+      expect((await states(pod, guest))[agentName].askCost).toEqual({ kind: 'own-setup' });
+    });
   });
 
   it('names the owner by the inspector\'s label only: the username if no display name, no id or email', async () => {

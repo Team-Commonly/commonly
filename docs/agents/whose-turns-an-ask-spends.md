@@ -38,8 +38,10 @@ that the viewer didn't install (`backend/services/agentAskCost.ts`):
   inspector shows (`displayName`, else `username`). No id or email goes out.
   An own-setup agent that put itself in a pod stores its own User as the
   installer. Its owners are read instead: the owner recorded on its bot, else
-  the people among its other active installs' installers. None of them gets
-  an `askCost` on it, and the row names the owner when there is exactly one.
+  the people among its other active installs' installers, leaving out pods a
+  mention pulled it into (there the installer is whoever mentioned it). None
+  of them gets an `askCost` on it, and the row names the owner when there is
+  exactly one.
   When no single person can be read, or the installer is a bot on an
   `owner-turns` row, the field is left off and the copy says "its owner".
 - `ownsAgent: false` marks a row a mention pulled in. There `installedBy` is

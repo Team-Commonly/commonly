@@ -3213,8 +3213,11 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
                   target={guestAsk}
                   onAsk={(handle) => {
                     const mention = `@${handle}`;
-                    // A whole-word match: @scout-2 in the draft doesn't count as @scout.
-                    setDraft((current) => (current.toLowerCase().split(/\s+/).includes(mention.toLowerCase())
+                    // A whole mention, read as the composer's notes read one
+                    // (useV2ThreadMentions): @scout-2 doesn't count as @scout,
+                    // and @scout, or @scout? does.
+                    setDraft((current) => ((current.match(/@([a-z0-9][\w-]*)/gi) || [])
+                      .some((token) => token.toLowerCase() === mention.toLowerCase())
                       ? current : `${mention} ${current.trimStart()}`));
                     composerInputRef.current?.focus();
                   }}

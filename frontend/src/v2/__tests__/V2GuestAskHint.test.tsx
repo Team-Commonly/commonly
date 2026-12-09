@@ -138,6 +138,16 @@ describe('V2Thread: the ask hint after an invite join (F781)', () => {
     expect(input.value).toBe('@sam-agent @sam-agent-2 hi');
   });
 
+  test('the chip leaves a draft that already mentions the agent before punctuation', async () => {
+    sessionStorage.setItem('v2.inviteJoin.joined', 'p1');
+    await open([samRow]);
+    await screen.findByTestId('guest-ask-hint');
+    const input = screen.getByPlaceholderText(/message launch/i);
+    fireEvent.change(input, { target: { value: 'hey @sam-agent, can you look?' } });
+    fireEvent.click(screen.getByRole('button', { name: '@sam-agent' }));
+    expect(input.value).toBe('hey @sam-agent, can you look?');
+  });
+
   test('points at the agent that posted last', async () => {
     sessionStorage.setItem('v2.inviteJoin.joined', 'p1');
     await open([samRow, scoutRow], shared({

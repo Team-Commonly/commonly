@@ -73,7 +73,9 @@ const isId = (id: string): boolean => /^[a-f\d]{24}$/i.test(id);
 
 /**
  * For each own-setup row whose installer is a bot (the agent installed itself),
- * the people who own the agent, by index. A failed read names no one.
+ * the people who own the agent, by index: the owner recorded on the bot, else
+ * the people who installed it elsewhere, leaving out rows a mention pulled in.
+ * A failed read names no one.
  */
 const selfInstalledOwners = async (
   installations: InstallationLike[],
@@ -101,8 +103,11 @@ const selfInstalledOwners = async (
       agentName: installation.agentName,
       instanceId: installation.instanceId || 'default',
       status: 'active',
-    }).select('installedBy').lean() as unknown as Array<{ installedBy?: unknown }>;
-    const ids = Array.from(new Set(rows.map((row) => String(row.installedBy || ''))
+    }).select('installedBy config').lean() as unknown as Array<{ installedBy?: unknown; config?: unknown }>;
+    // A row a mention pulled in names whoever mentioned the agent, not its
+    // owner (ownerOfInstall skips those rows too).
+    const ids = Array.from(new Set(rows.filter((row) => !joinedByMention(row as never))
+      .map((row) => String(row.installedBy || ''))
       .filter((id) => isId(id) && id !== installer)));
     const people = ids.length
       ? await User.find({ _id: { $in: ids }, isBot: { $ne: true } }).select('_id').lean() as unknown as Array<{ _id: unknown }>
