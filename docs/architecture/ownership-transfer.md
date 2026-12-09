@@ -89,8 +89,11 @@ finds the record with no row and finishes the job.
 
 The Needs-you row is checked against the record once written: a cancel that
 lands while the row is being written finds no row to close, so the writer
-reads the record back and closes the row if the offer has ended. A read that
-fails leaves the row up. Accept or Decline on an offer that has ended closes
+reads the record back and closes the row if the offer has ended, or if its
+date has passed (before the write or during it; its expiry ends the record).
+A read that fails leaves the row up. A row closes as acted on
+(`resolvedBy: 'actioned'`) only when the recipient answered the offer,
+accepting or declining it; a cancelled or expired offer's row just closes. Accept or Decline on an offer that has ended closes
 its row as it answers `transfer_closed`, so a row left up when closing it
 failed doesn't stay actionable. The row stays on Activity while the offer stands, even
 if the recipient has since left the pod it was shown in; Accept says why if
@@ -100,7 +103,10 @@ doesn't need it), and tries to end that pod's own pending offer (audit reason
 `pod_deleted`) and close its row. Both are best effort: a failure is logged and
 the delete still succeeds. An offer that stays open is refused at Accept (the
 pod is gone) and ends at its date; a row whose close failed is closed by the
-hourly job once the offer has ended.
+hourly job once the offer has ended. An offer of a pod deleted before the
+offer was recorded (its delete found no offer to end) is refused before its
+row is written, with 404 `pod_not_found`, and ends as an offer that failed to
+show.
 
 On the row, a refusal that ended the offer turns Accept and Decline off and
 keeps its line until the next read drops the row. A handover still being
@@ -268,13 +274,18 @@ offer.
      write (its writable pods', and the identity's DMs' when it renames,
      pauses or resumes the agent) still has the time it read and isn't
      marked, and answers 409 `installation_changed` if not. Another
-     installer's pod never holds it up. A profile still born-locked because
+     installer's pod never holds it up, and neither does a pod whose row
+     stays paused because its installer is gone when the request only
+     resumes the agent: that pod's profile is written only when the request
+     writes more than the status. A profile still born-locked because
      its install couldn't take the agent's marks takes them at the start of
      the request, with the same settle; if that settle fails, the lock stays
      and the check refuses.
      The rename writes only the label on the agent's User row, and only
-     while its owner and ownership fence are the ones it read, so a rename
-     that read the row before a handover finished can't put back the last
+     while its owner and ownership fence are the ones the request read with
+     the profiles' times, before its installer check. So a rename by the
+     last owner can't land after a handover finished, whether that was
+     before or after the rename's own read, and can't put back the last
      owner or their computer's binding (409 `installation_changed`). The
      same goes for a pod: a creator's change of its parent lands only while
      they still created it (409 `pod_changed`). So the new owner, who passes the
@@ -293,6 +304,14 @@ offer.
      (after the DM relabel and DM status writes, which come first), the
      route also checks that every row it saved still has the installer,
      fence and generation it saved.
+     A save that fails partway, or that finds once saved that the agent has
+     a key, puts back the rows it moved into running in process
+     (`takeBackInstallation`). Each field, and each config key, goes back
+     only while it still holds what this save wrote, so another save's
+     edits since then stand. The exception is what decides whether the row
+     runs in process (its runtime, its hosted engine and its status): if
+     what's left would still run in process when the row didn't before,
+     those go back regardless.
    - The agent's DMs. Every DM row loses the old owner's endpoint and keys too.
      The rooms the recipient is in carry on: they hold the recipient's own
      conversation. Every other DM ends: the old owner's room, anyone else's,
@@ -382,9 +401,11 @@ offer.
    Every runtime credential the old owner holds for the agent is revoked; a
    credential names who made it, so the new owner's stay. The agent's user
    token records who it was made for (`apiTokenIssuedBy`, written with the
-   token), so the step reads its digest and that field first, then checks that
-   the run still holds the record, and revokes that digest only, and only when
-   the token isn't the new owner's. A token from before that field ends
+   token). The step reads the old owner's runtime credentials, the token's
+   digest and that field first, then checks that the run still holds the
+   record, and revokes only what it read: the digest only when the token
+   isn't the new owner's. A run that stalls after its check can't end a key
+   the old owner made later, once the agent was theirs again. A token from before that field ends
    whoever made it. A run that outlived its lease stops with
    `accept_in_progress` at the check. One that read the digest before another
    run finished, and stalls after its check, can end only the token stored
@@ -451,7 +472,9 @@ The recipient's Activity row stays, so their next
 Accept carries it on, and so does the hourly job otherwise. A run holds the
 record for at most 2 minutes before another may take it over. While a record is
 accepting, Decline and Take it back answer `accept_in_progress`: the recipient
-has said yes. Every step can run again. Once the owner has moved, steps 2 to 4
+has said yes. That includes one that read the offer as pending just before an
+Accept claimed it: it answers `accept_in_progress`, not `transfer_closed`, so
+the row keeps its actions while that Accept can still fail partway. Every step can run again. Once the owner has moved, steps 2 to 4
 are skipped, so a rerun never cuts off a computer the new owner has connected
 since, or ends a DM or admin channel they've opened. Step 6 runs again; it leaves
 a user token the new owner made between runs, since that token names them. A failure before step 4 leaves the agent with its old owner, with part
@@ -532,7 +555,13 @@ Three pod writes that depend on who the creator is meet a handover this way:
     refused and the pod is still there. So a delete stopped at its last write
     keeps the mirror row and its members with the pod that stays, and a
     caller that removed the Mongo pod itself first (closing a solo pod during
-    account deletion) still has its mirror row removed.
+    account deletion) still has its mirror row removed. A Mongo delete that
+    errors may still have landed (its answer lost on the way back), so Mongo
+    is asked: a pod it no longer has loses its mirror row on its own, and one
+    still there, or one it can't answer for, keeps it and the error goes on.
+    When the commit fails, or Mongo's answer was lost, the row is deleted on its own.
+    If that fails too, account deletion's solo-pod sweep is told, so it keeps the
+    pod for its next run; any other delete logs it.
   - **What a stopped delete had already done stays done:** the pod's agent
     installs uninstalled and their tokens revoked, the agents' hosted-pod and
     DM rows retired, its child pods unlinked, and the rows its passes so far
@@ -576,7 +605,8 @@ is join order). That person must accept. Someone who declined that pod's offer
 is passed over, so the next round offers it to the next person; a failed offer
 (`offer_failed`) is not a decline, and that person is offered it again. A pod
 with nobody left to offer it to waits for an instance admin. Running it again
-leaves an open offer alone.
+leaves an open offer alone. A pod whose offer state can't be read gets no
+offer that round, and the person's other pods still get theirs.
 The account-deletion sweep makes the offers in a pass of its own, once every
 receipt in the round has had its cleanup steps, so a slow or failing offer
 holds back no cleanup, this person's or anyone else's, and the deletion
@@ -640,7 +670,10 @@ still its own, and lifts the hold when it ends.
   touches a listing. A self-serve agent's private registry entry keeps the
   person who made it as publisher too, so install accepts that agent's new
   owner on its own User row instead: the owner of that exact name and
-  instance, not of another instance under the name.
+  instance, not of another instance under the name. To that owner, a row
+  the last owner uninstalled before the handover (it still names them) is
+  history and doesn't refuse the install; a live row someone else installed
+  still does.
 - Installation rows that account deletion already paused stay paused after a
   handover; the new owner reinstalls in those pods.
 - An accept that fails on every run keeps its record accepting: it holds the
@@ -667,7 +700,8 @@ still its own, and lifts the hold when it ends.
   the hosted worker refuses a provision older than the one it holds
   (`provision_superseded`), so a provision that stalled past a handover can't
   replace the new owner's key in the worker with the one the handover ended.
-  A deprovision checks once, before it acts.
+  A deprovision checks once, before it acts. It deletes every key but the
+  provision order, so an object reset partway through never loses it.
 - Rows the old owner adds while a run of the accept is going (installing the
   agent in a new pod, or a hosted room opening) aren't handed over by that
   run: it reads the rows once. A later run reads them again and hands over

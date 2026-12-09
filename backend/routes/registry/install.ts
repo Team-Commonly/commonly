@@ -567,7 +567,12 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
         ...installationIdentityFilter(safeAgentName, normalizedInstanceId),
         installedBy: { $ne: userId },
       }, null, { collation: IDENTITY_COLLATION });
-      if (foreignInstall && await hasForeignOwner(safeAgentName, normalizedInstanceId, userId)) {
+      // F659: a row the last owner uninstalled before handing the agent over
+      // still names them. To this identity's owner on its own User row that
+      // row is history; a live row someone else installed still refuses.
+      const liveOnly = Boolean(foreignInstall)
+        && await ownsTransferredIdentity(userId, safeAgentName, normalizedInstanceId);
+      if (foreignInstall && await hasForeignOwner(safeAgentName, normalizedInstanceId, userId, { liveOnly })) {
         return res.status(409).json({
           code: 'agent_name_taken',
           error: `The agent name "${safeAgentName}" is already in use by another user — please choose a different name.`,

@@ -112,6 +112,7 @@ describe('agent config PATCH — write-time mcp entry shape (TASK-071)', () => {
     jest.spyOn(AgentIdentityService, 'renameAgentDisplayName').mockImplementation(async (_name, _instanceId, label) => ({
       displayName: label, mirrorSynced: true,
     }));
+    jest.spyOn(AgentIdentityService, 'readIdentityOwnership').mockResolvedValue({ ownerUserId: null, ownershipFence: null });
     User.findById.mockReturnValue({
       select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue({ _id: ME, role: 'user' }) }),
     });

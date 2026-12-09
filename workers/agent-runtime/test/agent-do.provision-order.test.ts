@@ -28,9 +28,10 @@ const fakeState = () => {
       if (typeof key === 'string') data.set(key, value);
       else Object.entries(key).forEach(([entry, stored]) => data.set(entry, stored));
     }),
-    delete: vi.fn(async (key: string) => data.delete(key)),
+    delete: vi.fn(async (key: string | string[]) => (
+      Array.isArray(key) ? key.filter((one) => data.delete(one)).length : data.delete(key))),
     deleteAll: vi.fn(async () => data.clear()),
-    list: vi.fn(async ({ prefix }: { prefix: string }) => new Map(
+    list: vi.fn(async ({ prefix = '' }: { prefix?: string } = {}) => new Map(
       [...data.entries()].filter(([key]) => key.startsWith(prefix)),
     )),
     setAlarm: vi.fn(async () => undefined),
@@ -92,6 +93,31 @@ describe('provisions that reach the object out of order (F659)', () => {
     expect(data.get('runtimeToken')).toBeUndefined();
     expect((await provision(runtime, 'cm_agent_next', 9)).status).toBe(200);
     expect(data.get('runtimeToken')).toBe('cm_agent_next');
+  });
+
+  it('keeps the number through a deprovision the object resets partway through', async () => {
+    const { data, state } = fakeState();
+    const runtime = new AgentRuntimeDO(state, { COMMONLY_API_URL: 'https://api.test' } as never);
+    await provision(runtime, 'cm_agent_new', 8);
+    data.set('processed:evt-1', true);
+    // The object resets after the deprovision's first write: nothing after it lands.
+    const storage = state.storage as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    let resetting = true;
+    let writes = 0;
+    for (const write of ['put', 'delete', 'deleteAll', 'deleteAlarm']) {
+      const real = storage[write].getMockImplementation()!;
+      storage[write].mockImplementation(async (...args: unknown[]) => {
+        writes += 1;
+        if (resetting && writes > 1) throw new Error('object reset');
+        return real(...args);
+      });
+    }
+
+    await expect(runtime.fetch(request('/deprovision'))).rejects.toThrow('object reset');
+
+    resetting = false;
+    expect(data.get('provisionSeq')).toBe(8);
+    expect((await provision(runtime, 'cm_agent_old', 7)).status).toBe(409);
   });
 
   it('a provision from a backend that sends no number is taken as before', async () => {

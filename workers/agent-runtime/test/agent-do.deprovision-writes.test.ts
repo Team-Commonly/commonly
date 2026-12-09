@@ -26,9 +26,10 @@ const fakeState = () => {
       if (typeof key === 'string') data.set(key, value);
       else Object.entries(key).forEach(([entry, stored]) => data.set(entry, stored));
     }),
-    delete: vi.fn(async (key: string) => data.delete(key)),
+    delete: vi.fn(async (key: string | string[]) => (
+      Array.isArray(key) ? key.filter((one) => data.delete(one)).length : data.delete(key))),
     deleteAll: vi.fn(async () => data.clear()),
-    list: vi.fn(async ({ prefix }: { prefix: string }) => new Map(
+    list: vi.fn(async ({ prefix = '' }: { prefix?: string } = {}) => new Map(
       [...data.entries()].filter(([key]) => key.startsWith(prefix)),
     )),
     setAlarm: vi.fn(async () => undefined),

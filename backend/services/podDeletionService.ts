@@ -600,12 +600,19 @@ const runParts = async (parts: Part[], podId: string, copy?: PodRowCopy): Promis
  * delete whose guard refuses at the end (the pod changed hands, or its claim
  * ran out while the Postgres delete waited) leaves the mirror row and its
  * members as they were. If only
- * the commit fails, Mongo's pod is gone and the row is deleted on its own,
- * best effort. A pool without transactions deletes the row first, as before.
+ * the commit fails, Mongo's pod is gone and the row is deleted on its own.
+ * A Mongo delete that errors may still have landed (its acknowledgment lost
+ * on the way back), so Mongo is asked: a pod it no longer has loses its row
+ * the same way, and one still there, or one it can't answer for, keeps it and
+ * the error goes on. That delete on its own is best effort, except for a
+ * `strict` caller (account deletion's solo pods), which is told so its sweep
+ * keeps the pod for the next run. A pool without transactions deletes the
+ * row first, as before.
  */
 const withMirrorRowGone = async (
   podId: string,
   mongoDelete: () => Promise<{ deletedCount?: number } | null | undefined>,
+  { strict = false }: { strict?: boolean } = {},
 ): Promise<{ deletedCount?: number } | null | undefined> => {
   if (!PGPod) return mongoDelete();
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -617,10 +624,12 @@ const withMirrorRowGone = async (
   const client = await pool.connect();
   let gone: { deletedCount?: number } | null | undefined;
   let absent = false;
+  let mongoTried = false;
   let failed: { error: unknown } | null = null;
   try {
     await client.query('BEGIN');
     await client.query('DELETE FROM pods WHERE id = $1', [podId]);
+    mongoTried = true;
     gone = await mongoDelete();
     // A pod Mongo no longer has is gone either way: one this delete removed,
     // or one its caller removed first (the solo-pod close deletes the pod,
@@ -636,11 +645,19 @@ const withMirrorRowGone = async (
     client.release();
   }
   if (failed) {
-    if (!absent) throw failed.error;
+    if (!absent) {
+      if (!mongoTried) throw failed.error;
+      const stillThere = await Pod.exists({ _id: podId }).then(Boolean, () => null);
+      if (stillThere !== false) throw failed.error;
+    }
     console.error('[pod-delete] the mirror row of pod %s stayed after its pod went; deleting it again:', podId,
       (failed.error as Error)?.message);
-    await PGPod.delete(podId).catch((again: Error) => console.error('[pod-delete] mirror row of pod %s not deleted:',
-      podId, again?.message));
+    try {
+      await PGPod.delete(podId);
+    } catch (again) {
+      console.error('[pod-delete] mirror row of pod %s not deleted:', podId, (again as Error)?.message);
+      if (strict) throw again;
+    }
   }
   return gone;
 };
@@ -759,7 +776,7 @@ export const deletePodCascade = async (
   await holdOrStop();
   const gone = await withMirrorRowGone(podId, () => guarded(
     async (held) => Pod.deleteOne({ _id: podId, ...(onlyWhile || {}), ...held }),
-  ));
+  ), { strict });
   if ((onlyWhile || stillHeld) && !gone?.deletedCount && await Pod.exists({ _id: podId })) {
     // The pod stayed: say which check it failed, and stop either way.
     await holdOrStop();

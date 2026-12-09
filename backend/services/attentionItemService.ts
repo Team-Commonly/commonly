@@ -1395,13 +1395,18 @@ export const recordOwnershipOffer = async (offer: {
     { upsert: true },
   );
   // The offer can end while this row is being written (a cancel finds no row
-  // to resolve yet). Read it back: a row for an ended offer is resolved. A
-  // read that fails leaves the row showing, since the offer may still stand.
+  // to resolve yet). Read it back: a row for an ended offer is resolved, as
+  // acted on only when the recipient answered it (accepted or declined). So
+  // is one for a pending offer whose date has passed, before this write or
+  // during it: Accept would refuse it, and its expiry ends the record. A read
+  // that fails leaves the row showing, since the offer may still stand.
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
     const transfer = await require('../repositories/ownershipTransferRepository').findById(String(offer.transferId));
-    if (transfer && !['pending', 'accepting'].includes(transfer.status)) {
-      await resolveActioned('ownership_transfer', offer.transferId);
+    const pastDate = transfer?.status === 'pending' && new Date(transfer.expiresAt).getTime() <= Date.now();
+    if (transfer && (pastDate || !['pending', 'accepting'].includes(transfer.status))) {
+      if (['accepted', 'declined'].includes(transfer.status)) await resolveActioned('ownership_transfer', offer.transferId);
+      else await resolve('ownership_transfer', offer.transferId);
     }
   } catch (error) {
     console.warn('[attention] reading the offer back failed; the row stays:', (error as Error).message);

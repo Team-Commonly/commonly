@@ -512,10 +512,21 @@ const createPending = async (fields: Parameters<typeof transfers.create>[0]): Pr
   }
 };
 
-const resolveOfferRow = async (transfer: Transfer): Promise<void> => {
+/** The ends of an offer the recipient chose. */
+const OFFER_ANSWERED = ['accepted', 'declined'];
+
+/**
+ * Takes the offer's Activity row out, by how the offer ended (`outcome`, its
+ * terminal status). Accepted or declined, the recipient answered it, so the
+ * row counts as acted on; cancelled or expired, it ended without them and
+ * just closes (AttentionItem.resolvedBy).
+ */
+const resolveOfferRow = async (transfer: Transfer, outcome: string): Promise<void> => {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-    await require('./attentionItemService').resolveActioned('ownership_transfer', transfer.id);
+    const attention = require('./attentionItemService');
+    if (OFFER_ANSWERED.includes(outcome)) await attention.resolveActioned('ownership_transfer', transfer.id);
+    else await attention.resolve('ownership_transfer', transfer.id);
   } catch (error) {
     console.error('[ownership] resolving the offer row failed:', (error as Error).message);
   }
@@ -536,7 +547,7 @@ const undoOffer = async (transfer: Transfer, error: unknown, actorId: unknown): 
     console.error('[ownership] ending an offer that failed to show; the sweep ends it:', (undoError as Error).message);
   }
   if (ended) {
-    await resolveOfferRow(transfer);
+    await resolveOfferRow(transfer, 'cancelled');
     await audit('cancel', transfer, actorId, { reason: 'offer_failed' });
   }
   throw error;
@@ -570,6 +581,12 @@ const offerAgent = async (transfer: Transfer, fromName: string, label: string) =
 };
 
 const offerPod = async (transfer: Transfer, fromName: string, podName: string, orphaned: boolean) => {
+  // Asked after the record is written, before its card: a pod deleted before
+  // then ran its delete's cleanup (endOfferForDeletedPod) with no offer to
+  // end. The refusal ends the record as an offer that failed to show, so no
+  // card goes up for a pod that's gone. One deleted after this is ended by
+  // that cleanup. An agent's offer only shows in a pod, so it isn't asked.
+  if (!(await Pod.exists({ _id: transfer.podId }))) return fail(404, 'pod_not_found', 'Pod not found');
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { recordOwnershipOffer } = require('./attentionItemService');
   await recordOwnershipOffer({
@@ -708,16 +725,27 @@ export const offerOrphanedPods = async (userId: string): Promise<number> => {
   let offered = 0;
   for (const pod of pods) {
     const targetKey = podTargetKey(pod._id);
-    // eslint-disable-next-line no-await-in-loop
-    await expireIfDue(targetKey);
-    // eslint-disable-next-line no-await-in-loop
-    if (await transfers.findOpen(targetKey)) continue;
-    // eslint-disable-next-line no-await-in-loop
-    const declined: Set<string> = await transfers.declinedSystemRecipients(targetKey);
     const memberIds = (pod.members || []).map((member: unknown) => String((member as { _id?: unknown })?._id || member));
-    // eslint-disable-next-line no-await-in-loop
-    const people = await User.find({ _id: { $in: memberIds }, isBot: { $ne: true } })
-      .select('_id banned accountDeletionRequestedAt').lean();
+    let declined: Set<string>;
+    let people: Array<{ _id: unknown; banned?: boolean; accountDeletionRequestedAt?: unknown }>;
+    // A pod whose state can't be read gets no offer this round, and the
+    // other pods still go out. The next round reads it again.
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await expireIfDue(targetKey);
+      // eslint-disable-next-line no-await-in-loop
+      if (await transfers.findOpen(targetKey)) continue;
+      // eslint-disable-next-line no-await-in-loop
+      declined = await transfers.declinedSystemRecipients(targetKey);
+      // eslint-disable-next-line no-await-in-loop
+      people = await User.find({ _id: { $in: memberIds }, isBot: { $ne: true } })
+        .select('_id banned accountDeletionRequestedAt').lean();
+    } catch (error) {
+      console.error('[ownership] reading pod=%s for its offer failed; the next round tries again:', String(pod._id),
+        (error as Error)?.message);
+      // eslint-disable-next-line no-continue
+      continue;
+    }
     // A suspended account can neither accept nor decline, so it would hold the
     // pod's one open offer until it expired, and be picked again after.
     const live = new Set(people.filter((p: { banned?: boolean; accountDeletionRequestedAt?: unknown }) => (
@@ -768,7 +796,7 @@ const endTransfer = async (
 ): Promise<boolean> => {
   const ended = await transfers.transition(transfer.id, ['pending'], status);
   if (!ended) return false;
-  await resolveOfferRow(transfer);
+  await resolveOfferRow(transfer, status);
   await audit(status === 'declined' ? 'decline' : status === 'cancelled' ? 'cancel' : 'expire', transfer, actorId);
   return true;
 };
@@ -781,7 +809,7 @@ const loadPending = async (id: string): Promise<Transfer> => {
   if (transfer.status === 'accepting') return fail(409, 'accept_in_progress', 'This handover was accepted and is still being finished');
   if (transfer.status !== 'pending') {
     // Its card may still be showing if taking it out failed when it ended.
-    await resolveOfferRow(transfer);
+    await resolveOfferRow(transfer, transfer.status);
     return fail(409, 'transfer_closed', 'This handover has already ended');
   }
   if (transfer.expiresAt.getTime() <= Date.now()) {
@@ -802,21 +830,24 @@ const loadPending = async (id: string): Promise<Transfer> => {
  * whose check ran before the rows moved and whose write lands after this step
  * is taken back by the issuer's own second look.
  *
- * Only while this run still holds the record, and the user token only by the
- * digest read before that check. A run that reads after another run finished
- * fails the check; one that read before and stalls after it can end only the
- * token stored then, never one the recipient made after the handover ended.
+ * Only while this run still holds the record, and only the keys and the user
+ * token read before that check. A run that reads after another run finished
+ * fails the check; one that read before and stalls after it can end only what
+ * was stored then, never a key or token made after the handover ended.
  * Returns false when this run no longer holds the record.
  */
 const endLateKeys = async (transfer: Transfer, botId: unknown, from: string): Promise<boolean> => {
   const stored = await User.findById(botId).select('+apiTokenHash apiTokenIssuedBy').lean();
-  if (!(await transfers.holdsAccepting(transfer.id, transfer.acceptLease))) return false;
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-  const tokens = require('../routes/registry/tokens');
+  // The runtime keys are read before the check too. A run that stalls after
+  // it could otherwise read keys made once the agent was the last owner's
+  // again (another run finished, and the recipient handed it back).
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const late = await require('../models/AgentCredential').find({
     agentUserId: botId, kind: 'runtime', status: 'active', ownerUserId: from,
   }).select('tokenHash').lean();
+  if (!(await transfers.holdsAccepting(transfer.id, transfer.acceptLease))) return false;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const tokens = require('../routes/registry/tokens');
   for (const credential of late as Array<{ tokenHash: string }>) {
     // eslint-disable-next-line no-await-in-loop
     await tokens.revokeRuntimeTokenEverywhere(credential.tokenHash);
@@ -1209,7 +1240,7 @@ const carryOut = async (transfer: Transfer, actorId: unknown) => {
         // run may have finished it, so the answer is what the record says.
         return answerAfterLostLease(transfer);
       }
-      await resolveOfferRow(transfer);
+      await resolveOfferRow(transfer, 'cancelled');
       await audit('cancel', transfer, actorId, { reason: error.code });
       throw error;
     }
@@ -1238,7 +1269,7 @@ const carryOut = async (transfer: Transfer, actorId: unknown) => {
   // A run that took every step but lost its lease before this write leaves
   // the record, its audit and the Activity row to the run that holds it.
   if (!done) return answerAfterLostLease(transfer);
-  await resolveOfferRow(transfer);
+  await resolveOfferRow(transfer, 'accepted');
   await audit('accept', transfer, actorId, result);
   return { transfer: (await viewsOf([done]))[0], ...result };
 };
@@ -1264,7 +1295,7 @@ export const acceptTransfer = async (input: { actorId: string; id: string }) => 
     if (!transfer) return fail(409, 'accept_in_progress', 'This handover is still being finished');
   } else {
     // Its card may still be showing if taking it out failed when it ended.
-    await resolveOfferRow(found);
+    await resolveOfferRow(found, found.status);
     return fail(409, 'transfer_closed', 'This handover has already ended');
   }
   if (!transfer) {
@@ -1278,10 +1309,22 @@ export const acceptTransfer = async (input: { actorId: string; id: string }) => 
   return carryOut(transfer, input.actorId);
 };
 
+/**
+ * A decline or cancel whose write found the offer no longer pending. An
+ * Accept claimed in between and still being carried out answers as such: it
+ * can fail partway and leave the offer open for a retry, so the card keeps
+ * its actions. Anything else has ended.
+ */
+const missedEnd = async (id: string): Promise<never> => {
+  const now: Transfer | null = await transfers.findById(id).catch(() => null);
+  if (now?.status === 'accepting') return fail(409, 'accept_in_progress', 'This handover was accepted and is still being finished');
+  return fail(409, 'transfer_closed', 'This handover has already ended');
+};
+
 export const declineTransfer = async (input: { actorId: string; id: string }) => {
   const transfer = await loadPending(input.id);
   if (!sameId(transfer.toUserId, input.actorId)) return fail(403, 'not_recipient', 'This handover names someone else');
-  if (!(await endTransfer(transfer, 'declined', input.actorId))) return fail(409, 'transfer_closed', 'This handover has already ended');
+  if (!(await endTransfer(transfer, 'declined', input.actorId))) return missedEnd(transfer.id);
   return { ended: 'declined' };
 };
 
@@ -1297,7 +1340,7 @@ export const endOfferForDeletedPod = async (podId: unknown): Promise<void> => {
   if (!open || open.status !== 'pending') return;
   const ended = await transfers.transition(open.id, ['pending'], 'cancelled');
   if (!ended) return;
-  await resolveOfferRow(open);
+  await resolveOfferRow(open, 'cancelled');
   await audit('cancel', open, null, { reason: 'pod_deleted' });
 };
 
@@ -1306,7 +1349,7 @@ export const cancelTransfer = async (input: { actorId: string; id: string }) => 
   const mayCancel = sameId(transfer.fromUserId, input.actorId) || sameId(transfer.startedBy, input.actorId)
     || await isAdmin(input.actorId);
   if (!mayCancel) return fail(403, 'not_owner', 'Only the person who offered it can take it back');
-  if (!(await endTransfer(transfer, 'cancelled', input.actorId))) return fail(409, 'transfer_closed', 'This handover has already ended');
+  if (!(await endTransfer(transfer, 'cancelled', input.actorId))) return missedEnd(transfer.id);
   return { ended: 'cancelled' };
 };
 
@@ -1344,7 +1387,7 @@ const closeCardsOfEndedOffers = async (): Promise<void> => {
           // eslint-disable-next-line no-await-in-loop
           const transfer: Transfer | null = validId(id) ? await transfers.findById(id) : null;
           // eslint-disable-next-line no-await-in-loop
-          if (transfer && !['pending', 'accepting'].includes(transfer.status)) await resolveOfferRow(transfer);
+          if (transfer && !['pending', 'accepting'].includes(transfer.status)) await resolveOfferRow(transfer, transfer.status);
         } catch (error) {
           console.error('[ownership] reading offer=%s failed; its card stays:', id, (error as Error).message);
         }
@@ -1415,7 +1458,7 @@ const finishUnshownOffers = async (now: Date): Promise<void> => {
         const ended = await transfers.transition(transfer.id, ['pending'], 'cancelled');
         if (ended) {
           // eslint-disable-next-line no-await-in-loop
-          await resolveOfferRow(transfer);
+          await resolveOfferRow(transfer, 'cancelled');
           // eslint-disable-next-line no-await-in-loop
           await audit('cancel', transfer, null, { reason: 'offer_not_shown' });
         }

@@ -103,6 +103,8 @@ const setPod = (over = {}) => {
   });
 };
 
+const AS_AUTHORIZED = { ownerUserId: 'owner-of-the-agent', ownershipFence: 2 };
+
 describe('agent config PATCH — installer gate', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -112,6 +114,8 @@ describe('agent config PATCH — installer gate', () => {
     Pod.find.mockReturnValue({ select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) }) });
     setInstallationsUnchanged(AgentInstallation);
     jest.spyOn(AgentIdentityService, 'renameAgentDisplayName').mockImplementation(async (_name, _instanceId, label) => ({ displayName: label, mirrorSynced: true }));
+    // F659: the ownership a rename is bound to, read before the installer check.
+    jest.spyOn(AgentIdentityService, 'readIdentityOwnership').mockResolvedValue(AS_AUTHORIZED);
     ownsRuntimeIdentity.mockResolvedValue({ owned: true });
     podHasOutsiderWritableGrant.mockResolvedValue(false);
     setCallerRole('user');
@@ -241,7 +245,7 @@ describe('agent config PATCH — installer gate', () => {
       .send({ instanceId: 'curator', displayName: 'New name', instructions: 'Help the pod', persona });
 
     expect(res.status).toBe(200);
-    expect(AgentIdentityService.renameAgentDisplayName).toHaveBeenCalledWith('openclaw', 'curator', 'New name');
+    expect(AgentIdentityService.renameAgentDisplayName).toHaveBeenCalledWith('openclaw', 'curator', 'New name', AS_AUTHORIZED);
     expect(primary.displayName).toBe('New name');
     expect(primary.save).toHaveBeenCalledTimes(1);
     expect(AgentProfile.updateOne).toHaveBeenCalledTimes(1);

@@ -427,4 +427,30 @@ describe('account deletion hands on the pods the person created (F659)', () => {
     await sweepAccountDeletions();
     expect(await transferRecords()).toHaveLength(1);
   });
+
+  it('a pod whose offer state can\'t be read gets no offer this round, and the next pod still gets its own', async () => {
+    const gone = await person('gone');
+    const cy = await person('cy');
+    const first = await Pod.create({ name: 'First', type: 'chat', createdBy: gone._id, members: [cy._id] });
+    const second = await Pod.create({ name: 'Second', type: 'chat', createdBy: gone._id, members: [cy._id] });
+    const realFindOpen = transferRepo.findOpen;
+    let failedFor;
+    // The first pod read fails, whichever the loop takes first.
+    jest.spyOn(transferRepo, 'findOpen').mockImplementation(async (targetKey) => {
+      if (!failedFor) {
+        failedFor = targetKey;
+        throw new Error('store down');
+      }
+      return realFindOpen(targetKey);
+    });
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(ownershipTransferService.offerOrphanedPods(String(gone._id))).resolves.toBe(1);
+    expect(logged).toHaveBeenCalled();
+    const offers = await transferRecords();
+    expect(offers).toHaveLength(1);
+    const offeredPod = String(offers[0].podId);
+    expect([String(first._id), String(second._id)]).toContain(offeredPod);
+    expect(failedFor).not.toContain(offeredPod);
+    expect(String(offers[0].toUserId)).toBe(String(cy._id));
+  });
 });

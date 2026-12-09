@@ -44,6 +44,8 @@ interface ProvisionBody {
 // F659: the order of the provision whose key is stored. Kept across a
 // deprovision, so a request that stalled can't come back after one either.
 const PROVISION_SEQ_KEY = 'provisionSeq';
+// The most keys one storage.delete() call takes.
+const STORAGE_DELETE_BATCH = 128;
 
 const POLL_DEFAULT_S = 5;
 
@@ -89,9 +91,14 @@ export class AgentRuntimeDO implements DurableObject {
       return Response.json({ provisioned: true });
     }
     if (req.method === 'POST' && url.pathname === '/deprovision') {
-      const seq = await this.state.storage.get<number>(PROVISION_SEQ_KEY);
-      await this.state.storage.deleteAll();
-      if (typeof seq === 'number') await this.state.storage.put(PROVISION_SEQ_KEY, seq);
+      // F659: every key goes but the provision number, which never leaves
+      // storage. Deleting everything and putting the number back left a gap:
+      // an object reset between the two writes lost it, and a stale provision
+      // then found nothing to be refused by.
+      const keys = [...(await this.state.storage.list()).keys()].filter((key) => key !== PROVISION_SEQ_KEY);
+      for (let start = 0; start < keys.length; start += STORAGE_DELETE_BATCH) {
+        await this.state.storage.delete(keys.slice(start, start + STORAGE_DELETE_BATCH));
+      }
       await this.state.storage.deleteAlarm();
       return Response.json({ deprovisioned: true });
     }

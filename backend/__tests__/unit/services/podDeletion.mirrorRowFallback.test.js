@@ -14,10 +14,12 @@ jest.mock('../../../config/db-pg', () => ({ pool: { connect: jest.fn(async () =>
 jest.mock('../../../models/pg/Pod', () => ({
   delete: jest.fn(async () => { mockOrder.push('PGPod.delete'); }),
 }));
+jest.mock('../../../models/Pod', () => ({ exists: jest.fn() }));
 
 describe('the mirror row delete after a failed commit (F659)', () => {
   let withMirrorRowGone;
   let PGPod;
+  let Pod;
   const savedHost = process.env.PG_HOST;
 
   beforeAll(() => {
@@ -27,6 +29,8 @@ describe('the mirror row delete after a failed commit (F659)', () => {
       ({ withMirrorRowGone } = require('../../../services/podDeletionService'));
       // eslint-disable-next-line global-require
       PGPod = require('../../../models/pg/Pod');
+      // eslint-disable-next-line global-require
+      Pod = require('../../../models/Pod');
     });
   });
   afterAll(() => {
@@ -37,6 +41,8 @@ describe('the mirror row delete after a failed commit (F659)', () => {
     mockOrder.length = 0;
     mockClient.release.mockClear();
     PGPod.delete.mockClear();
+    PGPod.delete.mockImplementation(async () => { mockOrder.push('PGPod.delete'); });
+    Pod.exists.mockReset();
   });
   const failOn = (failing, message) => mockClient.query.mockImplementation(async (sql) => {
     mockOrder.push(sql);
@@ -65,5 +71,52 @@ describe('the mirror row delete after a failed commit (F659)', () => {
     expect(mongoDelete).not.toHaveBeenCalled();
     expect(mockOrder).toEqual(['BEGIN', 'DELETE FROM pods WHERE id = $1', 'ROLLBACK', 'release']);
     expect(PGPod.delete).not.toHaveBeenCalled();
+  });
+
+  describe('a Mongo delete that errors', () => {
+    const lostAck = jest.fn(async () => { throw new Error('connection reset'); });
+    const quietly = async (run) => {
+      const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        return await run();
+      } finally {
+        logged.mockRestore();
+      }
+    };
+
+    it('deletes the row on its own when Mongo no longer has the pod: the delete landed, its answer was lost', async () => {
+      failOn(null);
+      Pod.exists.mockResolvedValue(null);
+      await quietly(() => expect(withMirrorRowGone('c'.repeat(24), lostAck)).resolves.toBeUndefined());
+      expect(mockOrder).toEqual(['BEGIN', 'DELETE FROM pods WHERE id = $1', 'ROLLBACK', 'release', 'PGPod.delete']);
+    });
+
+    it('keeps the row and throws when Mongo still has the pod', async () => {
+      failOn(null);
+      Pod.exists.mockResolvedValue({ _id: 'd'.repeat(24) });
+      await expect(withMirrorRowGone('d'.repeat(24), lostAck)).rejects.toThrow('connection reset');
+      expect(PGPod.delete).not.toHaveBeenCalled();
+    });
+
+    it('keeps the row and throws when Mongo can\'t say', async () => {
+      failOn(null);
+      Pod.exists.mockRejectedValue(new Error('no primary'));
+      await expect(withMirrorRowGone('e'.repeat(24), lostAck)).rejects.toThrow('connection reset');
+      expect(PGPod.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  it('tells a strict caller when the row\'s own delete fails too, so it keeps the pod for a retry; others go on', async () => {
+    failOn('COMMIT', 'connection reset');
+    PGPod.delete.mockRejectedValue(new Error('pool exhausted'));
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(withMirrorRowGone('f'.repeat(24), async () => ({ deletedCount: 1 }), { strict: true }))
+        .rejects.toThrow('pool exhausted');
+      await expect(withMirrorRowGone('f'.repeat(24), async () => ({ deletedCount: 1 })))
+        .resolves.toEqual({ deletedCount: 1 });
+    } finally {
+      logged.mockRestore();
+    }
   });
 });

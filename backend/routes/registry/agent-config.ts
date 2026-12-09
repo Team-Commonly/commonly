@@ -158,6 +158,13 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     ).select('podId updatedAt').lean() as Array<{ podId: unknown; updatedAt?: Date }>)
       .map((profile) => [String(profile.podId), profile.updatedAt ? new Date(profile.updatedAt).getTime() : 0]));
 
+    // F659: the agent's owner and ownership fence, read with the profiles'
+    // write times and so before the installer check. A rename lands only
+    // while both are still these (renameAgentDisplayName): a handover that
+    // finishes between the check and the rename moves the fence and refuses it.
+    const identityAsAuthorized = displayName === undefined ? undefined
+      : await AgentIdentityService.readIdentityOwnership(name, normalizedInstanceId);
+
     const profileAgentId = buildAgentProfileId(name, normalizedInstanceId);
     // Writes these pods' profiles one at a time, each only while its write
     // time is still the one read above (or the one this request's own earlier
@@ -580,11 +587,15 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       ownershipFence: previous.ownershipFence ?? { $in: [null] },
       installGeneration: previous.installGeneration ? previous.installGeneration : { $in: [null, 0] },
     });
-    const takeBack = (rows: any[]) => Promise.all(rows.map(({ key, previous }: any) => (
-      takeBackInstallation(key, previous, asThisWriteLeftIt(previous)))));
+    // Each undo also keeps what a later write changed since this one saved
+    // the row (the saved row is `asLeft`), unless that would leave the row
+    // running in process beside a key (takeBackInstallation).
+    const takeBack = (rows: any[]) => Promise.all(rows.map(({ key, previous, entry }: any) => (
+      takeBackInstallation(key, previous, asThisWriteLeftIt(previous), entry.toObject()))));
     const rowsToRestore = rowsEntering.map((entry: any) => ({
       key: { agentName: entry.agentName, podId: entry.podId, instanceId: entry.instanceId },
       previous: entry.toObject(),
+      entry,
     }));
     const rowsAsked = status !== 'active' ? [] : installationsToUpdate
       .filter((entry: any) => entry.status !== 'active')
@@ -643,7 +654,14 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       }).select('_id').lean()).map((entry: any) => String(entry._id)))
       : new Set<string>();
     const writablePods = new Set(writablePodIds.map(String));
-    const checkedProfiles = [...profileTimes].filter(([pod]) => writablePods.has(pod) || dmProfilePods.has(pod));
+    // A pod whose row keeps its status (its installer is gone) has its profile
+    // written only when the request writes more than the status, so a resume
+    // alone neither checks nor waits on it.
+    const writesMoreThanStatus = Boolean(modelPreferences) || displayName !== undefined
+      || instructions !== undefined || persona !== undefined
+      || normalizedToolPolicy !== null || normalizedContextPolicy !== null;
+    const checkedProfiles = [...profileTimes].filter(([pod]) => dmProfilePods.has(pod)
+      || (writablePods.has(pod) && (writesMoreThanStatus || !keptPausedPodIds.has(pod))));
     if (writesProfiles && checkedProfiles.length) {
       const asRead = await AgentProfile.countDocuments({
         agentId: profileAgentId,
@@ -664,7 +682,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     let renamedIdentity;
     try {
       renamedIdentity = displayName === undefined ? undefined
-        : await AgentIdentityService.renameAgentDisplayName(name, normalizedInstanceId, displayName.trim());
+        : await AgentIdentityService.renameAgentDisplayName(name, normalizedInstanceId, displayName.trim(), identityAsAuthorized);
     } catch (renameError: any) {
       if (renameError?.code === 'agent_display_name_taken') {
         return res.status(409).json({ code: renameError.code, error: renameError.message });

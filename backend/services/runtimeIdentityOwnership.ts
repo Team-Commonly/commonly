@@ -236,16 +236,43 @@ const RESTORED_FIELDS = [
   'status', 'staleSince', 'version', 'displayName', 'scopes', 'config', 'githubIssueWrite', 'installedBy',
 ];
 
+/** A stored value as plain JSON with sorted keys, so two reads of one value compare equal. */
+const comparable = (value: unknown): unknown => {
+  if (value instanceof Map) return comparable(Object.fromEntries(value));
+  if (value instanceof Date) return value.toISOString();
+  if (Array.isArray(value)) return value.map(comparable);
+  if (value && typeof value === 'object') {
+    if (typeof (value as { toHexString?: unknown }).toHexString === 'function') return String(value);
+    const entries = Object.entries(value as Record<string, unknown>).filter(([, item]) => item !== undefined);
+    return Object.fromEntries(entries.sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, item]) => [name, comparable(item)]));
+  }
+  return value ?? null;
+};
+const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(comparable(a)) === JSON.stringify(comparable(b));
+const plainConfig = (config: unknown): Record<string, unknown> => {
+  if (config instanceof Map) return Object.fromEntries(config);
+  return config && typeof config === 'object' ? { ...(config as Record<string, unknown>) } : {};
+};
+/** The config keys that decide whether a row runs in process (hostedEngine.configRunsInProcess). */
+const IN_PROCESS_CONFIG_KEYS = ['runtime', 'hosted'];
+
 /**
  * Undo an installation write, as the issuer takes a token back after its own
  * re-check. `previous` is the row as it stood before the write, null if there
  * was none. `onlyIf` narrows the undo to a row still as the write left it, so
  * a change that landed since (a handover's cutover, a reinstall) stands.
+ *
+ * `asLeft`, the row as the write saved it, keeps a later write's edits: a
+ * field (and each config key) goes back only while it still holds what the
+ * write left. If what is left would still run in process when `previous` did
+ * not, the runtime, the hosted engine and the status go back regardless, so
+ * an undo never leaves the row beside a key it was meant to clear.
  */
 export const takeBackInstallation = async (
   key: { agentName: unknown; podId: unknown; instanceId: unknown },
   previous: Record<string, unknown> | null,
   onlyIf: Record<string, unknown> = {},
+  asLeft?: Record<string, unknown>,
 ): Promise<void> => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { AgentInstallation } = require('../models/AgentRegistry');
@@ -260,13 +287,66 @@ export const takeBackInstallation = async (
     await AgentInstallation.deleteOne(row);
     return;
   }
-  const $set: Record<string, unknown> = {};
-  const $unset: Record<string, 1> = {};
-  RESTORED_FIELDS.forEach((field) => {
-    if (previous[field] === undefined) $unset[field] = 1;
-    else $set[field] = previous[field];
-  });
-  await AgentInstallation.updateOne(row, { $set, ...(Object.keys($unset).length ? { $unset } : {}) });
+  const writeBack = (next: Record<string, unknown>) => {
+    const $set: Record<string, unknown> = {};
+    const $unset: Record<string, 1> = {};
+    Object.entries(next).forEach(([field, value]) => {
+      if (value === undefined) $unset[field] = 1;
+      else $set[field] = value;
+    });
+    return { $set, ...(Object.keys($unset).length ? { $unset } : {}) };
+  };
+  if (!asLeft) {
+    await AgentInstallation.updateOne(row, writeBack(Object.fromEntries(RESTORED_FIELDS.map((field) => [field, previous[field]]))));
+    return;
+  }
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { configRunsInProcess } = require('./hostedEngine');
+  const inService = (status: unknown, config: unknown) => status === 'active' && configRunsInProcess(plainConfig(config));
+  const before = plainConfig(previous.config);
+  const left = plainConfig(asLeft.config);
+  // Read, decide, and write only while the row is still as read: a write
+  // between the two moves updatedAt and the undo reads again.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const current = await AgentInstallation.findOne(row).lean();
+    if (!current) return;
+    const next: Record<string, unknown> = {};
+    RESTORED_FIELDS.filter((field) => field !== 'config').forEach((field) => {
+      next[field] = sameValue(current[field], asLeft[field]) ? previous[field] : current[field];
+    });
+    const now = plainConfig(current.config);
+    const config: Record<string, unknown> = { ...now };
+    new Set([...Object.keys(before), ...Object.keys(left), ...Object.keys(now)]).forEach((name) => {
+      if (!sameValue(now[name], left[name])) return;
+      if (before[name] === undefined) delete config[name];
+      else config[name] = before[name];
+    });
+    if (inService(next.status, config) && !inService(previous.status, before)) {
+      IN_PROCESS_CONFIG_KEYS.forEach((name) => {
+        if (before[name] === undefined) delete config[name];
+        else config[name] = before[name];
+      });
+      next.status = previous.status;
+    }
+    next.config = Object.keys(config).length || previous.config !== undefined ? config : undefined;
+    // eslint-disable-next-line no-await-in-loop
+    const written = await AgentInstallation.updateOne(
+      { ...row, updatedAt: current.updatedAt ?? { $in: [null] } },
+      writeBack(next),
+    );
+    if (written.matchedCount) return;
+  }
+  // Still moving after three reads: if the row runs in process and did not
+  // before, what decides that goes back, and the rest stays as the later
+  // writes left it.
+  if (inService(previous.status, before)) return;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { IN_PROCESS_RUNTIME_FILTER } = require('./hostedEngine');
+  await AgentInstallation.updateOne({ ...row, status: 'active', $and: [IN_PROCESS_RUNTIME_FILTER] }, writeBack({
+    status: previous.status,
+    ...Object.fromEntries(IN_PROCESS_CONFIG_KEYS.map((name) => [`config.${name}`, before[name]])),
+  }));
 };
 
 /** Explain a genuine second installer to the first installer in Settings. */
