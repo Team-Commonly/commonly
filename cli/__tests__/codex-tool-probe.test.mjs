@@ -465,6 +465,21 @@ describe('readSeatModelCatalog', () => {
     await expect(readSeatModelCatalog(home, { version: '0.162.1', model })).resolves.toBeNull();
   });
 
+  // Codex's merge replaces an entry of the same name as it goes, so the last
+  // of two is kept, where the first was; a list it runs on alone is left be.
+  test('of two entries with one name in a list that lists no model, the last is read, where the first was', async () => {
+    const first = { slug: 'gpt-5.5', visibility: 'hide', tool_mode: 'code_mode_only' };
+    const last = { slug: 'gpt-5.5', visibility: 'hide', tool_mode: 'code_mode' };
+    await cache({ models: [first, hidden, last] });
+    await expect(readSeatModelCatalog(home, { version: '0.162.1', model: 'gpt-5.5' })).resolves.toEqual([last, hidden]);
+  });
+
+  test('a list that lists a model keeps two entries with one name as they are', async () => {
+    const twice = [listed, { ...listed, experimental_supported_tools: [] }];
+    await cache({ models: twice });
+    await expect(readSeatModelCatalog(home, { version: '0.162.1' })).resolves.toEqual(twice);
+  });
+
   test('a list that lists a model is read whatever the seat\'s model: it replaces Codex\'s own catalog', async () => {
     await cache({ models: [listed] });
     await expect(readSeatModelCatalog(home, { version: '0.162.1', model: 'gpt-5.5' })).resolves.toEqual([listed]);

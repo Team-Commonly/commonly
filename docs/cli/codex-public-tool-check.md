@@ -131,22 +131,23 @@ macOS.
   own. The check can't tell which, so it reads the seat both ways and refuses
   it if either offers a tool outside the set. That costs a second dry turn, and
   refuses a seat Codex's own catalog has no entry for if what Codex offers a
-  model it doesn't know is outside the set. An empty list, which the dry turn's
-  override refuses, is never read. A seat that names no model is read on a
-  cached list only if it lists one; otherwise the dry turn starts on what an
-  API-key Codex picks from its own catalog. A signed-in Codex picks from the
-  same order but keeps every model, and a cached list that lists none can hide
-  one of its own. In 0.162.1's catalog the API offers every model, so with no
-  cache the two start on the same one. A cache Codex would treat as stale, or as fetched for
-  another account, is still read, since it parses and is the nearest thing to
-  what Codex fetches next. On a Linux seat's first turn after its home moved out
-  of `~/.commonly`, the catalog is read from the old home. Whatever else a
-  ChatGPT sign-in changes isn't seen: the dry turn can't sign in, since a
-  signed-in Codex asks ChatGPT for account and workspace details before it
-  starts a turn. A seat that names no model runs on Codex's default model, and
-  a list that lists no model isn't read for it, so a hidden entry of that
-  model's name in such a list isn't seen. That takes both a catalog ChatGPT
-  serves with no model listed and a public seat with no model set.
+  model it doesn't know is outside the set. Of two entries with one name in
+  such a list, the one read is the last, as Codex's merge keeps it. An empty
+  list, which the dry turn's override refuses, is never read.
+- **A seat that names no model is read on a cached list only if it lists one.**
+  Otherwise the dry turn starts on what an API-key Codex picks from its own
+  catalog. A signed-in Codex picks from the same order but keeps every model,
+  so the two match only where the API offers the first one, as it does every
+  model in 0.162.1's catalog. A cached list that lists none can still move the
+  seat off that model unread: an entry there with the first model's name hides
+  it, so the seat starts on the next.
+- **A cache Codex would treat as stale, or as fetched for another account, is
+  still read.** It parses, and is the nearest thing to what Codex fetches
+  next. On a Linux seat's first turn after its home moved out of
+  `~/.commonly`, the catalog is read from the old home.
+- **Whatever else a ChatGPT sign-in changes isn't seen.** The dry turn can't
+  sign in, since a signed-in Codex asks ChatGPT for account and workspace
+  details before it starts a turn.
 - **It measures one small MCP server.** A built-in Codex would add only for many
   MCP tools, or for a kind of server the stub isn't, isn't seen.
 - **Native Windows without the microVM** refuses a public Codex seat at start

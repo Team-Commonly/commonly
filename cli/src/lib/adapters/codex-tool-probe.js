@@ -303,11 +303,30 @@ export const readSeatModelCatalog = async (codexHome, { version = null, model = 
   }
   const models = cached?.models;
   if (!Array.isArray(models)) return null;
-  if (!catalogReplacesCodexOwn(models) && !codexCatalogEntry(model, models)) return null;
+  const replaces = catalogReplacesCodexOwn(models);
+  if (!replaces && !codexCatalogEntry(model, models)) return null;
   // Codex compares its version without a pre-release part (client_version_to_whole).
   const whole = typeof version === 'string' ? version.split(/[-+]/)[0] : null;
   if (whole && cached.client_version !== whole) return null;
-  return models;
+  return replaces ? models : lastOfEachName(models);
+};
+
+// Codex merges a list that lists no model into its own one entry at a time,
+// each replacing the entry of its name already there, so of two with one name
+// the last is kept, where the first was. The dry turn would pick the first.
+const lastOfEachName = (models) => {
+  const kept = [];
+  const at = new Map();
+  for (const entry of models) {
+    const slug = entry?.slug;
+    if (at.has(slug)) {
+      kept[at.get(slug)] = entry;
+    } else {
+      at.set(slug, kept.length);
+      kept.push(entry);
+    }
+  }
+  return kept;
 };
 
 const catalogHash = (models) => (models
