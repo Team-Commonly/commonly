@@ -117,6 +117,7 @@ import {
   readPodFocus,
 } from '../lib/pod-focus.js';
 import { formatPodConventionsFrame } from '../lib/pod-conventions.js';
+import { formatPodMemoryFrame } from '../lib/pod-memory-frame.js';
 import {
   ACCOUNT_BOUND_ADAPTERS,
   accountToolName,
@@ -2906,7 +2907,7 @@ export const performRun = ({
   };
   const batchLimit = Math.min(50, Math.max(1, Number(inboxBatchLimit) || 10));
 
-  // `turnOptions` reaches runTurn: { withoutConventions, report } (F124).
+  // `turnOptions` reaches runTurn: { withoutPodText, report } (F124, F778).
   const processEvent = async (event, turnOptions = {}) => {
     const eventPodId = event.podId || podId;
     const prompt = extractPrompt(event);
@@ -3402,7 +3403,7 @@ export const performRun = ({
 
   const runTurnBody = async ({
     event, eventPodId, prompt, preSpawnIds, snapshotMessages, claimKeeper, trigger, turn,
-    withoutConventions = false, report = null,
+    withoutPodText = false, report = null,
   }) => {
     const placement = await placeTurn();
     // A workspace turn placed public (its pod turned public, or its pods could
@@ -3558,13 +3559,18 @@ export const performRun = ({
     }
     const catchUpFrame = await catchUpBeforeTurn(client, eventPodId);
     // F124: the pod's conventions, from the same read as focus, ahead of the
-    // focus frame (skill text may still be put in front of both below). A
-    // refusal-recovery turn runs without them: text every item shares can
-    // draw the refusal, and isolating items assumes the refused text is one
-    // item's own. `report` tells the batch whether this turn carried them.
-    const conventionsFrame = withoutConventions ? '' : formatPodConventionsFrame(focusRead?.conventions);
-    if (report) report.carriedConventions = Boolean(conventionsFrame);
-    const promptWithFocus = `${conventionsFrame ? `${conventionsFrame}\n\n` : ''}${focusFrame}\n\n${catchUpFrame}\n\n${prompt}`;
+    // focus frame (skill text may still be put in front of both below). F778:
+    // the pod's MEMORY.md, from that read too, follows them, so the turn has
+    // the pod's shared memory without the agent choosing to read it. Both are
+    // text the pod's members write. A refusal-recovery turn runs without them:
+    // text every item shares can draw the refusal, and isolating items assumes
+    // the refused text is one item's own. `report` tells the batch whether
+    // this turn carried either.
+    const conventionsFrame = withoutPodText ? '' : formatPodConventionsFrame(focusRead?.conventions);
+    const memoryFrame = withoutPodText ? '' : formatPodMemoryFrame(focusRead?.memory);
+    if (report) report.carriedPodText = Boolean(conventionsFrame || memoryFrame);
+    const podTextFrames = [conventionsFrame, memoryFrame].filter(Boolean).map((frame) => `${frame}\n\n`).join('');
+    const promptWithFocus = `${podTextFrames}${focusFrame}\n\n${catchUpFrame}\n\n${prompt}`;
     let serverSkills;
     let skillReadUnavailable = false;
     try {
@@ -5196,7 +5202,7 @@ export const performRun = ({
         snapshotMessages,
         claimKeeper: entry.claimKeeper,
         trigger,
-        withoutConventions: true,
+        withoutPodText: true,
       });
     };
 
@@ -5263,9 +5269,9 @@ export const performRun = ({
         // only. A posted wake still settles those digests on the server, the
         // same as any counts-only turn.
         let refused = true;
-        if (turnPrompt !== plainPrompt || firstTurn.carriedConventions) {
-          log('[inbox.batch] the model provider refused a turn that carried unread messages or pod conventions '
-            + '(content_refused); running it once more without them');
+        if (turnPrompt !== plainPrompt || firstTurn.carriedPodText) {
+          log('[inbox.batch] the model provider refused a turn that carried unread messages or the pod\'s '
+            + 'conventions or memory (content_refused); running it once more without them');
           try {
             const before = await snapshotMessages();
             turnResult = await runTurn({
@@ -5276,7 +5282,7 @@ export const performRun = ({
               snapshotMessages,
               claimKeeper: compositeClaimKeeper,
               trigger,
-              withoutConventions: true,
+              withoutPodText: true,
             });
             for (const entry of actionEntries) entry.result = turnResult;
             refused = false;
@@ -5831,13 +5837,13 @@ export const performRun = ({
             try {
               result = await duringTurn(() => processEvent(event, { report: firstTurn }));
             } catch (refusedErr) {
-              // F124 (CodeRabbit on #4112): the pod's conventions ride every
-              // turn, so a refusal of a turn that carried them may not be this
-              // item's own text. Run it once more without them first.
-              if (!isContentRefusal(refusedErr) || !firstTurn.carriedConventions) throw refusedErr;
-              log(`[${event.type}] the model provider refused a turn that carried pod conventions (content_refused); `
-                + 'running it once more without them');
-              result = await duringTurn(() => processEvent(event, { withoutConventions: true }));
+              // F124 (CodeRabbit on #4112): the pod's conventions and memory
+              // (F778) ride every turn, so a refusal of a turn that carried them
+              // may not be this item's own text. Run it once more without them first.
+              if (!isContentRefusal(refusedErr) || !firstTurn.carriedPodText) throw refusedErr;
+              log(`[${event.type}] the model provider refused a turn that carried the pod's conventions or memory `
+                + '(content_refused); running it once more without them');
+              result = await duringTurn(() => processEvent(event, { withoutPodText: true }));
             }
           } catch (err) {
             if (isContentRefusal(err)) {

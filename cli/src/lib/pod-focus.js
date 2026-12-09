@@ -7,6 +7,7 @@
  */
 
 import { normalizePodConventions } from './pod-conventions.js';
+import { normalizePodMemory } from './pod-memory-frame.js';
 
 export const FOCUS_FRAME_MAX_CODE_POINTS = 8000;
 export const FOCUS_TASK_TITLE_MAX_CODE_POINTS = 160;
@@ -95,11 +96,13 @@ export const readPodFocus = async (client, podId) => {
     if (!body || typeof body !== 'object' || !hasOwn(body, 'focus')) {
       throw invalidContract('Runtime context did not include the published focus DTO', { podId });
     }
-    // F124: the pod's conventions ride the same read. Optional, unlike focus:
+    // F124: the pod's conventions ride the same read, and so does its
+    // MEMORY.md among the assets (F778). Both are optional, unlike focus:
     // null when the server omits them or sends something malformed.
     return {
       ...normalizeDto(body.focus, podId),
       conventions: normalizePodConventions(body.conventions, podId),
+      memory: normalizePodMemory(body, podId),
     };
   } catch (cause) {
     // Preserve contract diagnostics instead of relabelling them as transient
