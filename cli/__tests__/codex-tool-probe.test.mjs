@@ -468,9 +468,10 @@ describe('checkOfferedTools', () => {
     }).catch((e) => e);
     expect(error.code).toBe(PUBLIC_CODEX_TOOLS_CODE);
     expect(error.unmeasuredTools).toEqual(['send_user_message_async']);
-    expect(error.message).toContain('Codex 0.162.1 offers gpt-6.1-sol by the model catalog its ChatGPT sign-in fetched '
-      + 'a tool this seat has not been checked with: send_user_message_async.');
-    expect(error.message).toContain('Give the agent a model whose tools were measured, or run it on an API key');
+    expect(error.message).toContain('with the model catalog its ChatGPT sign-in fetched, Codex 0.162.1 offers '
+      + 'gpt-6.1-sol a tool this seat has not been checked with: send_user_message_async.');
+    expect(error.message).toContain('Give the agent a model whose tools were measured, run it on an API key, '
+      + 'or update the Commonly CLI');
   });
 
   test('a seat that stops ends its own wait, and the read goes on for another seat', async () => {

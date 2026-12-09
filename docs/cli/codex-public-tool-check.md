@@ -88,7 +88,10 @@ macOS.
 - **It reads the catalog a seat has cached, not the one its next turn fetches.**
   A seat with none cached yet (before its first signed-in turn) is checked with
   Codex's own catalog, and a catalog its Codex replaces during a turn is read
-  from the next turn on. Whatever else a ChatGPT sign-in changes isn't seen:
+  from the next turn on. A catalog cached by an earlier Codex version is read as
+  it stands, whether or not the seat's Codex still uses it. On a Linux seat's
+  first turn after its home moved out of `~/.commonly`, it is read from the old
+  home. Whatever else a ChatGPT sign-in changes isn't seen:
   the dry turn can't sign in, since a signed-in Codex asks ChatGPT for account
   and workspace details before it starts a turn.
 - **It measures one small MCP server.** A built-in Codex would add only for many

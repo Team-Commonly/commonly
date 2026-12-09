@@ -644,6 +644,16 @@ const publicCodexHomePath = (ctx) => {
   return ctx._publicCodexHome || join(publicCodexHomesRoot(ctx), identityHash);
 };
 
+// The home a seat's Codex cached its model catalog in. On a Linux seat's first
+// turn after its home moved, that is still the old one: the move runs after the
+// start check, and only while the new home doesn't exist yet.
+const seatCatalogHome = async (ctx) => {
+  const publicHome = publicCodexHomePath(ctx);
+  if (ctx._publicCodexHome || await statOrNull(publicHome)) return publicHome;
+  const identityHash = createHash('sha256').update(codexHomeIdentity(ctx)).digest('hex').slice(0, 20);
+  return join(LEGACY_CODEX_HOMES(ctx._homeDir || homedir()), identityHash);
+};
+
 const preparePublicCodexHome = async (ctx, childEnv, { login = true } = {}) => {
   const operatorHome = operatorCodexHome(ctx);
   const identity = codexHomeIdentity(ctx);
@@ -2722,7 +2732,7 @@ const codexAdapter = {
         // key (the proxy route, or an API-key auth.json) runs on Codex's own,
         // since that route ignores a fetched catalog.
         const onSignIn = !route && await codexAuthKind(operatorCodexHome(ctx), routeEnv) !== 'apikey';
-        const catalog = onSignIn ? await readSeatModelCatalog(publicCodexHomePath(ctx)) : null;
+        const catalog = onSignIn ? await readSeatModelCatalog(await seatCatalogHome(ctx)) : null;
         await (ctx._checkOfferedTools || checkOfferedTools)({
           version: codexVersion,
           model: seatModel,

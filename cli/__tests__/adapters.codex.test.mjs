@@ -2048,6 +2048,30 @@ describe('codex adapter — the public Codex home on Linux', () => {
     expect(existsSync(legacy)).toBe(false);
   });
 
+  // F791: the start check runs before the move, so it reads the old home.
+  test('a seat\'s first turn after the move is checked with the catalog its old home cached', async () => {
+    const first = await publicSpawn(fakeHome, { platform: 'darwin', cwd: project });
+    const legacy = first[0].opts.env.CODEX_HOME;
+    const models = [{ slug: 'gpt-5.5', tool_mode: 'code_mode_only' }];
+    await writeFile(join(legacy, 'models_cache.json'), JSON.stringify({ models }));
+    await mkdir(join(fakeHome, '.codex'), { recursive: true });
+    await writeFile(join(fakeHome, '.codex', 'auth.json'), '{"tokens":{"id_token":"x"}}');
+    const signIn = { CODEX_API_KEY: '', CODEX_ACCESS_TOKEN: '' };
+
+    const check = jest.fn(async () => {});
+    const calls = await publicSpawn(fakeHome, { cwd: project, env: signIn, extra: { _checkOfferedTools: check } });
+    expect(check.mock.calls[0][0].catalog).toEqual(models);
+    const home = calls[0].opts.env.CODEX_HOME;
+    expect(home).not.toBe(legacy);
+    expect(existsSync(join(home, 'models_cache.json'))).toBe(true);
+
+    // From then on, the moved home's own catalog.
+    const moved = [{ slug: 'gpt-5.5', tool_mode: 'code_mode' }];
+    await writeFile(join(home, 'models_cache.json'), JSON.stringify({ models: moved }));
+    await publicSpawn(fakeHome, { cwd: project, env: signIn, extra: { _checkOfferedTools: check } });
+    expect(check.mock.calls[1][0].catalog).toEqual(moved);
+  });
+
   test('a refused workspace never receives the migrated sessions', async () => {
     const first = await publicSpawn(fakeHome, { platform: 'darwin', cwd: project });
     const legacy = first[0].opts.env.CODEX_HOME;

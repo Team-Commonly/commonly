@@ -300,12 +300,15 @@ export const unmeasuredTools = (names, measured = MEASURED_PUBLIC_CODEX_TOOLS) =
 export const publicCodexToolsError = ({
   version, model, tools, catalog = false,
 }) => {
-  const error = new Error(`public seat refused this turn: Codex ${version} offers ${model ? `${model} ` : ''}`
-    + `${catalog ? 'by the model catalog its ChatGPT sign-in fetched ' : ''}`
+  const error = new Error('public seat refused this turn: '
+    + `${catalog ? 'with the model catalog its ChatGPT sign-in fetched, ' : ''}`
+    + `Codex ${version} offers ${model ? `${model} ` : ''}`
     + `${tools.length === 1 ? 'a tool' : 'tools'} this seat has not been checked with: ${tools.join(', ')}. `
     + 'A public seat answers strangers, so it runs only with tools that were measured. '
     + (catalog
-      ? 'Give the agent a model whose tools were measured, or run it on an API key, then start it again.'
+      // The tool may come from the catalog or from Codex itself.
+      ? 'Give the agent a model whose tools were measured, run it on an API key, or update the Commonly CLI, '
+        + 'then start it again.'
       : 'Install a Codex version that a released Commonly CLI was checked with, or update the Commonly CLI, '
         + 'then start the agent again.'));
   error.code = PUBLIC_CODEX_TOOLS_CODE;
