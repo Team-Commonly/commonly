@@ -89,6 +89,8 @@ describe('Self-serve account deletion', () => {
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0029_hand_backs.sql'), 'utf8'));
       // F765: account deletion clears the work snapshots on hand-backs.
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0041_hand_back_work_snapshot.sql'), 'utf8'));
+      // F788: account deletion clears the setter on agent review dates.
+      await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0048_agent_reviews.sql'), 'utf8'));
     }
     app = express(); app.use(express.json());
     app.use('/api/users', routes); app.use('/api/uploads', uploads);
@@ -139,6 +141,24 @@ describe('Self-serve account deletion', () => {
     await sweepAccountDeletions();
     expect(await count(other)).toBe(0);
     expect(await events().countDocuments({ userId: other._id })).toBe(0);
+  });
+
+  // F788: the setter's id leaves the agent review dates they set; the dates stay.
+  it('clears the person as setter of agent review dates on both delete paths, and nobody else (F788)', async () => {
+    const reviews = require('../../repositories/agentReviewRepository');
+    const user = await makeUser();
+    const other = await makeUser();
+    await reviews.setReview('agent-a', '2099-01-01', String(user._id));
+    await reviews.setReview('agent-b', '2099-02-02', String(other._id));
+    await deletion(app, issueSessionToken(user)).expect(204);
+    expect(await reviews.getReview('agent-a')).toMatchObject({ reviewBy: '2099-01-01', setBy: null });
+    expect(await reviews.getReview('agent-b')).toMatchObject({ reviewBy: '2099-02-02', setBy: String(other._id) });
+
+    const admin = await makeUser({ role: 'admin' });
+    await request(app).delete(`/api/admin/users/${other._id}`).set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(200);
+    await sweepAccountDeletions();
+    expect(await reviews.getReview('agent-b')).toMatchObject({ reviewBy: '2099-02-02', setBy: null });
+    await mockPg.query('DELETE FROM agent_reviews');
   });
 
   it('takes the person\'s ids off record lines on both delete paths, and nobody else\'s (F265)', async () => {

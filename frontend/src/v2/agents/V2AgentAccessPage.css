@@ -1,0 +1,92 @@
+/* Agent ownership and access (/v2/agents/:agentName/:instanceId/access, F788).
+   Built in the idiom of its neighbours: the pane head and keys of the task
+   record (V2TaskRecord.css) and the grouped lists of agent settings
+   (v2-agent-settings-surface.css: .ph, .gtitle, .list, .lrow). It has its own
+   v2-agent-access__* names, so a change to either page can't move it. Only
+   --v2-* tokens, so light and dark both hold. Scoped to .v2-feature--agent-access,
+   the route's wrapper. */
+
+.v2-feature--agent-access > .v2-feature__body { padding: 0 0 28px; }
+.v2-feature--agent-access .v2-feature__legacy { max-width: none; }
+.v2-feature--agent-access .v2-agent-access { min-width: 0; color: var(--v2-text-primary); font-family: var(--v2-font); }
+
+/* keys */
+.v2-feature--agent-access .v2-agent-access__key { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 34px; padding: 0 13px; border-radius: 10px; font: 600 13px/1 var(--v2-font); cursor: pointer; white-space: nowrap; text-decoration: none; transition: transform var(--v2-dur-fast) var(--v2-ease); }
+.v2-feature--agent-access .v2-agent-access__key svg { width: 16px; height: 16px; flex: none; }
+.v2-feature--agent-access .v2-agent-access__key:active { transform: translateY(1px); }
+.v2-feature--agent-access .v2-agent-access__key:disabled { opacity: .55; cursor: default; }
+.v2-feature--agent-access .v2-agent-access__key:focus-visible,
+.v2-feature--agent-access .v2-agent-access__menu button:focus-visible,
+.v2-feature--agent-access .v2-agent-access__input:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--v2-accent-soft), 0 0 0 1px var(--v2-accent); }
+.v2-feature--agent-access .v2-agent-access__key--soft { color: var(--v2-text-primary); background: linear-gradient(180deg, var(--v2-key-a), var(--v2-key-b)); border: 1px solid var(--v2-key-edge); box-shadow: var(--v2-key-inset); }
+.v2-feature--agent-access .v2-agent-access__key--soft:hover { background: var(--v2-key-b); }
+.v2-feature--agent-access .v2-agent-access__key--ghost { color: var(--v2-text-secondary); background: transparent; border: 1px solid transparent; }
+.v2-feature--agent-access .v2-agent-access__key--ghost:hover { background: var(--v2-surface-tint); color: var(--v2-text-primary); }
+.v2-feature--agent-access .v2-agent-access__key--sm { height: 28px; padding: 0 10px; border-radius: 8px; font-size: 12.5px; }
+.v2-feature--agent-access .v2-agent-access__key--icon { width: 32px; height: 32px; padding: 0; border-radius: 8px; }
+.v2-feature--agent-access .v2-agent-access__key--icon svg { width: 17px; height: 17px; }
+
+/* the pane head: back, avatar, name and meta, Review due, Download */
+.v2-feature--agent-access .v2-agent-access__head { position: relative; display: flex; align-items: center; gap: 10px; min-height: 76px; padding: 0 20px; border-bottom: 1px solid var(--v2-border-soft); box-sizing: border-box; }
+.v2-feature--agent-access .v2-agent-access__av { flex: none; }
+.v2-feature--agent-access .v2-agent-access__ahead { min-width: 0; }
+.v2-feature--agent-access .v2-agent-access__title { margin: 0; font: 800 22px/1.1 var(--v2-font-display); letter-spacing: -0.03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.v2-feature--agent-access .v2-agent-access__meta { display: block; margin-top: 5px; font: 500 11.5px/1.2 var(--v2-font-mono); color: var(--v2-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.v2-feature--agent-access .v2-agent-access__eyebrow { font: 700 16px/1 var(--v2-font-display); letter-spacing: -0.02em; }
+.v2-feature--agent-access .v2-agent-access__pill { flex: none; display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--v2-warning-soft); color: var(--v2-warning-text); font: 600 11.5px/1 var(--v2-font); white-space: nowrap; }
+.v2-feature--agent-access .v2-agent-access__sp { flex: 1; }
+.v2-feature--agent-access .v2-agent-access__download { position: relative; flex: none; }
+.v2-feature--agent-access .v2-agent-access__menu { position: absolute; z-index: 6; top: calc(100% + 8px); right: 0; width: 220px; padding: 4px; border-radius: 10px; background: var(--v2-surface); box-shadow: var(--v2-shadow-pop); display: grid; gap: 2px; }
+.v2-feature--agent-access .v2-agent-access__menu button { all: unset; box-sizing: border-box; cursor: pointer; height: 34px; padding: 0 10px; border-radius: 7px; display: flex; align-items: center; gap: 9px; font: 400 13px/1 var(--v2-font); color: var(--v2-text-primary); }
+.v2-feature--agent-access .v2-agent-access__menu button:hover { background: var(--v2-surface-tint); }
+.v2-feature--agent-access .v2-agent-access__menu button svg { width: 15px; height: 15px; color: var(--v2-text-secondary); }
+.v2-feature--agent-access .v2-agent-access__ext { margin-left: auto; font: 500 11px/1 var(--v2-font-mono); color: var(--v2-text-muted); }
+
+/* the body: one titled list per question */
+.v2-feature--agent-access .v2-agent-access__body { max-width: 860px; min-width: 0; padding: 24px 28px; box-sizing: border-box; }
+.v2-feature--agent-access .v2-agent-access__group + .v2-agent-access__group { margin-top: 20px; }
+.v2-feature--agent-access .v2-agent-access__gtitle { margin: 0 4px 8px; font: 500 11.5px/1 var(--v2-font-mono); color: var(--v2-text-muted); }
+.v2-feature--agent-access .v2-agent-access__list { border-radius: 12px; background: var(--v2-surface); box-shadow: inset 0 0 0 1px var(--v2-border-soft); overflow: hidden; }
+.v2-feature--agent-access .v2-agent-access__rows { list-style: none; margin: 0; padding: 0; }
+.v2-feature--agent-access .v2-agent-access__row { box-sizing: border-box; min-width: 0; margin: 0; padding: 12px 16px; border-top: 1px solid var(--v2-border-soft); font-size: 13.5px; line-height: 1.45; color: var(--v2-message-text); overflow-wrap: anywhere; }
+.v2-feature--agent-access .v2-agent-access__list > .v2-agent-access__row:first-child,
+.v2-feature--agent-access .v2-agent-access__list > .v2-agent-access__rows:first-child > .v2-agent-access__row:first-child { border-top: 0; }
+.v2-feature--agent-access .v2-agent-access__row--sub { font-size: 13px; color: var(--v2-text-secondary); }
+.v2-feature--agent-access .v2-agent-access__row--pair { display: grid; grid-template-columns: 140px minmax(0, 1fr) auto; align-items: center; gap: 14px; min-height: 52px; }
+.v2-feature--agent-access .v2-agent-access__lb { font-size: 13px; font-weight: 600; color: var(--v2-text-primary); }
+.v2-feature--agent-access .v2-agent-access__vl { min-width: 0; overflow-wrap: anywhere; }
+.v2-feature--agent-access .v2-agent-access__slot { display: flex; justify-content: flex-end; }
+.v2-feature--agent-access .v2-agent-access__slot:empty { display: none; }
+.v2-feature--agent-access .v2-agent-access__empty { color: var(--v2-text-muted); }
+.v2-feature--agent-access .v2-agent-access__due { color: var(--v2-warning-text); font-weight: 600; }
+.v2-feature--agent-access .v2-agent-access__form { display: grid; grid-template-columns: 140px minmax(0, 1fr) auto; align-items: center; gap: 14px; }
+.v2-feature--agent-access .v2-agent-access__input { box-sizing: border-box; height: 32px; max-width: 200px; padding: 0 10px; border: 0; border-radius: 8px; background: var(--v2-surface); box-shadow: inset 0 0 0 1px var(--v2-border); color: var(--v2-text-primary); font: 500 13px/1 var(--v2-font); color-scheme: light dark; }
+.v2-feature--agent-access .v2-agent-access__actions { display: flex; gap: 6px; justify-content: flex-end; }
+.v2-feature--agent-access .v2-agent-access__alert { margin: 0; padding: 10px 16px; border-top: 1px solid var(--v2-border-soft); background: var(--v2-danger-soft); color: var(--v2-danger-text); font-size: 13px; }
+.v2-feature--agent-access .v2-agent-access__foot { margin: 18px 4px 0; padding-top: 12px; border-top: 1px solid var(--v2-border-soft); font-size: 13px; color: var(--v2-text-muted); }
+.v2-feature--agent-access .v2-agent-access__muted { margin: 0; font-size: 13.5px; color: var(--v2-text-muted); }
+
+/* not found, and the error state */
+.v2-feature--agent-access .v2-agent-access__none { margin: 120px auto 0; max-width: 380px; display: grid; justify-items: center; gap: 10px; text-align: center; }
+.v2-feature--agent-access .v2-agent-access__tile { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; background: var(--v2-surface-tint); color: var(--v2-text-secondary); box-shadow: inset 0 0 0 1px var(--v2-border-soft); }
+.v2-feature--agent-access .v2-agent-access__none h1 { margin: 4px 0 0; font: 700 18px/1.25 var(--v2-font-display); letter-spacing: -0.01em; }
+.v2-feature--agent-access .v2-agent-access__none p { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--v2-text-secondary); }
+
+/* ── 390 ──────────────────────────────────────────────────────────────── */
+@media (max-width: 760px) {
+  .v2-feature--agent-access > .v2-feature__body { padding: 0; }
+  .v2-feature--agent-access .v2-agent-access__head { position: sticky; top: 0; z-index: 5; min-height: 56px; gap: 8px; padding: 0 10px 0 12px; background: var(--v2-surface); }
+  .v2-feature--agent-access .v2-agent-access__title { font-size: 17px; }
+  .v2-feature--agent-access .v2-agent-access__meta,
+  .v2-feature--agent-access .v2-agent-access__download-word { display: none; }
+  /* 44px targets: the back key and the Download icon key */
+  .v2-feature--agent-access .v2-agent-access__head .v2-agent-access__key--icon,
+  .v2-feature--agent-access .v2-agent-access__download-key { width: 44px; height: 44px; padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--v2-text-secondary); }
+  .v2-feature--agent-access .v2-agent-access__menu button { height: 44px; }
+  .v2-feature--agent-access .v2-agent-access__body { padding: 16px 16px 12px; }
+  .v2-feature--agent-access .v2-agent-access__row--pair,
+  .v2-feature--agent-access .v2-agent-access__form { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .v2-feature--agent-access .v2-agent-access__actions { justify-content: flex-start; }
+  .v2-feature--agent-access .v2-agent-access__key--sm { height: 44px; }
+  .v2-feature--agent-access .v2-agent-access__input { height: 44px; max-width: none; width: 100%; }
+}

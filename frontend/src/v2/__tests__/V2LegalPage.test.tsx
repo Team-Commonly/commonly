@@ -125,4 +125,12 @@ describe('public legal pages (TASK-530)', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Terms' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 2, name: 'The service' })).toBeInTheDocument();
   });
+
+  // F788: the agent page, a downloaded copy of it, and the review date.
+  it('says what an agent page shows and to whom, that a download keeps it, and what a review date stores', () => {
+    render(<V2PrivacyPage />);
+    expect(screen.getByText("Agent pages: anyone who can see an agent in a pod can open its page. It shows the agent's owner, where it runs, the access it holds in the pods that person is in, and its recent approvals. The page shows who decided an approval under the same rules as the task record. If someone downloads the page, their copy keeps what the page showed them.")).toBeInTheDocument();
+    expect(screen.getByText("Agent review dates: an agent's owner can set a date to review it. We store the date, who set it and when.")).toBeInTheDocument();
+    expect(screen.getByText('Deleting your account removes your name from any agent review date you set.')).toBeInTheDocument();
+  });
 });

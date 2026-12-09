@@ -60,6 +60,8 @@ module.exports = {
         'src/v2/components/V2InviteModal.tsx',
         // Phase 2 — the v2 shell (#719)
         'src/v2/agents/V2AgentProfile.tsx',
+        // F788: the agent's ownership and access page.
+        'src/v2/agents/V2AgentAccessPage.tsx',
         'src/v2/components/V2AdminAnalytics.tsx',
         'src/v2/components/V2AdminUsers.tsx',
         'src/v2/components/V2AgentBYO.tsx',

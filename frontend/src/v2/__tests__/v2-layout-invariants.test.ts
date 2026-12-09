@@ -7288,3 +7288,33 @@ describe('a bare link in plain text reads as a link', () => {
     expect(body).toContain('overflow-wrap: anywhere;');
   });
 });
+
+// F788: the agent's ownership and access page has its own sheet and v2-agent-access__* names.
+describe('agent access page layout', () => {
+  const css = read('../agents/V2AgentAccessPage.css');
+  const page = read('../agents/V2AgentAccessPage.tsx');
+  const phone = css.slice(css.indexOf('@media (max-width: 760px)'));
+  const scope = '.v2-feature--agent-access';
+  test('the page imports its own sheet, and the route passes its wrapper class', () => {
+    expect(page).toContain("import './V2AgentAccessPage.css'");
+    expect(read('../V2App.tsx')).toMatch(/<V2AgentAccessPage \/>, false, false, 'v2-feature--agent-access'\)/);
+  });
+  test('every v2-agent-access class the page renders has a rule in its sheet', () => {
+    const used = [...new Set([...page.matchAll(/v2-agent-access__[a-z-]+/g)].map((m) => m[0]))];
+    expect(used.length).toBeGreaterThan(10);
+    used.forEach((name) => expect(css).toContain(`.${name}`));
+  });
+  test('long names, pod names and tool lists wrap or truncate instead of pushing the page sideways', () => {
+    expect(ruleBody(css, `${scope} .v2-agent-access__title`)).toContain('text-overflow: ellipsis');
+    expect(ruleBody(css, `${scope} .v2-agent-access__ahead`)).toContain('min-width: 0');
+    expect(ruleBody(css, `${scope} .v2-agent-access__row`)).toContain('overflow-wrap: anywhere');
+    expect(ruleBody(css, `${scope} .v2-agent-access__row--pair`)).toContain('grid-template-columns: 140px minmax(0, 1fr) auto');
+  });
+  test('at 390 the head keys, menu items, review keys and date input are 44px targets, and rows stack', () => {
+    expect(phone).toMatch(/\.v2-agent-access__download-key \{ width: 44px; height: 44px;/);
+    expect(phone).toMatch(/\.v2-agent-access__menu button \{ height: 44px; \}/);
+    expect(phone).toMatch(/\.v2-agent-access__key--sm \{ height: 44px; \}/);
+    expect(phone).toMatch(/\.v2-agent-access__input \{ height: 44px;/);
+    expect(phone).toMatch(/\.v2-agent-access__form \{ grid-template-columns: minmax\(0, 1fr\);/);
+  });
+});

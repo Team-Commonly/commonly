@@ -12,6 +12,7 @@ import './v2-agent-profile.css';
 import { roomRefusal } from '../utils/roomRefusal';
 import { useV2Confirm } from '../hooks/useV2Confirm';
 import { localizeRelativeTime } from '../utils/localizeRelativeTime';
+import { agentAccessPath } from './agentAccessPath';
 
 // The agent PROFILE — the "meet the agent" page, distinct from the owner-only
 // Settings panel — drawn as d215 section s-agent-profile
@@ -433,6 +434,13 @@ const V2AgentProfile: React.FC<V2AgentProfileProps> = ({ shell }) => {
               </span>
             )}
           </p>
+          {/* F788: who owns it, where it runs, what it can reach. Any signed-in
+              viewer may open it; the page shows what the server lets them see. */}
+          {signedIn && (
+            <p className="v2-aprofile__access">
+              <Link to={agentAccessPath(agent.agentName, agent.instanceId)}>{t('agentCard.title')}</Link>
+            </p>
+          )}
         </div>
         <div className="v2-aprofile__keys">
           {isOwner && signedIn && (

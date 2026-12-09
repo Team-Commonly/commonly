@@ -286,6 +286,7 @@ app.use('/api/registry', registryRoutes); // Agent Registry (package manager for
 app.use('/api/credentials', require('./routes/credentials')); // ADR-026 Phase 0: credential lineage + revocation
 app.use('/api/grants', require('./routes/grants')); // ADR-001 room-grant record: server-enforced attenuation + cascade revocation
 app.use('/api/mcp/grants', mcpGrantsRoutes); // ADR-001 tool broker: stateless MCP transport + attributed trail
+app.use('/api/agent-card', require('./routes/agentCard')); // F788: the agent's ownership and access page
 app.use('/api/agent-binding', require('./routes/agentBinding')); // ADR-026 D3: machine adoption CAS
 app.use('/api/ownership-transfers', require('./routes/ownershipTransfers')); // F659: hand an agent or pod to another person
 app.use('/api/machines', require('./routes/machines')); // ADR-026 Phase 1: local daemon lifecycle

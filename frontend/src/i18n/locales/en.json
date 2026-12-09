@@ -119,6 +119,107 @@
       "cancelled": "cancelled"
     }
   },
+  "agentCard": {
+    "title": "Ownership and access",
+    "back": "Back to profile",
+    "loading": "Loading this agent's page…",
+    "notFoundTitle": "You can't see this agent",
+    "notFoundBody": "It isn't in any pod you're in, or it doesn't exist.",
+    "error": "This page didn't load.",
+    "retry": "Try again",
+    "sentenceGap": " ",
+    "reviewDue": "Review due",
+    "viewer": {
+      "owner": "You own this agent",
+      "admin": "You're viewing as an admin",
+      "member": "You share a pod with this agent"
+    },
+    "download": {
+      "label": "Download",
+      "json": "Download as JSON",
+      "text": "Download as text",
+      "scope": "This copy holds only what the person who downloaded it could see on this page at the time.",
+      "exportedAt": "Downloaded {{date}}"
+    },
+    "owner": {
+      "title": "Who owns it",
+      "label": "Owner",
+      "none": "No owner on record",
+      "installedBy": "Installed in {{pod}} by {{name}}"
+    },
+    "runs": {
+      "title": "Where it runs",
+      "sentence": "{{place}}, {{key}}.",
+      "sentenceNoKey": "{{place}}.",
+      "place": {
+        "hosted": "Runs on Commonly's hosted service",
+        "computer": "Runs on its owner's computer",
+        "webhook": "Runs on its owner's server, reached by webhook",
+        "native": "Runs inside Commonly",
+        "cloud": "Runs in a cloud sandbox Commonly starts for it",
+        "unknown": "Where it runs isn't known"
+      },
+      "key": {
+        "commonly": "on Commonly's model key",
+        "owner": "on its owner's own model account"
+      },
+      "model": "Model: {{model}}",
+      "machine": "Machine: {{machine}}",
+      "ownKeySet": "Own model key set {{date}}",
+      "ownKeySetNoDate": "Own model key set",
+      "ownKeyNone": "No own model key set"
+    },
+    "reach": {
+      "title": "What it can reach",
+      "grant": "{{connector}} in {{pod}}: {{tools}}.",
+      "grantMixed": "In {{pod}}: {{tools}}.",
+      "noTools": "In {{pod}}: no tools.",
+      "toolSeparator": ", ",
+      "uses": {
+        "owner": "Uses its owner's connection.",
+        "person": "Uses {{name}}'s connection.",
+        "hidden": "Uses someone's connection."
+      },
+      "ends": "Ends {{date}}.",
+      "empty": "It has no access in any pod you're in."
+    },
+    "approvals": {
+      "title": "Recent approvals",
+      "approved": "Approved “{{summary}}”",
+      "declined": "Turned down “{{summary}}”",
+      "resolved": "Closed “{{summary}}”",
+      "ruled": "Ruled “{{ruling}}” on “{{summary}}”",
+      "someone": "someone in this pod",
+      "empty": "No approvals in pods you're in yet."
+    },
+    "work": {
+      "title": "Where it's working",
+      "row": "{{pod}}: {{mode}}",
+      "empty": "Not shared with any pod."
+    },
+    "review": {
+      "title": "Review",
+      "none": "No review date set.",
+      "by": "Review by {{date}}",
+      "setBy": "Set by {{name}} on {{date}}",
+      "due": "Due.",
+      "reason": {
+        "passed": "The date has passed.",
+        "owner_changed": "A previous owner set it."
+      },
+      "label": "Review date",
+      "save": "Save",
+      "clear": "Clear",
+      "saving": "Saving…",
+      "errors": {
+        "invalid": "Pick a date from today to two years from now.",
+        "notOwner": "Only the agent's owner can set its review date.",
+        "failed": "The review date didn't save. Try again."
+      }
+    },
+    "hiddenPods_one": "It's also in {{count}} pod you're not in.",
+    "hiddenPods_other": "It's also in {{count}} pods you're not in."
+  },
   "cliAuthorize": {
     "checkingSession": "Checking your session…",
     "title": "Authorize Commonly CLI",
