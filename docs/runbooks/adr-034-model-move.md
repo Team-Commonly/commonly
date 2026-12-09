@@ -267,7 +267,7 @@ same body under a new delivery id (not processed, no new document or row); and a
 a redelivery that inserts (a 503 whose row becomes a tombstone with `pg_deleted`, then a 204 that is
 processed, with a new live row under the same `delivery_id`). Watch `mismatch`/`repair` lines for
 `model=GithubGigDelivery`, no rise in the route's 503s or in `[github-gig] receipt release failed`, `repair`
-reporting `deleted` for any release whose tombstone write failed, and `--verify` with `missing`, `differs` and `extra` at 0 and `tombstones` grown by the releases since that baseline. Take the baseline from the first `--verify` after the reset, and count only what happened after it: a reset keeps every tombstone, including any an earlier attempt left, and one written between the reset and that `--verify` is already in the baseline.
+reporting `deleted` for any release whose tombstone write failed, and `--verify` with `missing`, `differs` and `extra` at 0 and `tombstones` grown by the releases since that baseline. Take the baseline from the first `--verify` after the reset that runs while no document of the model is marked (none with `pgDeleted: true` in its Mongo collection), and count only what happened after it. A reset keeps every tombstone, including any an earlier attempt left, so one written between the reset and that `--verify` is already in the baseline. A delete whose tombstone write failed stays marked until the repair job finishes it; taken while one is marked, the baseline would miss a tombstone that lands later with nothing since the baseline behind it.
 
 The seventeenth is `GithubGigBinding` (table `github_gig_bindings`, migration `0046`,
 `STORE_MODE_GITHUB_GIG_BINDING`), an admin's explicit opt-in for one GitHub App installation's repository
@@ -318,7 +318,7 @@ a tombstone with `pg_deleted`, and the next delivery answered 204 unprocessed); 
 key that inserts (200, a new document and a new live row under the same key, the tombstone kept). Watch
 `mismatch`/`repair` lines for `model=GithubGigBinding`, no rise in the route's 500s (`Error binding GitHub
 activity to a pod`, `Error unbinding GitHub activity from a pod`), `repair` reporting `deleted` for any unbind
-whose tombstone write failed, and `--verify` with `missing`, `differs` and `extra` at 0 and `tombstones` grown by the unbinds since that baseline. Take the baseline from the first `--verify` after the reset, and count only what happened after it: a reset keeps every tombstone, including any an earlier attempt left, and one written between the reset and that `--verify` is already in the baseline.
+whose tombstone write failed, and `--verify` with `missing`, `differs` and `extra` at 0 and `tombstones` grown by the unbinds since that baseline. Take the baseline from the first `--verify` after the reset that runs while no document of the model is marked (none with `pgDeleted: true` in its Mongo collection), and count only what happened after it. A reset keeps every tombstone, including any an earlier attempt left, so one written between the reset and that `--verify` is already in the baseline. A delete whose tombstone write failed stays marked until the repair job finishes it; taken while one is marked, the baseline would miss a tombstone that lands later with nothing since the baseline behind it.
 
 The eighteenth is `OnboardingSilenceEpisode` (table `onboarding_silence_episodes`, migration `0047`,
 `STORE_MODE_ONBOARDING_SILENCE_EPISODE`), the record behind the "signed up, typed, got no reply" alert: one
@@ -388,7 +388,7 @@ test account that owns a solo pod with an episode in it, and see that episode's 
 `mismatch`/`repair` lines for `model=OnboardingSilenceEpisode`, the pass's own
 `[onboarding-silence] pass ... opened= absorbed= resolved=` line every five minutes with no new errors, the
 admin report (`GET /api/admin/analytics/silence`) unchanged, `repair` reporting `deleted` for any purge whose
-tombstone write failed, and `--verify` with `missing`, `differs` and `extra` at 0 and `tombstones` grown by the episodes purged since that baseline. Take the baseline from the first `--verify` after the reset, and count only what happened after it: a reset keeps every tombstone, including any an earlier attempt left, and one written between the reset and that `--verify` is already in the baseline.
+tombstone write failed, and `--verify` with `missing`, `differs` and `extra` at 0 and `tombstones` grown by the episodes purged since that baseline. Take the baseline from the first `--verify` after the reset that runs while no document of the model is marked (none with `pgDeleted: true` in its Mongo collection), and count only what happened after it. A reset keeps every tombstone, including any an earlier attempt left, so one written between the reset and that `--verify` is already in the baseline. A delete whose tombstone write failed stays marked until the repair job finishes it; taken while one is marked, the baseline would miss a tombstone that lands later with nothing since the baseline behind it.
 
 **Migration order: `0024` must not be applied before `0023`, `0025` before `0024`, `0026` before `0025`, `0027` before `0026`, `0028` before `0027`, `0034` before `0032`, `0040` before `0036`, `0045` before `0044`, `0046` before `0045`, nor `0047` before `0046`.** The migration
 runner matches history to the sorted file list by position, so an instance that has run `0024` refuses to
@@ -543,8 +543,11 @@ itself re-reads every document that was pending when scanned and copies it at it
 whose copy landed before the `TRUNCATE` is not left without a row, whenever its marker clears.
 
 **Rolling back to mongo leaves markers behind**: `pgVersion`, a `pgPending` that is never cleared, and
-`pgDeleted` documents from deletes that had not finished. They are harmless. Every mongo-mode read and write
-treats a `pgDeleted` document as absent, and a write onto one starts from an empty document. Going back to
+`pgDeleted` documents from deletes that had not finished. They are harmless. Every mongo-mode read and filtered write
+treats a `pgDeleted` document as absent, and a write onto one starts from an empty document. A
+create takes no filter, so it still meets a unique key a marked document holds, unless the store frees
+that key in the mark (`releaseKeys`): a marked silence episode that was still open keeps its pair's
+open key, and a new open for that pair fails as already open until repair finishes the delete. Going back to
 dual, the repair job finishes the flagged ones.
 
 A failed Postgres write never fails the caller. It leaves the document flagged (`pgPending`), and the
