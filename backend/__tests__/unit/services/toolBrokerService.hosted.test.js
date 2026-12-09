@@ -988,6 +988,49 @@ describe('a hosted-MCP grant through the broker', () => {
       expect(mockProposeAction).toHaveBeenCalledWith(expect.objectContaining({ ownerUserId: OWNER }));
     });
 
+    describe('a call already waiting on its card (F180)', () => {
+      const FIRST = '6a8f6de2a1dccf2e02f3145b';
+      const writeGrant = () => mockRoomGrant.findOne.mockResolvedValue(hostedGrant({
+        tools: ['linear.create_issue'], writeMode: 'write-with-confirm',
+      }));
+      const waitingFor = (onBehalfOfUserId) => mockProposeAction.mockResolvedValueOnce({
+        ok: true, reused: true, approvalId: 'approval-1', messageId: 'message-1', callId: 'tool_call_first',
+        ...(onBehalfOfUserId ? { onBehalfOfUserId } : {}),
+      });
+      const ask = (onBehalfOfUserId) => callTool({
+        grantId: 'grant-hosted', agentUserId: 'agent-a', tool: 'linear.create_issue', args: { title: 'x' },
+        hostedTurn: true, ...(onBehalfOfUserId ? { onBehalfOfUserId } : {}),
+      });
+
+      it('a second person parks on that card with a pending row of their own, joined to it by its approval id', async () => {
+        writeGrant();
+        waitingFor(FIRST);
+        const before = mockToolCall.create.mock.calls.length;
+        await expect(ask(ASKER)).rejects.toMatchObject({
+          code: 'approval_required',
+          // The run parks on the waiting call: one card, one execution.
+          details: expect.objectContaining({ approvalId: 'approval-1', callId: 'tool_call_first', recorded: true }),
+        });
+        expect(mockToolCall.create.mock.calls.length).toBe(before + 1);
+        const row = mockToolCall.create.mock.calls.at(-1)[0];
+        expect(row).toEqual(expect.objectContaining({
+          outcome: 'pending_approval', reason: 'approval_required', approvalId: 'approval-1', onBehalfOfUserId: ASKER,
+        }));
+        // Its own id: the approved run and its rows stay the first person's.
+        expect(row.callId).not.toBe('tool_call_first');
+      });
+
+      it('the same person asking again, or a run no one asked for, writes no second row', async () => {
+        writeGrant();
+        const before = mockToolCall.create.mock.calls.length;
+        waitingFor(ASKER);
+        await expect(ask(ASKER)).rejects.toMatchObject({ code: 'approval_required' });
+        waitingFor(FIRST);
+        await expect(ask(undefined)).rejects.toMatchObject({ code: 'approval_required' });
+        expect(mockToolCall.create.mock.calls.length).toBe(before);
+      });
+    });
+
     it('names the asker the park carried on the row the approved call writes', async () => {
       mockRoomGrant.findOne.mockResolvedValue(hostedGrant({
         tools: ['linear.create_issue'], writeMode: 'write-with-confirm',

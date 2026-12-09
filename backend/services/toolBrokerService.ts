@@ -1669,6 +1669,13 @@ const recordCall = async (
     vendorStatus?: number;
     vendorError?: string;
     callerConfinement?: CallerConfinement;
+    /**
+     * F658: a second person's park on a card that is already waiting. The
+     * trail keeps their row, but the record keeps one call per card: the
+     * card's resolution closes only the first call's lines, so a second call
+     * mirrored here would read as open forever.
+     */
+    reusedPark?: boolean;
   },
 ): Promise<string> => {
   const callId = overrides?.callId || `tool_call_${randomUUID()}`;
@@ -1691,7 +1698,7 @@ const recordCall = async (
     onBehalfOfUserId: input.onBehalfOfUserId,
   });
   // The trail row has committed; the record mirrors it (ADR-033 B1, B2, B5).
-  recordBrokerCall({
+  if (!overrides?.reusedPark) recordBrokerCall({
     grant: grant as Record<string, unknown> | undefined,
     callId,
     grantId: input.grantId,
@@ -1895,7 +1902,7 @@ export const callTool = async (input: BrokerCallInput): Promise<BrokerCallResult
       }
       let proposal: {
         ok: boolean; approvalId?: string; code?: string; reason?: string;
-        reused?: boolean; callId?: string; pending?: number; error?: string;
+        reused?: boolean; callId?: string; pending?: number; error?: string; onBehalfOfUserId?: string;
       } | undefined;
       try {
         const approvalPodId = await resolveApprovalPodId(
@@ -1991,8 +1998,23 @@ export const callTool = async (input: BrokerCallInput): Promise<BrokerCallResult
       }
       if (proposal?.ok && proposal.reused && proposal.callId) {
         // F180: the same call is already waiting on the owner. Park again on
-        // that approval and its call id; no new card and no new trail row,
-        // because there is still only one call to decide.
+        // that approval and its call id; no new card, because there is still
+        // only one call to decide.
+        // F658: a second person asking for it still gets a parked row of their
+        // own, naming them, under this ask's id and that approval's id. The
+        // approval id is the join: the row that resolves the card supersedes
+        // this one, as it does the first person's. A repeat by the person the
+        // card was asked for, or by a run nobody asked for, adds no row.
+        if (input.onBehalfOfUserId && String(input.onBehalfOfUserId) !== String(proposal.onBehalfOfUserId || '')) {
+          await recordCall(input, grant, 'pending_approval', startedAt, 'approval_required', {
+            callId,
+            approvalId: proposal.approvalId,
+            args: canonicalArgs,
+            credentialOwnerId,
+            callerConfinement,
+            reusedPark: true,
+          });
+        }
         throw new RoomGrantError('approval_required', 'tool call requires approval', 403, {
           approvalId: proposal.approvalId,
           callId: proposal.callId,

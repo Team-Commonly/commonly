@@ -202,6 +202,12 @@ interface ProposeResult {
    */
   reused?: boolean;
   callId?: string;
+  /**
+   * F658: on a reused park, the person the waiting call was asked for (if
+   * any), so the broker can tell a second person's ask from a repeat of the
+   * first. Server-side only; never shown to the caller.
+   */
+  onBehalfOfUserId?: string;
   /** For `approval_queue_full`: how many of this seat's cards are waiting here. */
   pending?: number;
 }
@@ -465,7 +471,7 @@ type OpenToolCallRow = {
   messageId?: string;
   status?: string;
   expiresAt?: Date;
-  toolCall?: { callId?: string };
+  toolCall?: { callId?: string; onBehalfOfUserId?: unknown };
 };
 type WaitingRun = { runId: string; runPodId?: string };
 
@@ -538,6 +544,7 @@ const reuseOpenToolCall = async (
     approvalId: String(same._id),
     messageId: String(same.messageId || ''),
     callId: String(same.toolCall?.callId || ''),
+    ...(same.toolCall?.onBehalfOfUserId ? { onBehalfOfUserId: String(same.toolCall.onBehalfOfUserId) } : {}),
   };
 };
 

@@ -656,7 +656,11 @@ do, and every hosted write still parks for that owner, whoever asked
   serves a call that is already waiting: if a second person asks for the same
   call (same grant, tool and arguments) while the first person's card is
   open, the second park reuses that card. Its own `pending_approval` row names
-  the second person, but the approved run and its record lines name the first.
+  the second person and carries the card's approval id, so it reads as
+  superseded once the card resolves. The approved run and its record lines
+  name the first: the record keeps one call per card, so the second park is
+  not mirrored there. A repeat by the person the card was asked for, or by a
+  run nobody asked for, adds no row.
 
 A run that no person started (a heartbeat, a schedule, another agent) stores
 NULL, and so does every older row. **External runtimes store NULL too**: a

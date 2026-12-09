@@ -6,19 +6,21 @@
  * The projection and the broker halves are pinned by grantBrokerProjectionService
  * and toolBrokerService.hosted.
  */
+// The seat's id, shaped as the stores hold it (read lazily inside the mocks).
+const mockSeatId = '507f1f77bcf86cd799439018';
 jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn() } }));
 jest.mock('../../../models/Pod', () => ({
   findById: jest.fn(() => ({
     lean: jest.fn().mockResolvedValue({ name: 'Walk Room' }),
-    select: () => ({ lean: async () => ({ members: ['seat-1'] }) }),
+    select: () => ({ lean: async () => ({ members: [mockSeatId] }) }),
   })),
 }));
 jest.mock('../../../models/AgentRun', () => ({ create: jest.fn() }));
 jest.mock('../../../models/User', () => ({
-  findById: jest.fn((id) => ({ select: () => ({ lean: async () => (String(id) === 'seat-1'
-    ? { _id: 'seat-1', username: 'walk-seat', isBot: true, botMetadata: { agentName: 'scout', instanceId: 'default' } }
+  findById: jest.fn((id) => ({ select: () => ({ lean: async () => (String(id) === mockSeatId
+    ? { _id: mockSeatId, username: 'walk-seat', isBot: true, botMetadata: { agentName: 'scout', instanceId: 'default' } }
     : { isBot: false }) }) })),
-  findOne: jest.fn(() => ({ select: () => ({ lean: async () => ({ _id: 'seat-1' }) }) })),
+  findOne: jest.fn(() => ({ select: () => ({ lean: async () => ({ _id: mockSeatId }) }) })),
 }));
 jest.mock('../../../services/grantBrokerProjectionService', () => ({
   hostedBrokerToolsForRun: jest.fn(),
@@ -87,9 +89,9 @@ describe('the person a hosted run acts for (F658)', () => {
     mockPersonWhoAsked.mockResolvedValue(ASKER);
     await runAgent(SEAT, MENTION);
     // The claimed message is what is read, never the payload's userId.
-    expect(mockPersonWhoAsked).toHaveBeenCalledWith(SEAT.podId, 'seat-1', 'm1');
+    expect(mockPersonWhoAsked).toHaveBeenCalledWith(SEAT.podId, mockSeatId, 'm1');
     expect(brokerProjection.hostedBrokerToolsForRun).toHaveBeenCalledWith(
-      expect.objectContaining({ identityId: 'seat-1', podId: SEAT.podId, askerUserId: ASKER }),
+      expect.objectContaining({ identityId: mockSeatId, podId: SEAT.podId, askerUserId: ASKER }),
     );
     expect(brokerProjection.dispatchHostedBrokerTool).toHaveBeenCalledWith(
       expect.objectContaining({ name: 'linear_list_issues', onBehalfOfUserId: ASKER }),
