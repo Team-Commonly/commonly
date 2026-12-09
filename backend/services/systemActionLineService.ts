@@ -262,6 +262,25 @@ export async function emitPausedLine(line: RemovedLine): Promise<void> {
 }
 
 /**
+ * F782. The owner moved the agent to another computer. One top-level line in
+ * each pod it is installed in, so the people there know why it went quiet and
+ * that it answers again from the new computer once that is running.
+ */
+interface MovedLine extends SystemLineActor {
+  agentLabel: string;
+  agentKey: string;
+}
+
+export async function emitMovedLine(line: MovedLine): Promise<void> {
+  await insertSystemLine(line, `${line.agentLabel} was moved to another computer. It answers from there once it's running.`, {
+    kind: 'system-action',
+    action: 'agent-moved',
+    actorName: line.agentLabel,
+    agentKey: line.agentKey,
+  });
+}
+
+/**
  * F371. The owner declined someone's request to their agent. Placed beside the
  * request, so the person who asked sees the answer where they asked.
  */

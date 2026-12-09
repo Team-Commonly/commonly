@@ -11,6 +11,7 @@ import { formatDigestFrame } from './digest-frame.js';
 import { EMPTY_OUTPUT } from './claim-outcome.js';
 import { createPollLiveness, formatStall, resolvePollLivenessMs } from './poll-liveness.js';
 import { CLI } from './cli-hint.js';
+import { agentMovedError, isAgentMoved } from './agent-moved.js';
 import { clampHoldToLiveness, longPollWaitMs as defaultLongPollWaitMs, wasHeld } from './long-poll.js';
 
 // Delivery failures that must stop a consumer rather than fall through to the
@@ -190,6 +191,12 @@ export const startPoller = ({
       consecutiveErrors = 0;
       consecutiveAuthErrors = 0;
     } catch (err) {
+      // F782: the owner moved this agent to another computer; stop now.
+      if (isAgentMoved(err)) {
+        onError?.(agentMovedError(err));
+        running = false;
+        return;
+      }
       if (err?.status === 401 || err?.status === 403) {
         consecutiveAuthErrors += 1;
         if (consecutiveAuthErrors >= MAX_AUTH_ERRORS) {

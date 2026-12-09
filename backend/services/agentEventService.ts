@@ -3369,6 +3369,32 @@ class AgentEventService {
     return result.modifiedCount === 1;
   }
 
+  // F782: an agent moved to another seat. Its old seat's keys are already
+  // revoked, so what that seat held would wait for the requeue sweep (10–20
+  // minutes). Hand it back now, the way that sweep does: pending, with the
+  // nonce cleared so the old seat can no longer ack it, and without a release
+  // stamp (this is not the runner's hand-back). The same requeue cap applies;
+  // a row at the cap stays for the sweep to retire with its line. In-process
+  // rows are never a seat's, so they are left alone. Returns how many moved.
+  static async releaseHeldForMove(agentName: string, instanceId: string): Promise<number> {
+    const name = String(agentName || '').toLowerCase();
+    if (!name) return 0;
+    const attemptCap = Math.max(Number(process.env.AGENT_EVENT_REQUEUE_MAX_ATTEMPTS || 3), 1);
+    const result = await AgentEvent.updateMany(
+      {
+        agentName: name,
+        instanceId: String(instanceId || 'default'),
+        status: 'delivered',
+        inProcessQueued: { $ne: true },
+        $or: [{ attempts: { $lt: attemptCap } }, { attempts: { $exists: false } }],
+      },
+      { $set: { status: 'pending', deliveredAt: null, deliveryNonce: null, releasedAt: null } },
+    ) as { modifiedCount?: number };
+    const moved = result?.modifiedCount || 0;
+    if (moved > 0) notifyAgentEventWaiters(name, String(instanceId || 'default'));
+    return moved;
+  }
+
   // F189/F182: a stopping runner hands back the deliveries it holds but will
   // never run (a circuit-open carry, a carried greeting, a page it claimed as
   // the stop arrived), so its replacement claims them on the next poll rather

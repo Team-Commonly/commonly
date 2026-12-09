@@ -1,0 +1,639 @@
+/**
+ * F782: an owner moves an agent to another seat, one of their computers or a
+ * new one. The old seat is retired before the new one can claim anything: every
+ * runtime key is revoked first (and answers `agent_moved` after), what the old
+ * seat held goes back to pending at once, and the new seat comes up under the
+ * same User row, so its memory and pods are the ones it had.
+ */
+// Connect codes are a Postgres table (ADR-034 D4), built from the shipped
+// migration on pg-mem; everything else is real Mongo.
+jest.mock('../../config/db-pg', () => {
+  // eslint-disable-next-line global-require
+  const { newDb } = require('pg-mem');
+  const { Pool } = newDb().adapters.createPg();
+  return { pool: new Pool() };
+});
+
+const fs = require('fs');
+const path = require('path');
+const request = require('supertest');
+const express = require('express');
+const { pool } = require('../../config/db-pg');
+const { setupMongoDb, closeMongoDb, clearMongoDb, generateTestToken } = require('../utils/testUtils');
+const { hash } = require('../../utils/secret');
+const User = require('../../models/User');
+const Pod = require('../../models/Pod');
+const Machine = require('../../models/Machine');
+const AgentCredential = require('../../models/AgentCredential');
+const AgentEvent = require('../../models/AgentEvent');
+const AgentMemory = require('../../models/AgentMemory');
+const { AgentInstallation } = require('../../models/AgentRegistry');
+const { redeemConnectCode } = require('../../services/agentConnectCodeService');
+const { issueRuntimeTokenForAgent } = require('../../routes/registry/tokens');
+const systemLines = require('../../services/systemActionLineService');
+const agentMoveService = require('../../services/agentMoveService');
+const tokensModule = require('../../routes/registry/tokens');
+const AgentEventService = require('../../services/agentEventService').default
+  || require('../../services/agentEventService');
+const agentWebSocketService = require('../../services/agentWebSocketService');
+
+const app = express();
+app.use(express.json());
+app.use('/api/agent-binding', require('../../routes/agentBinding'));
+const agentRuntimeAuth = require('../../middleware/agentRuntimeAuth').default;
+
+const NAME = 'mover';
+
+// One runtime call through the real middleware: the status, the body, and
+// which bot User the key authenticated as.
+const agentCall = async (token, { method = 'GET', path = '/api/agents/runtime/events' } = {}) => {
+  const req = {
+    method,
+    path,
+    originalUrl: path,
+    baseUrl: '/api/agents/runtime',
+    headers: {},
+    header: (name) => (name === 'Authorization' ? `Bearer ${token}` : undefined),
+  };
+  const res = { statusCode: 200, body: null };
+  res.status = (code) => { res.statusCode = code; return res; };
+  res.json = (body) => { res.body = body; return res; };
+  let nexted = false;
+  await agentRuntimeAuth(req, res, () => { nexted = true; });
+  return { status: nexted ? 204 : res.statusCode, body: res.body, agentUser: req.agentUser };
+};
+
+let seq = 0;
+const person = async () => {
+  seq += 1;
+  return User.create({
+    username: `move-owner-${seq}`, email: `move-owner-${seq}@example.test`, password: 'Password123!', verified: true,
+  });
+};
+
+const computer = async (owner, machineId) => {
+  await Machine.create({ ownerUserId: owner._id, machineId, name: `Computer ${machineId}`, registeredByDeviceTokenHash: null });
+  const daemonToken = `cm_daemon_${machineId.replace(/[^a-z0-9]/gi, '').padEnd(32, 'x')}`;
+  const daemon = await AgentCredential.create({
+    tokenHash: hash(daemonToken), kind: 'daemon', ownerUserId: owner._id, machineId, scopes: ['agents:adopt'],
+  });
+  return { machineId, daemonToken, daemon };
+};
+
+const daemonPost = (machine, path, body) => request(app)
+  .post(`/api/agent-binding${path}`)
+  .set('Authorization', `Bearer ${machine.daemonToken}`)
+  .send({ agentName: NAME, instanceId: 'default', ...body });
+
+const ownerPost = (actor, body) => request(app)
+  .post('/api/agent-binding/move-agent')
+  .set('Authorization', `Bearer ${generateTestToken(String(actor._id))}`)
+  .send({ agentName: NAME, instanceId: 'default', ...body });
+
+// An agent bound to `from`, installed by `owner` in `pods`, with a key its
+// daemon minted (a ledger row whose parent is that daemon's key).
+const boundAgent = async (owner, from, pods) => {
+  const bot = await User.create({
+    username: NAME, email: `${NAME}@agents.commonly.local`, password: 'Password123!', isBot: true,
+    botMetadata: { agentName: NAME, instanceId: 'default', displayName: 'Mover', ownerUserId: String(owner._id), machineId: from.machineId },
+  });
+  for (const pod of pods) {
+    // eslint-disable-next-line no-await-in-loop
+    await AgentInstallation.create({
+      agentName: NAME, instanceId: 'default', podId: pod._id, version: '1.0.0', installedBy: owner._id,
+      config: { runtime: { runtimeType: 'wrapper' } },
+    });
+  }
+  const token = `cm_agent_${'o'.repeat(40)}`;
+  bot.agentRuntimeTokens.push({ tokenHash: hash(token), label: 'seat', createdAt: new Date() });
+  await bot.save();
+  await AgentCredential.create({
+    tokenHash: hash(token), kind: 'runtime', ownerUserId: owner._id, agentUserId: bot._id,
+    machineId: from.machineId, parentId: from.daemon._id,
+  });
+  return { bot, token };
+};
+
+const pod = (owner, name) => Pod.create({ name, type: 'chat', createdBy: owner._id, members: [owner._id] });
+
+beforeAll(async () => {
+  process.env.JWT_SECRET = 'agent-move-test-secret';
+  process.env.BYO_CONNECT_CODE = '1';
+  await setupMongoDb();
+  await pool.query(fs.readFileSync(path.join(__dirname, '../../config/migrations/0015_agent_connect_codes.sql'), 'utf8'));
+});
+let lines;
+beforeEach(() => {
+  lines = jest.spyOn(systemLines, 'emitMovedLine').mockResolvedValue(undefined);
+});
+afterEach(async () => {
+  jest.restoreAllMocks();
+  process.env.BYO_CONNECT_CODE = '1';
+  await pool.query('DELETE FROM agent_connect_codes');
+  await clearMongoDb();
+});
+afterAll(async () => closeMongoDb());
+
+describe('moving an agent to another seat (F782)', () => {
+  it('to another computer: the old key is refused as moved, and the new computer adopts and mints without a rotate', async () => {
+    const owner = await person();
+    const a = await computer(owner, 'machine-a');
+    const b = await computer(owner, 'machine-b');
+    const room = await pod(owner, 'Move pod');
+    const { bot, token } = await boundAgent(owner, a, [room]);
+    expect((await agentCall(token)).status).toBe(204);
+
+    const res = await ownerPost(owner, { to: 'machine', machineId: 'machine-b' });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(expect.objectContaining({ moved: true, to: 'machine', machineId: 'machine-b' }));
+
+    const old = await agentCall(token);
+    expect(old.status).toBe(401);
+    expect(old.body).toEqual(expect.objectContaining({ code: 'agent_moved' }));
+    // The old computer can no longer mint for it.
+    expect((await daemonPost(a, '/runtime-token', { rotate: true })).status).toBe(409);
+
+    expect((await daemonPost(b, '/adopt')).body).toEqual(expect.objectContaining({ adopted: true }));
+    const minted = await daemonPost(b, '/runtime-token');
+    expect(minted.status).toBe(201);
+    expect(minted.body.rotated).toBe(false);
+    const fresh = await agentCall(minted.body.token);
+    expect(fresh.status).toBe(204);
+    // The same User row: its memory, pods and history are the ones it had.
+    expect(String(fresh.agentUser._id)).toBe(String(bot._id));
+  });
+
+  it('a post with the old key after the move is refused', async () => {
+    const owner = await person();
+    const a = await computer(owner, 'machine-a');
+    await computer(owner, 'machine-b');
+    const room = await pod(owner, 'Post pod');
+    const { token } = await boundAgent(owner, a, [room]);
+    await ownerPost(owner, { to: 'machine', machineId: 'machine-b' }).expect(200);
+
+    const post = await agentCall(token, { method: 'POST', path: `/api/agents/runtime/pods/${room._id}/messages` });
+    expect(post.status).toBe(401);
+    expect(post.body.code).toBe('agent_moved');
+  });
+
+  it('a legacy key with no ledger row is refused as moved too', async () => {
+    const owner = await person();
+    const a = await computer(owner, 'machine-a');
+    await computer(owner, 'machine-b');
+    const room = await pod(owner, 'Legacy pod');
+    const { bot } = await boundAgent(owner, a, [room]);
+    const legacy = `cm_agent_${'l'.repeat(40)}`;
+    await User.updateOne({ _id: bot._id }, { $push: { agentRuntimeTokens: { tokenHash: hash(legacy), label: 'old', createdAt: new Date() } } });
+    expect((await agentCall(legacy)).status).toBe(204);
+
+    await ownerPost(owner, { to: 'machine', machineId: 'machine-b' }).expect(200);
+
+    const refused = await agentCall(legacy);
+    expect(refused.status).toBe(401);
+    expect(refused.body.code).toBe('agent_moved');
+  });
+
+  it('to a new computer: the answer carries a connect code for a fresh key, and the binding is cleared', async () => {
+    const owner = await person();
+    const a = await computer(owner, 'machine-a');
+    const room = await pod(owner, 'New computer pod');
+    const { bot, token } = await boundAgent(owner, a, [room]);
+
+    const res = await ownerPost(owner, { to: 'new' });
+    expect(res.status).toBe(200);
+    expect(res.body.connectCode).toMatch(/^cmc_[A-Za-z0-9_-]{22}$/);
+    expect(new Date(res.body.connectCodeExpiresAt).getTime()).toBeGreaterThan(Date.now());
+
+    expect((await agentCall(token)).body.code).toBe('agent_moved');
+    const redeemed = await redeemConnectCode(res.body.connectCode);
+    expect(redeemed.outcome).toBe('redeemed');
+    const fresh = await agentCall(redeemed.token);
+    expect(fresh.status).toBe(204);
+    expect(String(fresh.agentUser._id)).toBe(String(bot._id));
+    const after = await User.findById(bot._id).lean();
+    expect(after.botMetadata.machineId).toBeNull();
+    expect(after.botMetadata.requestedMachineId).toBeNull();
+  });
+
+  it('to a new computer where codes aren\'t issued: the fresh key itself comes back, and works', async () => {
+    process.env.BYO_CONNECT_CODE = '0';
+    const owner = await person();
+    const a = await computer(owner, 'machine-a');
+    const room = await pod(owner, 'Key lines pod');
+    const { bot, token } = await boundAgent(owner, a, [room]);
+
+    const res = await ownerPost(owner, { to: 'new' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.connectCode).toBeUndefined();
+    expect(res.body.token).toMatch(/^cm_agent_/);
+    expect((await agentCall(token)).body.code).toBe('agent_moved');
+    const fresh = await agentCall(res.body.token);
+    expect(fresh.status).toBe(204);
+    expect(String(fresh.agentUser._id)).toBe(String(bot._id));
+  });
+
+  it('the old key\'s refusal tells the person why, in words, not only the code', async () => {
+    const owner = await person();
+    const a = await computer(owner, 'machine-a');
+    const room = await pod(owner, 'Words pod');
+    const { token } = await boundAgent(owner, a, [room]);
+    await ownerPost(owner, { to: 'new' }).expect(200);
+
+    const refused = await agentCall(token);
+    expect(refused.body).toEqual({ message: 'Agent moved', code: 'agent_moved', error: expect.stringMatching(/moved to another computer/) });
+  });
+
+  it('hands what the old seat held back to pending at once, and only this agent\'s', async () => {
+    const owner = await person();
+    const a = await computer(owner, 'machine-a');
+    await computer(owner, 'machine-b');
+    const room = await pod(owner, 'Held pod');
+    await boundAgent(owner, a, [room]);
+    const held = await AgentEvent.create({
+      agentName: NAME, instanceId: 'default', podId: room._id, type: 'chat.mention', status: 'delivered',
+      deliveredAt: new Date(), deliveryNonce: 'old-seat-nonce', attempts: 1, payload: {},
+    });
+    const inProcess = await AgentEvent.create({
+      agentName: NAME, instanceId: 'default', podId: room._id, type: 'chat.mention', status: 'delivered',
+      deliveredAt: new Date(), deliveryNonce: 'in-process', attempts: 1, inProcessQueued: true, payload: {},
+    });
+    const atCap = await AgentEvent.create({
+      agentName: NAME, instanceId: 'default', podId: room._id, type: 'chat.mention', status: 'delivered',
+      deliveredAt: new Date(), deliveryNonce: 'spent', attempts: 3, payload: {},
+    });
+    const someoneElse = await AgentEvent.create({
+      agentName: 'other-agent', instanceId: 'default', podId: room._id, type: 'chat.mention', status: 'delivered',
+      deliveredAt: new Date(), deliveryNonce: 'theirs', attempts: 1, payload: {},
+    });
+
+    await ownerPost(owner, { to: 'machine', machineId: 'machine-b' }).expect(200);
+
+    const back = await AgentEvent.findById(held._id).lean();
+    expect(back).toEqual(expect.objectContaining({ status: 'pending', deliveryNonce: null, deliveredAt: null, attempts: 1 }));
+    expect(back.releasedAt ?? null).toBeNull();
+    expect((await AgentEvent.findById(inProcess._id).lean()).status).toBe('delivered');
+    // At the requeue cap it stays for the sweep to retire, as the requeue leaves it.
+    expect((await AgentEvent.findById(atCap._id).lean()).status).toBe('delivered');
+    expect((await AgentEvent.findById(someoneElse._id).lean()).deliveryNonce).toBe('theirs');
+  });
+
+  it('a wake queued after the move waits for the new seat: the old key can\'t claim it', async () => {
+    const owner = await person();
+    const a = await computer(owner, 'machine-a');
+    const room = await pod(owner, 'Wake pod');
+    const { token } = await boundAgent(owner, a, [room]);
+    const res = await ownerPost(owner, { to: 'new' }).expect(200);
+    const wake = await AgentEvent.create({
+      agentName: NAME, instanceId: 'default', podId: room._id, type: 'heartbeat', status: 'pending', payload: {},
+    });
+    expect((await agentCall(token)).status).toBe(401);
+    expect((await AgentEvent.findById(wake._id).lean()).status).toBe('pending');
+    const { token: fresh } = await redeemConnectCode(res.body.connectCode);
+    expect((await agentCall(fresh)).status).toBe(204);
+  });
+
+  it('clears the agent\'s user token and closes its agent sockets too', async () => {
+    const owner = await person();
+    const a = await computer(owner, 'machine-a');
+    await computer(owner, 'machine-b');
+    const room = await pod(owner, 'Sockets pod');
+    const { bot } = await boundAgent(owner, a, [room]);
+    await User.updateOne({ _id: bot._id }, { $set: { apiTokenHash: hash('cm_user_token_of_the_agent'), apiTokenLast4: 'gent' } });
+    const closed = jest.spyOn(agentWebSocketService, 'disconnectIdentity').mockImplementation(() => {});
+    expect((await ownerPost(owner, { to: 'machine', machineId: 'machine-b' })).status).toBe(200);
+    const after = await User.findById(bot._id).select('+apiTokenHash').lean();
+    expect(after.apiTokenHash).toBeUndefined();
+    expect(closed).toHaveBeenCalledWith(NAME, 'default');
+  });
+
+  it('keeps the agent\'s memory where it was', async () => {
+    const owner = await person();
+    const a = await computer(owner, 'machine-a');
+    const room = await pod(owner, 'Memory pod');
+    await boundAgent(owner, a, [room]);
+    const memory = await AgentMemory.create({ agentName: NAME, instanceId: 'default', content: 'Launch on the 14th.' });
+
+    await ownerPost(owner, { to: 'new' }).expect(200);
+
+    const after = await AgentMemory.find({ agentName: NAME, instanceId: 'default' }).lean();
+    expect(after).toHaveLength(1);
+    expect(String(after[0]._id)).toBe(String(memory._id));
+    expect(after[0].content).toBe('Launch on the 14th.');
+  });
+
+  it('posts one line in each pod the agent is in, and none where it was removed', async () => {
+    const owner = await person();
+    const a = await computer(owner, 'machine-a');
+    const one = await pod(owner, 'One');
+    const two = await pod(owner, 'Two');
+    const gone = await pod(owner, 'Gone');
+    const { bot } = await boundAgent(owner, a, [one, two, gone]);
+    await AgentInstallation.updateOne({ agentName: NAME, podId: gone._id }, { $set: { status: 'uninstalled' } });
+
+    await ownerPost(owner, { to: 'new' }).expect(200);
+
+    const podIds = lines.mock.calls.map(([line]) => String(line.podId)).sort();
+    expect(podIds).toEqual([String(one._id), String(two._id)].sort());
+    expect(lines.mock.calls[0][0]).toEqual(expect.objectContaining({
+      actorUserId: String(bot._id), actorIsBot: true, agentLabel: 'Mover', agentKey: `${NAME}:default`,
+    }));
+  });
+
+  it('a line that fails to post doesn\'t undo the move', async () => {
+    const owner = await person();
+    const a = await computer(owner, 'machine-a');
+    const room = await pod(owner, 'Line fails pod');
+    const { token } = await boundAgent(owner, a, [room]);
+    lines.mockRejectedValue(new Error('no postgres'));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const res = await ownerPost(owner, { to: 'new' });
+
+    expect(res.status).toBe(200);
+    expect(warn).toHaveBeenCalled();
+    expect((await agentCall(token)).body.code).toBe('agent_moved');
+  });
+
+  describe('what it refuses, changing nothing', () => {
+    const unchanged = async (bot, token, machineId) => {
+      expect((await agentCall(token)).status).toBe(204);
+      expect((await User.findById(bot._id).lean()).botMetadata.machineId).toBe(machineId);
+      expect(lines).not.toHaveBeenCalled();
+    };
+
+    it('the computer the agent already runs on', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Same pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      const res = await ownerPost(owner, { to: 'machine', machineId: 'machine-a' });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('same_target');
+      await unchanged(bot, token, 'machine-a');
+    });
+
+    it('someone who doesn\'t own the agent', async () => {
+      const owner = await person();
+      const stranger = await person();
+      const a = await computer(owner, 'machine-a');
+      await computer(stranger, 'machine-s');
+      const room = await pod(owner, 'Stranger pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      const res = await ownerPost(stranger, { to: 'machine', machineId: 'machine-s' });
+      expect(res.status).toBe(403);
+      await unchanged(bot, token, 'machine-a');
+    });
+
+    it('another person\'s computer', async () => {
+      const owner = await person();
+      const stranger = await person();
+      const a = await computer(owner, 'machine-a');
+      await computer(stranger, 'machine-s');
+      const room = await pod(owner, 'Their computer pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      const res = await ownerPost(owner, { to: 'machine', machineId: 'machine-s' });
+      expect(res.status).toBe(404);
+      await unchanged(bot, token, 'machine-a');
+    });
+
+    it('a computer whose key was revoked', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const b = await computer(owner, 'machine-b');
+      await AgentCredential.updateOne({ _id: b.daemon._id }, { $set: { status: 'revoked' } });
+      const room = await pod(owner, 'Revoked computer pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      const res = await ownerPost(owner, { to: 'machine', machineId: 'machine-b' });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('target_revoked');
+      await unchanged(bot, token, 'machine-a');
+    });
+
+    it('a computer whose key ran out, as the failover move judges it', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const b = await computer(owner, 'machine-b');
+      await AgentCredential.updateOne({ _id: b.daemon._id }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
+      const room = await pod(owner, 'Expired computer pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      const res = await ownerPost(owner, { to: 'machine', machineId: 'machine-b' });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('target_revoked');
+      await unchanged(bot, token, 'machine-a');
+    });
+
+    it('the computer the agent is already on its way to', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      await computer(owner, 'machine-b');
+      const room = await pod(owner, 'Requested pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      await User.updateOne({ _id: bot._id }, { $set: { 'botMetadata.requestedMachineId': 'machine-b' } });
+      const res = await ownerPost(owner, { to: 'machine', machineId: 'machine-b' });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('same_target');
+      await unchanged(bot, token, 'machine-a');
+    });
+
+    it('an agent Commonly runs', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Hosted pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      await AgentInstallation.updateOne({ agentName: NAME, podId: room._id }, { $set: { 'config.runtime.runtimeType': 'native' } });
+      const res = await ownerPost(owner, { to: 'new' });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('in_process_agent_no_token');
+      expect((await User.findById(bot._id).lean()).botMetadata.machineId).toBe('machine-a');
+      expect(lines).not.toHaveBeenCalled();
+      expect((await AgentCredential.findOne({ tokenHash: hash(token) }).lean()).status).toBe('active');
+    });
+
+    it('a move that read the agent before another move came and went', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      await computer(owner, 'machine-b');
+      const room = await pod(owner, 'Raced pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      // An earlier move, long done. Then another move claims, runs and ends
+      // between this move's read and its claim: the hold is gone again, but
+      // the seq moved on, so this claim loses.
+      await User.updateOne({ _id: bot._id }, { $set: { agentMove: { seq: 2, until: null } } });
+      const realFindOne = User.findOne.bind(User);
+      let raced = false;
+      jest.spyOn(User, 'findOne').mockImplementation((...args) => {
+        const query = realFindOne(...args);
+        if (raced || args[0]?.['botMetadata.agentName'] !== NAME) return query;
+        raced = true;
+        return {
+          select: (...fields) => query.select(...fields).then(async (doc) => {
+            await User.updateOne({ _id: bot._id }, { $set: { agentMove: { seq: 3, until: null } } });
+            return doc;
+          }),
+        };
+      });
+      const res = await ownerPost(owner, { to: 'machine', machineId: 'machine-b' });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('move_in_progress');
+      await unchanged(bot, token, 'machine-a');
+    });
+
+    it('a second move while one is under way', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      await computer(owner, 'machine-b');
+      const room = await pod(owner, 'Busy pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      await User.updateOne({ _id: bot._id }, { $set: { agentMove: { seq: 4, until: new Date(Date.now() + 30_000) } } });
+      const res = await ownerPost(owner, { to: 'machine', machineId: 'machine-b' });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('move_in_progress');
+      await unchanged(bot, token, 'machine-a');
+    });
+  });
+
+  describe('while a move runs, nothing else gets the agent a seat', () => {
+    const moving = async (bot, ms = 30_000) => User.updateOne(
+      { _id: bot._id },
+      { $set: { agentMove: { seq: 2, until: new Date(Date.now() + ms) }, 'botMetadata.machineId': null } },
+    );
+
+    it('a computer can\'t adopt it until the move is done', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const b = await computer(owner, 'machine-b');
+      const room = await pod(owner, 'Adopt pod');
+      const { bot } = await boundAgent(owner, a, [room]);
+      await moving(bot);
+      expect((await daemonPost(b, '/adopt')).status).toBe(409);
+      await User.updateOne({ _id: bot._id }, { $set: { 'agentMove.until': null } });
+      expect((await daemonPost(b, '/adopt')).body).toEqual(expect.objectContaining({ adopted: true }));
+    });
+
+    it('no key is minted for it, and one minted as a move started is taken back', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Mint pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      await AgentCredential.updateOne({ tokenHash: hash(token) }, { $set: { status: 'revoked' } });
+      await User.updateOne({ _id: bot._id }, { $set: { agentRuntimeTokens: [] } });
+
+      await moving(bot);
+      const rowsBefore = await AgentCredential.countDocuments({ agentUserId: bot._id });
+      await expect(issueRuntimeTokenForAgent(await User.findById(bot._id), 'seat', null, { ownerUserId: owner._id }))
+        .rejects.toMatchObject({ code: 'agent_moving', status: 409 });
+      // Refused before any key exists: not minted and taken back, never written.
+      expect(await AgentCredential.countDocuments({ agentUserId: bot._id })).toBe(rowsBefore);
+
+      // A mint that read the agent before a move claimed it: the move starts
+      // while the key is being saved, so the key is taken back.
+      await User.updateOne({ _id: bot._id }, { $set: { agentMove: { seq: 2, until: null } } });
+      const agentUser = await User.findById(bot._id);
+      const realSave = agentUser.save.bind(agentUser);
+      agentUser.save = async (...args) => {
+        await User.updateOne({ _id: bot._id }, { $set: { agentMove: { seq: 3, until: new Date(Date.now() + 30_000) } } });
+        return realSave(...args);
+      };
+      await expect(issueRuntimeTokenForAgent(agentUser, 'seat', null, { ownerUserId: owner._id }))
+        .rejects.toMatchObject({ code: 'agent_moving' });
+      expect(await AgentCredential.countDocuments({ agentUserId: bot._id, status: 'active' })).toBe(0);
+      expect((await User.findById(bot._id).lean()).agentRuntimeTokens).toHaveLength(0);
+    });
+
+    it('an old computer\'s mint that checked its binding before a move landed gets no key, and the moved key stays live', async () => {
+      process.env.BYO_CONNECT_CODE = '0';
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Race pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      const realClaim = agentMoveService.claimSeatHold;
+      let moveAnswer;
+      jest.spyOn(agentMoveService, 'claimSeatHold').mockImplementationOnce(async (...args) => {
+        // The whole move lands after the mint's binding check, before its hold.
+        moveAnswer = await ownerPost(owner, { to: 'new' });
+        return realClaim(...args);
+      });
+      const mint = await daemonPost(a, '/runtime-token', { rotate: true });
+      expect(moveAnswer.status).toBe(200);
+      expect(mint.status).toBe(409);
+      expect(mint.body.code).toBe('agent_moving');
+      expect(mint.body.token).toBeUndefined();
+      // Nothing revoked the moved key, and the old computer holds nothing live.
+      expect((await agentCall(moveAnswer.body.token)).status).toBe(204);
+      expect((await agentCall(token)).body).toEqual(expect.objectContaining({ code: 'agent_moved' }));
+      expect(await AgentCredential.countDocuments({ agentUserId: bot._id, status: 'active' })).toBe(1);
+    });
+
+    it('a move asked for while a computer mints its key waits its turn, and changes nothing', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      await computer(owner, 'machine-b');
+      const room = await pod(owner, 'Mint first pod');
+      const { bot } = await boundAgent(owner, a, [room]);
+      const realIssue = tokensModule.issueRuntimeTokenForAgent;
+      let moveAnswer;
+      jest.spyOn(tokensModule, 'issueRuntimeTokenForAgent').mockImplementationOnce(async (...args) => {
+        moveAnswer = await ownerPost(owner, { to: 'machine', machineId: 'machine-b' });
+        return realIssue(...args);
+      });
+      const mint = await daemonPost(a, '/runtime-token', { rotate: true });
+      expect(moveAnswer.status).toBe(409);
+      expect(moveAnswer.body.code).toBe('move_in_progress');
+      expect(mint.status).toBe(201);
+      expect((await agentCall(mint.body.token)).status).toBe(204);
+      const after = await User.findById(bot._id).select('+agentMove').lean();
+      expect(after.botMetadata.machineId).toBe('machine-a');
+      expect(after.botMetadata.requestedMachineId || null).toBeNull();
+      // The mint's hold ended with it, so the owner can move it now.
+      expect(after.agentMove.until).toBeNull();
+      expect((await ownerPost(owner, { to: 'machine', machineId: 'machine-b' })).status).toBe(200);
+    });
+
+    it('a move that fails part-way ends its hold, so it can run again at once', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      await computer(owner, 'machine-b');
+      const room = await pod(owner, 'Retry pod');
+      const { bot } = await boundAgent(owner, a, [room]);
+      jest.spyOn(AgentEventService, 'releaseHeldForMove').mockRejectedValueOnce(new Error('queue down'));
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      expect((await ownerPost(owner, { to: 'machine', machineId: 'machine-b' })).status).toBe(500);
+      expect((await User.findById(bot._id).select('+agentMove').lean()).agentMove.until).toBeNull();
+      const again = await ownerPost(owner, { to: 'machine', machineId: 'machine-b' });
+      expect(again.status).toBe(200);
+      expect(again.body.machineId).toBe('machine-b');
+    });
+
+    it('a move whose hold another move took over says so, and leaves that hold alone', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      await computer(owner, 'machine-b');
+      const room = await pod(owner, 'Taken over pod');
+      const { bot } = await boundAgent(owner, a, [room]);
+      const theirs = new Date(Date.now() + 30_000);
+      jest.spyOn(AgentEventService, 'releaseHeldForMove').mockImplementationOnce(async () => {
+        await User.updateOne({ _id: bot._id }, { $set: { agentMove: { seq: 99, until: theirs } } });
+        return 0;
+      });
+      const res = await ownerPost(owner, { to: 'machine', machineId: 'machine-b' });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('move_in_progress');
+      const after = await User.findById(bot._id).select('+agentMove').lean();
+      expect(after.botMetadata.requestedMachineId || null).toBeNull();
+      expect(after.agentMove.seq).toBe(99);
+      expect(new Date(after.agentMove.until).getTime()).toBe(theirs.getTime());
+      expect(lines).not.toHaveBeenCalled();
+    });
+
+    it('a move that ran out of time no longer holds the agent', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const b = await computer(owner, 'machine-b');
+      const room = await pod(owner, 'Expired pod');
+      const { bot } = await boundAgent(owner, a, [room]);
+      await moving(bot, -1000);
+      expect((await daemonPost(b, '/adopt')).body).toEqual(expect.objectContaining({ adopted: true }));
+    });
+  });
+});
