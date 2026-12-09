@@ -1348,8 +1348,10 @@ describe('the codex adapter in a microVM', () => {
     });
 
     test('the dry turn\'s model route is the stub\'s alone: every key and gateway of the seat is dropped', () => {
+      // Windows env names are case-insensitive, so any casing names the same one.
       const routes = [
         'LITELLM_API_KEY', 'LITELLM_MASTER_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL',
+        'openai_api_key', 'Codex_Api_Key', 'openai_base_url',
       ];
       const seatEnv = Object.fromEntries(routes.map((name) => [name, HOST_KEY]));
       const env = microvmToolCheckEnv({ ...seatEnv, PATH: '/seat/bin', USERPROFILE: 'C:\\Users\\seat' }, {

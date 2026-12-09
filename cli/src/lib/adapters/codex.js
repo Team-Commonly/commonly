@@ -2153,9 +2153,11 @@ const MICROVM_TOOL_CHECK_TIMEOUT_MS = 5 * 60 * 1000;
 const MODEL_ROUTE_ENVS = [...new Set([...CODEX_PROVIDER_KEY_ENVS, ...MICROVM_PROVIDER_KEY_ENVS, 'OPENAI_BASE_URL'])];
 
 // The seat's own host environment (msb reads it), with its model route swapped
-// for the tool check's stub: its key and base URL stay out of the dry turn.
+// for the tool check's stub: its key and base URL stay out of the dry turn. In
+// upper case, as Windows env names are case-insensitive.
 export const microvmToolCheckEnv = (source, probeEnv) => {
-  const env = Object.fromEntries(Object.entries(source || {}).filter(([name]) => !MODEL_ROUTE_ENVS.includes(name)));
+  const env = Object.fromEntries(Object.entries(source || {})
+    .filter(([name]) => !MODEL_ROUTE_ENVS.includes(name.toUpperCase())));
   return { ...env, OPENAI_BASE_URL: probeEnv.OPENAI_BASE_URL, CODEX_API_KEY: TOOL_CHECK_KEY };
 };
 

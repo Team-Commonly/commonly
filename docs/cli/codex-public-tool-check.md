@@ -68,8 +68,10 @@ model and effort, before the seat's VM boots or its HOME is touched.
 - **The stub MCP server runs behind the bridge.** The microVM otherwise runs
   only Commonly's server, so the stub is let through only as the very entry
   the dry turn was handed, which no declared environment can produce.
-- **It has a HOME of its own**, keyed so that no seat can share it, under the
-  same seat lock.
+- **It has a HOME of its own**, keyed so that no seat can share it, with a
+  lock of its own, of the kind a seat's HOME has. Dry turns for two models
+  take that lock in turn, so one may find it busy. That read is retried, like
+  any that couldn't finish (below).
 - **Its limit is 5 minutes**, since it boots a VM.
 - **It reads Codex's own catalog.** A ChatGPT sign-in has no way into the VM,
   so a microVM seat runs on an API key.
