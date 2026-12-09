@@ -231,6 +231,8 @@ describe('onboardingSilenceService.scan', () => {
       userId: NEWCOMER,
       podId: POD,
       status: 'resolved',
+      // A document a dual delete left marked reads as absent in mongo too.
+      pgDeleted: { $ne: true },
       firstTypedAt: { $lte: TYPED_AT },
       resolvedAt: { $gte: TYPED_AT },
     });

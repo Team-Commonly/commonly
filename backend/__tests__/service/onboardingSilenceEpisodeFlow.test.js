@@ -283,6 +283,32 @@ describe(`onboarding silence episode flow (${MODE})`, () => {
     });
   });
 
+  it('in pg the synthetic-account purge refuses before it deletes anything', async () => {
+    const username = 'eng-smoke-journey-1015124710';
+    const human = {
+      _id: id(), username, email: `${username}@ops.commonly.invalid`, isBot: false,
+      createdAt: new Date(Date.now() - 2 * DAY),
+    };
+    await User.collection.insertOne(human);
+    const pod = { _id: id(), name: 'My Workspace', createdBy: human._id, members: [human._id] };
+    await Pod.collection.insertOne(pod);
+    // eslint-disable-next-line global-require
+    const Task = require('../../models/Task');
+    await Task.collection.insertOne({ podId: pod._id, title: 'kept', createdAt: new Date() });
+    const fakePool = { query: async () => ({ rows: [{ n: 0 }], rowCount: 0 }) };
+    const before = process.env[ENV];
+    process.env[ENV] = 'pg';
+    try {
+      await expect(purgeSyntheticAccounts({ apply: true, pool: fakePool })).rejects.toThrow(/not supported in pg mode/);
+      await expect(purgeSyntheticAccounts({ apply: false, pool: fakePool })).rejects.toThrow(/not supported in pg mode/);
+    } finally {
+      if (before === undefined) delete process.env[ENV]; else process.env[ENV] = before;
+    }
+    expect(await Task.countDocuments({ podId: pod._id })).toBe(1);
+    expect(await Pod.countDocuments({ _id: pod._id })).toBe(1);
+    expect(await User.countDocuments({ _id: human._id })).toBe(1);
+  });
+
   it('the synthetic-account purge counts, then deletes the episodes by pod and by user', async () => {
     const username = 'eng-smoke-journey-1015124709';
     const human = {

@@ -798,10 +798,13 @@ selects the store. Its callers, `services/onboardingSilenceService.ts`,
   with the backfill's copy. In `mongo` they read and remove as every other
   model's rows there (the matching documents as stored, and a `deleteMany`
   of each one still exactly as read). In `dual` and `pg-read` the read leaves
-  out a marked document and the removal is `removeWhere` at the `pgVersion` it
-  was read at, a tombstone per episode.
+  out a marked document and the removal is `removeWhere` matching the episode
+  as read (its `pgVersion` and every scalar field), a tombstone per episode, so
+  an unversioned write from a replica still in `mongo` keeps it too.
 
-In `mongo` each makes its pre-step-2 Mongoose call (`exists`, `findOne`,
+In `mongo` each makes its pre-step-2 Mongoose call, with
+`pgDeleted: { $ne: true }` added to the filter so a document a dual delete left
+marked stays absent after a rollback (`exists`, `findOne`,
 `updateOne`, `create`, `find(…).limit(200).lean()`, `countDocuments`,
 `updateMany`, `find(…).sort({ detectedAt: -1 }).limit(500).lean()`,
 `deleteMany`). In `dual` and `pg-read` the writes are the helper's `create`,

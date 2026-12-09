@@ -134,10 +134,30 @@ type Doc = Record<string, any>; // eslint-disable-line @typescript-eslint/no-exp
  * report. So each reads Mongo in mongo, dual and pg-read (the helper's
  * findPageMongo or countMongo, which leave a marked document out), and pg-read
  * moves no read to Postgres. In mongo each function makes its pre-step-2
- * Mongoose call exactly, on the model directly, because the helper's mongo
- * paths differ (they add `pgDeleted: { $ne: true }`, `.lean()`, an `_id` sort
- * or a findOneAndUpdate). pg refuses every call until step 4, before any write.
+ * Mongoose call on the model directly, because the helper's mongo paths differ
+ * (they add `.lean()`, an `_id` sort or a findOneAndUpdate), with one change:
+ * every filter leaves out a document a dual delete left marked
+ * (`pgDeleted: true`), as the helper's do. After a rollback to mongo such a
+ * document reads, counts and is written as absent, and stays for repair once
+ * the store is back in dual (docs/runbooks/adr-034-model-move.md). Before any
+ * dual delete no document has the field, so the calls match what they did. pg
+ * refuses every call until step 4, before any write.
  */
+
+/** A mongo-mode filter that leaves out a document a dual delete left marked. */
+const unmarked = <T extends Doc>(filter: T): T & { pgDeleted: { $ne: true } } => ({
+  ...filter, pgDeleted: { $ne: true },
+});
+
+/**
+ * The episode-store mode the synthetic-account purge needs, checked before its
+ * first write: pg refuses the purge's count and delete until step 4, and a
+ * refusal part-way through would leave an account's other rows deleted and its
+ * episodes not.
+ */
+export function refuseEpisodePurgeInPg(): void {
+  if (storeMode(NAME) === 'pg') throw notYetInPg('removeEpisodesForPurge');
+}
 
 /**
  * True when a RESOLVED episode for this (user, pod) already judged a message
@@ -154,7 +174,7 @@ export async function isCoveredByResolvedEpisode(
     resolvedAt: { $gte: typedAt },
   };
   const mode = storeMode(NAME);
-  if (mode === 'mongo') return Boolean(await OnboardingSilenceEpisode.exists(filter));
+  if (mode === 'mongo') return Boolean(await OnboardingSilenceEpisode.exists(unmarked(filter)));
   if (mode === 'pg') throw notYetInPg('isCoveredByResolvedEpisode');
   return (await onboardingSilenceEpisodeStore().findPageMongo(filter, { limit: 1, fields: [] })).length > 0;
 }
@@ -163,7 +183,7 @@ export async function isCoveredByResolvedEpisode(
 export async function findOpenEpisode({ userId, podId }: { userId: string; podId: string }): Promise<Doc | null> {
   const filter = { userId, podId, status: 'open' };
   const mode = storeMode(NAME);
-  if (mode === 'mongo') return OnboardingSilenceEpisode.findOne(filter);
+  if (mode === 'mongo') return OnboardingSilenceEpisode.findOne(unmarked(filter));
   if (mode === 'pg') throw notYetInPg('findOpenEpisode');
   const [found] = await onboardingSilenceEpisodeStore().findPageMongo(filter, { limit: 1 });
   return found ?? null;
@@ -198,7 +218,7 @@ export async function absorbIntoOpenEpisode(
     $set: { lastAbsorbedMessageId: messageId, lastAbsorbedAt: typedAt },
   };
   const mode = storeMode(NAME);
-  if (mode === 'mongo') return (await OnboardingSilenceEpisode.updateOne(filter, update)).modifiedCount > 0;
+  if (mode === 'mongo') return (await OnboardingSilenceEpisode.updateOne(unmarked(filter), update)).modifiedCount > 0;
   if (mode === 'pg') throw notYetInPg('absorbIntoOpenEpisode');
   return (await onboardingSilenceEpisodeStore().findOneAndUpdateWhere(filter, update, {
     returnDocument: 'after',
@@ -230,7 +250,7 @@ export async function openEpisode(fields: Doc): Promise<Doc> {
 export async function listOpenEpisodesForResolution(since: Date): Promise<Doc[]> {
   const filter = { status: 'open', firstTypedAt: { $gte: since } };
   const mode = storeMode(NAME);
-  if (mode === 'mongo') return OnboardingSilenceEpisode.find(filter).limit(200).lean();
+  if (mode === 'mongo') return OnboardingSilenceEpisode.find(unmarked(filter)).limit(200).lean();
   if (mode === 'pg') throw notYetInPg('listOpenEpisodesForResolution');
   return onboardingSilenceEpisodeStore().findPageMongo(filter, { limit: 200 });
 }
@@ -252,7 +272,7 @@ export async function resolveEpisode(
   };
   const mode = storeMode(NAME);
   if (mode === 'mongo') {
-    await OnboardingSilenceEpisode.updateOne(filter, { $set: fields });
+    await OnboardingSilenceEpisode.updateOne(unmarked(filter), { $set: fields });
     return;
   }
   if (mode === 'pg') throw notYetInPg('resolveEpisode');
@@ -267,7 +287,7 @@ export async function resolveEpisode(
 export async function countEpisodesDetectedSince(since: Date): Promise<number> {
   const filter = { detectedAt: { $gte: since } };
   const mode = storeMode(NAME);
-  if (mode === 'mongo') return OnboardingSilenceEpisode.countDocuments(filter);
+  if (mode === 'mongo') return OnboardingSilenceEpisode.countDocuments(unmarked(filter));
   if (mode === 'pg') throw notYetInPg('countEpisodesDetectedSince');
   return onboardingSilenceEpisodeStore().countMongo(filter);
 }
@@ -285,7 +305,7 @@ export async function markEpisodesCollapsedIntoRollup(episodeIds: string[], aler
   const filter = { _id: { $in: episodeIds } };
   const mode = storeMode(NAME);
   if (mode === 'mongo') {
-    await OnboardingSilenceEpisode.updateMany(filter, { $set: { collapsedIntoRollup: true, alertSentAt } });
+    await OnboardingSilenceEpisode.updateMany(unmarked(filter), { $set: { collapsedIntoRollup: true, alertSentAt } });
     return;
   }
   if (mode === 'pg') throw notYetInPg('markEpisodesCollapsedIntoRollup');
@@ -305,7 +325,7 @@ export async function markEpisodesCollapsedIntoRollup(episodeIds: string[], aler
 export async function markEpisodeAlertSent(episodeId: string, at: Date): Promise<void> {
   const mode = storeMode(NAME);
   if (mode === 'mongo') {
-    await OnboardingSilenceEpisode.updateOne({ _id: episodeId }, { $set: { alertSentAt: at } });
+    await OnboardingSilenceEpisode.updateOne(unmarked({ _id: episodeId }), { $set: { alertSentAt: at } });
     return;
   }
   if (mode === 'pg') throw notYetInPg('markEpisodeAlertSent');
@@ -321,7 +341,9 @@ export async function markEpisodeAlertSent(episodeId: string, at: Date): Promise
 export async function listEpisodesDetectedSince(since: Date): Promise<Doc[]> {
   const filter = { detectedAt: { $gte: since } };
   const mode = storeMode(NAME);
-  if (mode === 'mongo') return OnboardingSilenceEpisode.find(filter).sort({ detectedAt: -1 }).limit(500).lean();
+  if (mode === 'mongo') {
+    return OnboardingSilenceEpisode.find(unmarked(filter)).sort({ detectedAt: -1 }).limit(500).lean();
+  }
   if (mode === 'pg') throw notYetInPg('listEpisodesDetectedSince');
   return onboardingSilenceEpisodeStore().findPageMongo(filter, { sort: { detectedAt: -1 }, limit: 500 });
 }
@@ -336,7 +358,7 @@ type PurgeFilter = { podId: string } | { userId: unknown };
  */
 export async function countEpisodesForPurge(filter: PurgeFilter): Promise<number> {
   const mode = storeMode(NAME);
-  if (mode === 'mongo') return OnboardingSilenceEpisode.countDocuments(filter);
+  if (mode === 'mongo') return OnboardingSilenceEpisode.countDocuments(unmarked(filter));
   if (mode === 'pg') throw notYetInPg('countEpisodesForPurge');
   return onboardingSilenceEpisodeStore().countMongo(filter);
 }
@@ -352,7 +374,7 @@ export async function countEpisodesForPurge(filter: PurgeFilter): Promise<number
  */
 export async function removeEpisodesForPurge(filter: PurgeFilter): Promise<number> {
   const mode = storeMode(NAME);
-  if (mode === 'mongo') return (await OnboardingSilenceEpisode.deleteMany(filter)).deletedCount;
+  if (mode === 'mongo') return (await OnboardingSilenceEpisode.deleteMany(unmarked(filter))).deletedCount;
   if (mode === 'pg') throw notYetInPg('removeEpisodesForPurge');
   return onboardingSilenceEpisodeStore().removeManyWhere(filter);
 }
@@ -361,10 +383,10 @@ export async function removeEpisodesForPurge(filter: PurgeFilter): Promise<numbe
  * A pod's delete with a copy (podDeletionService, for the solo-pod backfill's
  * backup): the next batch of the pod's episodes, read as stored. `read` is
  * podDeletionService's batch reader, handed the collection and the
- * conditions; it only reads. mongo reads with the conditions every other
- * model's rows get there, the pre-step-2 read. dual and pg-read leave out an
- * episode an earlier delete left marked, as removeManyWhere does: it already
- * reads as deleted, and repair finishes it.
+ * conditions; it only reads. It reads with the conditions every other
+ * model's rows get there, the pre-step-2 read, and in every mode leaves out an
+ * episode an earlier dual delete left marked, as removeManyWhere does: it
+ * already reads as deleted, and repair finishes it.
  */
 export async function readEpisodesForPodCopy(
   podId: string,
@@ -373,10 +395,7 @@ export async function readEpisodesForPodCopy(
   const mode = storeMode(NAME);
   if (mode === 'pg') throw notYetInPg('readEpisodesForPodCopy');
   const conditions = OnboardingSilenceEpisode.find({ podId }).cast(OnboardingSilenceEpisode) as Doc;
-  return read(
-    OnboardingSilenceEpisode.collection,
-    mode === 'mongo' ? conditions : { $and: [conditions, { pgDeleted: { $ne: true } }] },
-  );
+  return read(OnboardingSilenceEpisode.collection, { $and: [conditions, { pgDeleted: { $ne: true } }] });
 }
 
 /**
@@ -384,9 +403,11 @@ export async function readEpisodesForPodCopy(
  * each only while it is still as read, and returns how many went. mongo makes
  * the pre-step-2 removal every model's rows get there: one deleteMany
  * matching each document exactly as read. dual and pg-read remove each
- * through the store at the version it was read at, so its row is left a
- * tombstone; an episode written since has a newer version and stays, for the
- * next read to copy again.
+ * through the store, matching it as read (`asRead`) at the version it was read
+ * at, so its row is left a tombstone. An episode written since stays, for the
+ * next read to copy again: one written through the store has a newer version,
+ * and one written by a replica still in mongo (which takes no version during a
+ * rolling switch) has a field that no longer matches.
  */
 export async function removeCopiedEpisodes(rows: Doc[]): Promise<number> {
   const mode = storeMode(NAME);
@@ -401,8 +422,34 @@ export async function removeCopiedEpisodes(rows: Doc[]): Promise<number> {
     // Every write through the store bumps pgVersion, so the same version is
     // the same episode. One written before the store took over has none.
     const atVersion = typeof row.pgVersion === 'number' ? row.pgVersion : { $exists: false };
+    // The store's mark is one conditional write on this filter, so the check
+    // and the delete are one step: a change after it misses nothing.
     // eslint-disable-next-line no-await-in-loop -- one versioned delete at a time
-    if (await onboardingSilenceEpisodeStore().removeWhere({ _id: row._id, pgVersion: atVersion })) removed += 1;
+    if (await onboardingSilenceEpisodeStore().removeWhere({ ...asRead(row), pgVersion: atVersion })) removed += 1;
   }
   return removed;
 }
+
+const SCALAR_TYPES = new Set(['String', 'Number', 'Date', 'Boolean', 'ObjectId']);
+
+/**
+ * A filter that matches an episode only as a copy read it: its `_id`, and
+ * every scalar path the schema has (the event snapshot's by dotted path) equal
+ * to the row's value, or absent where the row had none. Every write after an
+ * open changes one of them (the count, the watermark, the status, an alert
+ * stamp; Mongoose's `updatedAt` too), so a write since the read makes it miss,
+ * whether or not it took a version. The snapshot's per-status counts and
+ * targets, a Mixed and an array, are written only at the open, and the store's
+ * filters match scalars only. The `pg*` markers are the store's own: the
+ * version is matched by the caller, and a pending marker clears when a copy
+ * lands, which changes nothing about the episode.
+ */
+const asRead = (row: Doc): Doc => {
+  const filter: Doc = { _id: row._id };
+  OnboardingSilenceEpisode.schema.eachPath((path, type) => {
+    if (path === '_id' || path === '__v' || /^pg[A-Z]/.test(path) || !SCALAR_TYPES.has(type.instance)) return;
+    const value = path.split('.').reduce((at: Doc | undefined, key) => (at == null ? undefined : at[key]), row);
+    filter[path] = value === undefined ? { $exists: false } : value;
+  });
+  return filter;
+};

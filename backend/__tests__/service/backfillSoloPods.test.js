@@ -8,6 +8,8 @@
  * (agentMemoryRetention).
  */
 process.env.PG_HOST = process.env.PG_HOST || 'pg-mem';
+// An apply refuses without the episode store's mode (storeModeRefusal).
+process.env.STORE_MODE_ONBOARDING_SILENCE_EPISODE = process.env.STORE_MODE_ONBOARDING_SILENCE_EPISODE || 'mongo';
 
 const fs = require('fs');
 const os = require('os');
@@ -577,6 +579,32 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
         .rejects.toThrow(/refusing to apply/);
       await expect(runBackfill({ apply: true })).rejects.toThrow(/--plan/);
       expect(await exists(workspace)).toBe(true);
+    });
+
+    test("an apply needs the episode store's mode, set to one it can delete in, before any pod", async () => {
+      const { storeModeRefusal } = require('../../scripts/backfill-solo-pods');
+      expect(storeModeRefusal({})).toMatch(/STORE_MODE_ONBOARDING_SILENCE_EPISODE must be set/);
+      expect(storeModeRefusal({ STORE_MODE_ONBOARDING_SILENCE_EPISODE: '' })).toMatch(/must be set/);
+      expect(storeModeRefusal({ STORE_MODE_ONBOARDING_SILENCE_EPISODE: 'pg' })).toMatch(/pg is refused/);
+      expect(storeModeRefusal({ STORE_MODE_ONBOARDING_SILENCE_EPISODE: 'dual-ish' })).toMatch(/must be set/);
+      ['mongo', 'dual', 'pg-read'].forEach((mode) => {
+        expect(storeModeRefusal({ STORE_MODE_ONBOARDING_SILENCE_EPISODE: mode })).toBeNull();
+      });
+      // The variable the store itself reads for the model.
+      const { storeMode } = require('../../repositories/dualStore');
+      const before = process.env.STORE_MODE_ONBOARDING_SILENCE_EPISODE;
+      try {
+        process.env.STORE_MODE_ONBOARDING_SILENCE_EPISODE = 'pg-read';
+        expect(storeMode('OnboardingSilenceEpisode')).toBe('pg-read');
+        const { planPath, backupDir, workspace } = await ready();
+        delete process.env.STORE_MODE_ONBOARDING_SILENCE_EPISODE;
+        const refused = await runBackfill({ apply: true, planPath, backupDir }).catch((error) => error);
+        expect(refused.message).toMatch(/^refusing to apply: STORE_MODE_ONBOARDING_SILENCE_EPISODE must be set/);
+        expect(await exists(workspace)).toBe(true);
+        expect(fs.readdirSync(backupDir)).toEqual([]);
+      } finally {
+        process.env.STORE_MODE_ONBOARDING_SILENCE_EPISODE = before;
+      }
     });
 
     test('a pool too small to hold the lock and a delete at once is refused before any pod', async () => {

@@ -61,7 +61,7 @@ const ApprovalAction = require('../models/ApprovalAction');
 const AttentionItem = require('../models/AttentionItem');
 const PodMemberFirstMessage = require('../models/PodMemberFirstMessage');
 const {
-  countEpisodesForPurge, removeEpisodesForPurge,
+  countEpisodesForPurge, removeEpisodesForPurge, refuseEpisodePurgeInPg,
 } = require('../repositories/onboardingSilenceEpisodeRepository');
 const AgentMemory = require('../models/AgentMemory');
 const Summary = require('../models/Summary');
@@ -122,6 +122,10 @@ const purgeSyntheticAccountsUnlocked = async (
   { apply?: boolean; minAgeMs?: number; now?: Date; pool?: PgPool | null } = {},
   beginWrite: () => void = () => {},
 ): Promise<PurgeReport> => {
+  // Before anything is read or written: pg refuses the episodes' count and
+  // delete until step 4, and a refusal part-way through an account would leave
+  // its other rows deleted.
+  refuseEpisodePurgeInPg();
   const report: PurgeReport = { dryRun: !apply, examined: 0, accounts: [], counts: {} };
   const tally = (store: string, n: number | undefined) => {
     report.counts[store] = (report.counts[store] || 0) + (n || 0);

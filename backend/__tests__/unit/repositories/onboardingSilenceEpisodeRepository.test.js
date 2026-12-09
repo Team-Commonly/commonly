@@ -139,7 +139,7 @@ describe('onboarding silence episode repository (ADR-034 step 2, tombstone delet
   });
 
   describe('mongo (the default)', () => {
-    it('makes the pre-step-2 Mongoose calls exactly, and no Postgres call', async () => {
+    it('makes the pre-step-2 Mongoose calls, leaving out a marked document, and no Postgres call', async () => {
       const calls = [];
       const chains = [];
       // Only the repository's own calls: Mongoose's exists() calls findOne() inside.
@@ -189,13 +189,15 @@ describe('onboarding silence episode repository (ADR-034 step 2, tombstone delet
       expect(await repo.removeEpisodesForPurge({ podId })).toBe(1);
 
       const id = String(created._id);
+      // Each filter as before, plus the marker a dual delete leaves (none has it yet).
+      const unmarked = { pgDeleted: { $ne: true } };
       expect(calls).toEqual([
         ['exists', {
           userId, podId, status: 'resolved', firstTypedAt: { $lte: TYPED_AT.toISOString() },
-          resolvedAt: { $gte: TYPED_AT.toISOString() },
+          resolvedAt: { $gte: TYPED_AT.toISOString() }, ...unmarked,
         }],
         ['create', JSON.parse(JSON.stringify(f))],
-        ['findOne', { userId, podId, status: 'open' }],
+        ['findOne', { userId, podId, status: 'open', ...unmarked }],
         ...[1, 2].map(() => ['updateOne', {
           _id: id,
           status: 'open',
@@ -205,20 +207,21 @@ describe('onboarding silence episode repository (ADR-034 step 2, tombstone delet
             { lastAbsorbedAt: null },
             { lastAbsorbedAt: { $lt: later.toISOString() } },
           ],
+          ...unmarked,
         }, { $inc: { messageCount: 1 }, $set: { lastAbsorbedMessageId: '102', lastAbsorbedAt: later.toISOString() } }]),
-        ['countDocuments', { detectedAt: { $gte: since.toISOString() } }],
+        ['countDocuments', { detectedAt: { $gte: since.toISOString() }, ...unmarked }],
         // JSON drops the undefined alertSentAt; the raw argument keeps the key below.
-        ['updateMany', { _id: { $in: [id] } }, { $set: { collapsedIntoRollup: true } }],
-        ['updateOne', { _id: id }, { $set: { alertSentAt: NOW.toISOString() } }],
-        ['find', { status: 'open', firstTypedAt: { $gte: since.toISOString() } }],
-        ['updateOne', { _id: id, status: 'open' }, {
+        ['updateMany', { _id: { $in: [id] }, ...unmarked }, { $set: { collapsedIntoRollup: true } }],
+        ['updateOne', { _id: id, ...unmarked }, { $set: { alertSentAt: NOW.toISOString() } }],
+        ['find', { status: 'open', firstTypedAt: { $gte: since.toISOString() }, ...unmarked }],
+        ['updateOne', { _id: id, status: 'open', ...unmarked }, {
           $set: {
             status: 'resolved', outcome: 'answered', resolvedAt: NOW.toISOString(), resolutionLagSeconds: 60,
           },
         }],
-        ['find', { detectedAt: { $gte: since.toISOString() } }],
-        ['countDocuments', { podId }],
-        ['deleteMany', { podId }],
+        ['find', { detectedAt: { $gte: since.toISOString() }, ...unmarked }],
+        ['countDocuments', { podId, ...unmarked }],
+        ['deleteMany', { podId, ...unmarked }],
       ]);
       const [, rollupUpdate] = OnboardingSilenceEpisode.updateMany.mock.calls[0];
       expect(Object.keys(rollupUpdate.$set)).toEqual(['collapsedIntoRollup', 'alertSentAt']);
@@ -252,7 +255,7 @@ describe('onboarding silence episode repository (ADR-034 step 2, tombstone delet
         conditions = where;
         return readAll(collection, where);
       });
-      expect(conditions).toEqual({ podId });
+      expect(conditions).toEqual({ $and: [{ podId }, { pgDeleted: { $ne: true } }] });
       expect(rows.map((row) => String(row._id)).sort()).toEqual([String(kept._id), String(changed._id)].sort());
       // Changed after the read: it stays, as any model's row does.
       await OnboardingSilenceEpisode.updateOne({ _id: changed._id }, { $set: { messageCount: 2 } });
@@ -263,6 +266,31 @@ describe('onboarding silence episode repository (ADR-034 step 2, tombstone delet
       expect(await repo.removeCopiedEpisodes([])).toBe(0);
       expect(mockPg.current.calls).toEqual([]);
     });
+
+    it('after a rollback to mongo, an episode a dual delete left marked is absent to every call, and stays for repair',
+      async () => {
+        const f = fields();
+        const { userId, podId } = f;
+        // A dual delete whose tombstone write failed: the document keeps its marker.
+        const { insertedId } = await OnboardingSilenceEpisode.collection.insertOne({
+          ...f, userId: new ObjectId(userId), status: 'resolved', resolvedAt: NOW, alertSentAt: null,
+          pgVersion: 3, pgPending: 3, pgDeleted: true,
+        });
+        const id = String(insertedId);
+        const since = new Date(NOW.getTime() - 60 * MINUTE);
+        expect(await repo.isCoveredByResolvedEpisode({ userId, podId, typedAt: TYPED_AT })).toBe(false);
+        expect(await repo.countEpisodesDetectedSince(since)).toBe(0);
+        expect(await repo.listEpisodesDetectedSince(since)).toEqual([]);
+        expect(await repo.countEpisodesForPurge({ podId })).toBe(0);
+        await repo.markEpisodeAlertSent(id, NOW);
+        await repo.markEpisodesCollapsedIntoRollup([id], NOW);
+        expect(await repo.removeEpisodesForPurge({ podId })).toBe(0);
+        expect(await repo.readEpisodesForPodCopy(podId, readAll)).toEqual([]);
+        // Untouched, so repair finishes it once the store is back in dual.
+        expect(await raw(insertedId)).toMatchObject({ pgDeleted: true, pgVersion: 3, alertSentAt: null });
+        expect(await raw(insertedId)).not.toHaveProperty('collapsedIntoRollup');
+        expect(mockPg.current.calls).toEqual([]);
+      });
   });
 
   describe.each(['dual', 'pg-read'])('%s', (mode) => {
@@ -562,6 +590,34 @@ describe('onboarding silence episode repository (ADR-034 step 2, tombstone delet
           mongo: 1, pg: 1, missing: 0, differs: 0, extra: 0, tombstones: 2,
         });
       });
+
+    it("a pod's delete with a copy refuses an episode a replica still in mongo wrote after the read", async () => {
+      const podId = String(new ObjectId());
+      const [same, stamped] = await Promise.all(['1', '2'].map((m) => repo.openEpisode(fields({
+        podId, firstMessageId: m,
+      }))));
+      const rows = await repo.readEpisodesForPodCopy(podId, readAll);
+      expect(rows).toHaveLength(2);
+      // During a rolling switch a mongo-mode write takes no version, so the
+      // version alone would still match: only the alert stamp differs.
+      process.env[ENV] = 'mongo';
+      await repo.markEpisodeAlertSent(String(stamped._id), NOW);
+      process.env[ENV] = mode;
+      const after = await raw(stamped._id);
+      expect(after.pgVersion).toBe(rows.find((row) => String(row._id) === String(stamped._id)).pgVersion);
+      expect(await repo.removeCopiedEpisodes(rows)).toBe(1);
+      expect(await raw(same._id)).toBeNull();
+      expect(mockPg.current.rows.get(String(same._id))).toMatchObject({ version: 2, deleted: true });
+      // The stamp was never copied, so the episode stays, live in both stores.
+      expect(await raw(stamped._id)).toMatchObject({ alertSentAt: NOW });
+      expect(mockPg.current.rows.get(String(stamped._id))).toMatchObject({ version: 1 });
+      expect(mockPg.current.rows.get(String(stamped._id)).deleted).toBeFalsy();
+      const again = await repo.readEpisodesForPodCopy(podId, readAll);
+      expect(again.map((row) => String(row._id))).toEqual([String(stamped._id)]);
+      expect(again[0].alertSentAt).toEqual(NOW);
+      expect(await repo.removeCopiedEpisodes(again)).toBe(1);
+      expect(await raw(stamped._id)).toBeNull();
+    });
 
     it("a pod's delete with a copy leaves out an episode an earlier delete left marked, for repair", async () => {
       const podId = String(new ObjectId());
