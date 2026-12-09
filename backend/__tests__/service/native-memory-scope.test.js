@@ -149,6 +149,15 @@ describe('native memory is scoped to the pod', () => {
       await AgentMemory.create({ agentName: AGENT, instanceId: INSTANCE, content: 'LEGACY', sections: { long_term: { content: 'LEGACY', visibility: 'private', byteSize: 6 } } });
       expect((await read(podA)).content).toMatch(/LEGACY/);
     });
+
+    it('legacy memory saved as content only (v1) is read there too; an explicit empty long_term reads empty', async () => {
+      await AgentInstallation.deleteMany({ podId: podB._id });
+      await AgentMemory.create({ agentName: AGENT, instanceId: INSTANCE, content: 'CAP marker' });
+      expect((await read(podA)).content).toMatch(/CAP marker/);
+
+      await AgentMemory.updateOne({ agentName: AGENT }, { $set: { content: 'x', 'sections.long_term': { content: '', visibility: 'private' } } });
+      expect((await read(podA)).content).toBe('');
+    });
   });
 
   describe('row 4: no notes where strangers are', () => {

@@ -4659,6 +4659,40 @@ describe('performRun', () => {
     expect(seenCtx.memoryLongTerm).toBe('remembered: likes dark mode');
   });
 
+  test('memory bridge: the spawn context names the event pod, and a pod with memory off is off, with no sync', async () => {
+    const events = [makeEvent({ _id: 'mem-off-1' })];
+    const mockGet = jest.fn(async (route) => {
+      if (route.split('?')[0] === '/api/agents/runtime/memory') {
+        return { content: '', sections: {}, scope: { kind: 'none' } };
+      }
+      return { events };
+    });
+    const mockPost = jest.fn().mockResolvedValue({});
+    createClient.mockReturnValue({ get: mockGet, post: mockPost });
+
+    let seenCtx;
+    const spawn = jest.fn(async (_p, ctx) => {
+      seenCtx = ctx;
+      return { text: 'ok', memorySummary: 'would be refused' };
+    });
+    const adapter = { name: 'stub', detect: stubAdapter.detect, spawn };
+
+    const { stop } = performRun({
+      instanceUrl: 'http://localhost:5000',
+      token: 'cm_agent_test',
+      adapter,
+      agentName: 'my-stub',
+      setTimeoutImpl: noopTimeout,
+    });
+    await drainMicrotasks();
+    stop();
+
+    expect(seenCtx.memoryPodId).toBe('pod-abc');
+    expect(seenCtx.memoryOff).toBe(true);
+    expect(seenCtx.memoryLongTerm).toBe('');
+    expect(mockPost.mock.calls.filter(([route]) => route === '/api/agents/runtime/memory/sync')).toEqual([]);
+  });
+
   test('memory bridge: syncs back when adapter returns memorySummary', async () => {
     const events = [makeEvent({ _id: 'sum-1' })];
     const mockGet = jest.fn(async (route) => {

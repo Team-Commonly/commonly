@@ -12,12 +12,21 @@
  * aggregates only: no note text, no names, no ids. A failure prints only the
  * error's class name.
  *
+ * Run `apply` once, from one shell.
+ *
  * The rule (no guessing, ever: a guessed pod is the leak):
  * - A note is placeable when the moment it was written falls inside native
  *   runs (AgentRun rows) of that agent in exactly one pod. Runs in two pods,
- *   or none, leave it over. An identity installed in one pod places every note
- *   there, unless it has a run in any other pod (then its notes may have come
- *   from there, so none is placed); one in no pod places none.
+ *   or none, leave it over. Only a time fixed when the note was written counts
+ *   (a native `[ISO]` long-term block, a cycle's stamp): a `daily` entry's or
+ *   the `shared` section's time is its last write, which may have carried text
+ *   from any pod, so for an identity in 2+ pods those are held. An identity
+ *   installed in one pod places every note there, unless it has a run in any
+ *   other pod (then its notes may have come from there, so none is placed);
+ *   one in no pod places none.
+ * - A v1 `content` that differs from `long_term` (a v1 write after a v2 one)
+ *   is kept as one more untimed note, never cleared unread. The report counts
+ *   these first.
  * - A note is placed only into a pod that exists and keeps notes: never into
  *   a public or listed pod (ADR-003 §A1), where anyone who joins could read
  *   it. A note placed in an agent-room carries that room's one person
@@ -30,6 +39,8 @@
  *   before pods had memory". The report and apply count the notes held, by
  *   reason.
  * - `soul`, `runtime_meta`, `relationships` and `dedup_state` aren't touched.
+ * - When the envelope changed between apply's check and its write, apply takes
+ *   back only the rows its own attempt inserted, never rows another run placed.
  *
  * `report` and `export` hold only `readOnlyDb(...)`, which exposes find,
  * countDocuments, distinct and aggregate (without $out or $merge). `apply`
@@ -86,7 +97,10 @@ const placementWriter = (db) => Object.freeze({
         return collection.updateOne(filter, update, options);
       };
       methods.deleteMany = (collection) => (filter) => {
-        if (filter?.type !== 'agent-note' || !filter['note.placementKey']?.$in) throw new ReadOnlyViolation('place-legacy-memory: only placed notes');
+        // A rollback names the rows its own attempt inserted (by _id), and their keys.
+        if (filter?.type !== 'agent-note' || !filter['note.placementKey']?.$in || !Array.isArray(filter._id?.$in)) {
+          throw new ReadOnlyViolation('place-legacy-memory: only placed notes');
+        }
         return collection.deleteMany(filter);
       };
     }
@@ -105,6 +119,8 @@ const RUN_GRACE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOTE_START = /^\[(\d{4}-\d{2}-\d{2}T[^\]]+)\] /;
 const SECTIONS = ['long_term', 'daily', 'cycles', 'shared'];
+// Sections whose stored time is the last write, not when (or where) the text was written.
+const RESTAMPED_SECTIONS = new Set(['daily', 'shared']);
 // The envelope fields placement reads and changes. Compared whole to the export.
 const LEGACY_FIELDS = ['content', 'sections.long_term', 'sections.daily', 'sections.cycles', 'sections.shared'];
 
@@ -119,7 +135,9 @@ const getPath = (doc, dotted) => dotted.split('.').reduce((value, key) => (value
 /**
  * The legacy notes of one envelope, each with the time span it was written in
  * (`null` when nothing says when). Native notes in long_term are `[ISO] text`
- * blocks; any other long_term text is one block with no time.
+ * blocks; any other long_term text is one block with no time. A v1 `content`
+ * that differs from `long_term` is one more untimed note (`v1: true`), last,
+ * so the keys of the notes before it don't move.
  */
 const legacyNotesOf = (envelope) => {
   const sections = envelope?.sections || {};
@@ -164,14 +182,24 @@ const legacyNotesOf = (envelope) => {
       section: 'shared', from: at, to: at, content: sections.shared.content,
     });
   }
+  const v1Text = envelopeText.trim();
+  if (typeof sections.long_term?.content === 'string' && v1Text && v1Text !== sections.long_term.content.trim()) {
+    notes.push({
+      section: 'long_term', from: null, to: null, content: envelopeText, v1: true,
+    });
+  }
   return notes.map((note, index) => ({
     ...note,
     key: crypto.createHash('sha256').update(`${envelope._id}|${note.section}|${index}|${note.content}`).digest('hex'),
   }));
 };
 
-/** The pod a note goes to under the run rule, or null when runs don't settle it. */
+/**
+ * The pod a note goes to under the run rule, or null when runs don't settle it.
+ * Only a time fixed at write counts: daily and shared never go by runs.
+ */
 const podForNote = (note, runs) => {
+  if (RESTAMPED_SECTIONS.has(note.section)) return null;
   if (note.from === null || note.to === null) return null;
   const pods = new Set(runs
     .filter((run) => run.start <= note.to && note.from <= run.end)
@@ -209,12 +237,13 @@ const DM_TYPES = new Set(['agent-room', 'agent-dm']);
 const notesAllowedIn = (pod) => Boolean(pod)
   && (DM_TYPES.has(String(pod.type || '')) || pod.publicRead !== true);
 
-const HELD_REASONS = ['podPublicOrListed', 'podGone', 'ranInAnotherPod', 'dmPersonUnknown'];
+const HELD_REASONS = ['podPublicOrListed', 'podGone', 'ranInAnotherPod', 'dmPersonUnknown', 'notTimedAtWrite'];
 const HELD_LABELS = {
   podPublicOrListed: 'the pod is public or listed',
   podGone: 'the pod is gone',
   ranInAnotherPod: 'the agent ran in another pod',
   dmPersonUnknown: 'the DM has no one person to name',
+  notTimedAtWrite: 'its time is its last edit, not when it was written',
 };
 const emptyHeld = () => Object.fromEntries(HELD_REASONS.map((reason) => [reason, 0]));
 
@@ -312,8 +341,9 @@ const placeEnvelope = async (db, envelope) => {
     notes: notes.map((note, index) => {
       const candidate = candidates[index];
       if (!candidate) {
+        const restamped = podIds.length > 1 && RESTAMPED_SECTIONS.has(note.section);
         return {
-          ...note, podId: null, dmPersonId: null, held: null,
+          ...note, podId: null, dmPersonId: null, held: restamped ? 'notTimedAtWrite' : null,
         };
       }
       const where = settled.get(String(candidate));
@@ -343,6 +373,7 @@ const eachLegacyEnvelope = async (db, visit) => {
 const buildReport = async (db) => {
   const report = {
     identitiesWithLegacyNotes: 0,
+    v1ContentKept: 0,
     inNoPod: 0,
     inOnePod: 0,
     inTwoOrMorePods: 0,
@@ -359,6 +390,7 @@ const buildReport = async (db) => {
     else report.inTwoOrMorePods += 1;
     let placed = 0;
     notes.forEach((note) => {
+      if (note.v1) report.v1ContentKept += 1;
       const key = note.podId ? 'placeable' : 'leftOver';
       if (note.podId) placed += 1;
       if (note.held) report.held[note.held] += 1;
@@ -374,9 +406,12 @@ const buildReport = async (db) => {
   return report;
 };
 
+const V1_LABEL = 'v1 content kept as its own note (differs from long_term)';
+
 const formatReport = (report) => {
   const lines = [
     'Memory written before pods had memory (aggregates only)',
+    `${V1_LABEL}: ${report.v1ContentKept}`,
     `identities with legacy notes: ${report.identitiesWithLegacyNotes}`,
     `  in no pod: ${report.inNoPod}`,
     `  in one pod: ${report.inOnePod}`,
@@ -505,6 +540,7 @@ const applyPlacement = async (db, { exportFile, exportSha, now = new Date() }) =
   const result = {
     envelopesPlaced: 0,
     envelopesSkippedChanged: 0,
+    v1ContentKept: 0,
     notesToPods: emptySectionCounts(),
     held: emptyHeld(),
   };
@@ -524,14 +560,17 @@ const applyPlacement = async (db, { exportFile, exportSha, now = new Date() }) =
     const placed = notes.filter((note) => note.podId);
     const leftOver = notes.filter((note) => !note.podId);
     // Rows first, keyed per note, so a rerun after a crash upserts the same rows.
+    // Only the rows this attempt inserted are its own to take back.
+    const inserted = [];
     // eslint-disable-next-line no-restricted-syntax
     for (const note of placed) {
       // eslint-disable-next-line no-await-in-loop
-      await assets.updateOne(
+      const res = await assets.updateOne(
         { type: 'agent-note', 'note.placementKey': note.key },
         { $setOnInsert: placedRow(before, note, now) },
         { upsert: true },
       );
+      if (res?.upsertedId) inserted.push(res.upsertedId);
     }
     const keptCycles = (before.sections?.cycles?.entries || []).filter((entry) => entry?.podId);
     const update = {
@@ -548,14 +587,21 @@ const applyPlacement = async (db, { exportFile, exportSha, now = new Date() }) =
     // eslint-disable-next-line no-await-in-loop
     const changed = await memories.updateOne(unchangedFilter(before), update);
     if (changed.modifiedCount !== 1) {
-      // Changed between the check and the write: take back this envelope's rows.
-      // eslint-disable-next-line no-await-in-loop
-      if (placed.length) await assets.deleteMany({ type: 'agent-note', 'note.placementKey': { $in: placed.map((n) => n.key) } });
+      // Changed between the check and the write: take back the rows this
+      // attempt inserted. A row another run placed (it matched, so nothing was
+      // inserted here) stays: that run's envelope write may have committed.
+      if (inserted.length) {
+        // eslint-disable-next-line no-await-in-loop
+        await assets.deleteMany({
+          _id: { $in: inserted }, type: 'agent-note', 'note.placementKey': { $in: placed.map((n) => n.key) },
+        });
+      }
       result.envelopesSkippedChanged += 1;
       continue; // eslint-disable-line no-continue
     }
     result.envelopesPlaced += 1;
     notes.forEach((note) => {
+      if (note.v1) result.v1ContentKept += 1;
       result.notesToPods[note.section][note.podId ? 'placeable' : 'leftOver'] += 1;
       if (note.held) result.held[note.held] += 1;
     });
@@ -565,6 +611,7 @@ const applyPlacement = async (db, { exportFile, exportSha, now = new Date() }) =
 
 const formatApply = (result) => [
   'Placement applied (aggregates only)',
+  `${V1_LABEL}: ${result.v1ContentKept}`,
   `envelopes placed: ${result.envelopesPlaced}`,
   `envelopes skipped, changed since the export: ${result.envelopesSkippedChanged}`,
   ...SECTIONS.map((section) => `  ${section === 'cycles' ? 'cycles (no podId)' : section}: to pods ${result.notesToPods[section].placeable}, to owner_notes ${result.notesToPods[section].leftOver}`),

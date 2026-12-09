@@ -165,6 +165,9 @@ interface IAgentMemory extends Document {
   // memoryDigest in CAP event payload is computed against `lastSeenRevision`.
   revision?: number;
   lastSeenRevision?: number;
+  // F775: the same checkpoint per pod, since each event's digest carries only
+  // its own pod's exchanges. Absent for a pod means 0 there.
+  lastSeenRevisionByPod?: Map<string, number>;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -377,6 +380,8 @@ const agentMemorySchema = new Schema<IAgentMemory>(
     // (Phase 2). Both default to 0 so a fresh agent's first digest is empty.
     revision: { type: Number, default: 0 },
     lastSeenRevision: { type: Number, default: 0 },
+    // F775: no default, so an envelope gains it only on its first pod ack.
+    lastSeenRevisionByPod: { type: Map, of: Number, default: undefined },
   },
   { timestamps: true },
 );

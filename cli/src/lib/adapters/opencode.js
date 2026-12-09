@@ -51,7 +51,7 @@ import {
   prepareMcpSpawn, publicMcpUnavailableError, selectedMcpVersionDir,
 } from '../mcp-home.js';
 import { CLI } from '../cli-hint.js';
-import { buildMemoryPreamble } from '../memory-bridge.js';
+import { buildMemoryPreamble, memoryCueOptions } from '../memory-bridge.js';
 import {
   effectiveSandboxTrust,
   isLegacySandboxTrust,
@@ -1540,6 +1540,7 @@ export default {
       freshSession: !ctx.sessionId,
       // F118: a public seat reads its memory but is not offered a write.
       memoryReadOnly: isPublic && ctx.ownerWoken !== true,
+      ...memoryCueOptions(ctx),
     });
     const tempDir = await mkdtemp(join(ctx._tempRoot || tmpdir(), 'commonly-opencode-'));
     await chmod(tempDir, 0o700);

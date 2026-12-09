@@ -80,4 +80,52 @@ describe('Agent profile memory activity', () => {
     expect(res.body.memory.lastAgentWrite.section).toBeUndefined();
     expect(res.body.memory.updatedAt).toBeUndefined();
   });
+
+  it('counts the agent\'s pod notes in entryCount, as a size only', async () => {
+    // eslint-disable-next-line global-require
+    const PodAsset = require('../../models/PodAsset');
+    await User.create({
+      username: 'note-keeper', email: 'note-keeper@test.com', password: 'Password123!', isBot: true,
+      botMetadata: { agentName: 'keeper', instanceId: 'default' },
+    });
+    await AgentMemory.create({ agentName: 'keeper', instanceId: 'default', sections: { soul: { content: 'who I am' } } });
+    const row = (fields) => ({
+      podId: new mongoose.Types.ObjectId(), type: 'agent-note', title: 'note', content: 'pod note text', status: 'active',
+      metadata: { scope: 'agent', agentName: 'keeper', instanceId: 'default' }, ...fields,
+    });
+    await PodAsset.create([
+      row({ note: { kind: 'note', status: 'current', label: 'stays', causedByKind: 'agent' } }),
+      row({ note: { kind: 'note', status: 'pending', label: 'stays', causedByKind: 'agent' } }),
+      // Neither a superseded note, a driver's sections row nor another agent's note counts.
+      row({ note: { kind: 'note', status: 'superseded', label: 'stays', causedByKind: 'agent' } }),
+      row({ note: { kind: 'envelope', status: 'pending', label: 'stays', causedByKind: 'agent' } }),
+      row({ metadata: { scope: 'agent', agentName: 'other', instanceId: 'default' }, note: { kind: 'note', status: 'current', label: 'stays', causedByKind: 'agent' } }),
+    ]);
+
+    const res = await request(app).get('/api/agent-profile/keeper/default');
+
+    expect(res.status).toBe(200);
+    expect(res.body.memory.entryCount).toBe(3);
+    expect(JSON.stringify(res.body)).not.toContain('pod note text');
+  });
+
+  it('says an agent whose only memory is pod notes has memory', async () => {
+    // eslint-disable-next-line global-require
+    const PodAsset = require('../../models/PodAsset');
+    await User.create({
+      username: 'pod-only', email: 'pod-only@test.com', password: 'Password123!', isBot: true,
+      botMetadata: { agentName: 'podonly', instanceId: 'default' },
+    });
+    await PodAsset.create({
+      podId: new mongoose.Types.ObjectId(), type: 'agent-note', title: 'note', content: 'only here', status: 'active',
+      metadata: { scope: 'agent', agentName: 'podonly', instanceId: 'default' },
+      note: { kind: 'note', status: 'current', label: 'stays', causedByKind: 'agent' },
+    });
+
+    const res = await request(app).get('/api/agent-profile/podonly/default');
+
+    expect(res.status).toBe(200);
+    expect(res.body.memory).toEqual(expect.objectContaining({ has: true, entryCount: 1 }));
+    expect(JSON.stringify(res.body)).not.toContain('only here');
+  });
 });

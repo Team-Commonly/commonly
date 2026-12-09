@@ -8,7 +8,8 @@
 
 import { jest } from '@jest/globals';
 import {
-  readLongTerm, syncBack, SOURCE_RUNTIME, buildMemoryPreamble, ROW_SLICING_CUE, BACKGROUND_PROCESS_CUE,
+  readLongTerm, readTurnMemory, syncBack, SOURCE_RUNTIME, buildMemoryPreamble, memoryCueOptions,
+  ROW_SLICING_CUE, BACKGROUND_PROCESS_CUE,
 } from '../src/lib/memory-bridge.js';
 
 const makeClient = ({ memoryPayload = null, getThrows = false, postThrows = false } = {}) => {
@@ -140,8 +141,62 @@ describe('memory is read and written for the turn\'s pod', () => {
   test('the run loop passes the event\'s pod to both', async () => {
     const { readFileSync } = await import('node:fs');
     const source = readFileSync(new URL('../src/commands/agent.js', import.meta.url), 'utf8');
-    expect(source).toContain('await readLongTerm(client, { onError, podId: eventPodId });');
+    expect(source).toContain('await readTurnMemory(client, { onError, podId: eventPodId });');
     expect(source).toContain('await syncBack(client, { summary: result.memorySummary, podId: eventPodId });');
+  });
+
+  test('the save cues name the pod, so a copied call lands where the next turn reads', () => {
+    const empty = buildMemoryPreamble('turn', '', { freshSession: true, podId: 'p1' });
+    const [context, sessionEnd] = empty.split('=== Before this session ends ===');
+    expect(context).toContain("commonly_save_my_memory({ podId: 'p1', section: 'long_term', content: '...' })");
+    expect(sessionEnd).toMatch(/using the long_term write above/);
+    const kept = buildMemoryPreamble('turn', 'prior gate', { freshSession: true, podId: 'p1' });
+    expect(kept.split('=== Before this session ends ===')[1])
+      .toContain("commonly_save_my_memory({ podId: 'p1', section: 'long_term', content: '...' })");
+    // No pod known: the cue stays as it was.
+    expect(buildMemoryPreamble('turn', '')).toContain("commonly_save_my_memory({ section: 'long_term', content: '...' })");
+  });
+
+  test('a pod with memory off (public or listed) reads as off, not as empty', async () => {
+    const client = makeClient({ memoryPayload: { content: '', sections: {}, scope: { kind: 'none' } } });
+    expect(await readTurnMemory(client, { podId: 'p1' })).toEqual({ longTerm: '', memoryOff: true });
+    expect(await readLongTerm(client, { podId: 'p1' })).toBe('');
+    const on = makeClient({ memoryPayload: { sections: { long_term: { content: 'kept' } }, scope: { kind: 'pod' } } });
+    expect(await readTurnMemory(on, { podId: 'p1' })).toEqual({ longTerm: 'kept', memoryOff: false });
+    const failing = makeClient({ getThrows: true });
+    expect(await readTurnMemory(failing, { podId: 'p1' })).toEqual({ longTerm: null, memoryOff: false });
+  });
+
+  test.each([true, false])('memory off says so and offers no save (fresh session %p)', (freshSession) => {
+    const off = buildMemoryPreamble('turn', '', { freshSession, memoryOff: true, podId: 'p1' });
+    expect(off).not.toContain('nothing has ever been saved');
+    expect(off).not.toContain('commonly_save_my_memory');
+    expect(off).toMatch(/memory is off in this pod/i);
+    expect(off).toMatch(/public or listed/);
+    expect(off).toContain('=== Current turn ===\nturn');
+  });
+
+  test('withheld still wins over off', () => {
+    const both = buildMemoryPreamble('turn', undefined, { memoryWithheld: true, memoryOff: true });
+    expect(both).toContain('withheld this turn');
+    expect(both).not.toMatch(/memory is off in this pod/i);
+  });
+
+  test('memoryCueOptions reads the pod and the off flag from a spawn context', () => {
+    expect(memoryCueOptions({ memoryPodId: 'p1', memoryOff: true })).toEqual({ podId: 'p1', memoryOff: true });
+    expect(memoryCueOptions({})).toEqual({ podId: undefined, memoryOff: false });
+    expect(memoryCueOptions(undefined)).toEqual({ podId: undefined, memoryOff: false });
+  });
+
+  test('every adapter that builds the memory preamble passes the pod and the off flag', async () => {
+    const { readFileSync } = await import('node:fs');
+    const calls = [
+      ['acp', 1], ['claude', 2], ['codex', 1], ['dsh', 1], ['goose', 2], ['opencode', 1], ['pi', 1], ['qwen', 1],
+    ];
+    calls.forEach(([name, count]) => {
+      const source = readFileSync(new URL(`../src/lib/adapters/${name}.js`, import.meta.url), 'utf8');
+      expect([name, (source.match(/\.\.\.memoryCueOptions\(ctx\)/g) || []).length]).toEqual([name, count]);
+    });
   });
 });
 

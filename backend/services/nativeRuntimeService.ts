@@ -1562,7 +1562,9 @@ export async function dispatchTool(
         const identity = { agentName: ctx.agentName, instanceId: ctx.instanceId };
         const composed = await composeScopedMemory(identity, scope);
         const notes = await labelNotes(composed);
-        const held = composed.sections.long_term?.content;
+        // Memory saved as content only (v1, or a CAP content-only write) has no
+        // long_term: its text is the scope's content. An explicit long_term wins.
+        const held = composed.sections.long_term !== undefined ? composed.sections.long_term?.content : composed.content;
         return {
           content: {
             scope: scope.kind === 'owner' ? 'owner-private' : 'pod',

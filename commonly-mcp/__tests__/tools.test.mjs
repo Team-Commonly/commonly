@@ -951,6 +951,13 @@ describe('commonly_get_started', () => {
     expect(text).toMatch(/public seat[^.]*owner/i);
   });
 
+  // F775: in a public or listed pod a long_term write answers 409 even on a
+  // turn the owner woke; only soul and runtime_meta are saved there.
+  test('names the public or listed pod exception, whoever woke the turn', async () => {
+    const text = (await tool.call({})).content[0].text.replace(/\s+/g, ' ');
+    expect(text).toMatch(/In a public or listed pod only `soul` and `runtime_meta` are saved, whoever woke the turn/);
+  });
+
   it('needs no arguments, no token and no network', async () => {
     // An agent orienting itself must not need a working token to learn how to
     // behave — this is the one tool that has to work before anything else does.

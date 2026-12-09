@@ -120,6 +120,20 @@ const indexMarkdown = (content: string): Array<{ header: string; snippet: string
   return notes.slice(0, 20);
 };
 
+/**
+ * Short excerpts of the sections a CAP driver saved in a pod (F775): the
+ * long-term index lines, then the daily dates, newest first. At most 10.
+ */
+const SECTION_SNIPPETS = 10;
+const sectionSnippetsOf = (row: { content?: string; note?: { sections?: Record<string, any> } } | null): string[] => {
+  const sections = row?.note?.sections || {};
+  const longTerm = typeof sections.long_term?.content === 'string' ? sections.long_term.content : row?.content || '';
+  const lines = indexMarkdown(longTerm).map((note) => (note.snippet ? `${note.header}: ${note.snippet}` : note.header));
+  const days = (Array.isArray(sections.daily) ? sections.daily : [])
+    .map((entry: { date?: unknown }) => String(entry?.date || '')).filter(Boolean).sort().reverse();
+  return [...lines, ...days].slice(0, SECTION_SNIPPETS);
+};
+
 // IP-keyed limiter, FIRST middleware on the router — blunts scraping/enumeration
 // even though the route is auth-gated. Skipped in tests. (CodeQL js/missing-rate-limiting.)
 const memoryRateLimit = rateLimit({
@@ -367,12 +381,20 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
     }
 
     // F775: per-pod notes. Every pod the agent has notes in, installed now or
-    // not, since a note outlives the agent leaving its pod.
+    // not, since a note outlives the agent leaving its pod. A pod also counts
+    // when it holds only the sections a CAP driver saved there (one row,
+    // note.kind 'envelope'): `total` counts notes, `sections` says that row is there.
     const viewerId = getUserId(req);
+    const isNote = { $eq: ['$note.kind', 'note'] };
     const counts = await PodAsset.aggregate([
-      { $match: { ...NOTE_ROW(agentName, instanceId), 'note.kind': 'note' } },
-      { $group: { _id: '$podId', total: { $sum: 1 }, pending: { $sum: { $cond: [{ $eq: ['$note.status', 'pending'] }, 1, 0] } } } },
-    ]) as Array<{ _id: unknown; total: number; pending: number }>;
+      { $match: { ...NOTE_ROW(agentName, instanceId), 'note.kind': { $in: ['note', 'envelope'] } } },
+      { $group: {
+        _id: '$podId',
+        total: { $sum: { $cond: [isNote, 1, 0] } },
+        pending: { $sum: { $cond: [{ $and: [isNote, { $eq: ['$note.status', 'pending'] }] }, 1, 0] } },
+        sections: { $max: { $cond: [{ $eq: ['$note.kind', 'envelope'] }, true, false] } },
+      } },
+    ]) as Array<{ _id: unknown; total: number; pending: number; sections: boolean }>;
     const notePodIds = counts.map((row) => String(row._id));
     const allPodIds = Array.from(new Set([...notePodIds, ...installedPodIds]));
     const notePods = allPodIds.length
@@ -392,14 +414,23 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
         installed: installedSet.has(podId),
         total: row.total,
         pending: row.pending,
+        sections: Boolean(row.sections),
         canDelete: role === 'owner',
       };
-      if (!member) return base;
+      // Text only for a member, and only while the pod keeps notes: while it
+      // is public or listed they are hidden, as in pod search (§A1).
+      if (!member || !podLocalNotesAllowed(pod)) return base;
       const rows = await PodAsset.find({ ...NOTE_ROW(agentName, instanceId), 'note.kind': 'note', podId })
         .sort({ createdAt: -1, _id: -1 }).limit(100).select('content createdAt note').lean();
       const notes = await labelNotes({ notes: rows, ownerNotes: [], sections: {}, content: '', scope: { kind: 'pod', podId } });
-      return { ...base, notes };
+      if (!row.sections) return { ...base, notes };
+      const saved = await PodAsset.findOne({ ...NOTE_ROW(agentName, instanceId), 'note.kind': 'envelope', podId })
+        .select('content note.sections').lean() as { content?: string; note?: { sections?: Record<string, any> } } | null;
+      return { ...base, notes, sectionSnippets: sectionSnippetsOf(saved) };
     }));
+    // Notes the viewer may see, beside totalEntries (which counts envelope
+    // section entries only and drives the memory page's own counts).
+    const podNoteTotal = podNotes.reduce((sum, row) => sum + row.total, 0);
     const memoryOffPods = installedPodIds
       .map((podId) => podById.get(podId))
       .filter((pod) => pod && !podLocalNotesAllowed(pod) && (role === 'owner' || isMemberOf(pod, viewerId)))
@@ -448,6 +479,7 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
       viewerRole: role,
       lastAgentWrite: getLastAgentMemoryWrite((record as Record<string, unknown>)?.sections),
       totalEntries: visibleSections.reduce((sum, section) => sum + section.notes.length, 0),
+      noteCount: role === 'owner' ? podNoteTotal + ownerNotes.length + placedHeld.length : podNoteTotal,
       sections: visibleSections,
       pods,
       podNotes,
@@ -492,7 +524,8 @@ router.delete('/:agentName/:instanceId/notes/:noteId', auth, async (req: AuthReq
 });
 
 // F775: Delete all of the agent's notes in one pod, the way out for a pod the
-// owner can only see as a count.
+// owner can only see as a count. It takes the sections a CAP driver saved
+// there too (the pod's 'envelope' row), and says what it took.
 router.delete('/:agentName/:instanceId/pods/:podId/notes', auth, async (req: AuthReq, res: Res) => {
   try {
     const access = await memoryOwnerAccess(req, res);
@@ -501,10 +534,12 @@ router.delete('/:agentName/:instanceId/pods/:podId/notes', auth, async (req: Aut
     const { agentName, instanceId } = access;
     const podId = String((req.params as Record<string, unknown>)?.podId || '');
     if (!/^[0-9a-f]{24}$/i.test(podId)) { res.status(400).json({ error: 'Invalid pod' }); return; }
-    const result = await PodAsset.deleteMany({
+    const inPod = {
       podId, type: 'agent-note', 'metadata.scope': 'agent', 'metadata.agentName': agentName, 'metadata.instanceId': instanceId,
-    });
-    res.json({ ok: true, deleted: result.deletedCount || 0 });
+    };
+    const notes = (await PodAsset.deleteMany({ ...inPod, 'note.kind': { $ne: 'envelope' } })).deletedCount || 0;
+    const sections = (await PodAsset.deleteMany({ ...inPod, 'note.kind': 'envelope' })).deletedCount || 0;
+    res.json({ ok: true, deleted: notes + sections, notes, sections: sections > 0 });
   } catch (error) {
     console.error('[agent-memory] pod notes delete failed:', (error as Error).name || 'Error');
     res.status(500).json({ error: 'Failed to delete notes' });

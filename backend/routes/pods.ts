@@ -463,6 +463,10 @@ const parseLimit = (raw: string | undefined, fallback: number, max: number) => {
   return Number.isNaN(parsed) ? fallback : clamp(parsed, 1, max);
 };
 const parseBool = (value: string | undefined) => String(value).toLowerCase() === 'true';
+const botCallerOf = (req: AuthReq) => {
+  const { botCaller } = req as { botCaller?: unknown };
+  return botCaller ? { botCaller } : {};
+};
 
 router.get('/:id/context/search', auth, async (req: AuthReq, res: Res) => {
   const userId = req.user?.id || req.userId;
@@ -471,7 +475,8 @@ router.get('/:id/context/search', auth, async (req: AuthReq, res: Res) => {
   const types = typeof req.query?.types === 'string' ? req.query.types.split(',').map((t) => t.trim()).filter(Boolean) : [];
   if (!String(query).trim()) return res.status(400).json({ message: 'query is required' });
   try {
-    const results = await PodMemorySearchService.searchPodMemory({ podId, userId, query, limit: parseLimit(req.query?.limit, 8, 40), includeSkills: parseBool(req.query?.includeSkills), types });
+    // F775: a bot holding a user token reads only its own agent notes.
+    const results = await PodMemorySearchService.searchPodMemory({ podId, userId, query, limit: parseLimit(req.query?.limit, 8, 40), includeSkills: parseBool(req.query?.includeSkills), types, ...botCallerOf(req) });
     return res.status(200).json(results);
   } catch (error) {
     const e = error as { status?: number; message?: string; code?: string };
@@ -485,7 +490,7 @@ router.get('/:id/context/assets/:assetId', auth, async (req: AuthReq, res: Res) 
   const userId = req.user?.id || req.userId;
   const { id: podId, assetId } = req.params || {};
   try {
-    const excerpt = await PodMemorySearchService.getAssetExcerpt({ podId, userId, assetId, from: parseLimit(req.query?.from, 1, 10000), lines: parseLimit(req.query?.lines, 12, 100) });
+    const excerpt = await PodMemorySearchService.getAssetExcerpt({ podId, userId, assetId, from: parseLimit(req.query?.from, 1, 10000), lines: parseLimit(req.query?.lines, 12, 100), ...botCallerOf(req) });
     return res.status(200).json(excerpt);
   } catch (error) {
     const e = error as { status?: number; message?: string; code?: string };

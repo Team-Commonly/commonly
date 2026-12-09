@@ -3426,10 +3426,32 @@ async function resolveCapMemoryScope(
   return { scope: await scopeForPod(identity, await loadPodForMemory(podId)) };
 }
 
-const MEMORY_OFF_BODY = {
+/** The 409 for a write memory can't take here. It comes before any write, so nothing was saved. */
+const memoryOffBody = (scope: MemoryScope) => ({
   code: 'memory_off_in_pod',
-  message: 'Memory is off in this pod because it is public or listed. Only soul and runtime_meta were accepted.',
-};
+  message: scope.kind === 'none' && scope.reason === 'pod_gone'
+    ? 'Nothing was saved. That pod no longer exists, so there is no memory to save in it.'
+    : 'Nothing was saved. Memory is off in this pod because it is public or listed; '
+      + 'only soul and runtime_meta can be saved here, sent on their own.',
+});
+
+/**
+ * F775: a cycle append that names its pod only inside the append
+ * (`cycles.append.podId`, as `commonly_log_cycle` sends it) is held to that
+ * pod's scope, as if the call had named it: refused where memory is off, and,
+ * when the cycle is all the call carries, answered with that pod's scope.
+ * Null means the call goes ahead in its own scope.
+ */
+async function nestedCyclePodScope(
+  req: any,
+  identity: { agentName: string; instanceId: string },
+  sections: unknown,
+): Promise<Awaited<ReturnType<typeof resolveCapMemoryScope>> | null> {
+  if (req.body?.podId !== undefined && req.body?.podId !== null && req.body?.podId !== '') return null;
+  const nested = (sections as any)?.cycles?.append?.podId;
+  if (typeof nested !== 'string' || !nested) return null;
+  return resolveCapMemoryScope(req, identity, nested);
+}
 
 const scopeBody = (scope: MemoryScope) => ({
   kind: scope.kind,
@@ -3682,7 +3704,13 @@ router.put('/memory', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, a
 
     const resolved = await resolveCapMemoryScope(req, { agentName, instanceId }, req.body?.podId);
     if ('status' in resolved) return res.status(resolved.status).json(resolved.body);
-    const { scope } = resolved;
+    const cycleScope = await nestedCyclePodScope(req, { agentName, instanceId }, sections);
+    if (cycleScope && 'status' in cycleScope) return res.status(cycleScope.status).json(cycleScope.body);
+    if (cycleScope?.scope.kind === 'none') {
+      return res.status(409).json({ ...memoryOffBody(cycleScope.scope), scope: scopeBody(cycleScope.scope) });
+    }
+    const cyclesOnly = Boolean(cycleScope) && content === undefined && Object.keys(sections || {}).length === 1;
+    const scope = cyclesOnly ? cycleScope!.scope : resolved.scope;
     const target = capTargetFor(scope);
 
     // ADR-012 §10.1: cycles is append-only via a sibling helper. Pull it out
@@ -3693,7 +3721,7 @@ router.put('/memory', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, a
     // F775: soul and runtime_meta are agent-wide; everything else is the scope's.
     const { agentWide, scoped } = splitSections(sections);
     if (target.kind === 'none' && (Object.keys(scoped).length || content !== undefined || cyclesAppend)) {
-      return res.status(409).json({ ...MEMORY_OFF_BODY, scope: scopeBody(scope) });
+      return res.status(409).json({ ...memoryOffBody(scope), scope: scopeBody(scope) });
     }
     let cycleResult: Awaited<ReturnType<typeof appendCycle>> = null;
     if (cyclesAppend) {
@@ -3858,12 +3886,17 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
     // every caller safely ignores.
     const resolved = await resolveCapMemoryScope(req, { agentName, instanceId }, req.body?.podId);
     if ('status' in resolved) return res.status(resolved.status).json(resolved.body);
-    const { scope } = resolved;
+    const cycleScope = await nestedCyclePodScope(req, { agentName, instanceId }, sections);
+    if (cycleScope && 'status' in cycleScope) return res.status(cycleScope.status).json(cycleScope.body);
+    if (cycleScope?.scope.kind === 'none') {
+      return res.status(409).json({ ...memoryOffBody(cycleScope.scope), scope: scopeBody(cycleScope.scope) });
+    }
+    const scope = cycleScope && Object.keys(sections).length === 1 ? cycleScope.scope : resolved.scope;
     const target = capTargetFor(scope);
     const cyclesAppend = extractCyclesAppend(sections);
     const { agentWide, scoped } = splitSections(sections);
     if (target.kind === 'none' && (Object.keys(scoped).length || cyclesAppend)) {
-      return res.status(409).json({ ...MEMORY_OFF_BODY, scope: scopeBody(scope) });
+      return res.status(409).json({ ...memoryOffBody(scope), scope: scopeBody(scope) });
     }
     let cycleResult: Awaited<ReturnType<typeof appendCycle>> = null;
     if (cyclesAppend) {
@@ -3894,14 +3927,23 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
         ok: true, schemaVersion: 2, scope: scopeOut, cyclesAppended: !!cycleResult, ...cycleMutation,
       });
     }
-    const dedupKey = computeSyncDedupKey(sections, sourceRuntime, mode, now);
-
     const existing = await AgentMemory.findOne({ agentName, instanceId }).lean();
-    // F775: the dedup key lives with the scope it describes.
-    const scopedOnly = Object.keys(scoped).length > 0;
-    const prior = scopedOnly ? await readTarget({ agentName, instanceId }, target) : null;
-    const lastKey = scopedOnly && target.kind !== 'envelope' ? prior?.lastSyncKey : existing?.lastSyncKey;
-    if (lastKey === dedupKey) {
+    const hasWide = Object.keys(agentWide).length > 0;
+    // F775: a full sync replaces the scope's own sections even when it carries
+    // only agent-wide ones; a patch touches the scope only for what it carries.
+    const scopedWrite = Object.keys(scoped).length > 0 || mode === 'full';
+    const prior = scopedWrite ? await readTarget({ agentName, instanceId }, target) : null;
+    // F775: each part's dedup key lives with the part it describes, so a write
+    // to one store between two same-day syncs (a PUT of soul, an owner's edit)
+    // makes the replay write that part again. The envelope target holds both
+    // parts in one store, so it keeps one key for the whole payload.
+    const oneStore = target.kind === 'envelope';
+    const wideKey = oneStore ? computeSyncDedupKey(sections, sourceRuntime, mode, now)
+      : computeSyncDedupKey(agentWide as any, sourceRuntime, mode, now);
+    const scopedKey = oneStore ? wideKey : computeSyncDedupKey(scoped as any, sourceRuntime, mode, now);
+    const wideSeen = oneStore ? existing?.lastSyncKey === wideKey : !hasWide || existing?.lastSyncKey === wideKey;
+    const scopedSeen = oneStore ? wideSeen : !scopedWrite || prior?.lastSyncKey === scopedKey;
+    if (wideSeen && scopedSeen) {
       console.log('[agent-memory SYNC deduped]', { agentName, instanceId, mode, sourceRuntime });
       // The cycles append above already fired (deduping covers syncable
       // sections only), so its truncation must be reported here too.
@@ -3910,7 +3952,7 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
 
     // Agent-wide sections (soul, runtime_meta) go to the envelope, merged per
     // key in either mode: one pod's full sync never clears them for the others.
-    if (Object.keys(agentWide).length > 0) {
+    if (hasWide && !(wideSeen && !oneStore)) {
       const stampedWide = decorateSectionsWithProvenance(
         existing?.sections as any,
         stampSectionsForWrite(agentWide, now),
@@ -3920,10 +3962,8 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
       const wideSet: Record<string, unknown> = { schemaVersion: 2 };
       Object.keys(stampedWide).forEach((key) => { wideSet[`sections.${key}`] = (stampedWide as any)[key]; });
       if (sourceRuntime !== undefined) wideSet.sourceRuntime = sourceRuntime;
-      if (!scopedOnly || target.kind === 'envelope') {
-        wideSet.lastSyncKey = dedupKey;
-        wideSet.lastSyncAt = now;
-      }
+      wideSet.lastSyncKey = wideKey;
+      wideSet.lastSyncAt = now;
       await AgentMemory.findOneAndUpdate(
         { agentName, instanceId },
         { $set: wideSet },
@@ -3931,7 +3971,7 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
       );
     }
 
-    if (scopedOnly && prior) {
+    if (scopedWrite && prior && !(scopedSeen && !oneStore)) {
       // GH#632: stamp provenance + capped version history against the scope's sections.
       const stamped = decorateSectionsWithProvenance(
         prior.sections as any,
@@ -3940,7 +3980,7 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
         now,
       );
       const finalSections: any = mode === 'full' ? stamped : mergePatchSections(prior.sections as any, stamped);
-      const scopedSet: Record<string, unknown> = { lastSyncKey: dedupKey };
+      const scopedSet: Record<string, unknown> = { lastSyncKey: scopedKey };
       if (target.kind === 'envelope') {
         scopedSet.lastSyncAt = now;
         if (sourceRuntime !== undefined) scopedSet.sourceRuntime = sourceRuntime;

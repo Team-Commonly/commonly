@@ -97,8 +97,9 @@ describe('place-legacy-memory', () => {
             ].join('\n\n'),
           },
           daily: [
-            { date: '2026-10-03', content: 'SECRET-daily', updatedAt: iso('2026-10-03T09:00:30Z') }, // P2
-            { date: '2026-10-01', content: 'SECRET-daily no stamp' }, // the whole day: only P1 ran then
+            // Daily and shared times are the last write, not where the text came from: held in 2+ pods.
+            { date: '2026-10-03', content: 'SECRET-daily', updatedAt: iso('2026-10-03T09:00:30Z') }, // inside a P2 run: held
+            { date: '2026-10-01', content: 'SECRET-daily no stamp' }, // the whole day, only P1 ran then: held
           ],
           cycles: {
             entries: [
@@ -106,7 +107,7 @@ describe('place-legacy-memory', () => {
               { ts: iso('2026-10-01T10:00:10Z'), content: 'SECRET-cycle with pod', podId: String(P2) }, // already placed: not counted
             ],
           },
-          shared: { content: 'SECRET-shared', updatedAt: iso('2026-10-01T10:00:45Z') }, // P1
+          shared: { content: 'SECRET-shared', updatedAt: iso('2026-10-01T10:00:45Z') }, // inside a P1 run: held
           soul: { content: 'SECRET-soul' },
         },
       },
@@ -133,21 +134,22 @@ describe('place-legacy-memory', () => {
       inNoPod: 1,
       inOnePod: 1,
       inTwoOrMorePods: 3,
+      v1ContentKept: 0,
       twoOrMorePods: { allPlaceable: 1, somePlaceable: 1, nonePlaceable: 1 },
       notesTwoOrMorePods: {
         long_term: { placeable: 2, leftOver: 3 },
-        daily: { placeable: 2, leftOver: 0 },
+        daily: { placeable: 0, leftOver: 2 },
         cycles: { placeable: 0, leftOver: 1 },
-        shared: { placeable: 1, leftOver: 0 },
+        shared: { placeable: 0, leftOver: 1 },
       },
       notesAll: {
         long_term: { placeable: 4, leftOver: 4 },
-        daily: { placeable: 2, leftOver: 0 },
+        daily: { placeable: 0, leftOver: 2 },
         cycles: { placeable: 0, leftOver: 1 },
-        shared: { placeable: 1, leftOver: 0 },
+        shared: { placeable: 0, leftOver: 1 },
       },
       held: {
-        podPublicOrListed: 0, podGone: 0, ranInAnotherPod: 0, dmPersonUnknown: 0,
+        podPublicOrListed: 0, podGone: 0, ranInAnotherPod: 0, dmPersonUnknown: 0, notTimedAtWrite: 3,
       },
     });
   });
@@ -253,9 +255,6 @@ describe('place-legacy-memory', () => {
         'SECRET-SOLO-ONE': String(P1),
         'SECRET-SOLO-TWO': String(P1),
         'SECRET-in P1 run': String(P1),
-        '2026-10-03: SECRET-daily': String(P2),
-        '2026-10-01: SECRET-daily no stamp': String(P1),
-        'SECRET-shared': String(P1),
         'SECRET-allin': String(P3),
       });
       placed.forEach((row) => {
@@ -265,7 +264,8 @@ describe('place-legacy-memory', () => {
 
       const m = await multi();
       expect(m.sections.owner_notes.entries.map((entry) => entry.content).sort()).toEqual([
-        'SECRET-cycle outside runs', 'SECRET-in both pods\' runs', 'SECRET-untimed opening blob',
+        '2026-10-01: SECRET-daily no stamp', '2026-10-03: SECRET-daily',
+        'SECRET-cycle outside runs', 'SECRET-in both pods\' runs', 'SECRET-shared', 'SECRET-untimed opening blob',
       ]);
       m.sections.owner_notes.entries.forEach((entry) => expect(entry).toMatchObject({ status: 'pending', via: 'placement' }));
       expect(m.sections.long_term).toBeUndefined();
@@ -292,12 +292,119 @@ describe('place-legacy-memory', () => {
       expect(printed).toMatch(/envelopes placed: 5/);
     });
 
+    it('daily and shared are held for an identity in 2+ pods, whatever their time says, and counted', async () => {
+      const report = await buildReport(readOnlyDb(db));
+      expect(formatReport(report)).toMatch(/held, its time is its last edit, not when it was written: 3/);
+      const { out, sha } = await exportTo();
+      const result = await applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
+      expect(result.held.notTimedAtWrite).toBe(3);
+      expect(formatApply(result)).toMatch(/held, its time is its last edit, not when it was written: 3/);
+      const texts = (await rows()).map((row) => row.content);
+      expect(texts.filter((text) => /daily|shared/.test(text))).toEqual([]);
+      expect(await db.collection('podassets').countDocuments({ podId: P2 })).toBe(0);
+    });
+
+    it('an identity in one pod still places its daily and shared there', async () => {
+      await db.collection('agentmemories').updateOne({ agentName: 'solo' }, {
+        $set: {
+          'sections.daily': [{ date: '2026-09-03', content: 'SECRET-solo daily', updatedAt: iso('2026-09-03T01:00:00Z') }],
+          'sections.shared': { content: 'SECRET-solo shared' },
+        },
+      });
+      const { out, sha } = await exportTo();
+      await applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
+      const where = Object.fromEntries((await rows()).map((row) => [row.content, String(row.podId)]));
+      expect(where['2026-09-03: SECRET-solo daily']).toBe(String(P1));
+      expect(where['SECRET-solo shared']).toBe(String(P1));
+    });
+
+    it('keeps a v1 content that differs from long_term as its own note, never clears it, and counts it', async () => {
+      await db.collection('agentmemories').updateOne({ agentName: 'multi' }, { $set: { content: 'SECRET-v1 only' } });
+      await db.collection('agentmemories').updateOne({ agentName: 'solo' }, { $set: { content: 'SECRET-solo v1' } });
+      // An equal mirror (after trim) adds nothing.
+      await db.collection('agentmemories').updateOne(
+        { agentName: 'allin' }, { $set: { content: '  [2026-10-04T08:00:20.000Z] SECRET-allin\n' } },
+      );
+      const report = await buildReport(readOnlyDb(db));
+      expect(report.v1ContentKept).toBe(2);
+      expect(formatReport(report).split('\n')[1]).toBe('v1 content kept as its own note (differs from long_term): 2');
+      const { out, sha } = await exportTo();
+      const result = await applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
+      expect(result.v1ContentKept).toBe(2);
+      expect(formatApply(result)).toMatch(/v1 content kept as its own note \(differs from long_term\): 2/);
+
+      const m = await multi();
+      expect(m.content).toBe('');
+      // Untimed, in 2+ pods: held for the owner; the timed long_term blocks place as before.
+      expect(m.sections.owner_notes.entries.map((entry) => entry.content)).toContain('SECRET-v1 only');
+      const where = Object.fromEntries((await rows()).map((row) => [row.content, String(row.podId)]));
+      expect(where['SECRET-in P1 run']).toBe(String(P1));
+      // One pod: placed there, like any untimed note of a one-pod identity.
+      expect(where['SECRET-solo v1']).toBe(String(P1));
+      expect(Object.keys(where).filter((text) => /SECRET-allin/.test(text))).toEqual(['SECRET-allin']);
+    });
+
+    it('keeps a v1 content beside an empty long_term', async () => {
+      await db.collection('agentmemories').insertOne({
+        agentName: 'solo2', instanceId: 'default', content: 'SECRET-v1 beside empty', sections: { long_term: { content: '' } },
+      });
+      const { out, sha } = await exportTo();
+      await applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
+      const env = await db.collection('agentmemories').findOne({ agentName: 'solo2' });
+      expect(env.content).toBe('');
+      expect(env.sections.owner_notes.entries.map((entry) => entry.content)).toEqual(['SECRET-v1 beside empty']);
+    });
+
+    // A handle whose envelope reads are stale (the export's state) while every write is real.
+    const staleReads = (exportedById) => {
+      const writer = placementWriter(db);
+      return {
+        collection: (name) => {
+          const real = writer.collection(name);
+          if (name !== 'agentmemories') return real;
+          return {
+            find: () => [...exportedById.values()],
+            findOne: async ({ _id }) => exportedById.get(String(_id)) || null,
+            updateOne: (filter, update) => real.updateOne(filter, update),
+          };
+        },
+      };
+    };
+    const readExported = (file) => {
+      const { EJSON } = require('mongodb').BSON; // eslint-disable-line global-require
+      const parsed = EJSON.parse(fs.readFileSync(file, 'utf8'), { relaxed: false });
+      return new Map(parsed.envelopes.map((envelope) => [String(envelope._id), envelope]));
+    };
+
+    it('a second apply that loses the envelope write never deletes the rows the first apply placed', async () => {
+      const { out, sha } = await exportTo();
+      await applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
+      const placedFirst = (await rows()).map((row) => String(row._id)).sort();
+      expect(placedFirst.length).toBeGreaterThan(0);
+
+      const second = await applyPlacement(staleReads(readExported(out)), { exportFile: out, exportSha: sha });
+      expect(second.envelopesPlaced).toBe(0);
+      expect((await rows()).map((row) => String(row._id)).sort()).toEqual(placedFirst);
+    });
+
+    it('an apply that loses the envelope write takes back the rows it inserted', async () => {
+      const { out, sha } = await exportTo();
+      // The envelopes change after the fingerprint check: every write misses.
+      await db.collection('agentmemories').updateMany({}, { $set: { content: 'SECRET-changed in between' } });
+      const result = await applyPlacement(staleReads(readExported(out)), { exportFile: out, exportSha: sha });
+      expect(result.envelopesSkippedChanged).toBe(5);
+      expect(await rows()).toEqual([]);
+    });
+
     it('apply\'s handle reaches only the writes placement makes', () => {
       const writer = placementWriter(db);
       expect(() => writer.collection('agentmemories').deleteMany({})).toThrow(ReadOnlyViolation);
       expect(() => writer.collection('agentmemories').updateOne({}, { $set: { x: 1 } })).toThrow(ReadOnlyViolation);
       expect(() => writer.collection('podassets').updateOne({ type: 'doc' }, { $set: { x: 1 } })).toThrow(ReadOnlyViolation);
       expect(() => writer.collection('podassets').deleteMany({ type: 'agent-note' })).toThrow(ReadOnlyViolation);
+      // A rollback names the rows its own attempt inserted, not only their keys.
+      expect(() => writer.collection('podassets').deleteMany({ type: 'agent-note', 'note.placementKey': { $in: ['k'] } }))
+        .toThrow(ReadOnlyViolation);
       expect(() => writer.collection('agentinstallations').updateOne({ _id: 1 }, {})).toThrow(ReadOnlyViolation);
       expect(() => writer.collection('pods').insertOne({})).toThrow(ReadOnlyViolation);
     });

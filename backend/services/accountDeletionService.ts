@@ -17,7 +17,7 @@ import { DM_POD_TYPES_GUARD } from './agentIdentityService';
 import { deleteOpeningsFor } from '../repositories/recordChainRepository';
 import { deleteByoEventsFor } from './byoTelemetry';
 import { deleteUiEventsFor } from './usageEvents';
-import { deleteAgentNotesFor } from './agentMemoryAccountDeletion';
+import { deleteAgentNotesFor, soleOwnedIdentitiesOf } from './agentMemoryAccountDeletion';
 import {
   candidatePodIdsOf, deleteSoloPod, soloCloseWindow, soloPodSettle, soloVerdictById,
 } from './soloPodService';
@@ -386,8 +386,11 @@ const establishCleanupReceipt = async (user: IUser, releaseOnBillingFailure = tr
     // nothing has been revoked yet: the request fails, and the stranded
     // recovery in the sweep tries again with every membership still in place.
     const soloPodIds = await candidatePodIdsOf(userId);
+    // F775: and the agents they alone own, read while their pods still stand.
+    const ownedIdentities = await soleOwnedIdentitiesOf(userId);
     await AccountDeletion.updateOne({ _id: userId },
-      { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, memoryDue: true, soloPodIds } }, { upsert: true });
+      { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, memoryDue: true, soloPodIds, ownedIdentities } },
+      { upsert: true });
   }
 };
 

@@ -38,6 +38,8 @@ const User = require('../models/User');
 const AgentMemory = require('../models/AgentMemory');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { AgentInstallation } = require('../models/AgentRegistry');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const AgentRun = require('../models/AgentRun');
 
 export const NOTE_TYPE = 'agent-note';
 /** DM pods are 1:1 by the DM guard, so memory treats them as private by type. */
@@ -115,11 +117,21 @@ export const identityPodIds = async (identity: MemoryIdentity): Promise<string[]
 
 /**
  * Where memory with no pod is read (§A10): the identity's only pod while it
- * has exactly one, otherwise null, which means held for the owner.
+ * has exactly one, otherwise null, which means held for the owner. One pod
+ * left isn't proof the memory came from it: deleting a pod removes its
+ * installation rows but keeps its runs. So a run in any other pod means
+ * null too, by the rule the placement script uses (same collation).
  */
 export const legacyHomeOf = async (identity: MemoryIdentity): Promise<string | null> => {
   const ids = await identityPodIds(identity);
-  return ids.length === 1 ? ids[0] : null;
+  if (ids.length !== 1) return null;
+  const { agentName, instanceId } = normalizeIdentity(identity);
+  const elsewhere = await AgentRun.exists({
+    agentName,
+    instanceId,
+    podId: { $nin: [ids[0], null] },
+  }).collation(IDENTITY_COLLATION);
+  return elsewhere ? null : ids[0];
 };
 
 /** The scope of a turn, or of a CAP call that names this pod. */
@@ -145,7 +157,7 @@ export const scopeForPod = async (
 /** A CAP call that names no pod resolves the same way for a read and a write (§A11). */
 export const scopeForNoPod = async (identity: MemoryIdentity): Promise<MemoryScope> => {
   const ids = await identityPodIds(identity);
-  if (ids.length === 1) return scopeForPod(identity, await loadPodForMemory(ids[0]), { legacyHome: ids[0] });
+  if (ids.length === 1) return scopeForPod(identity, await loadPodForMemory(ids[0]), { legacyHome: await legacyHomeOf(identity) });
   // In no pod at all there is nothing to carry memory between: the envelope, as before.
   if (ids.length === 0) return { kind: 'owner', podId: null, noPodOnly: false };
   return { kind: 'owner', podId: null, noPodOnly: true };
@@ -349,6 +361,27 @@ const pickHeld = (sections: Sections | undefined): Sections => {
   return out;
 };
 
+/** Array sections merge by key on read; single-object sections are replaced whole. */
+const ENTRY_KEYS: Record<string, string> = { daily: 'date', relationships: 'otherInstanceId' };
+
+/**
+ * Held sections under a pod's own, for the pod that reads held memory: a
+ * single-object section is the pod's own once written, and `daily` and
+ * `relationships` are the two lists merged by entry, the pod's own entry
+ * winning a key both hold. Merged on read only: placement later turns the held
+ * entries into notes and clears them, so copying them into the pod's row
+ * would show them twice.
+ */
+const heldUnderOwn = (held: Sections, own: Sections): Sections => {
+  const out: Sections = { ...held, ...own };
+  Object.entries(ENTRY_KEYS).forEach(([section, key]) => {
+    if (!Array.isArray(held[section]) || !Array.isArray(own[section])) return;
+    const ownKeys = new Set(own[section].map((entry: any) => String(entry?.[key])));
+    out[section] = [...held[section].filter((entry: any) => !ownKeys.has(String(entry?.[key]))), ...own[section]];
+  });
+  return out;
+};
+
 /** Platform-written sections narrowed to one pod; podless cycles only where held memory is read. */
 const pickPodEntries = (sections: Sections | undefined, podId: string | null, withPodless: boolean): Sections => {
   const out: Sections = {};
@@ -427,8 +460,7 @@ export const composeScopedMemory = async (
   const scopedSections = (scoped?.note?.sections || {}) as Sections;
   const sections = {
     ...pickAgentWide(base),
-    ...(legacyHere ? pickHeld(base) : {}),
-    ...pickHeld(scopedSections),
+    ...(legacyHere ? heldUnderOwn(pickHeld(base), pickHeld(scopedSections)) : pickHeld(scopedSections)),
     ...pickPodEntries(base, scope.podId, legacyHere),
   };
   // This pod's own content wins once written (a v1 content-only write leaves no

@@ -8,13 +8,20 @@
  * - A confirmed note they caused stays with the pod, its source now "a
  *   deleted account": their id leaves the note, its history and its writers.
  * - When they are an agent's sole owner, its owner-private notes go. A shared
- *   identity's are untouched.
+ *   identity's are untouched. Their own pods are deleted first, and that
+ *   removes the installation rows, so an agent that lived only in their pods
+ *   is found through the list the deletion receipt saved when they asked
+ *   (or, on a receipt from before that list, the installer ledger), and its
+ *   notes go unless someone else has installed it.
  *
  * Idempotent: every sweep round runs it again. Runs after revokeOwnedAccess,
  * which pauses their installations; paused rows still count as theirs.
  */
 import { Types } from 'mongoose';
 import { ownsIdentityCountingPaused } from './runtimeIdentityOwnership';
+import { installationIdentityFilter, IDENTITY_COLLATION } from './agentInstallationIdentity';
+import { identitiesInstalledBy, installersOf } from '../repositories/agentInstallerRepository';
+import AccountDeletion from '../models/AccountDeletion';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const PodAsset = require('../models/PodAsset');
@@ -24,6 +31,40 @@ const AgentMemory = require('../models/AgentMemory');
 const { AgentInstallation } = require('../models/AgentRegistry');
 
 const NOTE = { type: 'agent-note' };
+
+type Identity = { agentName: string; instanceId: string };
+const keyOf = (identity: Identity) => `${String(identity.agentName).toLowerCase()}:${identity.instanceId || 'default'}`;
+
+/** The identities this person is now the sole owner of (paused rows count as theirs). */
+export const soleOwnedIdentitiesOf = async (userId: string): Promise<Identity[]> => {
+  if (!Types.ObjectId.isValid(userId)) return [];
+  const rows = await AgentInstallation.aggregate([
+    { $match: { installedBy: new Types.ObjectId(userId) } },
+    { $group: { _id: { agentName: '$agentName', instanceId: { $ifNull: ['$instanceId', 'default'] } } } },
+  ]) as Array<{ _id: Identity }>;
+  const owned: Identity[] = [];
+  // eslint-disable-next-line no-restricted-syntax
+  for (const { _id: identity } of rows) {
+    // eslint-disable-next-line no-await-in-loop
+    if ((await ownsIdentityCountingPaused(userId, identity.agentName, identity.instanceId)).owned) {
+      owned.push({ agentName: String(identity.agentName).toLowerCase(), instanceId: identity.instanceId });
+    }
+  }
+  return owned;
+};
+
+/** Anyone but this person on an install row (any status, or none recorded) or in the ledger. */
+const someoneElseInstalled = async (identity: Identity, userId: string): Promise<boolean> => {
+  const agentName = String(identity.agentName).toLowerCase();
+  const instanceId = identity.instanceId || 'default';
+  const otherRow = await AgentInstallation.exists({
+    ...installationIdentityFilter(agentName, instanceId),
+    installedBy: { $ne: new Types.ObjectId(userId) },
+  }).collation(IDENTITY_COLLATION);
+  if (otherRow) return true;
+  const ledger = await installersOf([agentName], instanceId);
+  return Boolean(ledger?.installers.some((installer) => installer !== userId));
+};
 
 export const deleteAgentNotesFor = async (userId: string): Promise<void> => {
   if (!Types.ObjectId.isValid(userId)) return;
@@ -41,23 +82,29 @@ export const deleteAgentNotesFor = async (userId: string): Promise<void> => {
     { $set: { 'note.causedBy': null, 'note.causedByKind': 'deleted' }, $pull: { writers: person } },
   );
 
-  const identities = await AgentInstallation.aggregate([
-    { $match: { installedBy: person } },
-    { $group: { _id: { agentName: '$agentName', instanceId: { $ifNull: ['$instanceId', 'default'] } } } },
-  ]) as Array<{ _id: { agentName: string; instanceId: string } }>;
+  const goes = new Map<string, Identity>();
+  (await soleOwnedIdentitiesOf(userId)).forEach((identity) => goes.set(keyOf(identity), identity));
+  // What they owned when they asked, saved before their pods (and those pods'
+  // install rows) went; a receipt from before that list has the ledger.
+  const receipt = await AccountDeletion.findById(userId).select('ownedIdentities').lean();
+  const recorded: Identity[] = receipt
+    ? (receipt.ownedIdentities ?? await identitiesInstalledBy(userId)) : [];
   // eslint-disable-next-line no-restricted-syntax
-  for (const { _id: identity } of identities) {
+  for (const identity of recorded) {
     // eslint-disable-next-line no-await-in-loop
-    const owned = await ownsIdentityCountingPaused(userId, identity.agentName, identity.instanceId);
-    if (owned.owned) {
-      // eslint-disable-next-line no-await-in-loop
-      await AgentMemory.updateOne(
-        { agentName: String(identity.agentName).toLowerCase(), instanceId: identity.instanceId },
-        // All three are owner-private (ADR-003 §A1): the owner's DM notes, what
-        // a CAP driver saved in the owner's DM, and what a client in several
-        // pods saved with no pod.
-        { $unset: { 'sections.owner_notes': '', 'sections.owner_dm': '', 'sections.nopod': '' } },
-      );
+    if (!goes.has(keyOf(identity)) && !await someoneElseInstalled(identity, userId)) {
+      goes.set(keyOf(identity), { agentName: String(identity.agentName).toLowerCase(), instanceId: identity.instanceId || 'default' });
     }
+  }
+  // eslint-disable-next-line no-restricted-syntax
+  for (const identity of goes.values()) {
+    // eslint-disable-next-line no-await-in-loop
+    await AgentMemory.updateOne(
+      { agentName: identity.agentName, instanceId: identity.instanceId },
+      // All three are owner-private (ADR-003 §A1): the owner's DM notes, what
+      // a CAP driver saved in the owner's DM, and what a client in several
+      // pods saved with no pod.
+      { $unset: { 'sections.owner_notes': '', 'sections.owner_dm': '', 'sections.nopod': '' } },
+    );
   }
 };

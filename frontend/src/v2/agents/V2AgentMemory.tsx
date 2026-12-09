@@ -20,12 +20,17 @@ export interface PodNote {
   id: string; text: string; date: string | null; status: 'confirmed' | 'unconfirmed';
   fromKind?: 'owner' | 'person' | 'agent' | 'deleted' | 'unknown'; fromName?: string;
 }
+// `sections`: the pod holds the sections a driver saved for it (one row of its
+// own, not a note; `total` counts notes only). `sectionSnippets` are short
+// excerpts of them, for a pod the viewer is in.
 export interface PodNotesRow {
   podId: string; name: string | null; type: string | null; installed: boolean;
   total: number; pending: number; canDelete: boolean; notes?: PodNote[];
+  sections?: boolean; sectionSnippets?: string[];
 }
 export interface MemoryIndex {
   viewerRole: 'owner' | 'admin'; totalEntries: number; sections: MemorySection[];
+  noteCount?: number;
   podNotes?: PodNotesRow[];
   ownerNotes?: PodNote[];
   fromBefore?: { notes?: PodNote[] };
@@ -202,6 +207,33 @@ const NoteList: React.FC<{ notes: PodNote[]; t: Translate; onDelete?: (note: Pod
   </ul>
 );
 
+/**
+ * The pod-memory half of the index narrowed to what matches `needle` (already
+ * trimmed and lower-cased). Rows that carry no text (a pod the viewer isn't
+ * in, a pod with memory off) are dropped while searching, so nothing implies a
+ * match it can't show. An empty needle returns the index as it is.
+ */
+export const filterIndex = (index: MemoryIndex, needle: string): MemoryIndex => {
+  if (!needle) return index;
+  const hit = (text: string) => text.toLowerCase().includes(needle);
+  const notesMatching = (notes: PodNote[] = []) => notes.filter((note) => hit(note.text));
+  const podNotes = (index.podNotes || [])
+    .filter((row) => row.notes || row.sectionSnippets)
+    .map((row) => ({
+      ...row,
+      notes: notesMatching(row.notes),
+      sectionSnippets: (row.sectionSnippets || []).filter(hit),
+    }))
+    .filter((row) => row.notes.length > 0 || row.sectionSnippets.length > 0);
+  return {
+    ...index,
+    podNotes,
+    ownerNotes: notesMatching(index.ownerNotes),
+    fromBefore: { ...index.fromBefore, notes: notesMatching(index.fromBefore?.notes) },
+    memoryOffPods: [],
+  };
+};
+
 /** F775 (ADR-003 amendment): the agent's notes, grouped by where they live. */
 export const PodMemory: React.FC<{
   index: MemoryIndex; onDeleteNote: (note: PodNote) => void; onDeletePod: (row: PodNotesRow) => void;
@@ -227,12 +259,24 @@ export const PodMemory: React.FC<{
                 {row.pending > 0 && (
                   <span className="v2m-mu">{t('agentProfile.memory.pods.pendingCount', { count: row.pending })}</span>
                 )}
-                {owner && row.canDelete && !row.notes && (
+                {owner && row.canDelete && (row.sections || !row.notes) && (
                   <button type="button" className="v2p-b v2p-b-g v2m-del" onClick={() => onDeletePod(row)}>
-                    {t('agentProfile.memory.pods.deleteAll')}
+                    {row.sections
+                      ? t('agentProfile.memory.pods.deleteEverything')
+                      : t('agentProfile.memory.pods.deleteAll')}
                   </button>
                 )}
               </div>
+              {row.sectionSnippets && row.sectionSnippets.length > 0 && (
+                <ul className="v2p-list v2m-list">
+                  {row.sectionSnippets.map((snippet, i) => (
+                    <li key={i} className="v2m-mnote v2m-pnote">
+                      <MemIcon name="brain" />
+                      <div><div className="tx">{snippet}</div></div>
+                    </li>
+                  ))}
+                </ul>
+              )}
               {row.notes && row.notes.length > 0 && (
                 <NoteList notes={row.notes} t={t} onDelete={owner && row.canDelete ? onDeleteNote : undefined} />
               )}
@@ -421,9 +465,10 @@ const V2AgentMemory: React.FC = () => {
               .filter((sec) => sec.notes.length > 0),
           }));
         const firstShown = groups.find((g) => g.sections.length > 0)?.id;
-        const hasPodMemory = Boolean(index.podNotes?.length || index.ownerNotes?.length
-          || index.fromBefore?.notes?.length || index.memoryOffPods?.length);
-        const hasNotes = groups.some((g) => g.sections.length > 0) || (!needle && hasPodMemory);
+        const podIndex = filterIndex(index, needle);
+        const hasPodMemory = Boolean(podIndex.podNotes?.length || podIndex.ownerNotes?.length
+          || podIndex.fromBefore?.notes?.length || podIndex.memoryOffPods?.length);
+        const hasNotes = groups.some((g) => g.sections.length > 0) || hasPodMemory;
         // The frame marks one nav item as current: the one clicked, else the first with notes.
         const current = groups.find((g) => g.id === activeGroup && g.sections.length > 0)?.id ?? firstShown;
         return (
@@ -516,9 +561,7 @@ const V2AgentMemory: React.FC = () => {
                   </details>
                 );
               })}
-              {!needle && (
-                <PodMemory index={index} onDeleteNote={deleteNote} onDeletePod={deletePodNotes} />
-              )}
+              <PodMemory index={podIndex} onDeleteNote={deleteNote} onDeletePod={deletePodNotes} />
               {deleteFailed && (
                 <p className="v2m-state" role="alert">{t('agentProfile.memory.pods.deleteFailed')}</p>
               )}

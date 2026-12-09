@@ -7340,4 +7340,12 @@ describe('the Memory page shows each pod\'s note count', () => {
     expect(css).toMatch(/\.v2m-podct\s*\{[^}]*color:/);
     expect(css).not.toMatch(/\.v2m-podct[^{]*\{[^}]*display:\s*none/);
   });
+
+  // The pod note's text column is minmax(0, 1fr): a plain 1fr lets a long
+  // unbroken note push the Delete button off the row.
+  it('keeps the pod note text column shrinkable', () => {
+    const css = read('../agents/V2AgentMemory.css').replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(css).toMatch(/\.v2m-pnote\s*\{[^}]*grid-template-columns:\s*22px minmax\(0, 1fr\) auto/);
+    expect(css).toMatch(/\.v2m-mnote\s*\{[^}]*display:\s*grid/);
+  });
 });

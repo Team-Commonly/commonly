@@ -4,7 +4,7 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import V2AgentMemory from '../agents/V2AgentMemory';
+import V2AgentMemory, { filterIndex } from '../agents/V2AgentMemory';
 
 jest.mock('axios', () => {
   const mock = {
@@ -97,6 +97,63 @@ describe('notes by pod', () => {
     expect(screen.queryByText('From before pods had memory')).toBeNull();
   });
 
+  // F775: a driver's per-pod sections are a row of that pod too. A pod holding
+  // only that row used to be invisible, so the owner could neither see nor delete it.
+  it('shows a pod whose only memory is the sections a driver saved there, and deletes it', async () => {
+    const SECTIONS_POD = '507f1f77bcf86cd799439044';
+    respond({
+      viewerRole: 'owner', totalEntries: 0, noteCount: 0, sections: [],
+      podNotes: [{
+        podId: SECTIONS_POD, name: 'Driver room', type: 'team', installed: true, total: 0, pending: 0, canDelete: true,
+        notes: [], sections: true, sectionSnippets: ['Deploy checklist', '2026-12-01'],
+      }],
+    });
+    axios.delete.mockResolvedValue({ data: { ok: true } });
+    renderPage();
+    expect(await screen.findByText('Driver room')).toBeInTheDocument();
+    expect(screen.getByText('Deploy checklist')).toBeInTheDocument();
+    expect(screen.getByText('2026-12-01')).toBeInTheDocument();
+    expect(screen.queryByText('No memory recorded yet.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete everything it saved here' }));
+    await waitFor(() => expect(axios.delete).toHaveBeenCalledWith(`/api/agent-memory/maya/default/pods/${SECTIONS_POD}/notes`));
+  });
+
+  it('labels a member pod with notes and sections "Delete everything it saved here", beside per-note deletes', async () => {
+    const memory = index('owner');
+    memory.podNotes[0] = { ...memory.podNotes[0], sections: true, sectionSnippets: ['Release plan'] };
+    respond(memory);
+    renderPage();
+    expect(await screen.findByText('Release plan')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete everything it saved here' })).toBeInTheDocument();
+    expect(within(screen.getByText('Ship on Friday').closest('li')).getByRole('button', { name: 'Delete' })).toBeInTheDocument();
+  });
+
+  it('an admin sees a sections row with nothing to delete', async () => {
+    const memory = index('admin');
+    memory.podNotes[0] = { ...memory.podNotes[0], sections: true, sectionSnippets: ['Release plan'] };
+    respond(memory);
+    renderPage();
+    expect(await screen.findByText('Release plan')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete everything it saved here' })).toBeNull();
+  });
+
+  it('search finds text in pod notes and says no match otherwise', async () => {
+    respond(index('owner'));
+    renderPage();
+    await screen.findByText('Ship on Friday');
+    const box = screen.getByRole('searchbox', { name: 'Search memory' });
+    fireEvent.change(box, { target: { value: 'friday' } });
+    expect(screen.getByText('Ship on Friday')).toBeInTheDocument();
+    expect(screen.queryByText(/No notes match/)).toBeNull();
+    // Rows with no text to match (counts, memory off) aren't shown while searching.
+    expect(screen.queryByText('Old project')).toBeNull();
+    expect(screen.queryByText('Public lobby')).toBeNull();
+    expect(screen.queryByText('Use the blue logo')).toBeNull();
+    fireEvent.change(box, { target: { value: 'zzz' } });
+    expect(screen.getByText('No notes match “zzz”.')).toBeInTheDocument();
+    expect(screen.queryByText('Ship on Friday')).toBeNull();
+  });
+
   it('says so when a delete fails', async () => {
     respond(index('owner'));
     axios.delete.mockRejectedValue(new Error('nope'));
@@ -104,5 +161,36 @@ describe('notes by pod', () => {
     const note = (await screen.findByText('Ship on Friday')).closest('li');
     fireEvent.click(within(note).getByRole('button', { name: 'Delete' }));
     expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't delete that. Try again.");
+  });
+});
+
+describe('filterIndex', () => {
+  const base = index('owner');
+
+  it('returns the index unchanged for an empty needle', () => {
+    expect(filterIndex(base, '')).toBe(base);
+  });
+
+  it('keeps matching notes in each place, drops count-only rows and memory-off pods', () => {
+    const got = filterIndex(base, 'sam');
+    expect(got.podNotes).toEqual([]);
+    expect(got.ownerNotes.map((n) => n.id)).toEqual(['o1']);
+    expect(got.fromBefore.notes).toEqual([]);
+    expect(got.memoryOffPods).toEqual([]);
+    const pod = filterIndex(base, 'blue');
+    expect(pod.podNotes).toHaveLength(1);
+    expect(pod.podNotes[0].notes.map((n) => n.id)).toEqual(['n2']);
+    expect(filterIndex(base, 'old memory').fromBefore.notes.map((n) => n.id)).toEqual(['h1']);
+  });
+
+  it('matches a sections row by its snippets, case-insensitively', () => {
+    const withSections = {
+      ...base,
+      podNotes: [{ ...base.podNotes[0], notes: [], sections: true, sectionSnippets: ['Deploy checklist', 'Other'] }],
+    };
+    const got = filterIndex(withSections, 'deploy');
+    expect(got.podNotes).toHaveLength(1);
+    expect(got.podNotes[0].sectionSnippets).toEqual(['Deploy checklist']);
+    expect(filterIndex(withSections, 'nothing').podNotes).toEqual([]);
   });
 });

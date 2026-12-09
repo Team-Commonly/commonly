@@ -57,7 +57,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { ACP_ERROR, ACP_PROTOCOL_VERSION, createAcpConnection } from '../acp/client.js';
-import { buildMemoryPreamble } from '../memory-bridge.js';
+import { buildMemoryPreamble, memoryCueOptions } from '../memory-bridge.js';
 import { effectiveSandboxTrust, refuseWorkspaceTrust, validateEnvironmentSpec } from '../environment.js';
 import { writeCredentialFile } from '../credential-file.js';
 import { deliverSeatCredential, withholdRuntimeCredential } from '../mcp-credential-delivery.js';
@@ -580,7 +580,7 @@ export default {
         child,
         cwd: ctx.cwd,
         mcpServers,
-        promptText: buildMemoryPreamble(prompt, ctx.memoryLongTerm, { freshSession: true }),
+        promptText: buildMemoryPreamble(prompt, ctx.memoryLongTerm, { freshSession: true, ...memoryCueOptions(ctx) }),
         timeoutMs,
         cancelGraceMs: Number(ctx._cancelGraceMs) > 0 ? Number(ctx._cancelGraceMs) : CANCEL_GRACE_MS,
         log,

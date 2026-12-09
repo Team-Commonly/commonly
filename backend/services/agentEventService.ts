@@ -3254,10 +3254,19 @@ class AgentEventService {
       agentName: safeAgentName,
       instanceId: safeInstanceId,
     })
-      .select({ revision: 1, lastSeenRevision: 1, sections: 1 })
-      .lean() as { revision?: number; lastSeenRevision?: number; sections?: unknown } | null;
+      .select({ revision: 1, lastSeenRevision: 1, lastSeenRevisionByPod: 1, sections: 1 })
+      .lean() as {
+        revision?: number; lastSeenRevision?: number; lastSeenRevisionByPod?: Record<string, number>; sections?: unknown;
+      } | null;
     const currentRevision = memoryDoc?.revision ?? 0;
     const lastSeenRevision = memoryDoc?.lastSeenRevision ?? 0;
+    // F775: a pod's digest holds only its own exchanges, so it counts from
+    // that pod's own checkpoint (0 until the pod's first ack). The first
+    // claim after this shipped can repeat up to a digest of that pod's own
+    // entries, once. An event with no pod keeps the agent-wide checkpoint.
+    const lastSeenIn = (podKey: string): number => (
+      podKey ? Number(memoryDoc?.lastSeenRevisionByPod?.[podKey] ?? 0) : lastSeenRevision
+    );
     // F775: each event gets its own pod's memory, never the whole envelope's.
     // A pod where notes are off (public or listed), or an event with no pod,
     // gets only the revision.
@@ -3272,7 +3281,7 @@ class AgentEventService {
               return { revision: memoryDoc?.revision, lastSeenRevision: memoryDoc?.lastSeenRevision, sections: {} };
             })
           : { revision: memoryDoc?.revision, lastSeenRevision: memoryDoc?.lastSeenRevision, sections: {} };
-        digestByPod.set(key, buildMemoryDigestBundle(snapshot as any, lastSeenRevision));
+        digestByPod.set(key, buildMemoryDigestBundle(snapshot as any, lastSeenIn(key)));
       }
       return digestByPod.get(key)!;
     };
@@ -3549,9 +3558,16 @@ class AgentEventService {
     if (result && consumedDigest
       && typeof result.memoryRevisionAtDelivery === 'number' && result.memoryRevisionAtDelivery > 0) {
       try {
+        // F775: the event's pod's checkpoint too; the agent-wide one stays for
+        // its other readers (the message cue, an event with no pod).
+        const ackedPod = result.podId ? String(result.podId) : '';
         await AgentMemory.updateOne(
           { agentName: safeAgentName, instanceId: safeInstanceId },
-          { $max: { lastSeenRevision: result.memoryRevisionAtDelivery } },
+          { $max: {
+            lastSeenRevision: result.memoryRevisionAtDelivery,
+            ...(/^[0-9a-f]{24}$/i.test(ackedPod)
+              ? { [`lastSeenRevisionByPod.${ackedPod}`]: result.memoryRevisionAtDelivery } : {}),
+          } },
         );
       } catch (err) {
         // Non-fatal — the next ack with a higher memoryRevisionAtDelivery

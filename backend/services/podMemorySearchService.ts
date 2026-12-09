@@ -5,6 +5,8 @@ const PodAsset = require('../models/PodAsset');
 const PodAssetService = require('./podAssetService');
 // eslint-disable-next-line global-require
 const PodContextService = require('./podContextService');
+// eslint-disable-next-line global-require
+const { podLocalNotesAllowed, NOTE_TYPE } = require('./agentMemoryScope');
 
 const MAX_LIMIT = 40;
 const DEFAULT_LIMIT = 8;
@@ -31,10 +33,17 @@ interface AssetDoc {
   updatedAt?: unknown;
 }
 
+/** A bot holding a user token, as `auth` names it (`req.botCaller`). */
+interface BotCaller {
+  username?: unknown;
+  botMetadata?: { agentName?: unknown; instanceId?: unknown } | null;
+}
+
 interface SearchOptions {
   podId: string;
   userId: string;
   agentContext?: unknown;
+  botCaller?: BotCaller | null;
   query: string;
   limit?: number;
   includeSkills?: boolean;
@@ -64,6 +73,7 @@ interface ExcerptOptions {
   podId: string;
   userId: string;
   agentContext?: unknown;
+  botCaller?: BotCaller | null;
   assetId: string;
   from?: number;
   lines?: number;
@@ -176,11 +186,28 @@ function computeFallbackScore(asset: AssetDoc, tokens: string[]): number {
 /**
  * F775 §A8: a member reads every asset of their pod, the agent-scoped ones
  * (agent notes, an agent's MEMORY.md and daily logs) included, by search as by
- * id. An agent reading through this service still sees only its own
- * agent-scoped assets. Null means no extra filter: membership was checked.
+ * id. An agent reads only its own agent-scoped assets, whether it calls with
+ * an agent context or as a bot holding a user token (`req.botCaller`); a bot
+ * with no agent name reads none. Null means no extra filter: a person whose
+ * membership was checked.
  */
-const memberOrAgentFilter = (agentContext: unknown): Record<string, unknown> | null => (
-  agentContext ? PodAssetService.buildAgentScopeFilter(agentContext as never) : null
+const memberOrAgentFilter = (agentContext: unknown, botCaller?: BotCaller | null): Record<string, unknown> | null => {
+  if (agentContext) return PodAssetService.buildAgentScopeFilter(agentContext as never);
+  if (!botCaller) return null;
+  const agentName = botCaller.botMetadata?.agentName;
+  return PodAssetService.buildAgentScopeFilter(agentName
+    ? { agentName: String(agentName), instanceId: String(botCaller.botMetadata?.instanceId || 'default') }
+    : null);
+};
+
+/**
+ * F775: while a pod is public or listed its agent notes are hidden, not
+ * deleted; they read again if it goes private (§A1). A `types` filter can't
+ * ask for them back.
+ */
+const NOTES_HIDDEN = { type: { $ne: NOTE_TYPE } };
+const hideNotesUnlessAllowed = (query: Record<string, unknown>, pod: unknown): Record<string, unknown> => (
+  podLocalNotesAllowed(pod as never) ? query : PodAssetService.applyVisibilityFilter(query, NOTES_HIDDEN)
 );
 
 class PodMemorySearchService {
@@ -188,12 +215,13 @@ class PodMemorySearchService {
     podId,
     userId,
     agentContext = null,
+    botCaller = null,
     query,
     limit = DEFAULT_LIMIT,
     includeSkills = false,
     types = [],
   }: SearchOptions): Promise<SearchResponse> {
-    await PodContextService.loadPodForMember({ podId, userId });
+    const pod = await PodContextService.loadPodForMember({ podId, userId });
 
     const cleanedQuery = String(query || '').trim();
     if (!cleanedQuery) {
@@ -201,19 +229,20 @@ class PodMemorySearchService {
     }
 
     const safeLimit = clamp(Number(limit) || DEFAULT_LIMIT, 1, MAX_LIMIT);
-    const filter = PodAssetService.applyVisibilityFilter(
+    const scoped = PodAssetService.applyVisibilityFilter(
       {
         podId,
         status: 'active',
       },
-      memberOrAgentFilter(agentContext),
+      memberOrAgentFilter(agentContext, botCaller),
     );
 
     if (Array.isArray(types) && types.length) {
-      filter.type = { $in: types };
+      scoped.type = { $in: types };
     } else if (!includeSkills) {
-      filter.type = { $ne: 'skill' };
+      scoped.type = { $ne: 'skill' };
     }
+    const filter = hideNotesUnlessAllowed(scoped, pod);
 
     let assets: AssetDoc[] = [];
     let usedTextSearch = true;
@@ -284,20 +313,21 @@ class PodMemorySearchService {
     podId,
     userId,
     agentContext = null,
+    botCaller = null,
     assetId,
     from = 1,
     lines = DEFAULT_EXCERPT_LINES,
   }: ExcerptOptions): Promise<ExcerptResult> {
-    await PodContextService.loadPodForMember({ podId, userId });
+    const pod = await PodContextService.loadPodForMember({ podId, userId });
 
-    const assetQuery = PodAssetService.applyVisibilityFilter(
+    const assetQuery = hideNotesUnlessAllowed(PodAssetService.applyVisibilityFilter(
       {
         _id: assetId,
         podId,
         status: 'active',
       },
-      memberOrAgentFilter(agentContext),
-    );
+      memberOrAgentFilter(agentContext, botCaller),
+    ), pod);
     const asset: AssetDoc | null = await PodAsset.findOne(assetQuery).lean();
 
     if (!asset) {

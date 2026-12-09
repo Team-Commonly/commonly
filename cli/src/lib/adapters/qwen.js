@@ -9,7 +9,7 @@ import {
 } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join } from 'path';
-import { buildMemoryPreamble } from '../memory-bridge.js';
+import { buildMemoryPreamble, memoryCueOptions } from '../memory-bridge.js';
 import { deliverSeatCredential } from '../mcp-credential-delivery.js';
 import { prepareMcpSpawn, publicMcpUnavailableError, selectedMcpVersionDir } from '../mcp-home.js';
 import { armCredentialRelease, writeCredentialFile } from '../credential-file.js';
@@ -430,6 +430,7 @@ export default {
         // F118, F145: a public seat reads its memory, and is offered a write
         // only on a turn its owner woke.
         memoryReadOnly: isPublic && ctx.ownerWoken !== true,
+        ...memoryCueOptions(ctx),
       });
       const allowedTools = [
         ...(Object.hasOwn(mcp.mcpServers, 'commonly') ? ['commonly'] : []), ...bridgedBrokers,
