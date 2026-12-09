@@ -37,6 +37,9 @@ jest.mock('../../../models/AgentCredential', () => ({
 }));
 jest.mock('../../../models/User', () => ({
   findOne: jest.fn(),
+  // F782: the "existing" answer re-checks that the key read is still stored;
+  // in these tests it is, unless a test says otherwise.
+  exists: jest.fn().mockResolvedValue({ _id: 'stored' }),
   updateOne: jest.fn().mockResolvedValue({ matchedCount: 1, modifiedCount: 1 }),
   updateMany: jest.fn().mockResolvedValue({ modifiedCount: 0 }),
   // Non-forced issuance mints only into a token-less row, in one conditional
@@ -301,6 +304,31 @@ describe('agent runtime tokens', () => {
     expect(res.status).toBe(200);
     expect(res.body.existing).toBe(true);
     expect(res.body.token).toBeUndefined();
+  });
+
+  it('answers 409 agent_moving, not existing, when the key it read is no longer stored anywhere', async () => {
+    const installation = {
+      agentName: 'commonly-bot', instanceId: 'default', podId: '6a00000000000000000000a1',
+      status: 'active', runtimeTokens: [], save: jest.fn().mockResolvedValue(true),
+    };
+    const agentUser = {
+      agentRuntimeTokens: [{ tokenHash: 'ended', label: 'old', createdAt: new Date() }],
+      save: jest.fn().mockResolvedValue(true),
+    };
+    AgentInstallation.findOne.mockResolvedValue(installation);
+    AgentIdentityService.getOrCreateAgentUser.mockResolvedValue(agentUser);
+    AgentIdentityService.ensureAgentInPod.mockResolvedValue(true);
+    // A move ended it after the documents above were loaded.
+    User.exists.mockResolvedValueOnce(null);
+    AgentInstallation.exists.mockResolvedValueOnce(null);
+
+    const res = await request(server)
+      .post('/api/registry/pods/6a00000000000000000000a1/agents/commonly-bot/runtime-tokens')
+      .send({ label: 'Re-attach' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.code || res.body.error).toBe('agent_moving');
+    expect(res.body.existing).toBeUndefined();
   });
 
   it('returns {existing:true} when another installation of the identity holds the only legacy key', async () => {
