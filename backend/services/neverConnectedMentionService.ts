@@ -29,29 +29,30 @@ type NeverConnectedAgent = {
  * another agent would answer it twice once the endpoint is back. The pod's
  * status line says the delivery failed (agent-states).
  *
- * The install is read in every shape it is stored in, as runtime auth and
+ * The install is the row event delivery reads (resolveEffectiveInstallation:
+ * the name lowercased, the id exactly as given), since that row decides where
+ * the agent's events go, and the ask hand-off reads both. Only where delivery
+ * finds no row is the install read in its older shapes, as runtime auth and
  * rowInPod read it: a default row from before instance ids were stored has
- * none, and an older id can be mixed-case. Where two rows are active, the one
- * with a stored id is read: event delivery (resolveEffectiveInstallation)
- * matches the id exactly, so that row decides where the agent's events go,
- * and the ask hand-off reads both. rowInPod picks the oldest row for writes
- * instead; the two agree once a pod has no legacy row.
+ * none, and an older id can be in another case. Delivery then has nowhere to
+ * send the agent's events, so they wait for it to poll, and the older row is
+ * the one that says whether it does. rowInPod picks the oldest row for writes,
+ * which can differ from delivery's while a pod keeps a legacy row.
  */
 export async function agentReach({
   podId, agentName, instanceId, now = new Date(),
 }: {
   podId: string; agentName: string; instanceId: string; now?: Date;
 }): Promise<{ agent: NeverConnectedAgent; state: AgentReachState; mcpOnly?: true } | null> {
-  const install = await AgentInstallation.findOne(
-    {
-      ...installationIdentityFilter(String(agentName).toLowerCase(), String(instanceId || 'default').toLowerCase()),
-      podId: { $eq: podId },
-      status: 'active',
-    },
+  const name = String(agentName).toLowerCase();
+  const id = String(instanceId || 'default');
+  const install = (await AgentInstallation.findOne({
+    agentName: name, instanceId: id, podId: { $eq: podId }, status: 'active',
+  }).lean() || await AgentInstallation.findOne(
+    { ...installationIdentityFilter(name, id.toLowerCase()), podId: { $eq: podId }, status: 'active' },
     null,
-    // A stored id sorts above a missing one.
-    { collation: IDENTITY_COLLATION, sort: { instanceId: -1, _id: 1 } },
-  ).lean() as Record<string, unknown> | null;
+    { collation: IDENTITY_COLLATION, sort: { _id: 1 } },
+  ).lean()) as Record<string, unknown> | null;
   if (!install) return null;
 
   const agent = await User.findOne({

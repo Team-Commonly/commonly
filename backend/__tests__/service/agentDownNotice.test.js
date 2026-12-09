@@ -289,6 +289,29 @@ describe('the owner hears when their agent is down (F783)', () => {
       await AgentInstallation.collection.updateMany({ agentName: 'ada-agent' }, { $set: { status: 'paused' } });
       expect(await reach()).toBeNull();
     });
+
+    // The same, where the older row stores the id in another case: the two
+    // ids are equal under the identity collation, so only delivery's exact
+    // read tells the rows apart.
+    it('reads the row event delivery reads where an older row stores the id in another case', async () => {
+      const { bot, pod } = await world();
+      await AgentInstallation.collection.updateOne({ agentName: 'ada-agent' }, { $set: { instanceId: 'reviewseat' } });
+      await User.updateOne({ _id: bot._id }, { $set: { 'botMetadata.instanceId': 'reviewseat' } });
+      const canonical = await AgentInstallation.findOne({ agentName: 'ada-agent' }).lean();
+      const { _id, ...rest } = canonical;
+      const olderId = mongoose.Types.ObjectId.createFromTime(Math.floor(LONG_AGO.getTime() / 1000));
+      await AgentInstallation.collection.insertOne({
+        ...rest, _id: olderId, instanceId: 'ReviewSeat', config: { runtime: { runtimeType: 'native' } },
+      });
+      const delivered = await AgentEventService.resolveEffectiveInstallation('ada-agent', 'reviewseat', String(pod._id));
+      expect(String(delivered._id)).toBe(String(_id));
+      const reach = () => agentReach({ podId: pod._id, agentName: 'ada-agent', instanceId: 'reviewseat', now: NOW });
+      expect((await reach()).state).toBe('gone-dark');
+
+      // With delivery's row gone, the older spelling is the agent's install.
+      await AgentInstallation.updateOne({ _id }, { $set: { status: 'uninstalled' } });
+      expect((await reach()).state).toBe('reachable');
+    });
   });
 
   describe('a turn failed on the login', () => {

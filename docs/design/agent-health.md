@@ -60,9 +60,9 @@ that day writes and emails nothing and a row the owner closed stays closed; a ne
 before. The row names the agent, the pod and who waits. The email carries only fixed words and the fix, never a
 name or pod text, like every Needs you email. The five-minute pass closes the row as `actioned` once the agent
 listens again in that pod, has left it (no install row there, or an uninstalled one), or completes a turn
-after the row. Whether it listens is `agentReach`, which reads the agent's active install in every stored
-shape: a default row from before instance ids were stored, or an id stored in another case. Where two rows
-are active it reads the one with a stored id, the row event delivery reads. A completed turn is read from the
+after the row. Whether it listens is `agentReach`, which reads the active row event delivery reads (the id
+matched exactly), and only where delivery finds none, the agent's install in an older stored shape: a default
+row from before instance ids were stored, or an id stored in another case. A completed turn is read from the
 runner's record or, for an agent with no runner, from `User.lastCompletedTurnAt`, which `/turn-report` stamps
 on a completed turn and a later failed one doesn't replace. Neither it nor `User.lastTurn` moves backward when
 a report commits after a newer one (`$max`, and a `lastTurn` written only over an older `at`), and a login
