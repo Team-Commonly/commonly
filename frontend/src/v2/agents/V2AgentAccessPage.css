@@ -33,7 +33,7 @@
 .v2-feature--agent-access .v2-agent-access__title { margin: 0; font: 800 22px/1.1 var(--v2-font-display); letter-spacing: -0.03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .v2-feature--agent-access .v2-agent-access__meta { display: block; margin-top: 5px; font: 500 11.5px/1.2 var(--v2-font-mono); color: var(--v2-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .v2-feature--agent-access .v2-agent-access__eyebrow { font: 700 16px/1 var(--v2-font-display); letter-spacing: -0.02em; }
-.v2-feature--agent-access .v2-agent-access__pill { flex: none; display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--v2-warning-soft); color: var(--v2-warning-text); font: 600 11.5px/1 var(--v2-font); white-space: nowrap; }
+.v2-feature--agent-access .v2-agent-access__pill { flex: none; display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--v2-warning-soft); color: var(--v2-warning-text); font: 600 12px/1 var(--v2-font); white-space: nowrap; }
 .v2-feature--agent-access .v2-agent-access__sp { flex: 1; }
 .v2-feature--agent-access .v2-agent-access__download { position: relative; flex: none; }
 .v2-feature--agent-access .v2-agent-access__menu { position: absolute; z-index: 6; top: calc(100% + 8px); right: 0; width: 220px; padding: 4px; border-radius: 10px; background: var(--v2-surface); box-shadow: var(--v2-shadow-pop); display: grid; gap: 2px; }
