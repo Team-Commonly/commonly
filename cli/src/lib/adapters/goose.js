@@ -335,6 +335,9 @@ const runGoose = ({
 export default {
   requiresModel: true,
   name: 'goose',
+  // F684: always a key, its declared one or Commonly's LiteLLM key, in a fresh
+  // home with its provider fixed, so no stored goose login is reached.
+  settingsCredential: () => 'key',
   providerKeyEnv: DEFAULT_PROVIDER_KEY,
   supportsProvider: true,
 

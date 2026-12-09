@@ -1419,6 +1419,21 @@ export default {
   name: 'opencode',
   runtimeType: 'opencode',
   supportsProvider: true,
+  // F684: a key only for a confined (public) seat with a provider block. That
+  // seat runs from a data home with no stored login (prepareOpenCodeDataHome
+  // refuses a real auth.json there) and a HOME of its own, and reaches only its
+  // provider, through the proxy. A private seat runs with the operator's own
+  // OpenCode data and HOME: OpenCode's stored login (`opencode auth login`) is
+  // there, and its built-in login plugins attach to a provider by id, so a
+  // block named `openai` or `github-copilot` could still run on a ChatGPT or
+  // Copilot login, and `~/.opencode` config can widen `enabled_providers`. So a
+  // private seat counts as a login, whatever its block says.
+  settingsCredential: (environment) => {
+    const provider = environment?.provider;
+    if (!provider || typeof provider !== 'object' || Array.isArray(provider)) return 'login';
+    return normalizeSandboxTrust(environment?.sandbox)?.trust === 'public' ? 'key' : 'login';
+  },
+  accountKeyHint: 'To run it on an API key, give it a provider block and run it confined (sandbox trust "public")',
   // `provider.api`: an OpenAI-compatible endpoint, Anthropic's Messages API
   // through OpenCode's own @ai-sdk/anthropic provider, or Gemini's own API
   // through @ai-sdk/google (private seats only).

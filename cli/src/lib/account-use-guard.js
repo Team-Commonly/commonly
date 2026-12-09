@@ -1,5 +1,6 @@
 /**
- * F662: whose account a wrapped Claude Code, Codex or ACP agent's turn runs on.
+ * F662: whose account a wrapped CLI agent's turn runs on (Claude Code, Codex
+ * and ACP first; every wrapped CLI since F684).
  *
  * Vendor terms ask each end user to use their own Claude or ChatGPT account. A
  * wrapped claude or codex agent runs every turn on its owner's own login or
@@ -18,18 +19,39 @@
  * sends none, and the run loop reads `/installations` instead (one read per
  * batch). That fallback refuses an unknown requester only where the pod is
  * known open or direct, and defers (leaves the event to retry) when the pod
- * can't be read. Every other adapter is untouched.
+ * can't be read. An adapter that isn't bound (F684) is untouched.
  *
  * F742: an ACP seat runs whatever agent its `acp.command` names, signed in
  * however that agent's own CLI is (Antigravity or Gemini CLI on its owner's
  * Google login, say), and the adapter can't tell which. So it is bound like
  * the other two, and counts as a login unless its settings declare an API key
  * (`acp.credential`, read by the adapter's turnCredential).
+ *
+ * F684: Commonly can't see which login a wrapped CLI uses, so every adapter is
+ * bound, a future one included, and only one that calls no model is left out.
+ * Whether a bound seat's turns run on an API key or a personal login is its
+ * adapter's to say (`settingsCredential` from its settings alone, else
+ * `turnCredential`); one that can't say counts as a login. An owner who wants
+ * an agent that answers strangers uses the hosted native runtime.
  */
 
-export const ACCOUNT_BOUND_ADAPTERS = new Set(['claude', 'codex', 'acp']);
+export const ACCOUNT_FREE_ADAPTERS = new Set(['stub']);
 
-const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex' };
+/** True for a seat whose turns run on its owner's account: every adapter but the free ones. */
+// Anything but a free adapter is bound, so a missing or odd name fails closed.
+export const accountBound = (adapterName) => !ACCOUNT_FREE_ADAPTERS.has(adapterName);
+
+const TOOL_NAMES = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  opencode: 'OpenCode',
+  goose: 'Goose',
+  pi: 'pi',
+  qwen: 'Qwen Code',
+  dsh: 'dsh',
+  hermes: 'Hermes',
+};
+const ADAPTER_FALLBACK_NAME = 'CLI agent';
 const ACP_FALLBACK_NAME = 'ACP agent';
 // Agents an ACP seat is known to run, by the name in its argv: the program,
 // or the package a launcher starts.
@@ -81,10 +103,18 @@ const acpToolName = (command) => {
     || (/^[a-z0-9][a-z0-9._-]{0,39}$/.test(program) ? program : ACP_FALLBACK_NAME);
 };
 
-/** The tool a seat's lines name: for an ACP seat, read from its `environment.acp.command`. */
-export const accountToolName = (adapterName, environment = null) => (adapterName === 'acp'
-  ? acpToolName(environment?.acp?.command)
-  : TOOL_NAMES[adapterName] || null);
+/**
+ * The tool a seat's lines name: for an ACP seat, read from its
+ * `environment.acp.command`; for an adapter with no name here, its own name.
+ * Null for an adapter that isn't bound.
+ */
+export const accountToolName = (adapterName, environment = null) => {
+  if (!accountBound(adapterName)) return null;
+  if (adapterName === 'acp') return acpToolName(environment?.acp?.command);
+  if (typeof adapterName !== 'string') return ADAPTER_FALLBACK_NAME;
+  return (Object.prototype.hasOwnProperty.call(TOOL_NAMES, adapterName) && TOOL_NAMES[adapterName])
+    || (/^[a-z0-9][a-z0-9._-]{0,39}$/.test(adapterName) ? adapterName : ADAPTER_FALLBACK_NAME);
+};
 
 export const podOpenToStrangers = (pod) => Boolean(pod && (pod.publicRead === true || pod.communityListed === true));
 
@@ -196,7 +226,7 @@ export const factsFromFallback = ({ event, installation, ownerUserId = null }) =
 };
 
 /** True when the verdict can't be 'run' without facts, so the fallback read is worth making. */
-export const accountUseNeedsFacts = ({ event, adapterName }) => ACCOUNT_BOUND_ADAPTERS.has(adapterName)
+export const accountUseNeedsFacts = ({ event, adapterName }) => accountBound(adapterName)
   && event?.deliveryMode !== 'digest'
   && !nobodyTriggered(event)
   && !OWN_ASK_ANSWER_TYPES.has(event?.type);
@@ -245,10 +275,13 @@ export const requesterMayBeAgent = (event, facts) => {
 
 const ownerLabel = (owner) => owner || 'the owner';
 
+// An agent that answers everyone in an open pod runs on Commonly's hosted
+// runtime ("Run it here"), whose usage is capped there, never on someone's
+// own machine and account (F684), so that is where this line points.
 export const refuseText = ({ tool, owner }) => {
   const who = ownerLabel(owner);
   return `I run on ${who}'s own ${tool} login or API key, and this pod is open to people outside their team, so here I only `
-    + `take requests from ${who}. To use ${tool} here, connect your own agent on your own login or API key.`;
+    + `take requests from ${who}. An agent that answers everyone here runs on Commonly itself: start one with Run it here.`;
 };
 
 export const refuseDmText = ({ tool, owner }) => {
@@ -265,17 +298,25 @@ export const refuseLoginText = ({ tool, owner }) => {
     + `${who === 'the owner' ? 'The owner' : who} can move me to an API key so others can use me, or you can connect your own agent.`;
 };
 
-// `acpLogin`: an ACP seat that hasn't declared an API key, which counts as a
-// login (F742), so its owner is told how to open it to the pod.
-export const setupLine = ({ tool, open, acpLogin = false }) => {
+// `credential`: what the seat's settings alone say it runs on (F684), or null
+// when only a turn-time read can tell (Claude Code, Codex). A seat that counts
+// as a login (an ACP seat with no declared key, F742; a private OpenCode seat)
+// tells its owner how to move it to a key (`keyHint`, a clause the line ends).
+export const setupLine = ({
+  tool, open, credential = null, keyHint = null,
+}) => {
   if (open) {
     return 'This pod is open to people outside your team, so this agent will answer only you here. '
       + 'Others can bring their own agent on their own login or key.';
   }
-  if (acpLogin) {
-    return `Commonly can't tell which login an ACP agent signs in with, so this ${tool} agent counts as your own login `
-      + 'and answers only you. If it runs on an API key, set "credential": "key" in its acp settings, and anyone in this '
-      + 'pod can start a turn on it; in public or listed pods it still answers only you.';
+  if (credential === 'login') {
+    return `Commonly can't tell which login this ${tool} agent signs in with, so it counts as your own login `
+      + `and answers only you.${keyHint ? ` ${keyHint}, and anyone in this pod can start a `
+      + 'turn on it; in public or listed pods it still answers only you.' : ''}`;
+  }
+  if (credential === 'key') {
+    return `This ${tool} agent runs on an API key, so anyone in this pod can start a turn on it; `
+      + 'in public or listed pods it answers only you.';
   }
   return `On your own login, ${tool} answers only you. On an API key, anyone in this pod can start a turn on it, `
     + 'and in public or listed pods it still answers only you.';
@@ -287,13 +328,13 @@ export const setupLine = ({ tool, open, acpLogin = false }) => {
  * tools. On a login (`credential: 'login'`, F701) it is given in every pod,
  * DMs included, and with no pod facts. Otherwise only in an open pod: null in
  * a team pod, for a DM, and when the pod's facts are unknown. Always null for
- * any other adapter. `tool` names the seat's agent where the adapter alone
+ * an adapter that isn't bound (the stub). `tool` names the seat's agent where the adapter alone
  * can't (an ACP seat, F742).
  */
 export const ownerOnlyCue = ({
   adapterName, facts, credential = null, tool: seatTool = null,
 }) => {
-  const tool = ACCOUNT_BOUND_ADAPTERS.has(adapterName) ? seatTool || accountToolName(adapterName) : null;
+  const tool = accountBound(adapterName) ? seatTool || accountToolName(adapterName) : null;
   if (!tool) return null;
   // F700: a seat on a personal login takes only its owner's requests in every
   // pod, so its turn is told so wherever it runs, DMs included.
