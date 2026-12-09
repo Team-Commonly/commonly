@@ -182,10 +182,12 @@ export async function handOffToHost({
       ...(entry.createdAt !== undefined ? { createdAt: entry.createdAt } : {}),
     }));
   // How the ask reached the first agent says nothing about the host: drop the
-  // edges so the host's row reads as a plain ask of its own.
+  // edges so the host's row reads as a plain ask of its own. The peer-work
+  // cue marker (ADR-038 §9) passed the first agent's consent check, not the
+  // host's, so it is dropped too: the host's row gets no frame.
   const {
     implicitReply: _implicit, adjacentReply: _adjacent, coalesced: _coalesced, replyToMessageId: _replyTo,
-    handoffCue: _cue, ...ask
+    handoffCue: _cue, workCue: _workCue, ...ask
   } = payload;
   await AgentEventService.enqueue({
     agentName: host.agentName,

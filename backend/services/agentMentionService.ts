@@ -1,4 +1,5 @@
 import { escapeRegExp } from '../utils/escape';
+import { workCueMarkerFor } from './agentWorkState';
 // eslint-disable-next-line global-require
 const AgentEventService = require('./agentEventService');
 // eslint-disable-next-line global-require
@@ -1409,10 +1410,14 @@ const buildContentForTarget = (
   // first handoff in an agent-to-agent chain (see formatHandoffCue).
   handoffFrom?: string,
 ): string => {
+  // ADR-038 §9 (F767): a peer-work frame is never built here. It is put in at
+  // delivery, right after this pod-context frame (AgentEventService.withWorkCues),
+  // so it follows the consent standing when the turn reads it.
   const frames: string[] = [formatPodContextFrame(podId)];
-  // First after pod context, and unconditional: every event type and
-  // every runtime needs to know who spoke and when. The four cues below
-  // are all conditional on shape; this one never is.
+  // First after pod context (and after the peer-work frame, when delivery
+  // adds one), and unconditional: every event type and every runtime needs
+  // to know who spoke and when. The four cues below are all conditional on
+  // shape; this one never is.
   frames.push(formatAuthorFrame(
     author.username, author.createdAt, author.messageId, author.name, author.handle,
   ));
@@ -1796,6 +1801,27 @@ const isWakeLoopDampened = async (
 const installKey = (inst: { agentName?: unknown; instanceId?: unknown }): string => `${
   String(inst.agentName || '').toLowerCase()}:${String(inst.instanceId || 'default').toLowerCase()}`;
 
+/**
+ * ADR-038 §9 (F767): the cue marker for one target, or {}. Only the D4
+ * pre-check runs here, on the target's own row this fan-out already loaded
+ * (oldest first, so the deciding row): no read, and no peer data in the
+ * marker. The frame is built at delivery. A target missing from the list (an
+ * auto-joined agent, whose consent starts off) gets none.
+ */
+const workCueMarkerForTarget = (
+  podId: string,
+  eventType: 'chat.mention' | 'thread.mention' | 'message.posted',
+  target: { agentName?: unknown; instanceId?: unknown },
+  installations: Array<Record<string, unknown>>,
+): { workCue?: { podId: string } } => {
+  const own = installations.find((inst) => installKey(inst) === installKey(target));
+  return workCueMarkerFor({
+    podId,
+    eventType,
+    recipientInstallation: (own || null) as { workSharing?: { mode?: string; toAgents?: boolean } } | null,
+  });
+};
+
 /** A thread root arrives from PG as either its numeric column or JSON spelling. */
 const resolveThreadRootId = (message: EnqueueMentionsOptions['message']): number | null => {
   const raw = message.thread_root_id ?? message.threadRootId;
@@ -2171,6 +2197,9 @@ const enqueueWakeOnMessage = async ({
       && parentBotUserIds
       && parentBotUserIds.get(installKey(inst)) === parentAuthorUserId);
     try {
+      // Only a wake carries the cue marker; a digest is a preview, not a turn.
+      const workCueField = deliveryMode === 'digest'
+        ? {} : workCueMarkerForTarget(podId, 'message.posted', { agentName, instanceId }, installations);
       const built = deliveryMode === 'digest'
         ? String(rawContent || '').replace(/\s+/g, ' ').slice(0, 500)
         : buildContentForTarget(
@@ -2210,6 +2239,7 @@ const enqueueWakeOnMessage = async ({
           ...senderHumanStamp(sender),
           ...(repliesToYou ? { repliesToYourMessage: true } : {}),
           ...(answersQuestionKey === key ? { answersYourQuestion: true } : {}),
+          ...workCueField,
         },
       });
       if (deliveryMode === 'wake') woken.push(agentName);
@@ -2446,6 +2476,7 @@ const enqueueMentions = async ({
               ...(threadRootId ? { threadRootId } : {}),
               implicitReply: true,
               adjacentReply: true,
+              ...workCueMarkerForTarget(podId, 'chat.mention', target, installations),
             },
           });
           if (adjacentOutcome === 'queued') implicitAdjacent.push(target.agentName);
@@ -2786,6 +2817,7 @@ const enqueueMentions = async ({
                 podId, rawContent, eventType, directMatch.agentName, collaborativePod, authorFor(directMatch), handoff,
               ),
               ...handoffField(handoff),
+              ...workCueMarkerForTarget(podId, eventType, directMatch, installations),
               rawContent,
               userId,
               username,
@@ -2841,6 +2873,7 @@ const enqueueMentions = async ({
                     podId, rawContent, eventType, resolved.agentName, collaborativePod, authorFrame, handoff,
                   ),
                   ...handoffField(handoff),
+                  ...workCueMarkerForTarget(podId, eventType, resolved, installations),
                   rawContent,
                   userId,
                   username,
@@ -2920,6 +2953,9 @@ const enqueueMentions = async ({
                     authorFor({ agentName: agentType, instanceId: match.instanceId || 'default' }), handoff,
                   ),
                   ...handoffField(handoff),
+                  ...workCueMarkerForTarget(
+                    podId, eventType, { agentName: agentType, instanceId: match.instanceId || 'default' }, installations,
+                  ),
                   rawContent,
                   userId,
                   username,
@@ -3008,6 +3044,7 @@ const enqueueMentions = async ({
                 collaborativePod,
                 authorFor(target),
               ),
+              ...workCueMarkerForTarget(podId, 'chat.mention', target, installations),
               rawContent,
               userId,
               username,
@@ -3494,4 +3531,7 @@ export {
   // Exported for the stale-save version test (F621); the mention path is its
   // only production caller.
   autoJoinAgentToPod,
+  // The anchor the ADR-038 §9 peer-work frame is put in after at delivery
+  // (AgentEventService.withWorkCues).
+  formatPodContextFrame,
 };

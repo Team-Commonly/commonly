@@ -7253,6 +7253,14 @@ describe('the work-sharing list stacks its choices on a phone', () => {
     expect(choices).toContain('grid-column: 1 / -1;');
     expect(choices).toContain('justify-content: flex-start;');
   });
+  // F767: the "also tell other agents" switch sits on its own row under the
+  // pod's choices at every width. Without the span it lands in the row's next
+  // free cell, beside the name, and squeezes it.
+  it('puts the agents switch on a full-width row of its own', () => {
+    const body = ruleBody(surface, '.v2-agent-settings-page .v2-agent-work-sharing__agents');
+    expect(body).not.toBe('');
+    expect(body).toContain('grid-column: 1 / -1;');
+  });
 });
 
 // F733: a bare link in a decision option's description (V2LinkifiedText).
