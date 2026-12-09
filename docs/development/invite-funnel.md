@@ -62,7 +62,16 @@ the work checks out again. The pod's invite list re-checks each highlight on
 the caller's own links the same way, and returns it only while it checks out;
 another member's links, and links past their date, list none. So a card never
 reuses a link for work that no longer checks out: it makes a new one and gets
-the `null`.
+the `null`. One list request re-checks at most five links: the caller's newest
+links that name work and that a card could still reuse. A link that is used up
+doesn't count, and neither does one made for another placement when the card
+names its own (`?source=<placement>`, which the card always sends). The list is
+newest first, with the link's id breaking a tie in time, so which five are
+re-checked never depends on database order. An older link lists no highlight
+and is not reused for one. Every caller's own link made naming work also lists
+`highlighted: true`, whether or not its work checks out now, and a card that
+names no work skips those: reused as plain, such a link would name the work
+again once it checked out.
 
 Disclosure differs by reader. The anonymous `GET /api/invites/:token/preview`
 returns the kind and the agent's name only, because an invite link can be

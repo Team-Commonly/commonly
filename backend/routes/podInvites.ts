@@ -149,27 +149,38 @@ router.get('/pods/:podId/invites', inviteReadRateLimit, auth, async (req: any, r
     if (!isListedPodMember(pod, userId)) {
       return res.status(403).json({ msg: 'Only pod members can manage invites' });
     }
+    // The id breaks a tie in time, so which links make the re-check cap below
+    // never depends on the order the database happens to return.
     const invites = await PodInvite.find({ podId: pod._id, revokedAt: null })
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, _id: -1 })
       .populate('createdBy', 'username profilePicture')
       .lean();
     // F781: the card reuses its own link only for the same highlight, and only
     // while that highlight still checks out, by the preview's own re-check. A
     // link someone else made, or one past its date, carries none: only its
     // maker's card reads it, and it reuses no expired link. Only the maker's
-    // newest MAX_HIGHLIGHT_RECHECKS are re-checked, so a long list costs a
-    // bounded number of reads; an older one carries none and is not reused.
+    // newest MAX_HIGHLIGHT_RECHECKS links a card could still reuse are
+    // re-checked, so a long list costs a bounded number of reads; an older one
+    // carries none and is not reused. A link that is used up, or (when the
+    // card names its placement in `?source=`) made for another placement, is
+    // never reused, so it neither takes a re-check nor a place under the cap.
     // Every own link made naming work says so (`highlighted`), whether or not
     // it checks out now, so a card that names no work never reuses one: the
     // line would come back if the work checked out again.
     const now = Date.now();
+    // A repeated `?source=` arrives as an array: that names no placement.
+    const placement = typeof req.query?.source === 'string'
+      ? INVITE_SOURCES.find((candidate: string) => candidate === req.query.source)
+      : undefined;
     const creatorOf = (invite: any) => invite.createdBy?._id || invite.createdBy;
     const ownHighlighted = (invite: any) => Boolean(invite.highlight?.kind && invite.highlight.refId)
       && String(creatorOf(invite)) === String(userId);
+    const reusable = (invite: any) => !(invite.expiresAt && new Date(invite.expiresAt).getTime() <= now)
+      && !(invite.maxUses != null && (Number(invite.useCount) || 0) >= invite.maxUses)
+      && (!placement || invite.source === placement);
     const rechecked = new Set(invites
       .map((invite: any, index: number) => ({ invite, index }))
-      .filter(({ invite }: { invite: any }) => ownHighlighted(invite)
-        && !(invite.expiresAt && new Date(invite.expiresAt).getTime() <= now))
+      .filter(({ invite }: { invite: any }) => ownHighlighted(invite) && reusable(invite))
       .slice(0, MAX_HIGHLIGHT_RECHECKS)
       .map(({ index }: { index: number }) => index));
     const highlights = await Promise.all(invites.map(async (invite: any, index: number) => {
