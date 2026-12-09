@@ -228,4 +228,4 @@ through `String()` and bound length when logging user content.
 - PR #3436 — a signed, user-bound OAuth state for the Discord install, and
   pod authority on the bind.
 - CodeQL JS query docs:
-  https://codeql.github.com/codeql-query-help/javascript/js-nosql-injection/
+  https://codeql.github.com/codeql-query-help/javascript/js-sql-injection/
