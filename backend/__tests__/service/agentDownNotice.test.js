@@ -286,8 +286,9 @@ describe('the owner hears when their agent is down (F783)', () => {
       expect((await reach()).state).toBe('gone-dark');
 
       // F794: with the canonical row gone, the native legacy row is the
-      // agent's install, but the in-process runtime reads only the exact row,
-      // so nothing runs its events and nothing polls for them.
+      // agent's install. It has no stored id, so its events carry `default`,
+      // which the in-process runtime matches exactly: nothing runs them, and
+      // nothing polls for them.
       await AgentInstallation.updateOne({ _id }, { $set: { status: 'uninstalled' } });
       expect(await AgentEventService.resolveInProcessInstallation('ada-agent', 'default', String(pod._id))).toBeNull();
       expect((await reach()).state).toBe('unknown');
@@ -314,29 +315,28 @@ describe('the owner hears when their agent is down (F783)', () => {
       expect((await reach()).state).toBe('gone-dark');
 
       // With delivery's row gone, the older spelling is the agent's install.
-      // It is native, and the runtime doesn't read it (F794).
+      // Its mentions carry the id it stores, which the runtime matches, so it
+      // runs, and reads as reachable (F794).
       await AgentInstallation.updateOne({ _id }, { $set: { status: 'uninstalled' } });
-      expect((await reach()).state).toBe('unknown');
+      const runs = await AgentEventService.resolveInProcessInstallation('ada-agent', 'ReviewSeat', String(pod._id));
+      expect(String(runs._id)).toBe(String(olderId));
+      expect((await reach()).state).toBe('reachable');
     });
 
-    // F794: pausing writes the agent's own row only, so a legacy default row
-    // beside it stays active. Delivery reads nothing then, and the agent isn't
-    // running here, so reach reads nothing either, however the legacy row reads.
-    it.each(['paused', 'error', 'stale'])('reads nothing while its own row is %s beside an active legacy row', async (status) => {
+    // F794: pausing in a pod writes the agent's own row only, so a legacy
+    // default row beside it stays active, and mentions still reach the agent
+    // through it. Reach reads that row: listening when the agent answers there,
+    // dark when it stopped, so the offline line and the hand-off still come.
+    it.each(['paused', 'error', 'stale'])('reads the active legacy row while its own row is %s', async (status) => {
       const { bot, pod } = await world();
       const canonical = await AgentInstallation.findOne({ agentName: 'ada-agent' }).lean();
       const { _id, instanceId, ...legacy } = canonical;
       const legacyId = mongoose.Types.ObjectId.createFromTime(Math.floor(LONG_AGO.getTime() / 1000));
       await AgentInstallation.collection.insertOne({ ...legacy, _id: legacyId });
-      await User.updateOne({ _id: bot._id }, { $set: { 'agentRuntimeTokens.0.lastListenedAt': NOW } });
-      const reach = () => agentReach({ podId: pod._id, agentName: 'ada-agent', instanceId: 'default', now: NOW });
-      expect((await reach()).state).toBe('listening');
-
       await AgentInstallation.updateOne({ _id }, { $set: { status } });
-      expect(await AgentEventService.resolveEffectiveInstallation('ada-agent', 'default', String(pod._id))).toBeNull();
-      expect(await reach()).toBeNull();
-      // Uninstalled is gone from the pod, so the legacy row speaks again.
-      await AgentInstallation.updateOne({ _id }, { $set: { status: 'uninstalled' } });
+      const reach = () => agentReach({ podId: pod._id, agentName: 'ada-agent', instanceId: 'default', now: NOW });
+      expect((await reach()).state).toBe('gone-dark');
+      await User.updateOne({ _id: bot._id }, { $set: { 'agentRuntimeTokens.0.lastListenedAt': NOW } });
       expect((await reach()).state).toBe('listening');
     });
 
@@ -355,6 +355,9 @@ describe('the owner hears when their agent is down (F783)', () => {
       expect((await reach()).state).toBe('reachable');
       await AgentInstallation.collection.updateOne({ agentName: 'ada-agent' }, { $unset: { instanceId: 1 } });
       expect((await reach()).state).toBe('unknown');
+      // An id stored in another case is pushed to by that id, so it reads as usual.
+      await AgentInstallation.collection.updateOne({ agentName: 'ada-agent' }, { $set: { instanceId: 'DEFAULT' } });
+      expect((await reach()).state).toBe('reachable');
     });
   });
 
@@ -497,24 +500,6 @@ describe('the owner hears when their agent is down (F783)', () => {
       await User.updateOne({ _id: bot._id }, { $set: { 'agentRuntimeTokens.0.lastListenedAt': new Date() } });
       expect(await sweepAgentDownRows()).toEqual({ checked: 1, resolved: 1, aged: 0 });
       expect((await rowsFor(owner._id))[0]).toMatchObject({ status: 'resolved', resolvedBy: 'actioned' });
-    });
-
-    // F794: the owner paused the agent, which writes only its own row. Its
-    // legacy row stays active and its key listens again, but a paused agent
-    // hasn't come back, so the row stays open until it is resumed.
-    it('leaves a dark row open while the agent\'s own row is paused, though it listens on its legacy row', async () => {
-      const { owner, asker, bot, pod } = await world();
-      await noteAgentDark({ podId: pod._id, agent: bot, senderId: asker._id, now: NOW });
-      const canonical = await AgentInstallation.findOne({ agentName: 'ada-agent' }).lean();
-      const { _id, instanceId, ...legacy } = canonical;
-      await AgentInstallation.collection.insertOne(legacy);
-      await AgentInstallation.updateOne({ _id }, { $set: { status: 'paused' } });
-      await User.updateOne({ _id: bot._id }, { $set: { 'agentRuntimeTokens.0.lastListenedAt': new Date() } });
-      expect(await sweepAgentDownRows()).toEqual({ checked: 1, resolved: 0, aged: 0 });
-      expect((await rowsFor(owner._id))[0].status).toBe('open');
-
-      await AgentInstallation.updateOne({ _id }, { $set: { status: 'active' } });
-      expect(await sweepAgentDownRows()).toEqual({ checked: 1, resolved: 1, aged: 0 });
     });
 
     it.each(['paused', 'error', 'stale'])('leaves a dark row open while a legacy default install is %s', async (status) => {
