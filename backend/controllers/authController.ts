@@ -81,11 +81,16 @@ const logRegistrationPolicyAtBoot = async (log: (line: string) => void = console
     log('[registration] Sign-ups are open: anyone who can reach this instance can create an account.');
     return;
   }
+  // How many codes it read, never the codes, so an operator who added one
+  // can see the backend got it.
+  const count = getInvitationCodes().length;
+  const codes = `It has ${count} invitation code${count === 1 ? '' : 's'} from REGISTRATION_INVITE_CODES.`;
   if (!await hasPersonAccount()) {
-    log('[registration] The first account can sign up without an invitation code. After it, new accounts need one.');
+    log('[registration] The first account can sign up without an invitation code. After it, new accounts need one. '
+      + codes);
     return;
   }
-  log('[registration] Sign-ups need an invitation code: this instance already has an account. '
+  log(`[registration] Sign-ups need an invitation code: this instance already has an account. ${codes} `
     + 'To let anyone who can reach it sign up, set REGISTRATION_INVITE_ONLY=false in .env. '
     + 'To invite someone, add a code to REGISTRATION_INVITE_CODES in .env and share it. '
     + 'A value exported in the shell wins over .env, so unset an exported one first. '
