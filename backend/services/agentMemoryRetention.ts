@@ -7,11 +7,14 @@
 //   whole life and names that person and nobody else, and no install row
 //   names anyone else either;
 // - every pod its memory is tied to is theirs alone (soloVerdict): the pods
-//   its memory entries name (system exchanges, cycles) and every pod an
-//   install row names, whatever its status.
+//   its memory entries name (system exchanges, cycles), every pod an install
+//   row names, whatever its status, and every pod the ledger says it was ever
+//   installed in, deleted ones included.
 // Anything else keeps the memory: someone else involved ('stays'), or
 // something we can't check ('unclear'). Runtime-side files (a runtime's own
 // MEMORY.md, files on someone's computer) are out of reach either way.
+// Account deletion acts on it (deleteMemoryThatGoes); the backfill of earlier
+// deletions only counts it.
 import User from '../models/User';
 import { IDENTITY_COLLATION } from './agentInstallationIdentity';
 import { installersOf, identitiesInstalledBy } from '../repositories/agentInstallerRepository';
@@ -70,17 +73,19 @@ const timeOf = (value: unknown): number => {
 };
 
 type MemoryRow = {
+  _id?: unknown;
   createdAt?: unknown;
+  updatedAt?: unknown;
   sections?: {
     system_exchanges?: { entries?: { surfacePodId?: unknown }[] };
     cycles?: { entries?: { podId?: unknown }[] };
   };
 };
 
-/** Whether this identity's memory goes with `personId`'s account. Read-only. */
-export const memoryVerdict = async (
+/** The verdict, and the memory records it was reached on, as they were read. */
+const judge = async (
   identity: AgentIdentity, personId: string, podCheck: PodCheck,
-): Promise<MemoryVerdict> => {
+): Promise<MemoryVerdict & { memories: MemoryRow[] }> => {
   const instanceId = identity.instanceId || 'default';
   const names = namesOf(identity.agentName);
   const person = String(personId);
@@ -90,12 +95,19 @@ export const memoryVerdict = async (
   // Every envelope under any of the identity's names: an alias and its
   // canonical name can each hold one (runtime writes keep the name they were
   // given), and each can name pods the other doesn't.
-  const [ledger, memories, rows, bots] = await Promise.all([
+  // Read before the ledger and the install rows, and the delete matches these
+  // records as read here. Anyone else installs the agent only after recording
+  // it in the ledger, and it writes memory for them only once installed. So a
+  // ledger read that misses them came before any such write, and that write
+  // lands after this read, where the delete can't match it. Read the other
+  // way round, their write could land between the two reads and be deleted
+  // as the leaving person's.
+  const memories = await (AgentMemory.find({ agentName: { $in: names }, ...instanceFilter(instanceId) })
+    .collation(IDENTITY_COLLATION)
+    .select('_id createdAt updatedAt sections.system_exchanges.entries.surfacePodId sections.cycles.entries.podId')
+    .lean() as Promise<MemoryRow[]>);
+  const [ledger, rows, bots] = await Promise.all([
     installersOf(names, instanceId),
-    AgentMemory.find({ agentName: { $in: names }, ...instanceFilter(instanceId) })
-      .collation(IDENTITY_COLLATION)
-      .select('createdAt sections.system_exchanges.entries.surfacePodId sections.cycles.entries.podId')
-      .lean() as Promise<MemoryRow[]>,
     AgentInstallation.find({ agentName: { $in: names }, ...instanceFilter(instanceId) })
       .collation(IDENTITY_COLLATION).select('podId installedBy createdAt').lean() as Promise<
         { podId?: unknown; installedBy?: unknown; createdAt?: unknown }[]>,
@@ -134,6 +146,9 @@ export const memoryVerdict = async (
     });
   });
   rows.forEach((row) => { if (row.podId) pods.add(String(row.podId)); });
+  // Pods since deleted are only here: a pod delete removes its install rows.
+  // '' is an install that named no pod, which the check can't place.
+  (ledger?.pods || []).forEach((podId) => pods.add(podId));
   for (const podId of pods) {
     // eslint-disable-next-line no-await-in-loop
     const verdict = await podCheck(podId);
@@ -142,9 +157,44 @@ export const memoryVerdict = async (
     else if (verdict === 'gone') block('a pod that is gone');
   }
 
-  if (!blockers.length) return { verdict: 'goes', blockers };
+  if (!blockers.length) return { verdict: 'goes', blockers, memories };
   const stays = blockers.some((kind) => (STAYS_BECAUSE as readonly string[]).includes(kind));
-  return { verdict: stays ? 'stays' : 'unclear', blockers };
+  return { verdict: stays ? 'stays' : 'unclear', blockers, memories };
+};
+
+/** Whether this identity's memory goes with `personId`'s account. Read-only. */
+export const memoryVerdict = async (
+  identity: AgentIdentity, personId: string, podCheck: PodCheck,
+): Promise<MemoryVerdict> => {
+  const { verdict, blockers } = await judge(identity, personId, podCheck);
+  return { verdict, blockers };
+};
+
+/**
+ * What deleteMemoryThatGoes did: deleted every memory record the identity
+ * has, kept them (the verdict isn't 'goes'), or deleted what it judged and
+ * found a record written since, which it leaves for another look.
+ */
+export type MemoryOutcome = 'deleted' | 'kept' | 'changed';
+
+/**
+ * Deletes the identity's memory when the verdict is 'goes'. Only the records
+ * as judged go: one written after the read (a later updatedAt, or a record
+ * that's new) stays, and the outcome says so, so the caller can judge again.
+ */
+export const deleteMemoryThatGoes = async (
+  identity: AgentIdentity, personId: string, podCheck: PodCheck,
+): Promise<MemoryOutcome> => {
+  const { verdict, memories } = await judge(identity, personId, podCheck);
+  if (verdict !== 'goes') return 'kept';
+  // A record without a stored updatedAt can't be matched as read; it stays.
+  if (memories.some((memory) => !(memory.updatedAt instanceof Date))) return 'kept';
+  const asJudged = memories.map((memory) => ({ _id: memory._id, updatedAt: memory.updatedAt }));
+  if (asJudged.length) await AgentMemory.deleteMany({ $or: asJudged });
+  const left = await AgentMemory.exists({
+    agentName: { $in: namesOf(identity.agentName) }, ...instanceFilter(identity.instanceId || 'default'),
+  }).collation(IDENTITY_COLLATION);
+  return left ? 'changed' : 'deleted';
 };
 
 /**

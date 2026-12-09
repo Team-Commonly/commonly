@@ -80,7 +80,7 @@ describe('workspace onboarding guide identity fork (2026-08-13)', () => {
 
     const [filter] = mockInstallUpsert.mock.calls[0];
     expect(filter.podId).toBe(POD_ID);
-    expect(mockRecordInstaller).toHaveBeenCalledWith(filter.agentName, conventionId(USER_ID), USER_ID);
+    expect(mockRecordInstaller).toHaveBeenCalledWith(filter.agentName, conventionId(USER_ID), USER_ID, POD_ID);
     expect(mockRecordInstaller.mock.invocationCallOrder[0]).toBeLessThan(mockInstallUpsert.mock.invocationCallOrder[0]);
   });
 

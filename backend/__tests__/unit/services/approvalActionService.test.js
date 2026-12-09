@@ -227,7 +227,7 @@ describe('approved create_pod execution — D2: user authority owns', () => {
     // pod's every-message setting.
     expect(mockInstallUpsert.mock.calls[0][1].$set.config.wakeOnMessage).toBeUndefined();
     // F722: the owner goes in the installer ledger before the install write.
-    expect(mockRecordInstaller).toHaveBeenCalledWith('guide', 'udefault', OWNER);
+    expect(mockRecordInstaller).toHaveBeenCalledWith('guide', 'udefault', OWNER, 'newpod-1');
     expect(mockRecordInstaller.mock.invocationCallOrder[0]).toBeLessThan(mockInstallUpsert.mock.invocationCallOrder[0]);
     expect(mockInstallUpsert.mock.calls[0][1].$set.config.runtime).toEqual({ runtimeType: 'native' });
     expect(mockPodUpdateOne).toHaveBeenCalledWith(
@@ -406,7 +406,7 @@ describe('approved connect_local_agent execution — the seat, never the token',
       connectPath: '/v2/agents/byo?pod=pod-1&name=sams-claude&from=card',
     }));
     // F722: the owner goes in the installer ledger before the install write.
-    expect(mockRecordInstaller).toHaveBeenCalledWith('sams-claude', 'default', OWNER);
+    expect(mockRecordInstaller).toHaveBeenCalledWith('sams-claude', 'default', OWNER, 'pod-1');
     expect(mockRecordInstaller.mock.invocationCallOrder[0]).toBeLessThan(mockInstallUpsert.mock.invocationCallOrder[0]);
     // D1: the executor never mints or returns a credential — the token step
     // stays a human-in-browser act on the connect page.

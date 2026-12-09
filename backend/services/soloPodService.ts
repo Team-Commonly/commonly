@@ -241,6 +241,15 @@ export const soloVerdict = async (pod: PodRow, personId: string): Promise<SoloVe
   return { verdict: 'solo' };
 };
 
+/** soloVerdict for a pod by its id, or 'gone' when there's no such pod. */
+export const soloVerdictById = async (
+  podId: string, personId: string,
+): Promise<SoloVerdict['verdict'] | 'gone'> => {
+  if (!OBJECT_ID.test(String(podId))) return 'gone';
+  const pod = await Pod.findById(podId).select(POD_FIELDS).lean() as PodRow | null;
+  return pod ? (await soloVerdict(pod, personId)).verdict : 'gone';
+};
+
 /** Whether the pod is theirs alone, beyond doubt (soloVerdict is 'solo'). */
 export const usedOnlyBy = async (pod: PodRow, personId: string): Promise<boolean> => (
   (await soloVerdict(pod, personId)).verdict === 'solo'
@@ -348,11 +357,18 @@ export const reusableClose = (pod: PodRow, personId: string, now: number = Date.
  *   its delete, which then also requires it to be exactly as it was read, and
  *   the cascade hands over every row it removes. A read or copy that fails
  *   opens the pod again before the error goes up, as a failed delete does.
+ * - With `onDeleted` (F722), the caller is told once this pass's guarded
+ *   delete has removed the pod record, before the rest goes. Account deletion
+ *   writes the pod's id down there, so a pod it finds gone later counts as
+ *   one only this person used only if this pass deleted it. A delete that's
+ *   refused never calls it, and neither does a later pass that finds the
+ *   record already gone. A hook that fails is the caller's to log: the rest
+ *   still goes, and the pod only stays unrecorded.
  */
 export const deleteSoloPod = async (
   podId: string,
   personId: string,
-  { copy }: { copy?: PodRowCopy } = {},
+  { copy, onDeleted }: { copy?: PodRowCopy; onDeleted?: () => Promise<unknown> } = {},
 ): Promise<SoloPodOutcome> => {
   const pod = await Pod.findById(podId).select(POD_FIELDS).lean() as PodRow | null;
   if (pod) {
@@ -441,6 +457,7 @@ export const deleteSoloPod = async (
       await reopen();
       throw new SoloPodChangedError();
     }
+    if (onDeleted) await onDeleted();
   }
   await deletePodCascade(podId, { requireAll: true, copy, withLeftovers: true });
   return 'deleted';

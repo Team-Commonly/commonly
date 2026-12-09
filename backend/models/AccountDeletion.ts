@@ -27,6 +27,20 @@ interface IAccountDeletion extends Document {
   // pass takes the round's receipts least recently tried first, so one whose
   // offer keeps using the round's whole bound never keeps the rest waiting.
   podOffersTriedAt?: Date;
+  // F722: set only on receipts written since F722, whose pass writes down
+  // each pod it deletes (soloPodsDeleted). Only those receipts take an agent's
+  // memory with the person; earlier ones keep every agent's memory.
+  memoryDue?: boolean;
+  // Each pod the pass deleted, written once its record is gone. A pod the
+  // memory pass finds gone and not on this list went some other way.
+  soloPodsDeleted?: string[];
+  // When the memory pass last deleted memory, found a record written while
+  // it ran, or first ran. The pass is marked done only by a later round, at
+  // least soloPodSettle after this, that finds nothing to delete, so a write
+  // already under way when the runtimes paused has landed and been judged.
+  memoryCleanAt?: Date;
+  // When the memory pass finished, after the pods. Later rounds skip it.
+  memoryCheckedAt?: Date;
 }
 const schema = new Schema<IAccountDeletion>({
   _id: { type: Schema.Types.ObjectId, required: true },
@@ -38,6 +52,10 @@ const schema = new Schema<IAccountDeletion>({
   soloPodsDeletedAt: { type: Date },
   soloPodsCheckAt: { type: Date },
   podOffersTriedAt: { type: Date },
+  memoryDue: { type: Boolean },
+  soloPodsDeleted: { type: [String], default: undefined },
+  memoryCleanAt: { type: Date },
+  memoryCheckedAt: { type: Date },
 });
 schema.index({ lastSweptAt: 1, _id: 1 });
 schema.index({ soloPodsCheckAt: 1, _id: 1 });

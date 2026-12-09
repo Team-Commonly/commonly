@@ -115,6 +115,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
     await clearMongoDb();
     await mockDbPg.pool.query('DELETE FROM ownership_transfers');
     await mockDbPg.pool.query('DELETE FROM agent_installers');
+    await mockDbPg.pool.query('DELETE FROM agent_install_pods');
     jest.clearAllMocks();
   });
 

@@ -40,8 +40,9 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   Owned `AgentCredential` records and their descendants are revoked; machine
   registrations are removed. Agent credentials owned by other humans remain.
 - Active runtime installations made by the human are paused. Their records,
-  independent agent `User` identities, memory and pod memberships survive
-  (ADR-001). Installations made by other humans remain active. Legacy agent
+  independent agent `User` identities and pod memberships survive (ADR-001).
+  So does each agent's memory, unless we can tell the agent only ever worked
+  with them (F722, below). Installations made by other humans remain active. Legacy agent
   tokens that carry no human ownership are not reclassified as the human's token.
 - **Pods with nothing from anyone else are deleted (F718)**, usually their
   private workspace and their DMs with agents. What's protected is another
@@ -304,10 +305,16 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   state, read and written only through `repositories/agentInstallerRepository`)
   keeps one row per identity and per person an install path names as its
   installer, never deleted. `agent_installers_since` records when it started.
+  Its pod list, `agent_install_pods` (migration 0044), keeps one row per
+  identity and pod it was installed in, also never deleted, so a pod deleted
+  long ago still counts; `agent_install_pods_since` records when that list
+  started. An install path that names no pod records `''`, which reads as a
+  pod that can't be checked.
   Every install path writes it before its install write: `install()` and
   `upsert()`, the Claude Code session attach, signup's guide, persona hire,
   both approval installs and both seeds. A ledger write that fails fails the
-  install. A DM pod is made before its agents' rows, so there the open answers
+  install, and every call names the pod it installs in (`agentInstallerLedger.test.js`
+  fails on one that doesn't). A DM pod is made before its agents' rows, so there the open answers
   `503 dm_provisioning_incomplete` instead of returning a DM the agent can't
   post in, and the next open of that agent-room or agent-dm writes any row
   that's missing (`DMService.ensureRoomRow`, `writeAgentDmRows`). That write
@@ -323,14 +330,55 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   install row still names its installer.
 - **The memory rule.** `agentMemoryRetention.memoryVerdict` says `goes` only
   when all three hold. The ledger covers the identity's whole life (its memory,
-  install rows and bot users all postdate `agent_installers_since`). The ledger
-  and every install row name only the leaving person. And every pod its memory
-  is tied to passes the solo test: the pods its memory entries name (in every
-  envelope under any of the identity's names, since an alias and its canonical
-  name can each hold one), and every pod an install row names. Someone else involved means `stays`, and anything
-  it can't check means `unclear`. Both keep the memory. Today the rule only
-  feeds the backfill's dry-run count. Account deletion still keeps every
-  agent's identity and memory.
+  install rows and bot users all postdate the later of the two start markers,
+  the pod list's counted from a day after it is stamped; see *Its bounds*).
+  The ledger and every install row name only the leaving person. And every pod
+  its memory is tied to passes the solo test: the pods its memory entries name
+  (in every envelope under any of the identity's names, since an alias and its
+  canonical name can each hold one), every pod an install row names, and every
+  pod on the ledger's pod list, deleted ones included. Someone else involved means `stays`, and anything
+  it can't check means `unclear`. Both keep the memory. The backfill only
+  counts it, so earlier deletions keep every agent's memory.
+- **Deleting the memory (F722).** Account deletion acts on the rule, never on
+  the agent's identity, which always stays. Receipts written since F722 carry
+  `memoryDue`, from the person's own request and from an admin's. Their
+  solo-pod pass writes each pod down in `soloPodsDeleted` once its guarded
+  delete has removed the record (`deleteSoloPod`'s `onDeleted`): a delete that
+  was refused, and a pod some later pass finds already gone, never get there.
+  A write that fails is logged, the rest of the pod still goes, and the pod
+  only stays unrecorded, which keeps the memory. Once the pods are done
+  (`soloPodsDeletedAt`) and none of the person's runtimes is still active (the
+  pass checks this itself, so a round where the pause failed leaves it for a
+  later one), the memory pass judges every identity with memory that an
+  install row or the ledger names them for. For the pod test, a pod on
+  `soloPodsDeleted` that's gone counts as solo, a pod still standing is judged as it is now, and a pod that went any
+  other way is `gone`, which keeps the memory. A `goes` verdict deletes the
+  identity's memory records under every name, as they were read
+  (`deleteMemoryThatGoes`, matching each record's `updatedAt`; a record with
+  none stored keeps the memory). The verdict reads the memory before the
+  ledger and the install rows: someone else who installs the agent records it
+  in the ledger first, so a write for them that the ledger read missed lands
+  after the memory read and the delete can't match it. A record written since
+  the read stays, and the next sweep judges again. Pausing a runtime doesn't
+  stop a write already past its auth check, so the pass marks itself done
+  (`memoryCheckedAt`) only on a round that finds nothing to delete at least
+  the solo-pod settle time (`soloPodSettle`) after the last round that deleted
+  something, found such a write, or first ran (`memoryCleanAt`). A late write
+  is judged again and deleted, which starts that wait over. The person's own
+  delete request doesn't run the pass: it waits for the pods, which are usually still waiting then. The deletion screen says so: "If
+  we can tell an agent only ever worked with you, it loses the memory Commonly
+  keeps for it." Runtime-side files, such as a runtime's own `MEMORY.md` or
+  files on someone's computer, are out of reach.
+- **Its bounds.** The rule asks who was in the pods, not what the memory
+  says: memory can hold what someone said in a pod whose content has since
+  expired, and the solo test can't see expired content. An install made by an
+  image from before the ledger (a replica during the deploy, or a rollback past
+  it) writes no ledger row; if that pod is later deleted, nothing records it.
+  For the deploy, the pod list's coverage starts a day after its marker
+  (`POD_LIST_ROLLOUT_MARGIN_MS`), so an identity created while older replicas
+  were still serving reads as from before the ledger and keeps its memory. A
+  rollback past the ledger isn't covered: roll back past it only with the
+  memory pass in mind.
 
 ## Failures and retries
 
