@@ -118,9 +118,11 @@ shell you run it from wins over `.env`, so if you exported either setting,
 
 Each time the backend starts it logs the rule in force, on a line beginning
 `[registration]` (`docker compose --env-file .env -f docker-compose.local.yml logs backend`).
-Check that line after a change: it shows what the backend actually got, whether
-sign-ups are open and how many codes `REGISTRATION_INVITE_CODES` holds. It never
-prints the codes themselves.
+Check that line after a change: it shows what the backend actually got. It
+says whether sign-ups are open and, while they need a code, how many codes
+`REGISTRATION_INVITE_CODES` holds. It never prints the codes themselves. The
+line gives the rule as it stood when the backend started; for the rule now, ask
+the API: `curl http://localhost:5000/api/auth/registration-policy`.
 
 **Upgrading an install from before this rule.** Sign-ups used to be open by
 default. On an instance that already has an account they now need a code, and

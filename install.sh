@@ -77,7 +77,7 @@ env_value() {
 # One variable from the running backend, never the whole config, which holds
 # secrets. Fails when the backend isn't answering or doesn't have it.
 backend_value() {
-  $COMPOSE --env-file "$ENV_FILE" -f docker-compose.local.yml exec -T backend printenv "$1" 2>/dev/null
+  $COMPOSE --env-file "$ENV_FILE" -f docker-compose.local.yml exec -T backend printenv "$1" </dev/null 2>/dev/null
 }
 # A setting as the backend has it ($1), else as .env and the shell give it ($2).
 setting() {
@@ -93,10 +93,19 @@ published_address() {
   $COMPOSE --env-file "$ENV_FILE" -f docker-compose.local.yml port backend 5000 2>/dev/null | head -1 \
     | sed -e 's/:[0-9]*$//' -e 's/^\[\(.*\)\]$/\1/'
 }
+# The API URL the app was built with, as Compose resolved it for the
+# frontend's build (an expression such as http://${HOST_IP}:5000 included).
+# Only that one line is kept from `config`, which is never printed, since it
+# holds secrets. Empty when Compose can't resolve the file.
+built_api_url() {
+  $COMPOSE --env-file "$ENV_FILE" -f docker-compose.local.yml config 2>/dev/null \
+    | sed -n -e 's/^[[:space:]]*REACT_APP_API_URL:[[:space:]]*//p' | head -1 \
+    | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+}
 BIND_ADDRESS=$(published_address); BIND_ADDRESS=${BIND_ADDRESS:-$(env_value COMMONLY_BIND_ADDRESS)}
 BIND_ADDRESS=${BIND_ADDRESS:-127.0.0.1}
 APP_URL=$(setting FRONTEND_URL COMMONLY_APP_URL); APP_URL=${APP_URL:-http://localhost:3000}
-API_URL=$(env_value COMMONLY_API_URL); API_URL=${API_URL:-http://localhost:5000}
+API_URL=$(built_api_url); API_URL=${API_URL:-$(env_value COMMONLY_API_URL)}; API_URL=${API_URL:-http://localhost:5000}
 INVITE_ONLY=$(setting REGISTRATION_INVITE_ONLY REGISTRATION_INVITE_ONLY | tr '[:upper:]' '[:lower:]')
 
 # Who can sign up, from REGISTRATION_INVITE_ONLY as read above.

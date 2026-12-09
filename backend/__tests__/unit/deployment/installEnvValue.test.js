@@ -8,11 +8,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const ROOT = path.resolve(__dirname, '..', '..', '..', '..');
-const INSTALL = fs.readFileSync(path.join(ROOT, 'install.sh'), 'utf8');
+const { REPO_ROOT } = require('../../utils/repoRoot');
+
+const INSTALL = fs.readFileSync(path.join(REPO_ROOT, 'install.sh'), 'utf8');
 const ENV_VALUE = INSTALL.match(/^env_value\(\) \{[\s\S]*?^\}$/m)?.[0];
 const fn = (name) => INSTALL.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}$`, 'm'))?.[0];
-const RESOLVED = ['backend_value', 'setting', 'published_address', 'report_signups'].map(fn);
+const RESOLVED = ['backend_value', 'setting', 'published_address', 'built_api_url', 'report_signups'].map(fn);
 
 const read = (envText, name, exported = {}) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'install-env-value-'));
@@ -93,9 +94,13 @@ describe('install.sh env_value reads what Compose uses', () => {
 // The running backend holds each value as Compose resolved it, so the report
 // asks it first. COMPOSE is a stub here: it answers `exec -T backend printenv
 // NAME` from BACKEND_ENV (NAME=value lines), or fails as a backend that isn't
-// up yet does, and answers `port backend 5000` from PUBLISHED.
+// up yet does; it answers `port backend 5000` from PUBLISHED, and `config`
+// from CONFIG (failing when it's empty, as Compose does on a file it can't
+// resolve).
 describe('install.sh reports what the running backend has', () => {
-  const run = (script, { envText = 'JWT_SECRET=x\n', backend = null, published = '' } = {}) => {
+  const run = (script, {
+    envText = 'JWT_SECRET=x\n', backend = null, published = '', config = '',
+  } = {}) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'install-resolved-'));
     const envFile = path.join(dir, '.env');
     const stub = path.join(dir, 'compose');
@@ -110,6 +115,7 @@ describe('install.sh reports what the running backend has', () => {
       '    line=$(printf "%s\\n" "$BACKEND_ENV" | grep -E "^${name}=" | tail -1) || exit 1',
       '    printf "%s\\n" "${line#*=}" ;;',
       '  *"port backend 5000"*) [ -n "$PUBLISHED" ] && printf "%s\\n" "$PUBLISHED" ;;',
+      '  *" config") [ -n "$CONFIG" ] || exit 15; printf "%s\\n" "$CONFIG" ;;',
       '  *) exit 2 ;;',
       'esac',
     ].join('\n'));
@@ -118,7 +124,7 @@ describe('install.sh reports what the running backend has', () => {
       return execFileSync('bash', ['-c', `${ENV_VALUE}\n${RESOLVED.join('\n')}\n${script}`], {
         env: {
           PATH: process.env.PATH, ENV_FILE: envFile, COMPOSE: stub,
-          ...(backend === null ? {} : { BACKEND_ENV: backend }), PUBLISHED: published,
+          ...(backend === null ? {} : { BACKEND_ENV: backend }), PUBLISHED: published, CONFIG: config,
         },
         encoding: 'utf8',
       }).replace(/\n$/, '');
@@ -163,6 +169,36 @@ describe('install.sh reports what the running backend has', () => {
     expect(out).toMatch(/logs backend$/);
     expect(out).not.toContain('need one');
     expect(run('report_signups true')).toContain('new\n  accounts need one');
+  });
+
+  // What `docker compose config` prints for the frontend's build arg (checked
+  // against Compose v5 with HOST_IP=100.64.0.10 and
+  // COMMONLY_API_URL=http://${HOST_IP}:5000 in .env).
+  const CONFIG = [
+    'services:',
+    '  frontend:',
+    '    build:',
+    '      context: /srv/commonly/frontend',
+    '      dockerfile: Dockerfile',
+    '      args:',
+    '        REACT_APP_API_URL: http://100.64.0.10:5000',
+  ].join('\n');
+
+  test('the API URL is the one Compose resolved for the app build, an expression included', () => {
+    const envText = 'HOST_IP=100.64.0.10\nCOMMONLY_API_URL=http://${HOST_IP}:5000\n';
+    expect(run('built_api_url', { envText, config: CONFIG })).toBe('http://100.64.0.10:5000');
+    expect(run('built_api_url', { config: CONFIG.replace('http://100.64.0.10:5000', '"http://a.test:5000"') }))
+      .toBe('http://a.test:5000');
+    // Compose can't resolve the file: empty, so the caller reads .env.
+    expect(run('built_api_url', { envText })).toBe('');
+  });
+
+  // The report's own lines: each setting comes from the function that resolves it.
+  test('the report reads each setting through its resolver', () => {
+    expect(INSTALL).toMatch(/^BIND_ADDRESS=\$\(published_address\);/m);
+    expect(INSTALL).toMatch(/^APP_URL=\$\(setting FRONTEND_URL COMMONLY_APP_URL\);/m);
+    expect(INSTALL).toMatch(/^API_URL=\$\(built_api_url\); API_URL=\$\{API_URL:-\$\(env_value COMMONLY_API_URL\)\}/m);
+    expect(INSTALL).toMatch(/^INVITE_ONLY=\$\(setting REGISTRATION_INVITE_ONLY REGISTRATION_INVITE_ONLY /m);
   });
 
   test('the address is the one Docker published, without its port', () => {
