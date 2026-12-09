@@ -36,6 +36,11 @@
 .v2-aprofile .v2-aprofile__badge { font: 600 12px/18px var(--v2-font); color: var(--v2-accent-text); background: var(--v2-accent-soft); padding: 0 8px; border-radius: 9px; }
 .v2-aprofile .v2-aprofile__desc { margin: 2px 0 0; font-size: 14px; line-height: 20px; color: var(--v2-text-secondary); }
 .v2-aprofile .v2-aprofile__meta { margin: 2px 0 0; font: 500 12px/16px var(--v2-font-mono); color: var(--v2-text-muted); }
+/* F788: the link to the agent's ownership and access page, one small line under the meta. */
+.v2-aprofile .v2-aprofile__access { margin: 4px 0 0; font-size: 13px; line-height: 18px; }
+.v2-aprofile .v2-aprofile__access a { color: var(--v2-accent-text); font-weight: 600; text-decoration: none; }
+.v2-aprofile .v2-aprofile__access a:hover { text-decoration: underline; }
+.v2-aprofile .v2-aprofile__access a:focus-visible { outline: none; border-radius: 4px; box-shadow: var(--v2-focus-ring); }
 .v2-aprofile .v2-aprofile__keys { flex: none; display: flex; gap: 8px; }
 /* A long agent name truncates inside its key instead of overflowing it. */
 .v2-aprofile .v2-aprofile__keys .v2-aprofile__btn { min-width: 0; max-width: 100%; }

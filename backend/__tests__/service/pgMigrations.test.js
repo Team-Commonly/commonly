@@ -29,7 +29,8 @@ const SHIPPED = ['0001_legacy_schema.sql', '0002_record_chains.sql', '0003_self_
   '0044_agent_install_pods.sql',
   '0045_github_gig_deliveries.sql',
   '0046_github_gig_bindings.sql',
-  '0047_onboarding_silence_episodes.sql'];
+  '0047_onboarding_silence_episodes.sql',
+  '0048_agent_reviews.sql'];
 // The three tables 0003 took over from runtime DDL, and every column each must
 // end with (0004 adds tool_calls' provider columns). Shared by the fresh and the
 // retrofit case: both must reach it.

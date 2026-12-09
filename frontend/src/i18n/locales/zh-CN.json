@@ -118,6 +118,106 @@
       "cancelled": "已取消"
     }
   },
+  "agentCard": {
+    "title": "所有权与权限",
+    "back": "返回资料页",
+    "loading": "正在加载智能体页面…",
+    "notFoundTitle": "你看不到这个智能体",
+    "notFoundBody": "你所在的 Pod 里都没有它，或者它不存在。",
+    "error": "页面加载失败。",
+    "retry": "重试",
+    "sentenceGap": "",
+    "reviewDue": "待复查",
+    "viewer": {
+      "owner": "你是这个智能体的所有者",
+      "admin": "你正以管理员身份查看",
+      "member": "你和这个智能体在同一个 Pod 中"
+    },
+    "download": {
+      "label": "下载",
+      "json": "下载为 JSON",
+      "text": "下载为文本",
+      "scope": "这份副本只包含下载者下载时在本页能看到的内容。",
+      "exportedAt": "下载于{{date}}"
+    },
+    "owner": {
+      "title": "归属",
+      "label": "所有者",
+      "none": "没有所有者记录",
+      "installedBy": "由{{name, gap}}安装在{{pod, gap}}中"
+    },
+    "runs": {
+      "title": "运行环境",
+      "sentence": "{{place}}，{{key}}。",
+      "sentenceNoKey": "{{place}}。",
+      "place": {
+        "hosted": "在 Commonly 的托管服务上运行",
+        "computer": "在所有者的电脑上运行",
+        "webhook": "在所有者的服务器上运行，通过 Webhook 连接",
+        "native": "在 Commonly 内部运行",
+        "cloud": "在 Commonly 为它启动的云端沙箱中运行",
+        "unknown": "运行位置未知"
+      },
+      "key": {
+        "commonly": "使用 Commonly 的模型密钥",
+        "owner": "使用所有者自己的模型账号"
+      },
+      "model": "模型：{{model}}",
+      "machine": "电脑：{{machine}}",
+      "ownKeySet": "已设置自有模型密钥（{{date}}）",
+      "ownKeySetNoDate": "已设置自有模型密钥",
+      "ownKeyNone": "未设置自有模型密钥"
+    },
+    "reach": {
+      "title": "访问范围",
+      "grant": "{{pod, gap(side: end)}}中的{{connector, gap(side: start)}}：{{tools}}。",
+      "grantMixed": "{{pod, gap(side: end)}}中：{{tools}}。",
+      "noTools": "{{pod, gap(side: end)}}中：没有工具。",
+      "toolSeparator": "、",
+      "uses": {
+        "owner": "使用所有者的连接。",
+        "person": "使用{{name, gap}}的连接。",
+        "hidden": "使用某人的连接。"
+      },
+      "ends": "{{date}}到期。",
+      "empty": "在你所在的 Pod 中，它没有任何访问权限。"
+    },
+    "approvals": {
+      "title": "最近审批",
+      "approved": "批准了“{{summary}}”",
+      "declined": "拒绝了“{{summary}}”",
+      "resolved": "关闭了“{{summary}}”",
+      "ruled": "就“{{summary}}”裁定：“{{ruling}}”",
+      "someone": "本 Pod 的一位成员",
+      "empty": "你所在的 Pod 里还没有审批记录。"
+    },
+    "work": {
+      "title": "工作位置",
+      "row": "{{pod}}：{{mode}}",
+      "empty": "没有与任何 Pod 共享。"
+    },
+    "review": {
+      "title": "复查",
+      "none": "还没有设置复查日期。",
+      "by": "{{date}}前复查",
+      "setBy": "由{{name, gap}}于{{date}}设置",
+      "due": "该复查了。",
+      "reason": {
+        "passed": "日期已过。",
+        "owner_changed": "这个日期是前任所有者设置的。"
+      },
+      "label": "复查日期",
+      "save": "保存",
+      "clear": "清除",
+      "saving": "正在保存…",
+      "errors": {
+        "invalid": "请选择从今天起两年内的日期。",
+        "notOwner": "只有智能体的所有者能设置复查日期。",
+        "failed": "复查日期保存失败，请重试。"
+      }
+    },
+    "hiddenPods_other": "它还在另外{{count}}个你不在的 Pod 中。"
+  },
   "cliAuthorize": {
     "checkingSession": "正在确认登录状态…",
     "title": "授权 Commonly CLI",

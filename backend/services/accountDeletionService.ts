@@ -180,6 +180,10 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
   // failure here throws, and every sweep round runs this again.
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   await require('../repositories/handBackRepository').clearWorkSnapshotsByGiver(String(userId));
+  // F788: their id leaves the agent review dates they set; the dates stay and
+  // read as due. Same retry contract as the snapshots above.
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  await require('../repositories/agentReviewRepository').clearSetBy(String(userId));
 
 };
 

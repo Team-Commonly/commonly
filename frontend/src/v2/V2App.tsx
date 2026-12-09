@@ -57,6 +57,7 @@ const V2SettingsPage = React.lazy(() => import('./components/V2SettingsPage'));
 const V2AgentProfile = React.lazy(() => import('./agents/V2AgentProfile'));
 const V2AgentSettingsPage = React.lazy(() => import('./agents/V2AgentSettingsPage'));
 const V2AgentMemory = React.lazy(() => import('./agents/V2AgentMemory'));
+const V2AgentAccessPage = React.lazy(() => import('./agents/V2AgentAccessPage'));
 const V2PersonProfile = React.lazy(() => import('./components/V2PersonProfile'));
 const V2AgentBYO = React.lazy(() => import('./components/V2AgentBYO'));
 const V2ConnectPage = React.lazy(() => import('./components/V2ConnectPage'));
@@ -376,6 +377,10 @@ const V2App: React.FC = () => {
                 <Route
                   path="agents/:agentName/:instanceId/memory"
                   element={feature(t('common.pageTitle.agentMemory'), <V2AgentMemory />, false, false, 'v2-feature--memory')}
+                />
+                <Route
+                  path="agents/:agentName/:instanceId/access"
+                  element={feature(t('agentCard.title'), <V2AgentAccessPage />, false, false, 'v2-feature--agent-access')}
                 />
                 <Route
                   path="connect"

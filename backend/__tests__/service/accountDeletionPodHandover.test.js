@@ -21,6 +21,12 @@ jest.mock('../../repositories/handBackRepository', () => ({
   ...jest.requireActual('../../repositories/handBackRepository'),
   clearWorkSnapshotsByGiver: jest.fn().mockResolvedValue(0),
 }));
+// F788's review-date cleanup reads agent_reviews, which this suite's Postgres
+// doesn't have either.
+jest.mock('../../repositories/agentReviewRepository', () => ({
+  ...jest.requireActual('../../repositories/agentReviewRepository'),
+  clearSetBy: jest.fn().mockResolvedValue(0),
+}));
 jest.mock('../../services/objectStore', () => ({ getObjectStore: () => ({ deletePrefix: jest.fn().mockResolvedValue(0) }) }));
 jest.mock('../../services/brokerRecordService', () => ({
   recordBrokerCall: jest.fn(), recordApprovalOutcome: jest.fn(),
