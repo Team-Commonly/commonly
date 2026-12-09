@@ -432,24 +432,49 @@ export const seatHome = (ctx, { publicSeat = false } = {}) => {
 };
 
 /**
+ * A legacy `oauth.json` in a pi agent dir with no `auth.json`. pi 0.84.1 moves
+ * it into a new `auth.json` at start-up, before the turn reads one, each entry
+ * becoming an OAuth login (migrateAuthToAuthJson, in its migrations), so such
+ * a seat runs on a login from its first turn. Its entries are counted as pi
+ * counts them, with Object.entries of whatever the JSON holds (a `null`, which
+ * pi skips, has none). A file that can't be read or parsed is `unknown`.
+ */
+const legacyPiLogin = async (agentDir) => {
+  let raw;
+  try {
+    raw = await readFile(join(agentDir, 'oauth.json'), 'utf8');
+  } catch (err) {
+    return err?.code === 'ENOENT' ? 'key' : 'unknown';
+  }
+  let legacy;
+  try {
+    legacy = JSON.parse(raw);
+  } catch {
+    return 'unknown';
+  }
+  return Object.keys(Object(legacy)).length > 0 ? 'login' : 'key';
+};
+
+/**
  * What a pi seat's turn runs on (F684). pi reads `auth.json` from
  * PI_CODING_AGENT_DIR, the seat's own agent dir, and a login stored there (pi
  * signed in under the seat's home) answers for its provider whatever
  * models.json names. The CLI writes only models.json there, so a seat is on a
  * key unless that file holds an entry other than a stored key, which counts as
- * a login. A file that can't be read or isn't pi's shape is `unknown`, which
- * the run loop treats as a login (CodeRabbit on #4498).
+ * a login. With no `auth.json`, a legacy `oauth.json` pi would move into one
+ * decides (CodeRabbit on #4498). A file that can't be read or isn't pi's
+ * shape is `unknown`, which the run loop treats as a login (CodeRabbit on #4498).
  */
 export const piTurnCredential = async ({
   environment, agentName, cwd, _piHome,
 } = {}) => {
   const publicSeat = effectiveSandboxTrust(normalizeSandboxTrust(environment?.sandbox)?.trust) === 'public';
-  const authFile = join(seatHome({ agentName, cwd, _piHome }, { publicSeat }), 'agent', 'auth.json');
+  const agentDir = join(seatHome({ agentName, cwd, _piHome }, { publicSeat }), 'agent');
   let raw;
   try {
-    raw = await readFile(authFile, 'utf8');
+    raw = await readFile(join(agentDir, 'auth.json'), 'utf8');
   } catch (err) {
-    return err?.code === 'ENOENT' ? 'key' : 'unknown';
+    return err?.code === 'ENOENT' ? legacyPiLogin(agentDir) : 'unknown';
   }
   let stored;
   try {

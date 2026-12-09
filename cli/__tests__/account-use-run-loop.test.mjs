@@ -1270,9 +1270,16 @@ describe('every wrapped CLI adapter (F684)', () => {
     });
     afterEach(() => fs.rmSync(piHome, { recursive: true, force: true }));
     const UNREADABLE = Symbol('unreadable');
-    const piWith = async (stored) => {
+    const piWith = async (stored, { legacy } = {}) => {
       const { getAdapter } = await import('../src/lib/adapters/index.js');
       const pi = getAdapter('pi');
+      // A legacy oauth.json, which pi moves into a missing auth.json at start-up.
+      if (legacy === UNREADABLE) {
+        fs.mkdirSync(path.join(piHome, 'agent', 'oauth.json'), { recursive: true });
+      } else if (legacy !== undefined) {
+        fs.mkdirSync(path.join(piHome, 'agent'), { recursive: true });
+        fs.writeFileSync(path.join(piHome, 'agent', 'oauth.json'), typeof legacy === 'string' ? legacy : JSON.stringify(legacy));
+      }
       // The private seat's home: the default environment above is public, so
       // this one is private, the case a stored login would reach.
       if (stored === UNREADABLE) {
@@ -1323,6 +1330,33 @@ describe('every wrapped CLI adapter (F684)', () => {
       expect(team.acks[0].result).toEqual(REFUSED_ACK);
       const owner = await runPi({ events: [mention({ from: OWNER, pod: TEAM })], turnCredential });
       expect(owner.spawn).toHaveBeenCalledTimes(1);
+    });
+
+    // pi 0.84.1 moves a legacy oauth.json into a missing auth.json at start-up,
+    // each entry an OAuth login, before the turn reads auth.json; measured on
+    // the binary with an offline turn.
+    const LEGACY_LOGIN = { anthropic: { access: 'a', refresh: 'r', expires: 1 } };
+    test.each([
+      ['a legacy login with no auth.json', LEGACY_LOGIN],
+      ['a legacy file that is not JSON', 'not json'],
+      ['a legacy file that can\'t be read', UNREADABLE],
+    ])('%s refuses a teammate, and its owner is still answered', async (_label, legacy) => {
+      const turnCredential = await piWith(undefined, { legacy });
+      const team = await runPi({ events: [mention({ pod: TEAM })], turnCredential });
+      expect(team.spawn).not.toHaveBeenCalled();
+      expect(team.acks[0].result).toEqual(REFUSED_ACK);
+      const owner = await runPi({ events: [mention({ from: OWNER, pod: TEAM })], turnCredential });
+      expect(owner.spawn).toHaveBeenCalledTimes(1);
+    });
+
+    test.each([
+      ['an empty legacy file', undefined, {}],
+      ['a legacy file of null, which pi skips', undefined, 'null'],
+      ['a legacy login beside an auth.json, which pi then leaves alone', { anthropic: { type: 'api_key', key: 'k' } }, LEGACY_LOGIN],
+    ])('%s leaves the seat on a key: a teammate\'s turn runs', async (_label, stored, legacy) => {
+      const turnCredential = await piWith(stored, { legacy });
+      const out = await runPi({ events: [mention({ pod: TEAM })], turnCredential });
+      expect(out.spawn).toHaveBeenCalledTimes(1);
     });
   });
 
