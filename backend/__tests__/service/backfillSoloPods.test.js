@@ -315,8 +315,10 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
     beforeEach(async () => {
       await mockPg.query('UPDATE agent_install_pods_since SET started_at = $1', [new Date(Date.now() - 2 * DAY)]);
     });
+    // Both markers go back to now, so no later group inherits this one's dates.
     afterEach(async () => {
       await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date()]);
+      await mockPg.query('UPDATE agent_install_pods_since SET started_at = $1', [new Date()]);
     });
 
     test('an agent the person alone installed, in pods they alone used, born after the ledger: memory goes',
