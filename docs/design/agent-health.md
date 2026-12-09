@@ -61,8 +61,12 @@ before. The row names the agent, the pod and who waits. The email carries only f
 name or pod text, like every Needs you email. The five-minute pass closes the row as `actioned` once the agent
 listens again in that pod, has left it (no install row there, or an uninstalled one), or completes a turn
 after the row. Whether it listens is `agentReach`, which reads the active row event delivery reads (the id
-matched exactly), and only where delivery finds none, the agent's install in an older stored shape: a default
-row from before instance ids were stored, or an id stored in another case. A completed turn is read from the
+matched exactly). While that row is still installed but paused, errored or stale, reach reads nothing: pausing
+writes only that row, so an active legacy row beside it would otherwise read a paused agent as back. Only
+where the agent has no installed row of its own does reach read its install in an older stored shape: a
+default row from before instance ids were stored, or an id stored in another case. A native or push webhook
+row found that way reads `unknown`, since delivery reads only the exact row and nothing polls for its events
+(F794). A completed turn is read from the
 runner's record or, for an agent with no runner, from `User.lastCompletedTurnAt`, which `/turn-report` stamps
 on a completed turn and a later failed one doesn't replace. Neither it nor `User.lastTurn` moves backward when
 a report commits after a newer one (`$max`, and a `lastTurn` written only over an older `at`), and a login

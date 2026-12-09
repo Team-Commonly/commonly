@@ -3,6 +3,7 @@
 
 const mockFindUser = jest.fn();
 const mockFindInstall = jest.fn();
+const mockInstallExists = jest.fn();
 const mockFindBot = jest.fn();
 const mockEmitNotConnected = jest.fn();
 const mockHasLineToday = jest.fn();
@@ -14,7 +15,10 @@ jest.mock('../../../models/User', () => ({
   findOne: (...args) => mockFindBot(...args),
 }));
 jest.mock('../../../models/AgentRegistry', () => ({
-  AgentInstallation: { findOne: (...args) => mockFindInstall(...args) },
+  AgentInstallation: {
+    findOne: (...args) => mockFindInstall(...args),
+    exists: (...args) => mockInstallExists(...args),
+  },
 }));
 jest.mock('../../../services/systemActionLineService', () => ({
   emitNotConnectedLine: (...args) => mockEmitNotConnected(...args),
@@ -59,6 +63,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockFindUser.mockReturnValue(chain({ isBot: false }));
   mockFindInstall.mockReturnValue(leanOnly(byoInstall));
+  mockInstallExists.mockResolvedValue(null);
   mockFindBot.mockReturnValue(chain(botRow([])));
   mockHasLineToday.mockResolvedValue(false);
   mockEmitNotConnected.mockResolvedValue(undefined);
@@ -128,6 +133,18 @@ it('stays silent when there is no active install', async () => {
   mockFindInstall.mockReturnValue(leanOnly(null));
   expect(await noteNeverConnectedMention(args)).toBe(false);
   expect(mockEmitNotConnected).not.toHaveBeenCalled();
+});
+
+// F794: the agent's own row paused (still installed), an older row active.
+it('stays silent while the agent\'s own row is paused, whatever an older row says', async () => {
+  mockFindInstall.mockReturnValueOnce(leanOnly(null));
+  mockInstallExists.mockResolvedValueOnce({ _id: 'own-row' });
+  expect(await noteNeverConnectedMention(args)).toBe(false);
+  expect(mockEmitNotConnected).not.toHaveBeenCalled();
+  expect(mockInstallExists).toHaveBeenCalledWith({
+    agentName: 'nova', instanceId: 'default', podId: { $eq: 'pod-1' }, status: { $ne: 'uninstalled' },
+  });
+  expect(mockFindInstall).toHaveBeenCalledTimes(1);
 });
 
 it('posts one line when the same agent is mentioned twice at once', async () => {

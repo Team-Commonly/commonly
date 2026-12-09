@@ -31,13 +31,20 @@ type NeverConnectedAgent = {
  *
  * The install is the row event delivery reads (resolveEffectiveInstallation:
  * the name lowercased, the id exactly as given), since that row decides where
- * the agent's events go, and the ask hand-off reads both. Only where delivery
- * finds no row is the install read in its older shapes, as runtime auth and
- * rowInPod read it: a default row from before instance ids were stored has
- * none, and an older id can be in another case. Delivery then has nowhere to
- * send the agent's events, so they wait for it to poll, and the older row is
- * the one that says whether it does. rowInPod picks the oldest row for writes,
- * which can differ from delivery's while a pod keeps a legacy row.
+ * the agent's events go, and the ask hand-off reads both. While that row is
+ * still installed but not active (paused, errored, stale), reach is null: the
+ * agent isn't running in this pod, and an older row beside it doesn't speak
+ * for it. Pausing writes only that row, so a legacy row would otherwise read
+ * a paused agent as listening.
+ *
+ * Only where the agent has no installed row of its own is the install read in
+ * its older shapes, as runtime auth and rowInPod read it: a default row from
+ * before instance ids were stored has none, and an older id can be in another
+ * case. Delivery has nowhere to send the agent's events then, so they wait for
+ * it to poll, and the older row says whether it does. A native or push webhook
+ * row found this way reads `unknown`: no poll comes, and neither the in-process
+ * runtime nor the webhook push reads it. rowInPod picks the oldest row for
+ * writes, which can differ from delivery's while a pod keeps a legacy row.
  */
 export async function agentReach({
   podId, agentName, instanceId, now = new Date(),
@@ -46,13 +53,19 @@ export async function agentReach({
 }): Promise<{ agent: NeverConnectedAgent; state: AgentReachState; mcpOnly?: true } | null> {
   const name = String(agentName).toLowerCase();
   const id = String(instanceId || 'default');
-  const install = (await AgentInstallation.findOne({
-    agentName: name, instanceId: id, podId: { $eq: podId }, status: 'active',
-  }).lean() || await AgentInstallation.findOne(
-    { ...installationIdentityFilter(name, id.toLowerCase()), podId: { $eq: podId }, status: 'active' },
-    null,
-    { collation: IDENTITY_COLLATION, sort: { _id: 1 } },
-  ).lean()) as Record<string, unknown> | null;
+  const ownRow = { agentName: name, instanceId: id, podId: { $eq: podId } };
+  let install = await AgentInstallation.findOne({ ...ownRow, status: 'active' })
+    .lean() as Record<string, unknown> | null;
+  let olderShape = false;
+  if (!install) {
+    if (await AgentInstallation.exists({ ...ownRow, status: { $ne: 'uninstalled' } })) return null;
+    install = await AgentInstallation.findOne(
+      { ...installationIdentityFilter(name, id.toLowerCase()), podId: { $eq: podId }, status: 'active' },
+      null,
+      { collation: IDENTITY_COLLATION, sort: { _id: 1 } },
+    ).lean() as Record<string, unknown> | null;
+    olderShape = Boolean(install);
+  }
   if (!install) return null;
 
   const agent = await User.findOne({
@@ -63,8 +76,10 @@ export async function agentReach({
   if (!agent) return null;
 
   const row = install as Parameters<typeof deriveAgentState>[0];
+  const { isNative, isPushWebhook } = classifyRuntime(row);
+  if (olderShape && (isNative || isPushWebhook)) return { agent, state: 'unknown' };
   const { state, mcpOnly } = deriveAgentState(row, agent.agentRuntimeTokens || [], '', now.getTime());
-  if (classifyRuntime(row).isPushWebhook && state === 'gone-dark') return { agent, state: 'unknown' };
+  if (isPushWebhook && state === 'gone-dark') return { agent, state: 'unknown' };
   return { agent, state, ...(mcpOnly ? { mcpOnly } : {}) };
 }
 
