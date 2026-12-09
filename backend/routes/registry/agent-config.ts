@@ -168,7 +168,9 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
             podId: id,
             updatedAt: read ? new Date(read) : { $in: [null] },
             $expr: { $lte: [{ $ifNull: ['$handoverMarkedThrough', 0] }, { $ifNull: ['$handoverClearedThrough', 0] }] },
-            // Not marked by a handover that hasn't cleared it (ownershipTransferService).
+            // Not marked by a handover that hasn't cleared it, and not a new
+            // profile that hasn't yet taken the agent's marks (ownershipTransferService).
+            handoverBirthLock: { $ne: true },
           },
           { $set: { ...set, updatedAt: new Date(stamp) } },
           { runValidators: true, timestamps: false },
@@ -621,6 +623,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         agentId: profileAgentId,
         $or: [...profileTimes].map(([pod, time]) => ({ podId: pod, updatedAt: time ? new Date(time) : { $in: [null] } })),
         $expr: { $lte: [{ $ifNull: ['$handoverMarkedThrough', 0] }, { $ifNull: ['$handoverClearedThrough', 0] }] },
+        handoverBirthLock: { $ne: true },
       });
       if (asRead !== profileTimes.size) {
         return res.status(409).json({

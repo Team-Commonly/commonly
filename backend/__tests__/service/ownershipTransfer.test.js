@@ -1072,6 +1072,116 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(await instructions()).toEqual(['from ben', 'from ben']);
     });
 
+    // A profile install makes after the handover marked the agent's profiles
+    // missed that mark. Install creates it locked and then settles it on the
+    // agent's own marks (settleNewAgentProfiles), as the install route does.
+    const installProfile = async (AgentProfile, seat, pod, ana) => {
+      // eslint-disable-next-line global-require
+      const agentId = require('../../routes/registry/helpers').buildAgentProfileId(seat.name, seat.instanceId);
+      await AgentProfile.findOneAndUpdate(
+        { podId: pod._id, agentId },
+        {
+          $set: { agentName: seat.name, instanceId: seat.instanceId, name: 'Scout', purpose: 'helps', instructions: 'from before' },
+          $setOnInsert: { createdBy: ana._id, handoverBirthLock: true },
+        },
+        { upsert: true, new: true, setDefaultsOnInsert: true },
+      );
+      // eslint-disable-next-line global-require
+      await require('../../services/ownershipTransferService')
+        .settleNewAgentProfiles(seat.bot._id, seat.name, seat.instanceId, pod._id);
+    };
+
+    test('a profile install makes after the handover marked the others is marked too, so the last owner\'s edit through it writes nothing after the rewrite', async () => {
+      const { ana, ben, seat, podB } = await scene();
+      // The agent has no profile when the handover marks; podB's, made during
+      // it, is its only one, so nothing else refuses Ana's edit.
+      const { AgentProfile, instructions } = await profilesOf(seat, ana, []);
+      const offered = await offerTo(ana, seat, ben);
+      let marked;
+      const markDone = new Promise((resolve) => { marked = resolve; });
+      let releaseMark;
+      const markReleased = new Promise((resolve) => { releaseMark = resolve; });
+      let clearing;
+      const clearReached = new Promise((resolve) => { clearing = resolve; });
+      let releaseClear;
+      const clearReleased = new Promise((resolve) => { releaseClear = resolve; });
+      const realStamp = AgentProfile.updateMany;
+      let markSeen = false;
+      const stamps = jest.spyOn(AgentProfile, 'updateMany').mockImplementation(function holdStamps(...args) {
+        if (!markSeen && isProfileStamp('handoverMarkedThrough')(args) && !args[0]?.handoverBirthLock) {
+          return (async () => {
+            const out = await realStamp.apply(AgentProfile, args);
+            markSeen = true;
+            marked();
+            await markReleased;
+            return out;
+          })();
+        }
+        if (markSeen && isProfileStamp('handoverClearedThrough')(args) && !args[0]?.handoverBirthLock) {
+          return (async () => {
+            clearing();
+            await clearReleased;
+            return realStamp.apply(AgentProfile, args);
+          })();
+        }
+        return realStamp.apply(AgentProfile, args);
+      });
+      const realCount = AgentInstallation.countDocuments;
+      // If Ana's edit gets past its checks, the rewrite lands before its profile write.
+      const counts = jest.spyOn(AgentInstallation, 'countDocuments').mockImplementation(async function rewriteAfter(...args) {
+        const out = await realCount.apply(AgentInstallation, args);
+        if (args[0]?.$or?.[0]?._id) {
+          counts.mockRestore();
+          releaseMark();
+          await clearReached;
+        }
+        return out;
+      });
+      let res;
+      let accepted;
+      try {
+        const acceptance = post(ben, `/${offered.id}/accept`).then((answer) => answer);
+        expect(await Promise.race([markDone.then(() => 'marked'), acceptance.then(() => 'ended unmarked')])).toBe('marked');
+        // The handover has marked the agent's profiles (none yet); podB's is made now.
+        await installProfile(AgentProfile, seat, podB, ana);
+        res = await editInstructions(ana, seat, podB, 'from ana');
+        releaseMark();
+        releaseClear();
+        accepted = await acceptance;
+      } finally {
+        releaseMark();
+        releaseClear();
+        stamps.mockRestore();
+        counts.mockRestore();
+      }
+      expect(accepted.status).toBe(200);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('installation_changed');
+      expect(await instructions()).toEqual(['from before']);
+      expect((await editInstructions(ben, seat, podB, 'from ben')).status).toBe(200);
+      expect(await instructions()).toEqual(['from ben']);
+    });
+
+    test('a profile an install left locked (it stopped before settling) refuses every edit, and the next handover settles it', async () => {
+      const { ana, ben, seat, podA } = await scene();
+      const { AgentProfile, instructions } = await profilesOf(seat, ana, []);
+      // eslint-disable-next-line global-require
+      const agentId = require('../../routes/registry/helpers').buildAgentProfileId(seat.name, seat.instanceId);
+      await AgentProfile.create({
+        agentId, agentName: seat.name, instanceId: seat.instanceId, podId: podA._id, name: 'Scout',
+        purpose: 'helps', instructions: 'from before', createdBy: ana._id, handoverBirthLock: true,
+      });
+      const refused = await editInstructions(ana, seat, podA, 'from ana');
+      expect(refused.status).toBe(409);
+      expect(refused.body.code).toBe('installation_changed');
+      expect(await instructions()).toEqual(['from before']);
+      const offered = await offerTo(ana, seat, ben);
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+      expect((await AgentProfile.findOne({ agentId }).lean()).handoverBirthLock).toBeUndefined();
+      expect((await editInstructions(ben, seat, podA, 'from ben')).status).toBe(200);
+      expect(await instructions()).toEqual(['from ben']);
+    });
+
     test('a handover that stops after marking the profiles and before the rewrite refuses every profile edit until it is carried on', async () => {
       const { ana, ben, seat, podA, podB } = await scene();
       const { instructions } = await profilesOf(seat, ana, [podA, podB]);

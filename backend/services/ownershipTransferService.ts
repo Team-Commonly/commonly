@@ -134,7 +134,63 @@ const stampFence = async (
  * rewrite writes none after it, and a handover that stops in between leaves
  * every profile refused until a rerun clears it.
  */
+const profileIdsOf = (agentName: string, instanceId: string): string[] => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { buildAgentProfileId } = require('../routes/registry/helpers');
+  // Every key a profile of this agent can be under: its current name and
+  // each older one (an install under an older name keeps its profile there).
+  return AgentIdentityService.identityNames(agentName)
+    .map((known: string) => buildAgentProfileId(known, instanceId));
+};
+
+/**
+ * A profile install creates is born locked (`handoverBirthLock`), and no
+ * settings save writes it while locked. It unlocks here, taking the agent's
+ * own handover marks as they stand now: a profile made after a handover
+ * marked the agent's profiles is marked through that run too, so a save by
+ * the last owner can't write it after the rewrite. The agent is marked
+ * before its profiles and cleared after them, so a profile that settles
+ * after any run's mark has reached it is marked through that run, and the
+ * `$max` keeps a mark that reached the profile itself. Idempotent, and
+ * correct whenever it runs: install calls it right after its upsert, and
+ * every clear calls it again, so a lock an install left (it stopped before
+ * settling) doesn't last past the next handover or retirement. With no
+ * agent account no handover can be under way. A failed read leaves the
+ * lock: the profile is refused rather than written.
+ */
+export const settleNewAgentProfiles = async (
+  botId: unknown,
+  agentName: string,
+  instanceId: string,
+  podId?: unknown,
+): Promise<void> => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const AgentProfile = require('../models/AgentProfile');
+  let marked = 0;
+  let cleared = 0;
+  if (botId) {
+    const agent = await User.findById(botId).select('+handoverMarkedThrough +handoverClearedThrough')
+      .lean() as { handoverMarkedThrough?: number; handoverClearedThrough?: number } | null;
+    if (!agent) return;
+    marked = agent.handoverMarkedThrough || 0;
+    cleared = agent.handoverClearedThrough || 0;
+  }
+  await AgentProfile.updateMany(
+    { agentId: { $in: profileIdsOf(agentName, instanceId) }, handoverBirthLock: true, ...(podId ? { podId } : {}) },
+    [{
+      $set: {
+        handoverMarkedThrough: { $max: [{ $ifNull: ['$handoverMarkedThrough', 0] }, marked] },
+        handoverClearedThrough: { $max: [{ $ifNull: ['$handoverClearedThrough', 0] }, cleared] },
+        updatedAt: { $max: ['$$NOW', { $add: ['$updatedAt', 1] }] },
+        handoverBirthLock: '$$REMOVE',
+      },
+    }],
+    { timestamps: false },
+  );
+};
+
 const stampAgentProfiles = async (
+  botId: unknown,
   agentName: string,
   instanceId: string,
   field: 'handoverMarkedThrough' | 'handoverClearedThrough',
@@ -142,14 +198,16 @@ const stampAgentProfiles = async (
 ): Promise<void> => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const AgentProfile = require('../models/AgentProfile');
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-  const { buildAgentProfileId } = require('../routes/registry/helpers');
-  // Every key a profile of this agent can be under: its current name and
-  // each older one (an install under an older name keeps its profile there).
-  const agentIds = AgentIdentityService.identityNames(agentName)
-    .map((known: string) => buildAgentProfileId(known, instanceId));
+  const stampAgent = () => User.updateOne(
+    { _id: botId },
+    [{ $set: { [field]: { $max: [{ $ifNull: [`$${field}`, 0] }, generation] } } }],
+    { timestamps: false },
+  );
+  // The agent is marked before its profiles, so a profile install makes
+  // after this run's mark settles marked (settleNewAgentProfiles).
+  if (field === 'handoverMarkedThrough') await stampAgent();
   await AgentProfile.updateMany(
-    { agentId: { $in: agentIds } },
+    { agentId: { $in: profileIdsOf(agentName, instanceId) } },
     [{
       $set: {
         [field]: { $max: [{ $ifNull: [`$${field}`, 0] }, generation] },
@@ -158,6 +216,12 @@ const stampAgentProfiles = async (
     }],
     { timestamps: false },
   );
+  // Cleared after its profiles. Then any profile still locked (an install
+  // that stopped before settling) settles on the marks as they now stand.
+  if (field === 'handoverClearedThrough') {
+    await stampAgent();
+    await settleNewAgentProfiles(botId, agentName, instanceId);
+  }
 };
 
 /** A run whose fence was raised past it: it lost its record, or a retirement holds the agent. */
@@ -873,7 +937,7 @@ const acceptAgent = async (transfer: Transfer) => {
   // them after it misses on the mark until the clear below, which moves the
   // time again. A run that marks after a later run has cleared stops at the
   // check, and its mark (an earlier generation) leaves nothing marked.
-  await stampAgentProfiles(name, instance, 'handoverMarkedThrough', generation);
+  await stampAgentProfiles(bot._id, name, instance, 'handoverMarkedThrough', generation);
   // A run a later one took over leaves the rows to it.
   if (!(await User.exists(ours))) return fenceLost(transfer);
   // From here the agent is the recipient's. The last owner's rows that are
@@ -903,7 +967,7 @@ const acceptAgent = async (transfer: Transfer) => {
   // rewrite and misses on the time; one that reads after it is refused as a
   // non-installer. A run that stops before this line leaves the profiles
   // marked, and every profile write refused, until a rerun gets here.
-  await stampAgentProfiles(name, instance, 'handoverClearedThrough', generation);
+  await stampAgentProfiles(bot._id, name, instance, 'handoverClearedThrough', generation);
   // The late keys end only while this run still holds the record: a run that
   // outlived its lease would otherwise end a user token the recipient made
   // after another run finished.
@@ -1509,7 +1573,7 @@ export const retireOrphanedAgent = async (input: { actorId: string; agentName: s
     // them refused for good. Retiring clears through its own generation, and
     // only while the agent is still this retirement's. It runs only once the
     // owner on record is gone, so no owner present loses a save to it.
-    if (await User.exists(ours)) await stampAgentProfiles(name, instance, 'handoverClearedThrough', generation);
+    if (await User.exists(ours)) await stampAgentProfiles(bot._id, name, instance, 'handoverClearedThrough', generation);
   } finally {
     await User.updateOne(ours, { $unset: { retiringUntil: 1 } }, { timestamps: false }).catch((error: Error) => {
       console.error('[ownership] ending the retirement hold failed; it runs out on its own:', error.message);
@@ -1544,4 +1608,5 @@ module.exports = {
   listTransfers,
   transferOptions,
   retireOrphanedAgent,
+  settleNewAgentProfiles,
 };

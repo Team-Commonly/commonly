@@ -139,6 +139,32 @@ describe('Install endpoint preserves curated displayName (cycle-of-Aria regressi
     expect(profile.name).not.toBe('Codex');
   });
 
+  // F659: a profile install creates is born locked and settles on the agent's
+  // own handover marks before the install answers (settleNewAgentProfiles).
+  it('settles the profile it creates on the agent\'s handover marks, leaving no lock', async () => {
+    await User.updateOne(
+      { 'botMetadata.agentName': 'codex', 'botMetadata.instanceId': 'aria' },
+      { $set: { handoverMarkedThrough: 7, handoverClearedThrough: 6 } },
+    );
+    const res = await request(app)
+      .post('/api/registry/install')
+      .set('Authorization', `Bearer ${installerToken}`)
+      .send({
+        agentName: 'codex', instanceId: 'aria', podId: pod._id.toString(), version: '1.0.0',
+        scopes: ['context:read', 'summaries:read', 'messages:write'],
+      });
+    expect(res.status).toBe(200);
+    const profile = await AgentProfile.findOne({ podId: pod._id, agentName: 'codex', instanceId: 'aria' }).lean();
+    expect(profile.handoverBirthLock).toBeUndefined();
+    // Marked through a handover that hasn't cleared: no settings save writes it yet.
+    expect(profile.handoverMarkedThrough).toBe(7);
+    expect(profile.handoverClearedThrough).toBe(6);
+    await User.updateOne(
+      { 'botMetadata.agentName': 'codex', 'botMetadata.instanceId': 'aria' },
+      { $unset: { handoverMarkedThrough: 1, handoverClearedThrough: 1 } },
+    );
+  });
+
   it('does not promote a legacy runtime-shaped User displayName into either higher-precedence label', async () => {
     await User.create({
       username: 'codex-nova',

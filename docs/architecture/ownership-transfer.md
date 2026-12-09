@@ -329,6 +329,18 @@ offer.
    route checks the mark; the other profile writes (install's upsert, the
    heartbeat template, the stats counters) are not owner edits, ignore it,
    and are never refused by it.
+   A profile install makes after a run marked the others would miss that
+   mark, and if it were the agent's only profile, the old owner's save could
+   still write it after the rewrite. So the agent's own record carries the
+   two numbers too: it is marked before its profiles and cleared after them.
+   A profile install creates is born locked (`handoverBirthLock`), and the
+   settings route writes no locked profile. Right after its upsert, install
+   settles it (`settleNewAgentProfiles`): it takes the agent's two numbers as
+   they stand then, never lowering its own, and drops the lock. So a profile
+   made after a run's mark settles marked through that run, and the run's
+   clear unmarks it. Each clear (a handover's or a retirement's) settles any
+   profile still locked as well, so an install that stopped before settling
+   leaves its profile refused only until the next clear.
 6. The keys the old owner made during the handover end, on every run that
    still holds the record. Until step 5, the old owner still passes the key
    routes' installer check, so they can make a key after the revoke in step 3.

@@ -46,14 +46,15 @@ const agentProfileModel = (extra = {}) => setProfileDefaults({
 });
 
 // The filter, fields and options one pod's profile write is sent with: only
-// while its time is still the one read and no handover has it marked, and
-// stamping a new time.
+// while its time is still the one read, no handover has it marked, and it is
+// not a new profile still waiting to take the agent's marks; stamping a new time.
 const profileWrite = (agentId, podId, fields) => [
   {
     agentId,
     podId,
     updatedAt: PROFILE_TIME,
     $expr: { $lte: [{ $ifNull: ['$handoverMarkedThrough', 0] }, { $ifNull: ['$handoverClearedThrough', 0] }] },
+    handoverBirthLock: { $ne: true },
   },
   { $set: expect.objectContaining({ ...fields, updatedAt: expect.any(Date) }) },
   { runValidators: true, timestamps: false },

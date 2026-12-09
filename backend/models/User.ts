@@ -156,6 +156,11 @@ export interface IUser extends Document {
   // this agent. Raised only; a handover moves the owner only while it is that
   // run's own, so a run a later one took over moves nothing.
   ownershipFence?: number;
+  // F659: the highest handover run that has marked this agent's profiles,
+  // and the highest that has cleared them. A profile made after a mark
+  // takes these when it settles (ownershipTransferService.settleNewAgentProfiles).
+  handoverMarkedThrough?: number;
+  handoverClearedThrough?: number;
   // F659: while an admin retires the agent, no handover moves it.
   retiringUntil?: Date | null;
   // F476: the computer whose removal unbound this agent, until a daemon adopts
@@ -420,6 +425,8 @@ const userSchema = new Schema<IUser>({
   // F659: see the interface. Declared or stripped; select: false, as the
   // fields around it are.
   ownershipFence: { type: Number, select: false, default: undefined },
+  handoverMarkedThrough: { type: Number, select: false, default: undefined },
+  handoverClearedThrough: { type: Number, select: false, default: undefined },
   retiringUntil: { type: Date, select: false, default: undefined },
   removedMachine: {
     type: new Schema({ name: { type: String, required: true }, at: { type: Date, required: true } }, { _id: false }),

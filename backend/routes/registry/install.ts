@@ -1105,10 +1105,22 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
         },
         $setOnInsert: {
           createdBy: userId,
+          // F659: locked until it takes the agent's handover marks, below.
+          handoverBirthLock: true,
         },
       },
       { upsert: true, new: true, setDefaultsOnInsert: true },
     );
+    // A handover that marked the agent's profiles before this one existed
+    // marks it here, so the last owner's save can't write it after the
+    // rewrite. A failure leaves it locked, and the next clear settles it.
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+      const { settleNewAgentProfiles } = require('../../services/ownershipTransferService');
+      await settleNewAgentProfiles(agentUser?._id, safeAgentName, normalizedInstanceId, podId);
+    } catch (settleError: unknown) {
+      console.warn('Failed to settle a new agent profile:', (settleError as Error).message);
+    }
 
     // The mention handle is what people are told to type, NOT the registry
     // agentName: a BYO user is told their agent's *name* is e.g. "sam-agent"

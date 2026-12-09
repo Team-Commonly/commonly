@@ -14,6 +14,13 @@ const { startOwnershipTransferStore } = require('../utils/ownershipTransferStore
 const mockDbPg = { pool: null };
 jest.mock('../../config/db-pg', () => mockDbPg);
 jest.mock('../../repositories/recordChainRepository', () => ({ deleteOpeningsFor: jest.fn().mockResolvedValue(0) }));
+// F765's hand-back snapshot cleanup reads hand_backs, which this suite's
+// Postgres (the handover table only) doesn't have; like the steps above,
+// it isn't what these tests are about.
+jest.mock('../../repositories/handBackRepository', () => ({
+  ...jest.requireActual('../../repositories/handBackRepository'),
+  clearWorkSnapshotsByGiver: jest.fn().mockResolvedValue(0),
+}));
 jest.mock('../../services/objectStore', () => ({ getObjectStore: () => ({ deletePrefix: jest.fn().mockResolvedValue(0) }) }));
 jest.mock('../../services/brokerRecordService', () => ({
   recordBrokerCall: jest.fn(), recordApprovalOutcome: jest.fn(),

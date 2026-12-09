@@ -52,6 +52,8 @@ interface IAgentProfile extends Document {
   /** F659: the highest handover run that has marked this profile, and the highest that has cleared it. */
   handoverMarkedThrough?: number;
   handoverClearedThrough?: number;
+  /** F659: set on a profile install creates, until it takes the agent's handover marks. */
+  handoverBirthLock?: boolean;
   createdBy: Types.ObjectId;
   heartbeatContent: string;
   stats: {
@@ -140,6 +142,11 @@ const AgentProfileSchema = new Schema<IAgentProfile>(
     // a run that marks after a later run has cleared leaves nothing marked.
     handoverMarkedThrough: { type: Number },
     handoverClearedThrough: { type: Number },
+    // A profile install creates is locked from its first write until it has
+    // taken the agent's handover marks (settleNewAgentProfiles): one made
+    // after a handover marked the agent's profiles would otherwise be the
+    // one profile a last owner's save could still write after the rewrite.
+    handoverBirthLock: { type: Boolean },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     heartbeatContent: { type: String, default: '' },
     stats: {
