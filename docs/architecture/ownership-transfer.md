@@ -89,9 +89,12 @@ finds the record with no row and finishes the job.
 
 The Needs-you row is checked against the record once written: a cancel that
 lands while the row is being written finds no row to close, so the writer
-reads the record back and closes the row if the offer has ended, or if its
-date has passed (before the write or during it; its expiry ends the record).
-A read that fails leaves the row up. A row closes as acted on
+reads the record back and closes the row if the offer has ended. If its
+date has passed (before the write or during it), the writer expires it, only
+while it is still pending, and the expiry closes the row. An Accept that
+claimed it between that read and now (the read came before its date) keeps it,
+and its row, for the retry, and the writer reads it again. A read that fails
+leaves the row up. A row closes as acted on
 (`resolvedBy: 'actioned'`) only when the recipient answered the offer,
 accepting or declining it; a cancelled or expired offer's row just closes. Accept or Decline on an offer that has ended closes
 its row as it answers `transfer_closed`, so a row left up when closing it
@@ -308,10 +311,13 @@ offer.
      a key, puts back the rows it moved into running in process
      (`takeBackInstallation`). Each field, and each config key, goes back
      only while it still holds what this save wrote, so another save's
-     edits since then stand. The exception is what decides whether the row
+     edits since then stand. The undo writes only the fields it changes, each
+     only while it still holds the value it just read, so an edit landing
+     between that read and the write stands too, whatever its timestamp. The exception is what decides whether the row
      runs in process (its runtime, its hosted engine and its status): if
      what's left would still run in process when the row didn't before,
-     those go back regardless.
+     those go back regardless. A row runs in process here as the key routes
+     count it, at any status but uninstalled, so a paused row goes back too.
    - The agent's DMs. Every DM row loses the old owner's endpoint and keys too.
      The rooms the recipient is in carry on: they hold the recipient's own
      conversation. Every other DM ends: the old owner's room, anyone else's,
@@ -474,7 +480,8 @@ record for at most 2 minutes before another may take it over. While a record is
 accepting, Decline and Take it back answer `accept_in_progress`: the recipient
 has said yes. That includes one that read the offer as pending just before an
 Accept claimed it: it answers `accept_in_progress`, not `transfer_closed`, so
-the row keeps its actions while that Accept can still fail partway. Every step can run again. Once the owner has moved, steps 2 to 4
+the row keeps its actions while that Accept can still fail partway. If that
+second look fails, it answers a server error, which the row can try again. Every step can run again. Once the owner has moved, steps 2 to 4
 are skipped, so a rerun never cuts off a computer the new owner has connected
 since, or ends a DM or admin channel they've opened. Step 6 runs again; it leaves
 a user token the new owner made between runs, since that token names them. A failure before step 4 leaves the agent with its old owner, with part
@@ -701,7 +708,15 @@ still its own, and lifts the hold when it ends.
   (`provision_superseded`), so a provision that stalled past a handover can't
   replace the new owner's key in the worker with the one the handover ended.
   A deprovision checks once, before it acts. It deletes every key but the
-  provision order, so an object reset partway through never loses it.
+  provision order, so an object reset partway through never loses it. The
+  agent's key and its generation go first, then the alarm, so an object reset
+  partway through holds no key and runs no more turns.
+- A settings save that fails partway puts back the rows it moved into
+  running in process (above). If that undo fails too (its reads and its last
+  write all fail, as when the store is down), the error is logged and the
+  save's own error goes back. The row stays as that save left it, in process,
+  until it is saved again, and a key made for the agent in the meantime sits
+  beside it.
 - Rows the old owner adds while a run of the accept is going (installing the
   agent in a new pod, or a hosted room opening) aren't handed over by that
   run: it reads the rows once. A later run reads them again and hands over

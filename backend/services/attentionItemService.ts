@@ -1396,15 +1396,23 @@ export const recordOwnershipOffer = async (offer: {
   );
   // The offer can end while this row is being written (a cancel finds no row
   // to resolve yet). Read it back: a row for an ended offer is resolved, as
-  // acted on only when the recipient answered it (accepted or declined). So
-  // is one for a pending offer whose date has passed, before this write or
-  // during it: Accept would refuse it, and its expiry ends the record. A read
-  // that fails leaves the row showing, since the offer may still stand.
+  // acted on only when the recipient answered it (accepted or declined). A
+  // pending offer whose date has passed, before this write or during it, is
+  // expired here, through the service and only while still pending: Accept
+  // can claim it between this read and now (the read came before its date),
+  // and an Accept that stopped partway keeps its card for the retry. If the
+  // expiry doesn't land, the offer is read again and judged as it is now. A
+  // read that fails leaves the row showing, since the offer may still stand.
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-    const transfer = await require('../repositories/ownershipTransferRepository').findById(String(offer.transferId));
-    const pastDate = transfer?.status === 'pending' && new Date(transfer.expiresAt).getTime() <= Date.now();
-    if (transfer && (pastDate || !['pending', 'accepting'].includes(transfer.status))) {
+    const repository = require('../repositories/ownershipTransferRepository');
+    let transfer = await repository.findById(String(offer.transferId));
+    if (transfer?.status === 'pending' && new Date(transfer.expiresAt).getTime() <= Date.now()) {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+      if (await require('./ownershipTransferService').expireOfferPastDate(transfer)) return;
+      transfer = await repository.findById(String(offer.transferId));
+    }
+    if (transfer && !['pending', 'accepting'].includes(transfer.status)) {
       if (['accepted', 'declined'].includes(transfer.status)) await resolveActioned('ownership_transfer', offer.transferId);
       else await resolve('ownership_transfer', offer.transferId);
     }

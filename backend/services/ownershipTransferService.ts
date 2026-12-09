@@ -801,6 +801,15 @@ const endTransfer = async (
   return true;
 };
 
+/**
+ * A pending offer the caller read as past its date ends as expired, only while
+ * it is still pending: an Accept that claimed it since keeps it, and its card.
+ * True when this call ended it (and took out its card).
+ */
+export const expireOfferPastDate = async (transfer: Transfer): Promise<boolean> => (
+  endTransfer(transfer, 'expired', null)
+);
+
 const loadPending = async (id: string): Promise<Transfer> => {
   if (!validId(id)) return fail(404, 'transfer_not_found', 'Handover not found');
   const transfer = await transfers.findById(id);
@@ -1313,10 +1322,11 @@ export const acceptTransfer = async (input: { actorId: string; id: string }) => 
  * A decline or cancel whose write found the offer no longer pending. An
  * Accept claimed in between and still being carried out answers as such: it
  * can fail partway and leave the offer open for a retry, so the card keeps
- * its actions. Anything else has ended.
+ * its actions. Anything else has ended. A second look that fails throws, so
+ * the answer is a server error the card can try again, never "ended".
  */
 const missedEnd = async (id: string): Promise<never> => {
-  const now: Transfer | null = await transfers.findById(id).catch(() => null);
+  const now: Transfer | null = await transfers.findById(id);
   if (now?.status === 'accepting') return fail(409, 'accept_in_progress', 'This handover was accepted and is still being finished');
   return fail(409, 'transfer_closed', 'This handover has already ended');
 };
@@ -1696,6 +1706,7 @@ module.exports = {
   cancelTransfer,
   endOfferForDeletedPod,
   expireTransfers,
+  expireOfferPastDate,
   listTransfers,
   transferOptions,
   retireOrphanedAgent,

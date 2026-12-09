@@ -992,6 +992,55 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(first.config.environment).toEqual({ model: 'from-the-later-save' });
     });
 
+    test('a resume as native whose later row fails to save puts its first row back paused and out of process, and keeps the rest of another save', async () => {
+      const ana = await person('ana', { role: 'admin' });
+      const seat = await agent(ana);
+      const podA = await teamPod(ana, [ana, seat.bot]);
+      const podB = await teamPod(ana, [ana, seat.bot]);
+      const webhook = { runtimeType: 'webhook', webhookUrl: 'https://ana.example.com/hook', webhookSecret: 'whsec-ana' };
+      await AgentInstallation.create([podA, podB].map((pod) => ({
+        agentName: seat.name, instanceId: seat.instanceId, podId: pod._id, installedBy: ana._id,
+        version: '1.0.0', status: 'paused', config: { runtime: webhook }, scopes: ['context:read'],
+      })));
+      // eslint-disable-next-line global-require
+      const tokens = require('../../routes/registry/tokens');
+      await tokens.revokeEveryIdentityToken(seat.name, seat.instanceId);
+      const { save } = AgentInstallation.prototype;
+      let saves = 0;
+      let savedFirst;
+      // The resume saves its first row. Before its second save fails, another
+      // save changes that row's runtime (still in process) and its scopes.
+      const spy = jest.spyOn(AgentInstallation.prototype, 'save').mockImplementation(async function failSecond(...args) {
+        saves += 1;
+        if (saves === 2) {
+          await AgentInstallation.updateOne({ agentName: seat.name, podId: savedFirst }, {
+            $set: {
+              scopes: ['context:read', 'tasks:write'],
+              'config.runtime': { runtimeType: 'native', note: 'from the later save' },
+            },
+          });
+          throw new Error('write failed');
+        }
+        savedFirst = this.podId;
+        return save.apply(this, args);
+      });
+      let res;
+      try {
+        res = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(ana))
+          .send({ instanceId: seat.instanceId, status: 'active', config: { runtime: { runtimeType: 'native' } } });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(saves).toBe(2);
+      expect(res.status).toBe(500);
+      const first = await AgentInstallation.findOne({ agentName: seat.name, podId: savedFirst }).lean();
+      // Paused again and out of process, as it was: a paused row with an
+      // in-process runtime would still keep the agent from a key.
+      expect(first.status).toBe('paused');
+      expect(first.config.runtime).toEqual(webhook);
+      expect(first.scopes).toEqual(['context:read', 'tasks:write']);
+    });
+
     test('a profile edit by the last owner that resumes after a handover doesn\'t overwrite the new owner\'s', async () => {
       const { ana, ben, seat, podA, podB } = await scene();
       // eslint-disable-next-line global-require
@@ -3471,17 +3520,24 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(resolvedInAll).toBe(resolvedBySecond);
     });
 
-    // A run that stalls inside the late-key sweep, after its lease check.
+    // A run that stalls inside the late-key sweep, after its lease check: it
+    // has read the last owner's keys and the user token, and the check that
+    // follows has passed. The stall is the next lease check after that read.
     const stallInLateKeys = (during) => {
       const realFind = AgentCredential.find.bind(AgentCredential);
+      const realHolds = transferRepo.holdsAccepting;
+      let readLate = false;
       let stalled = false;
       jest.spyOn(AgentCredential, 'find').mockImplementation((filter, ...rest) => {
-        const query = realFind(filter, ...rest);
-        if (stalled || filter?.kind !== 'runtime' || !filter.ownerUserId) return query;
+        if (filter?.kind === 'runtime' && filter.ownerUserId) readLate = true;
+        return realFind(filter, ...rest);
+      });
+      jest.spyOn(transferRepo, 'holdsAccepting').mockImplementation(async (...args) => {
+        const holds = await realHolds(...args);
+        if (!readLate || stalled || !holds) return holds;
         stalled = true;
-        const { lean } = query;
-        query.lean = (...a) => during().then(() => lean.apply(query, a));
-        return query;
+        await during();
+        return holds;
       });
     };
     const lastOwnersLateToken = (seat) => stallInGrants(async () => {
@@ -3768,9 +3824,35 @@ describe('handing an agent or a pod to another person (F659)', () => {
       }
       expect(written).toBe(true);
       expect(await AttentionItem.countDocuments({ 'source.id': String(offered.id), status: 'open' })).toBe(0);
-      // Its expiry ends it; Accept would have refused it anyway.
-      await ownershipTransferService.expireTransfers();
+      // The read-back expired it, once; Accept would have refused it anyway.
       expect(await transferStatus(offered.id)).toBe('expired');
+      expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.expire' })).toBe(1);
+    });
+
+    test('an Accept that claims an offer just before its date, while its card is read back, keeps the card', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      await AttentionItem.deleteMany({ 'source.type': 'ownership_transfer' });
+      const realFind = transferRepo.findById;
+      // The read-back reads it pending before its date; an Accept claims it;
+      // by the time the read-back decides, the date has passed. The Accept
+      // then stops partway, as on a retryable error, so the claim stands.
+      const find = jest.spyOn(transferRepo, 'findById').mockImplementationOnce(async (id) => {
+        const read = await realFind(id);
+        expect(await transferRepo.claimAccepting(String(id))).not.toBeNull();
+        return { ...read, expiresAt: new Date(Date.now() - 1000) };
+      });
+      try {
+        await attentionItemService.recordOwnershipOffer({
+          recipientUserId: ben._id, podId: offered.podId || (await rowsOf(seat))[0].podId, transferId: offered.id,
+          title: 't', detail: 'd', i18n: { title: { key: 'x' } },
+        });
+      } finally {
+        find.mockRestore();
+      }
+      expect(await transferStatus(offered.id)).toBe('accepting');
+      expect(await AttentionItem.countDocuments({ 'source.id': String(offered.id), status: 'open' })).toBe(1);
+      expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.expire' })).toBe(0);
     });
 
     test('an offer the sweep can\'t show goes behind the rest, so it never keeps another from being shown', async () => {
@@ -3958,6 +4040,35 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(await AttentionItem.countDocuments({ 'source.type': 'ownership_transfer', status: 'open' })).toBe(0);
       // Ben never answered it, so it doesn't count as acted on.
       expect((await AttentionItem.findOne({ 'source.type': 'ownership_transfer' }).lean()).resolvedBy).toBeUndefined();
+    });
+
+    test('a decline that loses its write, and whose second look fails, answers a server error the card can retry', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      const realTransition = transferRepo.transition;
+      const realFind = transferRepo.findById;
+      let missed = false;
+      // An Accept claims it before the decline's write; the look after fails.
+      const claimFirst = jest.spyOn(transferRepo, 'transition').mockImplementation(async (id, from, to, ...rest) => {
+        if (to === 'declined') {
+          await transferRepo.claimAccepting(id);
+          missed = true;
+        }
+        return realTransition(id, from, to, ...rest);
+      });
+      const look = jest.spyOn(transferRepo, 'findById').mockImplementation(
+        (id) => (missed ? Promise.reject(new Error('store down')) : realFind(id)),
+      );
+      let declined;
+      try {
+        declined = await post(ben, `/${offered.id}/decline`);
+      } finally {
+        claimFirst.mockRestore();
+        look.mockRestore();
+      }
+      expect(declined.status).toBe(500);
+      expect(declined.body.error).toBe('server_error');
+      expect(await transferStatus(offered.id)).toBe('accepting');
     });
 
     test('a decline or cancel that loses to an Accept still being carried out answers that it is, not that the offer ended', async () => {

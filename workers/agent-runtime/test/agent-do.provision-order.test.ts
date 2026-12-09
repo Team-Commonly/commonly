@@ -31,8 +31,10 @@ const fakeState = () => {
     delete: vi.fn(async (key: string | string[]) => (
       Array.isArray(key) ? key.filter((one) => data.delete(one)).length : data.delete(key))),
     deleteAll: vi.fn(async () => data.clear()),
-    list: vi.fn(async ({ prefix = '' }: { prefix?: string } = {}) => new Map(
-      [...data.entries()].filter(([key]) => key.startsWith(prefix)),
+    // As storage lists: in key order, at most `limit` keys.
+    list: vi.fn(async ({ prefix = '', limit }: { prefix?: string; limit?: number } = {}) => new Map(
+      [...data.entries()].filter(([key]) => key.startsWith(prefix))
+        .sort(([a], [b]) => (a < b ? -1 : 1)).slice(0, limit ?? Infinity),
     )),
     setAlarm: vi.fn(async () => undefined),
     deleteAlarm: vi.fn(async () => undefined),
@@ -85,10 +87,16 @@ describe('provisions that reach the object out of order (F659)', () => {
     const { data, state } = fakeState();
     const runtime = new AgentRuntimeDO(state, { COMMONLY_API_URL: 'https://api.test' } as never);
     await provision(runtime, 'cm_agent_new', 8);
+    // More keys than one delete takes, on both sides of the number in key order.
+    for (let n = 0; n < 300; n += 1) data.set(`processed:${String(n).padStart(3, '0')}`, true);
+    for (let n = 0; n < 3; n += 1) data.set(`zz-${n}`, true);
 
     await runtime.fetch(request('/deprovision'));
 
     expect([...data.keys()]).toEqual(['provisionSeq']);
+    const storage = state.storage as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    for (const [keys] of storage.delete.mock.calls) expect((keys as string[]).length).toBeLessThanOrEqual(128);
+    expect(storage.list).toHaveBeenCalledWith({ limit: 129 });
     expect((await provision(runtime, 'cm_agent_old', 7)).status).toBe(409);
     expect(data.get('runtimeToken')).toBeUndefined();
     expect((await provision(runtime, 'cm_agent_next', 9)).status).toBe(200);
@@ -117,6 +125,9 @@ describe('provisions that reach the object out of order (F659)', () => {
 
     resetting = false;
     expect(data.get('provisionSeq')).toBe(8);
+    // The key went first, so the half-reset object holds none and runs nothing.
+    expect(data.get('runtimeToken')).toBeUndefined();
+    expect(data.get('processed:evt-1')).toBe(true);
     expect((await provision(runtime, 'cm_agent_old', 7)).status).toBe(409);
   });
 

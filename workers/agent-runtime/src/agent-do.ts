@@ -94,12 +94,17 @@ export class AgentRuntimeDO implements DurableObject {
       // F659: every key goes but the provision number, which never leaves
       // storage. Deleting everything and putting the number back left a gap:
       // an object reset between the two writes lost it, and a stale provision
-      // then found nothing to be refused by.
-      const keys = [...(await this.state.storage.list()).keys()].filter((key) => key !== PROVISION_SEQ_KEY);
-      for (let start = 0; start < keys.length; start += STORAGE_DELETE_BATCH) {
-        await this.state.storage.delete(keys.slice(start, start + STORAGE_DELETE_BATCH));
-      }
+      // then found nothing to be refused by. The key and the generation go
+      // first, then the alarm, so an object reset partway holds no key and
+      // runs no more turns. The rest is read a page at a time.
+      await this.state.storage.delete(['runtimeToken', GENERATION_KEY]);
       await this.state.storage.deleteAlarm();
+      for (;;) {
+        const page = [...(await this.state.storage.list({ limit: STORAGE_DELETE_BATCH + 1 })).keys()]
+          .filter((key) => key !== PROVISION_SEQ_KEY);
+        if (!page.length) break;
+        await this.state.storage.delete(page.slice(0, STORAGE_DELETE_BATCH));
+      }
       return Response.json({ deprovisioned: true });
     }
     if (url.pathname === '/status') {

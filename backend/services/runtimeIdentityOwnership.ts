@@ -264,9 +264,13 @@ const IN_PROCESS_CONFIG_KEYS = ['runtime', 'hosted'];
  *
  * `asLeft`, the row as the write saved it, keeps a later write's edits: a
  * field (and each config key) goes back only while it still holds what the
- * write left. If what is left would still run in process when `previous` did
+ * write left. The undo writes only the fields it changes, each only while it
+ * still holds the value just read, so an edit that lands between that read
+ * and the write (whatever its timestamp) stands, and the undo reads again. If what is left would still run in process when `previous` did
  * not, the runtime, the hosted engine and the status go back regardless, so
- * an undo never leaves the row beside a key it was meant to clear.
+ * an undo never leaves the row beside a key it was meant to clear. A row runs
+ * in process, here as for the key routes, whatever its status but uninstalled:
+ * a paused row with an in-process runtime still keeps the identity from a key.
  */
 export const takeBackInstallation = async (
   key: { agentName: unknown; podId: unknown; instanceId: unknown },
@@ -302,11 +306,15 @@ export const takeBackInstallation = async (
   }
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { configRunsInProcess } = require('./hostedEngine');
-  const inService = (status: unknown, config: unknown) => status === 'active' && configRunsInProcess(plainConfig(config));
+  const inService = (status: unknown, config: unknown) => status !== 'uninstalled' && configRunsInProcess(plainConfig(config));
   const before = plainConfig(previous.config);
   const left = plainConfig(asLeft.config);
-  // Read, decide, and write only while the row is still as read: a write
-  // between the two moves updatedAt and the undo reads again.
+  // A field holding `value` as read: a missing field and a stored null both
+  // read as absent.
+  const holds = (value: unknown) => (value === undefined || value === null ? { $in: [null] } : { $eq: value });
+  // Read, decide, and write only the fields that change, each while it still
+  // holds what was read. A write that lands in between fails the condition
+  // and the undo reads again.
   for (let attempt = 0; attempt < 3; attempt += 1) {
     // eslint-disable-next-line no-await-in-loop
     const current = await AgentInstallation.findOne(row).lean();
@@ -329,11 +337,27 @@ export const takeBackInstallation = async (
       });
       next.status = previous.status;
     }
-    next.config = Object.keys(config).length || previous.config !== undefined ? config : undefined;
+    const $set: Record<string, unknown> = {};
+    const $unset: Record<string, 1> = {};
+    const asRead: Record<string, unknown> = {};
+    const change = (path: string, value: unknown, read: unknown) => {
+      if (sameValue(value, read)) return;
+      if (value === undefined) $unset[path] = 1;
+      else $set[path] = value;
+      asRead[path] = holds(read);
+    };
+    RESTORED_FIELDS.filter((field) => field !== 'config').forEach((field) => change(field, next[field], current[field]));
+    if (!Object.keys(config).length && previous.config === undefined) {
+      change('config', undefined, current.config);
+    } else {
+      new Set([...Object.keys(now), ...Object.keys(config)]).forEach((name) => change(`config.${name}`, config[name], now[name]));
+    }
+    if (!Object.keys(asRead).length) return;
     // eslint-disable-next-line no-await-in-loop
     const written = await AgentInstallation.updateOne(
-      { ...row, updatedAt: current.updatedAt ?? { $in: [null] } },
-      writeBack(next),
+      // Both: the fences the caller set, and every changed field as read.
+      { $and: [row, asRead] },
+      { ...(Object.keys($set).length ? { $set } : {}), ...(Object.keys($unset).length ? { $unset } : {}) },
     );
     if (written.matchedCount) return;
   }
@@ -343,7 +367,7 @@ export const takeBackInstallation = async (
   if (inService(previous.status, before)) return;
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { IN_PROCESS_RUNTIME_FILTER } = require('./hostedEngine');
-  await AgentInstallation.updateOne({ ...row, status: 'active', $and: [IN_PROCESS_RUNTIME_FILTER] }, writeBack({
+  await AgentInstallation.updateOne({ ...row, status: { $ne: 'uninstalled' }, $and: [IN_PROCESS_RUNTIME_FILTER] }, writeBack({
     status: previous.status,
     ...Object.fromEntries(IN_PROCESS_CONFIG_KEYS.map((name) => [`config.${name}`, before[name]])),
   }));
