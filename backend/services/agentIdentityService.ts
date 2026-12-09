@@ -151,6 +151,21 @@ class AgentDisplayNameTakenError extends Error {
   }
 }
 
+/** F659: the agent changed hands (or a handover began) between a rename's read and its write. */
+class AgentIdentityChangedError extends Error {
+  readonly code = 'agent_identity_changed';
+
+  readonly status = 409;
+
+  constructor() {
+    super('The agent changed hands while it was being renamed');
+    this.name = 'AgentIdentityChangedError';
+  }
+}
+
+/** F659: who owns an agent identity, and its ownership fence, as one read saw them. */
+type IdentityOwnership = { ownerUserId: unknown; ownershipFence: number | null };
+
 /**
  * A row an agent install may adopt: one that already carries agent markers.
  * `isBot` alone is not the test — the branch this guards exists precisely for
@@ -524,8 +539,37 @@ async function resolveCollisionFreeDisplayName(
 }
 
 class AgentIdentityService {
-  /** Explicitly rename the portable principal; routine installation refreshes preserve it. */
-  static async renameAgentDisplayName(agentType: string, instanceId: string, desiredName: string): Promise<{
+  /**
+   * F659: the agent's owner and ownership fence as they stand now, null when
+   * no identity exists. A caller that authorizes a rename reads this first and
+   * hands it to renameAgentDisplayName, so the rename lands only on the
+   * ownership that was checked.
+   */
+  static async readIdentityOwnership(agentType: string, instanceId: string): Promise<IdentityOwnership | null> {
+    const resolvedType = AgentIdentityService.resolveAgentType(agentType);
+    const user = await User.findOne({
+      username: buildAgentUsername(resolvedType, instanceId),
+      isBot: true,
+      'botMetadata.agentName': resolvedType,
+      'botMetadata.instanceId': instanceId,
+    }).select('+ownershipFence').lean() as { botMetadata?: { ownerUserId?: unknown }; ownershipFence?: number } | null;
+    if (!user) return null;
+    return { ownerUserId: user.botMetadata?.ownerUserId ?? null, ownershipFence: user.ownershipFence ?? null };
+  }
+
+  /**
+   * Explicitly rename the portable principal; routine installation refreshes
+   * preserve it. `asAuthorized` is the ownership the caller checked
+   * (readIdentityOwnership), null if it found no identity: the label is written
+   * only while the agent's owner and fence are still those. Without it, the
+   * ones this call reads.
+   */
+  static async renameAgentDisplayName(
+    agentType: string,
+    instanceId: string,
+    desiredName: string,
+    asAuthorized?: IdentityOwnership | null,
+  ): Promise<{
     displayName: string; mirrorSynced: boolean;
   } | null> {
     const resolvedType = AgentIdentityService.resolveAgentType(agentType);
@@ -535,8 +579,14 @@ class AgentIdentityService {
       isBot: true,
       'botMetadata.agentName': resolvedType,
       'botMetadata.instanceId': instanceId,
-    });
+    }).select('+ownershipFence');
     if (!user) return null;
+    // One made since the caller found none is another write's.
+    if (asAuthorized === null) throw new AgentIdentityChangedError();
+    const expected: IdentityOwnership = asAuthorized ?? {
+      ownerUserId: user.botMetadata?.ownerUserId ?? null,
+      ownershipFence: (user as { ownershipFence?: number }).ownershipFence ?? null,
+    };
     // Explicit renames must not inherit the install-time resolver's
     // already-suffixed fast path. That path preserves generated labels during
     // reprovision, but here the caller can type a peer's exact label.
@@ -550,14 +600,54 @@ class AgentIdentityService {
       throw new AgentDisplayNameTakenError();
     }
     const displayName = await resolveCollisionFreeDisplayName(desiredName, instanceId, resolvedType, user._id);
-    user.botMetadata = { ...user.botMetadata, displayName };
-    await user.save();
+    // F659: only the label is written, and only while the agent's owner and
+    // ownership fence are still the ones checked. Saving the botMetadata
+    // object read above would write all of it back, so a handover that
+    // finished during the collision lookup would get the last owner and their
+    // computer's binding back. And the ones the caller checked, not the ones
+    // read here: a handover that finished between the caller's check and this
+    // read would otherwise pass the last owner's rename.
+    const written = await User.updateOne(
+      {
+        _id: user._id,
+        'botMetadata.ownerUserId': expected.ownerUserId ?? { $in: [null] },
+        ownershipFence: expected.ownershipFence ?? { $in: [null] },
+      },
+      { $set: { 'botMetadata.displayName': displayName } },
+    );
+    if (!written.matchedCount) throw new AgentIdentityChangedError();
+    // The mirror reads the row in memory; it is never saved.
+    if (user.botMetadata) user.botMetadata.displayName = displayName;
     const mirrorSynced = await AgentIdentityService.syncUserToPostgreSQL(user);
     return { displayName, mirrorSynced };
   }
 
-  /** Set the one-sentence description a card shows; empty clears it. Null when no identity exists. */
-  static async setAgentDescription(agentType: string, instanceId: string, description: string): Promise<string | null> {
+  /**
+   * The agent's owner and ownership fence as setAgentDescription finds the
+   * agent (by its stored name and instance), null when there is none.
+   */
+  static async readDescriptionOwnership(agentType: string, instanceId: string): Promise<IdentityOwnership | null> {
+    const resolvedType = AgentIdentityService.resolveAgentType(agentType);
+    const user = await User.findOne({
+      isBot: true,
+      'botMetadata.agentName': resolvedType,
+      'botMetadata.instanceId': instanceId,
+    }).select('+ownershipFence').lean() as { botMetadata?: { ownerUserId?: unknown }; ownershipFence?: number } | null;
+    if (!user) return null;
+    return { ownerUserId: user.botMetadata?.ownerUserId ?? null, ownershipFence: user.ownershipFence ?? null };
+  }
+
+  /**
+   * Set the one-sentence description a card shows; empty clears it. Null when
+   * no identity exists. `asAuthorized` is the ownership the caller checked
+   * (readDescriptionOwnership), null if it found no identity: the sentence is
+   * written only while the agent's owner and fence are still those, so a
+   * handover that finished since keeps its new owner's sentence. Without it,
+   * no check.
+   */
+  static async setAgentDescription(
+    agentType: string, instanceId: string, description: string, asAuthorized?: IdentityOwnership | null,
+  ): Promise<string | null> {
     const resolvedType = AgentIdentityService.resolveAgentType(agentType);
     const user = await User.findOne({
       isBot: true,
@@ -565,8 +655,16 @@ class AgentIdentityService {
       'botMetadata.instanceId': instanceId,
     });
     if (!user) return null;
-    user.botMetadata = { ...user.botMetadata, description };
-    await user.save();
+    // One made since the caller found none is another write's.
+    if (asAuthorized === null) throw new AgentIdentityChangedError();
+    const fence = asAuthorized === undefined ? {} : {
+      'botMetadata.ownerUserId': asAuthorized.ownerUserId ?? { $in: [null] },
+      ownershipFence: asAuthorized.ownershipFence ?? { $in: [null] },
+    };
+    // Only the description: writing back the botMetadata object read above
+    // would also put back an owner or binding a handover changed since.
+    const written = await User.updateOne({ _id: user._id, ...fence }, { $set: { 'botMetadata.description': description } });
+    if (asAuthorized !== undefined && !written.matchedCount) throw new AgentIdentityChangedError();
     return description;
   }
 

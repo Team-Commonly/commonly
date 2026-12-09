@@ -575,6 +575,138 @@ describe('V2ActivityPage', () => {
     expect(mockPost).not.toHaveBeenCalledWith(expect.stringContaining('/api/activity/appr-1'), expect.anything(), expect.anything());
   });
 
+  // F659: a handover offered to this person rides the approval row, with its
+  // own words, and acts on the handover itself.
+  describe('a handover offered to you (F659)', () => {
+    const handoverQueue = {
+      items: [{
+        id: 'xfer-1', kind: 'approval', sourceType: 'ownership_transfer', title: 'Ana wants to hand you Scout',
+        detail: 'Accepting makes you its owner.',
+        i18n: { title: { key: 'ownershipOfferAgent', params: { name: 'Ana', agent: 'Scout' } }, detail: { key: 'ownershipOfferAgentDetail' } },
+        podId: 'pod-1', podName: 'Launch pod', createdAt: '2026-09-10T11:00:00.000Z',
+      }],
+      count: 1,
+      composePodId: 'pod-1',
+    };
+    // Serves the offer on the first queue reads, then (once answered) none.
+    let answered = false;
+    const serve = (queue: typeof handoverQueue = handoverQueue) => {
+      answered = false;
+      mockGet.mockImplementation((url: string) => {
+        if (url === '/api/activity/decision-queue') {
+          return Promise.resolve({ data: answered ? { items: [], count: 0, composePodId: 'pod-1' } : queue });
+        }
+        return Promise.resolve({ data: { ...recap, needsYou: [] } });
+      });
+    };
+    const answer = (data: unknown) => mockPost.mockImplementation(() => {
+      answered = true;
+      return Promise.resolve({ data });
+    });
+    const keys = () => [screen.getByRole('button', { name: 'Accept' }), screen.getByRole('button', { name: 'Decline' })];
+
+    test('Accept takes it, through the handover and not the Activity verbs, and the card goes', async () => {
+      serve();
+      answer({ transfer: { status: 'accepted' } });
+      renderPage();
+      expect(await screen.findByText('Ana wants to hand you Scout')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+      await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/api/ownership-transfers/xfer-1/accept', {}, expect.anything()));
+      expect(mockPost).not.toHaveBeenCalledWith(expect.stringContaining('/api/activity/xfer-1'), expect.anything(), expect.anything());
+      // The queue is read again, and the answered offer is gone from it.
+      await waitFor(() => expect(screen.queryByText('Ana wants to hand you Scout')).toBeNull());
+    });
+
+    test('Decline turns it down, and the card goes', async () => {
+      serve();
+      answer({ ended: 'declined' });
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Decline' }));
+      await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/api/ownership-transfers/xfer-1/decline', {}, expect.anything()));
+      await waitFor(() => expect(screen.queryByText('Ana wants to hand you Scout')).toBeNull());
+    });
+
+    test('a handover still being finished says to try again, and both keys stay on', async () => {
+      serve();
+      mockPost.mockRejectedValueOnce({ response: { status: 409, data: { error: 'accept_in_progress' } } });
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Accept' }));
+      expect(await screen.findByText('This handover is still being finished. Try again in a minute.')).toBeInTheDocument();
+      await waitFor(() => keys().forEach((key) => expect(key).toBeEnabled()));
+      // A failure with no answer can be tried again too.
+      mockPost.mockRejectedValueOnce(new Error('Network Error'));
+      fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+      await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(2));
+      await waitFor(() => keys().forEach((key) => expect(key).toBeEnabled()));
+    });
+
+    test.each([
+      ['the route\'s server_error', { status: 500, data: { error: 'server_error', message: 'Server error' } }],
+      ['any other 5xx', { status: 503, data: { error: 'unavailable' } }],
+    ])('an accept that stopped partway (%s) says it failed, and both keys stay on to try again', async (_how, response) => {
+      serve();
+      mockPost.mockRejectedValueOnce({ response });
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Accept' }));
+      await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(1));
+      await waitFor(() => keys().forEach((key) => expect(key).toBeEnabled()));
+      expect(screen.queryByText('This offer has ended.')).toBeNull();
+      // The next Accept carries it on.
+      answer({ transfer: { status: 'accepted' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+      await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(screen.queryByText('Ana wants to hand you Scout')).toBeNull());
+    });
+
+    test.each([
+      ['recipient_not_in_every_pod', 'This handover ended because you\'re not in every pod the agent is in. Its DMs don\'t count. Ask the owner to send it again once you are.'],
+      ['transfer_closed', 'This offer has ended.'],
+      ['recipient_not_eligible', 'This offer has ended.'],
+    ])('a refusal that ended the offer (%s) keeps its line and turns both keys off', async (refusal, line) => {
+      serve();
+      mockPost.mockRejectedValueOnce({ response: { status: 409, data: { error: refusal } } });
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Accept' }));
+      expect(await screen.findByText(line)).toBeInTheDocument();
+      await waitFor(() => keys().forEach((key) => expect(key).toBeDisabled()));
+      expect(screen.getByText('Ana wants to hand you Scout')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Decline' }));
+      expect(mockPost).toHaveBeenCalledTimes(1);
+    });
+
+    test('an offer whose pod you can no longer open has no Open key, and Accept still works', async () => {
+      serve({ ...handoverQueue, items: [{ ...handoverQueue.items[0], podUnavailable: true }] });
+      answer({ transfer: { status: 'accepted' } });
+      renderPage();
+      expect(await screen.findByText('Ana wants to hand you Scout')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Open pod' })).toBeNull();
+      keys().forEach((key) => expect(key).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+      await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/api/ownership-transfers/xfer-1/accept', {}, expect.anything()));
+    });
+
+    test('an offer whose pod you can open keeps its Open key', async () => {
+      serve();
+      renderPage();
+      expect(await screen.findByText('Ana wants to hand you Scout')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Open pod' })).toBeInTheDocument();
+    });
+
+    test('in Chinese the row and its keys read in Chinese', async () => {
+      await act(async () => { await i18n.changeLanguage('zh-CN'); });
+      try {
+        serve();
+        renderPage();
+        expect(await screen.findByText('Ana 想把 Scout 转交给你')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '接受' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '拒绝' })).toBeInTheDocument();
+      } finally {
+        await act(async () => { await i18n.changeLanguage('en'); });
+      }
+    });
+  });
+
   describe('a parked tool call is reviewed on its card (F215)', () => {
     const toolQueue = (extra: Record<string, unknown>) => ({
       items: [{

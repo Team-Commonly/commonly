@@ -101,6 +101,18 @@ export interface IPod extends Document {
   // F307: set when the agent-room's one human member closes it. The room
   // leaves their lists until either side writes again. Deletes nothing.
   closedAt?: Date | null;
+  // F659: the generation of the last handover run that took this pod. Raised
+  // only; a handover moves the creator only while it is that run's own.
+  ownershipFence?: number;
+  // F659: set by a pod delete before its cascade starts, while the creator it
+  // checked still holds the pod, and renewed while it runs. A handover refuses
+  // while any is set.
+  deletingAt?: Date;
+  // F659: which delete holds that stamp. A delete matches its own claim by
+  // this, never by the stamp's time, which two deletes can share.
+  deleteClaimId?: string;
+  displacedDeleteClaims?: Array<{ claimId: string | null; at: Date }>;
+  releasedDeleteClaimIds?: string[];
   messages: Types.ObjectId[];
   announcements: Types.ObjectId[];
   externalLinks: Types.ObjectId[];
@@ -196,6 +208,20 @@ const PodSchema = new Schema<IPod>(
     members: [{ type: Schema.Types.ObjectId, ref: 'User' }],
     agentDmPairKey: { type: String, trim: true },
     closedAt: { type: Date, default: undefined },
+    ownershipFence: { type: Number, select: false, default: undefined },
+    deletingAt: { type: Date, select: false, default: undefined },
+    deleteClaimId: { type: String, select: false, default: undefined },
+    // F659: the claims later deletes took the pod over from, oldest first.
+    // Whichever delete holds the pod when it lets go puts back the newest one
+    // whose delete hasn't let go, since that delete may still be writing.
+    displacedDeleteClaims: {
+      type: [{ _id: false, claimId: { type: String, default: null }, at: Date }],
+      select: false,
+      default: undefined,
+    },
+    // F659: the displaced claims whose deletes have let go, so no release
+    // puts their stamp back.
+    releasedDeleteClaimIds: { type: [String], select: false, default: undefined },
     messages: [{ type: Schema.Types.ObjectId, ref: 'Message' }],
     announcements: [{ type: Schema.Types.ObjectId, ref: 'Announcement' }],
     externalLinks: [{ type: Schema.Types.ObjectId, ref: 'ExternalLink' }],

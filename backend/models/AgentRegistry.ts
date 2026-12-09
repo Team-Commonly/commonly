@@ -225,6 +225,12 @@ export interface IAgentInstallationRegistry extends Document {
   retiredWithAgentAt?: Date;
   lastFoundWorkAt?: Date | null;
   installedBy: Types.ObjectId;
+  /**
+   * F659: the generation of the last handover run that rewrote installedBy.
+   * A rewrite matches only while no later run has stamped the row, so a run
+   * that stalled can't hand a row back after a later handover moved it.
+   */
+  ownershipFence?: number;
   skillLoad?: { at: Date; mounted: string[]; conflicted: string[]; status?: 'available' | 'unavailable' };
   /** The last push-webhook delivery outcome, for the URL hashed in urlHash; see agentStateService. */
   webhookDelivery?: {
@@ -263,6 +269,8 @@ export interface IAgentInstallationRegistry extends Document {
   workSharingRevision?: number;
   /** ADR-038: moves on every uninstall and every return from uninstalled; see workSharing. */
   installGeneration?: number;
+  /** F659: the request that last set this row active; see the schema field. */
+  resumeOp?: string;
   createdAt: Date;
   updatedAt: Date;
   recordUsage(tokens?: number): Promise<IAgentInstallationRegistry>;
@@ -300,6 +308,7 @@ const AgentInstallationSchema = new Schema<IAgentInstallationRegistry>(
     // CAS throttle for the kernel's unclaimed-work nudge, per seat and pod.
     lastFoundWorkAt: { type: Date, default: null },
     installedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    ownershipFence: { type: Number },
     skillLoad: {
       type: new Schema({ at: Date, mounted: [String], conflicted: [String], status: { type: String, enum: ['available', 'unavailable'] } }, { _id: false }),
       default: undefined,
@@ -368,6 +377,11 @@ const AgentInstallationSchema = new Schema<IAgentInstallationRegistry>(
     // install can't land on the next one, even though a reinstall keeps the
     // row's _id and puts back status 'active'.
     installGeneration: { type: Number, default: 0 },
+    // F659: the request that last set this row active, by an id written in
+    // the same update as the status. A resume that fails puts back only rows
+    // still carrying its own id, so it never undoes another request's resume,
+    // and a write whose answer was lost still carries it.
+    resumeOp: { type: String },
   },
   { timestamps: true },
 );
@@ -505,7 +519,9 @@ const reviveDmRows = async (
   try {
     await model.updateMany(
       { ...installationIdentityFilter(agentName.toLowerCase(), instanceId), retiredWithAgentAt: { $exists: true } },
-      { $set: { status: 'active' }, $unset: { retiredWithAgentAt: 1 } },
+      // A resume's stamp goes in the same write: a failed resume's put-back
+      // matches its own id, and must not pause a row brought back since.
+      { $set: { status: 'active' }, $unset: { retiredWithAgentAt: 1, resumeOp: 1 } },
     ).collation({ locale: 'en', strength: 2 });
   } catch (error) {
     console.warn('[agent-dm] bringing back the DM rows of a reinstalled agent failed:', (error as Error).message);
@@ -610,6 +626,9 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
     existing.scopes = scopes;
     if (githubIssueWrite !== undefined) existing.githubIssueWrite = githubIssueWrite === true;
     existing.retiredWithAgentAt = undefined;
+    // An install that brings a row back clears a resume's stamp in the same
+    // write, so a failed resume's put-back can't pause it again.
+    existing.resumeOp = undefined;
     let saved;
     try {
       // eslint-disable-next-line no-await-in-loop
@@ -763,7 +782,9 @@ AgentInstallationSchema.statics.upsert = async function (agentName: string, podI
       },
       // A row back from uninstalled starts with work sharing off and a new
       // generation (ADR-038 §4).
-      $unset: { retiredWithAgentAt: 1, ...(returning ? { workSharing: 1 } : {}) },
+      // resumeOp too: a failed resume's put-back must not pause a row an
+      // install brought back since.
+      $unset: { retiredWithAgentAt: 1, resumeOp: 1, ...(returning ? { workSharing: 1 } : {}) },
       ...(returning ? { $inc: { installGeneration: 1 } } : {}),
     };
     // eslint-disable-next-line no-await-in-loop

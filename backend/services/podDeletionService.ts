@@ -18,6 +18,7 @@ const AgentRun = require('../models/AgentRun');
 const ApprovalAction = require('../models/ApprovalAction');
 const PodMemberFirstMessage = require('../models/PodMemberFirstMessage');
 const OnboardingSilenceEpisode = require('../models/OnboardingSilenceEpisode');
+import { randomUUID } from 'crypto';
 import mongoose from 'mongoose';
 import { getObjectStore } from './objectStore';
 const { AgentInstallation } = require('../models/AgentRegistry');
@@ -36,6 +37,208 @@ if (process.env.PG_HOST) {
   PGPod = require('../models/pg/Pod');
   // eslint-disable-next-line global-require
   PGMessage = require('../models/pg/Message');
+}
+
+/**
+ * F659: how long a pod's delete claim (`Pod.deletingAt`) holds without being
+ * renewed. A delete renews its claim while its cascade runs
+ * (claimPodForDelete), so a claim older than this is from a delete that
+ * stopped or stalled, and another delete may take it over. A handover's
+ * accept refuses while any stamp is on the pod, in force or not: a stamp
+ * goes only with the pod, or when the delete that wrote it lets go after its
+ * cascade has stopped.
+ */
+export const POD_DELETE_CLAIM_MS = 10 * 60 * 1000;
+/** The claim's hold, and how often a running delete renews it. Tunable for tests only. */
+export const deleteClaimTiming = { holdMs: POD_DELETE_CLAIM_MS, renewMs: POD_DELETE_CLAIM_MS / 8 };
+
+/** A filter for a delete claim still in force. */
+export const liveDeleteClaim = () => ({ $gt: new Date(Date.now() - deleteClaimTiming.holdMs) });
+
+/**
+ * A filter for a claim with at least half its hold left. A running delete
+ * checks its own claim with this, so the writes after a check run while an
+ * accept still can't land, unless they outlast that half with every renewal
+ * failing. While renewals succeed, a claim is never older than an eighth of
+ * its hold plus one renewal's time, so a few can fail in a row first.
+ */
+const claimWithHeadroom = () => ({ $gt: new Date(Date.now() - deleteClaimTiming.holdMs / 2) });
+
+export interface PodDeleteClaim {
+  /**
+   * Stops renewing, then lets go of the claim, only while it's still this
+   * delete's. The newest stamp a takeover displaced whose delete hasn't let
+   * go goes back on, since that delete may still be writing.
+   */
+  release: () => Promise<void>;
+  /** Stops renewing: the pod is gone. */
+  end: () => Promise<void>;
+  /**
+   * Runs `write` with a filter for the pod while this delete's claim is still
+   * its own, with at least half its hold left. A claim that is running out
+   * (renewals that kept failing) or was taken over no longer matches, and the
+   * cascade stops (deletePodCascade's `stillHeld`).
+   */
+  whileHeld: <T>(write: (held: Record<string, unknown>) => Promise<T>) => Promise<T>;
+}
+
+/**
+ * Claims the pod for a delete, while it still matches `match`, unless another
+ * delete's claim is in force. Returns null when it didn't match or another
+ * delete holds it. The claim is renewed every `deleteClaimTiming.renewMs`
+ * until release or end, so it holds as long as this delete can still write;
+ * if the process stops, it runs out its hold after its last renewal.
+ */
+export const claimPodForDelete = async (
+  podId: unknown, match: Record<string, unknown>,
+): Promise<PodDeleteClaim | null> => {
+  // The claim's own id. Two deletes can stamp the same millisecond, so a
+  // delete finds its claim by this, never by the stamp's time.
+  const id = randomUUID();
+  // A stamp past its hold, from a delete that stopped or stalled, joins the
+  // pod's list of displaced claims in the same write. Whichever delete holds
+  // the pod when it lets go puts back the newest of those whose delete hasn't
+  // let go (release), so only the delete that wrote a stamp clears it, and
+  // only once its own cascade has stopped, however many takeovers came after.
+  const hadStamp = { $ne: [{ $ifNull: ['$deletingAt', null] }, null] };
+  const displacedNow = {
+    $concatArrays: [
+      { $ifNull: ['$displacedDeleteClaims', []] },
+      [{ claimId: { $ifNull: ['$deleteClaimId', null] }, at: '$deletingAt' }],
+    ],
+  };
+  const before = await Pod.findOneAndUpdate(
+    { _id: podId, ...match, deletingAt: { $not: liveDeleteClaim() } },
+    [{
+      $set: {
+        displacedDeleteClaims: { $cond: [hadStamp, displacedNow, '$displacedDeleteClaims'] },
+        deletingAt: new Date(),
+        deleteClaimId: id,
+      },
+    }],
+    { new: false, projection: { _id: 1 } },
+  ).lean() as { _id: unknown } | null;
+  if (!before) return null;
+  const ours = { deleteClaimId: id };
+  // One renewal at a time: a slow one isn't queued behind by more.
+  let renewing: Promise<void> | null = null;
+  const timer = setInterval(() => {
+    if (renewing) return;
+    renewing = (async () => {
+      // Only a claim still in force: one that ran out stays out, so the
+      // cascade's next check stops it rather than a late renewal reviving it.
+      await Pod.updateOne(
+        { _id: podId, ...ours, deletingAt: liveDeleteClaim() },
+        { $set: { deletingAt: new Date() } },
+      );
+    })()
+      .catch((error: Error) => console.warn('[pod-delete] claim not renewed:', error?.message))
+      .finally(() => { renewing = null; });
+  }, deleteClaimTiming.renewMs);
+  timer.unref?.();
+  const end = async () => {
+    clearInterval(timer);
+    await renewing;
+  };
+  return {
+    end,
+    release: async () => {
+      await end();
+      // One write, whichever claim the pod holds when it lands:
+      // - this delete's: it goes, and the newest displaced claim whose delete
+      //   hasn't let go goes back on, stamp and id, with the older ones still
+      //   waiting listed under it. With none left, the pod is unclaimed and
+      //   both lists go;
+      // - another's (a takeover displaced this one): this delete records that
+      //   it has let go, so no release puts its stamp back.
+      // A claim with no id (written before claims had one) never lets go
+      // itself, so it always goes back on, as its stamp did before.
+      const released = { $ifNull: ['$releasedDeleteClaimIds', []] };
+      const displaced = { $ifNull: ['$displacedDeleteClaims', []] };
+      const isOurs = { $eq: ['$deleteClaimId', id] };
+      const stillWriting = {
+        $filter: {
+          input: displaced,
+          as: 'claim',
+          cond: { $or: [{ $eq: ['$$claim.claimId', null] }, { $not: [{ $in: ['$$claim.claimId', released] }] }] },
+        },
+      };
+      const listedAsDisplaced = { $in: [id, { $map: { input: displaced, as: 'claim', in: '$$claim.claimId' } }] };
+      const releasedNow = { $setUnion: [released, [id]] };
+      await Pod.updateOne({ _id: podId }, [{
+        $set: {
+          deletingAt: {
+            $cond: [isOurs, {
+              $let: {
+                vars: { waiting: stillWriting },
+                in: { $cond: [{ $gt: [{ $size: '$$waiting' }, 0] }, { $arrayElemAt: ['$$waiting.at', -1] }, '$$REMOVE'] },
+              },
+            }, '$deletingAt'],
+          },
+          deleteClaimId: {
+            $cond: [isOurs, {
+              $let: {
+                vars: { waiting: stillWriting },
+                in: {
+                  $cond: [
+                    { $gt: [{ $size: '$$waiting' }, 0] },
+                    { $ifNull: [{ $arrayElemAt: ['$$waiting.claimId', -1] }, '$$REMOVE'] },
+                    '$$REMOVE',
+                  ],
+                },
+              },
+            }, '$deleteClaimId'],
+          },
+          displacedDeleteClaims: {
+            $cond: [isOurs, {
+              $let: {
+                vars: { waiting: stillWriting },
+                in: {
+                  $cond: [
+                    { $gt: [{ $size: '$$waiting' }, 1] },
+                    { $slice: ['$$waiting', { $subtract: [{ $size: '$$waiting' }, 1] }] },
+                    '$$REMOVE',
+                  ],
+                },
+              },
+            }, '$displacedDeleteClaims'],
+          },
+          // The ids recorded are only ever read against the list above: a
+          // claim put back or dropped from it takes its record with it.
+          releasedDeleteClaimIds: {
+            $cond: [
+              isOurs,
+              '$$REMOVE',
+              { $cond: [listedAsDisplaced, releasedNow, '$releasedDeleteClaimIds'] },
+            ],
+          },
+        },
+      }]);
+    },
+    whileHeld: (write) => write({ ...ours, deletingAt: claimWithHeadroom() }),
+  };
+};
+
+/**
+ * The cascade's claim on the pod ran out or was taken over while it ran
+ * (`stillHeld` no longer matched), so it stopped before its next write: once
+ * the claim is gone, a handover's accept can move the pod.
+ */
+export class DeleteClaimLost extends Error {
+  constructor() {
+    super('The delete lost its claim on the pod');
+    this.name = 'DeleteClaimLost';
+  }
+}
+
+/** The cascade's last step found the pod changed hands (onlyWhile no longer matched). */
+export class PodChangedDuringDelete extends Error {
+  code = 'pod_changed';
+
+  constructor() {
+    super('The pod changed hands while it was being deleted');
+    this.name = 'PodChangedDuringDelete';
+  }
 }
 
 /**
@@ -312,7 +515,12 @@ const CASCADE_PARTS: Part[] = [
   // in, and its email goes out only when it is first written, so deleting it
   // would send that day's cap email again.
   keyedToPod('DecisionRequest', DecisionRequest),
-  keyedToPod('AttentionItem', AttentionItem, (podId) => ({ podId, 'source.type': { $ne: 'spend_cap' } })),
+  // A handover card is addressed to its recipient, not to the pod it was
+  // shown in, and an agent's offer doesn't need that pod: it stays. The pod's
+  // own offer ends below, with its card.
+  keyedToPod('AttentionItem', AttentionItem, (podId) => ({
+    podId, 'source.type': { $nin: ['spend_cap', 'ownership_transfer'] },
+  })),
   // With a copy, Postgres's hand-backs go in drainPostgres's transaction.
   {
     part: 'hand_backs',
@@ -385,6 +593,76 @@ const runParts = async (parts: Part[], podId: string, copy?: PodRowCopy): Promis
 };
 
 /**
+ * F659: the pod's Postgres row goes in a transaction that commits only once
+ * Mongo no longer has the pod: its delete (`mongoDelete`, guarded by the
+ * caller) removed it, or the caller removed it before the cascade (the
+ * solo-pod close). It rolls back only when the pod is still there, so a
+ * delete whose guard refuses at the end (the pod changed hands, or its claim
+ * ran out while the Postgres delete waited) leaves the mirror row and its
+ * members as they were. If only
+ * the commit fails, Mongo's pod is gone and the row is deleted on its own.
+ * A Mongo delete that errors may still have landed (its acknowledgment lost
+ * on the way back), so Mongo is asked: a pod it no longer has loses its row
+ * the same way, and one still there, or one it can't answer for, keeps it and
+ * the error goes on. That delete on its own is best effort, except for a
+ * `strict` caller (account deletion's solo pods), which is told so its sweep
+ * keeps the pod for the next run. A pool without transactions deletes the
+ * row first, as before.
+ */
+const withMirrorRowGone = async (
+  podId: string,
+  mongoDelete: () => Promise<{ deletedCount?: number } | null | undefined>,
+  { strict = false }: { strict?: boolean } = {},
+): Promise<{ deletedCount?: number } | null | undefined> => {
+  if (!PGPod) return mongoDelete();
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { pool } = require('../config/db-pg');
+  if (typeof pool?.connect !== 'function') {
+    await PGPod.delete(podId);
+    return mongoDelete();
+  }
+  const client = await pool.connect();
+  let gone: { deletedCount?: number } | null | undefined;
+  let absent = false;
+  let mongoTried = false;
+  let failed: { error: unknown } | null = null;
+  try {
+    await client.query('BEGIN');
+    await client.query('DELETE FROM pods WHERE id = $1', [podId]);
+    mongoTried = true;
+    gone = await mongoDelete();
+    // A pod Mongo no longer has is gone either way: one this delete removed,
+    // or one its caller removed first (the solo-pod close deletes the pod,
+    // then runs this cascade). Only a pod still there keeps its mirror row.
+    absent = Boolean(gone?.deletedCount) || !(await Pod.exists({ _id: podId }));
+    await client.query(absent ? 'COMMIT' : 'ROLLBACK');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    failed = { error };
+  } finally {
+    // Back to the pool before the delete below, which takes a client of its
+    // own: with one client in the pool it would otherwise wait for this one.
+    client.release();
+  }
+  if (failed) {
+    if (!absent) {
+      if (!mongoTried) throw failed.error;
+      const stillThere = await Pod.exists({ _id: podId }).then(Boolean, () => null);
+      if (stillThere !== false) throw failed.error;
+    }
+    console.error('[pod-delete] the mirror row of pod %s stayed after its pod went; deleting it again:', podId,
+      (failed.error as Error)?.message);
+    try {
+      await PGPod.delete(podId);
+    } catch (again) {
+      console.error('[pod-delete] mirror row of pod %s not deleted:', podId, (again as Error)?.message);
+      if (strict) throw again;
+    }
+  }
+  return gone;
+};
+
+/**
  * Deletes a pod and what's keyed to it. The rows go in passes, each removing
  * whatever is there, until a pass finds nothing: a write admitted before the
  * delete that lands during it is removed by the next pass, not left behind.
@@ -397,6 +675,8 @@ const runParts = async (parts: Part[], podId: string, copy?: PodRowCopy): Promis
  * PodRowCopy) and implies requireAll: a part whose copy failed keeps its rows,
  * and so does the pod. `withLeftovers` adds LEFTOVER_PARTS; without it, the
  * pod's waiting agent events are expired in each pass instead (F741).
+ * `onlyWhile` (F659) is a filter the pod must still match for its record to
+ * go: if it doesn't, the record stays and PodChangedDuringDelete is thrown.
  *
  * Not rows, so not copied: uploaded files' and QR images' bytes, and the
  * changes the delete makes outside the pod's rows (installs marked
@@ -405,11 +685,28 @@ const runParts = async (parts: Part[], podId: string, copy?: PodRowCopy): Promis
  */
 export const deletePodCascade = async (
   podId: string,
-  { requireAll = false, copy, withLeftovers = false }: {
-    requireAll?: boolean; copy?: PodRowCopy; withLeftovers?: boolean;
+  {
+    requireAll = false, copy, withLeftovers = false, onlyWhile, stillHeld,
+  }: {
+    requireAll?: boolean; copy?: PodRowCopy; withLeftovers?: boolean; onlyWhile?: Record<string, unknown>;
+    stillHeld?: PodDeleteClaim['whileHeld'];
   } = {},
 ): Promise<void> => {
   const strict = requireAll || Boolean(copy);
+  // F659: before its first write, before each pass and on its last write,
+  // the pod must still be the one this delete checked (onlyWhile) and its
+  // claim still this delete's with half its hold left (stillHeld): a claim
+  // whose renewals kept failing runs out, and then a handover's accept can
+  // move the pod. Says which went. What went before a stop stays gone.
+  const guarded = <T>(write: (held: Record<string, unknown>) => Promise<T>): Promise<T> => (
+    stillHeld ? stillHeld(write) : write({}));
+  const holdOrStop = async (): Promise<void> => {
+    if (!onlyWhile && !stillHeld) return;
+    if (await guarded(async (held) => Pod.exists({ _id: podId, ...(onlyWhile || {}), ...held }))) return;
+    if (onlyWhile && !(await Pod.exists({ _id: podId, ...onlyWhile }))) throw new PodChangedDuringDelete();
+    throw new DeleteClaimLost();
+  };
+  await holdOrStop();
   // An agent whose last install was in this pod loses its runtime token, as
   // on uninstall. Uninstall the rows and revoke before deleting anything:
   // if a revoke throws, the rows are still here and a retried delete finds
@@ -439,6 +736,8 @@ export const deletePodCascade = async (
   const parts = [...CASCADE_PARTS, ...(withLeftovers ? LEFTOVER_PARTS : [EXPIRE_WAITING_EVENTS])];
   const failed = new Set<string>();
   for (let pass = 1; ; pass += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await holdOrStop();
     // Messages first and on their own, as always: a failure here stops the delete.
     let removed = await removeRows('Message', Message, { podId }, copy);
     if (copy) {
@@ -471,11 +770,32 @@ export const deletePodCascade = async (
     await removeRows('Pod', Pod, { _id: podId }, copy);
     return;
   }
-  if (PGPod) {
-    await PGPod.delete(podId);
+  // F659: a pod that changed hands while this ran keeps its record, so the
+  // person it went to keeps the pod (its emptied rows are not brought back).
+  // So does one whose claim ran out: an accept may be moving it.
+  await holdOrStop();
+  const gone = await withMirrorRowGone(podId, () => guarded(
+    async (held) => Pod.deleteOne({ _id: podId, ...(onlyWhile || {}), ...held }),
+  ), { strict });
+  if ((onlyWhile || stillHeld) && !gone?.deletedCount && await Pod.exists({ _id: podId })) {
+    // The pod stayed: say which check it failed, and stop either way.
+    await holdOrStop();
+    throw new DeleteClaimLost();
   }
-  await Pod.deleteOne({ _id: podId });
+  // F659: a pending offer of this pod ends with it. Best effort: one that
+  // stays is refused at Accept (the pod is gone) and ends at its date.
+  try {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    await require('./ownershipTransferService').endOfferForDeletedPod(podId);
+  } catch (error) {
+    console.error('[pod-delete] ending the pod handover offer failed for pod=%s:', podId, (error as Error)?.message);
+  }
 };
 
 // CJS compat, same shape as sibling services.
-module.exports = { deletePodCascade, forCopy };
+module.exports = {
+  deletePodCascade, forCopy, claimPodForDelete, liveDeleteClaim, PodChangedDuringDelete, DeleteClaimLost,
+  POD_DELETE_CLAIM_MS, deleteClaimTiming,
+  // Its own unit test drives a failed commit through it.
+  withMirrorRowGone,
+};

@@ -28,7 +28,7 @@ const { isListedPodMember } = require('../utils/isPodMember');
 const { isApprovalCard, excludedOwners, cardOwners } = require('./decisionOwnerRule');
 
 type SourceType = 'message' | 'approval' | 'approval_action' | 'decision_request' | 'task' | 'initiative'
-  | 'hosted_mcp' | 'stalled_connect' | 'hand_back' | 'spend_cap' | 'agent_down';
+  | 'hosted_mcp' | 'stalled_connect' | 'hand_back' | 'spend_cap' | 'agent_down' | 'ownership_transfer';
 type Kind = 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
 type MentionOptions = {
   isAlreadyAcknowledged?: (recipientUserId: unknown, legacyMentionId: string) => boolean;
@@ -1362,6 +1362,68 @@ export const sweepDoneTaskHandoffs = async ({ apply = false }: { apply?: boolean
  */
 // `strict` rethrows a storage error, for a caller that must not record the
 // source closed while its row stays open (the stalled-connect pass).
+/**
+ * F659: a handover waits on its recipient. One row per transfer, in the pod
+ * the transfer names (an agent's, one the recipient is a member of). Accept and
+ * Decline act on the transfer by its id, the row's `id`. No email: the row is
+ * the notice. Throws, so the caller can say the offer wasn't recorded.
+ */
+export const recordOwnershipOffer = async (offer: {
+  recipientUserId: unknown; podId: unknown; transferId: unknown;
+  title: string; detail: string; i18n: AttentionText; actorName?: string; actorUserId?: unknown;
+}): Promise<void> => {
+  const pod = await Pod.findById(offer.podId).select('name').lean();
+  const at = new Date();
+  await AttentionItem.updateOne(
+    { recipientUserId: offer.recipientUserId, 'source.type': 'ownership_transfer', 'source.id': String(offer.transferId) },
+    {
+      $setOnInsert: {
+        recipientUserId: offer.recipientUserId,
+        podId: offer.podId,
+        kind: 'approval',
+        source: { type: 'ownership_transfer', id: String(offer.transferId) },
+        title: compact(offer.title, 200),
+        detail: compact(offer.detail, 600),
+        i18n: offer.i18n,
+        podName: pod?.name || 'Pod',
+        ...(offer.actorName ? { actorName: offer.actorName } : {}),
+        ...(offer.actorUserId ? { actorUserId: offer.actorUserId } : {}),
+        sourceCreatedAt: at,
+        status: 'open',
+      },
+    },
+    { upsert: true },
+  );
+  // The offer can end while this row is being written (a cancel finds no row
+  // to resolve yet). Read it back: a row for an ended offer is resolved, as
+  // acted on only when the recipient answered it (accepted or declined). A
+  // pending offer whose date has passed, before this write or during it, is
+  // expired here, through the service and only while still pending: Accept
+  // can claim it between this read and now (the read came before its date),
+  // and an Accept that stopped partway keeps its card for the retry. And only
+  // once the database's clock has passed the date too (expireOfferPastDate):
+  // Accept's claim reads that clock, so this clock running ahead never ends an
+  // offer that could still be claimed. If the expiry doesn't land, the offer
+  // is read again and judged as it is now. A read that fails leaves the row
+  // showing, since the offer may still stand.
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    const repository = require('../repositories/ownershipTransferRepository');
+    let transfer = await repository.findById(String(offer.transferId));
+    if (transfer?.status === 'pending' && new Date(transfer.expiresAt).getTime() <= Date.now()) {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+      if (await require('./ownershipTransferService').expireOfferPastDate(transfer)) return;
+      transfer = await repository.findById(String(offer.transferId));
+    }
+    if (transfer && !['pending', 'accepting'].includes(transfer.status)) {
+      if (['accepted', 'declined'].includes(transfer.status)) await resolveActioned('ownership_transfer', offer.transferId);
+      else await resolve('ownership_transfer', offer.transferId);
+    }
+  } catch (error) {
+    console.warn('[attention] reading the offer back failed; the row stays:', (error as Error).message);
+  }
+};
+
 export const resolveActioned = async (
   sourceType: SourceType, sourceId: unknown, { strict = false }: { strict?: boolean } = {},
 ): Promise<void> => {
@@ -1561,7 +1623,12 @@ export const getOpenQueue = async (recipientUserId: unknown, options: OpenQueueO
   const renderKind = (row: any): Kind => (
     row.kind === 'decision' && row.source?.type === 'task' ? 'handoff' : row.kind
   );
-  const valid = visible.filter((row: any) => allowed.has(String(row.podId))).sort((a: any, b: any) => (
+  // A handover offer is addressed to its recipient, not to its pod: it stays
+  // while the offer stands, even if they've since left the pod it was shown in
+  // (Accept says so if that now refuses it).
+  const valid = visible.filter((row: any) => (
+    allowed.has(String(row.podId)) || row.source?.type === 'ownership_transfer'
+  )).sort((a: any, b: any) => (
     (priority[a.kind] ?? 9) - (priority[b.kind] ?? 9)
     || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   ));
@@ -1597,6 +1664,9 @@ export const getOpenQueue = async (recipientUserId: unknown, options: OpenQueueO
     picked.push({
       id: String(row.source.id), attentionItemId: String(row._id), kind: renderKind(row), sourceType: row.source.type, title: row.title, actorName: row.actorName || undefined, actorUserId: row.actorUserId ? String(row.actorUserId) : undefined, detail: row.detail || '',
       podId: String(row.podId), podName: (allowed.get(String(row.podId)) as any)?.name || row.podName || 'Pod',
+      // F659: a handover shown in a pod that's gone, or that they've left,
+      // still stands, but there's no pod to open.
+      ...(row.source?.type === 'ownership_transfer' && !allowed.has(String(row.podId)) ? { podUnavailable: true } : {}),
       messageId: row.messageId, threadRootId: row.threadRootId, options: row.options || [], createdAt: row.createdAt,
       ...(row.reviewOnCard ? { reviewOnCard: true } : {}),
       ...(row.i18n ? { i18n: row.i18n } : {}),
@@ -1673,6 +1743,6 @@ export const hasEverHadAttention = async (recipientUserId: unknown): Promise<boo
 // excluding true decisions and approvals.
 export const acknowledgeMention = acknowledgeAttention;
 
-export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
+export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };
+module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };

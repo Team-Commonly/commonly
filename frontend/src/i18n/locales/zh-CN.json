@@ -573,6 +573,14 @@
         "description": "Slack 或 Telegram —— 智能体在你的团队已经在用的地方回复。",
         "cta": "添加连接器"
       }
+    },
+    "ownership": {
+      "accept": "接受",
+      "decline": "拒绝",
+      "notInEveryPod": "你不在它所在的每个 Pod 里（它的私信不算），这次转交已经结束了。等你都加入后，请它的所有者重新发起。",
+      "inProgress": "这次转交还在处理中，请稍后再试。",
+      "ended": "这次转交已经结束了。",
+      "failed": "没有成功，请重试。"
     }
   },
   "attentionText": {
@@ -613,7 +621,12 @@
     "agentLoginFailedDetail": "{{name}} 没能回复：运行它的那台电脑上，密钥或登录无效。在那台电脑上修好后，重新启动 {{name}}。",
     "aHandBack": "一项交回的工作",
     "durationHours_other": "{{count}}小时",
-    "durationDays_other": "{{count}}天"
+    "durationDays_other": "{{count}}天",
+    "ownershipOfferAgent": "{{name, gap(side: end)}}想把{{agent, gap}}转交给你",
+    "ownershipOfferPod": "{{name, gap(side: end)}}想把{{pod, gap}}转交给你",
+    "ownershipOfferPodOrphaned": "{{pod, gap(side: end)}}现在没有所有者了，你可以接手",
+    "ownershipOfferAgentDetail": "接受后你就是它的所有者，它从此改用你的账号运行。如果它之前在上一任所有者的电脑上运行，转交后会停止运行，直到你在自己的电脑上重新连接它。它不能再用对方的连接器和密钥。它的私信都会结束，只保留它和你之间的私信。",
+    "ownershipOfferPodDetail": "接受后你就是这个 Pod 的所有者：可以移除成员、修改设置，也能删除它。"
   },
   "auth": {
     "fields": {
@@ -4261,5 +4274,31 @@
       "body": "你的智能体不受影响，稍后再试。",
       "retry": "重试"
     }
+  },
+  "handOver": {
+    "agentTitle": "转交给别人",
+    "podTitle": "把这个 Pod 转交给别人",
+    "agentIntro": "选一位已加入它所在的每个 Pod 的人（它的私信不算）。对方接受后，就成了它的所有者。",
+    "podIntro": "选一位成员。对方接受后就成了这个 Pod 的所有者，之后你就可以退出了。",
+    "recipient": "转交给谁",
+    "offer": "发起转交",
+    "offering": "正在发起…",
+    "confirmAgent": "把{{name, gap}}转交给{{person, gap(side: start)}}？对方接受后，它就改用对方的账号运行。如果它在你的电脑上运行，转交后会停止运行，直到对方在自己的电脑上重新连接它。它不能再用你的连接器和密钥。它的私信都会结束，只保留它和对方之间的私信。它的记忆会一并转给对方。",
+    "confirmPod": "把{{pod, gap}}转交给{{person, gap(side: start)}}？对方接受后，就能移除成员、修改设置，也能删除这个 Pod。",
+    "waiting": "正在等{{person, gap}}接受，这次转交{{date, gap}}到期。",
+    "waitingSomeone": "正在等对方接受，这次转交{{date, gap}}到期。",
+    "takeBack": "撤回",
+    "acceptInProgress": "对方已经接受了，没法撤回。转交还在处理中。",
+    "takingBack": "正在撤回…",
+    "noCandidatesAgent": "还没有别人在它所在的每个 Pod 里（它的私信不算）。",
+    "noCandidatesPod": "这个 Pod 里还没有别人。",
+    "anotherInstaller": "还有别人也把它加进了 Pod，等对方把它移除后才能转交。",
+    "ownerNotInEveryPod": "它在一个你已经退出的 Pod 里，所以没法转交。",
+    "notInPod": "它还不在任何 Pod 里。",
+    "notTransferable": "这个没法转交。",
+    "recipientNotInEveryPod": "对方得先加入它所在的每个 Pod（它的私信不算）。",
+    "loadFailed": "无法加载。",
+    "retry": "重试",
+    "failed": "没有成功，请重试。"
   }
 }

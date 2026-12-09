@@ -27,12 +27,13 @@ jest.mock('../../../models/AgentRegistry', () => ({
   AgentRegistry: {},
   AgentInstallation: { findOne: jest.fn(), find: jest.fn() },
 }));
-jest.mock('../../../models/AgentProfile', () => ({ updateMany: jest.fn() }));
+jest.mock('../../../models/AgentProfile', () => require('../../utils/agentProfileFenceMock').agentProfileModel());
 jest.mock('../../../models/User', () => ({ findById: jest.fn() }));
 
 const Pod = require('../../../models/Pod');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
 const AgentProfile = require('../../../models/AgentProfile');
+const { setProfileDefaults } = require('../../utils/agentProfileFenceMock');
 const User = require('../../../models/User');
 const registryRoutes = require('../../../routes/registry');
 
@@ -65,7 +66,7 @@ const given = (row, role = 'user') => {
   });
   AgentInstallation.findOne.mockResolvedValue(row);
   AgentInstallation.find.mockResolvedValue([row]);
-  AgentProfile.updateMany.mockResolvedValue({ acknowledged: true });
+  setProfileDefaults(AgentProfile);
 };
 
 const patch = (config) => request(app).patch('/api/registry/pods/6a00000000000000000000a1/agents/scout').send({ config });

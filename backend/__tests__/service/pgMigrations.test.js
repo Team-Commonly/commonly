@@ -24,7 +24,8 @@ const SHIPPED = ['0001_legacy_schema.sql', '0002_record_chains.sql', '0003_self_
   '0028_waitlist_requests.sql', '0029_hand_backs.sql', '0030_message_actor.sql', '0031_daemon_setup_codes.sql',
   '0032_hand_back_overdue.sql', '0034_stalled_connect_episodes.sql',
   '0035_message_mention_targets.sql', '0036_agent_installers.sql', '0040_audit_logs.sql',
-  '0041_hand_back_work_snapshot.sql'];
+  '0041_hand_back_work_snapshot.sql',
+  '0042_ownership_transfers.sql'];
 // The three tables 0003 took over from runtime DDL, and every column each must
 // end with (0004 adds tool_calls' provider columns). Shared by the fresh and the
 // retrofit case: both must reach it.
@@ -166,6 +167,36 @@ real('Postgres migrations: real DDL, rollback and competing boots', () => {
     expect((await pool.query("SELECT * FROM hand_backs WHERE id = 'hb-old'")).rows[0]).toEqual({
       ...row, plan_overdue_at: null, plan_overdue_told: null, handback_overdue_at: null, handback_overdue_told: null,
     });
+  });
+
+  it('upgrades a populated pre-0042 database: its pods and owners stay, and old pods get no handover generation', async () => {
+    // The files the runner reads, in its order: everything before 0042, then 0042.
+    const shipped = path.join(__dirname, '../../config/migrations');
+    const all = fs.readdirSync(shipped).filter((name) => name.endsWith('.sql')).sort();
+    const transfers = all.find((name) => name.startsWith('0042_'));
+    const before = all.slice(0, all.indexOf(transfers));
+    before.forEach((name) => fs.copyFileSync(path.join(shipped, name), path.join(directory, name)));
+    expect(await runPgMigrations(pool, directory)).toEqual(before);
+    expect(await columnsOf(pool, 'pods')).not.toContain('owner_generation');
+    await pool.query(`
+      INSERT INTO users (_id, username) VALUES ('owner', 'ana');
+      INSERT INTO pods (id, name, type, created_by) VALUES ('pod-old', 'Team', 'chat', 'owner');
+      INSERT INTO pod_members (pod_id, user_id) VALUES ('pod-old', 'owner');
+    `);
+    const pod = (await pool.query("SELECT * FROM pods WHERE id = 'pod-old'")).rows[0];
+    const owner = (await pool.query("SELECT * FROM users WHERE _id = 'owner'")).rows[0];
+    fs.copyFileSync(path.join(shipped, transfers), path.join(directory, transfers));
+    expect(await runPgMigrations(pool, directory)).toEqual([transfers]);
+    expect((await pool.query("SELECT * FROM pods WHERE id = 'pod-old'")).rows).toEqual([{ ...pod, owner_generation: null }]);
+    expect((await pool.query("SELECT * FROM users WHERE _id = 'owner'")).rows).toEqual([owner]);
+    expect((await pool.query("SELECT user_id FROM pod_members WHERE pod_id = 'pod-old'")).rows).toEqual([{ user_id: 'owner' }]);
+    expect((await pool.query('SELECT count(*)::int AS n FROM ownership_transfers')).rows).toEqual([{ n: 0 }]);
+    // The first handover's write lands on the old pod: a null generation is below every handover's.
+    const { rows: [{ g }] } = await pool.query("SELECT nextval('ownership_accept_generations') AS g");
+    const moved = await pool.query(`UPDATE pods SET created_by = 'next', owner_generation = $1
+      WHERE id = 'pod-old' AND (owner_generation IS NULL OR owner_generation <= $1) RETURNING created_by`, [g]);
+    expect(moved.rows).toEqual([{ created_by: 'next' }]);
+    expect(await runPgMigrations(pool, directory)).toEqual([]);
   });
 
   it('adds the work snapshot columns to a populated hand_backs table without touching its rows (0041)', async () => {

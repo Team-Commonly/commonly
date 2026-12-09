@@ -8,6 +8,7 @@ import rateLimit from 'express-rate-limit';
 import { SharedRateLimitStore } from '../../middleware/sharedRateLimitStore';
 import { cloudflareIpRateLimitKeyGenerator } from '../../middleware/ipRateLimit';
 import { createHash } from 'crypto';
+import { effectiveApiTokenScopes } from '../../services/apiTokenService';
 
 interface TokenRateReq { get?: (name: string) => string | undefined; ip?: string }
 interface TokenRateRes { status: (code: number) => { json: (body: unknown) => void } }
@@ -57,9 +58,12 @@ const {
   normalizeScopes,
   revokeEveryIdentityToken,
   revokeRuntimeTokenEverywhere,
-  revokeRuntimeTokensForAgent,
+  readRuntimeTokens,
+  revokeRuntimeTokensRead,
+  ROTATION_SUPERSEDED_MESSAGE,
   issueRuntimeTokenForAgent,
   issueUserTokenForInstallation,
+  MintAuthorityLost,
 } = require('./tokens');
 
 const agentTokensRouter = express.Router();
@@ -198,7 +202,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
       podId,
       instanceId,
     });
-    const installation = resolved.installation;
+    let installation = resolved.installation;
     const normalizedInstanceId = resolveRuntimeInstanceId({
       agentName: name,
       requestedInstanceId: resolved.instanceId,
@@ -213,7 +217,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
     if (refusal) return res.status(403).json(refusal);
 
     const resolvedType = AgentIdentityService.resolveAgentType(name);
-    const agentUser = await AgentIdentityService.getOrCreateAgentUser(resolvedType, {
+    let agentUser = await AgentIdentityService.getOrCreateAgentUser(resolvedType, {
       instanceId: normalizedInstanceId,
       displayName: installation.displayName,
       podId,
@@ -224,24 +228,36 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
     // not merely clearing the User row. Runtime auth accepts both the shared
     // User token and legacy installation copies, so revoke every hash before
     // issuing the replacement.
+    // F659: the caller's rule, read again before anything is revoked and once
+    // the new key is stored.
+    const stillAuthorized = async () => !(await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId));
     if (force) {
-      await recordLegacyKeys(
-        agentUser, installation.installedBy || userId,
-        installation.agentName || name, normalizedInstanceId,
-      );
-      await revokeRuntimeTokensForAgent({
+      // A rotation revokes the keys there are: not for a caller whose right to
+      // them ended since the check above, and only the keys there were before
+      // that check, so a key the new owner made after a handover stays.
+      const owner = {
         agentUser,
         agentName: installation.agentName || name,
         instanceId: normalizedInstanceId,
         installation,
-      });
+      };
+      const read = await readRuntimeTokens(owner);
+      if (!(await stillAuthorized())) throw new MintAuthorityLost();
+      await recordLegacyKeys(
+        agentUser, installation.installedBy || userId,
+        installation.agentName || name, normalizedInstanceId,
+      );
+      ({ agentUser, installation } = await revokeRuntimeTokensRead(owner, read));
     }
     const issued = await issueRuntimeTokenForAgent(
       agentUser,
       label || `Provisioned ${normalizedInstanceId}`,
       installation,
-      { ownerUserId: userId },
+      { ownerUserId: userId, stillAuthorized },
     );
+    if (force && !issued?.token) {
+      return res.status(409).json({ code: 'rotation_superseded', error: ROTATION_SUPERSEDED_MESSAGE });
+    }
     // F515/F457: a stop report belongs to the run that made it. A new key means a
     // new run, and the page's poll allows a minute of clock skew before the
     // issue, so a report from the last key in that minute would read as this
@@ -278,6 +294,9 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
   } catch (error) {
     if ((error as { code?: string })?.code === 'in_process_agent_no_token') {
       return res.status(409).json({ code: 'in_process_agent_no_token', error: (error as Error).message });
+    }
+    if ((error as { code?: string })?.code === 'mint_authority_lost') {
+      return res.status(409).json({ code: 'mint_authority_lost', error: (error as Error).message });
     }
     console.error('Error issuing agent runtime token:', error);
     return res.status(500).json({ error: 'Failed to issue runtime token' });
@@ -438,12 +457,15 @@ agentTokensRouter.get('/pods/:podId/agents/:name/user-token', tokenRouteLimit, a
 
     const resolvedType = AgentIdentityService.resolveAgentType(name);
     const agentUsername = AgentIdentityService.buildAgentUsername(resolvedType, instanceId);
-    // Needs +apiTokenHash (select:false on the field) to report hasToken correctly.
-    const agentUser = await User.findOne({ username: agentUsername, isBot: true }).select('+apiTokenHash').lean();
+    // Needs +apiTokenHash (select:false on the field) to report hasToken
+    // correctly, and the hidden scope-edit marker to report what auth enforces:
+    // an edit that never settled isn't in force.
+    const agentUser = await User.findOne({ username: agentUsername, isBot: true })
+      .select('+apiTokenHash +apiTokenScopesPending').lean();
     if (!agentUser || !agentUser.apiTokenHash) {
       return res.json({ hasToken: false, scopes: [], scopeMode: 'none' });
     }
-    const normalizedScopesArr = normalizeScopes(agentUser.apiTokenScopes || []);
+    const normalizedScopesArr = normalizeScopes(effectiveApiTokenScopes(agentUser));
     const scopeMode = normalizedScopesArr.length > 0 ? 'scoped' : 'all';
 
     return res.json({
@@ -518,6 +540,8 @@ agentTokensRouter.post('/pods/:podId/agents/:name/user-token', tokenRouteLimit, 
       podId,
       scopes,
       force: force === true,
+      stillAuthorized: async () => !(await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId)),
+      issuedBy: userId,
     });
     return res.json({
       ...issued,
@@ -526,6 +550,12 @@ agentTokensRouter.post('/pods/:podId/agents/:name/user-token', tokenRouteLimit, 
   } catch (error) {
     if ((error as { code?: string })?.code === 'in_process_agent_no_token') {
       return res.status(409).json({ code: 'in_process_agent_no_token', error: (error as Error).message });
+    }
+    if ((error as { code?: string })?.code === 'mint_authority_lost') {
+      return res.status(409).json({ code: 'mint_authority_lost', error: (error as Error).message });
+    }
+    if ((error as { code?: string })?.code === 'token_changed') {
+      return res.status(409).json({ code: 'token_changed', error: (error as Error).message });
     }
     console.error('Error issuing agent user token:', error);
     return res.status(500).json({ error: 'Failed to issue user token' });

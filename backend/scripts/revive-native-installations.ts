@@ -212,7 +212,8 @@ export const reviveNativeInstallations = async (
     // did not land is never flipped to active.
     const result = await AgentInstallation.updateMany(
       { ...staleFilter(), _id: { $in: ids } },
-      { $set: { status: 'active' }, $unset: { staleSince: 1 } },
+      // resumeOp too, so a failed resume's put-back can't pause a revived row.
+      { $set: { status: 'active' }, $unset: { staleSince: 1, resumeOp: 1 } },
     );
     revived = modifiedCount(result);
   }

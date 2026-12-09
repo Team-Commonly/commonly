@@ -15,6 +15,9 @@ export interface V2AttentionItem {
   podId: string | null;
   messageId?: string;
   threadRootId?: string;
+  /** What the row is about (`ownership_transfer`, `message`, …), and the row's own id. */
+  sourceType?: string;
+  attentionItemId?: string;
 }
 
 /**

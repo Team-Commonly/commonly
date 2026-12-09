@@ -16,6 +16,12 @@ jest.mock('react-router-dom', () => {
   return { ...actual, useNavigate: () => mockNavigate };
 });
 
+// F659: the hand-over body reads its options through the shared client.
+jest.mock('../../utils/axiosConfig', () => ({
+  __esModule: true,
+  default: { get: jest.fn(), post: jest.fn() },
+}));
+
 jest.mock('../hooks/useV2Api', () => ({
   useV2Api: () => ({ get: mockGet, patch: mockPatch }),
 }));
@@ -527,6 +533,20 @@ describe('V2Inspector', () => {
     expect(mockGet).toHaveBeenCalledWith('/api/activity/decision-queue?podId=pod-1&limit=50');
   });
 
+  test('a handover offer opens Activity at its row, where Accept and Decline are', async () => {
+    mockGet.mockImplementation((url: string) => Promise.resolve(url.startsWith('/api/activity/decision-queue?podId=pod-1')
+      ? { items: [{
+        id: 'transfer-1', attentionItemId: 'row-9', sourceType: 'ownership_transfer', kind: 'approval',
+        title: 'Ana wants to hand you Team', podId: 'pod-1',
+      }] }
+      : { tasks: [] }));
+    renderInspector({ attentionCount: 1, attentionItems: [] });
+
+    fireEvent.click(await screen.findByRole('button', { name: /Ana wants to hand you Team/ }));
+    expect(mockNavigate).toHaveBeenCalledWith('/v2/activity?item=row-9');
+    expect(mockNavigate).not.toHaveBeenCalledWith(expect.stringContaining('/v2/pods/'));
+  });
+
   test('F372: two requests from one person read apart by their detail, on the same row', async () => {
     mockGet.mockImplementation((url: string) => Promise.resolve(url.startsWith('/api/activity/decision-queue?podId=pod-1')
       ? { items: [
@@ -541,6 +561,31 @@ describe('V2Inspector', () => {
     expect(second).toHaveTextContent('Ben asked Nova · list the open questions');
     // Oldest first, as the queue returned them.
     expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  // F659: the owner can hand the pod to another member; nobody else sees it.
+  test('the owner gets a fold to hand the pod on, which reads who can take it only when opened', async () => {
+    const client = (jest.requireMock('../../utils/axiosConfig') as { default: { get: jest.Mock } }).default;
+    client.get.mockResolvedValue({ data: { candidates: [{ id: 'u-ben', name: 'Ben' }], pending: null } });
+    sessionStorage.removeItem(INSPECTOR_OPEN_KEY);
+    renderInspector({
+      currentUserId: 'owner-1',
+      detail: { ...detail, pod: { ...detail.pod, createdBy: { _id: 'owner-1' }, joinPolicy: 'open' } } as any,
+    });
+    const fold = screen.getByRole('button', { name: /^Hand this pod to someone/ });
+    expect(fold).toHaveAttribute('aria-expanded', 'false');
+    expect(client.get).not.toHaveBeenCalledWith('/api/ownership-transfers/options', expect.anything());
+    fireEvent.click(fold);
+    expect(await screen.findByLabelText('Who gets it')).toBeInTheDocument();
+    expect(client.get).toHaveBeenCalledWith('/api/ownership-transfers/options', { params: { kind: 'pod', podId: 'pod-1' } });
+  });
+
+  test('a member who doesn\'t own the pod sees no hand-over fold', () => {
+    renderInspector({
+      currentUserId: 'another-user',
+      detail: { ...detail, pod: { ...detail.pod, createdBy: { _id: 'owner-1' }, joinPolicy: 'open' } } as any,
+    });
+    expect(screen.queryByRole('button', { name: /^Hand this pod to someone/ })).not.toBeInTheDocument();
   });
 
   test('members see the join policy as read-only text, not a segment', () => {

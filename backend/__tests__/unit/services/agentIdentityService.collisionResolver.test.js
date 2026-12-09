@@ -39,6 +39,9 @@ jest.mock('../../../models/Pod', () => ({
 let mockPeers = [];
 let mockExisting = null;
 const mockSaved = [];
+// F659: a rename writes only the label, fenced on the owner it read.
+const mockUserUpdates = [];
+let mockUpdateMatches = true;
 
 jest.mock('../../../models/User', () => {
   function User(doc) {
@@ -83,6 +86,10 @@ jest.mock('../../../models/User', () => {
     promise.lean = () => promise;
     return promise;
   });
+  User.updateOne = jest.fn(async (filter, update) => {
+    mockUserUpdates.push({ filter, update });
+    return { matchedCount: mockUpdateMatches ? 1 : 0, modifiedCount: mockUpdateMatches ? 1 : 0 };
+  });
   User.find = (query) => ({
     select: () => ({
       lean: async () => {
@@ -118,6 +125,8 @@ const reset = () => {
   mockPeers = [];
   mockExisting = null;
   mockSaved.length = 0;
+  mockUserUpdates.length = 0;
+  mockUpdateMatches = true;
 };
 
 describe('inline displayName collision resolver (sticky dedup)', () => {
@@ -132,9 +141,36 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     expect(result).toEqual({ displayName: 'New name', mirrorSynced: true });
     expect(mirror).toHaveBeenCalledWith(expect.objectContaining({ botMetadata: expect.objectContaining({ displayName: 'New name' }) }));
     mirror.mockRestore();
-    expect(mockSaved[0].botMetadata).toEqual(expect.objectContaining({
-      agentName: 'my-private', instanceId: 'seat', displayName: 'New name',
-    }));
+    // F659: the label alone, never the botMetadata object read before the
+    // collision lookup, and only while the owner and fence are as read.
+    expect(mockSaved).toHaveLength(0);
+    expect(mockUserUpdates).toEqual([{
+      filter: {
+        _id: 'curator-user',
+        'botMetadata.ownerUserId': { $in: [null] },
+        ownershipFence: { $in: [null] },
+      },
+      update: { $set: { 'botMetadata.displayName': 'New name' } },
+    }]);
+  });
+
+  test('a rename that finds the agent changed hands since its read writes nothing more and says so (F659)', async () => {
+    reset();
+    mockExisting = {
+      _id: 'curator-user', username: 'my-private-seat', isBot: true, ownershipFence: 3,
+      botMetadata: { agentName: 'my-private', instanceId: 'seat', displayName: 'Old name', ownerUserId: 'ana' },
+    };
+    // A handover moved the owner during the collision lookup.
+    mockUpdateMatches = false;
+    const mirror = jest.spyOn(AgentIdentityService, 'syncUserToPostgreSQL').mockResolvedValue(true);
+    await expect(AgentIdentityService.renameAgentDisplayName('my-private', 'seat', 'New name'))
+      .rejects.toMatchObject({ code: 'agent_identity_changed' });
+    expect(mockUserUpdates[0].filter).toEqual({
+      _id: 'curator-user', 'botMetadata.ownerUserId': 'ana', ownershipFence: 3,
+    });
+    expect(mirror).not.toHaveBeenCalled();
+    mirror.mockRestore();
+    expect(mockSaved).toHaveLength(0);
   });
 
   test('an explicit rename cannot impersonate another agent with a parenthetical label', async () => {

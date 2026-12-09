@@ -33,7 +33,8 @@ const AgentCredential = require('../models/AgentCredential');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const {
   getRuntimeTokenHashesForAgent,
-  revokeRuntimeTokensForAgent,
+  readRuntimeTokens,
+  revokeRuntimeTokensRead,
   runsInProcess,
 } = require('./registry/tokens');
 
@@ -503,7 +504,7 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
       });
     }
 
-    const agentUser = await User.findOne({
+    let agentUser = await User.findOne({
       isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId,
     });
     if (!agentUser) return res.status(404).json({ message: 'Agent identity not found' });
@@ -528,8 +529,22 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
         code: 'token_exists',
       });
     }
+    // F659: still the owner's, and still bound to this computer. Read again
+    // just before a rotation revokes (a handover and the new owner's mint may
+    // land after the check above, and the revoke would end their key) and
+    // once the new key is stored. A handover releases the binding before it
+    // revokes keys.
+    const stillAuthorized = async () => (await ownsAgent(machine.ownerUserId, agentName, instanceId)).owned === true
+      && Boolean(await User.exists({ _id: agentUser._id, 'botMetadata.machineId': machine.machineId }));
     if (hasToken) {
-      await revokeRuntimeTokensForAgent({ agentUser, agentName, instanceId });
+      // The keys this rotation may end are the ones there before its last
+      // check. A rotation that stalls after the check ends only those, so a
+      // key the new owner made after a handover stays (F659).
+      const read = await readRuntimeTokens({ agentUser, agentName, instanceId });
+      if (!(await stillAuthorized())) {
+        return res.status(409).json({ code: 'mint_authority_lost', message: 'Agent ownership changed during token rotation' });
+      }
+      ({ agentUser } = await revokeRuntimeTokensRead({ agentUser, agentName, instanceId }, read));
     }
 
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -548,7 +563,18 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
       ownerUserId: machine.ownerUserId,
       parentId: daemonCredential._id,
       machineId: machine.machineId,
+      stillAuthorized,
     });
+    // A key made between this rotation's revoke and its issue (the new
+    // owner's, after a handover) is the agent's key now: nothing was minted.
+    // Its own code, because answering token_exists with rotate:true would end
+    // that key.
+    if (!minted.token) {
+      return res.status(409).json({
+        message: 'A runtime token was made for this agent while this rotation ran, so none was minted. It may be a new owner\'s: check who owns the agent before rotating again',
+        code: 'rotation_superseded',
+      });
+    }
     const issuerStillActive = await AgentCredential.exists({
       _id: daemonCredential._id, status: 'active',
     });
@@ -563,6 +589,9 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
   } catch (err) {
     if ((err as { code?: string })?.code === 'in_process_agent_no_token') {
       return res.status(409).json({ code: 'in_process_agent_no_token', message: (err as Error).message });
+    }
+    if ((err as { code?: string })?.code === 'mint_authority_lost') {
+      return res.status(409).json({ code: 'mint_authority_lost', message: (err as Error).message });
     }
     console.error('runtime-token mint error:', err);
     return res.status(500).json({ message: 'Server error' });

@@ -113,6 +113,16 @@ describe('reprovision of an in-process row and the seats its revoke reaches', ()
     );
   });
 
+  it('makes the user token for the row\'s installer, so a handover\'s sweep keeps the recipient\'s', async () => {
+    const { issueUserTokenForInstallation } = require('../../routes/registry/tokens');
+    const installation = await seedAs('commonly-bot', 'default', { runtimeType: 'internal' });
+    await reprovisionInstallation({ installation, force: true });
+    expect(issueUserTokenForInstallation).toHaveBeenCalledWith(expect.objectContaining({
+      issuedBy: installation.installedBy,
+    }));
+    expect(installation.installedBy).toBeTruthy();
+  });
+
   it('spares a wrapper seat that sits under the legacy alias name', async () => {
     const installation = await seedAs('commonly-bot', 'default', { runtimeType: 'internal' });
     await seedAs('commonly-summarizer', 'default', { runtimeType: 'claude-code', host: 'byo' });

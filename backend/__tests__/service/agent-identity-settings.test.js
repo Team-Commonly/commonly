@@ -125,8 +125,9 @@ describe('agent identity settings with stored installations', () => {
   });
 
   it('repairs a partial identity rename when the same request is retried', async () => {
-    const updateProfiles = AgentProfile.updateMany.bind(AgentProfile);
-    const profileWrite = jest.spyOn(AgentProfile, 'updateMany')
+    // The route writes each profile on its own (F659: only while its write time is unchanged).
+    const updateProfiles = AgentProfile.updateOne.bind(AgentProfile);
+    const profileWrite = jest.spyOn(AgentProfile, 'updateOne')
       .mockRejectedValueOnce(new Error('injected profile write failure'))
       .mockImplementation((...args) => updateProfiles(...args));
     const sendRename = () => request(app).patch(url(podA._id)).set('Authorization', bearer(admin))

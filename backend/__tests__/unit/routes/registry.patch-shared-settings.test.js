@@ -19,12 +19,11 @@ jest.mock('../../../models/AgentRegistry', () => ({
   AgentInstallation: {
     findOne: jest.fn(),
     find: jest.fn(),
+    countDocuments: jest.fn(),
   },
 }));
 
-jest.mock('../../../models/AgentProfile', () => ({
-  updateMany: jest.fn(),
-}));
+jest.mock('../../../models/AgentProfile', () => require('../../utils/agentProfileFenceMock').agentProfileModel());
 
 // The handler asks whether the caller is an instance admin on every PATCH, since
 // the scope it computes is decided by the role and not by which row the caller
@@ -40,6 +39,7 @@ jest.mock('../../../models/User', () => ({
 const Pod = require('../../../models/Pod');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
 const AgentProfile = require('../../../models/AgentProfile');
+const { setProfileDefaults, setInstallationsUnchanged, profileWrite } = require('../../utils/agentProfileFenceMock');
 const registryRoutes = require('../../../routes/registry');
 
 const app = express();
@@ -49,6 +49,8 @@ app.use('/api/registry', registryRoutes);
 describe('registry shared agent settings', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    setProfileDefaults(AgentProfile);
+    setInstallationsUnchanged(AgentInstallation);
   });
 
   it('propagates installation config/scopes to same instance across accessible pods', async () => {
@@ -169,16 +171,15 @@ describe('registry shared agent settings', () => {
       });
 
     expect(res.status).toBe(200);
-    expect(AgentProfile.updateMany).toHaveBeenCalledWith(
-      {
-        agentId: 'openclaw:x-curator',
-        podId: { $in: ['6a00000000000000000000a1', 'pod-2'] },
-      },
-      { $set: expect.objectContaining({
-        modelPreferences: { preferred: 'gemini-2.5-flash' },
-        instructions: 'Keep reports concise.',
-      }) },
-      { runValidators: true },
-    );
+    // One write per pod, each only while that profile is as this request read it.
+    const fields = {
+      modelPreferences: { preferred: 'gemini-2.5-flash' },
+      instructions: 'Keep reports concise.',
+    };
+    expect(AgentProfile.updateOne).toHaveBeenCalledTimes(2);
+    expect(AgentProfile.updateOne).toHaveBeenCalledWith(
+      ...profileWrite('openclaw:x-curator', '6a00000000000000000000a1', fields));
+    expect(AgentProfile.updateOne).toHaveBeenCalledWith(...profileWrite('openclaw:x-curator', 'pod-2', fields));
+    expect(AgentProfile.updateMany).not.toHaveBeenCalled();
   });
 });

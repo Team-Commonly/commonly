@@ -4,12 +4,17 @@ const request = require('supertest');
 const express = require('express');
 
 const mockFindOne = jest.fn();
+const mockInstallationExists = jest.fn();
 const mockFind = jest.fn();
 const mockUserFindOne = jest.fn();
 const userRead = (user) => ({ select: () => ({ lean: () => Promise.resolve(user) }) });
 const mockUserFindById = jest.fn(() => userRead({ _id: 'owner-1', preferences: { usageEvents: true } }));
 const mockIssueToken = jest.fn();
 const mockRevokeRuntimeTokens = jest.fn();
+// F659: provision revokes the keys it read before its last authority check.
+// By default the read-then-revoke runs the same revoke as above.
+const mockReadTokens = jest.fn();
+const mockRevokeRead = jest.fn();
 const mockHosted = {
   HOSTED_RUNTIME_TYPE: 'hosted',
   isConfigured: jest.fn(),
@@ -20,10 +25,15 @@ const mockHosted = {
   listHostedInstallationsForUser: jest.fn(),
   meterAllowsTurn: jest.fn(),
   provisionAgent: jest.fn(),
+  nextProvisionSeq: jest.fn(),
   deprovisionAgent: jest.fn(),
   getAgentStatus: jest.fn(),
   HostedRuntimeError: class HostedRuntimeError extends Error {
-    constructor(message, status) { super(message); this.status = status; }
+    constructor(message, status, workerCode) {
+      super(message);
+      this.status = status;
+      if (workerCode) this.workerCode = workerCode;
+    }
   },
 };
 
@@ -57,6 +67,7 @@ const mockUpdateOne = jest.fn(async (filter, update) => {
 jest.mock('../../../models/AgentRegistry', () => ({
   AgentInstallation: {
     findOne: (...args) => mockFindOne(...args),
+    exists: (...args) => mockInstallationExists(...args),
     find: (...args) => mockFind(...args),
     updateOne: (...args) => mockUpdateOne(...args),
     // Every held row of the identity, as the route's filter asks for.
@@ -108,6 +119,8 @@ jest.mock('../../../services/starterTaskService', () => ({
 jest.mock('../../../routes/registry/tokens', () => ({
   revokeRuntimeTokensForAgent: (...args) => mockRevokeRuntimeTokens(...args),
   issueRuntimeTokenForAgent: (...args) => mockIssueToken(...args),
+  readRuntimeTokens: (...args) => mockReadTokens(...args),
+  revokeRuntimeTokensRead: (...args) => mockRevokeRead(...args),
 }));
 
 const hostedRouter = require('../../../routes/hosted');
@@ -176,6 +189,14 @@ describe('/api/hosted', () => {
       return hashes;
     });
     mockHosted.provisionAgent.mockResolvedValue({ provisioned: true });
+    mockHosted.nextProvisionSeq.mockResolvedValue(7);
+    // The row the request resolved still names the caller.
+    mockInstallationExists.mockResolvedValue({ _id: 'inst' });
+    mockReadTokens.mockResolvedValue({ hashes: ['read-hash'], ledgerIds: [] });
+    mockRevokeRead.mockImplementation(async (owner) => {
+      await mockRevokeRuntimeTokens(owner);
+      return { agentUser: owner.agentUser, installation: owner.installation };
+    });
   });
 
   it('reports availability and caps without the URL or bearer', async () => {
@@ -365,7 +386,9 @@ describe('/api/hosted', () => {
     const res = await request(app).post('/api/hosted/provision').send({ agentName: 'scout-678386' });
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ provisioned: true, agentName: 'scout-678386', instanceId: 'scout', podId: 'pod-1' });
-    expect(mockHosted.provisionAgent).toHaveBeenCalledWith({ agentName: 'scout-678386', instanceId: 'scout', runtimeToken: 'cm_agent_secret' });
+    expect(mockHosted.provisionAgent).toHaveBeenCalledWith({
+      agentName: 'scout-678386', instanceId: 'scout', runtimeToken: 'cm_agent_secret', provisionSeq: 7,
+    });
     expect(mockFindOne).not.toHaveBeenCalled();
   });
 
@@ -470,7 +493,8 @@ describe('/api/hosted', () => {
     expect(JSON.stringify(res.body)).not.toContain('cm_agent_secret');
     expect(mockUserFindOne).toHaveBeenCalledWith({ username: 'scout-demo', isBot: true });
     expect(mockIssueToken).toHaveBeenCalledWith(
-      expect.objectContaining({ _id: 'bot-1' }), 'Hosted runtime', installation, { ownerUserId: 'owner-1' },
+      expect.objectContaining({ _id: 'bot-1' }), 'Hosted runtime', installation,
+      { ownerUserId: 'owner-1', stillAuthorized: expect.any(Function) },
     );
     expect(mockRevokeRuntimeTokens).toHaveBeenCalledWith({
       agentUser: expect.objectContaining({ _id: 'bot-1' }),
@@ -478,11 +502,98 @@ describe('/api/hosted', () => {
       instanceId: 'demo',
       installation,
     });
-    expect(mockHosted.provisionAgent).toHaveBeenCalledWith({ agentName: 'scout', instanceId: 'demo', runtimeToken: 'cm_agent_secret' });
+    expect(mockHosted.provisionAgent).toHaveBeenCalledWith({
+      agentName: 'scout', instanceId: 'demo', runtimeToken: 'cm_agent_secret', provisionSeq: 7,
+    });
     expect(installation.config.get('hosted').provisionedAt).toBeInstanceOf(Date);
     // The worker's first use of its token completes the onboarding card, as a
     // BYO agent's does; provision does not claim it is listening yet.
     expect(mockCompleteConnectAgent).not.toHaveBeenCalled();
+  });
+
+  it('keeps the key only while the row it was made for still names the caller as its active installer', async () => {
+    const installation = makeInstallation();
+    mockFindOne.mockResolvedValue(installation);
+    expect((await request(app).post('/api/hosted/provision').send({ agentName: 'scout' })).status).toBe(200);
+    const { stillAuthorized } = mockIssueToken.mock.calls[0][3];
+    mockInstallationExists.mockResolvedValueOnce({ _id: installation._id });
+    expect(await stillAuthorized()).toBe(true);
+    mockInstallationExists.mockResolvedValueOnce(null);
+    expect(await stillAuthorized()).toBe(false);
+    expect(mockInstallationExists).toHaveBeenCalledWith({ _id: installation._id, status: 'active', installedBy: 'owner-1' });
+  });
+
+  it('says so when the agent changed hands during the mint, and provisions and records nothing', async () => {
+    const installation = makeInstallation();
+    mockFindOne.mockResolvedValue(installation);
+    mockIssueToken.mockRejectedValueOnce(Object.assign(new Error('Agent ownership changed while the key was made'), {
+      code: 'mint_authority_lost', status: 409,
+    }));
+    const res = await request(app).post('/api/hosted/provision').send({ agentName: 'scout' });
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ code: 'mint_authority_lost', message: 'Agent ownership changed while the key was made' });
+    expect(mockHosted.provisionAgent).not.toHaveBeenCalled();
+    expect(installation.config.get('hosted')).toBeUndefined();
+  });
+
+  describe('a handover finishing while a provision runs (F659)', () => {
+    it('revokes only the keys it read before its last check, and issues from the rows the revoke read again', async () => {
+      const installation = makeInstallation();
+      const fresh = { ...makeInstallation(), _id: installation._id };
+      const freshBot = { _id: 'bot-1', username: 'scout', agentRuntimeTokens: [] };
+      mockFindOne.mockResolvedValue(installation);
+      mockRevokeRead.mockResolvedValueOnce({ agentUser: freshBot, installation: fresh });
+      const res = await request(app).post('/api/hosted/provision').send({ agentName: 'scout' });
+      expect(res.status).toBe(200);
+      const read = await mockReadTokens.mock.results[0].value;
+      expect(mockRevokeRead).toHaveBeenCalledWith(
+        expect.objectContaining({ agentName: 'scout', instanceId: 'default', installation }),
+        read,
+      );
+      // Read, then checked, then revoked.
+      expect(mockReadTokens.mock.invocationCallOrder[0]).toBeLessThan(mockInstallationExists.mock.invocationCallOrder[0]);
+      expect(mockInstallationExists.mock.invocationCallOrder[0]).toBeLessThan(mockRevokeRead.mock.invocationCallOrder[0]);
+      expect(mockRevokeRuntimeTokens).not.toHaveBeenCalled();
+      expect(mockIssueToken).toHaveBeenCalledWith(freshBot, 'Hosted runtime', fresh, expect.any(Object));
+    });
+
+    it('revokes nothing, mints nothing and starts nothing once the caller no longer holds the row', async () => {
+      mockFindOne.mockResolvedValue(makeInstallation());
+      mockInstallationExists.mockResolvedValueOnce(null);
+      const res = await request(app).post('/api/hosted/provision').send({ agentName: 'scout' });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('mint_authority_lost');
+      expect(mockRevokeRead).not.toHaveBeenCalled();
+      expect(mockRevokeRuntimeTokens).not.toHaveBeenCalled();
+      expect(mockIssueToken).not.toHaveBeenCalled();
+      expect(mockHosted.provisionAgent).not.toHaveBeenCalled();
+    });
+
+    it('starts nothing when a key was made for the agent between its revoke and its issue', async () => {
+      const installation = makeInstallation();
+      mockFindOne.mockResolvedValue(installation);
+      mockIssueToken.mockResolvedValueOnce({ existing: true });
+      const res = await request(app).post('/api/hosted/provision').send({ agentName: 'scout' });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('rotation_superseded');
+      expect(mockHosted.provisionAgent).not.toHaveBeenCalled();
+      expect(installation.config.get('hosted')).toBeUndefined();
+    });
+
+    it('takes its place in the provision order before the key is made, and says so when the worker holds a newer one', async () => {
+      const installation = makeInstallation();
+      mockFindOne.mockResolvedValue(installation);
+      mockHosted.provisionAgent.mockRejectedValueOnce(new mockHosted.HostedRuntimeError(
+        'Hosted runtime responded 409: A newer provision replaced this one', 502, 'provision_superseded',
+      ));
+      const res = await request(app).post('/api/hosted/provision').send({ agentName: 'scout' });
+      expect(mockHosted.nextProvisionSeq).toHaveBeenCalledWith('bot-1');
+      expect(mockHosted.nextProvisionSeq.mock.invocationCallOrder[0]).toBeLessThan(mockIssueToken.mock.invocationCallOrder[0]);
+      expect(mockHosted.provisionAgent).toHaveBeenCalledWith(expect.objectContaining({ provisionSeq: 7 }));
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('provision_superseded');
+      expect(installation.config.get('hosted')).toBeUndefined();
+    });
   });
 
   it('rotates: revokes the old credential rows, clears the stored hashes, mints fresh', async () => {

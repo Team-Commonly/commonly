@@ -169,6 +169,8 @@ const ensureSummaryAgentInstalled = async ({
         purpose: 'Social helper that summarizes pod and integration activity, curates highlights, and contributes digest context.',
         instructions: 'You summarize key activity, share concise social highlights, and suggest what members should discuss next.',
         createdBy: userId,
+        // F659: locked until it takes the agent's handover marks, below.
+        handoverBirthLock: true,
       },
       $set: {
         status: 'active',
@@ -193,6 +195,12 @@ const ensureSummaryAgentInstalled = async ({
       },
     );
     await AgentIdentityService.ensureAgentInPod(agentUser, pod._id);
+    // F659: settled like an install's profile (registry/install.ts), once
+    // the agent's account is known. If that fails, the lock stays and the
+    // next handover or retirement clear settles it.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    await require('./ownershipTransferService')
+      .settleNewAgentProfiles(agentUser._id, (agent as Record<string, unknown>).agentName as string, instanceId, pod._id);
   } catch (error) {
     console.warn('[pod-curation] failed to ensure commonly-bot identity in themed pod:', (error as Error).message);
   }
@@ -351,6 +359,8 @@ class PodCurationService {
   }
 }
 
+// F659: exported for the test that its profile settles like an install's.
+export { ensureSummaryAgentInstalled };
 export default PodCurationService;
 // CJS compat: let require() return the default export directly
 // eslint-disable-next-line @typescript-eslint/no-require-imports

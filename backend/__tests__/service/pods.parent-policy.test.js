@@ -79,6 +79,36 @@ test('write membership in the parent does not allow changing another owner’s c
   expect(response.status).toBe(403); expect(response.body.code).toBe('pod_admin_required');
   expect((await Pod.findById(child._id).lean()).parentPod).toBeNull();
 });
+test('a creator\'s parent change lands only while they still created the pod (F659)', async () => {
+  const root = await pod({ members: [owner, outsider] });
+  const child = await pod({ members: [owner, outsider] });
+  const realSave = Pod.prototype.save;
+  let handedOver = false;
+  // The pod is handed to another member between the check and the save.
+  const saves = jest.spyOn(Pod.prototype, 'save').mockImplementation(async function handOverFirst(...args) {
+    if (!handedOver && String(this._id) === String(child._id)) {
+      handedOver = true;
+      await Pod.updateOne({ _id: child._id }, { $set: { createdBy: outsider } });
+    }
+    return realSave.apply(this, args);
+  });
+  let response;
+  try {
+    response = await send('patch', `/api/pods/${child._id}/parent`, { parentPod: String(root._id) });
+  } finally {
+    saves.mockRestore();
+  }
+  expect(handedOver).toBe(true);
+  expect(response.status).toBe(409); expect(response.body.code).toBe('pod_changed');
+  const after = await Pod.findById(child._id).lean();
+  expect(after.parentPod).toBeNull();
+  expect(String(after.createdBy)).toBe(String(outsider));
+  // With nothing in between, the same change lands.
+  const other = await pod({ members: [owner] });
+  const plain = await send('patch', `/api/pods/${other._id}/parent`, { parentPod: String(root._id) });
+  expect(plain.status).toBe(200);
+  expect(String((await Pod.findById(other._id).lean()).parentPod)).toBe(String(root._id));
+});
 test.each(['create', 'update'])('%s refuses a global admin who can read the parent but is not a member', async (mode) => {
   const admin = await User.create({ username: 'parent-admin', email: 'parent-admin@test.com', password: 'password123', role: 'admin' });
   const parent = await pod({ createdBy: outsider, members: [outsider] });

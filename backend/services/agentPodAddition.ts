@@ -103,12 +103,17 @@ export const withRoutedRuntime = async (
 /**
  * Whether someone else owns a row of this name. A DM's row and a row a mention
  * pulled in name a guest or a typist, not an owner (resolveAdditionSource).
+ * `liveOnly` leaves out uninstalled rows: for the owner of the identity on its
+ * own User row, one of those is history (F659: a row its last owner
+ * uninstalled before a handover still names them).
  */
 export const hasForeignOwner = async (
-  agentName: string, instanceId: string, userId: unknown,
+  agentName: string, instanceId: string, userId: unknown, { liveOnly = false }: { liveOnly?: boolean } = {},
 ): Promise<boolean> => {
   const rows = await AgentInstallation.find({
-    ...installationIdentityFilter(agentName, instanceId), installedBy: { $ne: userId },
+    ...installationIdentityFilter(agentName, instanceId),
+    installedBy: { $ne: userId },
+    ...(liveOnly ? { status: { $ne: 'uninstalled' } } : {}),
   }).collation(IDENTITY_COLLATION).select('podId config.autoJoinSource').lean() as unknown as SourceRow[];
   const candidates = rows.filter((row) => !row.config?.autoJoinSource);
   if (!candidates.length) return false;

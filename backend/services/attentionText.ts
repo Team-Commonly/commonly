@@ -36,6 +36,9 @@ export type AttentionTextKey =
   | 'agentDark'
   | 'agentSignedOut'
   | 'agentLoginFailed'
+  | 'ownershipOfferAgent'
+  | 'ownershipOfferPod'
+  | 'ownershipOfferPodOrphaned'
   // Row details
   | 'handBackOverdueReviewerPlan'
   | 'handBackOverdueReviewerResult'
@@ -51,6 +54,8 @@ export type AttentionTextKey =
   | 'agentDarkDetailUnnamed'
   | 'agentSignedOutDetail'
   | 'agentLoginFailedDetail'
+  | 'ownershipOfferAgentDetail'
+  | 'ownershipOfferPodDetail'
   // Words a param can carry
   | 'aHandBack'
   | 'durationHours'

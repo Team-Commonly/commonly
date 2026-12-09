@@ -11,7 +11,10 @@
  * SOLE-INSTALLER rule (ruling on #1315, first applied to daemon
  * adoption). Two clauses, both must hold:
  *   - an active installation of the identity installedBy the owner exists;
- *   - no active installation of it exists installedBy anyone else.
+ *   - no active installation of it exists installedBy anyone else, and no
+ *     paused one in a pod either: resuming a row runs no key check, so a key
+ *     minted beside another person's paused row would act in their pod as soon
+ *     as it runs again.
  * A DM's row is a conversation projection, not ownership: it names whoever
  * opened the DM (dmService, except for a hosted agent's), so it satisfies
  * neither clause. That covers both DM_POD_TYPES_GUARD types. `agent-admin` isn't
@@ -29,6 +32,8 @@
  * agent-config routes) applies it too, admins exempt.
  */
 
+import { randomUUID } from 'crypto';
+import mongoose from 'mongoose';
 import { installationIdentityFilter } from './agentInstallationIdentity';
 
 export type OwnershipFailure = 'owner_installation_missing' | 'another_installer' | 'unknown_installer';
@@ -102,6 +107,50 @@ const ownershipInstallations = async (
   return await isIdentityOwnerOnRecord(userId, agentName, instanceId)
     ? rooms.filter(isCallers)
     : rooms.filter((installation) => !isCallers(installation));
+};
+
+/**
+ * Other people's paused rows in pods. They count against the owner with the
+ * active ones (the sole-installer rule above). A handover whose pod rows were
+ * all paused, and a pod row the old owner added while it ran, is one way to
+ * get there. DM rows never count, and neither does a row whose installer is
+ * gone: their account removed, or its deletion under way (a receipt, which
+ * is written once the deletion can't be called off, before it pauses that
+ * person's rows). They can't resume those rows, so the owner who stays isn't
+ * held by them. Not the deletion request's own marker: a deletion whose
+ * billing step fails takes it back, and the person carries on. A row with no
+ * installer on record still counts.
+ */
+/**
+ * Of these installers, the ones who are gone: their deletion is past calling
+ * off (its receipt is written), or their account no longer exists. An id that
+ * isn't a user id is never gone.
+ */
+export const goneInstallers = async (installerIds: unknown[]): Promise<Set<string>> => {
+  const ids = [...new Set(installerIds.filter((id) => id && mongoose.isValidObjectId(id)).map(String))];
+  if (!ids.length) return new Set();
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const User = require('../models/User');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const AccountDeletion = require('../models/AccountDeletion');
+  const [present, leaving] = await Promise.all([
+    User.find({ _id: { $in: ids } }).select('_id').lean(),
+    AccountDeletion.find({ _id: { $in: ids } }).select('_id').lean(),
+  ]);
+  const gone = new Set<string>(leaving.map((receipt: { _id: unknown }) => String(receipt._id)));
+  const exists = new Set(present.map((user: { _id: unknown }) => String(user._id)));
+  ids.filter((id) => !exists.has(id)).forEach((id) => gone.add(id));
+  return gone;
+};
+
+const pausedPodRowsOfOthers = async (
+  ownerUserId: unknown, agentName: string, instanceId: string,
+): Promise<RuntimeInstallation[]> => {
+  const { installations, dmPodTypes } = await identityRows(agentName, instanceId, { status: 'paused' });
+  const others = installations.filter((installation) => !dmPodTypes.has(String(installation.podId))
+    && String(installation.installedBy) !== String(ownerUserId));
+  const gone = await goneInstallers(others.map((installation) => installation.installedBy));
+  return others.filter((installation) => !gone.has(String(installation.installedBy)));
 };
 
 /**
@@ -188,32 +237,141 @@ const RESTORED_FIELDS = [
   'status', 'staleSince', 'version', 'displayName', 'scopes', 'config', 'githubIssueWrite', 'installedBy',
 ];
 
+/** A stored value as plain JSON with sorted keys, so two reads of one value compare equal. */
+const comparable = (value: unknown): unknown => {
+  if (value instanceof Map) return comparable(Object.fromEntries(value));
+  if (value instanceof Date) return value.toISOString();
+  if (Array.isArray(value)) return value.map(comparable);
+  if (value && typeof value === 'object') {
+    if (typeof (value as { toHexString?: unknown }).toHexString === 'function') return String(value);
+    const entries = Object.entries(value as Record<string, unknown>).filter(([, item]) => item !== undefined);
+    return Object.fromEntries(entries.sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, item]) => [name, comparable(item)]));
+  }
+  return value ?? null;
+};
+const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(comparable(a)) === JSON.stringify(comparable(b));
+const plainConfig = (config: unknown): Record<string, unknown> => {
+  if (config instanceof Map) return Object.fromEntries(config);
+  return config && typeof config === 'object' ? { ...(config as Record<string, unknown>) } : {};
+};
+/** The config keys that decide whether a row runs in process (hostedEngine.configRunsInProcess). */
+const IN_PROCESS_CONFIG_KEYS = ['runtime', 'hosted'];
+
 /**
  * Undo an installation write, as the issuer takes a token back after its own
  * re-check. `previous` is the row as it stood before the write, null if there
- * was none.
+ * was none. `onlyIf` narrows the undo to a row still as the write left it, so
+ * a change that landed since (a handover's cutover, a reinstall) stands.
+ *
+ * `asLeft`, the row as the write saved it, keeps a later write's edits: a
+ * field (and each config key) goes back only while it still holds what the
+ * write left. The undo writes only the fields it changes, each only while it
+ * still holds the value just read, so an edit that lands between that read
+ * and the write (whatever its timestamp) stands, and the undo reads again. If what is left would still run in process when `previous` did
+ * not, the runtime, the hosted engine and the status go back regardless, so
+ * an undo never leaves the row beside a key it was meant to clear. A row runs
+ * in process, here as for the key routes, whatever its status but uninstalled:
+ * a paused row with an in-process runtime still keeps the identity from a key.
  */
 export const takeBackInstallation = async (
   key: { agentName: unknown; podId: unknown; instanceId: unknown },
   previous: Record<string, unknown> | null,
+  onlyIf: Record<string, unknown> = {},
+  asLeft?: Record<string, unknown>,
 ): Promise<void> => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { AgentInstallation } = require('../models/AgentRegistry');
   // By id when there is one: install finds a legacy mixed-case row, which `key` doesn't spell.
-  const row = previous?._id ? { _id: { $eq: previous._id } } : {
-    agentName: { $eq: key.agentName }, podId: { $eq: key.podId }, instanceId: { $eq: key.instanceId },
+  const row = {
+    ...(previous?._id ? { _id: { $eq: previous._id } } : {
+      agentName: { $eq: key.agentName }, podId: { $eq: key.podId }, instanceId: { $eq: key.instanceId },
+    }),
+    ...onlyIf,
   };
   if (!previous) {
     await AgentInstallation.deleteOne(row);
     return;
   }
-  const $set: Record<string, unknown> = {};
-  const $unset: Record<string, 1> = {};
-  RESTORED_FIELDS.forEach((field) => {
-    if (previous[field] === undefined) $unset[field] = 1;
-    else $set[field] = previous[field];
-  });
-  await AgentInstallation.updateOne(row, { $set, ...(Object.keys($unset).length ? { $unset } : {}) });
+  const writeBack = (next: Record<string, unknown>) => {
+    const $set: Record<string, unknown> = {};
+    const $unset: Record<string, 1> = {};
+    Object.entries(next).forEach(([field, value]) => {
+      if (value === undefined) $unset[field] = 1;
+      else $set[field] = value;
+    });
+    return { $set, ...(Object.keys($unset).length ? { $unset } : {}) };
+  };
+  if (!asLeft) {
+    await AgentInstallation.updateOne(row, writeBack(Object.fromEntries(RESTORED_FIELDS.map((field) => [field, previous[field]]))));
+    return;
+  }
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { configRunsInProcess } = require('./hostedEngine');
+  const inService = (status: unknown, config: unknown) => status !== 'uninstalled' && configRunsInProcess(plainConfig(config));
+  const before = plainConfig(previous.config);
+  const left = plainConfig(asLeft.config);
+  // A field holding `value` as read: a missing field and a stored null both
+  // read as absent.
+  const holds = (value: unknown) => (value === undefined || value === null ? { $in: [null] } : { $eq: value });
+  // Read, decide, and write only the fields that change, each while it still
+  // holds what was read. A write that lands in between fails the condition
+  // and the undo reads again.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const current = await AgentInstallation.findOne(row).lean();
+    if (!current) return;
+    const next: Record<string, unknown> = {};
+    RESTORED_FIELDS.filter((field) => field !== 'config').forEach((field) => {
+      next[field] = sameValue(current[field], asLeft[field]) ? previous[field] : current[field];
+    });
+    const now = plainConfig(current.config);
+    const config: Record<string, unknown> = { ...now };
+    new Set([...Object.keys(before), ...Object.keys(left), ...Object.keys(now)]).forEach((name) => {
+      if (!sameValue(now[name], left[name])) return;
+      if (before[name] === undefined) delete config[name];
+      else config[name] = before[name];
+    });
+    if (inService(next.status, config) && !inService(previous.status, before)) {
+      IN_PROCESS_CONFIG_KEYS.forEach((name) => {
+        if (before[name] === undefined) delete config[name];
+        else config[name] = before[name];
+      });
+      next.status = previous.status;
+    }
+    const $set: Record<string, unknown> = {};
+    const $unset: Record<string, 1> = {};
+    const asRead: Record<string, unknown> = {};
+    const change = (path: string, value: unknown, read: unknown) => {
+      if (sameValue(value, read)) return;
+      if (value === undefined) $unset[path] = 1;
+      else $set[path] = value;
+      asRead[path] = holds(read);
+    };
+    RESTORED_FIELDS.filter((field) => field !== 'config').forEach((field) => change(field, next[field], current[field]));
+    if (!Object.keys(config).length && previous.config === undefined) {
+      change('config', undefined, current.config);
+    } else {
+      new Set([...Object.keys(now), ...Object.keys(config)]).forEach((name) => change(`config.${name}`, config[name], now[name]));
+    }
+    if (!Object.keys(asRead).length) return;
+    // eslint-disable-next-line no-await-in-loop
+    const written = await AgentInstallation.updateOne(
+      // Both: the fences the caller set, and every changed field as read.
+      { $and: [row, asRead] },
+      { ...(Object.keys($set).length ? { $set } : {}), ...(Object.keys($unset).length ? { $unset } : {}) },
+    );
+    if (written.matchedCount) return;
+  }
+  // Still moving after three reads: if the row runs in process and did not
+  // before, what decides that goes back, and the rest stays as the later
+  // writes left it.
+  if (inService(previous.status, before)) return;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { IN_PROCESS_RUNTIME_FILTER } = require('./hostedEngine');
+  await AgentInstallation.updateOne({ ...row, status: { $ne: 'uninstalled' }, $and: [IN_PROCESS_RUNTIME_FILTER] }, writeBack({
+    status: previous.status,
+    ...Object.fromEntries(IN_PROCESS_CONFIG_KEYS.map((name) => [`config.${name}`, before[name]])),
+  }));
 };
 
 /** Explain a genuine second installer to the first installer in Settings. */
@@ -223,8 +381,11 @@ export const describeRuntimeIdentityBlockers = async (
   agentName: string,
   instanceId: string,
 ): Promise<RuntimeIdentityBlocker[]> => {
-  const others = (await ownershipInstallations(ownerUserId, agentName, instanceId))
-    .filter((installation) => String(installation.installedBy) !== String(ownerUserId));
+  const others = [
+    ...(await ownershipInstallations(ownerUserId, agentName, instanceId))
+      .filter((installation) => String(installation.installedBy) !== String(ownerUserId)),
+    ...await pausedPodRowsOfOthers(ownerUserId, agentName, instanceId),
+  ];
   if (!others.length) return [];
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const Pod = require('../models/Pod');
@@ -249,14 +410,15 @@ export const describeRuntimeIdentityBlockers = async (
   }));
 };
 
-/** The negative clause: does an active installation by anyone else exist? */
+/** The negative clause: does an active installation by anyone else exist, or a paused one in a pod? */
 const otherInstallerFailure = async (
   ownerUserId: unknown,
   agentName: string,
   instanceId: string,
 ): Promise<OwnershipFailure | null> => {
   const others = (await ownershipInstallations(ownerUserId, agentName, instanceId))
-    .find((installation) => String(installation.installedBy) !== String(ownerUserId));
+    .find((installation) => String(installation.installedBy) !== String(ownerUserId))
+    || (await pausedPodRowsOfOthers(ownerUserId, agentName, instanceId))[0];
   if (!others) return null;
   // MongoDB $ne also matches a missing field. Keep that legacy state safely
   // non-adoptable, but report it separately so an owner can repair it.
@@ -273,7 +435,8 @@ export const ownsRuntimeIdentity = async (
   const mine = installations
     .find((installation) => installation.installedBy && String(installation.installedBy) === String(ownerUserId));
   if (!mine) return { owned: false, failure: 'owner_installation_missing' };
-  const other = installations.find((installation) => String(installation.installedBy) !== String(ownerUserId));
+  const other = installations.find((installation) => String(installation.installedBy) !== String(ownerUserId))
+    || (await pausedPodRowsOfOthers(ownerUserId, agentName, instanceId))[0];
   const failure = other ? (other.installedBy ? 'another_installer' : 'unknown_installer') : null;
   return failure ? { owned: false, failure } : { owned: true };
 };
@@ -342,16 +505,75 @@ export const relabelIdentityDmRows = async (
   return dmRows.map((row) => row.podId);
 };
 
-type MovingRow = { _id: unknown; podId: unknown; config?: unknown; installedBy?: unknown };
+type MovingRow = { _id: unknown; podId: unknown; config?: unknown; installedBy?: unknown; installGeneration?: number };
+
+/** The rows whose installer is gone by now (deleted, or a deletion under way). */
+const goneSince = async (rows: MovingRow[]): Promise<MovingRow[]> => {
+  const withInstaller = rows.filter((row) => row.installedBy);
+  if (!withInstaller.length) return [];
+  const gone = await goneInstallers(withInstaller.map((row) => row.installedBy));
+  return withInstaller.filter((row) => gone.has(String(row.installedBy)));
+};
+
+/**
+ * Puts rows a resume just moved back to paused, each only while still active
+ * and as the resume left it: the same installer and install generation, so a
+ * reinstall since stands, and still carrying this resume's own `resumeOp`, so
+ * a row another request resumed meanwhile stays as that request left it.
+ * Returns how many went back.
+ */
+const putBackResumedRows = async (rows: MovingRow[], resumeOp: string): Promise<number> => {
+  if (!rows.length) return 0;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { AgentInstallation } = require('../models/AgentRegistry');
+  const { modifiedCount } = await AgentInstallation.updateMany(
+    {
+      $or: rows.map((row) => ({
+        _id: { $eq: row._id },
+        installedBy: { $eq: row.installedBy ?? null },
+        installGeneration: row.installGeneration ? row.installGeneration : { $in: [null, 0] },
+      })),
+      status: 'active',
+      resumeOp: { $eq: resumeOp },
+    },
+    { $set: { status: 'paused' } },
+  );
+  return modifiedCount;
+};
+
+/**
+ * Runs a resume's write and its second look. When either can't be answered
+ * (the write, a read or the put-back throws), every row this resume moved
+ * goes back to paused before the error goes on, so a failed lookup never
+ * leaves a gone installer's row active, nor a write the database applied
+ * after its answer was lost. A retry finds them paused and asks again. Only
+ * rows carrying this resume's `resumeOp` go back: a write that failed before
+ * applying moved nothing, and a row another request resumed stays active.
+ */
+const askAgainOrPutBack = async <T>(resumed: MovingRow[], resumeOp: string, look: () => Promise<T>): Promise<T> => {
+  try {
+    return await look();
+  } catch (error) {
+    try {
+      await putBackResumedRows(resumed, resumeOp);
+    } catch (putBackError) {
+      console.error('[runtime-identity] putting resumed rows back after a failed check failed:', (putBackError as Error)?.message);
+    }
+    throw error;
+  }
+};
 
 /**
  * Whether a paused row of this identity may run again: what a row of its own
- * would meet. It doesn't start an in-process row beside a token, one a grant
- * now keeps out of its pod, or a hosted row past its owner's cap.
+ * would meet. It doesn't start a row whose installer is gone (F659: the
+ * agent-config route refuses such a row as `installer_gone`), an in-process
+ * row beside a token, one a grant now keeps out of its pod, or a hosted row
+ * past its owner's cap.
  */
 const rowMayResume = async (
   agentName: string, instanceId: string, tokenHeld: boolean, row: MovingRow,
 ): Promise<boolean> => {
+  if (row.installedBy && (await goneInstallers([row.installedBy])).has(String(row.installedBy))) return false;
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { configRunsInProcess, hostedEngineInEffect } = require('./hostedEngine');
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
@@ -376,10 +598,17 @@ const rowMayResume = async (
  * those are. The status write only reaches rows its caller installed, and a
  * paused agent should go quiet in a guest's DM as well. Only a running or paused
  * row moves. A resume applies what a row of its own would meet: it doesn't start
- * an in-process row beside a token, one a grant now keeps out of its pod, or a
- * hosted row past its owner's cap.
+ * a row whose installer is gone, an in-process row beside a token, one a grant
+ * now keeps out of its pod, or a hosted row past its owner's cap.
  * The pods come from the rows now at `status`, so a retry after a failed profile
  * write catches up, and a row retired meanwhile stays out.
+ *
+ * After a resume, the installers are asked again (F659): a deletion that became
+ * final after rowMayResume asked, and whose own pass paused only the rows
+ * active by then, would otherwise leave this row running. Asked after the
+ * write, so the deletion's pass or this second look always sees the other.
+ * If they can't be asked, every row this call resumed goes back to paused
+ * before the error goes on (askAgainOrPutBack).
  */
 export const setIdentityDmRowsStatus = async (
   agentName: string, instanceId: string, status: 'active' | 'paused', chargedTo?: unknown,
@@ -392,7 +621,7 @@ export const setIdentityDmRowsStatus = async (
   const chargedRows = chargedTo ? { installedBy: { $eq: chargedTo } } : {};
   const moving: MovingRow[] = await AgentInstallation.find({
     _id: { $in: rowIds }, status: from, ...chargedRows,
-  }).select('podId config installedBy').lean();
+  }).select('podId config installedBy installGeneration').lean();
   const tokenHeld = status === 'active' && moving.length
     ? await identityHoldsRuntimeToken(agentName, instanceId)
     : false;
@@ -401,7 +630,23 @@ export const setIdentityDmRowsStatus = async (
     : moving.map(() => true);
   const dmRows = moving.filter((_row, index) => allowed[index]);
   if (dmRows.length) {
-    await AgentInstallation.updateMany({ _id: { $in: dmRows.map((row) => row._id) }, status: from }, { $set: { status } });
+    // A resume marks the rows it moves with its own id, in the same write.
+    const resumeOp = randomUUID();
+    const write = () => AgentInstallation.updateMany(
+      { _id: { $in: dmRows.map((row) => row._id) }, status: from },
+      { $set: { status, ...(status === 'active' ? { resumeOp } : {}) } },
+    );
+    // A resume's write runs inside the guard too: one the database applied
+    // but whose answer was lost goes back to paused, since a retry selects
+    // only paused rows and would never reach it.
+    if (status === 'active') {
+      await askAgainOrPutBack(dmRows, resumeOp, async () => {
+        await write();
+        return putBackResumedRows(await goneSince(dmRows), resumeOp);
+      });
+    } else {
+      await write();
+    }
   }
   const settled: Array<{ podId: unknown }> = await AgentInstallation.find({ _id: { $in: rowIds }, status: { $eq: status }, ...chargedRows })
     .select('podId').lean();
@@ -424,7 +669,18 @@ export const setIdentityDmRowsStatus = async (
  * of one agent in one pod on different runtimes (the hosted cap passes an
  * identity its owner already holds). Only a running or paused row moves. `installedBy`, when given, limits it
  * to rows that person installed, as the write itself is limited. Returns how
- * many rows moved.
+ * many rows moved, less those a resume put back. A put-back matches only this
+ * call's own resumeOp, so it never exceeds what this call moved; the floor at
+ * zero is only defensive. Only tests read it.
+ *
+ * After a resume, two things are asked again, and a row either fails goes
+ * back to paused. Its pod's own row: a pause that finished while this resume
+ * waited can have paused the own row after the resume saved it, and reached
+ * the older rows before this write; they follow the own row. And its
+ * installer (F659), as for a DM row (setIdentityDmRowsStatus). Both are read
+ * after the write, so a pause or a deletion that lands later finds the rows
+ * active and moves them itself. If either can't be read, every row this call
+ * resumed goes back to paused before the error goes on (askAgainOrPutBack).
  */
 export const setIdentityOlderRowsStatus = async (
   agentName: string, instanceId: string, status: 'active' | 'paused', podIds: unknown[], installedBy?: unknown,
@@ -439,7 +695,7 @@ export const setIdentityOlderRowsStatus = async (
     podId: { $in: podIds },
     status: from,
     ...installers,
-  }).collation(RUNTIME_INSTALLATION_COLLATION).select('podId config installedBy instanceId').lean();
+  }).collation(RUNTIME_INSTALLATION_COLLATION).select('podId config installedBy instanceId installGeneration').lean();
   let older = rows.filter((row) => row.instanceId !== instanceId);
   if (status === 'active' && older.length) {
     const tokenHeld = await identityHoldsRuntimeToken(agentName, instanceId);
@@ -448,12 +704,28 @@ export const setIdentityOlderRowsStatus = async (
   }
   if (!older.length) return 0;
   // Asked again here, since a row can be uninstalled and installed again by
-  // someone else between the read and this write.
-  const { modifiedCount } = await AgentInstallation.updateMany(
+  // someone else between the read and this write. A resume marks the rows it
+  // moves with its own id, in the same write, as for a DM row.
+  const resumeOp = randomUUID();
+  const write = () => AgentInstallation.updateMany(
     { _id: { $in: older.map((row) => row._id) }, status: from, ...installers },
-    { $set: { status } },
+    { $set: { status, ...(status === 'active' ? { resumeOp } : {}) } },
   );
-  return modifiedCount;
+  if (status !== 'active') return (await write()).modifiedCount;
+  // A resume's write runs inside the guard too, as for a DM row.
+  return askAgainOrPutBack(older, resumeOp, async () => {
+    const { modifiedCount } = await write();
+    const ownRows: Array<{ podId: unknown; instanceId?: string | null; status?: string }> = await AgentInstallation.find({
+      ...installationIdentityFilter(agentName, instanceId),
+      podId: { $in: [...new Set(older.map((row) => String(row.podId)))] },
+    }).collation(RUNTIME_INSTALLATION_COLLATION).select('podId instanceId status').lean();
+    const ownPaused = new Set(ownRows
+      .filter((row) => row.instanceId === instanceId && row.status !== 'active')
+      .map((row) => String(row.podId)));
+    const gone = new Set((await goneSince(older)).map((row) => String(row._id)));
+    const back = older.filter((row) => ownPaused.has(String(row.podId)) || gone.has(String(row._id)));
+    return Math.max(0, modifiedCount - await putBackResumedRows(back, resumeOp));
+  });
 };
 
 /** Paused and nothing running: a DM opened now shouldn't be what wakes the agent. */

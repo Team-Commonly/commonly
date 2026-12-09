@@ -538,10 +538,13 @@ test('runtime editor writes environment controls through the shared settings hoo
       config: { environment: { adapter: 'claude', model: 'old', effort: 'medium' } },
     } } });
     if (url.includes('/grants')) return Promise.resolve({ data: { grants: [] } });
+    // F659: the owner's options read answers, so the hand-over row closes the list.
+    if (url === '/api/ownership-transfers/options') return Promise.resolve({ data: { candidates: [], pending: null } });
     return Promise.resolve({ data: [] });
   });
   renderPage();
   const model = await screen.findByLabelText('model');
+  await screen.findByTestId('hand-over-nobody');
   await screen.findByRole('heading', { name: /^Wake/ });
   await screen.findByRole('region', { name: 'Policy' });
   // Headings and row labels, in document order. The Wake title carries its tooltip text, so match it by prefix.
@@ -550,7 +553,7 @@ test('runtime editor writes environment controls through the shared settings hoo
   // Design artboard: Wake, then ONE Identity & access list in the frame's row order. This roster
   // read carries no connection signal, so the Connection row stays to say so.
   expect(sections.filter((text) => !text.startsWith('Wake'))).toEqual([
-    'Identity & access', 'Name', 'Runtime key', 'Connection', 'Listing', 'Connectors', 'Memory', 'Skills', 'How it runs',
+    'Identity & access', 'Name', 'Runtime key', 'Connection', 'Listing', 'Connectors', 'Memory', 'Skills', 'How it runs', 'Hand it to someone',
   ]);
   expect(sections[0].startsWith('Wake')).toBe(true);
   // None of the old section headings remain.
@@ -1515,6 +1518,36 @@ describe('one Identity & access list (d215 frame)', () => {
       await screen.findByText('Added to Design.');
       await waitFor(() => expect(document.querySelectorAll('.v2-agent-work-sharing__pod')).toHaveLength(2));
       expect(document.querySelector('.v2-agent-work-sharing__pod[data-pod="pod-2"]')).toHaveTextContent('Design');
+    });
+
+    // F659: the writable pod doesn't change when a pod is added, so the page keeps
+    // the hand-over row mounted; it must reread who is in every pod now.
+    test('a pod added on this page drops a person the hand-over list no longer qualifies', async () => {
+      const base = fleet({ state: 'connected' });
+      let added = false;
+      const ben = { id: 'u-ben', name: 'Ben' };
+      const cy = { id: 'u-cy', name: 'Cy' };
+      axios.get.mockImplementation((url, ...rest) => {
+        if (url === '/api/pods') return Promise.resolve({ data: [{ _id: 'pod-2', name: 'Design', type: 'chat' }] });
+        if (url === '/api/ownership-transfers/options') {
+          return Promise.resolve({ data: { candidates: added ? [ben] : [ben, cy], pending: null } });
+        }
+        return base(url, ...rest);
+      });
+      axios.post.mockImplementation(() => {
+        added = true;
+        return Promise.resolve({ data: { success: true } });
+      });
+      renderPage();
+      const who = await screen.findByLabelText('Who gets it');
+      expect(within(who).getAllByRole('option').map((option) => option.textContent)).toEqual(['Ben', 'Cy']);
+      fireEvent.click(await screen.findByRole('button', { name: 'Add to pod' }));
+      await screen.findByRole('combobox', { name: 'Pod to add this agent to' });
+      fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+      await screen.findByText('Added to Design.');
+      await waitFor(() => expect(
+        within(screen.getByLabelText('Who gets it')).getAllByRole('option').map((option) => option.textContent),
+      ).toEqual(['Ben']));
     });
 
     test('a pod the agent is removed from on this page leaves the work-sharing list', async () => {

@@ -23,6 +23,10 @@ interface IAccountDeletion extends Document {
   // every (receipts / batch) minutes; a close left that long runs out of time
   // and starts over.
   soloPodsCheckAt?: Date;
+  // F659: when the sweep last started this person's pod offers. The offers
+  // pass takes the round's receipts least recently tried first, so one whose
+  // offer keeps using the round's whole bound never keeps the rest waiting.
+  podOffersTriedAt?: Date;
 }
 const schema = new Schema<IAccountDeletion>({
   _id: { type: Schema.Types.ObjectId, required: true },
@@ -33,6 +37,7 @@ const schema = new Schema<IAccountDeletion>({
   soloPodIds: { type: [String], default: undefined },
   soloPodsDeletedAt: { type: Date },
   soloPodsCheckAt: { type: Date },
+  podOffersTriedAt: { type: Date },
 });
 schema.index({ lastSweptAt: 1, _id: 1 });
 schema.index({ soloPodsCheckAt: 1, _id: 1 });

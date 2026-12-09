@@ -205,7 +205,7 @@ const podLifecycleIngressRateLimit = rateLimit({
   keyGenerator: cloudflareIpRateLimitKeyGenerator,
 });
 // Bound lifecycle writes before authentication. Share a per-presented-token
-// budget across create, leave and member removal, matching the existing pod
+// budget across create, leave, member removal and delete, matching the existing pod
 // ingress key policy; authorization still decides which writes are allowed.
 const podLifecycleRateLimit = rateLimit({
   windowMs: 60_000,
@@ -1344,6 +1344,6 @@ router.patch('/:id/name', podAdminRateLimit, auth, async (req: AuthReq, res: Res
 });
 
 router.get('/:type/:id', podReadRateLimit, auth, getPodById);
-router.delete('/:id', auth, deletePod);
+router.delete('/:id', podLifecycleIngressRateLimit, podLifecycleRateLimit, auth, deletePod);
 
 module.exports = router;

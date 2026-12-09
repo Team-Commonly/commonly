@@ -39,6 +39,11 @@ const shortPodName = (name: string): string => (
 ).toLowerCase();
 
 
+// F659: the handover refusals that leave the offer open, so its keys stay on.
+// A server error (5xx) leaves it open too: an accept that stopped partway
+// stays `accepting`, and the next Accept carries it on.
+const HANDOVER_RETRYABLE_REFUSALS = new Set(['accept_in_progress', 'pod_busy', 'agent_busy', 'rate_limited', 'server_error']);
+
 interface NeedsYouItem {
   id: string;
   attentionItemId?: string;
@@ -57,6 +62,8 @@ interface NeedsYouItem {
   i18n?: AttentionText;
   podId: string | null;
   podName: string;
+  /** F659: a handover whose pod is gone, or that this person has left. */
+  podUnavailable?: boolean;
   options?: Array<{ label: string; description?: string; recommended?: boolean }>;
   // ADR-037 §2: a card that takes only these values, some with a reason.
   allowedValues?: Array<{ value: string; reasonRequired?: boolean }>;
@@ -429,6 +436,9 @@ const V2ActivityPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [actingApprovalId, setActingApprovalId] = useState<string | null>(null);
+  // F659: handovers the server refused for good (it ended them). Their line
+  // stays until the next read drops the row, with Accept and Decline off.
+  const [endedOfferIds, setEndedOfferIds] = useState<ReadonlySet<string>>(() => new Set());
   const [acknowledgingAttentionId, setAcknowledgingAttentionId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionErrorItemId, setActionErrorItemId] = useState<string | null>(null);
@@ -1186,7 +1196,15 @@ const V2ActivityPage: React.FC = () => {
     try {
       const token = localStorage.getItem('token');
       const headers = { 'x-auth-token': token ?? '' };
-      if (item.sourceType === 'approval_action') {
+      if (item.sourceType === 'ownership_transfer') {
+        // F659: a handover offered to this person. Accept or decline it; the
+        // row is resolved by the server either way.
+        await axios.post(
+          `/api/ownership-transfers/${encodeURIComponent(item.id)}/${action === 'approve' ? 'accept' : 'decline'}`,
+          {},
+          { headers },
+        );
+      } else if (item.sourceType === 'approval_action') {
         // A runtime action proposal: the approvals store decides it, and answers { ok }.
         const response = await axios.post<{ ok?: boolean }>(
           `/api/approvals/${encodeURIComponent(item.id)}/resolve`,
@@ -1205,9 +1223,25 @@ const V2ActivityPage: React.FC = () => {
       notifyAttentionChanged();
       setReloadKey((value) => value + 1);
     } catch (err) {
-      const refused = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
+      const failure = (err as { response?: { status?: number; data?: { error?: string } } })?.response;
+      const refused = failure?.data?.error;
       setActionErrorItemId(item.id);
-      setActionError(t(refused === 'approval_needs_review' ? 'activity.approval.needsReview' : 'activity.approval.actionFailed'));
+      if (item.sourceType === 'ownership_transfer') {
+        // Only a handover still being finished, a busy agent or pod, a server
+        // error, or a failure with no answer can be tried again: any other
+        // refusal ended the offer on the server.
+        const serverFailed = typeof failure?.status === 'number' && failure.status >= 500;
+        const retryable = !refused || serverFailed || HANDOVER_RETRYABLE_REFUSALS.has(refused);
+        setActionError(t(refused === 'recipient_not_in_every_pod' ? 'activity.ownership.notInEveryPod'
+          : refused === 'accept_in_progress' ? 'activity.ownership.inProgress'
+          : retryable ? 'activity.ownership.failed'
+            : 'activity.ownership.ended'));
+        // The row stays with its line until the next read, which drops an
+        // offer that ended (the server resolved it). Its keys go off now.
+        if (!retryable) setEndedOfferIds((current) => new Set(current).add(item.id));
+      } else {
+        setActionError(t(refused === 'approval_needs_review' ? 'activity.approval.needsReview' : 'activity.approval.actionFailed'));
+      }
       restoreActionFocus();
     } finally {
       setActingApprovalId(null);
@@ -1388,6 +1422,13 @@ const V2ActivityPage: React.FC = () => {
   );
   // A row's secondary acts: the hover cluster at desktop, the ⋯ menu on a phone (d215 activity).
   const secondaryActs = (item: NeedsYouItem): RowAct[] => {
+    if (item.kind === 'approval' && item.sourceType === 'ownership_transfer') {
+      // Open only for a pod the queue says this person can still open: an
+      // agent's handover outlives the pod it was shown in.
+      return [{
+        key: 'deny', label: t('activity.ownership.decline'), glyph: <ActGlyph name="deny" />, onSelect: () => { void actOnApproval(item, 'reject'); }, disabled: actingApprovalId === item.id || endedOfferIds.has(item.id),
+      }, ...(item.podUnavailable ? [] : [openAct(item)])];
+    }
     if (item.kind === 'approval') {
       return [{
         key: 'deny', label: t('activity.approval.deny'), glyph: <ActGlyph name="deny" />, onSelect: () => { void actOnApproval(item, 'reject'); }, disabled: actingApprovalId === item.id,
@@ -1414,9 +1455,10 @@ const V2ActivityPage: React.FC = () => {
       );
     }
     if (item.kind === 'approval') {
+      const handover = item.sourceType === 'ownership_transfer';
       return (
-        <button type="button" className="v2p-b v2p-b-s v2p-b-sm v2-activity__key" onClick={() => actOnApproval(item, 'approve')} disabled={actingApprovalId === item.id}>
-          {actingApprovalId === item.id ? t('activity.approval.working') : t('activity.approval.approve')}
+        <button type="button" className="v2p-b v2p-b-s v2p-b-sm v2-activity__key" onClick={() => actOnApproval(item, 'approve')} disabled={actingApprovalId === item.id || (handover && endedOfferIds.has(item.id))}>
+          {actingApprovalId === item.id ? t('activity.approval.working') : t(handover ? 'activity.ownership.accept' : 'activity.approval.approve')}
         </button>
       );
     }

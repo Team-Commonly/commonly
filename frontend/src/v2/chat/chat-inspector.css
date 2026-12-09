@@ -688,3 +688,54 @@
   .v2-root button.v2-pod-conventions__action { min-width: 44px; }
   .v2-pod-conventions__field { font-size: 16px; }
 }
+
+/* F659: the owner hands the pod (inspector) or the agent (its settings page)
+   to another person. A line, then the person and the offer side by side; the
+   select takes the room left up to a name's width, both wrap under each other
+   when narrow, and the select stretches to the button's height, whatever the
+   frame makes it (28px in the inspector, 44px on touch). */
+.v2-hand-over {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.v2-hand-over__text {
+  margin: 0;
+  color: var(--v2-text-secondary);
+  font: 400 12px/16px var(--v2-font);
+}
+
+.v2-hand-over__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+}
+
+.v2-hand-over__select {
+  flex: 1 1 160px;
+  min-width: 0;
+  max-width: 320px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--v2-border);
+  border-radius: var(--v2-radius-sm);
+  background: var(--v2-surface);
+  color: var(--v2-text-primary);
+  font: inherit;
+  outline: none;
+}
+
+.v2-hand-over__select:focus {
+  border-color: var(--v2-accent);
+  box-shadow: var(--v2-focus-ring);
+}
+
+.v2-hand-over__error {
+  margin: 0;
+  color: var(--v2-danger-text);
+  font: 400 12px/16px var(--v2-font);
+}

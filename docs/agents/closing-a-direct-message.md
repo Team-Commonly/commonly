@@ -27,7 +27,7 @@ A person can close the direct message pod (`Pod.type: 'agent-room'`) they hold w
 
 `reopenIfClosed` matches only `closedAt: { $ne: null }`, which in MongoDB doesn't match an absent field. A room that was never closed costs one indexed no-op update, and the call never throws.
 
-A write reopens only a room that still holds its agent (F758). An agent-room holds exactly its person and its agent, so the filter asks for a second member (`'members.1': { $exists: true }`). A room whose agent has left, as an ownership transfer leaves it (the agent pulled from the members, then the room closed), holds only its person. A write there leaves it closed, so it doesn't come back to their list with nobody to answer. Its URL still opens. This matters most for a room with no installation row, which the removed-agent filter below can't hide.
+A write reopens only a room that still holds its agent (F758). An agent-room holds exactly its person and its agent, so the filter asks for a second member (`'members.1': { $exists: true }`). A room whose agent has left, as an ownership transfer leaves it (it closes the room and pulls the agent from its members), holds only its person. A write there leaves it closed, so it doesn't come back to their list with nobody to answer. Its URL still opens, and its person can still reopen it by hand: `POST /api/pods/:id/reopen` (the Undo after closing) doesn't check for a second member. This matters most for a room with no installation row, which the removed-agent filter below can't hide.
 
 ## A removed agent is a different filter
 
