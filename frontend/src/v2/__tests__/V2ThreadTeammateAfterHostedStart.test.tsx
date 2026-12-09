@@ -4,6 +4,8 @@
 // pod. An agent the welcome's "Run an agent here" starts joins after the pod
 // loaded, so the thread asks the pod detail to read its agents again once the
 // start is live. Before, only a reload did, and the card waited for one.
+// F781: the card now waits for that agent's first work (here, a file), and
+// knows the agent is the person's own from agent-states, read again on start.
 import React, { useCallback, useState } from 'react';
 import {
   act, fireEvent, render, screen, waitFor,
@@ -38,14 +40,22 @@ beforeAll(() => {
   Element.prototype.scrollIntoView = jest.fn();
 });
 
+// agent-states knows the started agent only once the start has provisioned it.
+let provisioned = false;
 beforeEach(() => {
   sessionStorage.clear();
   localStorage.clear();
+  provisioned = false;
+  axios.get.mockImplementation((url) => Promise.resolve({
+    data: url === '/api/pods/pod-1/agent-states' && provisioned
+      ? { agents: [{ agentName: 'maya-agent', instanceId: 'default', state: 'reachable', isOwner: true }] }
+      : {},
+  }));
   axios.post.mockReset();
   axios.post.mockImplementation((url) => {
     if (url === '/api/hosted/welcome-start') return Promise.resolve({ data: PLAN });
     if (url === '/api/registry/install') return Promise.resolve({ data: { success: true } });
-    if (url === '/api/hosted/provision') return Promise.resolve({ data: { ready: true } });
+    if (url === '/api/hosted/provision') { provisioned = true; return Promise.resolve({ data: { ready: true } }); }
     return Promise.resolve({ data: {} });
   });
 });
@@ -89,6 +99,11 @@ const asked = {
 const answer = {
   id: 'answer', pod_id: 'pod-1', user_id: 'agent-1', content: 'Here is your week, sorted.', message_type: 'text',
   created_at: at(2), user: { username: 'maya-agent', isBot: true },
+};
+const shared = {
+  id: 'shared', pod_id: 'pod-1', user_id: 'agent-1', message_type: 'text',
+  content: 'The plan as a file: [[upload:user-agent-1-week.md|week-plan.md|200|file]]',
+  created_at: at(3), user: { username: 'maya-agent', isBot: true },
 };
 
 const SCOUT = { agentName: 'scout', instanceId: 'u1a2b3c4d5e', displayName: 'Scout', status: 'active' };
@@ -151,16 +166,19 @@ describe('V2Thread: the workspace teammate card after a welcome hosted start (F7
     expect(refreshSpy).not.toHaveBeenCalled();
   });
 
-  test("the own agent's answer gets the card with no reload", async () => {
+  test("the own agent's first work gets the card with no reload; its plain answer doesn't", async () => {
     const refreshAgentsSpy = renderThread();
     fireEvent.click(screen.getByRole('button', { name: HOSTED }));
     await waitFor(() => expect(refreshAgentsSpy).toHaveBeenCalledTimes(1));
     expect(teammateCard()).toBeNull();
     await act(async () => { pushMessage(answer); });
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20); }); });
+    expect(teammateCard()).toBeNull();
+    await act(async () => { pushMessage(shared); });
     await waitFor(() => expect(teammateCard()).not.toBeNull());
-    // It sits under that answer, as the new-pod card for that agent.
-    const answerText = screen.getByText('Here is your week, sorted.');
-    expect(answerText.compareDocumentPosition(teammateCard()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // It sits under that file, as the new-pod card for that agent.
+    const sharedText = screen.getByText(/The plan as a file/);
+    expect(sharedText.compareDocumentPosition(teammateCard()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(teammateCard()).toHaveTextContent('maya-agent');
   });
 

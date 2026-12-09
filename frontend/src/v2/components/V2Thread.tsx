@@ -17,7 +17,9 @@ import V2ThreadMessages, { ASK_START_ID, V2ThreadHistoryStatus } from './V2Threa
 import { landOnMessage } from './V2MessageRow';
 import V2ThreadStarter from './V2ThreadStarter';
 import V2BringTeammate from './V2BringTeammate';
-import { isSoloHumanPod, teammateInviteMoment, type TeammateInviteMomentResult } from '../utils/teammateInviteMoment';
+import {
+  isSoloHumanPod, teammateInviteMoment, type TeammateInviteMomentResult, type TeammateMomentTask,
+} from '../utils/teammateInviteMoment';
 import {
   HistorySearchState,
   UseV2PodDetailResult,
@@ -2026,6 +2028,40 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     setDraft((current) => (current === handed ? addressed : current));
   }, [agents, setDraft]);
 
+  // F781: the teammate card waits for a work moment by the person's own
+  // agents. Their message keys (username, and the display name some agents
+  // post under) and their board names, which is what a task's assignee holds.
+  const ownAgents = React.useMemo(() => {
+    const keys = new Set<string>();
+    const boards = new Map<string, string>();
+    if (!pod?._id || agentStatesPodId !== pod._id) return { keys, boards };
+    agentStates.filter((row) => row?.isOwner).forEach((row) => {
+      const instanceId = String(row.instanceId || 'default');
+      const username = buildAgentUsername(row.agentName, instanceId).toLowerCase();
+      keys.add(username);
+      const agent = (agents || []).find((one) => one.agentName === row.agentName
+        && String(one.instanceId || 'default') === instanceId);
+      [agent?.displayName, agent?.profile?.displayName].forEach((name) => { if (name) keys.add(name.toLowerCase()); });
+      boards.set((instanceId.toLowerCase() === 'default' ? row.agentName : instanceId).toLowerCase(), username);
+    });
+    return { keys, boards };
+  }, [agentStates, agentStatesPodId, agents, pod?._id]);
+  const [momentTasks, setMomentTasks] = useState<{ podId: string; tasks: TeammateMomentTask[] } | null>(null);
+  const lastMessageId = messages.length ? String(messages[messages.length - 1].id) : '';
+  const momentPinnedHere = teammateMomentPin.current?.key === `${pod?._id}.${currentUser?._id || ''}`;
+  useEffect(() => {
+    const podId = pod?._id;
+    if (!podId || ownAgents.boards.size === 0 || momentPinnedHere) return undefined;
+    let live = true;
+    // Re-read as the thread moves: a finished task often lands with a post.
+    void api.get<{ tasks?: TeammateMomentTask[] }>(
+      `/api/v1/tasks/${encodeURIComponent(podId)}?fields=taskId,title,status,assignee,completedAt`,
+    ).then((data) => {
+      if (live && Array.isArray(data?.tasks)) setMomentTasks({ podId, tasks: data.tasks });
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [api, pod?._id, ownAgents.boards.size, lastMessageId, momentPinnedHere]);
+
   if (!pod) {
     return (
       <main className="v2-pane v2-pane--main">
@@ -2083,8 +2119,10 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   if (momentReady && pinnedMoment && messages.some((message) => String(message.id) === pinnedMoment.messageId)) {
     rawTeammateMoment = pinnedMoment;
   } else if (momentReady && !pinnedMoment) {
-    rawTeammateMoment = teammateInviteMoment(messages, currentUserId || '', agentAuthorKeys, scoutKeys, scoutWorkspace,
-      { latestInView: hasMore });
+    rawTeammateMoment = teammateInviteMoment(messages, currentUserId || '', ownAgents.keys, scoutKeys, scoutWorkspace, {
+      tasks: momentTasks?.podId === pod._id ? momentTasks.tasks : [],
+      ownBoards: ownAgents.boards,
+    });
     if (rawTeammateMoment && hasMore) teammateMomentPin.current = { key: momentKey, moment: rawTeammateMoment };
   }
   const momentAuthor = rawTeammateMoment?.username.toLowerCase() || '';
@@ -2739,6 +2777,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         <div className="v2-thread__transcript">
           <V2BringTeammate podId={pod._id} podName={pod.name} userId={currentUserId || ''}
             source={teammateSource}
+            moment={teammateMoment?.moment}
             agentName={teammateMoment ? agentDisplayNames.get(teammateMoment.username.toLowerCase()) || teammateMoment.username : undefined}
             enabled={Boolean(teammateMoment)}
             newPod={teammateNewPod}

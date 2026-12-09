@@ -304,3 +304,72 @@ describe('from the workspace: a new pod with the agent in it', () => {
     expect(screen.queryByRole('button', { name: 'teammate.act' })).not.toBeInTheDocument();
   });
 });
+
+// F781: the card names the work moment by the person's own agent, and the
+// invite it makes carries that file or task so the link can show it.
+describe('a work moment on the card and its invite', () => {
+  const taskMoment = { kind: 'task-done' as const, refId: 'TASK-7', title: 'Draft the pricing page' };
+  const momentProps = { ...props, source: 'first-agent-post' as const, agentName: 'Helper', moment: taskMoment };
+  test('names the work, sends it with the invite, and counts the moment kind', async () => {
+    render(<V2BringTeammate {...momentProps} />);
+    expect(screen.getByText('teammate.moment.taskDone')).toBeInTheDocument();
+    expect(mockTrackOnce).toHaveBeenCalledWith('teammate-card-shown.pod.first-agent-post', 'teammate-card-shown', {
+      props: { where: 'pod', moment: 'task-done' }, podId: 'pod',
+    });
+    await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(1));
+    press();
+    await screen.findByText('teammate.live');
+    expect(mockPost).toHaveBeenCalledWith('/api/pods/pod/invites', {
+      expiresInHours: 168, maxUses: null, source: 'first-agent-post', highlight: { kind: 'task-done', refId: 'TASK-7' },
+    });
+    expect(mockTrack).toHaveBeenCalledWith('teammate-card-click', { props: { where: 'pod', moment: 'task-done' }, podId: 'pod' });
+  });
+  test('a shared file names the file', () => {
+    render(<V2BringTeammate {...momentProps} moment={{ kind: 'file-shared', refId: 'user-bot-1.pdf', title: 'plan.pdf' }} />);
+    expect(screen.getByText('teammate.moment.fileShared')).toBeInTheDocument();
+  });
+  test('coming back has nothing to name: the usual copy, no highlight, the kind still counted', async () => {
+    render(<V2BringTeammate {...momentProps} moment={{ kind: 'came-back' }} />);
+    expect(screen.getByText('teammate.body.agentPost')).toBeInTheDocument();
+    await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(1));
+    press();
+    await screen.findByText('teammate.live');
+    expect(mockPost.mock.calls[0][1]).not.toHaveProperty('highlight');
+    expect(mockTrack).toHaveBeenCalledWith('teammate-card-click', { props: { where: 'pod', moment: 'came-back' }, podId: 'pod' });
+  });
+  test('reuses a link only when it names the same work', async () => {
+    const live = new Date(Date.now() + 60000).toISOString();
+    mockGet.mockResolvedValue([
+      { token: 'b'.repeat(32), source: 'first-agent-post', createdBy: 'person', expiresAt: live },
+      { token: 'c'.repeat(32), source: 'first-agent-post', createdBy: 'person', expiresAt: live, highlight: { kind: 'task-done', refId: 'TASK-1' } },
+      { token, source: 'first-agent-post', createdBy: 'person', expiresAt: live, highlight: { kind: 'task-done', refId: 'TASK-7' } },
+    ]);
+    render(<V2BringTeammate {...momentProps} />);
+    await screen.findByDisplayValue(`${window.location.origin}/v2/invite/${token}`);
+  });
+  test('a card with nothing to name never reuses a link that names work', async () => {
+    const live = new Date(Date.now() + 60000).toISOString();
+    mockGet.mockResolvedValue([
+      { token: 'c'.repeat(32), source: 'solo-pod', createdBy: 'person', expiresAt: live, highlight: { kind: 'file-shared', refId: 'f.pdf' } },
+    ]);
+    render(<V2BringTeammate {...props} />);
+    await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(1));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByDisplayValue(/\/v2\/invite\//)).not.toBeInTheDocument();
+    press();
+    await screen.findByText('teammate.live');
+    expect(mockPost).toHaveBeenCalledWith('/api/pods/pod/invites', { expiresInHours: 168, maxUses: null, source: 'solo-pod' });
+  });
+  test('the workspace card keeps its own copy and its new-pod invite never carries the work', async () => {
+    const newPodId = 'b'.repeat(24);
+    mockPost.mockImplementation((url: string) => Promise.resolve(url === '/api/pods' ? { _id: newPodId } : { token, success: true }));
+    render(<MemoryRouter><V2BringTeammate podId="workspace" podName="My Workspace" userId="person"
+      source="workspace-own-agent" agentName="Laptop Claude" moment={taskMoment}
+      newPod={{ agentName: 'claude-code', instanceId: 'laptop' }} /></MemoryRouter>);
+    expect(screen.getByText('teammate.newPod.body')).toBeInTheDocument();
+    press();
+    await screen.findByText('teammate.live');
+    const invite = mockPost.mock.calls.find(([url]) => url === `/api/pods/${newPodId}/invites`);
+    expect(invite?.[1]).not.toHaveProperty('highlight');
+  });
+});

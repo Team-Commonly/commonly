@@ -667,13 +667,23 @@ describe('second-person prompt placements', () => {
     jest.clearAllMocks(); sessionStorage.clear(); localStorage.clear(); resetTeammateDismissalForTest();
     axios.post.mockReset();
     navigator.clipboard.writeText.mockReset().mockResolvedValue(undefined);
-    axios.get.mockImplementation((url) => Promise.resolve({ data: /\/invites$/.test(url) ? [] : {} }));
+    // F781: the card waits for a work moment by the person's OWN agent, so
+    // agent-states marks these agents as theirs.
+    axios.get.mockImplementation((url) => Promise.resolve({ data: /\/invites$/.test(url) ? []
+      : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} }));
   });
+  const OWN_STATES = [
+    { agentName: 'scout', instanceId: 'default', state: 'reachable', isOwner: true },
+    { agentName: 'claude-code', instanceId: 'laptop', state: 'reachable', isOwner: true },
+  ];
+  // A file the agent shares is a work moment; the card names it.
+  const FILE = '[[upload:user-bot-plan.md|launch-plan.md|120|file]]';
+  const CARD_TEXT = /Scout shared launch-plan\.md/;
   const member = { _id: 'u1', username: 'solo-user', isBot: false };
   const agent = { _id: 'bot', username: 'scout', isBot: true };
   const messages = [
     { id: '10', pod_id: 'p1', user_id: 'u1', content: 'Help with this launch', message_type: 'text', created_at: '2026-10-25T10:00:00Z', user: { username: 'solo-user', isBot: false } },
-    { id: '11', pod_id: 'p1', user_id: 'bot', content: 'Here is the first plan', message_type: 'text', created_at: '2026-10-25T10:01:00Z', user: { username: 'scout', isBot: true } },
+    { id: '11', pod_id: 'p1', user_id: 'bot', content: `Here is the first plan ${FILE}`, message_type: 'text', created_at: '2026-10-25T10:01:00Z', user: { username: 'scout', isBot: true } },
   ];
   const withReply = (pod = { _id: 'p1', name: 'Launch', type: 'chat' }) => makeDetail({
     pod, members: [member, agent], messages, hasMore: false,
@@ -689,16 +699,15 @@ describe('second-person prompt placements', () => {
   test('the group reply offers one prompt and joining a second human removes it', async () => {
     const detail = withReply();
     const view = renderChat(detail);
-    expect(await screen.findByText(/They can work with Scout too/)).toBeInTheDocument();
+    expect(await screen.findByText(CARD_TEXT)).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'Copy invite link' })).toHaveLength(1);
     view.rerender(<AuthContext.Provider value={authValue}><MemoryRouter>
       <V2Thread detail={{ ...detail, members: [...detail.members, { _id: 'other', isBot: false }] }} />
     </MemoryRouter></AuthContext.Provider>);
     expect(screen.queryByRole('button', { name: 'Copy invite link' })).not.toBeInTheDocument();
   });
-  // A pod with more than one page of history (50 messages) loads with hasMore,
-  // and its first answer is above the window. The card still shows, after the
-  // latest answer in view, where the person lands, and stays there.
+  // A pod with more than one page of history (50 messages) loads with hasMore.
+  // The card follows the first work moment in view, and stays there.
   const rowsBeforeCard = () => {
     const card = document.querySelector('.v2-teammate');
     return screen.getAllByText('Rendered message')
@@ -707,38 +716,67 @@ describe('second-person prompt placements', () => {
   const agentPost = (id, content = 'Status update') => ({
     id, pod_id: 'p1', user_id: 'bot', content, message_type: 'text', created_at: `2026-10-25T10:${id}:00Z`, user: { username: 'scout', isBot: true },
   });
-  test('a pod with more history than one page still offers the card, after the latest answer in view', async () => {
+  test('a pod with more history than one page offers the card after the first work moment in view', async () => {
     const detail = withReply();
     detail.hasMore = true;
     detail.messages = [...messages, { ...messages[0], id: '12', content: 'And the follow-up?' }, agentPost('13', 'Follow-up done')];
     renderChat(detail);
-    expect(await screen.findByText(/They can work with Scout too/)).toBeInTheDocument();
-    expect(rowsBeforeCard()).toBe(4);
+    expect(await screen.findByText(CARD_TEXT)).toBeInTheDocument();
+    expect(rowsBeforeCard()).toBe(2);
   });
-  test('with no message of the person in view, the latest agent post in view carries the card', async () => {
+  test('with no message of the person in view, a file the agent shared still carries the card', async () => {
     const detail = withReply();
     detail.hasMore = true;
-    detail.messages = [agentPost('20'), agentPost('21'), agentPost('22')];
+    detail.messages = [agentPost('20'), agentPost('21', `Here ${FILE}`), agentPost('22')];
     renderChat(detail);
-    expect(await screen.findByText(/They can work with Scout too/)).toBeInTheDocument();
-    expect(rowsBeforeCard()).toBe(3);
+    expect(await screen.findByText(CARD_TEXT)).toBeInTheDocument();
+    expect(rowsBeforeCard()).toBe(2);
   });
-  test('in a long pod the card stays after the answer it first followed when newer posts arrive', async () => {
+  test('a plain answer with no work in it carries no card', async () => {
+    const detail = withReply();
+    detail.messages = [messages[0], { ...messages[1], content: 'Here is the first plan' }];
+    renderChat(detail);
+    await act(async () => { await Promise.resolve(); });
+    expect(document.querySelector('.v2-teammate')).toBeNull();
+  });
+  test('in a long pod the card stays after the moment it first followed when newer posts arrive', async () => {
     const detail = withReply();
     detail.hasMore = true;
-    detail.messages = [agentPost('20'), agentPost('21')];
+    detail.messages = [agentPost('20', `Here ${FILE}`), agentPost('21')];
     const view = renderChat(detail);
-    expect(await screen.findByText(/They can work with Scout too/)).toBeInTheDocument();
+    expect(await screen.findByText(CARD_TEXT)).toBeInTheDocument();
     view.rerender(<AuthContext.Provider value={authValue}><MemoryRouter>
       <V2Thread detail={{ ...detail, messages: [...detail.messages, agentPost('22')] }} />
     </MemoryRouter></AuthContext.Provider>);
     expect(screen.getAllByText('Rendered message')).toHaveLength(3);
-    expect(rowsBeforeCard()).toBe(2);
+    expect(rowsBeforeCard()).toBe(1);
     // Reaching the start of the history doesn't move it either.
     view.rerender(<AuthContext.Provider value={authValue}><MemoryRouter>
       <V2Thread detail={{ ...detail, hasMore: false, messages: [...messages, ...detail.messages, agentPost('22')] }} />
     </MemoryRouter></AuthContext.Provider>);
-    expect(rowsBeforeCard()).toBe(4);
+    expect(rowsBeforeCard()).toBe(3);
+  });
+  test('a task the person\'s own agent finished carries the card, named, after the last post by then', async () => {
+    axios.get.mockImplementation((url) => Promise.resolve({ data: /\/invites$/.test(url) ? []
+      : /\/agent-states$/.test(url) ? { agents: OWN_STATES }
+        : url.startsWith('/api/v1/tasks/p1?') ? { tasks: [
+          { taskId: 'TASK-4', title: 'Draft the pricing page', status: 'done', assignee: 'scout', completedAt: '2026-10-25T10:01:30Z' },
+        ] } : {} }));
+    const detail = withReply();
+    detail.messages = [messages[0], { ...messages[1], content: 'Here is the first plan' }, agentPost('05')];
+    renderChat(detail);
+    expect(await screen.findByText(/Scout finished “Draft the pricing page”/)).toBeInTheDocument();
+    expect(axios.get.mock.calls.map(([url]) => url))
+      .toContain('/api/v1/tasks/p1?fields=taskId,title,status,assignee,completedAt');
+    expect(rowsBeforeCard()).toBe(2);
+  });
+  test('an agent the person doesn\'t own never carries the card, file or not', async () => {
+    axios.get.mockImplementation((url) => Promise.resolve({ data: /\/invites$/.test(url) ? []
+      : /\/agent-states$/.test(url) ? { agents: [{ agentName: 'scout', instanceId: 'default', state: 'reachable', isOwner: false }] } : {} }));
+    renderChat(withReply());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(document.querySelector('.v2-teammate')).toBeNull();
+    expect(axios.get.mock.calls.some(([url]) => url.includes('assignee,completedAt'))).toBe(false);
   });
   test('socket messages after a failed initial history read do not qualify as the first reply', () => {
     const failed = makeDetail({ initialLoadComplete: true, initialMessagesLoaded: false, error: 'History unavailable', hasMore: false });
@@ -773,7 +811,7 @@ describe('second-person prompt placements', () => {
     detail.members = [member, agent, own];
     detail.messages = [
       messages[0], messages[1],
-      { id: '12', pod_id: 'p1', user_id: 'own', content: 'Done, PR is up', message_type: 'text', created_at: '2026-10-25T10:02:00Z', user: { username: 'claude-code-laptop', isBot: true } },
+      { id: '12', pod_id: 'p1', user_id: 'own', content: `Done, PR is up ${FILE}`, message_type: 'text', created_at: '2026-10-25T10:02:00Z', user: { username: 'claude-code-laptop', isBot: true } },
     ];
     const newPodId = 'c'.repeat(24);
     axios.post.mockImplementation((url) => Promise.resolve({ data: url === '/api/pods' ? { _id: newPodId } : { token: 'a'.repeat(32), success: true } }));
@@ -875,14 +913,24 @@ describe('second-person prompt placements', () => {
     });
     test('waits for the first read to finish, then lands once, leaving a reader alone after that', () => {
       const settled = withReply();
-      const view = renderChat({ ...settled, initialLoadComplete: false });
-      const list = document.querySelector('.v2-chat__messages');
-      expect(Element.prototype.scrollTo.mock.calls.at(-1)[0]).toEqual({ top: 2000, behavior: 'instant' });
-      rerenderChat(view, settled);
-      expect(list.scrollTop).toBe(2000);
-      list.scrollTop = 300;
-      rerenderChat(view, { ...settled, messages: [...settled.messages] });
-      expect(list.scrollTop).toBe(300);
+      // The first read's rows fit, so the reader starts at the end. (This used
+      // to be held by the teammate card's follow; since F781 the card waits for
+      // the agent-states read, so the test says it outright.)
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get() {
+        return this.classList.contains('v2-chat__messages') ? 2000 : 0;
+      } });
+      try {
+        const view = renderChat({ ...settled, initialLoadComplete: false });
+        const list = document.querySelector('.v2-chat__messages');
+        expect(Element.prototype.scrollTo.mock.calls.at(-1)[0]).toEqual({ top: 2000, behavior: 'instant' });
+        rerenderChat(view, settled);
+        expect(list.scrollTop).toBe(2000);
+        list.scrollTop = 300;
+        rerenderChat(view, { ...settled, messages: [...settled.messages] });
+        expect(list.scrollTop).toBe(300);
+      } finally {
+        delete HTMLElement.prototype.clientHeight;
+      }
     });
   });
   // These hold the card back with `loading` (the transcript is the same); a

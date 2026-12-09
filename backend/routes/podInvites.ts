@@ -1,5 +1,6 @@
 import { podMemberPopulate } from '../services/podMemberPopulate';
 import { logOutboundFailure } from '../utils/safeErrorLog';
+import { showHighlight, verifyHighlight } from '../services/inviteHighlight';
 // Pod invite tokens — shareable URLs that let a user join a pod without
 // going through the invite-only joinPolicy gate. Tokens are random
 // (16-byte hex), DB-backed (PodInvite), and bound to a single pod by their
@@ -93,6 +94,11 @@ router.post('/pods/:podId/invites', inviteWriteRateLimit, auth, async (req: any,
     } catch (error) {
       console.warn('[invite-funnel] cohort read failed:', (error as Error).message);
     }
+    // F781: a highlight is stored only when it checks out against this pod
+    // and this inviter; anything else is dropped, never an error.
+    const highlight = req.body?.highlight
+      ? await verifyHighlight(String(pod._id), String(userId), req.body.highlight)
+      : null;
     const token = crypto.randomBytes(16).toString('hex');
     const expiresAt = expiresInHours && Number(expiresInHours) > 0
       ? new Date(Date.now() + Number(expiresInHours) * 3600 * 1000)
@@ -103,6 +109,7 @@ router.post('/pods/:podId/invites', inviteWriteRateLimit, auth, async (req: any,
       createdBy: userId,
       source,
       ...(inviterFirstSessionAt ? { inviterFirstSessionAt } : {}),
+      ...(highlight ? { highlight } : {}),
       expiresAt,
       maxUses: maxUses && Number(maxUses) > 0 ? Number(maxUses) : null,
     });
@@ -148,6 +155,8 @@ router.get('/pods/:podId/invites', inviteReadRateLimit, auth, async (req: any, r
       maxUses: invite.maxUses,
       uses: Number(invite.useCount) || 0,
       source: invite.source || null,
+      // F781: the card reuses its own link only for the same highlight.
+      highlight: invite.highlight ? { kind: invite.highlight.kind, refId: invite.highlight.refId } : null,
     })));
   } catch (err: any) {
     logOutboundFailure('List invites failed:', err);
@@ -207,11 +216,14 @@ router.get('/invites/:token/preview', inviteReadRateLimit, async (req: any, res:
       // Not redeemable anyway — don't advertise the pod's existence.
       return res.status(404).json({ msg: 'Invite invalid or expired' });
     }
+    // F781: anonymous, so the agent's name and the kind only, never a title.
+    const highlight = await showHighlight(invite, { withTitle: false });
     return res.json({
       pod: {
         name: pod.name,
         memberCount: (pod.members || []).length,
       },
+      ...(highlight ? { highlight } : {}),
       expiresAt: invite.expiresAt,
     });
   } catch (err: any) {
@@ -234,6 +246,7 @@ router.get('/invites/:token', inviteReadRateLimit, auth, async (req: any, res: a
       .select('_id name description type members createdBy createdAt')
       .lean();
     if (!pod) return res.status(404).json({ msg: 'Pod no longer exists' });
+    const highlight = await showHighlight(invite, { withTitle: true });
     const alreadyMember = (pod.members || []).some(
       (m: any) => String(m?._id || m) === String(userId),
     );
@@ -250,6 +263,8 @@ router.get('/invites/:token', inviteReadRateLimit, auth, async (req: any, res: a
       // The invite page must distinguish the owner's own workspace from one
       // shared by someone else. Keep the owner ID private; send only this fact.
       isOwner: String(pod.createdBy || '') === String(userId),
+      // F781: signed in, so the title too.
+      ...(highlight ? { highlight } : {}),
       expiresAt: invite.expiresAt,
     });
   } catch (err: any) {
