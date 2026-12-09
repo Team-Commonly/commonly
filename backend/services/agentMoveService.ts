@@ -117,6 +117,9 @@ export const endSeatHold = async (agentUserId: unknown, seq: number): Promise<vo
 };
 
 const lostHold = () => new AgentMoveRefused(409, 'move_in_progress', 'This agent is already being moved. Try again in a minute.');
+// F659: a handover finished while this move ran. Nothing is set up for the
+// person who started it, on either kind of move.
+const ownerChanged = () => new AgentMoveRefused(409, 'mint_authority_lost', 'This agent changed hands while it was moving, so it wasn\'t moved.');
 
 /** The new computer's connect code, when this instance issues them (F525). */
 const connectCodeFor = async (agentUserId: unknown, rawToken: string) => {
@@ -162,15 +165,21 @@ const tellPods = async (agentUser: any, agentName: string, instanceId: string): 
  * Move `agentName:instanceId` to `to`. The caller has already checked that
  * `ownerUserId` owns the agent. Throws AgentMoveRefused for a refusal that
  * changes nothing.
+ *
+ * `stillOwner` is the caller's rule, read again (F659): once the hold is
+ * taken, before the new seat is set up, and once its key or placement is
+ * written. A handover can finish during a move; it doesn't wait for the
+ * hold, and its own revoke can run before this move's key exists.
  */
 export const moveAgentSeat = async ({
-  ownerUserId, agentName, instanceId, to, machineId,
+  ownerUserId, agentName, instanceId, to, machineId, stillOwner,
 }: {
   ownerUserId: string;
   agentName: string;
   instanceId: string;
   to: MoveTarget;
   machineId?: string | null;
+  stillOwner?: () => Promise<boolean>;
 }): Promise<MoveResult> => {
   const identity = { isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId };
   const agentUser = await User.findOne(identity).select('+agentMove');
@@ -199,6 +208,7 @@ export const moveAgentSeat = async ({
 
   const result: MoveResult = { moved: true, to, podsTold: 0 };
   try {
+    if (stillOwner && !(await stillOwner())) throw ownerChanged();
     // 2. Unbind, before any key is revoked: an old daemon that still holds the
     // binding could otherwise mint a replacement between the two.
     const unbound = await User.updateOne(mine, { $set: { 'botMetadata.machineId': null, 'botMetadata.requestedMachineId': null } });
@@ -224,18 +234,32 @@ export const moveAgentSeat = async ({
     // 4. What the old seat held goes back to pending now, not after the sweep.
     await AgentEventService.releaseHeldForMove(agentName, instanceId);
 
-    // 5. The new seat.
+    // 5. The new seat, only while the agent is still theirs.
+    if (stillOwner && !(await stillOwner())) throw ownerChanged();
     if (to === 'machine') {
       const requested = await User.updateOne(mine, { $set: { 'botMetadata.requestedMachineId': target } });
       if (requested.matchedCount !== 1) throw lostHold();
+      if (stillOwner && !(await stillOwner())) {
+        // A handover landed after the check above: take the placement back,
+        // unless something has replaced it since. Their computer's adopt
+        // checks the owner too, so a placement left behind binds nothing.
+        await User.updateOne(
+          { _id: agentUser._id, 'botMetadata.requestedMachineId': target },
+          { $set: { 'botMetadata.requestedMachineId': null } },
+        );
+        throw ownerChanged();
+      }
       result.machineId = target;
     } else {
       const forNew = await User.findById(agentUser._id);
+      // The mint reads the rule again once the key is stored, and takes the
+      // key back if the agent changed hands meanwhile.
       const minted = await issueRuntimeTokenForAgent(forNew, 'Moved to a new computer', null, {
-        ownerUserId, moveSeq: seq,
+        ownerUserId, moveSeq: seq, ...(stillOwner ? { stillAuthorized: stillOwner } : {}),
       }).catch((error: { code?: string }) => {
         // Another move took the agent after this one's hold lapsed.
         if (error?.code === 'agent_moving') throw lostHold();
+        if (error?.code === 'mint_authority_lost') throw ownerChanged();
         throw error;
       });
       if (!minted?.token) throw new Error('The new key was not minted');

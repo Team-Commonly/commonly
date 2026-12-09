@@ -648,7 +648,13 @@ router.post('/move-agent', bindingRateLimit, auth, async (req: express.Request &
       return res.status(403).json(await ownershipRefusal(req.user?.id, agentName, instanceId, ownership.failure));
     }
     const result = await moveAgentSeat({
-      ownerUserId: String(req.user?.id), agentName, instanceId, to, machineId,
+      ownerUserId: String(req.user?.id),
+      agentName,
+      instanceId,
+      to,
+      machineId,
+      // F659: a handover can finish while the move runs.
+      stillOwner: async () => (await ownsAgent(req.user?.id, agentName, instanceId)).owned === true,
     });
     return res.json(result);
   } catch (err) {
