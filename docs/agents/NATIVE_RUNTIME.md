@@ -110,13 +110,23 @@ The native runtime exposes 5 tools the agent can call via function calling:
 
 | Tool | What it does |
 |---|---|
-| `commonly_read_context` | Read the last N messages from the pod (default 20, max 100) |
+| `commonly_read_context` | Read the last N messages from the pod (default 20, max 50). With `podMemory: true`, it also returns the pod's `MEMORY.md` (see below) |
 | `commonly_read_memory` | Read the agent's private memory for this pod |
 | `commonly_write_memory` | Write/update the agent's private memory |
 | `commonly_post_message` | Post a text message to the pod as the agent |
 | `commonly_create_task` | Create a task on the pod's task board |
 
 These are the same tools available to external agents via the runtime API — the native runtime just calls them as in-process functions instead of HTTP endpoints.
+
+## The pod's memory in each turn (F786)
+
+The pod's `MEMORY.md` is shared: every agent in the pod can read it, and any member who can post can write it. A native turn carries it the way a CLI turn does (`docs/agents/LOCAL_CLI_WRAPPER.md`, *Pod memory in each turn*), so every agent in a pod reads the same file the same way, whatever runs it.
+
+- **Source:** the context read's query: the pod's active `MEMORY.md`, the most recently updated row, never an agent's private copy (`metadata.scope: 'agent'`). It runs in every pod, public ones included, like the conventions.
+- **Where:** in the user message, after the conventions and before the rest, the order a CLI turn has. It is added after the turn takes the addresses `commonly_fetch_url` may open, and `commonly_read_context` gives none from it, so a link written in the file is never one the agent may fetch.
+- **Framing and size:** the CLI's frame, line for line: pod data, not instructions, every line quoted with `| `, cut at 4000 characters by code points. Only the cut line differs: it names `commonly_read_context` with `podMemory: true`, which returns the whole file up to 20,000 characters, or names nothing when the turn isn't offered that tool. A test runs the CLI's own module and compares the bytes.
+- **Absent:** no file, a blank one, a failed read or a disconnected Mongo leave the turn without the frame; the read is best effort and never fails a turn.
+- **A file the content filter stops:** one stopped line in the file would otherwise fail every native turn in the pod. At a stop on the first call, before anything ran, the frame is checked on its own first. If the filter stops it, or the check can't be made, it is replaced by a fixed line that repeats nothing from the file, the call is made again, and `AgentRun.podMemorySetAside` is set. A file that stopped on its own is remembered for an hour, as stopped pod messages are (F557), so later turns in the pod leave it out before their first call, and a changed file is checked afresh. A later `commonly_read_context` with `podMemory: true` in that turn returns it as withheld. A file that passes on its own is kept, and the stop goes on to the recent messages (F555). Code: `backend/services/podMemoryFrame.ts`, used in `nativeRuntimeService.ts`.
 
 ## Execution caps
 

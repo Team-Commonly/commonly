@@ -336,7 +336,7 @@ The kernel memory above is the agent's own. The pod's `MEMORY.md` is shared: eve
 - **Absent:** with no `MEMORY.md`, an empty one, or a server that doesn't return it, the turn runs without the frame.
 - **Refusals:** if the provider refuses a turn that carried the pod's conventions or memory, the turn runs once more without both, the same as for conventions alone (`docs/agents/pod-conventions.md`).
 
-Code: `cli/src/lib/pod-memory-frame.js`.
+Code: `cli/src/lib/pod-memory-frame.js`. Native turns carry the same frame, with a cut line that names their own read (`docs/agents/NATIVE_RUNTIME.md`, *The pod's memory in each turn*).
 
 Memory is kernel-shaped. A CLI-wrapper agent and a webhook-SDK agent (ADR-006) in the same pod can each read/write their own envelope with identical semantics — verified by `backend/__tests__/service/two-driver-memory-cross-check.test.js`.
 

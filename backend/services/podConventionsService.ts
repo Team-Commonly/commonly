@@ -98,8 +98,9 @@ const normalizeText = (raw: unknown): string => {
 // with no "=". The wording bounds what conventions may ask for: a pod's
 // creator is often not the agent's owner (F124 review).
 // Every break a model or terminal may show as a new line, U+2028/U+2029 and
-// NEL included, so none can start an unquoted line (F124 review).
-const LINE_BREAKS = /\r\n|[\r\n\v\f\u0085\u2028\u2029]/;
+// NEL included, so none can start an unquoted line (F124 review). The pod
+// memory frame splits on the same set (podMemoryFrame.ts).
+export const LINE_BREAKS = /\r\n|[\r\n\v\f\u0085\u2028\u2029]/;
 
 export const conventionsAuthorLabel = (label: unknown): string => {
   const folded = typeof label === 'string' ? label.replace(/=+/g, ' ').replace(/\s+/g, ' ').trim() : '';
