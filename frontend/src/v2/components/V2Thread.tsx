@@ -12,11 +12,17 @@ import {
   toHandBackView, type HandBackRecordWire, type V2DecisionCardData, type V2DecisionRuling, type V2HandBackView,
 } from './V2DecisionCard';
 import { MentionIdentityLabelsContext, MentionLabelsContext } from './V2MentionChip';
-import { buildAgentDisplayNames, useMentionIdentityLabelMap, useMentionLabelMap } from '../utils/mentionLabels';
+import {
+  agentMentionValues, buildAgentDisplayNames, useMentionIdentityLabelMap, useMentionLabelMap,
+} from '../utils/mentionLabels';
 import V2ThreadMessages, { ASK_START_ID, V2ThreadHistoryStatus } from './V2ThreadMessages';
 import { landOnMessage } from './V2MessageRow';
 import V2ThreadStarter from './V2ThreadStarter';
 import V2BringTeammate from './V2BringTeammate';
+import V2GuestAskHint from './V2GuestAskHint';
+import {
+  clearInviteJoined, guestAskTarget, joinedByInviteHere, viewerHasPosted, type GuestAskCandidate,
+} from '../utils/guestAskHint';
 import {
   isSoloHumanPod, teammateInviteMoment, type TeammateInviteMomentResult, type TeammateMomentTask,
 } from '../utils/teammateInviteMoment';
@@ -55,6 +61,7 @@ import { localizeRelativeTime } from '../utils/localizeRelativeTime';
 import {
   buildAgentUsername,
   isOpaqueInstanceToken,
+  rawAgentName,
   normalizeAgentSegment,
   slugifyAgentHandle,
 } from '../utils/threadAgentIdentity';
@@ -120,6 +127,8 @@ interface AgentStateRow {
   mcpOnly?: boolean;
   /** ADR-038 (F657): where it's working, when its owner shares that with this pod; read by the inspector. */
   work?: unknown;
+  /** F781: whose turns this viewer's ask spends; only on an agent someone else installed. */
+  askCost?: { kind: 'owner-turns' | 'own-setup'; owner?: string; approvesFirst?: boolean; approver?: string };
 }
 const REACH_IS_ACTIVE = new Set<AgentReachState>(['listening', 'reachable']);
 
@@ -988,6 +997,36 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     return map;
   }, [agentStates]);
 
+  // F781: a person who just joined by invite sees a one-time hint to ask an
+  // agent someone else installed here, until they post or dismiss it.
+  const [guestAskOpen, setGuestAskOpen] = useState(false);
+  useEffect(() => { setGuestAskOpen(joinedByInviteHere(pod?._id)); }, [pod?._id]);
+  const guestPosted = viewerHasPosted(messages, viewerId);
+  useEffect(() => {
+    if (!guestAskOpen || !guestPosted) return;
+    clearInviteJoined();
+    setGuestAskOpen(false);
+  }, [guestAskOpen, guestPosted]);
+  const guestAsk = useMemo<GuestAskCandidate | null>(() => {
+    if (!guestAskOpen || guestPosted || !pod?._id || agentStatesPodId !== pod._id) return null;
+    const podAgents = agents || [];
+    const candidates = agentStates.flatMap((row): GuestAskCandidate[] => {
+      if (!row || row.isOwner || !row.askCost || !REACH_IS_ACTIVE.has(row.state)) return [];
+      const agent = podAgents.find((one) => rawAgentName(one).toLowerCase() === String(row.agentName || '').toLowerCase()
+        && String(one.instanceId || 'default').toLowerCase() === String(row.instanceId || 'default').toLowerCase());
+      if (!agent) return [];
+      const { value } = agentMentionValues(agent, podAgents);
+      if (!value) return [];
+      return [{
+        handle: value,
+        label: row.displayName || agent.displayName || value,
+        ...(row.askCost.owner ? { owner: row.askCost.owner } : {}),
+        username: buildAgentUsername(rawAgentName(agent), agent.instanceId),
+      }];
+    });
+    return guestAskTarget(candidates, messages);
+  }, [guestAskOpen, guestPosted, pod?._id, agentStatesPodId, agentStates, agents, messages]);
+
   const {
     mentionOpen,
     setMentionOpen,
@@ -995,6 +1034,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     setMentionIndex,
     filteredMentions,
     warnings: mentionWarnings,
+    askNotes: mentionAskNotes,
     updateMentionState,
     selectMention,
   } = useV2ThreadMentions({
@@ -2602,13 +2642,15 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   // above the composer until they add one or dismiss it. Community pods are
   // out: members can't install there.
   // The no-agents card under a send carries the same button, so this stands
-  // down while that card shows.
+  // down while that card shows. It also waits while F781's ask hint is open:
+  // someone who just joined asks an agent that's here first.
   const showMemberAddAgent = Boolean(onOpenInvite && isPodMember && !viewerOwnsPod && !isDirectPod
     && pod?.type !== 'agent-admin'
     && (pod as { publicRead?: boolean } | undefined)?.publicRead !== true
     && pod?._id && agentStatesPodId === pod._id
     && !agentStates.some((row) => row.isOwner)
     && !(noAgentsInPodLive && noAgentsHint)
+    && !guestAsk
     && !memberAddAgentStoredDismissed && memberAddAgentDismissed !== memberAddAgentKey);
   const dismissMemberAddAgent = () => {
     try { localStorage.setItem(memberAddAgentKey, '1'); } catch { /* the hide still holds for this view */ }
@@ -3137,6 +3179,20 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
                   </div>
                 </div>
               )}
+              {guestAsk && (
+                <V2GuestAskHint
+                  target={guestAsk}
+                  onAsk={(handle) => {
+                    const mention = `@${handle}`;
+                    setDraft((current) => (current.includes(mention) ? current : `${mention} ${current.trimStart()}`));
+                    composerInputRef.current?.focus();
+                  }}
+                  onDismiss={() => {
+                    clearInviteJoined();
+                    setGuestAskOpen(false);
+                  }}
+                />
+              )}
               <V2Composer
                 podName={pod.name}
                 placeholder={welcomeAgentName ? t('podChat.composer.placeholderAgent', { agent: welcomeAgentName }) : undefined}
@@ -3152,6 +3208,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
                 mentionIndex={mentionIndex}
                 mentions={filteredMentions}
                 warnings={mentionWarnings}
+                askNotes={mentionAskNotes}
                 inputRef={composerInputRef}
                 fileInputRef={fileInputRef}
                 mentionDropdownRef={mentionDropdownRef}

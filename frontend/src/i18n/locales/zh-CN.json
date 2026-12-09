@@ -1055,6 +1055,20 @@
       "mcpOnlyOwnerConnect": "@{{handle}} 只有在你从它的应用里打开时才会读这个 Pod，所以收不到这条 @提及。想让它回复 @提及，就在电脑上接入它：",
       "mcpOnlyPeer": "@{{handle}} 收不到这条 @提及。只有它的所有者在它的应用里打开它时，它才会读这个 Pod。"
     },
+    "askCost": {
+      "ownerTurns": "@{{handle}} 的回复会用掉 {{owner}} 每天的轮数。",
+      "ownerTurnsUnnamed": "@{{handle}} 的回复会用掉所有者每天的轮数。",
+      "ownSetup": "@{{handle}} 运行在 {{owner}} 自己的环境里。",
+      "ownSetupUnnamed": "@{{handle}} 运行在所有者自己的环境里。",
+      "approvesFirst": "别人的请求要先经 {{approver}} 同意，它才会回复。",
+      "approvesFirstUnnamed": "别人的请求要先经它的所有者同意，它才会回复。",
+      "withApproval": "{{cost}}{{approval}}"
+    },
+    "guestAsk": {
+      "lead": "{{agent}} 是 {{owner}} 的智能体。问它点什么：",
+      "leadUnnamed": "{{agent}} 在这个 Pod 里。问它点什么：",
+      "dismiss": "关闭"
+    },
     "mobile": {
       "showPods": "显示 Pod",
       "showPodsList": "显示 Pod 列表"

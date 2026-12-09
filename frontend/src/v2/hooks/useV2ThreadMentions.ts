@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useAuth } from '../../context/AuthContext';
 import type { V2Agent } from './useV2PodDetail';
 import type { V2PodMember } from './useV2Pods';
-import type { V2ComposerMention, V2ComposerWarning } from '../components/V2Composer';
+import type { V2ComposerAskNote, V2ComposerMention, V2ComposerWarning } from '../components/V2Composer';
 import { buildAgentUsername, rawAgentName } from '../utils/threadAgentIdentity';
 import { agentConnectLink } from '../utils/agentConnectLink';
 import { agentDisplayLabel, agentMentionValues, personDisplayLabel } from '../utils/mentionLabels';
@@ -21,6 +21,8 @@ interface MentionAgentState {
   deliveryError?: unknown;
   /** Used only over MCP: it reads when opened in its app and never hears a mention. */
   mcpOnly?: boolean;
+  /** F781: whose turns the viewer's ask spends; only on an agent they didn't install. */
+  askCost?: Omit<V2ComposerAskNote, 'agentName'>;
 }
 
 interface MentionItem extends V2ComposerMention {
@@ -176,6 +178,32 @@ export const useV2ThreadMentions = ({
     }, []);
   }, [agentStateByHandle, draft]);
 
+  // F781: whose turns each mentioned agent's answer spends, for an agent the
+  // viewer didn't install. An agent with a reach warning gets that instead:
+  // whether it hears at all comes first.
+  const askNotes = useMemo<V2ComposerAskNote[]>(() => {
+    if (!draft.includes('@')) return [];
+    const tokens: string[] = draft.match(/@([a-z0-9][\w-]*)/gi) || [];
+    const seen = new Set<string>();
+    return tokens.reduce<V2ComposerAskNote[]>((rows, token) => {
+      const agentName = token.slice(1).toLowerCase();
+      const state = agentStateByHandle.get(agentName);
+      const cost = state?.askCost;
+      if (!state || !cost || seen.has(agentName)) return rows;
+      if (state.state === 'gone-dark' || state.state === 'never-connected') return rows;
+      if (cost.kind !== 'owner-turns' && cost.kind !== 'own-setup') return rows;
+      seen.add(agentName);
+      rows.push({
+        agentName,
+        kind: cost.kind,
+        ...(typeof cost.owner === 'string' && cost.owner ? { owner: cost.owner } : {}),
+        ...(cost.approvesFirst ? { approvesFirst: true } : {}),
+        ...(typeof cost.approver === 'string' && cost.approver ? { approver: cost.approver } : {}),
+      });
+      return rows;
+    }, []);
+  }, [agentStateByHandle, draft]);
+
   const filteredMentions = useMemo(() => {
     if (!mentionOpen) return [];
     const query = mentionQuery.trim().toLowerCase();
@@ -234,6 +262,7 @@ export const useV2ThreadMentions = ({
     setMentionIndex,
     filteredMentions,
     warnings,
+    askNotes,
     updateMentionState,
     selectMention,
   };

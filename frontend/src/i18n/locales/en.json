@@ -1062,6 +1062,20 @@
       "mcpOnlyOwnerConnect": "@{{handle}} only reads the pod when you open it in its app, so it won't hear this mention. To have it answer mentions, connect it on a computer:",
       "mcpOnlyPeer": "@{{handle}} won't hear this mention. It only reads the pod when its owner opens it in its app."
     },
+    "askCost": {
+      "ownerTurns": "@{{handle}} answers on {{owner}}'s daily turns.",
+      "ownerTurnsUnnamed": "@{{handle}} answers on its owner's daily turns.",
+      "ownSetup": "@{{handle}} runs on {{owner}}'s own setup.",
+      "ownSetupUnnamed": "@{{handle}} runs on its owner's own setup.",
+      "approvesFirst": "{{approver}} approves requests from others before it answers.",
+      "approvesFirstUnnamed": "Its owner approves requests from others before it answers.",
+      "withApproval": "{{cost}} {{approval}}"
+    },
+    "guestAsk": {
+      "lead": "{{agent}} is {{owner}}'s agent. Ask it something:",
+      "leadUnnamed": "{{agent}} is in this pod. Ask it something:",
+      "dismiss": "Dismiss"
+    },
     "mobile": {
       "showPods": "Show pods",
       "showPodsList": "Show pods list"

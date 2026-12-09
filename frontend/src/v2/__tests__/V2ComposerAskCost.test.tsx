@@ -1,0 +1,132 @@
+// @ts-nocheck
+// F781: a pod member who @s an agent someone else installed sees whose turns
+// the answer spends, named by the owner's label, and never a count of them.
+import React from 'react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import V2Thread from '../components/V2Thread';
+import { AuthContext } from '../../context/AuthContext';
+
+jest.mock('../../context/SocketContext', () => ({
+  useSocket: () => ({ socket: null, connected: false }),
+}));
+
+beforeAll(() => {
+  Element.prototype.scrollIntoView = jest.fn();
+});
+
+jest.mock('axios', () => {
+  const mock = {
+    get: jest.fn(() => Promise.resolve({ data: {} })),
+    post: jest.fn(() => Promise.resolve({ data: {} })),
+    patch: jest.fn(),
+    delete: jest.fn(),
+    defaults: { baseURL: '', headers: { common: {} } },
+    interceptors: {
+      request: { use: jest.fn(), eject: jest.fn() },
+      response: { use: jest.fn(), eject: jest.fn() },
+    },
+  };
+  return { __esModule: true, default: mock, ...mock };
+});
+
+const axios = jest.requireMock('axios').default;
+
+const authValue = {
+  currentUser: { _id: 'u1', username: 'solo-user' },
+  user: { _id: 'u1', username: 'solo-user' },
+  token: 't',
+  loading: false,
+  error: null,
+  isAuthenticated: true,
+  register: jest.fn(),
+  login: jest.fn(),
+  logout: jest.fn(),
+  updateProfile: jest.fn(),
+};
+
+const makeDetail = (overrides = {}) => ({
+  pod: { _id: 'p1', name: 'My Workspace', type: 'chat' },
+  members: [{ _id: 'u1', username: 'solo-user', isBot: false }],
+  messages: [],
+  agents: [{ agentName: 'sam-agent', instanceId: 'default', displayName: 'Sam Agent' }],
+  sendMessage: jest.fn(() => Promise.resolve({ _id: 'm1' })),
+  loading: false,
+  error: null,
+  refresh: jest.fn(),
+  ...overrides,
+});
+
+const mockStates = (agents) => {
+  axios.get.mockImplementation((url) => {
+    if (typeof url === 'string' && url.endsWith('/agent-states')) {
+      return Promise.resolve({ data: { agents } });
+    }
+    return Promise.resolve({ data: {} });
+  });
+};
+
+const renderChat = (detail) => render(
+  <AuthContext.Provider value={authValue}>
+    <MemoryRouter>
+      <V2Thread detail={detail} />
+    </MemoryRouter>
+  </AuthContext.Provider>,
+);
+
+afterEach(() => jest.clearAllMocks());
+
+const typeMention = async (row, text = '@sam-agent can you look?') => {
+  mockStates([{ agentName: 'sam-agent', instanceId: 'default', isOwner: false, ...row }]);
+  renderChat(makeDetail());
+  await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/agent-states'), expect.anything()));
+  fireEvent.change(screen.getByPlaceholderText(/message my workspace/i), { target: { value: text } });
+};
+
+describe('V2Composer: whose turns an ask spends (F781)', () => {
+  test('a hosted or native agent answers on its owner\'s daily turns, by name, with no count', async () => {
+    await typeMention({ state: 'reachable', askCost: { kind: 'owner-turns', owner: 'Ana' } });
+    const note = await screen.findByTestId('mention-ask-note');
+    expect(note.textContent).toBe("@sam-agent answers on Ana's daily turns.");
+    expect(note.textContent).not.toMatch(/\d/);
+  });
+
+  test('an agent its owner runs names only the owner\'s own setup, never a computer or an account', async () => {
+    await typeMention({ state: 'listening', askCost: { kind: 'own-setup', owner: 'Ana' } });
+    const note = await screen.findByTestId('mention-ask-note');
+    expect(note.textContent).toBe("@sam-agent runs on Ana's own setup.");
+    expect(note.textContent).not.toMatch(/computer|account/i);
+  });
+
+  test('an owner who approves others\' requests first is named as the approver', async () => {
+    await typeMention({
+      state: 'reachable', askCost: { kind: 'owner-turns', owner: 'Ana', approvesFirst: true, approver: 'Ana' },
+    });
+    const note = await screen.findByTestId('mention-ask-note');
+    expect(note.textContent).toBe("@sam-agent answers on Ana's daily turns. Ana approves requests from others before it answers.");
+  });
+
+  test('without a readable owner, it says "its owner"', async () => {
+    await typeMention({ state: 'reachable', askCost: { kind: 'own-setup', approvesFirst: true } });
+    const note = await screen.findByTestId('mention-ask-note');
+    expect(note.textContent).toBe("@sam-agent runs on its owner's own setup. Its owner approves requests from others before it answers.");
+  });
+
+  test('an agent that can\'t hear the mention gets the reach warning instead', async () => {
+    await typeMention({ state: 'never-connected', askCost: { kind: 'own-setup', owner: 'Ana' } });
+    expect(await screen.findByTestId('mention-state-warning')).toBeInTheDocument();
+    expect(screen.queryByTestId('mention-ask-note')).not.toBeInTheDocument();
+  });
+
+  test('the agent\'s owner, whose row carries no cost, sees no line', async () => {
+    await typeMention({ state: 'reachable', isOwner: true });
+    await screen.findByDisplayValue('@sam-agent can you look?');
+    expect(screen.queryByTestId('mention-ask-note')).not.toBeInTheDocument();
+  });
+
+  test('a draft without the mention shows no line', async () => {
+    await typeMention({ state: 'reachable', askCost: { kind: 'owner-turns', owner: 'Ana' } }, 'sam-agent, no at sign');
+    await screen.findByDisplayValue('sam-agent, no at sign');
+    expect(screen.queryByTestId('mention-ask-note')).not.toBeInTheDocument();
+  });
+});

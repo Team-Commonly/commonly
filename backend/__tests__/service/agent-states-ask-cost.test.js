@@ -1,0 +1,135 @@
+// F781: /agent-states tells a pod member whose turns their ask spends, on each
+// agent they didn't install. Through the real models and the real route.
+const express = require('express');
+const request = require('supertest');
+const jwt = require('jsonwebtoken');
+const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
+const User = require('../../models/User');
+const Pod = require('../../models/Pod');
+const { AgentInstallation } = require('../../models/AgentRegistry');
+const podsRouter = require('../../routes/pods');
+
+const SECRET = 'agent-states-ask-cost-test';
+const BYO = { runtimeType: 'webhook', host: 'byo' };
+
+describe('GET /api/pods/:podId/agent-states: whose turns an ask spends (F781)', () => {
+  let app; let owner; let guest; let outsider; let bot;
+  let counter = 0;
+
+  const as = (user) => `Bearer ${jwt.sign({ id: String(user._id) }, SECRET)}`;
+  const person = (name, extra = {}) => User.create({
+    username: name, email: `${name}@test.com`, password: 'password123', ...extra,
+  });
+  const podWith = (members, extra = {}) => {
+    counter += 1;
+    return Pod.create({
+      name: `Ask cost ${counter}`, type: 'chat', createdBy: owner._id, members: members.map((m) => m._id), ...extra,
+    });
+  };
+  const install = (pod, agentName, runtime, extra = {}) => AgentInstallation.create({
+    agentName,
+    instanceId: 'default',
+    podId: pod._id,
+    version: '1',
+    installedBy: owner._id,
+    config: new Map([['runtime', runtime], ...Object.entries(extra)]),
+  });
+  const states = async (pod, viewer, header = as(viewer)) => {
+    const res = await request(app).get(`/api/pods/${pod._id}/agent-states`).set('Authorization', header);
+    expect(res.status).toBe(200);
+    return Object.fromEntries(res.body.agents.map((a) => [a.agentName, a]));
+  };
+
+  beforeAll(async () => {
+    process.env.JWT_SECRET = SECRET;
+    await setupMongoDb();
+    app = express();
+    app.use(express.json());
+    app.use('/api/pods', podsRouter);
+    owner = await person('ana-owner', { displayName: '  Ana  ' });
+    guest = await person('ben-guest');
+    outsider = await person('cy-outsider');
+    bot = await person('scout-bot', { isBot: true, botMetadata: { agentName: 'scout', instanceId: 'default' } });
+  });
+
+  afterAll(async () => closeMongoDb());
+
+  it('a guest sees "the owner\'s daily turns" on a hosted or native agent; the owner sees nothing', async () => {
+    const pod = await podWith([owner, guest]);
+    await install(pod, 'scout', { runtimeType: 'hosted' });
+    await install(pod, 'clerk', { runtimeType: 'native' });
+    const seen = await states(pod, guest);
+    expect(seen.scout.askCost).toEqual({ kind: 'owner-turns', owner: 'Ana' });
+    expect(seen.clerk.askCost).toEqual({ kind: 'owner-turns', owner: 'Ana' });
+    const own = await states(pod, owner);
+    expect(own.scout.askCost).toBeUndefined();
+    expect(own.clerk.askCost).toBeUndefined();
+  });
+
+  it('an agent its owner runs reads "the owner\'s own setup", polling or push webhook alike', async () => {
+    const pod = await podWith([owner, guest]);
+    await install(pod, 'claude', BYO);
+    await install(pod, 'hook', { runtimeType: 'webhook', webhookUrl: 'https://example.test/hook' });
+    const seen = await states(pod, guest);
+    expect(seen.claude.askCost).toEqual({ kind: 'own-setup', owner: 'Ana' });
+    expect(seen.hook.askCost).toEqual({ kind: 'own-setup', owner: 'Ana' });
+  });
+
+  it('an agent of any other kind gets no line', async () => {
+    const pod = await podWith([owner, guest]);
+    await install(pod, 'legacy', { runtimeType: 'moltbot' });
+    expect((await states(pod, guest)).legacy.askCost).toBeUndefined();
+  });
+
+  it('names the owner by the inspector\'s label only: the username if no display name, no id or email', async () => {
+    const plain = await person('dee-plain');
+    const pod = await podWith([plain, guest]);
+    await AgentInstallation.create({
+      agentName: 'scout', instanceId: 'default', podId: pod._id, version: '1', installedBy: plain._id,
+      config: new Map([['runtime', { runtimeType: 'hosted' }]]),
+    });
+    const row = (await states(pod, guest)).scout;
+    expect(row.askCost).toEqual({ kind: 'owner-turns', owner: 'dee-plain' });
+    const text = JSON.stringify(row.askCost);
+    expect(text).not.toContain(String(plain._id));
+    expect(text).not.toContain('@test.com');
+  });
+
+  it('an unreadable owner leaves the kind without a name', async () => {
+    const pod = await podWith([owner, guest]);
+    await AgentInstallation.create({
+      agentName: 'scout', instanceId: 'default', podId: pod._id, version: '1', installedBy: outsider._id,
+      config: new Map([['runtime', { runtimeType: 'hosted' }]]),
+    });
+    await User.deleteOne({ _id: outsider._id });
+    expect((await states(pod, guest)).scout.askCost).toEqual({ kind: 'owner-turns' });
+    outsider = await person('cy-outsider');
+  });
+
+  it('an owner who approves others\' requests first is named as the approver, for a guest only', async () => {
+    const pod = await podWith([owner, guest]);
+    await install(pod, 'scout', { runtimeType: 'hosted' }, { askBeforeOthers: { enabled: true } });
+    expect((await states(pod, guest)).scout.askCost).toEqual({
+      kind: 'owner-turns', owner: 'Ana', approvesFirst: true, approver: 'Ana',
+    });
+    expect((await states(pod, owner)).scout.askCost).toBeUndefined();
+  });
+
+  it('never goes to someone who isn\'t a listed person member, nor into an agent\'s admin pod', async () => {
+    // A global admin reads any pod's states without being in it, and asks no one there.
+    const admin = await person('root-admin', { role: 'admin' });
+    const notTheirs = await podWith([owner, guest]);
+    await install(notTheirs, 'scout', { runtimeType: 'hosted' });
+    expect((await states(notTheirs, admin)).scout.askCost).toBeUndefined();
+
+    const shared = await podWith([owner, guest, bot]);
+    await install(shared, 'scout', { runtimeType: 'hosted' });
+    // A bot reaches user routes only with a cm_ user token; it asks as its owner, not as a guest.
+    const { token } = await User.mintApiTokenIfAbsent(bot._id);
+    expect((await states(shared, bot, `Bearer ${token}`)).scout.askCost).toBeUndefined();
+
+    const adminPod = await podWith([owner, guest], { type: 'agent-admin' });
+    await install(adminPod, 'scout', { runtimeType: 'hosted' });
+    expect((await states(adminPod, guest)).scout.askCost).toBeUndefined();
+  });
+});

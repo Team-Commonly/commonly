@@ -130,4 +130,33 @@ describe('V2InviteRedeem', () => {
     expect(await screen.findByText('Your private workspace')).toBeInTheDocument();
     expect(screen.queryByText('A private workspace shared with you')).not.toBeInTheDocument();
   });
+  // F781: the pod's thread offers a one-time "ask its agent" hint after a join
+  // that added the person; a repeat join, already a member, offers none.
+  const joinOnce = async (alreadyMember) => {
+    sessionStorage.clear();
+    mockApi.get.mockResolvedValue({
+      token: 'b'.repeat(32), pod: { _id: 'team-1', name: 'Launch', type: 'team', memberCount: 2 }, alreadyMember: false,
+    });
+    mockApi.post.mockResolvedValue({ ok: true, alreadyMember, pod: { _id: 'team-1' } });
+    render(
+      <MemoryRouter initialEntries={[`/v2/invite/${'b'.repeat(32)}`]}>
+        <Routes>
+          <Route path="/v2/invite/:token" element={<V2InviteRedeem />} />
+          <Route path="/v2/pods/:podId" element={<p>pod page</p>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /join launch/i }));
+    await screen.findByText('pod page');
+  };
+
+  test('a join that adds the person marks the pod for the ask hint', async () => {
+    await joinOnce(false);
+    expect(sessionStorage.getItem('v2.inviteJoin.joined')).toBe('team-1');
+  });
+
+  test('a join by someone already in the pod marks nothing', async () => {
+    await joinOnce(true);
+    expect(sessionStorage.getItem('v2.inviteJoin.joined')).toBeNull();
+  });
 });
