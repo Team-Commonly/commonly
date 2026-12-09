@@ -11,8 +11,8 @@ import V2Composer from './V2Composer';
 import {
   toHandBackView, type HandBackRecordWire, type V2DecisionCardData, type V2DecisionRuling, type V2HandBackView,
 } from './V2DecisionCard';
-import { MentionLabelsContext } from './V2MentionChip';
-import { buildAgentDisplayNames, useMentionLabelMap } from '../utils/mentionLabels';
+import { MentionIdentityLabelsContext, MentionLabelsContext } from './V2MentionChip';
+import { buildAgentDisplayNames, useMentionIdentityLabelMap, useMentionLabelMap } from '../utils/mentionLabels';
 import V2ThreadMessages, { ASK_START_ID, V2ThreadHistoryStatus } from './V2ThreadMessages';
 import { landOnMessage } from './V2MessageRow';
 import V2ThreadStarter from './V2ThreadStarter';
@@ -538,7 +538,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     if (!pod?._id || !firstTaskProposalKey || !viewerOwnsPod) return;
     let active = true;
     void api.get<{ tasks: Array<{ title?: string; sourceRef?: string }> }>(
-      `/api/v1/tasks/${encodeURIComponent(pod._id)}`,
+      `/api/v1/tasks/${encodeURIComponent(pod._id)}?fields=title,sourceRef`,
     ).then(({ tasks }) => {
       if (!active || !Array.isArray(tasks)) return;
       const existing = new Set(tasks.map((task) => `${task.sourceRef || ''}\u0000${task.title || ''}`));
@@ -1782,6 +1782,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   // Every handle the pod can mention → the name people read. Keyed on the
   // names, not array identity, so the context value survives parent re-renders.
   const mentionLabels = useMentionLabelMap(members || [], agents || []);
+  // F740: each agent by its own username, for the names a message's pinned
+  // chips read.
+  const mentionIdentityLabels = useMentionIdentityLabelMap(members || [], agents || []);
   // Staging walk 2026-11-02: until the pod's creator sends anything after
   // Scout's welcome, the composer names the agent who just spoke, with an
   // example, instead of the pod.
@@ -2602,6 +2605,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
 
   return (
     <MentionLabelsContext.Provider value={mentionLabels}>
+    <MentionIdentityLabelsContext.Provider value={mentionIdentityLabels}>
     <main className="v2-pane v2-pane--main">
       <div className="v2-chat v2-thread">
         <header className={`v2-thread__header v2-pod-header${isDirectPod ? ' v2-pod-header--direct' : ''}`}>
@@ -3138,6 +3142,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
             )}
       </div>
     </main>
+    </MentionIdentityLabelsContext.Provider>
     </MentionLabelsContext.Provider>
   );
 };

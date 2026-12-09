@@ -2,6 +2,7 @@ import { escapeRegExp } from '../utils/escape';
 import { resolveTokenAgentIdentity } from '../utils/agentTokenIdentity';
 import { Types } from 'mongoose';
 import { compareTaskPriority, TASK_PRIORITY_ORDER } from '../utils/taskPriority';
+import { trimTaskHistory } from '../utils/taskRowHistory';
 import { formatBoardPodLine } from './boardPodCue';
 /**
  * taskEventService
@@ -108,13 +109,15 @@ export function bindSocketIO(io: SocketIOLike): void {
 /**
  * Emit a task_updated event into the pod's socket room.
  * Safe no-op if socket.io has not been bound yet (e.g. during tests).
+ * The row goes out as a list row: its newest updates and their count, never
+ * the whole history, which reached 395 updates on one prod row (F762).
  */
 export function emitTaskUpdated(podId: unknown, task: unknown, kind: TaskEventKind): void {
   if (!ioRef) return;
   if (!podId || !task) return;
   const normalizedPodId = String(podId);
   try {
-    const payload: TaskEventPayload = { podId: normalizedPodId, task, kind };
+    const payload: TaskEventPayload = { podId: normalizedPodId, task: trimTaskHistory(task), kind };
     ioRef.to(`pod_${normalizedPodId}`).emit('task_updated', payload);
   } catch (err) {
     console.warn('[task-event] emit failed:', (err as Error).message);

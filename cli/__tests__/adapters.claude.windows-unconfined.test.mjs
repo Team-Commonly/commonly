@@ -74,6 +74,9 @@ describe('claude on native Windows with the user\'s --unsandboxed', () => {
     expect(args).toContain('--disable-slash-commands');
     expect(at('--setting-sources')).toBe('');
     expect(at('--permission-mode')).toBe('dontAsk');
+    // F766: the built-ins are an allowlist, so the jail-less seat is offered
+    // the read tools and nothing else Claude Code ships.
+    expect(at('--tools')).toBe('Read,Grep,Glob');
     expect(at('--allowedTools')).toBe('Read(./**)');
     expect(args).toContain('--disallowedTools');
     expect(opts.shell).toBeUndefined();
@@ -144,6 +147,9 @@ describe('claude on native Windows with the user\'s --unsandboxed', () => {
     expect(allowed).not.toContain('PowerShell');
     const denied = args.slice(args.indexOf('--disallowedTools') + 1);
     expect(denied).toEqual(expect.arrayContaining(['Bash', 'PowerShell']));
+    // F766: the allowlist names the edit tools bare (Claude Code takes tool
+    // names there); the folder scope stays on the allow patterns.
+    expect(args[args.indexOf('--tools') + 1]).toBe('Read,Grep,Glob,Edit,Write');
   });
 
   // F118 at the policy-only call site, which hands the builder no trust on a

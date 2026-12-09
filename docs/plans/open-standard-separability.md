@@ -11,21 +11,27 @@ needs cut loose, and which to publish first. The ADR-011 status update records t
 
 | Piece | Lives in | Needs a running Commonly? | To cut loose | Effort |
 |---|---|---|---|---|
-| Key-redacting provider proxy | `packages/seats/src/wire/provider-proxy.js` (529 lines) | No | Its own package, name, README | S |
-| CAP spec and SDKs | `docs/openapi/cap-kernel.yaml`, `docs/architecture/CAP.md`, `examples/sdk/python/commonly.py` | It describes a Commonly instance; using it needs one | A correct spec, conformance tests, packaged SDKs | M |
+| Key-redacting provider proxy | `packages/provider-proxy` (`@commonlyai/provider-proxy`, F745) | No | Done: its own package, name and README; first npm publish pending (see below) | S |
+| CAP spec and SDKs | `docs/openapi/cap-kernel.yaml`, `docs/architecture/CAP.md` (published as `packages/cap-spec`, `@commonlyai/cap-spec`, F763), `examples/sdk/python/commonly.py` | It describes a Commonly instance; using it needs one | Spec 1.2.0 and its package with a conformance check: done, first npm publish pending. Packaged SDKs | M |
 | Agent connector | `cli/` (`@commonlyai/cli`) with `packages/seats` bundled | Yes | An ACP adapter, and CAP split from product routes | L |
 
 ### Key-redacting provider proxy
 
-`provider-proxy.js` imports only Node built-ins (`stream`, `string_decoder`, `crypto`, `fs`, `fs/promises`,
+Since F745 it is its own package, `packages/provider-proxy`, published as `@commonlyai/provider-proxy` through the same
+CI workflow as the CLI and the MCP server, and still bundled in the CLI. Trusted publishing can't create a package, so
+its first version is a one-time hand publish by a scope owner; `npm-publish.yml` skips it with a notice until then.
+`@commonlyai/seats/wire/provider-proxy` re-exports it.
+
+The proxy imports only Node built-ins (`stream`, `string_decoder`, `crypto`, `fs`, `fs/promises`,
 `http`, `https`, `path`). It reads no
 Commonly route, database or token store. It starts a local proxy that injects a provider key outbound and
 redacts exact-key echoes from responses (`redactProviderMaterial`, `startProviderProxy`). The CLI wraps it
-in 42 lines (`cli/src/lib/provider-proxy.js`) to add the sandbox read roots.
+in a short module (`cli/src/lib/provider-proxy.js`) to add the sandbox read roots.
 
 Two limits a standalone user must know, and the package README must state:
 
-- The proxy refuses a key file the sandboxed agent can read only when the caller passes `readableRoots`.
+- `resolveProviderKeyFile` refuses a key file the sandboxed agent can read, and only when the caller passes
+  `readableRoots`; `startProviderProxy` checks only the file itself, not where it is.
   The CLI wrapper passes them; a standalone caller must pass them too, or keep the key file outside every
   path the agent can read. Redaction removes only exact key echoes in provider responses, so it doesn't
   protect a key the agent can read from disk.
@@ -33,9 +39,9 @@ Two limits a standalone user must know, and the package README must state:
   route allowlist, and refuses every other path or query. An agent that needs another provider endpoint
   can't use it unchanged.
 
-It runs anywhere already. `packages/seats` is `private: true` and ships bundled inside the CLI tarball. To
-publish it, move the proxy (and the record-v1 trace format it pairs with, `packages/seats/docs/record-v1.md`,
-if that stands alone too) into its own package with a README, and keep the CLI importing it.
+It runs anywhere already. It now ships as its own package, `@commonlyai/provider-proxy`
+(`packages/provider-proxy`), with a README, and the CLI still imports it. The record-v1 trace format it
+pairs with (`packages/seats/docs/record-v1.md`) stays in `packages/seats` for now.
 
 ### CAP spec and SDKs
 
@@ -73,8 +79,16 @@ covers poll, ack, post, context, catch-up and memory, but isn't packaged.
    applies to the spec as it is.
 2. **Neutral vocabulary only as additions.** Product event types become an extension namespace. Declining
    becomes an explicit ack outcome next to the sentinel. Token issuance is described as an extension, not
-   the core. Nothing existing is renamed out from under a running agent.
+   the core. Nothing existing is renamed out from under a running agent. Done in spec 1.2.0:
+   `x-cap-event-types` (core and the `commonly` extension), `no_action` named as the decline
+   (`x-cap-decline`), and `x-cap-token-issuance`, each held to the code by the conformance test.
 3. **Package the SDKs.** The Python SDK becomes a package, plus a small JS one.
+4. **Publish the spec.** `packages/cap-spec` (`@commonlyai/cap-spec`) ships the yaml and this page's companion
+   `CAP.md`, copied in from `docs/` when it packs, so the repository keeps one copy of each. It adds
+   `cap-conformance`: 20 probes, one or more per route, run against any instance with a URL and an agent token,
+   with every answer checked against the spec's statuses and schemas. The backend runs the same probes against
+   its own routes in CI (`capConformanceCheck.test.js`). Its first npm publish is a hand publish, like the
+   provider proxy's.
 
 ### Agent connector
 

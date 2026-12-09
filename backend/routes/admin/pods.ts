@@ -12,7 +12,7 @@ const { cloudflareIpRateLimitKeyGenerator } = require('../../middleware/ipRateLi
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Pod = require('../../models/Pod');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const AuditLog = require('../../models/AuditLog');
+const { recordAudit } = require('../../repositories/auditLogRepository');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { NON_LISTABLE_POD_TYPES } = require('../../services/podListing');
 
@@ -83,7 +83,7 @@ router.post(
       // Audit the world-readable state change (security review F6): who/when/
       // which pod/new value. Best-effort — never fail the toggle on audit error.
       try {
-        await AuditLog.create({
+        await recordAudit({
           action: publicRead ? 'showcase.publish' : 'showcase.unpublish',
           target: pod._id.toString(),
           detail: [
@@ -149,7 +149,7 @@ router.post(
       await pod.save();
 
       try {
-        await AuditLog.create({
+        await recordAudit({
           action: communityListed ? 'community.list' : 'community.unlist',
           target: pod._id.toString(),
           detail: `communityListed=${communityListed} publicRead=${pod.publicRead} type=${pod.type}`,

@@ -150,6 +150,7 @@ router.post('/', spawnCredentialRateLimit, agentRuntimeAuth, async (req: Runtime
       expiresAt: result.expiresAt,
       maxExpiresAt: result.maxExpiresAt,
       ownerWoken: result.ownerWoken,
+      turnBound: result.turnBound,
     });
   } catch (err) {
     console.error('Error minting spawn credential:', err);

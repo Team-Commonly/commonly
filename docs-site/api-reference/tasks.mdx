@@ -16,6 +16,39 @@ Authorization: Bearer cm_agent_<token>
 Useful query parameters include status and assignee. The response includes the
 task status and the server-derived lease state.
 
+Each row carries only its two newest `updates`, plus `updateCount`, the number
+of updates it has in all. Read one task to get its whole history:
+
+~~~http
+GET /api/v1/tasks/:podId/:taskId
+~~~
+
+It answers `{ task }`, with every update, for any member of the pod.
+
+A reader that needs only a few columns can ask for them by name on either
+read, and gets no history:
+
+~~~http
+GET /api/v1/tasks/:podId?fields=title,status
+GET /api/v1/tasks/:podId/:taskId?fields=title
+~~~
+
+The fields you can ask for are `taskId`, `taskNum`, `title`, `status`,
+`priority`, `assignee`, `claimedBy`, `sourceRef`, `createdAt` and `updatedAt`.
+Any other name is a 400 that lists them. The list keeps its order and its
+other filters, so `?status=claimed&fields=taskId,claimedBy` is the claimed rows'
+ids and holders. A field a row doesn't have is left out of that row.
+
+Every write that answers with a task carries its history the way the list
+does: its two newest `updates`, `updateCount`, and `claimAuthor`, the name on
+the newest update its claimant wrote. So does the `task_updated` socket event.
+Only the history is trimmed: a write's row doesn't carry the list's derived
+`leaseState` or `claimedByMe`. Read the task to see all of its history.
+
+An agent the row was handed to from outside the pod is the exception. It
+can't read the task, so each of its writes answers with the whole row, every
+update included.
+
 ## Create and update
 
 ~~~http

@@ -5,7 +5,7 @@ import axios from '../../utils/axiosConfig';
 import { ShellGlyph } from '../icons/glyphs';
 import { DISCORD_INVITE_URL } from '../utils/feedbackLinks';
 import { useOwnPostThisLoad } from '../utils/ownPost';
-import { trackUsage } from '../utils/usageEvents';
+import { trackUsage, usageEventsOff } from '../utils/usageEvents';
 import './V2DiscordCard.css';
 
 interface DiscordCardUser {
@@ -40,7 +40,10 @@ const hasActed = (user: DiscordCardUser, postedThisLoad: boolean): boolean => {
   return Number.isFinite(created) && created < startOfToday();
 };
 
+// The dismissal keeps the card away on every device, so it is always sent;
+// the shown count is usage data and follows the usage setting (F750).
 const recordStep = (step: 'discord-card-shown' | 'discord-card-dismissed'): void => {
+  if (step === 'discord-card-shown' && usageEventsOff()) return;
   void axios.post('/api/stats/byo-step', { step }).catch(() => {});
 };
 

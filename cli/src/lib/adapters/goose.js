@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { buildMemoryPreamble } from '../memory-bridge.js';
-import { OWNER_WOKEN_MEMORY_TOOLS } from '../public-withheld-tools.js';
+import { HAND_BACK_TOOLS, OWNER_WOKEN_MEMORY_TOOLS, handBackOffered } from '../public-withheld-tools.js';
 import { effectiveSandboxTrust, refuseWorkspaceTrust, validateEnvironmentSpec } from '../environment.js';
 import { armCredentialRelease, writeCredentialFile } from '../credential-file.js';
 import { MCP_READY_FILE_ENV, bridgeReadyFile, commonlyMcpReadyFile } from '../mcp-ready.js';
@@ -80,11 +80,18 @@ export const PUBLIC_GOOSE_TOOLS = Object.freeze([
   'commonly_list_pods', 'commonly_read_agent_memory',
   'commonly_dm_agent', 'commonly_ask_agent', 'commonly_request_decision',
   'commonly_respond_to_ask', 'commonly_react_to_message',
+  // F731: the hand-back flow (ADR-037), guarded by the server's reviewer rule.
+  'commonly_send_plan', 'commonly_hand_back', 'commonly_get_hand_back',
+  'commonly_withdraw_hand_back',
 ]);
 
-const publicGooseTools = (ctx) => (ctx?.ownerWoken === true
-  ? [...PUBLIC_GOOSE_TOOLS, ...OWNER_WOKEN_MEMORY_TOOLS]
-  : PUBLIC_GOOSE_TOOLS);
+// F731: the hand-back tools only on a turn the server guards
+// (public-withheld-tools.js HAND_BACK_TOOLS).
+const publicGooseTools = (ctx) => [
+  ...(handBackOffered(ctx)
+    ? PUBLIC_GOOSE_TOOLS : PUBLIC_GOOSE_TOOLS.filter((tool) => !HAND_BACK_TOOLS.includes(tool))),
+  ...(ctx?.ownerWoken === true ? OWNER_WOKEN_MEMORY_TOOLS : []),
+];
 
 export const assertSandboxSupported = (environment = {}) => {
   const sandbox = environment?.sandbox || {};
@@ -434,7 +441,8 @@ export default {
         ...extensionArgs(ctx.environment?.mcp, {
           credentialFile: credential?.path || '', instanceUrl: ctx.instanceUrl || '',
           runtimeToken: ctx.runtimeToken || '',
-          publicSeat: isPublic, ownerWoken: ctx.ownerWoken, mcpReadDirectories, publicExtensions, brokerExtensions,
+          publicSeat: isPublic, ownerWoken: ctx.ownerWoken, handBackGuarded: ctx.handBackGuarded,
+          mcpReadDirectories, publicExtensions, brokerExtensions,
           readyFileDir, readyFiles,
         }),
         ...(!isPublic ? ['-t', buildMemoryPreamble(prompt, ctx.memoryLongTerm, { freshSession: true })] : []),

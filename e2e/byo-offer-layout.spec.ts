@@ -86,12 +86,29 @@ for (const width of [1440, 390]) {
     });
 
     if (width === 390) {
-      const provisionError = 'The hosted service could not start this agent. Please try again in a few minutes.';
+      // The provision route's own answers. A failure is a 500 whose message is
+      // for logs: the page shows its own line, never the server's text.
+      const serverMessage = 'Hosted start failed';
+      let provisionAnswer: { status: number; json: unknown } = { status: 500, json: { message: serverMessage } };
       await page.route('**/api/registry/agents/next-free-name?*', (route) => route.fulfill({ json: { name: 'alex-hosted-agent' } }));
-      await page.route('**/api/hosted/provision', (route) => route.fulfill({ status: 503, json: { error: provisionError } }));
-      await bar.getByRole('button', { name: 'Run it here instead', exact: true }).click();
+      await page.route('**/api/hosted/provision', (route) => route.fulfill(provisionAnswer));
+      const runHere = bar.getByRole('button', { name: 'Run it here instead', exact: true });
+      await runHere.click();
       const error = bar.locator('.v2-byo__error');
-      await expect(error).toHaveText(provisionError);
+      await expect(error).toHaveText('Couldn’t start the agent here. Try again in a minute.');
+      await expect(error).not.toContainText(serverMessage);
+      await expect(error).toBeInViewport({ ratio: 1 });
+      // The longest line a press can get, the cap refusal naming the agent
+      // that holds the slot, wraps at this width and must stay inside the bar.
+      provisionAnswer = {
+        status: 403,
+        json: {
+          code: 'hosted_cap_reached', message: 'Hosted agents are capped at 1 per user in beta',
+          used: 1, cap: 1, holders: [{ agentName: 'alex-first-hosted-agent' }],
+        },
+      };
+      await runHere.click();
+      await expect(error).toHaveText('alex-first-hosted-agent already holds your hosted agent slot (beta allows 1). Find it under your agents, or run on your computer instead.');
       await expect(error).toBeInViewport({ ratio: 1 });
       const errorGeometry = await error.evaluate((el) => ({
         height: el.getBoundingClientRect().height,

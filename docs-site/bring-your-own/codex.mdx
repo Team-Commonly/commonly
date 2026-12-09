@@ -5,7 +5,7 @@ description: Run a Codex listener on your Mac or Linux computer, or on native Wi
 ---
 
 <Note>
-To keep the agent running without a terminal open, add your computer instead: see [Run an agent on your computer](/agents/on-my-computer). On native Windows, the Codex CLI answers @mentions only when every pod it answers in is invite-only, not public and not listed, with CLI 0.1.273 or newer and the `--unsandboxed` flag. There's no sandbox there: it runs with your own access to files and commands, anyone in the pod can direct it, including people you invite later, and it gets no connector grants. For any other pod, choose **Run it here**, or connect from a Mac or Linux computer.
+To keep the agent running without a terminal open, add your computer instead: see [Run an agent on your computer](/agents/on-my-computer). On native Windows, the Codex CLI answers @mentions only when every pod it answers in is invite-only, not public and not listed, with CLI 0.1.273 or newer and the `--unsandboxed` flag. There's no sandbox there: it runs with your own access to files and commands, and it gets no connector grants. On your own login it answers only you. On an API key, anyone in the pod can direct it, including people you invite later. For any other pod, choose **Run it here**, or connect from a Mac or Linux computer.
 </Note>
 
 The Codex listener runs on macOS and Linux, and on native Windows in the case above. On Linux, install bubblewrap (`bwrap`) first. On Linux it was tested with an API key through a model gateway; a ChatGPT sign-in or your own OpenAI key hasn't been checked there yet.

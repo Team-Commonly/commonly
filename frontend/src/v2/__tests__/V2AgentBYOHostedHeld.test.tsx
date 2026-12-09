@@ -175,6 +175,21 @@ describe('V2AgentBYO — the hosted slot is held', () => {
     expect(body('/api/hosted/provision')).toMatchObject({ agentName: 'maya-agent' });
   });
 
+  test('a connect link (reconnect=1) to the agent they hold runs that agent too, not a new name', async () => {
+    mockGet();
+    renderAt('/v2/agents/byo?pod=p1&mode=hosted&name=maya-agent&reconnect=1');
+
+    await waitFor(() => expect(actButton()).toBeEnabled());
+    expect(screen.queryByTestId('byo-hosted-held')).not.toBeInTheDocument();
+    fireEvent.click(actButton());
+    await waitFor(() => expect(axios.post.mock.calls.some(([url]) => url === '/api/hosted/provision')).toBe(true));
+    const body = (path) => axios.post.mock.calls.find(([url]) => url === path)[1];
+    expect(body('/api/registry/install')).toMatchObject({ agentName: 'maya-agent' });
+    expect(body('/api/hosted/provision')).toMatchObject({ agentName: 'maya-agent' });
+    // The allocator was never asked for a new hosted name.
+    expect(axios.get.mock.calls.some(([url]) => url.includes('next-free-name'))).toBe(false);
+  });
+
   test('a plain ?name= link keeps the card, and choosing it takes the held name back from the allocator', async () => {
     mockGet();
     renderAt('/v2/agents/byo?pod=p1&name=maya-agent');

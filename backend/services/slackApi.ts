@@ -65,13 +65,27 @@ class SlackApi {
       .replace(/>/g, '&gt;');
   }
 
-  async postMessage(channel: string, text: string, blocks?: unknown, threadTs?: string): Promise<PostMessageResponse> {
-    const res = await this.client.post<PostMessageResponse>('/chat.postMessage', {
+  /**
+   * `signal` cancels the request: a caller that stops waiting (a timeout) aborts
+   * it, so the socket doesn't stay open and a send Slack hasn't accepted yet
+   * can't post after the caller has counted it as failed.
+   */
+  async postMessage(
+    channel: string,
+    text: string,
+    blocks?: unknown,
+    threadTs?: string,
+    signal?: AbortSignal,
+  ): Promise<PostMessageResponse> {
+    const body = {
       channel,
       text,
       blocks,
       ...(threadTs ? { thread_ts: threadTs } : {}),
-    });
+    };
+    const res = signal
+      ? await this.client.post<PostMessageResponse>('/chat.postMessage', body, { signal })
+      : await this.client.post<PostMessageResponse>('/chat.postMessage', body);
     return res.data;
   }
 

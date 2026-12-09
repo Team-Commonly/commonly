@@ -40,6 +40,30 @@ describe('User.lastTurn', () => {
       .toMatchObject({ version: '0.159.3', outcome: 'completed', reason: null });
   });
 
+  // F748: a failed turn's fixed facts.
+  it('keeps a failure\'s facts, and drops any field they do not declare', async () => {
+    const seat = await bot();
+    const failure = {
+      platform: 'darwin', exitCode: 1, status: 403, providerCode: 'unsupported_country_region_territory', ms: 1180,
+    };
+    await User.updateOne({ _id: seat._id }, {
+      $set: { lastTurn: {
+        harness: 'codex', version: '0.174.0', outcome: 'failed', reason: null, at: new Date(),
+        failure: { ...failure, stderr: 'panicked at /Users/x/.codex' },
+      } },
+    });
+    const read = (await User.findById(seat._id).select('+lastTurn').lean()).lastTurn;
+    expect(read.failure).toEqual(failure);
+  });
+
+  it('a report without facts stores none', async () => {
+    const seat = await bot();
+    await User.updateOne({ _id: seat._id }, {
+      $set: { lastTurn: { harness: 'codex', version: '0.174.0', outcome: 'failed', reason: null, at: new Date() } },
+    });
+    expect((await User.findById(seat._id).select('+lastTurn').lean()).lastTurn).not.toHaveProperty('failure');
+  });
+
   it('drops a field the schema does not declare', async () => {
     const seat = await bot();
     await User.updateOne({ _id: seat._id }, {
@@ -62,5 +86,16 @@ describe('User.lastTurn', () => {
     expect(author.botMetadata).not.toHaveProperty('lastTurn');
     expect(author).not.toHaveProperty('lastTurn');
     expect(await User.findById(seat._id).lean()).not.toHaveProperty('lastTurn');
+  });
+
+  // F783: the time a report last said completed, which a failed report doesn't
+  // replace. Read only by the sweep that closes the owner's signed-out row.
+  it('keeps when a turn last completed, out of every read that does not ask for it', async () => {
+    const seat = await bot();
+    const at = new Date('2026-12-08T15:00:01.000Z');
+    await User.updateOne({ _id: seat._id }, { $set: { lastCompletedTurnAt: at } });
+    expect((await User.findById(seat._id).select('+lastCompletedTurnAt').lean()).lastCompletedTurnAt).toEqual(at);
+    expect(await User.findById(seat._id).lean()).not.toHaveProperty('lastCompletedTurnAt');
+    expect(await User.findById(seat._id).select('username isBot botMetadata').lean()).not.toHaveProperty('lastCompletedTurnAt');
   });
 });

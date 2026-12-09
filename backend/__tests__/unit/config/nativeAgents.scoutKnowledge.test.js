@@ -265,7 +265,8 @@ describe('Scout onboarding knowledge', () => {
     // here" nor the MCP command. The published CLI answered an @mention
     // from those lines on prod, so the note says it works with 0.1.243 or
     // newer, as Scout's prompt does, and Scout proposes the card there.
-    expect(en.agentByo.listen.windowsNote).toMatch(/^Claude Code answers @mentions on Windows with CLI 0\.1\.243 or newer\. Windows has no sandbox/);
+    // F773: the page names the CLI as the Commonly CLI, in the Before you run it fold.
+    expect(en.agentByo.listen.windowsNote).toMatch(/^Claude Code answers @mentions on Windows with Commonly CLI 0\.1\.243 or newer\. Windows has no sandbox/);
     expect(en.agentByo.listen.windowsNote).not.toMatch(/tested on Windows/);
     expect(en.agentByo.listen.windowsNote).toMatch(/--unsandboxed/);
     // F96: the page now gives Linux Claude Code its command, and says how far it is tested.

@@ -3,7 +3,7 @@ import type { AttentionText } from '../services/attentionText';
 
 type AttentionKind = 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
 export type AttentionSourceType = 'message' | 'approval' | 'decision_request' | 'task' | 'initiative' | 'hosted_mcp'
-  | 'stalled_connect' | 'hand_back' | 'spend_cap';
+  | 'stalled_connect' | 'hand_back' | 'spend_cap' | 'agent_down';
 
 interface IAttentionItem extends Document {
   recipientUserId: Types.ObjectId;
@@ -40,12 +40,15 @@ interface IAttentionItem extends Document {
   /** A stalled-connect row: the issue time of the token whose episode wrote it. Rows
    * follow token order, never claim order, so a pass that read a replaced token can't take it. */
   stalledConnectTokenIssuedAt?: Date;
+  /** An agent-down row (F783): what stopped the agent, which decides what closes the row. */
+  agentDownReason?: 'dark' | 'signed-out';
   status: 'open' | 'resolved';
   resolvedAt?: Date;
   // Mention rows may resolve when their recipient replies; mention and handoff
   // rows also support an explicit recipient acknowledgement. `actioned` means the
   // recipient did what the row asked, outside the thread (today: started the
-  // agent a stalled-connect row asked them to start). An agent's mention
+  // agent a stalled-connect row asked them to start, or brought back the agent
+  // an agent-down row named, F783). An agent's mention
   // nobody answered in its thread for a week leaves the queue as `missed`:
   // resolved, never counted as acted on. An agent's [BLOCKED] post nobody
   // answered for a week leaves the same way (F648). Decision and approval actions have
@@ -73,7 +76,7 @@ const attentionItemSchema = new Schema<IAttentionItem>({
   podId: { type: Schema.Types.ObjectId, ref: 'Pod', required: true },
   kind: { type: String, enum: ['mention', 'approval', 'decision', 'handoff', 'blocked'], required: true },
   source: {
-    type: { type: String, enum: ['message', 'approval', 'approval_action', 'decision_request', 'task', 'initiative', 'hosted_mcp', 'stalled_connect', 'hand_back', 'spend_cap'], required: true },
+    type: { type: String, enum: ['message', 'approval', 'approval_action', 'decision_request', 'task', 'initiative', 'hosted_mcp', 'stalled_connect', 'hand_back', 'spend_cap', 'agent_down'], required: true },
     id: { type: String, required: true },
   },
   title: { type: String, required: true },
@@ -91,6 +94,7 @@ const attentionItemSchema = new Schema<IAttentionItem>({
   sourceCreatedAt: { type: Date },
   stalledConnectEpisodeId: { type: String },
   stalledConnectTokenIssuedAt: { type: Date },
+  agentDownReason: { type: String, enum: ['dark', 'signed-out'] },
   status: { type: String, enum: ['open', 'resolved'], default: 'open', required: true },
   resolvedAt: { type: Date },
   resolvedBy: { type: String, enum: ['replied', 'acknowledged', 'actioned', 'missed', 'membership'] },

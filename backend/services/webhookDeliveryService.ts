@@ -8,13 +8,17 @@ export const WEBHOOK_DELIVERY_TTL_MS = 24 * 60 * 60 * 1000;
 
 type WebhookDeliveryClaim = 'claimed' | 'duplicate' | 'unavailable';
 
+// `fields` rides on the claim's own write (Slack's relay retry, F727), so a
+// route that stores its work with the claim adds no second write before its ack.
 export const claimDelivery = async (
   provider: string,
   deliveryId: string,
   ttlMs = WEBHOOK_DELIVERY_TTL_MS,
+  fields: Record<string, unknown> = {},
 ): Promise<WebhookDeliveryClaim> => {
   try {
     await WebhookDelivery.create({
+      ...fields,
       provider,
       deliveryId,
       expiresAt: new Date(Date.now() + ttlMs),

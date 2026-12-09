@@ -4,6 +4,8 @@ let mongo, Machine, User, Installation, Observation, recordRuntimeObservation, n
 const owner = new mongoose.Types.ObjectId();
 const agent = new mongoose.Types.ObjectId();
 const machineId = 'test-machine';
+const mockNoteSignedOut = jest.fn(async () => true);
+jest.mock('../../../services/agentDownNoticeService', () => ({ noteAgentSignedOut: (...args) => mockNoteSignedOut(...args) }));
 const request = (body) => ({ body: { ...body, agentName: 'receipt-seat', instanceId: 'default' },
   machine: { ownerUserId: String(owner), machineId },
   agentUser: { _id: agent, botMetadata: { machineId } },
@@ -101,6 +103,32 @@ it('stores a failed spawn reason only as a known code, and clears it', async () 
   expect(await failure()).toBeNull();
 });
 
+// The owner notice's sweep closes a signed-out row on a turn that completed
+// after it, so that time outlives the next spawn and moves only on a completed turn.
+it('keeps when a turn last completed across the next spawn, and moves it only on a completed turn', async () => {
+  const req = request({ event: 'connected' });
+  const send = async (body) => {
+    req.body = { agentName: 'receipt-seat', ...body };
+    const res = response();
+    await recordRuntimeObservation(req, res);
+    expect(res.statusCode).toBe(200);
+  };
+  const row = async () => Observation.findOne({ agentUserId: agent }).lean();
+  const spawn = { event: 'spawn', harness: 'codex', version: '1', model: 'm', effort: null };
+  await send(spawn);
+  await send({ event: 'settled', outcome: 'failed', reason: 'login' });
+  expect((await row()).lastCompletedAt).toBeFalsy();
+  await send({ event: 'settled', outcome: 'completed' });
+  const completed = (await row()).lastCompletedAt;
+  expect(completed).toBeInstanceOf(Date);
+  await send(spawn);
+  expect((await row()).lastSpawnOutcome).toBeNull();
+  expect((await row()).lastCompletedAt).toEqual(completed);
+  await send({ event: 'settled' });
+  await send({ event: 'settled', outcome: 'failed', reason: 'wont-start' });
+  expect((await row()).lastCompletedAt).toEqual(completed);
+});
+
 // The reason codes live in the CLI, the model and Settings. A code one side
 // lacks fails quietly (a 400 the runner swallows, or "see the log"), so the
 // three lists are pinned equal here.
@@ -129,4 +157,35 @@ it('keeps a boolean signedIn and drops anything else', () => {
   expect(result.find((row) => row.harness === 'claude').signedIn).toBe(false);
   expect(result.find((row) => row.harness === 'codex').signedIn).toBe(true);
   expect(result.find((row) => row.harness === 'opencode')).not.toHaveProperty('signedIn');
+});
+
+// F783: a machine seat's settled failure that only a fix on the owner's
+// computer settles tells the owner; any other outcome tells nobody.
+it.each([
+  [{ event: 'settled', outcome: 'failed', reason: 'claude-signed-out' }, true],
+  [{ event: 'settled', outcome: 'failed', reason: 'login' }, true],
+  [{ event: 'settled', outcome: 'failed', reason: 'wont-start' }, false],
+  [{ event: 'settled', outcome: 'completed' }, false],
+  [{ event: 'connected' }, false],
+])('tells the owner of %o: %p', async (body, told) => {
+  mockNoteSignedOut.mockClear();
+  const res = response();
+  await recordRuntimeObservation(request(body), res);
+  expect(res.statusCode).toBe(200);
+  if (told) expect(mockNoteSignedOut).toHaveBeenCalledWith({ agentUserId: agent, reason: body.reason });
+  else expect(mockNoteSignedOut).not.toHaveBeenCalled();
+});
+it('a notice that throws at once, or rejects, never fails the observation', async () => {
+  const body = { event: 'settled', outcome: 'failed', reason: 'login' };
+  mockNoteSignedOut.mockClear();
+  mockNoteSignedOut.mockImplementationOnce(() => { throw new Error('cannot load'); });
+  let res = response();
+  await recordRuntimeObservation(request(body), res);
+  expect(res.statusCode).toBe(200);
+  mockNoteSignedOut.mockRejectedValueOnce(new Error('mongo down'));
+  res = response();
+  await recordRuntimeObservation(request(body), res);
+  expect(res.statusCode).toBe(200);
+  expect(mockNoteSignedOut).toHaveBeenCalledTimes(2);
+  expect((await Observation.findOne({ agentUserId: agent }).lean()).lastSpawnFailure).toBe('login');
 });

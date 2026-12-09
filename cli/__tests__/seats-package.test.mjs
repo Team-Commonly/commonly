@@ -1,7 +1,8 @@
 /**
- * packages/seats is the runtime the CLI bundles (extract-in-place). These
- * tests hold the two properties the move depends on: the package imports
- * nothing from Commonly, and the CLI tarball carries it.
+ * packages/seats is the runtime the CLI bundles (extract-in-place), with
+ * packages/provider-proxy beside it (F745). These tests hold the properties
+ * the move depends on: neither package imports anything from Commonly, the
+ * proxy imports nothing at all but Node, and the CLI tarball carries both.
  */
 import { execFileSync } from 'child_process';
 import { readdirSync, readFileSync, statSync } from 'fs';
@@ -16,6 +17,7 @@ import { getAdapter } from '../src/lib/adapters/index.js';
 
 const CLI = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SEATS = resolve(CLI, '..', 'packages', 'seats');
+const PROXY = resolve(CLI, '..', 'packages', 'provider-proxy');
 
 const sourceFiles = (dir) => readdirSync(dir).flatMap((name) => {
   const full = join(dir, name);
@@ -28,21 +30,34 @@ const specifiers = (code) => [
   ...code.matchAll(/\bimport\(\s*['"]([^'"]+)['"]\s*\)/g),
 ].map((match) => match[1]);
 
-describe('packages/seats', () => {
-  test('imports only node built-ins and its own modules', () => {
-    const builtins = new Set(builtinModules);
-    const files = sourceFiles(join(SEATS, 'src'));
-    expect(files.length).toBeGreaterThan(5);
-    const outside = [];
-    for (const file of files) {
-      for (const spec of specifiers(readFileSync(file, 'utf8'))) {
-        if (spec.startsWith('node:') || builtins.has(spec)) continue;
-        const target = spec.startsWith('.') ? resolve(dirname(file), spec) : null;
-        if (target && (target + sep).startsWith(join(SEATS, 'src') + sep)) continue;
-        outside.push(`${relative(SEATS, file)} → ${spec}`);
-      }
+// Every import in `root`/src that is neither a Node built-in nor a relative
+// path into one of `allowed` (source dirs), as "file → specifier".
+const importsOutside = (root, allowed) => {
+  const builtins = new Set(builtinModules);
+  const outside = [];
+  for (const file of sourceFiles(join(root, 'src'))) {
+    for (const spec of specifiers(readFileSync(file, 'utf8'))) {
+      if (spec.startsWith('node:') || builtins.has(spec)) continue;
+      const target = spec.startsWith('.') ? resolve(dirname(file), spec) : null;
+      if (target && allowed.some((dir) => (target + sep).startsWith(dir + sep))) continue;
+      outside.push(`${relative(root, file)} → ${spec}`);
     }
-    expect(outside).toEqual([]);
+  }
+  return outside;
+};
+
+describe('packages/seats', () => {
+  // The one way out of its own src: the provider proxy, a sibling in the repo
+  // and in the CLI tarball, imported by its relative path (packages/seats
+  // has no node_modules for a package name to resolve from).
+  test('imports only node built-ins, its own modules and the provider proxy', () => {
+    expect(sourceFiles(join(SEATS, 'src')).length).toBeGreaterThan(5);
+    expect(importsOutside(SEATS, [join(SEATS, 'src'), join(PROXY, 'src')])).toEqual([]);
+  });
+
+  test('the provider proxy imports only node built-ins', () => {
+    expect(sourceFiles(join(PROXY, 'src')).length).toBeGreaterThan(0);
+    expect(importsOutside(PROXY, [join(PROXY, 'src')])).toEqual([]);
   });
 
   test('the boundary scan sees a bad import', () => {
@@ -73,6 +88,13 @@ describe('packages/seats', () => {
       'PROVIDER_WIRES', 'keyFileReadableRoot', 'redactProviderMaterial', 'resolveProviderKeyFile',
       'sandboxReadableRoots', 'startProviderProxy',
     ]);
+    // The seats path re-exports every name the package has, checked first: the
+    // loop below only compares the names seats does export, so a dropped one
+    // would pass it.
+    expect(Object.keys(seatsProxy).sort()).toEqual([
+      'PROVIDER_WIRES', 'keyFileReadableRoot', 'redactProviderMaterial', 'resolveProviderKeyFile',
+      'startProviderProxy',
+    ]);
     for (const name of Object.keys(seatsProxy)) {
       if (name === 'resolveProviderKeyFile') expect(cliProxy[name]).not.toBe(seatsProxy[name]);
       else expect(cliProxy[name]).toBe(seatsProxy[name]);
@@ -84,13 +106,14 @@ describe('packages/seats', () => {
     expect(createRegistry([stub]).get('stub')).toBe(stub);
   });
 
-  test('the CLI tarball bundles every package source file', () => {
+  test('the CLI tarball bundles every source file of both packages', () => {
     const [pack] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], {
       cwd: CLI, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
     }));
     const packed = new Set(pack.files.map((file) => file.path));
-    const expected = sourceFiles(join(SEATS, 'src'))
-      .map((file) => `node_modules/@commonlyai/seats/${relative(SEATS, file).split(sep).join('/')}`);
+    const expected = [[SEATS, 'seats'], [PROXY, 'provider-proxy']].flatMap(([root, name]) => sourceFiles(join(root, 'src'))
+      .map((file) => `node_modules/@commonlyai/${name}/${relative(root, file).split(sep).join('/')}`));
+    expect(expected.some((path) => path.startsWith('node_modules/@commonlyai/provider-proxy/'))).toBe(true);
     expect(expected.filter((path) => !packed.has(path))).toEqual([]);
   }, 60000);
 });

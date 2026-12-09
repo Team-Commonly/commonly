@@ -33,6 +33,9 @@ export type AttentionTextKey =
   | 'spendCapStopped'
   | 'stalledConnect'
   | 'hostedMcpDrift'
+  | 'agentDark'
+  | 'agentSignedOut'
+  | 'agentLoginFailed'
   // Row details
   | 'handBackOverdueReviewerPlan'
   | 'handBackOverdueReviewerResult'
@@ -44,6 +47,10 @@ export type AttentionTextKey =
   | 'stalledConnectDetail'
   | 'stalledConnectDetailConnectable'
   | 'hostedMcpDriftDetail'
+  | 'agentDarkDetail'
+  | 'agentDarkDetailUnnamed'
+  | 'agentSignedOutDetail'
+  | 'agentLoginFailedDetail'
   // Words a param can carry
   | 'aHandBack'
   | 'durationHours'

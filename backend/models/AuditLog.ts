@@ -12,6 +12,7 @@
  */
 
 import mongoose, { Document, Schema, Types } from 'mongoose';
+import { dualStorePlugin } from '../repositories/dualStore';
 
 interface IAuditLog extends Document {
   action: string;
@@ -38,6 +39,8 @@ const auditLogSchema = new Schema<IAuditLog>({
   userAgent: { type: String, default: null },
   createdAt: { type: Date, default: Date.now, index: true },
 });
+// ADR-034 step 2: the repair markers (pgVersion, pgPending, pgDeleted) and their sparse index.
+dualStorePlugin(auditLogSchema);
 
 export default mongoose.model<IAuditLog>('AuditLog', auditLogSchema);
 // CJS compat: let require() return the default export directly

@@ -4,7 +4,9 @@
  * reader that uses any one of them by mistake fails here.
  */
 const AgentIdentityService = require('../../../services/agentIdentityService');
-const { buildMentionMap, routedMentionHandle, mentionHandleForUser } = require('../../../services/agentMentionService');
+const {
+  buildMentionMap, routedMentionHandle, mentionHandleForUser, routedMentionKeys,
+} = require('../../../services/agentMentionService');
 
 const installation = {
   agentName: 'codex',
@@ -203,7 +205,8 @@ describe('two installs labelled alike route by their own handles (F730)', () => 
     ], []);
     expect(map.get('alpha-claude')).toEqual({ agentName: 'alpha-claude', instanceId: 'default' });
     expect(map.get('f643-claude')).toEqual({ agentName: 'f643-claude', instanceId: 'default' });
-    expect(map.get('claude-code')).toEqual({ agentName: 'f643-claude', instanceId: 'default' });
+    // F740: by the label resolver's rank (equal instanceIds, then agentName), not row order.
+    expect(map.get('claude-code')).toEqual({ agentName: 'alpha-claude', instanceId: 'default' });
   });
 
   test('beside another install of its own agent, the explicit key reaches it', () => {
@@ -238,5 +241,64 @@ describe('two installs labelled alike route by their own handles (F730)', () => 
     ], []);
     expect(map.get('codex-laptop')).toEqual({ agentName: 'codex', instanceId: 'laptop' });
     expect(map.get('claude-code-laptop')).toEqual({ agentName: 'claude-code', instanceId: 'laptop' });
+  });
+});
+
+// F740: a person reads the identity's label (the roster, the byline), which the
+// label resolver may have suffixed; the install's label can still be the bare
+// one. Before this, the slug a person typed went to whichever install claimed it
+// last, so a new same-named agent took `@claude-code` from the one still shown
+// as "Claude Code", and the suffixed name's own slug reached nobody.
+describe('a display slug goes to the install whose identity shows it (F740)', () => {
+  // zed-claude shows "Claude Code"; alpha-claude, which the resolver's rank alone
+  // would prefer, shows "Claude Code (Default)". Both installs say "Claude Code".
+  const zed = { agentName: 'zed-claude', instanceId: 'default', displayName: 'Claude Code' };
+  const alpha = { agentName: 'alpha-claude', instanceId: 'default', displayName: 'Claude Code' };
+  const labels = new Map([
+    ['zed-claude', 'Claude Code'],
+    ['alpha-claude', 'Claude Code (Default)'],
+  ]);
+
+  test.each([
+    ['zed first', [zed, alpha]],
+    ['alpha first', [alpha, zed]],
+  ])('the bare slug reaches the agent shown with the bare label, and the suffixed slug the other (%s)', (_o, rows) => {
+    const { map } = buildMentionMap(rows, [], labels);
+    expect(map.get('claude-code')).toEqual({ agentName: 'zed-claude', instanceId: 'default' });
+    expect(map.get('claude-code-default')).toEqual({ agentName: 'alpha-claude', instanceId: 'default' });
+  });
+
+  test('the roster lists the suffixed slug among the keys that reach that install', () => {
+    const { map } = buildMentionMap([zed, alpha], [], labels);
+    expect(routedMentionKeys(map, { agentName: 'alpha-claude', instanceId: 'default' })).toContain('claude-code-default');
+    expect(routedMentionKeys(map, { agentName: 'alpha-claude', instanceId: 'default' })).not.toContain('claude-code');
+  });
+
+  test.each([
+    ['first', (rows) => rows],
+    ['second', (rows) => [...rows].reverse()],
+  ])('two identities shown alike: the resolver\'s rank picks, whichever row is %s', (_o, order) => {
+    const rows = order([
+      { agentName: 'f643-claude', instanceId: 'default', displayName: 'Claude Code' },
+      { agentName: 'alpha-claude', instanceId: 'default', displayName: 'Claude Code' },
+    ]);
+    const { map } = buildMentionMap(rows, [], new Map([
+      ['f643-claude', 'Claude Code'], ['alpha-claude', 'Claude Code'],
+    ]));
+    expect(map.get('claude-code')).toEqual({ agentName: 'alpha-claude', instanceId: 'default' });
+  });
+
+  test('an instanceId still beats an identity slug that spells it', () => {
+    const { map } = buildMentionMap([
+      { agentName: 'codex', instanceId: 'helper', displayName: 'Rivet' },
+      { agentName: 'claude', instanceId: 'desk', displayName: 'Desk' },
+    ], [], new Map([['claude-desk', 'Helper']]));
+    expect(map.get('helper')).toEqual({ agentName: 'codex', instanceId: 'helper' });
+  });
+
+  test('with no identity labels, the install label keys stay as they were', () => {
+    const { map } = buildMentionMap([zed], []);
+    expect(map.get('claude-code')).toEqual({ agentName: 'zed-claude', instanceId: 'default' });
+    expect(map.has('claude-code-default')).toBe(false);
   });
 });

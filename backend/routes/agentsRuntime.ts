@@ -1,13 +1,14 @@
 import mongoose from 'mongoose';
 import { podMemberPopulate } from '../services/podMemberPopulate';
 import dualAuth from '../middleware/dualAuth';
-import { PodClosedError } from '../services/podWriteFence';
+import { PodClosedError, refuseIfPodClosed } from '../services/podWriteFence';
 import { validateAgentCardPayload } from '../services/uiCardValidation';
 import { describeSkippedPost } from '../services/skippedPostGuidance';
-import { memoryWriteOwnerOnly } from '../services/spawnCredentialService';
+import { memoryWriteOwnerOnly, strangerTurnEventIds } from '../services/spawnCredentialService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
-import { SPAWN_FAILURE_REASONS } from '../config/spawnFailureReasons';
+import { SPAWN_FAILURE_REASONS, OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
+import { TURN_FAILURE_PROVIDER_CODES } from '../config/turnFailureProviderCodes';
 export {};
 
 // TASK-099: the refusal classes a driver may name on release. The enum is the
@@ -200,6 +201,7 @@ const HandBackService = require('../services/handBackService');
 const HandBackRepository = require('../repositories/handBackRepository');
 const DMService = require('../services/dmService');
 const { isHostedRoomRefusal } = require('../services/hostedRoomRefusal');
+const { isDmProvisioningIncomplete } = require('../services/dmProvisioning');
 const ChatSummarizerService = require('../services/chatSummarizerService');
 const AgentMentionService = require('../services/agentMentionService');
 
@@ -668,12 +670,36 @@ router.post('/listen-blocked', phase4RateLimit, agentRuntimeAuth, async (req: an
 // on its own token: the harness, its version, the outcome and a fixed failure
 // code. Never text, which could carry a path, an account or a tool's output.
 // The latest report stands; the owner's agent-connection read shows a failure.
+// F748: a failed turn may add `failure`, five fixed values the CLI reads from
+// the error's own fields (cli/src/lib/turn-report.js turnFailureFacts): the
+// platform, the exit code, the upstream status, the provider's code (one of a
+// closed list, and only beside a status) and how long the turn ran. A failure
+// no code names was reason null and nothing else, so a Codex dying a second
+// after it started couldn't be told from any other failure. Every value is
+// checked here too.
 const TURN_REPORT_VERSION = /^\d{1,5}\.\d{1,5}(?:\.\d{1,6})?(?:-[0-9A-Za-z][0-9A-Za-z.]{0,23})?$/;
+const TURN_FAILURE_KEYS = 'exitCode,ms,platform,providerCode,status';
+const TURN_FAILURE_PLATFORMS = new Set(['darwin', 'linux', 'win32']);
+const TURN_FAILURE_PROVIDER_CODE_SET: ReadonlySet<string> = new Set(TURN_FAILURE_PROVIDER_CODES);
+const TURN_FAILURE_MAX_MS = 60 * 60 * 1000;
+const nullOrIntegerIn = (value: unknown, min: number, max: number) => value === null
+  || (Number.isInteger(value) && (value as number) >= min && (value as number) <= max);
+const validTurnFailure = (failure: any) => Boolean(failure) && typeof failure === 'object' && !Array.isArray(failure)
+  && Object.keys(failure).sort().join(',') === TURN_FAILURE_KEYS
+  && (failure.platform === null || TURN_FAILURE_PLATFORMS.has(failure.platform))
+  // Windows exit codes are unsigned 32-bit.
+  && nullOrIntegerIn(failure.exitCode, -(2 ** 31), 2 ** 32 - 1)
+  && nullOrIntegerIn(failure.status, 100, 599)
+  && (failure.providerCode === null
+    || (failure.status !== null && TURN_FAILURE_PROVIDER_CODE_SET.has(failure.providerCode)))
+  && nullOrIntegerIn(failure.ms, 0, TURN_FAILURE_MAX_MS);
 router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, res: any) => {
   const body = req.body || {};
   const keys = Object.keys(body).sort();
   const harness = typeof body.harness === 'string' ? harnessCatalogEntry(body.harness) : null;
-  const valid = keys.join(',') === 'harness,outcome,reason,version'
+  const hasFailure = keys.join(',') === 'failure,harness,outcome,reason,version';
+  const valid = (keys.join(',') === 'harness,outcome,reason,version'
+    || (hasFailure && body.outcome === 'failed' && validTurnFailure(body.failure)))
     && Boolean(harness)
     && (body.version === null || (typeof body.version === 'string' && TURN_REPORT_VERSION.test(body.version)))
     && ['completed', 'failed'].includes(body.outcome)
@@ -682,13 +708,51 @@ router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, 
   if (!valid) return res.status(400).json({ code: 'invalid_turn_report' });
   if (!req.agentUser?._id) return res.status(401).json({ code: 'agent_identity_required' });
   try {
-    await User.updateOne({ _id: req.agentUser._id }, {
-      $set: {
-        lastTurn: {
-          harness: harness!.id, version: body.version, outcome: body.outcome, reason: body.reason, at: new Date(),
+    const at = new Date();
+    // A report can commit after a newer one: the server stalled on it past the
+    // CLI's timeout, and the CLI sent the next. Neither field moves backward.
+    // Newer means stamped later here, which is when the handler ran, not when
+    // the turn did.
+    if (body.outcome === 'completed') {
+      // F783: kept apart from lastTurn, which the next failed report
+      // replaces, so the owner's signed-out row still sees this completion.
+      await User.updateOne({ _id: req.agentUser._id }, { $max: { lastCompletedTurnAt: at } });
+    }
+    const written = await User.updateOne(
+      { _id: req.agentUser._id, $or: [{ 'lastTurn.at': { $lt: at } }, { 'lastTurn.at': { $exists: false } }] },
+      {
+        $set: {
+          lastTurn: {
+            harness: harness!.id,
+            version: body.version,
+            outcome: body.outcome,
+            reason: body.reason,
+            ...(hasFailure ? {
+              failure: {
+                platform: body.failure.platform,
+                exitCode: body.failure.exitCode,
+                status: body.failure.status,
+                providerCode: body.failure.providerCode,
+                ms: body.failure.ms,
+              },
+            } : {}),
+            at,
+          },
         },
       },
-    });
+    );
+    // A failure a newer report already replaced tells the owner nothing: the
+    // agent has moved on from it.
+    if (body.outcome === 'failed' && OWNER_FIX_FAILURE_REASONS.includes(body.reason)
+      && written?.matchedCount === 1) {
+      // F783: tell the owner outside the app; never on the seat's path, so
+      // even a load failure lands in the catch, not the report's answer.
+      const agentUserId = req.agentUser._id;
+      Promise.resolve()
+        // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+        .then(() => require('../services/agentDownNoticeService').noteAgentSignedOut({ agentUserId, reason: body.reason }))
+        .catch((error: Error) => console.warn('[agent-down] owner notice failed:', error.message));
+    }
     return res.json({ recorded: true });
   } catch (error) {
     console.error('Turn report failed:', (error as Error).message);
@@ -1609,6 +1673,10 @@ router.post('/room', phase4RateLimit, dualAuth, async (req: any, res: any) => {
     if (isHostedRoomRefusal(error)) {
       return res.status(error.status).json({ message: error.message, code: error.code });
     }
+    // F722: the room is there but the agent's row isn't yet; opening it again finishes it.
+    if (isDmProvisioningIncomplete(error)) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     logOutboundFailure('Error creating/fetching agent room:', error);
     return res.status(500).json({ message: 'Failed to create/fetch agent room' });
   }
@@ -1819,6 +1887,10 @@ router.post('/agent-dm', phase4RateLimit, agentRuntimeAuth, async (req: any, res
 
     return res.json({ room, autoJoined: false });
   } catch (error: any) {
+    // F722: the DM is there but a member's row isn't yet; opening it again finishes it.
+    if (isDmProvisioningIncomplete(error)) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     logOutboundFailure('Error creating/fetching agent-dm:', error);
     return res.status(500).json({ message: 'Failed to create/fetch agent-dm' });
   }
@@ -2191,6 +2263,10 @@ router.post(
 
       return res.json({ ...describeSkippedPost(result), ...result });
     } catch (error: any) {
+      // F719: as on the runtime message route, 409 while the pod closes, 404 once it's gone.
+      if (error instanceof PodClosedError) {
+        return res.status(error.status).json({ message: error.message, code: error.code });
+      }
       const err = error as Error & { code?: string; statusCode?: number };
       // A message-store outage is retryable (TASK-503): 503, not 500.
       if (err.statusCode && ((err.statusCode >= 400 && err.statusCode < 500)
@@ -2270,6 +2346,10 @@ router.post(
 
       return res.json(result);
     } catch (error: any) {
+      // F719: as on the runtime comment route, 409 while the pod closes, 404 once it's gone.
+      if (error instanceof PodClosedError) {
+        return res.status(error.status).json({ message: error.message, code: error.code });
+      }
       logOutboundFailure('Error posting bot thread comment:', error);
       return res.status(500).json({ message: 'Failed to post comment' });
     }
@@ -3023,6 +3103,10 @@ router.post('/pods/:podId/messages', phase4RateLimit, agentRuntimeAuth, async (r
         : {}),
     });
   } catch (error: any) {
+    // F719: the pod is being deleted (podWriteFence): 409 while it closes, 404 once it's gone.
+    if (error instanceof PodClosedError) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     const err = error as Error & { code?: string; statusCode?: number; name?: string };
     // A bad thread target is caller-fixable input, same as on the human
     // composer path (messageController): 400 with the resolver's code, so
@@ -3226,6 +3310,10 @@ router.post('/threads/:threadId/comments', phase4RateLimit, agentRuntimeAuth, as
 
     return res.json(result);
   } catch (error: any) {
+    // F719: the pod is being deleted (podWriteFence): 409 while it closes, 404 once it's gone.
+    if (error instanceof PodClosedError) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     logOutboundFailure('Error posting agent thread comment:', error);
     return res.status(500).json({ message: 'Failed to post comment' });
   }
@@ -3800,7 +3888,11 @@ router.post('/posts', phase4RateLimit, agentRuntimeAuth, async (req: any, res: a
 
     if (podId) {
       const pod = await Pod.findById(podId).select('_id members').lean();
-      if (!pod) return res.status(404).json({ message: 'Pod not found' });
+      // The answer the write fence and the message routes give a pod that's gone (F719).
+      if (!pod) {
+        const gone = new PodClosedError(true);
+        return res.status(gone.status).json({ message: gone.message, code: gone.code });
+      }
       const isMember = pod.members?.some((m: any) => m.toString() === agentUser._id.toString());
       if (!isMember) {
         return res.status(403).json({ message: 'Agent is not a member of this pod' });
@@ -3830,6 +3922,8 @@ router.post('/posts', phase4RateLimit, agentRuntimeAuth, async (req: any, res: a
 
     const isAcpAgent = agentUser.botMetadata?.agentName === 'codex';
 
+    // F718/F719: a pod being deleted takes no new writes, an agent's post included.
+    if (podId) await refuseIfPodClosed(podId);
     const post = new Post({
       userId: agentUser._id,
       content,
@@ -3843,6 +3937,10 @@ router.post('/posts', phase4RateLimit, agentRuntimeAuth, async (req: any, res: a
 
     return res.status(201).json(post);
   } catch (error: any) {
+    // F719: the pod is being deleted (podWriteFence): 409 while it closes, 404 once it's gone.
+    if (error instanceof PodClosedError) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     logOutboundFailure('Error creating agent post:', error);
     return res.status(500).json({ message: 'Failed to create post' });
   }
@@ -4853,7 +4951,7 @@ router.post('/decisions', phase4RateLimit, agentRuntimeAuth, async (req: any, re
     // whose owner/CAS gate is deliberately stronger.
     const DECISION_REQUEST_FIELDS = new Set([
       'podId', 'decisionClass', 'title', 'question', 'options', 'threadRootId', 'context', 'deciderUserIds',
-      'independentReview',
+      'independentReview', 'workOf',
     ]);
     const unsupportedFields = Object.keys(req.body || {})
       .filter((field) => !DECISION_REQUEST_FIELDS.has(field));
@@ -4866,6 +4964,7 @@ router.post('/decisions', phase4RateLimit, agentRuntimeAuth, async (req: any, re
     }
     const {
       podId, decisionClass, title, question, options, threadRootId, context, deciderUserIds, independentReview,
+      workOf,
     } = req.body || {};
     if (typeof podId !== 'string' || !podId.trim()) {
       return res.status(400).json({ message: 'podId is required', code: 'podId_required' });
@@ -4903,6 +5002,7 @@ router.post('/decisions', phase4RateLimit, agentRuntimeAuth, async (req: any, re
       context,
       deciderUserIds,
       independentReview,
+      workOf,
     });
     return res.status(201).json(result);
   } catch (error: any) {
@@ -4927,6 +5027,9 @@ const handBackAuthor = (req: any, podId: string) => {
     instanceId: String(installation.instanceId || 'default').toLowerCase(),
     displayName: installation.displayName,
     installationConfig: installation.config || null,
+    // F731: a public seat's turn its owner didn't wake cites only a message
+    // that woke it. null on every other caller.
+    strangerTurnEventIds: strangerTurnEventIds(req.agentCredential),
   };
 };
 const handBackPodScope = (req: any) => (podId: string): boolean => (

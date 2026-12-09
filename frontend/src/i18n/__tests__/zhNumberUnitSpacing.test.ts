@@ -55,6 +55,8 @@ const OPAQUE_PLACEHOLDERS = [
   'cli',
   // approvalCard.runRequest.asked names the person who asked the agent (F371).
   'requester',
+  // attentionText.agentDarkDetail names the person waiting on an offline agent (F783).
+  'who',
   // board.card.needs names the task a blocked card waits on (TASK-123), not a count.
   'dep',
   // board.detail.agentFor names the person an agent holding a task belongs to (F402).
@@ -89,6 +91,9 @@ const OPAQUE_PLACEHOLDERS = [
   // name's own edges), which this guard's placeholder pattern doesn't match;
   // the entry stays for any plain `{{names}}` a new string brings.
   'names',
+  // agentByo.machine.moveHarnessDiffers names the harness stored for an agent
+  // and the one it listens with ("Codex", "Claude Code"), not counts (F706).
+  'stored', 'listening',
   // inspector.workspace.work.overlap names the files two agents both changed (F657).
   'paths',
 ];

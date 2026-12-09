@@ -304,7 +304,8 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
       return undefined;
     }
     let active = true;
-    api.get<{ tasks?: TaskItem[] }>(`/api/v1/tasks/${encodeURIComponent(pod._id)}`)
+    // Only the columns the pane shows, never the rows' history (F762).
+    api.get<{ tasks?: TaskItem[] }>(`/api/v1/tasks/${encodeURIComponent(pod._id)}?fields=taskId,title,status,assignee,updatedAt`)
       .then((data) => { if (active) setTasks(Array.isArray(data?.tasks) ? data.tasks : []); })
       .catch(() => { if (active) setTasks([]); });
     return () => { active = false; };

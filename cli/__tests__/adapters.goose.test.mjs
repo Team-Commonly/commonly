@@ -10,9 +10,12 @@ import goose, {
   PUBLIC_GOOSE_TOOLS, SWITCHED_OFF_GOOSE_TOOLS, TESTED_GOOSE_VERSIONS, assertSandboxSupported, bridgedGooseExtension, extensionArgs, readGooseStream,
 } from '../src/lib/adapters/goose.js';
 import {
-  PUBLIC_ONLY_WITHHELD_TOOLS, PUBLIC_SEAT_WITHHELD_TOOLS, PUBLIC_WITHHELD_TOOLS,
+  HAND_BACK_TOOLS, PUBLIC_ONLY_WITHHELD_TOOLS, PUBLIC_SEAT_WITHHELD_TOOLS, PUBLIC_WITHHELD_TOOLS,
 } from '../src/lib/public-withheld-tools.js';
 import { commonlyMcpServer } from '../src/lib/default-environment.js';
+
+// A public turn the server doesn't guard (F731) is offered no hand-back tool.
+const UNGUARDED_GOOSE_TOOLS = PUBLIC_GOOSE_TOOLS.filter((tool) => !HAND_BACK_TOOLS.includes(tool));
 import { buildSeatbeltProfile } from '../src/lib/sandbox/seatbelt.js';
 import { BRIDGE_HEADERS_VAR, BRIDGE_PATH, BRIDGE_URL_VAR } from '../src/lib/adapters/codex-broker-bridge.mjs';
 
@@ -622,8 +625,28 @@ describe('F175d: the grant broker reaches a public Goose seat through the stdio 
     test('the next turn does not', withPreparedMcp(async ({ keyFile }) => {
       await toolsOf(keyFile, { ownerWoken: true });
       const { tools, prompt } = await toolsOf(keyFile);
-      expect(tools).toEqual(PUBLIC_GOOSE_TOOLS);
+      expect(tools).toEqual(UNGUARDED_GOOSE_TOOLS);
       expect(prompt).not.toContain('commonly_save_my_memory');
+    }));
+  });
+
+  // F731: the hand-back tools only on a turn the server guards.
+  describe('F731: hand-back tools on a turn the server guards', () => {
+    const toolsOf = async (keyFile, over = {}) => {
+      const { seen } = await publicSpawn({ keyFile, servers: [commonlyMcpServer()], memoryLongTerm: '', ...over });
+      return JSON.parse(seen.recipeText).extensions[0].available_tools;
+    };
+
+    test('a stranger turn bound to its events lists all four, and no memory write', withPreparedMcp(async ({ keyFile }) => {
+      const tools = await toolsOf(keyFile, { handBackGuarded: true });
+      expect(tools).toEqual(PUBLIC_GOOSE_TOOLS);
+      for (const tool of HAND_BACK_TOOLS) expect(tools).toContain(tool);
+      expect(tools).not.toContain('commonly_save_my_memory');
+    }));
+
+    test('a turn without that guard lists none of them', withPreparedMcp(async ({ keyFile }) => {
+      const tools = await toolsOf(keyFile);
+      for (const tool of HAND_BACK_TOOLS) expect(tools).not.toContain(tool);
     }));
   });
 
@@ -640,7 +663,7 @@ describe('F175d: the grant broker reaches a public Goose seat through the stdio 
     expect(bridge.cmd).toBe(process.execPath);
     expect(bridge.args).toEqual([BRIDGE_PATH]);
     expect(bridge.envs.OPENSSL_CONF).toBeTruthy();
-    expect(recipe.extensions[0].available_tools).toEqual(PUBLIC_GOOSE_TOOLS);
+    expect(recipe.extensions[0].available_tools).toEqual(UNGUARDED_GOOSE_TOOLS);
     expect(seen.wrap.readOnlyDirectories).toContain(BRIDGE_PATH);
     expect(seen.wrap.readOnlyDirectories).not.toContain(dirname(BRIDGE_PATH));
     for (const text of [seen.args.join('\n'), seen.recipeText, JSON.stringify(seen.env)]) {

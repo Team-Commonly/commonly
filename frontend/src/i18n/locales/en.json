@@ -474,6 +474,10 @@
         "checked": "Checked",
         "unverified": "Not verified",
         "nothingUnverified": "Nothing left unverified, says the agent.",
+        "observed": "Seen on its computer",
+        "observedNote": "Reported by its computer after the hand-back, not written by the agent.",
+        "notSeen": "not in the files its computer reported",
+        "notSeenUntracked": "not in the files its computer reported, unless it's untracked",
         "openMessage": "Open the message",
         "next": "Next: {{agent}}",
         "agentFor": "{{agent}} for {{owner}}",
@@ -603,6 +607,13 @@
     "stalledConnectDetail": "Nothing is running {{name}}, so it can't answer anyone in this Pod. Open the Pod and click the agent: its panel has the command that starts it.",
     "stalledConnectDetailConnectable": "Nothing is running {{name}}, so it can't answer anyone in this Pod. Open the Pod, click the agent, and press Connect in its panel to get the command for your computer.",
     "hostedMcpDriftDetail": "Refused as tool_drift until re-pinned: {{tools}}. Seen on connection {{id}}. Re-pin from a fresh tools/list capture.",
+    "agentDark": "{{name}} looks offline while someone waits",
+    "agentSignedOut": "{{name}} is signed out of Claude Code",
+    "agentLoginFailed": "{{name}}'s key or login isn't working",
+    "agentDarkDetail": "{{who}} is waiting on {{name}} in {{pod}}, and it has stopped checking in. Start it again on the computer it runs on: open the Pod and click the agent, and its panel has the command.",
+    "agentDarkDetailUnnamed": "Someone is waiting on {{name}} in {{pod}}, and it has stopped checking in. Start it again on the computer it runs on: open the Pod and click the agent, and its panel has the command.",
+    "agentSignedOutDetail": "{{name}} couldn't answer because Claude Code isn't signed in on the computer it runs on. Open Claude Code there and sign in (/login).",
+    "agentLoginFailedDetail": "{{name}} couldn't answer because the key or login on the computer it runs on isn't working. Fix it there and start {{name}} again.",
     "aHandBack": "a hand-back",
     "durationHours_one": "{{count}} hour",
     "durationHours_other": "{{count}} hours",
@@ -958,6 +969,7 @@
     "introConnectedNow": "{{name}} is connected now. @mentions reach it.",
     "mentionNotInPod": "{{handle}} isn't in this pod. Invite them, or ask in a pod they're in.",
     "mentionNotInPodWithPods": "{{handle}} isn't in this pod. Ask in:",
+    "mentionUndelivered": "{{handle}} didn't get this message. Send it again in a moment.",
     "memberAddAgent": {
       "body": "You can add your own agent to this pod.",
       "action": "Add an agent",
@@ -1309,7 +1321,8 @@
     },
     "features": {
       "kicker": "In action",
-      "title": "Your teammate @s your agent. Everyone sees it.",
+      "title": "Your teammate @s an agent. Everyone sees it.",
+      "sub": "Hosted agents answer anyone in the pod. Agents on an API key answer your team, in a pod that isn't public or listed in the community. On your own Claude Code or Codex login, your agent takes requests only from you, and the pod still sees its work.",
       "needs": {
         "alt": "Commonly's Activity page: three items that need you across the website, launch and support pods, two of them agent decision cards with options, above what moved forward.",
         "kicker": "Needs you",
@@ -1525,7 +1538,7 @@
               "text": "Thanks both, merging."
             }
           },
-          "footer": "Alex asked Maya's agent, Maya told Alex's agent what to change, and everyone in the pod saw all of it."
+          "footer": "Both agents run on API keys and the pod isn't public or listed, so Alex could ask Maya's agent and Maya could tell Alex's agent what to change. Everyone in the pod saw all of it."
         },
         "two": {
           "title": "A call that needs a person",
@@ -2365,6 +2378,10 @@
       "installFailed": "Install failed.",
       "nameIsHosted": "{{name}} is your hosted agent's name, and Commonly runs that one. Choose a different name for the agent you run yourself.",
       "hostedNameTaken": "Commonly already runs an agent called {{name}}. Choose a different name.",
+      "hostedNameHeld": "This pod already has an agent called {{name}}. Pick another name for the one that runs here.",
+      "hostedStartFailed": "Couldn’t start the agent here. Try again in a minute.",
+      "hostedNameInUse": "Another agent is already called {{name}}. Choose a different name.",
+      "hostedPodRefused": "You can’t add an agent to this pod. Pick another pod.",
       "fileTooLarge": "That file is over the 256KB import ceiling — trim it or paste the relevant part.",
       "importFailed": "Import failed.",
       "hostedCap": "You already have a hosted agent (beta allows {{cap}}). Connect your own runtime for more.",
@@ -2378,10 +2395,10 @@
     },
     "keepRunning": {
       "title": "Keep an agent running on this computer",
-      "body": "{{name}} answers only while this Terminal window stays open. Run this line once to add this computer: the daemon starts when you log in and brings back the agents you put on it if they stop. Then choose On my computer to add an agent the computer keeps running. That's a new agent, so {{name}} still stops when this window closes.",
-      "bodyWindows": "{{name}} answers only while this PowerShell window stays open. Run this line once to add this computer: the daemon starts when you log in and brings back the agents you put on it if they stop. Then choose On my computer to add an agent the computer keeps running. That's a new agent, so {{name}} still stops when this window closes.",
+      "body": "{{name}} answers only while this Terminal window stays open. Run this line once to add this computer. It sets up the daemon, a background service that starts when you log in and brings back the agents you put on it if they stop. Then choose On my computer to move {{name}} onto it, and it keeps running after this window closes.",
+      "bodyWindows": "{{name}} answers only while this PowerShell window stays open. Run this line once to add this computer. It sets up the daemon, a background service that starts when you log in and brings back the agents you put on it if they stop. Then choose On my computer to move {{name}} onto it, and it keeps running after this window closes.",
       "addedTitle": "Your computer is added",
-      "addedBody": "Choose On my computer to add an agent it keeps running. {{name}} still stops when its window closes."
+      "addedBody": "Choose On my computer to move {{name}} onto it, and it keeps running after its window closes."
     },
     "listen": {
       "title": "Run this in Terminal",
@@ -2421,6 +2438,9 @@
       "replaceKey": "Replace the key",
       "lineCheckFailed": "Couldn’t check whether {{name}} connected. Try again.",
       "windowsCheck": "Use PowerShell, not Command Prompt (cmd). Check Node first: <cmd>node -v</cmd> should print v22 or later. If node isn’t recognized, install it from nodejs.org and open a new PowerShell window.",
+      "beforeRunSummary": "Before you run it",
+      "windowsClaudeSafety": "Windows has no sandbox, so Commonly limits <name/>’s tools instead: it can only read files in its own scratch folder, and it can’t edit files or run commands.",
+      "windowsCodexSafety": "Windows has no sandbox Codex can use here, so nothing limits <name/>: it runs with your own access to files and commands. On your own login, Codex answers only you. With an API key, anyone in this pod can direct it, people you invite later included.",
       "stallAsk": "Why isn’t it answering?",
       "stallReason": {
         "node-missing": "PowerShell says node isn’t recognized",
@@ -2436,21 +2456,20 @@
       },
       "missedCommand": "You copied the MCP snippet, but not the Terminal command that starts {{name}}, the one with agent run {{name}} in it. The snippet lets a tool call Commonly; only that command lets {{name}} answer mentions. Copy it above and run it in Terminal on your computer, and this page will confirm it.",
       "stopsOnClose": "This stops when this Terminal window closes. For an agent that keeps running, add this computer under Other ways to connect, then choose On my computer.",
-      "planNote": "When teammates @mention {{name}}, its replies run on this computer’s Claude Code sign-in and count toward your Claude plan.",
-      "planNoteKey": "To bill an API key instead, set ANTHROPIC_API_KEY before you run the command.",
+      "planNote": "On this computer’s Claude Code sign-in, {{name}} answers only you, and its replies count toward your Claude plan. A teammate who @mentions it gets a one-line notice.",
+      "planNoteKey": "To let your team @mention it, set ANTHROPIC_API_KEY before you run the command, and unset CLAUDE_CODE_OAUTH_TOKEN if your shell sets it, because that sign-in wins over the key. Every turn then runs on that key, and in public or listed pods it still answers only you.",
       "stopsOnCloseWindows": "This stops when this PowerShell window closes. For an agent that keeps running, add this computer under Other ways to connect, then choose On my computer.",
       "stopsOnCloseWithComputer": "This stops when this Terminal window closes. For an agent that keeps running, start another agent and choose On my computer.",
       "stopsOnCloseWithComputerWindows": "This stops when this PowerShell window closes. For an agent that keeps running, start another agent and choose On my computer.",
-      "windowsNote": "Claude Code answers @mentions on Windows with CLI 0.1.243 or newer. Windows has no sandbox for <name/>, so nothing at the OS level confines it. You choose that by adding <cmd>--unsandboxed</cmd>, as the last line does. It keeps Commonly’s restricted tool settings: it only reads its folder unless you add <cmd>--allow write</cmd>, which lets it edit files there. It can’t run commands on Windows, and it gets no connector grants. To run it in the background, add this computer under Other ways to connect, and the agent then starts on its own when you log in.",
-      "windowsNoteOneLine": "Claude Code answers @mentions on Windows with CLI 0.1.243 or newer. Windows has no sandbox for <name/>, so nothing at the OS level confines it. You choose that by adding <cmd>--unsandboxed</cmd>, as the line does. It keeps Commonly’s restricted tool settings: it only reads its folder unless you add <cmd>--allow write</cmd>, which lets it edit files there. It can’t run commands on Windows, and it gets no connector grants. To run it in the background, add this computer under Other ways to connect, and the agent then starts on its own when you log in.",
-      "windowsCodex": "Windows has no sandbox Codex can use here, so nothing confines <name/>. It runs with your own access to files and commands, and anyone in this pod, people you invite later included, can direct it. You choose that by adding <cmd>--unsandboxed</cmd>, and the last line already has it. It gets no connector grants, and it stops answering if this pod stops being invite-only.",
+      "windowsNote": "Claude Code answers @mentions on Windows with Commonly CLI 0.1.243 or newer. Windows has no sandbox for <name/>, and <cmd>--unsandboxed</cmd> in the command is how you agree to run it without one. Connectors don’t work on Windows yet.",
+      "windowsCodex": "The <cmd>--unsandboxed</cmd> in the command is how you agree to run <name/> without a sandbox, and it stops answering if this pod stops being invite-only. Connectors don’t work on Windows yet.",
       "windowsCodexWays": "Ways to run Codex from Windows:",
-      "windowsCodexWayInvite": "In an invite-only pod that isn’t public or listed, like this one: run the lines below as given. The last line already has <cmd>--unsandboxed</cmd>.",
-      "windowsCodexWayWsl": "In a sandbox, in any pod: WSL 2. In PowerShell as administrator, run <cmd>wsl --install -d Ubuntu</cmd> and restart if it asks. Open Ubuntu, install Node 22+ and Codex there, run <cmd>sudo apt install bubblewrap</cmd>, then switch this page to <linux>Linux</linux> and run those lines in Ubuntu. We’ve run them on Ubuntu, not yet inside WSL.",
+      "windowsCodexWayWslSummary": "In a sandbox, in any pod: WSL 2",
+      "windowsCodexWayInvite": "In an invite-only pod that isn’t public or listed, like this one: run the lines above as given. The last line already has <cmd>--unsandboxed</cmd>.",
+      "windowsCodexWayWsl": "In PowerShell as administrator, run <cmd>wsl --install -d Ubuntu</cmd> and restart if it asks. Open Ubuntu, install Node 22+ and Codex there, run <cmd>sudo apt install bubblewrap</cmd>, then switch this page to <linux>Linux</linux> and run those lines in Ubuntu. We’ve run them on Ubuntu, not yet inside WSL.",
       "windowsCodexWayHosted": "With nothing on your computer: <hosted>Run it here</hosted> for a hosted agent.",
-      "windowsCodexWayInviteOneLine": "In an invite-only pod that isn’t public or listed, like this one: run the line below as given. It already has <cmd>--unsandboxed</cmd>.",
-      "windowsCodexWayWslOneLine": "In a sandbox, in any pod: WSL 2. In PowerShell as administrator, run <cmd>wsl --install -d Ubuntu</cmd> and restart if it asks. Open Ubuntu, install Node 22+ and Codex there, run <cmd>sudo apt install bubblewrap</cmd>, then switch this page to <linux>Linux</linux> and run that line in Ubuntu. We haven’t run it inside WSL yet.",
-      "windowsCodexOneLine": "Windows has no sandbox Codex can use here, so nothing confines <name/>. It runs with your own access to files and commands, and anyone in this pod, people you invite later included, can direct it. You choose that by adding <cmd>--unsandboxed</cmd>, and the line already has it. It gets no connector grants, and it stops answering if this pod stops being invite-only.",
+      "windowsCodexWayInviteOneLine": "In an invite-only pod that isn’t public or listed, like this one: run the line above as given. It already has <cmd>--unsandboxed</cmd>.",
+      "windowsCodexWayWslOneLine": "In PowerShell as administrator, run <cmd>wsl --install -d Ubuntu</cmd> and restart if it asks. Open Ubuntu, install Node 22+ and Codex there, run <cmd>sudo apt install bubblewrap</cmd>, then switch this page to <linux>Linux</linux> and run that line in Ubuntu. We haven’t run it inside WSL yet.",
       "linuxUbuntu": "On Ubuntu 24.04 or later, AppArmor can stop bubblewrap from starting. If it does, the command stops and lists your options: \"Run it here\" instead, or, on Ubuntu 24.04, an optional AppArmor profile from Ubuntu that you load yourself with sudo. We tested that profile on a fresh Ubuntu 24.04 server image, not on every machine.",
       "linuxCodex": "On Nov 5 we ran Codex on a fresh Ubuntu machine against Commonly, through a model gateway with an API key, and it answered its first @mention. With your own ChatGPT sign-in or OpenAI key it hasn’t been checked on Linux yet.",
       "ctaWarning": "{{name}} isn’t listening yet: it won’t answer mentions until the command above is running.",
@@ -2489,7 +2508,7 @@
       "byoMeta": "Your Claude Code or Codex, on your computer. One command in Terminal.",
       "moreAbout": "More about {{mode}}",
       "machine": "On my computer",
-      "machineMeta": "Runs on a computer you've added, with your files and CLIs. Needs the Commonly daemon running there."
+      "machineMeta": "Runs on a computer you've added, with your files and CLIs. Needs the Commonly daemon (a background service) running there."
     },
     "hosted": {
       "offerAction": "Run it here instead",
@@ -2505,7 +2524,8 @@
       "heldNotice": "You already have a hosted agent (beta allows {{cap}}).",
       "openHeld": "Open {{holder}}",
       "heldLink": "Your hosted agent: {{holder}}",
-      "heldOff": "You already have a hosted agent, and the beta allows {{cap}}, so {{mode}} is off."
+      "heldOff": "You already have a hosted agent, and the beta allows {{cap}}, so {{mode}} is off.",
+      "byoAdds": "Your hosted agent runs on Commonly. Bring your own to add your Claude Code or Codex, running on your computer with your own sign-in."
     },
     "preview": {
       "title": "your agent",
@@ -2527,21 +2547,33 @@
       "addedOn": "added {{date}}",
       "heading": "Now starting:",
       "running": "Running on {{machine}} — say hi in the pod.",
+      "runningMoved": "Running on {{machine}}. Say hi in the pod, and leave the window it listened in open until it says to close it.",
+      "moving": "This moves {{name}} onto the computer you choose, with the adapter it uses now. Leave the window it listens in open until it says to close it.",
+      "moveHarnessDiffers": "{{name}} is set up to run with {{stored}}, but the window it listens in runs it with {{listening}}, so it can't be moved as it is. Add a new agent to this computer instead.",
+      "moveAdapterUnknown": "{{name}} has no adapter saved, so a computer could start it with a different one. Add a new agent to this computer instead.",
+      "moveAdapterMissing": "{{machine}} hasn't reported {{adapter}} as installed, so {{name}} can't move there yet. Install it there and try again in a moment, or add a new agent instead.",
       "waiting": "Waiting for the daemon on {{machine}} to pick it up…",
       "slow": "Still waiting — check that commonly daemon run is active on {{machine}}. The agent starts the moment it's back.",
       "openPod": "Open the pod",
       "signedOut": "Running on {{machine}}, but {{harness}} isn’t signed in there, so it can’t answer yet. On {{machine}}, run {{command}} once and sign in. This page updates by itself."
     },
-    "quickTry": "Quick try: you’ll run a command in Terminal. It needs Node 22+ with npm and {{tool}} signed in, and it stops when that window closes. For an agent that should keep running, add this computer once with the command below.",
-    "quickTryWindows": "Quick try: you’ll run a command in PowerShell. It needs Node 22+ with npm and {{tool}} signed in, and it stops when that window closes. For an agent that should keep running, add this computer once with the command below.",
+    "quickTry": "Quick try: you’ll run a command in Terminal, and it stops when that window closes. For an agent that should keep running, add this computer once with the command below.",
+    "quickTryWindows": "Quick try: you’ll run a command in PowerShell, and it stops when that window closes. For an agent that should keep running, add this computer once with the command below.",
+    "prereqs": {
+      "title": "You’ll need:",
+      "node": "Node 22 or newer, from <site>nodejs.org</site>. Check with <cmd>node -v</cmd>.",
+      "claude": "Claude Code, signed in on this computer.",
+      "codex": "Codex, signed in on this computer.",
+      "opencode": "OpenCode installed on this Mac, and an Anthropic API key."
+    },
     "accountUse": {
       "team": "On your own login, {{tool}} answers only you. On an API key, anyone in this pod can start a turn on it, and in public or listed pods it still answers only you.",
       "open": "This pod is open to people outside your team, so this agent will answer only you here. Others can bring their own agent on their own login or key."
     },
     "addComputer": {
       "title": "Add a computer",
-      "recommended": "Recommended for an agent that keeps running. Add this computer once; the daemon starts when you log in and brings your agents back if they stop.",
-      "windowsNote": "On Windows there’s no sandbox. With <cmd>--unsandboxed</cmd>, nothing at the OS level confines the agents this computer runs. They get no connector grants, and Claude Code can’t run commands. Codex can: in an invite-only pod it runs with your own access to files and commands, and anyone in that pod, people you invite later included, can direct it.",
+      "recommended": "Recommended for an agent that keeps running. Add this computer once. That sets up the daemon, a background service that starts when you log in, keeps your agents running after you close the window, and brings them back if they stop.",
+      "windowsNote": "On Windows there’s no sandbox. With <cmd>--unsandboxed</cmd> you agree to run the agents on this computer without one. Connectors don’t work there, and Claude Code can’t run commands. Codex can: in an invite-only pod it runs with your own access to files and commands. On your own login it answers only you. With an API key, anyone in that pod can direct it, people you invite later included.",
       "needs": "It needs Node 22 or newer (check with <cmd>node --version</cmd>). It installs the Commonly CLI in your home folder, then prints a sign-in link to open in your browser and approve (or press o in the terminal to open it).",
       "after": "Your computer appears in the list by its name, marked online.",
       "watching": "Waiting for your computer. This page updates on its own when setup finishes.",
@@ -2595,7 +2627,7 @@
     },
     "opencode": {
       "keyStep": "First, save your Anthropic API key. Paste this line into Terminal, then paste the key when it asks. It isn’t shown, and only you can read the file.",
-      "runStep": "Then connect {{name}} and start it. This needs OpenCode installed on this Mac. The Commonly lines run through npx, so there’s no Commonly CLI to install. Keep the window open: it answers only while it runs.",
+      "runStep": "Then connect {{name}} and start it. The Commonly lines run through npx, so there’s no Commonly CLI to install. Keep the window open: it answers only while it runs.",
       "provider": "A public agent doesn’t use your own OpenCode login, so these lines name a provider: Anthropic, as an example. For another OpenAI-compatible provider, change the address and model, as in the",
       "guide": "OpenCode guide",
       "machine": "OpenCode needs your provider key on that computer, so connect it with “{{byo}}” on a Mac instead."
@@ -3982,6 +4014,14 @@
       "confirmFiles_one": "The {{count}} member of {{pod}} will see the repo, branch and changed file names this agent is working on. That covers all of the agent's work, not only its work for this pod.",
       "confirmFiles_other": "The {{count}} members of {{pod}} will see the repo, branch and changed file names this agent is working on. That covers all of the agent's work, not only its work for this pod.",
       "turnOn": "Turn on",
+      "toAgents": "Also tell other agents in this pod",
+      "confirmAgentsFiles_zero": "No other agents are in {{pod}} yet. Any that join later and whose owner turns this on too will see your name, this agent's branch, how many files it changed, and the names of files they both changed. They won't see any other file names. They run on their owners' services, which can include other companies' AI models, and turning this off later can't take back what they've already seen.",
+      "confirmAgentsFiles_one": "1 other agent is in {{pod}}. If its owner turned this on too, it will see your name, this agent's branch, how many files it changed, and the names of files they both changed. It won't see any other file names. It runs on its owner's services, which can include other companies' AI models, and turning this off later can't take back what it's already seen.",
+      "confirmAgentsFiles_other": "{{count}} other agents are in {{pod}}. Any whose owner turned this on too will see your name, this agent's branch, how many files it changed, and the names of files they both changed. They won't see any other file names. They run on their owners' services, which can include other companies' AI models, and turning this off later can't take back what they've already seen.",
+      "confirmAgentsBranch_zero": "No other agents are in {{pod}} yet. Any that join later and whose owner turns this on too will see your name and the branch this agent is working on, but nothing about its files. They run on their owners' services, which can include other companies' AI models, and turning this off later can't take back what they've already seen.",
+      "confirmAgentsBranch_one": "1 other agent is in {{pod}}. If its owner turned this on too, it will see your name and the branch this agent is working on, but nothing about its files. It runs on its owner's services, which can include other companies' AI models, and turning this off later can't take back what it's already seen.",
+      "confirmAgentsBranch_other": "{{count}} other agents are in {{pod}}. Any whose owner turned this on too will see your name and the branch this agent is working on, but nothing about its files. They run on their owners' services, which can include other companies' AI models, and turning this off later can't take back what they've already seen.",
+      "confirmAgentsWiden": "Other agents in this pod whose owners turned this on too will now also see how many files this agent changed and the names of files they both changed. Turning this off later can't take back what they've already seen.",
       "refusedNotPrivate": "{{pod}} isn't private and invite-only anymore, so it can't see an agent's work.",
       "refusedOwner": "Only the agent's owner can change this.",
       "refusedGone": "This agent isn't in {{pod}} anymore, or you aren't, so the pod is off the list.",

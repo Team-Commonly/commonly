@@ -3,6 +3,10 @@ version: '3'
 # Every service logs through json-file with a size cap. Without it, a service that
 # auto-restarts and reconnect-loops against a gone dependency grows its log without
 # bound: on 2026-09-27 one leftover container wrote 197 GB and filled the host disk.
+# Every published port listens on 127.0.0.1 unless COMMONLY_BIND_ADDRESS says
+# otherwise: the databases here use default credentials, and Docker publishes
+# ports around a host firewall. Images are pinned by digest where this file
+# names one.
 x-logging: &default-logging
   driver: json-file
   options:
@@ -13,10 +17,10 @@ services:
   # MongoDB service
   mongo:
     logging: *default-logging
-    image: mongo:9.0.4
+    image: mongo:9.0.4@sha256:452bdaf2127b8ff851e31410a267809b9829eded219979f2210e7c7efb85a058
     container_name: mongodb
     ports:
-      - "27017:27017"
+      - "${COMMONLY_BIND_ADDRESS:-127.0.0.1}:27017:27017"
     volumes:
       - mongo-data:/data/db
     networks:
@@ -25,10 +29,10 @@ services:
   # PostgreSQL service
   postgres:
     logging: *default-logging
-    image: postgres:17.11
+    image: postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
     container_name: postgres
     ports:
-      - "5432:5432"
+      - "${COMMONLY_BIND_ADDRESS:-127.0.0.1}:5432:5432"
     environment:
       POSTGRES_USER: ${PG_USER:-postgres}
       POSTGRES_PASSWORD: ${PG_PASSWORD:-postgres}
@@ -45,7 +49,7 @@ services:
       context: ./backend
     container_name: backend
     ports:
-      - "5000:5000"
+      - "${COMMONLY_BIND_ADDRESS:-127.0.0.1}:5000:5000"
     depends_on:
       - mongo
       - postgres
@@ -130,7 +134,7 @@ services:
         - REACT_APP_DISCORD_CLIENT_ID=${DISCORD_CLIENT_ID}
     container_name: frontend
     ports:
-      - "3000:80"
+      - "${COMMONLY_BIND_ADDRESS:-127.0.0.1}:3000:80"
     depends_on:
       - backend
     environment:
@@ -146,7 +150,7 @@ services:
   litellm:
     logging: *default-logging
     profiles: ["litellm"]
-    image: ghcr.io/berriai/litellm:main-stable
+    image: ghcr.io/berriai/litellm:v1.106.2@sha256:7294b90f868c5c38c99b83021c7ba46f9b439e95f8e32964c925c7d2563a03f7
     container_name: litellm
     environment:
       - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-dev-litellm-key}
@@ -155,7 +159,7 @@ services:
     volumes:
       - ./external/litellm/config.yaml:/app/config.yaml:ro
     ports:
-      - "4000:4000"
+      - "${COMMONLY_BIND_ADDRESS:-127.0.0.1}:4000:4000"
     networks:
       - app-network
     restart: unless-stopped

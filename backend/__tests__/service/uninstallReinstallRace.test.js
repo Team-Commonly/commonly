@@ -23,6 +23,10 @@ const AgentMessageService = require('../../services/agentMessageService');
 
 jest.mock('../../services/agentEventService', () => ({
   enqueue: jest.fn(async () => ({ _id: 'stub-event' })),
+  // F741: the uninstall cleanup expires the pod's waiting events, and a
+  // failure there now stops it, so the stub answers as the service would.
+  waitingInPod: jest.fn(async () => []),
+  expireWaitingInPod: jest.fn(async () => 0),
 }));
 
 const registryRoutes = require('../../routes/registry');
@@ -173,9 +177,14 @@ describe('an uninstall that a reinstall overtakes (F725)', () => {
     expect(await isMember()).toBe(false);
   });
 
-  test('a reread that fails once the agent is out still answers the uninstall as done', async () => {
-    const original = AgentInstallation.rowInPod.bind(AgentInstallation);
-    jest.spyOn(AgentInstallation, 'rowInPod')
+  // A reread that fails can't tell a reinstall from none, so it errs toward
+  // over-delivery: the agent goes back, a member beside an uninstalled row,
+  // which can't post and which the pod's creator can remove (CodeRabbit on
+  // #4513: the failed read may be the reinstall's own).
+  test('a reread that fails once the agent is out answers the uninstall as done and puts the agent back', async () => {
+    // The first read finds nothing installed; the reread after the removal fails.
+    const original = AgentInstallation.installedInPod.bind(AgentInstallation);
+    jest.spyOn(AgentInstallation, 'installedInPod')
       .mockImplementationOnce((...args) => original(...args))
       .mockRejectedValueOnce(new Error('read failed'));
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -184,8 +193,9 @@ describe('an uninstall that a reinstall overtakes (F725)', () => {
 
     expect((await row()).status).toBe('uninstalled');
     expect(await profile()).toBeNull();
-    expect(await isMember()).toBe(false);
-    expect(warn.mock.calls.some(([line]) => String(line).includes('put a reinstalled agent back'))).toBe(true);
+    expect(await isMember()).toBe(true);
+    expect(warn.mock.calls.some(([line, reason]) => String(line).includes('putting it back')
+      && reason === 'read failed')).toBe(true);
   });
 
   // CodeRabbit on #4469: a cleanup whose first read rejects fails the

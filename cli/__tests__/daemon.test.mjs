@@ -389,6 +389,24 @@ describe('resolveAdapterForRuntime', () => {
   });
 });
 
+describe('resolveAdapterForRuntime reads a saved claude-code as claude', () => {
+  // The server's move check (agentBinding.ts adapterId) reads a saved
+  // runtime.adapter 'claude-code' as claude. The daemon has to read it the
+  // same way, or it accepts the move and then never starts the seat
+  // (CodeRabbit on #4472).
+  test('probes claude, not a claude-code the registry has never heard of', async () => {
+    const calls = [];
+    const registry = {
+      getAdapter: (name) => {
+        calls.push(name);
+        return name === 'claude' ? { detect: async () => ({ path: '/claude' }) } : null;
+      },
+    };
+    await expect(resolveAdapterForRuntime({ adapter: ' Claude-Code ' }, registry)).resolves.toBe('claude');
+    expect(calls).toEqual(['claude']);
+  });
+});
+
 describe('resolveAdapterForRuntime with a seat environment', () => {
   // acp's program is named by the seat's local record, so its detect() is
   // handed that record; the others are never handed anything.

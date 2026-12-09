@@ -70,6 +70,32 @@ export interface HandBackRecord {
   planOverdueTold: string[] | null;
   handbackOverdueAt: Date | null;
   handbackOverdueTold: string[] | null;
+  /**
+   * F765 (ADR-038 §8): never read from a row by `toRecord`. Only the people's
+   * pod read (handBackService.listForPod) sets it, after its own checks.
+   */
+  workSnapshot?: WorkSnapshot;
+}
+
+/**
+ * F765 (ADR-038 §8): the work a hand-back's agent was observed doing when it
+ * handed back, from its wrapper's next work report. Paths, their truncation
+ * and the untracked count only under `files`.
+ */
+export interface WorkSnapshot {
+  branch: string | null;
+  headSha: string | null;
+  mode: 'branch' | 'files';
+  observedAt: string;
+  paths?: string[];
+  pathsTruncated?: boolean;
+  untrackedCount?: number;
+  /**
+   * Under `files`: the wrapper said its committed-unmerged diff ran against a
+   * base the head isn't already merged into. Only then is `paths` a list a
+   * claimed file can be checked against.
+   */
+  committedRead?: boolean;
 }
 
 export type OverdueStage = 'plan' | 'result';
@@ -157,10 +183,12 @@ export const deleteUnposted = async (id: string): Promise<void> => {
 };
 
 /** F714: a deleted pod's records go with it. Without a store there is nothing to delete. */
-export const deleteForPod = async (podId: string): Promise<void> => {
+/** Deletes a pod's hand-back records; returns how many went. */
+export const deleteForPod = async (podId: string): Promise<number> => {
   const pool = loadPool();
-  if (!pool || typeof podId !== 'string' || !podId) return;
-  await pool.query('DELETE FROM hand_backs WHERE pod_id = $1', [podId]);
+  if (!pool || typeof podId !== 'string' || !podId) return 0;
+  const result = await pool.query('DELETE FROM hand_backs WHERE pod_id = $1', [podId]);
+  return result?.rowCount ?? 0;
 };
 
 export const findById = async (id: string): Promise<HandBackRecord | null> => {
@@ -371,7 +399,7 @@ export const addOverdueTold = async (id: string, stage: OverdueStage, told: stri
 };
 
 // The columns a transition may set, and how each is written.
-const SETTABLE: Record<string, 'text' | 'json' | 'time'> = {
+const SETTABLE: Record<string, 'text' | 'json' | 'time' | 'int'> = {
   plan_decision_id: 'text',
   plan_ruling: 'json',
   plan_ruled_at: 'time',
@@ -384,6 +412,212 @@ const SETTABLE: Record<string, 'text' | 'json' | 'time'> = {
   ruled_at: 'time',
   withdrawn_by: 'json',
   withdrawn_at: 'time',
+  // F765: marked due at the hand-back, and all six cleared when it is undone.
+  work_snapshot: 'json',
+  work_snapshot_due_by: 'time',
+  work_snapshot_grant: 'text',
+  work_snapshot_installation: 'text',
+  work_snapshot_generation: 'int',
+  work_snapshot_giver: 'text',
+  work_snapshot_revision: 'int',
+};
+
+/** Every F765 column, cleared. */
+const NO_WORK_SNAPSHOT = `work_snapshot = NULL, work_snapshot_due_by = NULL, work_snapshot_grant = NULL,
+  work_snapshot_installation = NULL, work_snapshot_generation = NULL, work_snapshot_giver = NULL,
+  work_snapshot_revision = NULL`;
+
+/**
+ * F765 (ADR-038 §8): store the snapshot on every hand-back this agent filed in
+ * this pod that still waits for one under this grant, and clear their marks.
+ * The first report received after the filing is the one kept: the mark is
+ * gone after it. `now` is when the report was received, before its own live
+ * write, so a report received before the filing never fills it, even one
+ * that lands after. The grant stays on the snapshot, which shows only while
+ * that grant is the one standing. `snapshot: null` (the report found no
+ * repo) clears the marks and stores nothing. A withdrawn record gets
+ * nothing. Returns how many records changed.
+ */
+export const fillWorkSnapshots = async (input: {
+  agentUserId: string; podId: string; grantId: string | null; now: Date; snapshot: WorkSnapshot | null;
+  installationId: string; generation: number; giver: string;
+}): Promise<number> => {
+  const pool = loadPool();
+  if (!pool) return 0;
+  const { snapshot } = input;
+  const values: unknown[] = [input.agentUserId, input.podId, input.now,
+    snapshot ? JSON.stringify(snapshot) : null,
+    snapshot ? input.installationId : null,
+    snapshot ? input.generation : null,
+    snapshot ? input.giver : null];
+  // A consent from before grant ids has none, and only matches a mark with none.
+  const grant = input.grantId == null ? 'work_snapshot_grant IS NULL' : `work_snapshot_grant = $${values.push(input.grantId)}`;
+  const result = await pool.query(
+    `UPDATE hand_backs SET work_snapshot = $4::jsonb, work_snapshot_due_by = NULL,
+       ${snapshot ? '' : 'work_snapshot_grant = NULL, work_snapshot_revision = NULL,'}
+       work_snapshot_installation = $5, work_snapshot_generation = $6, work_snapshot_giver = $7
+      WHERE author_agent_user_id = $1 AND pod_id = $2 AND ${grant}
+        AND work_snapshot_due_by > $3 AND handed_back_at <= $3
+        AND status IN ('handed_back', 'accepted', 'refused')`,
+    values,
+  );
+  return result?.rowCount ?? 0;
+};
+
+/**
+ * F765: the owner changed this agent's consent in this pod, on install row
+ * `installationId`, writing its consent `revision`. Off deletes every snapshot
+ * and every wait (each save of Off, so saving it again finishes a cleanup that
+ * failed). Any other change of grant ends the waits, since a wait is for one
+ * consent, and moves the snapshots taken under the grant it replaced onto the
+ * new one: narrowing to `branch` takes their paths out on the way, and
+ * widening to `files` adds none. A snapshot under any older grant is left
+ * alone: the read hides it and the sweep deletes it.
+ *
+ * Both run after the consent write and can be delayed past later ones. A wait
+ * or snapshot carries the revision of the consent it was taken under (or of
+ * the change that moved it), so neither touches one from this row at a later
+ * revision than its own: a delayed Off never deletes what a later consent
+ * stored, and a delayed change never ends a later consent's wait.
+ */
+export const rewriteWorkSnapshots = async (input: {
+  podId: string; agentUserIds: string[]; mode: 'off' | 'branch' | 'files';
+  replaced: string | null; grant: string | null; installationId: string; revision: number;
+}): Promise<number> => {
+  const pool = loadPool();
+  const { podId, agentUserIds, mode } = input;
+  if (!pool || !agentUserIds.length) return 0;
+  // Taken under this row's consent at a later revision than this change's.
+  const later = (values: unknown[], orSame: boolean) => `COALESCE(work_snapshot_installation = $${
+    values.push(input.installationId)} AND work_snapshot_revision ${orSame ? '>=' : '>'} $${values.push(input.revision)}, false)`;
+  if (mode === 'off') {
+    const values: unknown[] = [podId, agentUserIds];
+    const result = await pool.query(
+      `UPDATE hand_backs SET ${NO_WORK_SNAPSHOT}
+        WHERE pod_id = $1 AND author_agent_user_id = ANY($2::text[])
+          AND (work_snapshot IS NOT NULL OR work_snapshot_due_by IS NOT NULL) AND NOT ${later(values, false)}`,
+      values,
+    );
+    return result?.rowCount ?? 0;
+  }
+  if ((input.replaced ?? null) === (input.grant ?? null)) return 0;
+  // A wait set under this consent (a hand-back filed between the consent
+  // write and this, at this revision) or a later one is kept.
+  const waits: unknown[] = [podId, agentUserIds];
+  await pool.query(
+    `UPDATE hand_backs SET work_snapshot_due_by = NULL, work_snapshot_grant = NULL, work_snapshot_revision = NULL
+      WHERE pod_id = $1 AND author_agent_user_id = ANY($2::text[])
+        AND work_snapshot IS NULL AND work_snapshot_due_by IS NOT NULL AND NOT ${later(waits, true)}`,
+    waits,
+  );
+  const values: unknown[] = [podId, agentUserIds];
+  const underReplaced = input.replaced == null
+    ? 'work_snapshot_grant IS NULL' : `work_snapshot_grant = $${values.push(input.replaced)}`;
+  const { rows } = await pool.query(
+    `SELECT id, work_snapshot FROM hand_backs
+      WHERE pod_id = $1 AND author_agent_user_id = ANY($2::text[]) AND work_snapshot IS NOT NULL AND ${underReplaced}`,
+    values,
+  );
+  let moved = 0;
+  for (const row of rows) {
+    const stored = json(row.work_snapshot) as WorkSnapshot;
+    const kept: WorkSnapshot = mode === 'branch' ? {
+      branch: stored.branch ?? null, headSha: stored.headSha ?? null, mode: 'branch', observedAt: stored.observedAt,
+    } : stored;
+    // Only while it is still under the grant read above, so a snapshot Off
+    // cleared or another change moved in between is never written back.
+    const at: unknown[] = [row.id, JSON.stringify(kept), input.grant, input.revision];
+    const still = input.replaced == null
+      ? 'work_snapshot_grant IS NULL' : `work_snapshot_grant = $${at.push(input.replaced)}`;
+    // eslint-disable-next-line no-await-in-loop
+    const result = await pool.query(
+      `UPDATE hand_backs SET work_snapshot = $2::jsonb, work_snapshot_grant = $3, work_snapshot_revision = $4
+        WHERE id = $1 AND work_snapshot IS NOT NULL AND ${still}`,
+      at,
+    );
+    moved += result?.rowCount ?? 0;
+  }
+  return moved;
+};
+
+/** F765: account deletion takes every snapshot stored under the person's consent. */
+export const clearWorkSnapshotsByGiver = async (userId: string): Promise<number> => {
+  const pool = loadPool();
+  if (!pool || typeof userId !== 'string' || !userId) return 0;
+  const result = await pool.query(
+    `UPDATE hand_backs SET ${NO_WORK_SNAPSHOT} WHERE work_snapshot_giver = $1`,
+    [userId],
+  );
+  return result?.rowCount ?? 0;
+};
+
+/** F765: a stored snapshot, with the install row, generation and grant it was taken under. */
+export interface StoredWorkSnapshot {
+  id: string;
+  snapshot: WorkSnapshot;
+  installationId: string | null;
+  generation: number | null;
+  grant: string | null;
+}
+
+const storedSnapshot = (row: any): StoredWorkSnapshot => ({
+  id: row.id,
+  snapshot: json(row.work_snapshot) as WorkSnapshot,
+  installationId: row.work_snapshot_installation ?? null,
+  generation: row.work_snapshot_generation ?? null,
+  grant: row.work_snapshot_grant ?? null,
+});
+
+const STORED_COLUMNS = 'id, work_snapshot, work_snapshot_installation, work_snapshot_generation, work_snapshot_grant';
+
+/** F765: the stored snapshots of these records in this pod. */
+export const workSnapshotsFor = async (podId: string, ids: string[]): Promise<StoredWorkSnapshot[]> => {
+  const pool = loadPool();
+  const wanted = [...new Set(ids.filter((id) => typeof id === 'string' && id))];
+  if (!pool || !wanted.length) return [];
+  // An IN list, as findByIds: pg-mem finds nothing for ANY on the primary key.
+  const params = wanted.map((_, index) => `$${index + 2}`).join(', ');
+  const { rows } = await pool.query(
+    `SELECT ${STORED_COLUMNS} FROM hand_backs
+      WHERE pod_id = $1 AND id IN (${params}) AND work_snapshot IS NOT NULL`,
+    [podId, ...wanted],
+  );
+  return rows.map(storedSnapshot);
+};
+
+/** F765: the sweep's walk over stored snapshots, a batch at a time in id order. */
+export const listStoredWorkSnapshots = async (after: string | null, limit: number): Promise<StoredWorkSnapshot[]> => {
+  const pool = loadPool();
+  if (!pool) return [];
+  const values: unknown[] = [limit];
+  const from = after == null ? '' : `AND id > $${values.push(after)}`;
+  const { rows } = await pool.query(
+    `SELECT ${STORED_COLUMNS} FROM hand_backs WHERE work_snapshot IS NOT NULL ${from} ORDER BY id LIMIT $1`,
+    values,
+  );
+  return rows.map(storedSnapshot);
+};
+
+/**
+ * F765: delete a snapshot that can never show again (its install row is gone
+ * or uninstalled, sharing is off, or its grant was replaced), only while it is
+ * still the one that was read: the same row, generation and grant.
+ */
+export const purgeWorkSnapshot = async (stored: Pick<StoredWorkSnapshot, 'id' | 'installationId' | 'generation' | 'grant'>): Promise<void> => {
+  const { id, installationId, generation, grant } = stored;
+  const pool = loadPool();
+  if (!pool) return;
+  const values: unknown[] = [id];
+  const installation = installationId == null
+    ? 'work_snapshot_installation IS NULL' : `work_snapshot_installation = $${values.push(installationId)}`;
+  const atGeneration = generation == null
+    ? 'work_snapshot_generation IS NULL' : `work_snapshot_generation = $${values.push(generation)}`;
+  const atGrant = grant == null ? 'work_snapshot_grant IS NULL' : `work_snapshot_grant = $${values.push(grant)}`;
+  await pool.query(
+    `UPDATE hand_backs SET ${NO_WORK_SNAPSHOT}
+      WHERE id = $1 AND work_snapshot IS NOT NULL AND ${installation} AND ${atGeneration} AND ${atGrant}`,
+    values,
+  );
 };
 
 /**
@@ -466,10 +700,14 @@ export default {
   listForReconcile,
   listReceivedPending, listOverdue, stampOverdue, addOverdueTold, findAnyByIds,
   markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
+  fillWorkSnapshots, rewriteWorkSnapshots, clearWorkSnapshotsByGiver, workSnapshotsFor, purgeWorkSnapshot,
+  listStoredWorkSnapshots,
 };
 module.exports = {
   isAvailable, insertPlan, deleteUnposted, deleteForPod, findById, findByIds, findBySupersedes, listForPod,
   listForReconcile,
   listReceivedPending, listOverdue, stampOverdue, addOverdueTold, findAnyByIds,
   markReceivedEnqueued, transition, attachPlanDecision, attachHandbackDecision, OPEN_STATUSES,
+  fillWorkSnapshots, rewriteWorkSnapshots, clearWorkSnapshotsByGiver, workSnapshotsFor, purgeWorkSnapshot,
+  listStoredWorkSnapshots,
 };

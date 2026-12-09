@@ -4,7 +4,7 @@
 // runtimeType 'wrapper' and files a placement request (never a binding); the
 // result panel watches the daemon's per-agent heartbeat state.
 import React from 'react';
-import { render, screen, waitFor, fireEvent, act, within } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, act, within, cleanup } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import V2AgentBYO from '../components/V2AgentBYO';
 import { AuthContext } from '../../context/AuthContext';
@@ -964,6 +964,55 @@ describe('a signed-out harness on the placed computer', () => {
       expect(screen.getByTestId('byo-machine-signed-out')).toHaveTextContent(
         'Running on Sam’s MacBook, but Codex isn’t signed in there, so it can’t answer yet. On Sam’s MacBook, run codex once and sign in.',
       );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // F706: the seat names the harness it runs. An agent moved here from its
+  // window keeps the one it listened with, so a guess from auto-detect named
+  // the wrong harness and called a seat that answers signed out.
+  test("the seat's own adapter is the one checked, not the daemon's pick", async () => {
+    const claudeOut = { harness: 'claude', installed: true, version: '2.1', models: null, efforts: [], signedIn: false };
+    const codexIn = { harness: 'codex', installed: true, version: '0.162.1', models: null, efforts: [], signedIn: true };
+    const codexOut = { ...codexIn, signedIn: false };
+    mockGet({ catalog: CATALOG, machines: [{ ...machineRow, runtimeInventory: [claudeOut, codexIn] }] });
+    axios.post.mockResolvedValue({ data: {} });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('byo-mode-machine')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('byo-mode-machine'));
+    await waitFor(() => expect(screen.getByText('Add to this computer')).toBeEnabled());
+    jest.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByText('Add to this computer'));
+      await waitFor(() => expect(screen.getByTestId('byo-machine-result')).toBeInTheDocument());
+      const { agentName } = axios.post.mock.calls.find(([u]) => u === '/api/agent-binding/request')[1];
+      const seat = { agentName, instanceId: 'default', state: 'running', adapter: 'codex' };
+      // Auto-detect would pick the signed-out Claude Code; the seat runs Codex.
+      mockGet({ catalog: CATALOG, machines: [{ ...machineRow, agentStates: [seat], runtimeInventory: [claudeOut, codexIn] }] });
+      await act(async () => { jest.advanceTimersByTime(4_000); });
+      expect(screen.getByTestId('byo-machine-running')).toHaveTextContent('Running on Sam’s MacBook');
+      expect(screen.queryByTestId('byo-machine-signed-out')).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+    // And when the seat's own harness is the signed-out one, that one is named.
+    cleanup();
+    mockGet({ catalog: CATALOG, machines: [{ ...machineRow, runtimeInventory: [claudeOut, codexOut] }] });
+    axios.post.mockResolvedValue({ data: {} });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('byo-mode-machine')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('byo-mode-machine'));
+    await waitFor(() => expect(screen.getByText('Add to this computer')).toBeEnabled());
+    jest.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByText('Add to this computer'));
+      await waitFor(() => expect(screen.getByTestId('byo-machine-result')).toBeInTheDocument());
+      const { agentName } = axios.post.mock.calls.filter(([u]) => u === '/api/agent-binding/request').at(-1)[1];
+      const seat = { agentName, instanceId: 'default', state: 'running', adapter: 'codex' };
+      mockGet({ catalog: CATALOG, machines: [{ ...machineRow, agentStates: [seat], runtimeInventory: [claudeOut, codexOut] }] });
+      await act(async () => { jest.advanceTimersByTime(4_000); });
+      expect(screen.getByTestId('byo-machine-signed-out')).toHaveTextContent('Codex isn’t signed in there');
     } finally {
       jest.useRealTimers();
     }

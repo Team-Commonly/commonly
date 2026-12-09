@@ -36,6 +36,7 @@ const Post = require('../../models/Post');
 const PodAsset = require('../../models/PodAsset');
 const Task = require('../../models/Task');
 const File = require('../../models/File');
+const { getObjectStore } = require('../../services/objectStore');
 const Announcement = require('../../models/Announcement');
 const ExternalLink = require('../../models/ExternalLink');
 const DecisionRequest = require('../../models/DecisionRequest');
@@ -101,6 +102,8 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       // eslint-disable-next-line global-require
       const { join } = require('path');
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0029_hand_backs.sql'), 'utf8'));
+      // F765: account deletion clears the work snapshots on hand-backs.
+      await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0041_hand_back_work_snapshot.sql'), 'utf8'));
     }
     app = express();
     app.use(express.json());
@@ -176,7 +179,7 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
         JSON.stringify({ steps: [] })],
     );
   };
-  // The rows keyed to a pod that its cascade doesn't remove (deletePodLeftovers).
+  // The rows keyed to a pod that its cascade doesn't remove (the cascade's withLeftovers parts).
   const LEFTOVERS = [Task, AgentEvent, AgentRun, ApprovalAction, PodMemberFirstMessage, OnboardingSilenceEpisode];
   // Stored the way each model stores it (OnboardingSilenceEpisode keeps a string).
   const podIdFor = (model, where) => (model.schema.path('podId').instance === 'String' ? String(where._id) : where._id);
@@ -461,6 +464,33 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
     expect(receipt.soloPodsDeletedAt).toBeInstanceOf(Date);
   });
 
+  // F726: an agent's upload is set aside by the solo check, so it used to
+  // outlive the pod it was uploaded into.
+  test("an agent's upload into their workspace goes with it; the same agent's upload elsewhere stays", async () => {
+    const human = await person();
+    const other = await person();
+    const scout = await agent();
+    const workspace = await pod(human, [human, scout]);
+    const theirs = await pod(other, [other, scout]);
+    const upload = async (where, fileName) => {
+      await getObjectStore().put(fileName, Buffer.from('notes'), 'text/plain');
+      await File.create({
+        fileName, originalName: 'notes.txt', contentType: 'text/plain', size: 5,
+        uploadedBy: scout._id, podId: where._id,
+      });
+    };
+    await upload(workspace, `user-${scout._id}-workspace.txt`);
+    await upload(theirs, `user-${scout._id}-theirs.txt`);
+
+    await deleteAccount(human).expect(204);
+
+    expect(await Pod.findById(workspace._id)).toBeNull();
+    expect(await File.exists({ podId: workspace._id })).toBeNull();
+    expect(await getObjectStore().get(`user-${scout._id}-workspace.txt`)).toBeNull();
+    expect(await File.exists({ podId: theirs._id })).not.toBeNull();
+    expect(await getObjectStore().get(`user-${scout._id}-theirs.txt`)).not.toBeNull();
+  });
+
   // With no wait (as in these cases), one pass closes and deletes, and its
   // final scan still runs after the close.
   test('with no wait, a message that lands just after the close is in the final scan', async () => {
@@ -719,8 +749,10 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
     beforeEach(() => { soloPodSettle.ms = SETTLE; });
     afterEach(() => { soloPodSettle.ms = 0; });
     const check = (where, human) => deleteSoloPod(String(where._id), String(human._id));
-    const waitOut = (where) => Pod.updateOne({ _id: where._id },
-      { $set: { 'soloCheck.at': new Date(Date.now() - SETTLE - 1000) } }, { timestamps: false });
+    // As time passing would: the app's mark and the database's stamp alike.
+    const waitOut = (where) => Pod.updateOne({ _id: where._id }, {
+      $set: { 'soloCheck.at': new Date(Date.now() - SETTLE - 1000), 'soloCheck.closing': new Date(Date.now() - SETTLE - 1000) },
+    }, { timestamps: false });
     const leave = async (where, who) => {
       await Pod.updateOne({ _id: where._id }, { $pull: { members: who._id } });
       await mockPg.query('DELETE FROM pod_members WHERE pod_id = $1 AND user_id = $2',
@@ -771,6 +803,28 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
     // minutes: every 26 with 2,600. A close not finished within half its
     // lifetime starts over, so one left to the rotation could start over on
     // every visit. A receipt whose wait is over goes ahead of the rotation.
+    test('a waiting pod is visited again when its wait ends, counted from the later of its two stamps', async () => {
+      const human = await person();
+      const scout = await agent();
+      const workspace = await pod(human, [human, scout]);
+      await adminDelete(human);
+      await sweepAccountDeletions();
+      const closed = (await Pod.findById(workspace._id).lean()).soloCheck;
+      // The database stamped the close three minutes after the app marked it.
+      const at = new Date(closed.at.getTime() - 2 * 60 * 1000);
+      const closing = new Date(closed.at.getTime() + 3 * 60 * 1000);
+      await Pod.updateOne({ _id: workspace._id }, { $set: { 'soloCheck.at': at, 'soloCheck.closing': closing } },
+        { timestamps: false });
+      await AccountDeletion.updateOne({ _id: human._id }, { $set: { soloPodsCheckAt: new Date(Date.now() - 1000) } });
+
+      await sweepAccountDeletions();
+
+      // The same close waits on, and the next visit is when its wait ends.
+      expect((await Pod.findById(workspace._id).lean()).soloCheck.closingToken).toBe(closed.closingToken);
+      const { soloPodsCheckAt } = await AccountDeletion.findById(human._id).lean();
+      expect(soloPodsCheckAt.getTime()).toBe(closing.getTime() + SETTLE);
+    });
+
     test('a receipt whose wait is over goes ahead of the sweep\'s rotation, and its pod is deleted', async () => {
       const human = await person();
       const scout = await agent();
@@ -780,7 +834,7 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       const closed = (await Pod.findById(workspace._id).lean()).soloCheck;
       expect(closed.closing).toBeInstanceOf(Date);
       const { soloPodsCheckAt } = await AccountDeletion.findById(human._id).lean();
-      expect(soloPodsCheckAt.getTime()).toBe(closed.at.getTime() + SETTLE);
+      expect(soloPodsCheckAt.getTime()).toBe(Math.max(closed.at.getTime(), closed.closing.getTime()) + SETTLE);
       // A full batch the rotation reaches first.
       await AccountDeletion.insertMany(Array.from({ length: 100 }, (_, i) => ({
         _id: new mongoose.Types.ObjectId(), lastSweptAt: new Date(Date.now() - 60 * 60 * 1000 + i),
@@ -1086,8 +1140,10 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
     beforeEach(() => { soloPodSettle.ms = SETTLE; });
     afterEach(() => { soloPodSettle.ms = 0; });
     const check = (where, human) => deleteSoloPod(String(where._id), String(human._id));
-    const waitOut = (where) => Pod.updateOne({ _id: where._id },
-      { $set: { 'soloCheck.at': new Date(Date.now() - SETTLE - 1000) } }, { timestamps: false });
+    // As time passing would: the app's mark and the database's stamp alike.
+    const waitOut = (where) => Pod.updateOne({ _id: where._id }, {
+      $set: { 'soloCheck.at': new Date(Date.now() - SETTLE - 1000), 'soloCheck.closing': new Date(Date.now() - SETTLE - 1000) },
+    }, { timestamps: false });
     const leave = async (where, who) => {
       await Pod.updateOne({ _id: where._id }, { $pull: { members: who._id } });
       await mockPg.query('DELETE FROM pod_members WHERE pod_id = $1 AND user_id = $2',
@@ -1290,8 +1346,9 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       const visited = await pod(human, [human]);
       expect(await check(visited, human)).toBe('waiting');
       // The wait runs out while the scan is still reading.
-      await Pod.updateOne({ _id: visited._id },
-        { $set: { 'soloCheck.at': new Date(Date.now() - SETTLE + 300) } }, { timestamps: false });
+      await Pod.updateOne({ _id: visited._id }, {
+        $set: { 'soloCheck.at': new Date(Date.now() - SETTLE + 300), 'soloCheck.closing': new Date(Date.now() - SETTLE + 300) },
+      }, { timestamps: false });
       const realQuery = mockPg.query.bind(mockPg);
       jest.spyOn(mockPg, 'query').mockImplementation(async (sql, ...rest) => {
         if (/^SELECT user_id FROM pod_members/.test(sql)) await new Promise((done) => { setTimeout(done, 600); });
@@ -1300,6 +1357,92 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
 
       expect(await check(visited, human)).toBe('waiting');
       expect(await Pod.findById(visited._id)).not.toBeNull();
+    });
+
+    test('a close a later pass reuses waits from when it took effect: the later of the app\'s mark and the database\'s stamp', async () => {
+      const human = await person();
+      const visited = await pod(human, [human]);
+      expect(await check(visited, human)).toBe('waiting');
+      const { closingToken } = (await Pod.findById(visited._id).lean()).soloCheck;
+      // The app's mark is past the wait, but the database stamped the close a
+      // minute later (a slow write, or its clock ahead of the app's).
+      await Pod.updateOne({ _id: visited._id }, {
+        $set: { 'soloCheck.at': new Date(Date.now() - SETTLE - 1000), 'soloCheck.closing': new Date(Date.now() - SETTLE + 60 * 1000) },
+      }, { timestamps: false });
+
+      expect(await check(visited, human)).toBe('waiting');
+      expect(await Pod.findById(visited._id)).not.toBeNull();
+      // The same close, reused, not made again.
+      expect((await Pod.findById(visited._id).lean()).soloCheck.closingToken).toBe(closingToken);
+
+      await waitOut(visited);
+      expect(await check(visited, human)).toBe('deleted');
+    });
+
+    test('the pass that closes a pod leaves it waiting, however long the close write took', async () => {
+      const human = await person();
+      const visited = await pod(human, [human]);
+      const realUpdate = Pod.updateOne;
+      const realNow = Date.now;
+      // The close write returns after the whole wait has passed by the app's
+      // clock. Only a later pass reads when the database applied it.
+      jest.spyOn(Pod, 'updateOne').mockImplementation(async function slowClose(...args) {
+        const out = await realUpdate.apply(Pod, args);
+        if (args[1]?.$currentDate?.['soloCheck.closing']) {
+          const later = realNow() + SETTLE + 1000;
+          jest.spyOn(Date, 'now').mockImplementation(() => later);
+        }
+        return out;
+      });
+      let outcome;
+      try {
+        outcome = await check(visited, human);
+      } finally {
+        jest.restoreAllMocks();
+      }
+      expect(outcome).toBe('waiting');
+      expect(await Pod.findById(visited._id)).not.toBeNull();
+    });
+
+    test('a close the app marked before the database stamped it waits from the app\'s mark when that is the later one', async () => {
+      const human = await person();
+      const visited = await pod(human, [human]);
+      expect(await check(visited, human)).toBe('waiting');
+      const { closingToken } = (await Pod.findById(visited._id).lean()).soloCheck;
+      // The database's clock behind the app's: its stamp is the earlier one.
+      const minute = 60 * 1000;
+      await Pod.updateOne({ _id: visited._id }, {
+        $set: { 'soloCheck.at': new Date(Date.now() - 14 * minute), 'soloCheck.closing': new Date(Date.now() - 16 * minute) },
+      }, { timestamps: false });
+
+      expect(await check(visited, human)).toBe('waiting');
+      expect(await Pod.findById(visited._id)).not.toBeNull();
+      expect((await Pod.findById(visited._id).lean()).soloCheck.closingToken).toBe(closingToken);
+
+      await Pod.updateOne({ _id: visited._id }, { $set: { 'soloCheck.at': new Date(Date.now() - SETTLE - 1000) } },
+        { timestamps: false });
+      expect(await check(visited, human)).toBe('deleted');
+    });
+
+    test('a close the database stamped ten minutes after the app marked it can still be finished', async () => {
+      const human = await person();
+      const visited = await pod(human, [human]);
+      expect(await check(visited, human)).toBe('waiting');
+      const { closingToken } = (await Pod.findById(visited._id).lean()).soloCheck;
+      // Its wait has passed by the database's stamp. Timed from the app's mark,
+      // its window would already have closed before it opened.
+      const closing = Date.now() - SETTLE - 1000;
+      const at = closing - 10 * 60 * 1000;
+      await Pod.updateOne({ _id: visited._id }, {
+        $set: { 'soloCheck.at': new Date(at), 'soloCheck.closing': new Date(closing) },
+      }, { timestamps: false });
+      const window = soloPodService.soloCloseWindow(new Date(at), new Date(closing));
+      expect(window.until.getTime() - window.from.getTime()).toBe(10 * 60 * 1000);
+
+      const deleting = jest.spyOn(Pod, 'deleteOne');
+      expect(await check(visited, human)).toBe('deleted');
+      // The same close, reused, not made again.
+      expect(deleting.mock.calls[0][0]['soloCheck.closingToken']).toBe(closingToken);
     });
 
     test('another person\'s pass that keeps the pod leaves this person\'s close in place', async () => {
@@ -1338,8 +1481,10 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       const visited = await pod(human, [human]);
       expect(await check(visited, human)).toBe('waiting');
       const first = (await Pod.findById(visited._id).lean()).soloCheck;
+      // Both stamps: the window counts from the later one.
+      const longAgo = new Date(Date.now() - POD_CLOSING_TTL_MS / 2);
       await Pod.updateOne({ _id: visited._id },
-        { $set: { 'soloCheck.at': new Date(Date.now() - POD_CLOSING_TTL_MS / 2) } }, { timestamps: false });
+        { $set: { 'soloCheck.at': longAgo, 'soloCheck.closing': longAgo } }, { timestamps: false });
 
       expect(await check(visited, human)).toBe('waiting');
 

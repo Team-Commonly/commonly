@@ -56,11 +56,26 @@ const fakeChild = (stdout) => () => {
   return proc;
 };
 
-const ticksDuring = async (run) => {
-  let ticks = 0;
-  const timer = setInterval(() => { ticks += 1; }, 20);
-  try { await run(); } finally { clearInterval(timer); }
-  return ticks;
+// The longest the event loop went without running a 20 ms timer while `run`
+// ran. A synchronous probe of a binary that sleeps PROBE_MS holds the loop for
+// at least that long. A loop that only runs slowly, as on a busy CI runner,
+// still fires the timer within STALL_MS. Counting ticks failed there: 5 where
+// 8 were expected, with nothing blocked.
+const PROBE_MS = 400;
+const STALL_MS = 300;
+const longestStall = async (run) => {
+  let last = Date.now();
+  let longest = 0;
+  const timer = setInterval(() => {
+    const now = Date.now();
+    longest = Math.max(longest, now - last);
+    last = now;
+  }, 20);
+  try { await run(); } finally {
+    clearInterval(timer);
+    longest = Math.max(longest, Date.now() - last);
+  }
+  return longest;
 };
 
 const qwenCtx = async (binary) => {
@@ -94,12 +109,12 @@ describe('qwen', () => {
   test('a timer keeps firing while a slow qwen answers --version', async () => {
     // The settings file lives in the probe home, so this also fails if that home
     // is removed before the probe answers (withProbeEnv must await it).
-    const { binary } = await fakeHarness('qwen', TESTED_QWEN_VERSIONS[0], 400, {
+    const { binary } = await fakeHarness('qwen', TESTED_QWEN_VERSIONS[0], PROBE_MS, {
       requireEnvFile: 'QWEN_CODE_SYSTEM_SETTINGS_PATH',
     });
     const ctx = await qwenCtx(binary);
     let result;
-    expect(await ticksDuring(async () => { result = await qwen.spawn('hi', ctx); })).toBeGreaterThanOrEqual(8);
+    expect(await longestStall(async () => { result = await qwen.spawn('hi', ctx); })).toBeLessThan(STALL_MS);
     // A public seat refuses an unknown version, so a reply means the probe read 0.25.1.
     expect(result.text).toBe('ok');
   });
@@ -115,8 +130,8 @@ describe('qwen', () => {
 
 describe('goose', () => {
   test('a timer keeps firing while a slow goose answers --version', async () => {
-    const { binary } = await fakeHarness('goose', TESTED_GOOSE_VERSIONS[0], 400);
-    expect(await ticksDuring(() => goose.spawn('hi', gooseCtx(binary)))).toBeGreaterThanOrEqual(8);
+    const { binary } = await fakeHarness('goose', TESTED_GOOSE_VERSIONS[0], PROBE_MS);
+    expect(await longestStall(() => goose.spawn('hi', gooseCtx(binary)))).toBeLessThan(STALL_MS);
   });
 
   test('a second turn on the same binary does not probe again', async () => {

@@ -15,7 +15,7 @@ import crypto from 'crypto';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const codes = require('../repositories/agentConnectCodeRepository');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const AuditLog = require('../models/AuditLog');
+const { recordAudit } = require('../repositories/auditLogRepository');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const User = require('../models/User');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -72,7 +72,7 @@ export const CONNECT_CODE_REFUSALS: Record<Exclude<RedeemOutcome, 'redeemed'>, [
 
 const record = async (outcome: RedeemOutcome, agentUserId: unknown, ip?: string): Promise<void> => {
   try {
-    await AuditLog.create({
+    await recordAudit({
       action: 'agent_connect_code_redeem',
       target: agentUserId ? String(agentUserId) : null,
       detail: outcome,

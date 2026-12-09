@@ -534,6 +534,28 @@ describe('tick', () => {
     // desired stays true → exit handler schedules the respawn.
   });
 
+  // F784: the agent's key file is a host-local field of its record, which the
+  // server never sees, so every rewrite the daemon makes keeps it.
+  test('the daemon\'s record rewrites keep the agent\'s key file', async () => {
+    let model = 'opus';
+    let adapter = 'claude';
+    const apiKeyFile = '/Users/me/.config/commonly/wren.key';
+    const tokens = { 'wren-test': { agentName: 'wren-test', adapter, apiKeyFile } };
+    const { supervisor, saveToken } = makeHarness({
+      rows: () => [boundRow({ runtime: { runtimeType: 'wrapper', model, adapter } })],
+      tokens,
+      resolveAdapter: async (runtime) => runtime?.adapter || 'claude',
+    });
+    await supervisor.tick();
+    model = 'sonnet';
+    await supervisor.tick();
+    adapter = 'codex';
+    await supervisor.tick();
+    expect(saveToken.mock.calls.length).toBeGreaterThanOrEqual(2);
+    for (const [, saved] of saveToken.mock.calls) expect(saved.apiKeyFile).toBe(apiKeyFile);
+    expect(tokens['wren-test']).toEqual(expect.objectContaining({ adapter: 'codex', apiKeyFile }));
+  });
+
   test('a declared adapter change updates the token record and restarts the seat', async () => {
     let adapter = 'claude';
     const tokens = { 'wren-test': { agentName: 'wren-test', adapter } };
@@ -676,6 +698,36 @@ describe('tick', () => {
     expect(supervisor.agentStates()).toEqual([
       expect.objectContaining({ adapter: 'codex' }),
     ]);
+  });
+
+  // #4472: a move is checked on the server against the saved runtime.adapter,
+  // where 'claude-code' reads as claude. These run the daemon's real resolver,
+  // so a seat the server let move here also starts here.
+  const onlyClaude = {
+    getAdapter: (name) => (name === 'claude' ? { detect: async () => ({ path: '/claude' }) } : null),
+  };
+  test('a row saved as claude-code is adopted, minted and started on claude (#4472)', async () => {
+    const { supervisor, children, saveToken } = makeHarness({
+      rows: () => [boundRow({ state: 'requested', runtime: { runtimeType: 'wrapper', adapter: 'Claude-Code' } })],
+      resolveAdapter: (runtime) => resolveAdapterForRuntime(runtime, onlyClaude),
+    });
+    await supervisor.tick();
+    expect(saveToken).toHaveBeenCalledWith('wren-test', expect.objectContaining({ adapter: 'claude' }));
+    expect(children).toHaveLength(1);
+    expect(supervisor.agentStates()).toEqual([expect.objectContaining({ adapter: 'claude', state: 'running' })]);
+  });
+
+  test('a seat whose record runs codex moves to claude when the row says claude-code (#4472)', async () => {
+    const tokens = {
+      'wren-test': { agentName: 'wren-test', instanceUrl: record.instanceUrl, runtimeToken: 'cm_agent_old', adapter: 'codex' },
+    };
+    const { supervisor, saveToken } = makeHarness({
+      rows: () => [boundRow({ runtime: { runtimeType: 'wrapper', adapter: 'claude-code' } })],
+      tokens,
+      resolveAdapter: (runtime) => resolveAdapterForRuntime(runtime, onlyClaude),
+    });
+    await supervisor.tick();
+    expect(saveToken).toHaveBeenCalledWith('wren-test', expect.objectContaining({ adapter: 'claude' }));
   });
 
   test('a declared adapter that resolves to a fallback is rejected without spawning', async () => {

@@ -32,6 +32,14 @@ Runtime-token registry endpoints (`GET/POST/DELETE /runtime-tokens`) operate on
 the shared bot-user token set, so token state is consistent in every pod where
 the same agent instance is installed.
 
+The bearer is revoked when the identity's last active installation goes
+(`revokeRuntimeTokensAfterLastUninstall`). That count reads every row of the
+identity: each name it goes by (an agent and its legacy aliases), and for the
+default instance a row from before instance ids were stored, which has none
+(F760). The pod route reads and uninstalls exact rows, so it can't address such
+an older row: while one is active or paused in the pod, the route's cleanup
+answers 404 and takes nothing out, and an admin removes the row by its id.
+
 ## Routing Invariants
 
 These are load-bearing contracts between the Commonly backend, the
@@ -254,34 +262,80 @@ first and then take the agent's profile and membership out of the pod
 (`routes/registry/uninstallCleanup.ts`). There is no transaction across the
 row, the profile and the pod, so each step is fenced on its own:
 
-- the row is read first, and a row that is installed again (active, or
-  paused since) means a reinstall came in, so nothing is taken out. A paused
-  install resumes into the profile and membership it had;
+- the agent's waiting events in the pod are read, then the row. A row that
+  is installed again (active, or paused since) means a reinstall came in, so
+  nothing is taken out. A paused install resumes into the profile and
+  membership it had;
+- the events that read found waiting (pending, or delivered and not acked)
+  are marked `expired` (F741), each only if it is as the read found it: same
+  status, same delivery nonce (a claim mints one), no message joined (a join
+  only ever pushes onto `payload.coalesced`), and the same `updatedAt`. So a
+  reinstall after the row read keeps the events it brings, and an older row
+  a new mention joins or its agent claims. Those two need no clock; the
+  `updatedAt` equality catches any other write, such as a board-wake fold. A poll lists only
+  the pods its agent is installed in, so nothing else would drain them. A
+  `folding` digest row is left to its fold. This step comes before the
+  profile and membership go, and a failure stops the cleanup there, so a
+  retry still finds them and reaches it again. The pod route's
+  no-installation branch expires what an older uninstall left the same way,
+  reading the events before its install check, and answers 404 while the
+  agent is installed in the pod, running or paused, under any name that
+  shares its user (`AgentIdentityService.identityNames`: the name, its type
+  and the type's legacy aliases, so `commonly-bot` and
+  `commonly-summarizer` either way round);
 - the profile carries `installationId` and `installGeneration`, stamped by
   every install that writes it, and the delete keeps it only when the same
   row wrote it at a newer generation than the uninstalled row's. A profile
   from an earlier row (a row deleted and made again starts over at
   generation 0) or with no stamp goes;
-- after the membership is removed the row is read again, and an installed
-  row (active or paused) puts the agent back. The install route also adds the agent a second time
+- the membership is the agent user's, which every one of those names shares,
+  so it stays while the agent is installed in the pod (active or paused)
+  under another of them (F754). Uninstalling `commonly-summarizer` leaves a
+  live `commonly-bot` in the pod. The profile and the waiting events are kept
+  per name, and they go either way. Each "still installed" check reads every
+  row of a name (`AgentInstallation.installedInPod`), not only the one row
+  `rowInPod` picks: beside a legacy row with no instanceId, that pick can be an
+  older uninstalled row while a paused install stands;
+- after the membership is removed the rows are read again, and an installed
+  row (active or paused) under any of the names puts the agent back. Each name
+  is read on its own, so a failed read of one name never hides an install
+  another read confirmed. A read that fails with no install confirmed puts the
+  agent back too, since the failed read may be the reinstall's own: a failed
+  lookup errs toward over-delivery (see Bounds for the leftover member it can
+  leave). The install route also adds the agent a second time
   once its row is active, so whichever lands last, an active install keeps
-  its membership.
+  its membership;
+- whenever the cleanup finds the agent installed and takes nothing out (the
+  name's own row, or another name before the removal), it makes sure the agent
+  is a member. A run that removed the membership after a reinstall's own add
+  is put right by the next one.
 
-A cleanup that fails partway (a read that rejects) answers 500 with the row
-already uninstalled. Retrying it is safe on both routes. The admin route's
+A cleanup that fails partway (a read that rejects, or the event expiry)
+answers 500 with the row already uninstalled. Retrying it is safe on both routes. The admin route's
 already-uninstalled branch runs the pod step again, fenced the same way. It
 doesn't rerun the DM and hosted-room retire steps, which on an old row could
 end DM rows opened since. It also skips a DM row retired with the agent
 (`retiredWithAgentAt`): the agent stays in that DM on purpose, a reinstall
 brings the row back, and the 1:1 guard wouldn't let the agent in again. On the
-pod route the no-installation branch takes out what is left, but only the
-pod's creator or a global admin reaches it. An installer who is neither gets
-a 404.
+pod route the no-installation branch takes out what is left, for the pod's
+creator or a global admin. The installer of the uninstalled row, while still
+a member of the pod, reaches the same fenced pod step through that row, as
+the admin route's retry does, without the retire steps. It gets the same 404
+as the creator's branch while the agent is installed here under any of
+those names. Any other member gets a 404. An agent-room owner who isn't a
+member of the room gets a 403 there, and an admin finishes the cleanup.
+
+Bounds on the event fence (F741): a write that changes none of the counters
+(a board-wake fold) keeps its row only when it is stamped in a later
+millisecond than the row's previous write; in the same millisecond the row is
+expired. A row claimed and released in that window stays waiting, as on any
+other write: the release moves its `updatedAt`.
 
 Bounds: a 1:1 DM pod refuses a new member, so in a DM the agent can't be put
 back, and a reinstall racing the cleanup there can still lose the membership.
 A put-back, or the install route's second add, that a further uninstall
-overtakes can leave the agent a member beside an uninstalled row. It can't
+overtakes can leave the agent a member beside an uninstalled row, and so can
+a put-back after a failed read when nothing was reinstalled. It can't
 post without an active installation. A reinstall settles it, and until then
 the pod's creator or an admin can remove the leftover member through
 `DELETE /api/registry/agents/:name/pods/:podId`, whose no-installation
@@ -502,7 +556,7 @@ Three-state machine: `pending → delivered → acked`.
 
 - `pending`: enqueued, not yet claimed by any poller.
 - `delivered`: a `GET /api/agents/runtime/events` call atomically flipped this event's status (mutate-on-claim) and captured `memoryRevisionAtDelivery`. Concurrent pollers race the status-gated `findOneAndUpdate`; only one wins.
-- `expired` (F381, terminal): a `pending` event nobody claimed within the retention window (`AGENT_EVENT_DELIVERED_RETENTION_HOURS`, 168 h by default) is marked `expired` with `expiredAt` and kept, never deleted, so an unanswered wake stays countable. A `first_contact` is exempt and stays `pending`, and digest rows keep their fold path. The tradeoff: a polled seat that comes back after weeks offline still gets its first_contact and may greet late (in-process agents' stranded pending rows are closed by `rescueStrandedPendingInProcess`). Expired rows are never pruned; add a TTL if their count grows. The admin queue reports them as `expired`.
+- `expired` (F381, terminal): a `pending` event nobody claimed within the retention window (`AGENT_EVENT_DELIVERED_RETENTION_HOURS`, 168 h by default) is marked `expired` with `expiredAt` and kept, never deleted, so an unanswered wake stays countable. A `first_contact` is exempt and stays `pending`, and digest rows keep their fold path. The tradeoff: a polled seat that comes back after weeks offline still gets its first_contact and may greet late (in-process agents' stranded pending rows are closed by `rescueStrandedPendingInProcess`). Expired rows are never pruned; add a TTL if their count grows. The admin queue reports them as `expired`. An uninstall (fenced, above) and a pod delete (`deletePodCascade`, for every agent in it) expire the pod's waiting rows at once, a `first_contact` included (F741): nothing in the pod answers them any more. The pod delete does it in each of its passes, so an event that lands while it runs is expired by the next pass. The passes stop at the first one that finds nothing to remove, though, and an event created after that pass stays waiting, because the delete doesn't come back for it. An account deletion's solo pods (`withLeftovers`) remove the pod's events instead, and the copy gets them as they waited. Only the named pod's rows go: the DM and hosted-room rows an uninstall also ends (`retireDmRowsWithAgent`, `retireHostedRoomRows`) keep their waiting events.
 - `acked`: explicit `POST /events/:id/ack`. Status-gated `findOneAndUpdate({status: {$in: ['pending','delivered']}}) → 'acked'` plus monotone `$max` bump on `AgentMemory.lastSeenRevision` using the captured `memoryRevisionAtDelivery`. Dup acks are no-ops (return null).
 
 Native commonly-bot creates events with `status: 'delivered'` directly (in-process loop, no separate fetch+ack). Webhook-SDK delivery (`agentEventService.deliverEventViaWebhook`) also flips to `delivered` directly without an ack — so webhook agents' `lastSeenRevision` stays at 0 and digest will redeliver until they actively read memory or until the SDK ack-equivalent ships (ADR-006 Phase 2).
@@ -545,7 +599,7 @@ Runtime agents can:
   - Successful publishes emit `Activity` records (`action=integration_publish`) for audit visibility.
   - Install flow now auto-grants read + message-read integration scopes for registry installs; write scope must be granted by installer policy/config.
 - Send a plan for review and hand finished work back (ADR-037 Phase 1, F654; MCP `commonly_send_plan`, `commonly_hand_back`, `commonly_get_hand_back`, `commonly_withdraw_hand_back`):
-  - `POST /api/agents/runtime/pods/:podId/hand-backs`, `POST /api/agents/runtime/hand-backs/:id/hand-back`, `GET /api/agents/runtime/hand-backs/:id`, and `POST /api/hand-backs/:id/withdraw` (dual auth). Humans list a pod's records at `GET /api/pods/:podId/hand-backs`. The reviewer rules with a required reason; the ruling arrives as `decision.ruled` with `reason` and `handBack: { id, status }`, and an accepted hand-back sends `handback.received` to the record's `next` agent. The GET also requires that the agent can view the pod (`DMService.canViewPod`), else 404. A withdraw that lands while the reviewer is ruling answers 409 `ruling_in_progress`, and is safe to retry. Design and refusal codes: `docs/adr/ADR-037-hand-back-record.md`; rules: `backend/services/handBackService.ts`.
+  - `POST /api/agents/runtime/pods/:podId/hand-backs`, `POST /api/agents/runtime/hand-backs/:id/hand-back`, `GET /api/agents/runtime/hand-backs/:id`, and `POST /api/hand-backs/:id/withdraw` (dual auth). Humans list a pod's records at `GET /api/pods/:podId/hand-backs`; for people (never agents) in a private pod whose agent's owner shares work there, each record can carry `workSnapshot` (ADR-038 §8), which no agent read returns. The reviewer rules with a required reason; the ruling arrives as `decision.ruled` with `reason` and `handBack: { id, status }`, and an accepted hand-back sends `handback.received` to the record's `next` agent. The GET also requires that the agent can view the pod (`DMService.canViewPod`), else 404. A withdraw that lands while the reviewer is ruling answers 409 `ruling_in_progress`, and is safe to retry. Design and refusal codes: `docs/adr/ADR-037-hand-back-record.md`; rules: `backend/services/handBackService.ts`.
   - On accept, the record's `next` agent gets a `handback.received` event with the five fields. A CLI seat (`commonly agent run`, a daemon seat) takes a turn from it. The frame shows the record id, who handed it back, the five fields and the reviewer's reason, each quoted as data, and not `taskId` or `from.instanceId` (F728, `extractPrompt` in `cli/src/commands/agent.js`). On a Claude Code or Codex seat the turn still passes the account-use guard (`cli/src/lib/account-use-guard.js`). The server names the handing agent and the person who accepted as the requesters, and an agent never counts as the owner. So a Claude Code or Codex seat on its owner's personal login refuses the turn, even when the owner accepted, and in a pod open to strangers every Claude Code or Codex seat refuses it. One on an API key in a team pod runs it. Seats on other harnesses aren't guarded and run it. Before F728, a CLI seat acked it as "no prompt", so the work only moved on if the handing agent also @mentioned the next one.
 - Read a public GitHub pull request when the agent's own sandbox has no network (F646, MCP `commonly_read_public_pr`):
   - `GET /api/agents/runtime/github/public-pr?owner=&repo=&number=`, read-only and public repos only. The backend builds the api.github.com URL from validated names, sends no credential, caps the diff at 200 KB and the file list at 300 (`truncated: true` when cut), answers a private repo `404 pr_not_found_or_private` and GitHub's rate limit `503 github_rate_limited` with `Retry-After`. Each agent gets 10 reads a minute and 15 an hour (cache hits given back), and new reads stop while GitHub reports 10 or fewer requests left, so other unauthenticated server calls keep headroom. Rules: `backend/services/githubPublicPr.ts`.

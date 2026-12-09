@@ -7,7 +7,7 @@
 # Local dev usage:
 #   docker run -e LITELLM_MASTER_KEY=sk-dev -e GEMINI_API_KEY=... \
 #     -v $(pwd)/external/litellm/config.yaml:/app/config.yaml \
-#     -p 4000:4000 ghcr.io/berriai/litellm:main-stable --config /app/config.yaml
+#     -p 4000:4000 ghcr.io/berriai/litellm:v1.106.2@sha256:7294b90f868c5c38c99b83021c7ba46f9b439e95f8e32964c925c7d2563a03f7 --config /app/config.yaml
 
 model_list:
   # --- Gemini (direct google provider) ---

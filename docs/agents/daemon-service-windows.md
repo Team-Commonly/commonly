@@ -123,7 +123,7 @@ Rules the code enforces:
   as `hostUnconfined` on its spawn context, set only by `agent run`; the environment never carries it
   (tests: `windows-unsandboxed.test.mjs`, `adapters.claude.windows-unconfined.test.mjs`).
 - **Only the OS jail is skipped.** The seat keeps its trust, so the public tool policy
-  (`--setting-sources ''`, `--strict-mcp-config`, `dontAsk`, `Read(./**)`, the denied tools and home
+  (`--setting-sources ''`, `--strict-mcp-config`, `dontAsk`, the `--tools` allowlist, `Read(./**)`, the denied tools and home
   reads, written in the `/c/Users/...` form Claude Code matches on Windows) and the sanitized child
   environment still apply. An earlier draft dropped the environment to `mode: 'none'`, which lost the
   trust and loaded the owner's own `~/.claude` settings and MCP servers; don't go back to that.

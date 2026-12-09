@@ -7,6 +7,8 @@ import {
   cardOwners, excludedOwners, isApprovalCard, ownerRuleInPod, ownerSnapshot,
 } from './decisionOwnerRule';
 import { resolveAgentOwnersOrThrow, humanMemberIds, isOwner } from './agentOwnerService';
+import AgentIdentityService from './agentIdentityService';
+import { IDENTITY_COLLATION, OLDEST_FIRST } from './agentInstallationIdentity';
 
 // eslint-disable-next-line global-require
 const DecisionRequest = require('../models/DecisionRequest');
@@ -73,6 +75,12 @@ interface RequestDecisionOptions {
    * agent's owners can't rule it unless every person in the pod is an owner.
    */
   independentReview?: unknown;
+  /**
+   * F732: the @handle of the agent whose work this card signs off, when it
+   * isn't the asker's own. The card is then an approval card, and that agent's
+   * owners are the ones who can't rule it.
+   */
+  workOf?: unknown;
   /**
    * ADR-037 §2 card extensions. Internal callers only: the agent route takes a
    * closed set of body fields, so an agent can never set these.
@@ -248,6 +256,92 @@ const cardPostedTopLevel = (asked: string, messageId: string) => ({
  * message is created before the row becomes visible in the queue, so every
  * card has a reply target and a later ruling has a durable return path.
  */
+// The handle shape the backend's mention extraction reads.
+const WORK_OF_HANDLE = /^[a-z0-9_-]{2,}$/;
+
+/**
+ * F732: the agent a card's `workOf` names, read through the pod's mention map
+ * (the handle anyone types to reach it), or null when the card names none. A
+ * handle that reaches no agent here is refused rather than ignored, so a typo
+ * can't quietly hand the card to that agent's owner.
+ */
+const resolveWorkAgent = async (
+  podId: string,
+  workOf: unknown,
+  independentReview: unknown,
+): Promise<{ agentName: string; instanceId: string } | null> => {
+  if (workOf === undefined) return null;
+  const handle = typeof workOf === 'string' ? workOf.trim().replace(/^@/, '').toLowerCase() : '';
+  if (!WORK_OF_HANDLE.test(handle)) {
+    throw new DecisionRequestError("workOf must be the @handle of an agent in this pod", 400, 'invalid_workOf');
+  }
+  if (independentReview === false) {
+    throw new DecisionRequestError(
+      "workOf makes the card approve that agent's work, so independentReview can't be false",
+      400,
+      'invalid_workOf',
+    );
+  }
+  let target: { agentName?: unknown; instanceId?: unknown } | undefined;
+  try {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { loadPodMentionMap } = require('./agentMentionService');
+    target = (await loadPodMentionMap(podId)).get(handle);
+  } catch (error) {
+    console.warn('[decision-request] workOf lookup failed; refusing the ask:', (error as Error).message);
+    throw new DecisionRequestError(
+      "Commonly couldn't check who owns this agent. Nothing was posted; try again.",
+      503,
+      'owner_lookup_failed',
+    );
+  }
+  if (!target?.agentName) {
+    throw new DecisionRequestError(`No agent in this pod answers to @${handle}`, 400, 'work_agent_not_found');
+  }
+  // The instance stays as stored: the owner lookup reads the installation by
+  // it exactly, and a legacy one can be mixed case ('ReviewSeat').
+  return {
+    agentName: String(target.agentName).toLowerCase(),
+    instanceId: String(target.instanceId || 'default'),
+  };
+};
+
+/**
+ * The identity of the agent a card's `workOf` names, for its `ownerUserId`:
+ * the pod's agent member on that install, else the identity its name and
+ * instance make, if that bot's own record names this agent. Undefined when
+ * neither exists; its installer still counts.
+ */
+const workAgentIdentity = async (
+  pod: { members?: unknown[] } | null,
+  reviewed: { agentName: string; instanceId: string },
+): Promise<Record<string, unknown> | undefined> => {
+  const fields = '_id username isBot botMetadata';
+  const names = AgentIdentityService.identityNames(reviewed.agentName);
+  const instance = reviewed.instanceId.toLowerCase();
+  // The sort pins the oldest row. Only the _id index serves this read today; it
+  // keeps the order if an index on botMetadata.* is ever added.
+  const inPod = await User.findOne({
+    _id: { $in: pod?.members || [] },
+    isBot: true,
+    'botMetadata.agentName': { $in: names },
+    'botMetadata.instanceId': { $in: instance === 'default' ? ['default', null] : [reviewed.instanceId] },
+  }).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST).select(fields).lean();
+  if (inPod) return inPod;
+  const named = await User.findOne({
+    username: AgentIdentityService.buildAgentUsername(
+      AgentIdentityService.resolveAgentType(reviewed.agentName), reviewed.instanceId,
+    ),
+    isBot: true,
+  }).select(fields).lean() as { botMetadata?: { agentName?: unknown; instanceId?: unknown } } | null;
+  // The canonical username can belong to a sibling agent of the same type, so
+  // its owner counts only when the bot's record names this agent and instance.
+  const meta = named?.botMetadata;
+  const namesIt = names.includes(String(meta?.agentName || '').toLowerCase())
+    && String(meta?.instanceId || 'default').toLowerCase() === instance;
+  return named && namesIt ? named as Record<string, unknown> : undefined;
+};
+
 export const requestDecision = async (input: RequestDecisionOptions): Promise<Record<string, unknown>> => {
   const podId = cleanText(input.podId, 'podId', 128);
   const agentUserId = cleanText(input.agentUserId, 'agentUserId', 128);
@@ -287,7 +381,12 @@ export const requestDecision = async (input: RequestDecisionOptions): Promise<Re
   if (input.independentReview !== undefined && typeof input.independentReview !== 'boolean') {
     throw new DecisionRequestError('independentReview must be true or false', 400, 'invalid_independentReview');
   }
-  const independentReview = input.independentReview === true;
+  const workAgent = await resolveWorkAgent(podId, input.workOf, input.independentReview);
+  const independentReview = input.independentReview === true || Boolean(workAgent);
+  // The agent whose work the card signs off: the one workOf names, else the asker.
+  // `instanceId` is lowercased above and the work agent's keeps its stored case.
+  const namesAsker = workAgent?.agentName === agentName && workAgent?.instanceId.toLowerCase() === instanceId;
+  const reviewed = workAgent && !namesAsker ? workAgent : null;
 
   const deciders = await resolveDeciders(podId, input.deciderUserIds);
 
@@ -302,8 +401,16 @@ export const requestDecision = async (input: RequestDecisionOptions): Promise<Re
     let owners: { installedBy: string | null; ownerUserId: string | null };
     let people: string[];
     try {
-      owners = await resolveAgentOwnersOrThrow({ podId, agentUserId, agentName, instanceId });
-      people = await humanMemberIds(await Pod.findById(podId).select('members').lean());
+      const pod = await Pod.findById(podId).select('members').lean();
+      owners = reviewed
+        ? await resolveAgentOwnersOrThrow({
+          podId,
+          agentUser: await workAgentIdentity(pod, reviewed),
+          agentName: reviewed.agentName,
+          instanceId: reviewed.instanceId,
+        })
+        : await resolveAgentOwnersOrThrow({ podId, agentUserId, agentName, instanceId });
+      people = await humanMemberIds(pod);
     } catch (error) {
       console.warn('[decision-request] owner lookup failed; refusing the ask:', (error as Error).message);
       throw new DecisionRequestError(
@@ -312,13 +419,13 @@ export const requestDecision = async (input: RequestDecisionOptions): Promise<Re
         'owner_lookup_failed',
       );
     }
-    snapshot = ownerSnapshot(owners, people);
+    snapshot = ownerSnapshot(owners, people, reviewed);
     const excluded = excludedOwners({ independentReview, owners: snapshot }, owners, people);
     excludedFromCard = [...excluded];
     if (deciders?.length) {
       if (deciders.some((decider) => excluded.has(String(decider.userId)))) {
         throw new DecisionRequestError(
-          "This card approves the agent's own work, so its owner can't decide it. Name someone else in the pod",
+          "This card approves an agent's work, so that agent's owner can't decide it. Name someone else in the pod",
           400,
           'decider_is_owner',
         );

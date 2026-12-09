@@ -407,6 +407,7 @@ export default {
         runtimeToken: ctx.runtimeToken || '',
         publicSeat: isPublic,
         ownerWoken: ctx.ownerWoken,
+        handBackGuarded: ctx.handBackGuarded,
         unavailableMcp,
         mcpReadDirectories,
         bridgedBrokers,

@@ -109,10 +109,12 @@ import {
 } from '../credential-file.js';
 import { MCP_READY_FILE_ENV, commonlyMcpReadyFile } from '../mcp-ready.js';
 import { supportedGitHooks } from '../commit-attribution.js';
-import { workspaceGitAttachment, workspaceGitEnabled } from '../workspace-git.js';
+import {
+  resolveRealGit, WORKSPACE_GIT_SERVER, workspaceGitAttachment, workspaceGitEnabled,
+} from '../workspace-git.js';
 import { deliverSeatCredential, withholdRuntimeCredential } from '../mcp-credential-delivery.js';
 import {
-  prepareMcpSpawn, PUBLIC_MCP_UNAVAILABLE_CODE, publicMcpUnavailableError, selectedMcpVersionDir,
+  mcpHomeDir, prepareMcpSpawn, PUBLIC_MCP_UNAVAILABLE_CODE, publicMcpUnavailableError, selectedMcpVersionDir,
   selectedMcpWithholdsTools,
 } from '../mcp-home.js';
 import { BACKGROUND_PROCESS_CUE, buildMemoryPreamble, ROW_SLICING_CUE } from '../memory-bridge.js';
@@ -686,15 +688,18 @@ const MEMORY_TOOLS = Object.freeze(['commonly_read_agent_memory', 'commonly_writ
 // server that must withhold them itself: the microVM bridge runs it on the
 // host, outside Claude's deny list. The same sets buildPublicClaudePolicyArgs
 // denies below.
-const confinedWithheldTools = ({ trust, ownerWoken = false, memoryWithheld = false }) => [...new Set([
+const confinedWithheldTools = ({
+  trust, ownerWoken = false, handBackGuarded = false, memoryWithheld = false,
+}) => [...new Set([
   ...(trust === 'workspace'
     ? ['commonly_self_install_into_pod', ...PUBLIC_WITHHELD_TOOLS]
-    : publicSeatWithheldTools({ ownerWoken })),
+    : publicSeatWithheldTools({ ownerWoken, handBackGuarded })),
   ...(memoryWithheld ? MEMORY_TOOLS : []),
 ])];
 
 export const buildPublicClaudePolicyArgs = (mcpToolPatterns, {
-  trust, allow = [], memoryWithheld = false, ownerWoken = false, platform = process.platform, home: homeOverride = null,
+  trust, allow = [], memoryWithheld = false, ownerWoken = false, handBackGuarded = false,
+  platform = process.platform, home: homeOverride = null,
   noShell = false,
   // F122: a workspace seat's host read folders, already checked and resolved
   // (resolveHostReadDirectories). The jail is the boundary; this lets the
@@ -730,15 +735,28 @@ export const buildPublicClaudePolicyArgs = (mcpToolPatterns, {
       return [deny('.commonly')];
     }
   };
-  // `allow` is already narrowed to a workspace seat's grants (workspaceGrants).
+  // `allow` is already narrowed to a workspace seat's grants (workspaceGrants),
+  // and narrowed again here (F766): the allowlist below is built from it, so
+  // no caller can hand another trust a grant.
   // With no OS jail (native Windows, --unsandboxed) a shell would run
   // with the user's whole access and could read the seat's own token from its
   // environment, so `write` grants edits only there.
   // With no jail the edit tools are also scoped to the working folder: a bare
   // Edit/Write could reach the user's profile (a Startup script, ~/.claude).
-  const granted = allow.flatMap((grant) => WORKSPACE_ALLOW_TOOLS[grant] || [])
+  const granted = (trust === 'workspace' ? allow : []).flatMap((grant) => WORKSPACE_ALLOW_TOOLS[grant] || [])
     .filter((tool) => !(noShell && SHELL_TOOLS.has(tool)))
     .map((tool) => (noShell && (tool === 'Edit' || tool === 'Write') ? `${tool}(./**)` : tool));
+  // F766: the built-in tools the seat is offered at all. `--tools` is an
+  // allowlist: Claude Code leaves every other built-in out of the seat's tool
+  // list, so one a later release adds is never offered. Leaving that to the
+  // deny list did not hold: Claude Code 2.1.339 offered a public seat
+  // CronCreate, ScheduleWakeup, Workflow, EnterWorktree and SendMessage, which
+  // reaches every Claude session on the computer. Read, Grep and Glob (the
+  // Read(...) rules below check all three by path, and Claude Code offers the
+  // last two once Bash is denied), plus what a workspace seat's grants add.
+  // MCP tools aren't built-ins, so `--tools` leaves them, and the allow
+  // patterns below admit the seat's own.
+  const builtinTools = [...new Set(['Read', 'Grep', 'Glob', ...granted.map((tool) => tool.replace(/\(.*$/, ''))])];
   const deniedReads = [
     ...commonlyDenies(),
     deny('.claude'),
@@ -778,7 +796,7 @@ export const buildPublicClaudePolicyArgs = (mcpToolPatterns, {
   // the public ones pass none, so "not workspace" is public.
   const withheldTools = trust === 'workspace'
     ? PUBLIC_WITHHELD_TOOLS
-    : publicSeatWithheldTools({ ownerWoken });
+    : publicSeatWithheldTools({ ownerWoken, handBackGuarded });
   const withheldDenies = withheldTools
     .flatMap((tool) => mcpToolPatterns.map((pattern) => pattern.replace(/\*$/, tool)));
   // A tool can be denied for two reasons (a withheld turn's memory write is
@@ -793,6 +811,9 @@ export const buildPublicClaudePolicyArgs = (mcpToolPatterns, {
     '--strict-mcp-config',
     '--no-chrome',
     '--permission-mode', 'dontAsk',
+    // One comma-joined value: `--tools` takes several, and one value can't
+    // swallow the flag after it.
+    '--tools', builtinTools.join(','),
     '--allowedTools', 'Read(./**)', ...hostReadAllows, ...granted, ...mcpToolPatterns,
     '--disallowedTools', ...PUBLIC_DENIED_TOOLS.filter((tool) => !granted.some((g) => g === tool || g.startsWith(`${tool}(`))),
     ...deniedReads, ...toolDenies,
@@ -1128,7 +1149,12 @@ const runClaude = ({
       // reduced to one named field. The status, when the tail names one, is
       // attached as `error.status` so a refusal classifies by field rather than
       // by regex.
-      const detail = [stderr.trim(), claudeFailureTail(stdout)].filter(Boolean).join(' | ');
+      // F766: a confined seat passes --tools, which a Claude Code too old to
+      // know it refuses as an unknown option. Say what fixes it first.
+      const tooOld = /unknown option ['"]?--tools\b/.test(stderr)
+        ? 'this Claude Code is too old for a confined seat, which needs --tools: run `claude update`'
+        : '';
+      const detail = [tooOld, stderr.trim(), claudeFailureTail(stdout)].filter(Boolean).join(' | ');
       return reject(adapterFailure('claude', detail, {
         credentials,
         exitCode: code,
@@ -1539,6 +1565,24 @@ const resolveClaudeInstall = (env) => {
 };
 
 /**
+ * F784: the folders a confined seat's bwrap jail binds whole on Linux, beyond
+ * bwrap's own baseline, that hold no seat data: claude's folder and its
+ * install, node's folder, the workspace git tool's folder in this CLI and the
+ * git it runs, and the Commonly MCP builds a public seat runs. A key file in
+ * one of them would be readable from inside the jail. Seatbelt on macOS grants
+ * each binary as a single file, so these are named for Linux only.
+ */
+export const claudeJailBinaryFolders = (env = process.env, { realGit = resolveRealGit } = {}) => {
+  const { claudeBin, claudeInstall } = resolveClaudeInstall(withClaudePath(env));
+  let git = null;
+  try { git = realGit(); } catch { git = null; }
+  return [...new Set([
+    isAbsolute(claudeBin) ? dirname(claudeBin) : null, claudeInstall, dirname(process.execPath),
+    dirname(WORKSPACE_GIT_SERVER), git ? dirname(git) : null, mcpHomeDir(env),
+  ].filter((path) => typeof path === 'string' && isAbsolute(path)))];
+};
+
+/**
  * F647: how the sign-in probe (`claude auth status`) runs for a seat, so it
  * reads the login the way the seat's turn does. A seat confined by Seatbelt
  * (public or workspace trust on macOS) gets its turn's state folder as HOME,
@@ -1694,6 +1738,7 @@ const prepareArgv = async (innerArgv, ctx) => {
         ...(sandboxTrust === 'workspace' ? { trust: sandboxTrust, allow: grants } : {}),
         memoryWithheld: ctx.memoryWithheld === true,
         ownerWoken: ctx.ownerWoken,
+        handBackGuarded: ctx.handBackGuarded,
         platform: ctx._platform || process.platform,
         home: ctx._home || null,
         noShell: true,
@@ -1720,6 +1765,7 @@ const prepareArgv = async (innerArgv, ctx) => {
           ...(sandboxTrust === 'workspace' ? { trust: sandboxTrust, allow: grants } : {}),
           memoryWithheld: ctx.memoryWithheld === true,
           ownerWoken: ctx.ownerWoken,
+          handBackGuarded: ctx.handBackGuarded,
           platform: 'linux',
           home: GUEST_HOME,
         }),
@@ -1778,6 +1824,7 @@ const prepareArgv = async (innerArgv, ctx) => {
       ...innerArgv,
       ...buildPublicClaudePolicyArgs(allowedPatterns, {
         trust: sandboxTrust, allow: grants, memoryWithheld: ctx.memoryWithheld === true, ownerWoken: ctx.ownerWoken,
+        handBackGuarded: ctx.handBackGuarded,
         hostReads,
       }),
       ...(ctx.publicSkillArgs || []),
@@ -1860,13 +1907,16 @@ const prepareArgv = async (innerArgv, ctx) => {
           allow: grants,
           memoryWithheld: ctx.memoryWithheld === true,
           ownerWoken: ctx.ownerWoken,
+          handBackGuarded: ctx.handBackGuarded,
           // F493: the folders bwrap binds for this seat, checked the same way
           // wrapArgvWithBwrap checks them, so its Read tool can reach them.
           hostReads: resolveHostReadDirectories(workspaceReadOutside(env), homedir(), {
             fold: false, only: HOST_READ_DOT_ALLOW,
           }),
         }
-        : { memoryWithheld: ctx.memoryWithheld === true, ownerWoken: ctx.ownerWoken }),
+        : {
+          memoryWithheld: ctx.memoryWithheld === true, ownerWoken: ctx.ownerWoken, handBackGuarded: ctx.handBackGuarded,
+        }),
       ...(ctx.publicSkillArgs || []),
     ];
   } else if (allowedPatterns.length > 0) {
@@ -2382,6 +2432,7 @@ export default {
             COMMONLY_MCP_WITHHELD_TOOLS: confinedWithheldTools({
               trust: ctx.environment?.sandbox?.trust,
               ownerWoken: ctx.ownerWoken,
+              handBackGuarded: ctx.handBackGuarded,
               memoryWithheld: ctx.memoryWithheld === true,
             }).join(','),
           },
@@ -2541,13 +2592,13 @@ export default {
       // F153: a Seatbelt seat with no key signs in only through the keychain.
       // When that fails, say how to give it a key instead, as bwrap does.
       // F171: `commonly daemon install` carries no ANTHROPIC_API_KEY (claude
-      // declares no providerKeyEnv), so the key route is a seat run from a
-      // shell that has it; the hint must not send a daemon operator to a
-      // service file that never receives the key.
+      // declares no providerKeyEnv), so the hint must not send a daemon
+      // operator to a service file that never receives the key. F784: the
+      // agent's own key file is read by every run of it, the daemon's too.
       if (publicNativeSandbox && !providerProxy && /not logged in/i.test(String(err?.message))) {
         err.message = `${err.message}. Sign in with \`claude\` in your own terminal on this Mac, `
-          + `or run the agent with ANTHROPIC_API_KEY set (\`${CLI} agent run\` from a shell that has it; `
-          + 'the background daemon does not carry it)';
+          + `or give the agent an API key in a file: \`${CLI} agent config ${ctx.seatKey || ctx.agentName || '<name>'} `
+          + '--key-file <path>` (the background daemon uses it too)';
       }
       throw err;
     } finally {

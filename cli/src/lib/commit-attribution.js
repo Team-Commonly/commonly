@@ -222,7 +222,12 @@ const hooksPathFromGitFiles = (cwd, env) => {
   return directoryOrNull(resolve(top, configured));
 };
 
-const resolveOriginalHooksPath = (cwd, env) => {
+/**
+ * The hooks folder git would run in `cwd`, or null. A Linux confined seat's
+ * jail binds it read-only so the repository's own hooks still run, which is
+ * why the key-file check (seat-key-file.js) names it too.
+ */
+export const resolveOriginalHooksPath = (cwd, env) => {
   const result = spawnSync(
     'git',
     ['rev-parse', '--path-format=absolute', '--git-path', 'hooks'],

@@ -140,7 +140,8 @@ describe('i18n configuration', () => {
 
   it('uses a Chinese comma in the BYO machine hint', () => {
     const hint = i18n.t('agentByo.mode.machineMeta', { lng: 'zh-CN' });
-    expect(hint).toBe('在你已添加的电脑上运行，用你的文件和 CLI。需要那台电脑运行 Commonly 守护进程。');
+    // F773: the daemon is said in a few words where the hint names it.
+    expect(hint).toBe('在你已添加的电脑上运行，用你的文件和 CLI。那台电脑上需要运行着 Commonly 守护进程（一个后台服务）。');
     expect(hint).not.toContain('—');
   });
 });
