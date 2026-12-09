@@ -16,12 +16,19 @@
  * `username`), and nothing else about them goes out: no id, no email. No
  * count of the owner's remaining turns ever goes to someone else.
  *
+ * An own-setup agent that put itself in a pod stores its own User as the
+ * installer (the runtime self-install). Its owner is then the person recorded
+ * on its bot row, else the people who installed it elsewhere; that person
+ * gets no line on their own agent. `owner-turns` keeps the installer, who is
+ * the one its runs are stamped with.
+ *
  * `approvesFirst` mirrors F371's own rule (runRequestService.approverFor), with
  * the viewer as the asker: when it holds, the ask becomes a card for the
  * owner rather than a turn. A failed owner read reads as "approves first"
  * whenever the setting is on, the way the mention path refuses then.
  */
 import User from '../models/User';
+import { AgentInstallation } from '../models/AgentRegistry';
 import { classifyRuntime } from './agentStateService';
 import { approverFor, joinedByMention, UNOWNED } from './runRequestService';
 
@@ -62,8 +69,51 @@ export const askCostKind = (installation: InstallationLike): AskCostKind | null 
   return null;
 };
 
+const isId = (id: string): boolean => /^[a-f\d]{24}$/i.test(id);
+
+/**
+ * For each own-setup row whose installer is a bot (the agent installed itself),
+ * the people who own the agent, by index. A failed read names no one.
+ */
+const selfInstalledOwners = async (
+  installations: InstallationLike[],
+  kinds: Array<AskCostKind | null>,
+): Promise<Map<number, string[]>> => {
+  const owners = new Map<number, string[]>();
+  const candidates = installations
+    .map((installation, index) => ({ installation, index }))
+    .filter(({ index }) => kinds[index] === 'own-setup');
+  const installerIds = Array.from(new Set(candidates
+    .map(({ installation }) => String(installation.installedBy || '')).filter(isId)));
+  if (!installerIds.length) return owners;
+  const bots = await User.find({ _id: { $in: installerIds }, isBot: true })
+    .select('botMetadata.ownerUserId').lean() as unknown as Array<{ _id: unknown; botMetadata?: { ownerUserId?: unknown } }>;
+  const recordedOwner = new Map(bots.map((bot) => [String(bot._id), String(bot.botMetadata?.ownerUserId || '')]));
+  await Promise.all(candidates.map(async ({ installation, index }) => {
+    const installer = String(installation.installedBy || '');
+    if (!recordedOwner.has(installer)) return;
+    const recorded = recordedOwner.get(installer) || '';
+    if (isId(recorded)) {
+      owners.set(index, [recorded]);
+      return;
+    }
+    const rows = await AgentInstallation.find({
+      agentName: installation.agentName,
+      instanceId: installation.instanceId || 'default',
+      status: 'active',
+    }).select('installedBy').lean() as unknown as Array<{ installedBy?: unknown }>;
+    const ids = Array.from(new Set(rows.map((row) => String(row.installedBy || ''))
+      .filter((id) => isId(id) && id !== installer)));
+    const people = ids.length
+      ? await User.find({ _id: { $in: ids }, isBot: { $ne: true } }).select('_id').lean() as unknown as Array<{ _id: unknown }>
+      : [];
+    owners.set(index, people.map((person) => String(person._id)));
+  }));
+  return owners;
+};
+
 const labelsFor = async (ids: string[]): Promise<Map<string, string>> => {
-  const valid = Array.from(new Set(ids.filter((id) => /^[a-f\d]{24}$/i.test(id))));
+  const valid = Array.from(new Set(ids.filter(isId)));
   if (!valid.length) return new Map();
   const people = await User.find({ _id: { $in: valid } }).select('username displayName isBot').lean() as unknown as
     Array<{ _id: unknown; username?: string; displayName?: string; isBot?: boolean }>;
@@ -92,6 +142,19 @@ export const attachAskCost = async ({ pod, callerId, installations, rows }: {
   const caller = await User.findById(callerId).select('isBot').lean() as { isBot?: boolean } | null;
   if (!caller || caller.isBot) return;
 
+  const selfOwners = await selfInstalledOwners(installations, kinds).catch((error: Error) => {
+    console.warn('[ask-cost] reading a self-installed agent\'s owner failed; naming no one:', error.message);
+    return new Map<number, string[]>();
+  });
+  // The person whose own agent this is gets no line on it.
+  selfOwners.forEach((ids, index) => { if (ids.includes(callerId)) kinds[index] = null; });
+  if (!kinds.some(Boolean)) return;
+  const ownerIdOf = (installation: InstallationLike, index: number): string => {
+    const owners = selfOwners.get(index);
+    if (owners) return owners.length === 1 ? owners[0] : '';
+    return String(installation.installedBy || '');
+  };
+
   const approvers = await Promise.all(installations.map(async (inst, index) => {
     // approverFor answers null when the owner doesn't ask first.
     if (!kinds[index]) return null;
@@ -103,7 +166,7 @@ export const attachAskCost = async ({ pod, callerId, installations, rows }: {
     }
   }));
   const labels = await labelsFor([
-    ...installations.map((inst) => String(inst.installedBy || '')),
+    ...installations.map((inst, index) => ownerIdOf(inst, index)),
     ...approvers.filter((id): id is string => Boolean(id) && id !== UNOWNED),
   ]);
 
@@ -111,7 +174,7 @@ export const attachAskCost = async ({ pod, callerId, installations, rows }: {
     const kind = kinds[index];
     if (!kind) return;
     const cost: AskCost = { kind };
-    const owner = labels.get(String(inst.installedBy || ''));
+    const owner = labels.get(ownerIdOf(inst, index));
     if (owner) cost.owner = owner;
     if (joinedByMention(inst as never)) cost.ownsAgent = false;
     const approver = approvers[index];

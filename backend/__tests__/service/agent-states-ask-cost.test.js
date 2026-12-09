@@ -97,6 +97,39 @@ describe('GET /api/pods/:podId/agent-states: whose turns an ask spends (F781)', 
     expect((await states(pod, guest)).selfinstalled.askCost).toEqual({ kind: 'owner-turns' });
   });
 
+  describe('an agent its owner runs that put itself in the pod (its own User is the installer)', () => {
+    let counterSelf = 0;
+    const selfInstalled = async (pod, { recordOwner }) => {
+      counterSelf += 1;
+      const agentName = `selfrun${counterSelf}`;
+      const agentBot = await person(`${agentName}-bot`, {
+        isBot: true,
+        botMetadata: { agentName, instanceId: 'default', ...(recordOwner ? { ownerUserId: String(owner._id) } : {}) },
+      });
+      // Where the owner put it first, and the pod it then put itself in.
+      const home = await podWith([owner]);
+      await AgentInstallation.create({
+        agentName, instanceId: 'default', podId: home._id, version: '1', installedBy: owner._id,
+        config: new Map([['runtime', BYO]]),
+      });
+      await AgentInstallation.create({
+        agentName, instanceId: 'default', podId: pod._id, version: '1', installedBy: agentBot._id,
+        config: new Map([['runtime', BYO], ['autonomy', { autoJoined: true, autoJoinSource: 'self-install' }]]),
+      });
+      return agentName;
+    };
+
+    it.each([
+      ['recorded on its bot row', true],
+      ['found from where it was installed', false],
+    ])('names the person who owns it (%s) to a guest, and gives that person no line', async (_how, recordOwner) => {
+      const pod = await podWith([owner, guest]);
+      const agentName = await selfInstalled(pod, { recordOwner });
+      expect((await states(pod, guest))[agentName].askCost).toEqual({ kind: 'own-setup', owner: 'Ana' });
+      expect((await states(pod, owner))[agentName].askCost).toBeUndefined();
+    });
+  });
+
   it('names the owner by the inspector\'s label only: the username if no display name, no id or email', async () => {
     const plain = await person('dee-plain');
     const pod = await podWith([plain, guest]);

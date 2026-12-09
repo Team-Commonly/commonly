@@ -981,6 +981,10 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   // dropdown inserts for non-default instances) and agentName.
   const agentStateByHandle = useMemo(() => {
     const map = new Map<string, AgentStateRow>();
+    // F781: only this pod's rows. Moving pods keeps the last pod's rows until
+    // this pod's read lands (or for good, if it fails), and an agent of the
+    // same name there would show that pod's owner, approver or cost here.
+    if (!pod?._id || agentStatesPodId !== pod._id) return map;
     agentStates.forEach((s) => {
       // Defensive on shape: this surface promises "silence over a wrong
       // dot", and that must include a malformed payload. A backend
@@ -998,8 +1002,24 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         map.set(`${agentName}-default`.toLowerCase(), s);
       }
     });
+    // F781: and by the handles that route to it, which the composer inserts:
+    // a display-name slug (`@review-buddy` for a `claude` install) or another
+    // key the server registered. A handle another row already holds keeps it.
+    const podAgents = agents || [];
+    agentStates.forEach((s) => {
+      const agentName = typeof s?.agentName === 'string' ? s.agentName.toLowerCase() : '';
+      if (!agentName) return;
+      const instanceId = String(s.instanceId || 'default').toLowerCase();
+      const agent = podAgents.find((one) => rawAgentName(one).toLowerCase() === agentName
+        && String(one.instanceId || 'default').toLowerCase() === instanceId);
+      if (!agent) return;
+      const routed = (Array.isArray(agent.mentionKeys) ? agent.mentionKeys : []).map((key) => String(key || '').toLowerCase());
+      [agentMentionValues(agent, podAgents).value, ...routed].forEach((key) => {
+        if (key && !map.has(key)) map.set(key, s);
+      });
+    });
     return map;
-  }, [agentStates]);
+  }, [agentStates, agentStatesPodId, pod?._id, agents]);
 
   // F781: a person who just joined by invite sees a one-time hint to ask an
   // agent someone else installed here, until they post or dismiss it.

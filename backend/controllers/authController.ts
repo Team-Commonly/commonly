@@ -928,6 +928,8 @@ exports.verifyEmail = async (req: any, res: any) => {
     // revoked, expired or used up since sign-up grants nothing. Best-effort:
     // the address is verified either way.
     let podId: string | undefined;
+    // F781: only a redeem that added them counts as a join (the ask hint).
+    let joined = false;
     try {
       const pending = await User.findOneAndUpdate(
         { _id: user._id, pendingPodInvite: { $type: 'string' } },
@@ -938,13 +940,16 @@ exports.verifyEmail = async (req: any, res: any) => {
       const mayJoin = !pending?.banned && !pending?.accountDeletionRequestedAt;
       if (pending?.pendingPodInvite && mayJoin) {
         const redeemed = await redeemPodInvite(pending.pendingPodInvite, user._id);
-        if (redeemed.ok) podId = String(redeemed.pod._id);
+        if (redeemed.ok) {
+          podId = String(redeemed.pod._id);
+          joined = redeemed.alreadyMember === false;
+        }
       }
     } catch (inviteError: any) {
       console.warn('[verify-email] pending pod invite failed:', inviteError?.message);
     }
 
-    res.json({ message: 'Email verified successfully', ...(podId ? { podId } : {}) });
+    res.json({ message: 'Email verified successfully', ...(podId ? { podId } : {}), ...(podId && joined ? { joined: true } : {}) });
   } catch {
     res.status(400).json({ error: 'Invalid or expired token' });
   }

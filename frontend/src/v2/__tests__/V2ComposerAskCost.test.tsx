@@ -129,4 +129,48 @@ describe('V2Composer: whose turns an ask spends (F781)', () => {
     await screen.findByDisplayValue('sam-agent, no at sign');
     expect(screen.queryByTestId('mention-ask-note')).not.toBeInTheDocument();
   });
+
+  test('a mention by the handle the composer inserts, a display-name slug, gets the line', async () => {
+    mockStates([{
+      agentName: 'claude', instanceId: 'default', isOwner: false, state: 'reachable',
+      askCost: { kind: 'owner-turns', owner: 'Ana' },
+    }]);
+    renderChat(makeDetail({ agents: [{ agentName: 'claude', instanceId: 'default', displayName: 'Review Buddy' }] }));
+    await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/agent-states'), expect.anything()));
+    fireEvent.change(screen.getByPlaceholderText(/message my workspace/i), { target: { value: '@review-buddy can you look?' } });
+    const note = await screen.findByTestId('mention-ask-note');
+    expect(note.textContent).toBe("@review-buddy answers on Ana's daily turns.");
+  });
+
+  test.each([
+    ['still loading', () => new Promise(() => {})],
+    ['failed', () => Promise.reject(new Error('read failed'))],
+  ])('moving to another pod whose read is %s shows nothing from the last pod', async (_how, nextRead) => {
+    axios.get.mockImplementation((url) => {
+      if (typeof url !== 'string' || !url.endsWith('/agent-states')) return Promise.resolve({ data: {} });
+      if (url.includes('/p1/')) {
+        return Promise.resolve({ data: { agents: [{
+          agentName: 'sam-agent', instanceId: 'default', isOwner: false, state: 'reachable',
+          askCost: { kind: 'owner-turns', owner: 'Ana', approvesFirst: true, approver: 'Ana' },
+        }] } });
+      }
+      return nextRead();
+    });
+    const view = renderChat(makeDetail());
+    fireEvent.change(screen.getByPlaceholderText(/message my workspace/i), { target: { value: '@sam-agent hi' } });
+    // The first pod's line shows, so its rows are in hand.
+    expect(await screen.findByTestId('mention-ask-note')).toBeInTheDocument();
+
+    view.rerender(
+      <AuthContext.Provider value={authValue}>
+        <MemoryRouter>
+          <V2Thread detail={makeDetail({ pod: { _id: 'p2', name: 'Other Pod', type: 'chat' } })} />
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/p2/agent-states'), expect.anything()));
+    fireEvent.change(screen.getByPlaceholderText(/message other pod/i), { target: { value: '@sam-agent hi again' } });
+    await screen.findByDisplayValue('@sam-agent hi again');
+    expect(screen.queryByTestId('mention-ask-note')).not.toBeInTheDocument();
+  });
 });
