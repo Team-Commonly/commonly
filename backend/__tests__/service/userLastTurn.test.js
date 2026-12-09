@@ -87,4 +87,15 @@ describe('User.lastTurn', () => {
     expect(author).not.toHaveProperty('lastTurn');
     expect(await User.findById(seat._id).lean()).not.toHaveProperty('lastTurn');
   });
+
+  // F783: the time a report last said completed, which a failed report doesn't
+  // replace. Read only by the sweep that closes the owner's signed-out row.
+  it('keeps when a turn last completed, out of every read that does not ask for it', async () => {
+    const seat = await bot();
+    const at = new Date('2026-12-08T15:00:01.000Z');
+    await User.updateOne({ _id: seat._id }, { $set: { lastCompletedTurnAt: at } });
+    expect((await User.findById(seat._id).select('+lastCompletedTurnAt').lean()).lastCompletedTurnAt).toEqual(at);
+    expect(await User.findById(seat._id).lean()).not.toHaveProperty('lastCompletedTurnAt');
+    expect(await User.findById(seat._id).select('username isBot botMetadata').lean()).not.toHaveProperty('lastCompletedTurnAt');
+  });
 });

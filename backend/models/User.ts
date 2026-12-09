@@ -180,6 +180,10 @@ export interface IUser extends Document {
     };
     at: Date;
   } | null;
+  // When a turn report last said completed. A later failed report replaces
+  // lastTurn but not this, so the owner's signed-out row still sees the agent
+  // came back (agentDownNoticeService.sweepAgentDownRows).
+  lastCompletedTurnAt?: Date | null;
   isBot: boolean;
   botType: BotType;
   botMetadata: {
@@ -462,6 +466,10 @@ const userSchema = new Schema<IUser>({
     default: undefined,
     select: false,
   },
+  // When a turn report last said completed. A later failed report replaces
+  // lastTurn but not this. Read only by the sweep that closes an owner's
+  // signed-out row.
+  lastCompletedTurnAt: { type: Date, default: undefined, select: false },
   isBot: { type: Boolean, default: false },
   botType: {
     type: String,
