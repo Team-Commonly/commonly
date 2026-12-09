@@ -101,9 +101,16 @@ export type WorkReport = {
   paths: string[];
   pathsTruncated: boolean;
   untrackedCount: number;
+  /**
+   * F765: true when the committed-unmerged diff ran against a base the head
+   * isn't already merged into, so `paths` holds every committed change.
+   * Optional: a wrapper that doesn't send it says nothing either way. Only a
+   * hand-back's snapshot keeps it; the live record never does.
+   */
+  committedRead?: boolean;
 };
 
-const REPORT_FIELDS = ['repo', 'branch', 'headSha', 'paths', 'pathsTruncated', 'untrackedCount'];
+const REPORT_FIELDS = ['repo', 'branch', 'headSha', 'paths', 'pathsTruncated', 'untrackedCount', 'committedRead'];
 const REPO = /^[a-z0-9.-]+(\/[A-Za-z0-9._-]+){2,}$/;
 const DOTS_ONLY = /^\.+$/;
 // SHA-1, or SHA-256 for a repo created with --object-format=sha256.
@@ -150,7 +157,10 @@ export const normalizeWorkReport = (raw: unknown): WorkReport | null => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const report = raw as Record<string, unknown>;
   if (Object.keys(report).some((key) => !REPORT_FIELDS.includes(key))) return null;
-  const { repo, branch, headSha, paths, pathsTruncated, untrackedCount } = report;
+  const {
+    repo, branch, headSha, paths, pathsTruncated, untrackedCount, committedRead,
+  } = report;
+  if (committedRead !== undefined && typeof committedRead !== 'boolean') return null;
   if (repo !== null && !(typeof repo === 'string' && repo.length <= MAX_PATH_CHARS && REPO.test(repo)
     && !repo.split('/').some((segment) => DOTS_ONLY.test(segment)))) return null;
   if (branch !== null && !(plainText(branch, MAX_PATH_CHARS) && !NOT_IN_A_REF.test(branch))) return null;
@@ -173,6 +183,7 @@ export const normalizeWorkReport = (raw: unknown): WorkReport | null => {
     paths: sorted.slice(0, MAX_WORK_PATHS),
     pathsTruncated: truncated,
     untrackedCount,
+    ...(typeof committedRead === 'boolean' ? { committedRead } : {}),
   };
 };
 
@@ -187,7 +198,10 @@ type ConsentRow = { mode?: string; setBy?: unknown; grantId?: unknown; setAt?: u
  */
 export const workSharingForReport = async (
   agentName: unknown, instanceId: unknown, podId: unknown,
-): Promise<{ mode: 'branch' | 'files'; grantId: string | null; revision: number; installationId: string } | null> => {
+): Promise<{
+  mode: 'branch' | 'files'; grantId: string | null; revision: number; installationId: string;
+  generation: number; giver: string;
+} | null> => {
   // Only plain strings reach the queries. The route checks these as well, but
   // an operator object here would turn a lookup into a match-anything query.
   if (typeof agentName !== 'string' || !agentName || typeof instanceId !== 'string' || !instanceId
@@ -199,8 +213,10 @@ export const workSharingForReport = async (
     AgentInstallation.findOne({
       agentName: name, podId: podKey, status: 'active',
       ...(instance === 'default' ? { instanceId: { $in: ['default', null] } } : { instanceId: instance }),
-    }).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST).select('workSharing workSharingRevision')
-      .lean() as Promise<{ _id: unknown; workSharing?: ConsentRow; workSharingRevision?: number } | null>,
+    }).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST).select('workSharing workSharingRevision installGeneration')
+      .lean() as Promise<{
+        _id: unknown; workSharing?: ConsentRow; workSharingRevision?: number; installGeneration?: number;
+      } | null>,
     Pod.findById(podKey).select('type publicRead communityListed joinPolicy members').lean(),
   ]);
   if (!installation || !consentStands(installation.workSharing, pod as never)) return null;
@@ -212,15 +228,36 @@ export const workSharingForReport = async (
     // Read in the same document as the consent, so it is that consent's.
     revision: Number(installation.workSharingRevision) || 0,
     installationId: String(installation._id),
+    // F765: a hand-back snapshot shows only while this row stays at this
+    // generation, and goes with its giver's account.
+    generation: Number(installation.installGeneration) || 0,
+    giver: String(installation.workSharing!.setBy),
   };
 };
+
+/**
+ * F765 (ADR-038 §8): the part of a work report a hand-back keeps. Never the
+ * repo; paths, their truncation and the untracked count only under `files`.
+ */
+export const workSnapshotOf = (report: WorkReport, mode: 'branch' | 'files', now: Date) => ({
+  branch: report.branch,
+  headSha: report.headSha,
+  mode,
+  observedAt: now.toISOString(),
+  ...(mode === 'files' ? {
+    paths: report.paths,
+    pathsTruncated: report.pathsTruncated,
+    untrackedCount: report.untrackedCount,
+    ...(typeof report.committedRead === 'boolean' ? { committedRead: report.committedRead } : {}),
+  } : {}),
+});
 
 type IdentityRow = { _id?: unknown; agentName?: unknown; instanceId?: unknown; podId?: unknown };
 type DecidingRow = { _id: unknown; agentName: string; instanceId?: string; podId: unknown; workSharing?: ConsentRow };
 
 // One agent in one pod: its name, its instance (a missing one is `default`),
 // and the pod.
-const decidingKey = (row: IdentityRow, podId: unknown = row.podId): string => (
+export const decidingKey = (row: IdentityRow, podId: unknown = row.podId): string => (
   `${seatEnvironmentKey(row.agentName, row.instanceId)}\0${String(podId)}`
 );
 
@@ -231,7 +268,7 @@ const decidingKey = (row: IdentityRow, podId: unknown = row.podId): string => (
  * the pod's read of work records all follow it, so a mode left on a newer
  * duplicate never counts.
  */
-const decidingRows = async (rows: IdentityRow[], podIds: unknown[]): Promise<Map<string, DecidingRow>> => {
+export const decidingRows = async (rows: IdentityRow[], podIds: unknown[]): Promise<Map<string, DecidingRow>> => {
   const decides = new Map<string, DecidingRow>();
   if (!rows.length || !podIds.length) return decides;
   (await AgentInstallation.find({

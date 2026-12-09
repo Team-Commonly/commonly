@@ -110,6 +110,12 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
   );
   await DeviceAuthorization.deleteMany({ userId });
   await OAuthLoginState.deleteMany({ userId });
+  // F765 (ADR-038 §8): the hand-back snapshots of their agents' work, stored
+  // under their consent, go with them; the hand-backs stay. After the
+  // credentials, so a Postgres outage never holds their removal back; a
+  // failure here throws, and every sweep round runs this again.
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  await require('../repositories/handBackRepository').clearWorkSnapshotsByGiver(String(userId));
 
 };
 

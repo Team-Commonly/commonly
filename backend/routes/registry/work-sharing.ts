@@ -268,16 +268,17 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     // After the consent write, so nothing that can fail runs before it: a
     // withdrawal takes effect even if this lookup then throws, and the read
     // hides the withdrawn grant's records either way.
-    const clearWork = async (grantFilter: Record<string, unknown>) => {
+    const clearWork = async (grantFilter: Record<string, unknown>): Promise<unknown[]> => {
       const bots = (await User.find({
         isBot: true,
         'botMetadata.agentName': { $in: AgentIdentityService.identityNames(agentName) },
         'botMetadata.instanceId': instanceId,
       }).collation(IDENTITY_COLLATION).select('_id').lean()).map((bot: { _id: unknown }) => bot._id);
-      if (!bots.length) return;
+      if (!bots.length) return bots;
       await AgentRuntimeObservation.updateMany({
         agentUserId: { $in: bots }, 'work.podId': { $eq: podId }, ...grantFilter,
       }, { $unset: { work: 1 } });
+      return bots;
     };
     type Before = { workSharing?: { grantId?: unknown }; workSharingRevision?: number } | null;
     // With a version, the write is also fenced on the revision this request
@@ -350,7 +351,28 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
       ],
     }];
     if (replaced && String(replaced) !== String(grant)) withdrawn.push({ 'work.grantId': { $eq: replaced } });
-    await clearWork({ $or: withdrawn });
+    const bots = await clearWork({ $or: withdrawn });
+    // F765 (ADR-038 §8): Off deletes the hand-back snapshots stored for this
+    // agent in this pod, on every save of Off, so a failure answers 500 and
+    // saving Off again finishes it. A change of grant ends their waits and
+    // moves the snapshots taken under the grant it replaced onto this one,
+    // without paths under branch. The read shows a snapshot only under the
+    // grant standing, so one this misses stays hidden and the sweep deletes it.
+    if (mode === 'off' || String(replaced ?? '') !== String(grant ?? '')) {
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const handBacks = require('../../repositories/handBackRepository');
+      await handBacks.rewriteWorkSnapshots({
+        podId,
+        agentUserIds: bots.map(String),
+        mode,
+        replaced: replaced == null ? null : String(replaced),
+        grant: grant == null ? null : String(grant),
+        // This write's own row and revision: the cleanup leaves what a later
+        // consent on this row stored, should it run after one.
+        installationId: String(installation._id),
+        revision,
+      });
+    }
     const { eligible, ...shown } = describePod(pod);
     const version = versionOf({ _id: installation._id, installGeneration: generation, workSharingRevision: revision });
     return res.json({ ...shown, mode, toAgents, eligible, version });
