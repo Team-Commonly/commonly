@@ -300,8 +300,9 @@ later (the full contract is in [byo-account-use.md](./byo-account-use.md)):
 - **A pi seat:** it runs on its declared key, or the `COMMONLY_LITELLM_KEY` it
   reads by default, from a home of its own, never your `~/.pi`. pi would also
   use a login stored in that home's agent folder, so Commonly checks the folder
-  before each turn. If it holds a login, or a file Commonly can't read, the
-  seat counts as on a login and takes requests only from you. Commonly never
+  before a turn someone other than you started. If it holds a login, or a file
+  Commonly can't read, the seat counts as on a login and takes requests only
+  from you. Commonly never
   puts a login there; one appears only if someone signs pi in with that folder
   as its agent folder.
 - **An adapter added later:** it's covered from the start. Until it says what

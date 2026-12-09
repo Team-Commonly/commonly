@@ -1269,12 +1269,16 @@ describe('every wrapped CLI adapter (F684)', () => {
       piHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-home-'));
     });
     afterEach(() => fs.rmSync(piHome, { recursive: true, force: true }));
+    const UNREADABLE = Symbol('unreadable');
     const piWith = async (stored) => {
       const { getAdapter } = await import('../src/lib/adapters/index.js');
       const pi = getAdapter('pi');
       // The private seat's home: the default environment above is public, so
       // this one is private, the case a stored login would reach.
-      if (stored !== undefined) {
+      if (stored === UNREADABLE) {
+        // A folder where the file should be: the read fails, and not as absence.
+        fs.mkdirSync(path.join(piHome, 'agent', 'auth.json'), { recursive: true });
+      } else if (stored !== undefined) {
         fs.mkdirSync(path.join(piHome, 'agent'), { recursive: true });
         fs.writeFileSync(path.join(piHome, 'agent', 'auth.json'), typeof stored === 'string' ? stored : JSON.stringify(stored));
       }
@@ -1311,6 +1315,7 @@ describe('every wrapped CLI adapter (F684)', () => {
       ['a login beside a key', { openai: { type: 'api_key', key: 'k' }, anthropic: { type: 'oauth', access: 'a', refresh: 'r', expires: 1 } }],
       ['a file that is not JSON', 'not json'],
       ['a file of the wrong shape', '[]'],
+      ['a file that can\'t be read', UNREADABLE],
     ])('%s refuses a teammate, and its owner is still answered', async (_label, stored) => {
       const turnCredential = await piWith(stored);
       const team = await runPi({ events: [mention({ pod: TEAM })], turnCredential });
