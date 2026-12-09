@@ -976,6 +976,18 @@ describe('V2ActivityPage', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(line);
   });
 
+  // F735: a card its owner closed names them on the row, not "withdrawn".
+  test('a ruling refused on a card a person closed names them', async () => {
+    serveHandBackQueue();
+    mockPost.mockRejectedValue({
+      response: { status: 409, data: { code: 'decision_closed', decision: { closedBy: { name: 'Alice Chen' } } } },
+    });
+    renderPage();
+    fireEvent.change(await screen.findByLabelText('Your reason (required)'), { target: { value: 'because' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Rule: Refuse' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Alice Chen closed this card. Nothing to rule.');
+  });
+
   test('keeps a successful ruling visible when a successful queue refresh omits the settled row', async () => {
     let queueReads = 0;
     mockGet.mockImplementation((url: string) => {
