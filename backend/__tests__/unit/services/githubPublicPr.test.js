@@ -358,15 +358,23 @@ describe('bounds in time and memory', () => {
   const expectLinear = (small, big) => expect(big.ms).toBeLessThan(Math.max(20 * small.ms, 25));
 
   test('a long run of replacement characters before a newline does not stall the diff cut', async () => {
-    // A run of invalid UTF-8 bytes on one line, decoded to U+FFFD, then enough
-    // lines to push the diff past its 200 KB cap.
+    // A run of invalid UTF-8 bytes on one line, decoded to U+FFFD (3 bytes
+    // each), then lines of 101 bytes. The lines are sized so the small diff ends
+    // about 2 KB past the cap and the large one about 180 KB past it. A cut that
+    // re-measures the text after each character it drops then grows 70x to 120x
+    // between the two (measured), well past the bound. With both far past the
+    // cap it grew only 10x to 14x, and passed.
+    const head = 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n+';
+    const lines = Math.ceil((PUBLIC_PR_LIMITS.maxDiffBytes + 2_000 - head.length - 3 * 6_600 - 1) / 101);
     const diffWith = (invalidBytes) => Buffer.concat([
-      Buffer.from('diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n+'),
+      Buffer.from(head),
       Buffer.alloc(invalidBytes, 0xff),
-      Buffer.from(`\n${`+${'y'.repeat(99)}\n`.repeat(2000)}`),
+      Buffer.from(`\n${`+${'y'.repeat(99)}\n`.repeat(lines)}`),
     ]);
     const small = await fastestRead(diffWith(6_600));
     const big = await fastestRead(diffWith(66_000));
+    // Both are cut: the comparison is between a small cut and a large one.
+    expect(small.pr.truncatedParts).toContain('diff');
     expect(big.pr.truncatedParts).toContain('diff');
     expect(Buffer.byteLength(big.pr.diff)).toBeLessThanOrEqual(PUBLIC_PR_LIMITS.maxDiffBytes);
     expect(big.pr.diff.endsWith('\n')).toBe(true);
