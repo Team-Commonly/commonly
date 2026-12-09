@@ -115,6 +115,29 @@ describe('V2Thread: the ask hint after an invite join (F781)', () => {
     expect((await screen.findByTestId('mention-ask-note')).textContent).toBe("@sam-agent answers on Ana's daily turns.");
   });
 
+  test('an agent a mention pulled in is not called its installer\'s agent', async () => {
+    sessionStorage.setItem('v2.inviteJoin.joined', 'p1');
+    await open([{ ...samRow, askCost: { kind: 'owner-turns', owner: 'Ben', ownsAgent: false } }]);
+    const hint = await screen.findByTestId('guest-ask-hint');
+    expect(hint.textContent).toContain('Sam Agent is in this pod. Ask it something:');
+    expect(hint.textContent).not.toContain('Ben');
+    // The cost line still names whose turns it spends.
+    fireEvent.click(screen.getByRole('button', { name: '@sam-agent' }));
+    expect((await screen.findByTestId('mention-ask-note')).textContent).toBe("@sam-agent answers on Ben's daily turns.");
+  });
+
+  test('the chip adds the handle when only a longer one is in the draft', async () => {
+    sessionStorage.setItem('v2.inviteJoin.joined', 'p1');
+    await open([samRow]);
+    await screen.findByTestId('guest-ask-hint');
+    const input = screen.getByPlaceholderText(/message launch/i);
+    fireEvent.change(input, { target: { value: '@sam-agent-2 hi' } });
+    fireEvent.click(screen.getByRole('button', { name: '@sam-agent' }));
+    expect(input.value).toBe('@sam-agent @sam-agent-2 hi');
+    fireEvent.click(screen.getByRole('button', { name: '@sam-agent' }));
+    expect(input.value).toBe('@sam-agent @sam-agent-2 hi');
+  });
+
   test('points at the agent that posted last', async () => {
     sessionStorage.setItem('v2.inviteJoin.joined', 'p1');
     await open([samRow, scoutRow], shared({

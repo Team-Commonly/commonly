@@ -81,6 +81,22 @@ describe('GET /api/pods/:podId/agent-states: whose turns an ask spends (F781)', 
     expect((await states(pod, guest)).legacy.askCost).toBeUndefined();
   });
 
+  it('a row a mention pulled in names whose turns it spends, and says the agent is not theirs', async () => {
+    const pod = await podWith([owner, guest]);
+    await install(pod, 'pulled', { runtimeType: 'hosted' }, { autoJoinSource: 'mention-resolution' });
+    expect((await states(pod, guest)).pulled.askCost).toEqual({ kind: 'owner-turns', owner: 'Ana', ownsAgent: false });
+  });
+
+  it('never names an agent as the person whose turns it spends', async () => {
+    const bot = await person('ask-cost-bot', { isBot: true, displayName: 'Some Bot' });
+    const pod = await podWith([owner, guest]);
+    await AgentInstallation.create({
+      agentName: 'selfinstalled', instanceId: 'default', podId: pod._id, version: '1', installedBy: bot._id,
+      config: new Map([['runtime', { runtimeType: 'hosted' }]]),
+    });
+    expect((await states(pod, guest)).selfinstalled.askCost).toEqual({ kind: 'owner-turns' });
+  });
+
   it('names the owner by the inspector\'s label only: the username if no display name, no id or email', async () => {
     const plain = await person('dee-plain');
     const pod = await podWith([plain, guest]);

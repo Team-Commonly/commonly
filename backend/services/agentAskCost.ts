@@ -23,14 +23,23 @@
  */
 import User from '../models/User';
 import { classifyRuntime } from './agentStateService';
-import { approverFor, UNOWNED } from './runRequestService';
+import { approverFor, joinedByMention, UNOWNED } from './runRequestService';
 
 export type AskCostKind = 'owner-turns' | 'own-setup';
 
 export interface AskCost {
   kind: AskCostKind;
-  /** The installer, as the inspector labels them; absent when unreadable. */
+  /**
+   * The installer, whose turns a run spends, as the inspector labels them.
+   * Absent when unreadable or not a person.
+   */
   owner?: string;
+  /**
+   * false when the installer isn't the agent's owner: a mention pulled the
+   * agent in, so `installedBy` names whoever mentioned it. Their turns are
+   * still the ones spent, but the agent isn't theirs.
+   */
+  ownsAgent?: false;
   /** The viewer's ask waits for the owner's approval (F371). */
   approvesFirst?: true;
   /** Who approves, as the inspector labels them; absent when unreadable. */
@@ -56,9 +65,11 @@ export const askCostKind = (installation: InstallationLike): AskCostKind | null 
 const labelsFor = async (ids: string[]): Promise<Map<string, string>> => {
   const valid = Array.from(new Set(ids.filter((id) => /^[a-f\d]{24}$/i.test(id))));
   if (!valid.length) return new Map();
-  const people = await User.find({ _id: { $in: valid } }).select('username displayName').lean() as unknown as
-    Array<{ _id: unknown; username?: string; displayName?: string }>;
-  return new Map(people.map((person) => [
+  const people = await User.find({ _id: { $in: valid } }).select('username displayName isBot').lean() as unknown as
+    Array<{ _id: unknown; username?: string; displayName?: string; isBot?: boolean }>;
+  // Some install paths store the bot itself as the installer: never name an
+  // agent as the person whose turns it spends.
+  return new Map(people.filter((person) => person.isBot !== true).map((person) => [
     String(person._id), (person.displayName || '').trim() || person.username || '',
   ]));
 };
@@ -102,6 +113,7 @@ export const attachAskCost = async ({ pod, callerId, installations, rows }: {
     const cost: AskCost = { kind };
     const owner = labels.get(String(inst.installedBy || ''));
     if (owner) cost.owner = owner;
+    if (joinedByMention(inst as never)) cost.ownsAgent = false;
     const approver = approvers[index];
     if (approver) {
       cost.approvesFirst = true;

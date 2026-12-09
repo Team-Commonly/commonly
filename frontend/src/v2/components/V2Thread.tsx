@@ -128,7 +128,11 @@ interface AgentStateRow {
   /** ADR-038 (F657): where it's working, when its owner shares that with this pod; read by the inspector. */
   work?: unknown;
   /** F781: whose turns this viewer's ask spends; only on an agent someone else installed. */
-  askCost?: { kind: 'owner-turns' | 'own-setup'; owner?: string; approvesFirst?: boolean; approver?: string };
+  askCost?: {
+    kind: 'owner-turns' | 'own-setup'; owner?: string; approvesFirst?: boolean; approver?: string;
+    /** false: a mention pulled it in, so `owner` pays its turns but doesn't own it. */
+    ownsAgent?: boolean;
+  };
 }
 const REACH_IS_ACTIVE = new Set<AgentReachState>(['listening', 'reachable']);
 
@@ -1020,7 +1024,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       return [{
         handle: value,
         label: row.displayName || agent.displayName || value,
-        ...(row.askCost.owner ? { owner: row.askCost.owner } : {}),
+        // Named as the agent's owner only when they are; a mention-pulled row's
+        // installer pays its turns but doesn't own it.
+        ...(row.askCost.owner && row.askCost.ownsAgent !== false ? { owner: row.askCost.owner } : {}),
         username: buildAgentUsername(rawAgentName(agent), agent.instanceId),
       }];
     });
@@ -3184,7 +3190,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
                   target={guestAsk}
                   onAsk={(handle) => {
                     const mention = `@${handle}`;
-                    setDraft((current) => (current.includes(mention) ? current : `${mention} ${current.trimStart()}`));
+                    // A whole-word match: @scout-2 in the draft doesn't count as @scout.
+                    setDraft((current) => (current.toLowerCase().split(/\s+/).includes(mention.toLowerCase())
+                      ? current : `${mention} ${current.trimStart()}`));
                     composerInputRef.current?.focus();
                   }}
                   onDismiss={() => {
