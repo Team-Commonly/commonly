@@ -115,6 +115,34 @@ describe('an invite that names what the inviter\'s agent did (F781)', () => {
     const theirs = await request(app).get(`/api/pods/${pod.id}/invites`).set('x-user', ben.id)
       .set('authorization', ownKey()).expect(200);
     expect(theirs.body.find((row) => row.token === res.body.token).highlight).toBeNull();
+    expect(theirs.body.find((row) => row.token === res.body.token)).not.toHaveProperty('highlighted');
+    expect(list.body.find((row) => row.token === res.body.token).highlighted).toBe(true);
+  });
+
+  test('the list re-checks only the maker\'s five newest highlighted links; every one says it named work', async () => {
+    const done = await task(pod, { assignee: 'helper' });
+    const tokens = [];
+    for (let i = 0; i < 7; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const { token } = (await mint({ kind: 'task-done', refId: done.taskId })).body;
+      // Distinct times, oldest first; the model's timestamps would refuse this write.
+      // eslint-disable-next-line no-await-in-loop
+      await PodInvite.collection.updateOne({ token }, { $set: { createdAt: new Date(Date.UTC(2026, 11, 1, 0, i)) } });
+      tokens.push(token);
+    }
+    const plain = (await mint(undefined)).body.token;
+    const bens = (await mint({ kind: 'task-done', refId: done.taskId }, ben)).body.token;
+
+    const list = await request(app).get(`/api/pods/${pod.id}/invites`).set('x-user', ana.id)
+      .set('authorization', ownKey()).expect(200);
+    const row = (token) => list.body.find((entry) => entry.token === token);
+    tokens.slice(2).forEach((token) => expect(row(token)).toMatchObject({
+      highlight: { kind: 'task-done', refId: done.taskId }, highlighted: true,
+    }));
+    tokens.slice(0, 2).forEach((token) => expect(row(token)).toMatchObject({ highlight: null, highlighted: true }));
+    expect(row(plain).highlight).toBeNull();
+    expect(row(plain)).not.toHaveProperty('highlighted');
+    expect(row(bens)).not.toHaveProperty('highlighted');
   });
 
   test('a long title is capped at 80 characters', async () => {
@@ -207,10 +235,12 @@ describe('an invite that names what the inviter\'s agent did (F781)', () => {
     test('the task was reassigned to another person\'s agent', async () => {
       await Task.updateOne({ _id: done._id }, { assignee: 'benbot' });
       expect((await resolve(token)).body.highlight).toBeUndefined();
-      // The maker's own list drops it too, so their card makes a new link.
+      // The maker's own list drops it too, so their card makes a new link, and
+      // says the link named work, so a card naming none doesn't reuse it.
       const list = await request(app).get(`/api/pods/${pod.id}/invites`).set('x-user', ana.id)
         .set('authorization', ownKey()).expect(200);
       expect(list.body.find((row) => row.token === token).highlight).toBeNull();
+      expect(list.body.find((row) => row.token === token).highlighted).toBe(true);
     });
     test('the link is past its date', async () => {
       await PodInvite.updateOne({ token }, { expiresAt: new Date(Date.now() - 1000) });
