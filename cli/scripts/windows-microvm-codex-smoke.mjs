@@ -12,9 +12,14 @@
  *   1. WHP is on.
  *   2. msb, pinned and checksum-verified.
  *   3. The pinned Codex on the agents volume.
+ *   3b. The start check reads the tools the guest's Codex offers each of a few
+ *      models, by a dry turn of its own through msb, before the seat's VM or
+ *      HOME: each read must succeed (a seat whose read fails is refused every
+ *      turn), and the smoke's own model must pass. The tools are logged.
  *   4a. A junction planted in a seat HOME is refused before anything runs, and
  *      the folder it points to is untouched.
- *   4. A Codex turn: the adapter boots the VM, Codex answers through the proxy,
+ *   4. A Codex turn: its start check runs one dry turn and passes, then the
+ *      adapter boots the VM, Codex answers through the proxy,
  *      the stub's own request log (a host file) shows the host key arrived in
  *      the Authorization header of every request, and neither msb nor the
  *      guest's turn files carry the key.
@@ -42,6 +47,13 @@ import {
 } from '../src/lib/sandbox/microsandbox.js';
 
 const codex = (await import('../src/lib/adapters/codex.js')).default;
+const {
+  PUBLIC_CODEX_TOOLS_CODE, checkOfferedTools, forgetOfferedTools, readOfferedTools,
+} = await import('../src/lib/adapters/codex-tool-probe.js');
+
+// Step 3b's models: this smoke's own, one with tools Codex offers at the top
+// level, and one with tools nested under exec.
+const TOOL_CHECK_MODELS = ['spike-model', 'gpt-5.5', 'gpt-6.1-sol'];
 
 const FAKE_UPSTREAM_KEY = 'sk-test-fake-ci-upstream-key-0001';
 const FAKE_SEAT_TOKEN = 'cm_agent_test_fake_ci_seat_token';
@@ -263,8 +275,58 @@ const runSmoke = async (root) => {
   mkdirSync(home);
   const upstream = await listen(stubUpstream);
   const other = await listen((req, res) => { res.writeHead(200); res.end('loopback-only-service'); });
+  // Every dry turn of the start check runs under this HOME.
+  const probeHome = join(scratch, 'probe-home');
+  mkdirSync(probeHome);
   let captured = null;
   try {
+    step('3b. the start check reads what the guest\'s Codex offers each model, before the seat\'s VM or HOME');
+    for (const model of TOOL_CHECK_MODELS) {
+      const seen = { offered: null, readError: null, refused: null, msb: [] };
+      const seatHome = join(scratch, `check-seat-home-${model}`);
+      const stopped = Object.assign(new Error('step 3b stops each turn after its check'), { code: 'SMOKE_STOPPED' });
+      // eslint-disable-next-line no-await-in-loop
+      const outcome = await codex.spawn('Reply with OK.', {
+        agentName: 'ci-codex-check',
+        sessionId: null,
+        cwd: workspace,
+        runtimeToken: FAKE_SEAT_TOKEN,
+        env: { ...process.env, CODEX_API_KEY: FAKE_UPSTREAM_KEY },
+        environment: { model, sandbox: { trust: 'public' }, mcp: [] },
+        _microvmHome: seatHome,
+        _microvmProbeHome: probeHome,
+        _prepareMicrovmHost: (options) => prepareMicrovmHost({ ...options, root }),
+        _spawnImpl: (cmd, args, opts) => { seen.msb.push(cmd); return spawn(cmd, args, opts); },
+        // The real check, with its read recorded, and the turn stopped after it.
+        _checkOfferedTools: async (args) => {
+          try {
+            await checkOfferedTools({
+              ...args,
+              read: (readArgs) => readOfferedTools(readArgs).then(
+                (names) => { seen.offered = names; return names; },
+                (error) => { seen.readError = error; throw error; },
+              ),
+            });
+          } catch (error) {
+            if (seen.readError || error?.code !== PUBLIC_CODEX_TOOLS_CODE) throw error;
+            seen.refused = error.unmeasuredTools;
+          }
+          throw stopped;
+        },
+      }).then(() => null, (error) => error);
+      console.log(`${model}: offered ${JSON.stringify(seen.offered)}`
+        + `${seen.refused ? `, refused for ${JSON.stringify(seen.refused)}` : ', passes'}`);
+      if (outcome !== stopped) {
+        fail(`${model}: the check did not finish: ${outcome?.message || 'the turn ran past it'}`
+          + ' (a seat on this model would be refused on every turn)');
+      }
+      if (seen.msb.length !== 1 || seen.msb[0] !== msb) fail(`${model}: the dry turn was not one msb run: ${JSON.stringify(seen.msb)}`);
+      if (existsSync(seatHome)) fail(`${model}: the seat's HOME was made before its check finished`);
+      if (model === 'spike-model' && seen.refused) fail('the model every later step runs on was refused');
+    }
+    // Step 4 reads again, so its check runs a dry turn of its own.
+    forgetOfferedTools();
+
     step('4a. a junction planted in the seat home is refused, and its target untouched');
     {
       const plantedHome = join(scratch, 'planted-home');
@@ -281,6 +343,9 @@ const runSmoke = async (root) => {
         environment: { model: 'spike-model', sandbox: { trust: 'public' }, mcp: [] },
         _microvmHome: plantedHome,
         _prepareMicrovmHost: (options) => prepareMicrovmHost({ ...options, root }),
+        // The check's dry turn would start a proxy of its own; it runs in its
+        // own HOME, and steps 3b and 4 cover it.
+        _checkOfferedTools: async () => {},
         _startProviderProxy: () => { throw new Error('a proxy started despite a planted junction'); },
       }).then(() => null, (error) => error);
       console.log(refused?.message);
@@ -295,6 +360,10 @@ const runSmoke = async (root) => {
 
     step('4. a public Codex turn through the codex adapter, inside the microVM');
     const started = Date.now();
+    // Its start check runs one dry turn first; that read is kept in memory, so
+    // the later steps' turns, on the same Codex and model, run none.
+    let dryTurns = 0;
+    let inCheck = false;
     // A failed turn is recorded, and the fence it was given is still probed.
     const result = await codex.spawn('Reply with OK.', {
       agentName: 'ci-codex-microvm',
@@ -310,11 +379,21 @@ const runSmoke = async (root) => {
       },
       environment: { model: 'spike-model', sandbox: { trust: 'public' }, mcp: [] },
       _microvmHome: home,
+      _microvmProbeHome: probeHome,
       // The adapter's own preparation, on this smoke's msb folder.
       _prepareMicrovmHost: (options) => prepareMicrovmHost({ ...options, root }),
+      _checkOfferedTools: async (args) => {
+        inCheck = true;
+        try {
+          await checkOfferedTools({ ...args, read: (readArgs) => { dryTurns += 1; return readOfferedTools(readArgs); } });
+        } finally {
+          inCheck = false;
+        }
+      },
       // Records what the adapter handed msb, and the guest's turn files while
-      // they exist, then runs it for real.
+      // they exist, then runs it for real. The check's dry turn runs too.
       _spawnImpl: (cmd, args, opts) => {
+        if (inCheck) return spawn(cmd, args, opts);
         const mount = args.find((a) => a.endsWith(`:${GUEST_TURN_DIR}:ro`));
         const turnDir = mount.slice(0, mount.length - `:${GUEST_TURN_DIR}:ro`.length);
         captured = {
@@ -331,7 +410,8 @@ const runSmoke = async (root) => {
       fail(`the turn failed: ${error?.message || error}`);
       return { text: '', newSessionId: null };
     });
-    console.log(`turn finished after ${((Date.now() - started) / 1000).toFixed(1)} s`);
+    console.log(`turn finished after ${((Date.now() - started) / 1000).toFixed(1)} s, after ${dryTurns} dry turn(s)`);
+    if (dryTurns !== 1) fail(`the turn's start check ran ${dryTurns} dry turns, not one`);
     console.log(JSON.stringify({ text: result.text, newSessionId: result.newSessionId }));
     const upstreamRequests = existsSync(requestLogPath)
       ? readFileSync(requestLogPath, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))

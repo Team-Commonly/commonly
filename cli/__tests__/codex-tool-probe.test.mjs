@@ -623,6 +623,20 @@ describe('checkOfferedTools', () => {
       + 'or update the Commonly CLI');
   });
 
+  // F796: a microVM guest's dry turn boots a VM, so it takes a longer limit,
+  // and its refusal names the one way its Codex changes.
+  test('a timeout is handed to the read, and a guest\'s refusal says the CLI pins its Codex', async () => {
+    const read = jest.fn(async () => ['exec_command', 'web_fetch']);
+    const error = await checkOfferedTools({
+      version: '0.172.0 (microVM guest)', model: 'gpt-5.5', runTurn, read, sandboxMode: 'microvm', timeoutMs: 300000, guest: true,
+    }).catch((e) => e);
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 300000 }));
+    expect(error.code).toBe(PUBLIC_CODEX_TOOLS_CODE);
+    expect(error.message).toContain('Codex 0.172.0 (microVM guest) offers gpt-5.5 a tool this seat has not been checked with: web_fetch.');
+    expect(error.message).toContain('The microVM runs the Codex version this Commonly CLI pins: update the Commonly CLI');
+    expect(error.message).not.toContain('Install a Codex version');
+  });
+
   test('a seat that stops ends its own wait, and the read goes on for another seat', async () => {
     let release;
     const read = jest.fn(() => new Promise((resolve) => { release = () => resolve(['exec_command']); }));

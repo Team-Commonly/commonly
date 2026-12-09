@@ -367,19 +367,23 @@ export const unmeasuredTools = (names, measured = MEASURED_PUBLIC_CODEX_TOOLS) =
 };
 
 export const publicCodexToolsError = ({
-  version, model, tools, catalog = false,
+  version, model, tools, catalog = false, guest = false,
 }) => {
   const error = new Error('public seat refused this turn: '
     + `${catalog ? 'with the model catalog its ChatGPT sign-in fetched, ' : ''}`
     + `Codex ${version} offers ${model ? `${model} ` : ''}`
     + `${tools.length === 1 ? 'a tool' : 'tools'} this seat has not been checked with: ${tools.join(', ')}. `
     + 'A public seat answers strangers, so it runs only with tools that were measured. '
-    + (catalog
-      // The tool may come from the catalog or from Codex itself.
-      ? 'Give the agent a model whose tools were measured, run it on an API key, or update the Commonly CLI, '
-        + 'then start it again.'
-      : 'Install a Codex version that a released Commonly CLI was checked with, or update the Commonly CLI, '
-        + 'then start the agent again.'));
+    + (guest
+      // The microVM runs the Codex this CLI pins, so only a CLI update changes it.
+      ? 'The microVM runs the Codex version this Commonly CLI pins: update the Commonly CLI, or give the agent '
+        + 'a model whose tools were measured, then start it again.'
+      : catalog
+        // The tool may come from the catalog or from Codex itself.
+        ? 'Give the agent a model whose tools were measured, run it on an API key, or update the Commonly CLI, '
+          + 'then start it again.'
+        : 'Install a Codex version that a released Commonly CLI was checked with, or update the Commonly CLI, '
+          + 'then start the agent again.'));
   error.code = PUBLIC_CODEX_TOOLS_CODE;
   error.unmeasuredTools = tools;
   return error;
@@ -414,7 +418,7 @@ const untilAborted = (promise, signal) => {
  */
 export const checkOfferedTools = async ({
   version, model, runTurn, path, read = readOfferedTools, measured = MEASURED_PUBLIC_CODEX_TOOLS,
-  catalog = null, sandboxMode = null, effort = null, signal,
+  catalog = null, sandboxMode = null, effort = null, signal, timeoutMs, guest = false,
 }) => {
   // A seat already stopped starts no dry turn.
   if (signal?.aborted) throw signal.reason || new Error('the tool check was cancelled');
@@ -422,13 +426,17 @@ export const checkOfferedTools = async ({
   let names = offered.get(key);
   if (!names) {
     names = read({
-      runTurn, version, model, path, catalog,
+      runTurn, version, model, path, catalog, timeoutMs,
     });
     offered.set(key, names);
     names.catch(() => { if (offered.get(key) === names) offered.delete(key); });
   }
   const tools = unmeasuredTools(await untilAborted(names, signal), measured);
-  if (tools.length > 0) throw publicCodexToolsError({ version, model, tools, catalog: Boolean(catalog) });
+  if (tools.length > 0) {
+    throw publicCodexToolsError({
+      version, model, tools, catalog: Boolean(catalog), guest,
+    });
+  }
 };
 
 /** For tests: forget every read. */

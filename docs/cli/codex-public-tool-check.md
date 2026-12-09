@@ -53,10 +53,25 @@ model, effort and flags as the real turn, in a scratch folder.
   turn runs it again. A seat that stops while it waits stops waiting at once;
   the shared dry turn goes on for the others, within its 60-second limit.
 
-A microVM seat (native Windows) isn't checked this way: its turn runs in the
-guest, and returns before this point. The guest runs the Codex version the CLI
-pins (`GUEST_CODEX_VERSION` in `cli/src/lib/sandbox/microsandbox.js`) on an API
-key, through the host's proxy.
+**A microVM seat (native Windows) is read in the guest.** Its turns run the
+Codex the CLI pins (`GUEST_CODEX_VERSION` in `cli/src/lib/sandbox/microsandbox.js`),
+not the host's, so its dry turn is a microVM turn of its own, through the same
+spawn. It runs with the guest's flags and permission profile and the seat's
+model and effort, before the seat's VM boots or its HOME is touched.
+
+- **Its model is the stub, through the host's proxy**, as a real turn reaches
+  its model, on a key only the stub takes. The seat's own keys and
+  `OPENAI_BASE_URL` are dropped from its environment.
+- **The stub MCP server runs behind the bridge.** The microVM otherwise runs
+  only Commonly's server, so the stub is let through only as the very entry
+  the dry turn was handed, which no declared environment can produce.
+- **It has a HOME of its own**, keyed so that no seat can share it, under the
+  same seat lock.
+- **Its limit is 5 minutes**, since it boots a VM.
+- **It reads Codex's own catalog.** A ChatGPT sign-in has no way into the VM,
+  so a microVM seat runs on an API key.
+- **Its result is kept apart.** It is kept per guest version (`0.172.0
+  (microVM guest)`), so a host Codex of the same number is read separately.
 
 ## What a refusal does
 
@@ -65,6 +80,8 @@ each unmeasured tool, the Codex version and the model. The pod hears a line that
 names neither: Codex offers a tool the seat hasn't been tested with, and
 whoever runs it needs to update the Commonly CLI or install a Codex version it
 has been tested with. The event waits, like one refused for its Codex version.
+A microVM seat's log names the one fix that applies: its Codex changes only
+with the Commonly CLI.
 
 A check that couldn't read the tools gets no line of its own. It is retried.
 That includes a check that couldn't set itself up (its scratch folder, its
@@ -118,7 +135,10 @@ macOS.
   of `~/.commonly`, the catalog is read from the old home. Whatever else a
   ChatGPT sign-in changes isn't seen: the dry turn can't sign in, since a
   signed-in Codex asks ChatGPT for account and workspace details before it
-  starts a turn.
+  starts a turn. A seat that names no model runs on Codex's default model, and
+  a list that lists no model isn't read for it, so a hidden entry of that
+  model's name in such a list isn't seen. That takes both a catalog ChatGPT
+  serves with no model listed and a public seat with no model set.
 - **It measures one small MCP server.** A built-in Codex would add only for many
   MCP tools, or for a kind of server the stub isn't, isn't seen.
 - **Native Windows without the microVM** refuses a public Codex seat at start

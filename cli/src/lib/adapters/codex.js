@@ -98,7 +98,7 @@ import {
   ensureGuestDir, readGuestFile, removeGuestEntry, writeGuestFile,
 } from '../sandbox/guest-home.js';
 import {
-  GUEST_CODEX, GUEST_HOME, GUEST_PATH, GUEST_WORKSPACE, buildMicrovmRunArgs, checkMicrovmAttach,
+  GUEST_CODEX, GUEST_CODEX_VERSION, GUEST_HOME, GUEST_PATH, GUEST_WORKSPACE, buildMicrovmRunArgs, checkMicrovmAttach,
   ensureNoSeatVm, guestProxyBaseUrl, microvmFlagOn, microvmSeatHome, microvmSeatLabel, msbHostEnv, prepareMicrovmHost,
   refuseMicrovmMcpDeclarations,
   probeWhp, startMicrovmTurn, stopOrphanSeatMsb, withSeatLock, writeMicrovmTurn,
@@ -1873,11 +1873,16 @@ const proxyPortOf = (proxy) => {
 export const microvmHostMcpConfig = (servers, ctx = {}) => {
   const mcpServers = {};
   const unavailable = [];
+  // The tool check's own stub server (codex-tool-probe.js), which lists one
+  // tool and answers nothing else, is let through by identity: the very
+  // entries its dry turn was handed. No declared environment can produce one.
+  const probeServers = new Set(ctx._probeServers || []);
   // The declaration-level refusal attach runs too, so a seat it would refuse
   // here on every turn is never published.
-  refuseMicrovmMcpDeclarations(servers);
+  refuseMicrovmMcpDeclarations((servers || []).filter((server) => !probeServers.has(server)));
   for (const server of servers || []) {
     if (!server?.name) continue;
+    const probe = probeServers.has(server);
     const spawnCommand = prepareMcpSpawn(server.command, { apiUrl: ctx.instanceUrl, publicSeat: true });
     if (!spawnCommand) {
       unavailable.push(server.name);
@@ -1885,11 +1890,12 @@ export const microvmHostMcpConfig = (servers, ctx = {}) => {
     }
     // Our own server only: refuseMicrovmMcpDeclarations above judged the
     // declared command, and the resolved one must be ours as well.
-    if (!(isShippedCommonlyMcpCommand(server.command) || Boolean(describeMcpCommand(spawnCommand)?.isCommonly))) {
+    if (!probe
+      && !(isShippedCommonlyMcpCommand(server.command) || Boolean(describeMcpCommand(spawnCommand)?.isCommonly))) {
       throw new Error(`The microVM sandbox runs only the Commonly MCP server, on this computer, and ${server.name} `
         + 'is another server: it would run outside the VM. Remove it to run this seat in the microVM.');
     }
-    if (!(ctx._withholdsTools || selectedMcpWithholdsTools)(spawnCommand)) {
+    if (!probe && !(ctx._withholdsTools || selectedMcpWithholdsTools)(spawnCommand)) {
       throw new Error(`The Commonly MCP build this seat would run for ${server.name} does not withhold a public `
         + "seat's tools itself, which the microVM sandbox needs; update @commonlyai/mcp.");
     }
@@ -2141,6 +2147,18 @@ export const guestRolloutExists = async (codexHome, sessionId, cap = GUEST_ROLLO
 // prepare, msb's own stop, the reply read and the cleanup fit well inside it.
 const MICROVM_SEAT_LOCK_MARGIN_MS = 15 * 60 * 1000;
 
+// A microVM dry turn boots a VM, as the Windows smoke's turns do in their 5 minutes.
+const MICROVM_TOOL_CHECK_TIMEOUT_MS = 5 * 60 * 1000;
+// The variables that pick a seat's model route, none of which reaches its dry turn.
+const MODEL_ROUTE_ENVS = [...new Set([...CODEX_PROVIDER_KEY_ENVS, ...MICROVM_PROVIDER_KEY_ENVS, 'OPENAI_BASE_URL'])];
+
+// The seat's own host environment (msb reads it), with its model route swapped
+// for the tool check's stub: its key and base URL stay out of the dry turn.
+export const microvmToolCheckEnv = (source, probeEnv) => {
+  const env = Object.fromEntries(Object.entries(source || {}).filter(([name]) => !MODEL_ROUTE_ENVS.includes(name)));
+  return { ...env, OPENAI_BASE_URL: probeEnv.OPENAI_BASE_URL, CODEX_API_KEY: 'commonly-tool-probe' };
+};
+
 const runMicrovmTurn = async ({
   ctx, sandbox, sessionId: storedSessionId, prompt: storedPrompt, freshPrompt = null, seatModel, credential, workspace,
 }) => {
@@ -2175,8 +2193,59 @@ const runMicrovmTurn = async ({
     credentialFile: credential?.path || null,
     commandResolution: { env: source, ...ctx._commandResolution },
     _withholdsTools: ctx._mcpWithholdsTools,
+    _probeServers: ctx._toolProbe ? ctx._toolProbeMcp : null,
   });
   if (hostMcp.unavailable.length) throw publicMcpUnavailableError(hostMcp.unavailable);
+
+  // F796: the guest's Codex is the one this CLI pins, but its tools are read
+  // all the same, as a public seat's on this computer are (F769): once per
+  // model, a dry turn through this same microVM spawn, under its own seat HOME,
+  // with the guest's flags and a stub MCP server bridged in. Its model is the
+  // check's stub, reached through the host proxy as a real turn reaches its
+  // model. One outside the measured set refuses the turn before this seat's
+  // VM boots. The dry turn is a microVM turn too, so it skips this check.
+  if (!ctx._toolProbe) {
+    await (ctx._checkOfferedTools || checkOfferedTools)({
+      version: `${GUEST_CODEX_VERSION} (microVM guest)`,
+      model: seatModel,
+      sandboxMode: 'microvm',
+      effort: ctx.environment?.effort || null,
+      signal: ctx.signal,
+      timeoutMs: MICROVM_TOOL_CHECK_TIMEOUT_MS,
+      guest: true,
+      runTurn: ({
+        env, root, timeoutMs, mcp,
+      }) => codexAdapter.spawn('Reply with the word done.', {
+        cwd: join(root, 'workspace'),
+        agentName: 'codex-tool-probe',
+        // Its HOME's key, which no seat can have: a seat's is its name, and no
+        // name typed on a command line holds a NUL.
+        seatKey: '\u0000codex-tool-check',
+        timeoutMs,
+        environment: {
+          model: seatModel,
+          ...(ctx.environment?.effort ? { effort: ctx.environment.effort } : {}),
+          sandbox,
+          mcp,
+        },
+        env: microvmToolCheckEnv(source, env),
+        _toolProbe: true,
+        _toolProbeMcp: mcp,
+        _microvmHome: ctx._microvmProbeHome,
+        _platform: ctx._platform,
+        _probeWhp: ctx._probeWhp,
+        _prepareMicrovmHost: ctx._prepareMicrovmHost,
+        _startMicrovmTurn: ctx._startMicrovmTurn,
+        _startProviderProxy: ctx._startProviderProxy,
+        _withSeatLock: ctx._withSeatLock,
+        _ensureNoSeatVm: ctx._ensureNoSeatVm,
+        _stopOrphanSeatMsb: ctx._stopOrphanSeatMsb,
+        _commandResolution: ctx._commandResolution,
+        _spawnImpl: ctx._spawnImpl,
+        _turnReap: ctx._turnReap,
+      }),
+    });
+  }
 
   // Its own HOME per seat, apart from a Claude seat of the same name.
   const home = ctx._microvmHome || microvmSeatHome(`codex:${codexHomeIdentity(ctx)}`, 'public');
