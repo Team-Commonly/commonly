@@ -519,7 +519,9 @@ const reviveDmRows = async (
   try {
     await model.updateMany(
       { ...installationIdentityFilter(agentName.toLowerCase(), instanceId), retiredWithAgentAt: { $exists: true } },
-      { $set: { status: 'active' }, $unset: { retiredWithAgentAt: 1 } },
+      // A resume's stamp goes in the same write: a failed resume's put-back
+      // matches its own id, and must not pause a row brought back since.
+      { $set: { status: 'active' }, $unset: { retiredWithAgentAt: 1, resumeOp: 1 } },
     ).collation({ locale: 'en', strength: 2 });
   } catch (error) {
     console.warn('[agent-dm] bringing back the DM rows of a reinstalled agent failed:', (error as Error).message);
@@ -624,6 +626,9 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
     existing.scopes = scopes;
     if (githubIssueWrite !== undefined) existing.githubIssueWrite = githubIssueWrite === true;
     existing.retiredWithAgentAt = undefined;
+    // An install that brings a row back clears a resume's stamp in the same
+    // write, so a failed resume's put-back can't pause it again.
+    existing.resumeOp = undefined;
     let saved;
     try {
       // eslint-disable-next-line no-await-in-loop
@@ -777,7 +782,9 @@ AgentInstallationSchema.statics.upsert = async function (agentName: string, podI
       },
       // A row back from uninstalled starts with work sharing off and a new
       // generation (ADR-038 §4).
-      $unset: { retiredWithAgentAt: 1, ...(returning ? { workSharing: 1 } : {}) },
+      // resumeOp too: a failed resume's put-back must not pause a row an
+      // install brought back since.
+      $unset: { retiredWithAgentAt: 1, resumeOp: 1, ...(returning ? { workSharing: 1 } : {}) },
       ...(returning ? { $inc: { installGeneration: 1 } } : {}),
     };
     // eslint-disable-next-line no-await-in-loop

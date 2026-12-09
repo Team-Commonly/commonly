@@ -471,6 +471,8 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
           config: { runtime: { runtimeType: 'claude-code' } },
         },
         $set: { status: 'active' },
+        // A failed resume's put-back matches its stamp; an attach clears it.
+        $unset: { resumeOp: 1 },
       },
       { upsert: true, new: true },
     );

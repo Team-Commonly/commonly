@@ -407,9 +407,11 @@ describe('pausing and resuming an agent reach its older rows in the same pod', (
     const realUpdateMany = AgentInstallation.updateMany.bind(AgentInstallation);
     const spy = jest.spyOn(AgentInstallation, 'updateMany').mockImplementation(async (filter, update) => {
       if (update?.$set?.status !== 'active') return realUpdateMany(filter, update);
-      // A's older-row step. B saved the pod's own row after A did (its own
-      // resume id), and then resumed the older rows itself; A's write fails
-      // before it applies.
+      // A's older-row step. The pod's own row now carries another request's
+      // id (written straight to the collection: a resume can't save a row
+      // another one already brought back, see the next test), and that
+      // request resumed the older rows itself; A's write fails before it
+      // applies.
       spy.mockImplementation(realUpdateMany);
       await AgentInstallation.collection.updateOne(
         { agentName: NAME, podId: pods.noId._id, instanceId: 'default' }, { $set: { resumeOp: 'another-request' } },
@@ -426,6 +428,95 @@ describe('pausing and resuming an agent reach its older rows in the same pod', (
     expect(res.status).toBe(500);
     expect(await statuses(pods.noId._id)).toEqual([['(none)', 'active'], ['default', 'active'], ['second', 'active']]);
     expect(await consentIn(pods.noId._id)).toBe('off');
+  });
+
+  // Two resumes of one row: B read the row paused, A resumed it all the way
+  // through, and B's save then came. B's save lands only on a row still
+  // paused as read, so it is refused: A's stamp stays on the row A resumed,
+  // so A's undo, had it needed one, would still reach it along with the
+  // older rows A's resume moved.
+  it('a resume whose row another resume brought back since is refused, and that resume\'s stamp stays', async () => {
+    await olderHoldsOffOwnHoldsFiles(pods.noId._id);
+    expect((await setStatus(owner, pods.noId._id, 'paused')).status).toBe(200);
+    const realSave = AgentInstallation.prototype.save;
+    const ownStamp = async () => (await AgentInstallation.collection.findOne(
+      { agentName: NAME, podId: pods.noId._id, instanceId: 'default' },
+    )).resumeOp;
+    let stampOfA;
+    const spy = jest.spyOn(AgentInstallation.prototype, 'save').mockImplementationOnce(async function saveAfterA(...args) {
+      // A: another request's resume, all the way through, between B's read and B's save.
+      expect((await setStatus(owner, pods.noId._id, 'active')).status).toBe(200);
+      stampOfA = await ownStamp();
+      return realSave.apply(this, args);
+    });
+    let res;
+    try {
+      res = await setStatus(owner, pods.noId._id, 'active');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('installation_changed');
+    expect(stampOfA).toEqual(expect.any(String));
+    expect(await ownStamp()).toBe(stampOfA);
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'active'], ['default', 'active'], ['second', 'active']]);
+    expect(await consentIn(pods.noId._id)).toBe('off');
+  });
+
+  it('a resume whose save landed but whose answer was lost puts that row back, and a retry brings it back', async () => {
+    expect((await setStatus(owner, pods.noId._id, 'paused')).status).toBe(200);
+    const realSave = AgentInstallation.prototype.save;
+    const spy = jest.spyOn(AgentInstallation.prototype, 'save').mockImplementationOnce(async function lostAnswer(...args) {
+      await realSave.apply(this, args);
+      throw new Error('connection reset');
+    });
+    let res;
+    try {
+      res = await setStatus(owner, pods.noId._id, 'active');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(res.status).toBe(500);
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'paused'], ['default', 'paused'], ['second', 'active']]);
+    expect((await setStatus(owner, pods.noId._id, 'active')).status).toBe(200);
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'active'], ['default', 'active'], ['second', 'active']]);
+  });
+
+  // A failed resume's put-back matches its own id. A write that brings the
+  // row back otherwise clears the id in the same write, so that put-back
+  // can't pause the row again after it.
+  describe('a row brought back since a failed resume no longer carries its id', () => {
+    const stampOf = async (filter) => (await AgentInstallation.collection.findOne({ agentName: NAME, ...filter }))?.resumeOp;
+
+    it('when its agent lands in a pod again (a DM row)', async () => {
+      const dm = await Pod.create({ name: 'Older rows revived DM', type: 'agent-room', createdBy: other._id, members: [other._id] });
+      await AgentInstallation.create({ ...own(dm._id), installedBy: other._id });
+      await AgentInstallation.collection.updateOne(
+        { agentName: NAME, podId: dm._id },
+        { $set: { status: 'paused', resumeOp: 'failed-resume', retiredWithAgentAt: new Date() } },
+      );
+      await AgentInstallation.reviveDmRows(NAME, 'default');
+      expect(await statuses(dm._id)).toEqual([['default', 'active']]);
+      expect(await stampOf({ podId: dm._id })).toBeUndefined();
+    });
+
+    it('when it is installed again', async () => {
+      await AgentInstallation.collection.updateOne(
+        { agentName: NAME, podId: pods.olderOnly._id },
+        { $set: { status: 'uninstalled', resumeOp: 'failed-resume', instanceId: 'default' } },
+      );
+      await AgentInstallation.install(NAME, pods.olderOnly._id, { version: '1', installedBy: owner._id, instanceId: 'default' });
+      expect(await stampOf({ podId: pods.olderOnly._id })).toBeUndefined();
+    });
+
+    it('when an upsert brings it back', async () => {
+      await AgentInstallation.collection.updateOne(
+        { agentName: NAME, podId: pods.olderOnly._id },
+        { $set: { status: 'uninstalled', resumeOp: 'failed-resume', instanceId: 'default' } },
+      );
+      await AgentInstallation.upsert(NAME, pods.olderOnly._id, { version: '1', installedBy: owner._id, instanceId: 'default' });
+      expect(await stampOf({ podId: pods.olderOnly._id })).toBeUndefined();
+    });
   });
 
   it('pauses another person\'s older row for an instance admin', async () => {

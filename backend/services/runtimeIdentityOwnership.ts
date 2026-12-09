@@ -669,8 +669,9 @@ export const setIdentityDmRowsStatus = async (
  * of one agent in one pod on different runtimes (the hosted cap passes an
  * identity its owner already holds). Only a running or paused row moves. `installedBy`, when given, limits it
  * to rows that person installed, as the write itself is limited. Returns how
- * many rows moved, less those a resume put back, and never below zero; a row
- * another call resumed at the same time can make it low. Only tests read it.
+ * many rows moved, less those a resume put back. A put-back matches only this
+ * call's own resumeOp, so it never exceeds what this call moved; the floor at
+ * zero is only defensive. Only tests read it.
  *
  * After a resume, two things are asked again, and a row either fails goes
  * back to paused. Its pod's own row: a pause that finished while this resume

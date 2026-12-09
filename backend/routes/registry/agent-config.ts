@@ -714,11 +714,13 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     }
     const effectiveDisplayName = renamedIdentity?.displayName;
     try {
-      // A save that fails partway puts back every row this request had
-      // already resumed before the error goes on: those rows skipped the late
-      // installer check below, and a retry sees them paused and asks again.
-      // Only the rows this request saved: a row it never reached may have
-      // been resumed since by another request, and that resume stands.
+      // A save that fails partway puts back every row this request resumed
+      // before the error goes on: those rows skipped the late installer check
+      // below, and a retry sees them paused and asks again. That includes a
+      // save that applied but lost its answer, so it goes by resumeOp, not by
+      // which saves answered: a row this request never stamped can't match,
+      // and a resume another request saved since carries that request's id
+      // and stands. The rows that entered in process go back only once saved.
       const savedIds = new Set<string>();
       try {
         for (const targetInstallation of installationsToUpdate) {
@@ -734,9 +736,15 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
           // same installer) is a new row, and the undo writes below match
           // only the generation read, so a save that landed on it could
           // never be taken back.
+          // A resume lands only on a row still paused as read. Two resumes of
+          // one row would otherwise both save it, the second overwriting the
+          // first's resumeOp, and the first's undo would then put back its
+          // older rows but not this one. The second answers 409 instead, and
+          // the first request's id stays on every row it resumed.
           targetInstallation.$where = {
             ...(targetInstallation.$where || {}),
             ...asThisWriteLeftIt(targetInstallation),
+            ...(resumingIds.has(String(targetInstallation._id)) ? { status: { $eq: statusBefore } } : {}),
           };
           applyInstallationSettings(targetInstallation);
           if (keptPaused.has(String(targetInstallation._id))) targetInstallation.status = statusBefore;
@@ -752,9 +760,8 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         // question is asked again only once every row has saved, so a row
         // saved before the failure would otherwise stay in process beside a
         // key minted since. Each undo lands only on a row as this write left it.
-        const resumedHere = rowsResuming.filter(({ previous }: any) => savedIds.has(String(previous._id)));
         const enteredHere = rowsToRestore.filter(({ previous }: any) => savedIds.has(String(previous._id)));
-        await Promise.allSettled([takeBack(enteredHere), pauseAgain(resumedHere)]).then((settled) => settled.forEach((result) => {
+        await Promise.allSettled([takeBack(enteredHere), pauseAgain(rowsResuming)]).then((settled) => settled.forEach((result) => {
           if (result.status === 'rejected') {
             console.error('[agent-config] putting rows back after a failed save failed:', (result.reason as Error)?.message);
           }
@@ -763,7 +770,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         if (['DocumentNotFoundError', 'VersionError'].includes(saveError?.name)) {
           return res.status(409).json({
             code: 'installation_changed',
-            error: 'This agent changed hands or was reinstalled while saving. Reload and try again.',
+            error: 'This agent was changed by someone else while saving. Reload and try again.',
           });
         }
         throw saveError;
