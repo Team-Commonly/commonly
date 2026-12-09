@@ -18,18 +18,24 @@ the person's **own** agents (the `isOwner` rows of
 and picks the earliest of these in view:
 
 - **file-shared**: the agent posted a file (an `[[upload:…]]` token).
-- **task-done**: a task assigned to the agent is `done`. The thread reads
-  `GET /api/v1/tasks/:podId?fields=taskId,title,status,assignee,completedAt`
+- **task-done**: a task assigned to the agent is `done`. In a pod where the
+  person is the one human, the thread reads
+  `GET /api/v1/tasks/:podId?status=done&fields=taskId,title,status,assignee,completedAt`
   and matches the assignee against the agent's board name (its `instanceId`,
   or its `agentName` when the instance is `default`). The card goes after the
-  last message posted by the time the task was finished.
+  last message posted by the time the task was finished. The thread reads
+  again when a message arrives, when the pod's `task_updated` event comes and
+  when the socket reconnects, so a task finished without a post still shows.
+  The card waits for the first read to answer (a failed read answers with
+  none), so in a long pod a task finished before a file in view is weighed
+  before the card is placed there.
 - **came-back**: the person asked on a later UTC day than their first message
   in view, and their agent's next post answered it. An unprompted post on a
   later day doesn't count, and neither does a second post after an answered ask.
 
 Kernel lines, system messages and failed runs never count, and in the owned
-workspace Scout's work doesn't either (that card opens a new pod with the
-person's own agent). The `source` labels stay as they were, for funnel
+workspace Scout's work doesn't either, its files or its finished tasks (that
+card opens a new pod with the person's own agent). The `source` labels stay as they were, for funnel
 continuity; the moment kind travels as its own telemetry prop.
 
 ### What the invite carries
@@ -43,13 +49,19 @@ work is the agent's (task assignee, file uploader), and that agent is installed
 in this pod by the inviter and not uninstalled. On read, the agent must also be
 the one recorded at create. A ref that stops passing (deleted, reopened,
 reassigned, the agent uninstalled) drops the line, and a bad highlight never
-fails the invite.
+fails the invite. The create answer says what was stored (`highlight`, or
+`null` when it was dropped). On `null` the card stops saying the invite names
+the work, and keeps that link (in local storage, per pod and placement) to
+reuse for the same work instead of making one per press.
 
 Disclosure differs by reader. The anonymous `GET /api/invites/:token/preview`
 returns the kind and the agent's name only, because an invite link can be
 forwarded. The signed-in resolve adds the title, capped at 80 characters. A
 workspace card's invite opens a new pod, so it never carries a highlight, and
-a returning card reuses a link only when it names the same work.
+a returning card reuses a link only when it names the same work, or is the
+link the server made without it for that work. When the card's moment
+changes, the link it found for the old work is dropped and the press state
+resets; a press still under way for the old work leaves the button on.
 
 An impression performs only GET. A press reuses this user's usable link for the
 same placement, or creates one with a seven-day expiry. Clipboard refusal keeps

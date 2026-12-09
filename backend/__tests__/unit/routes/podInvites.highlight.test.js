@@ -93,6 +93,8 @@ describe('an invite that names what the inviter\'s agent did (F781)', () => {
     const res = await mint({ kind: 'task-done', refId: done.taskId });
     expect(res.status).toBe(201);
     expect(await stored(res.body.token)).toEqual({ kind: 'task-done', refId: done.taskId, agentUserId: helper._id });
+    // The answer says what was stored, never the agent's id.
+    expect(res.body.highlight).toEqual({ kind: 'task-done', refId: done.taskId });
     const anon = await preview(res.body.token);
     expect(anon.body.highlight).toEqual({ kind: 'task-done', agentName: 'Helper' });
     expect(JSON.stringify(anon.body)).not.toContain('pricing');
@@ -123,6 +125,8 @@ describe('an invite that names what the inviter\'s agent did (F781)', () => {
     const refused = async (highlight, user = ana) => {
       const res = await mint(highlight, user);
       expect(res.status).toBe(201);
+      // The answer says the highlight was dropped, so the card can stop promising it.
+      expect(res.body.highlight).toBeNull();
       expect(await stored(res.body.token)).toBeUndefined();
       expect((await preview(res.body.token)).body.highlight).toBeUndefined();
     };

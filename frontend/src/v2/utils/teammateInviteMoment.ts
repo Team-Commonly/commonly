@@ -104,10 +104,12 @@ export function teammateInviteMoment(
   }
 
   let fromTask: (TeammateInviteMomentResult & { at: number }) | null = null;
+  const boardOf = (task: TeammateMomentTask) => String(task.assignee || '').replace(/^@/, '').trim().toLowerCase();
   if (messages.length) {
     const done = tasks
-      .filter((task) => task.status === 'done' && task.taskId && task.completedAt
-        && ownBoards.has(String(task.assignee || '').replace(/^@/, '').trim().toLowerCase()))
+      .filter((task) => task.status === 'done' && task.taskId && task.completedAt && ownBoards.has(boardOf(task))
+        // Nor do Scout's tasks in the workspace, for the same reason.
+        && !(workspace && scoutKeys.has(ownBoards.get(boardOf(task)) || '')))
       .map((task) => ({ task, at: Date.parse(String(task.completedAt)) }))
       .filter(({ at }) => Number.isFinite(at))
       .sort((a, b) => a.at - b.at)[0];
@@ -115,9 +117,8 @@ export function teammateInviteMoment(
       // The card follows the last message posted by the time the task was done.
       const before = messages.filter((message) => timeOf(message) <= done.at);
       const anchor = before[before.length - 1] || messages[0];
-      const board = String(done.task.assignee || '').replace(/^@/, '').trim().toLowerCase();
       fromTask = {
-        messageId: String(anchor.id), username: ownBoards.get(board) || '', source, at: done.at,
+        messageId: String(anchor.id), username: ownBoards.get(boardOf(done.task)) || '', source, at: done.at,
         moment: { kind: 'task-done', refId: String(done.task.taskId), ...(done.task.title ? { title: done.task.title } : {}) },
       };
     }

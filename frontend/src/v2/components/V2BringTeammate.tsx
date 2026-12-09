@@ -88,6 +88,21 @@ const BringTeammateContent: React.FC<Props> = ({
     && (moment.kind === 'file-shared' || moment.kind === 'task-done')
     ? { kind: moment.kind, refId: moment.refId } : null;
   const highlightKey = highlight ? `${highlight.kind}:${highlight.refId}` : '';
+  // A link the server made without the highlight this card asked for (it
+  // didn't check out there): the card stops saying the invite names the work,
+  // and reuses that link for the same work rather than making one per press.
+  // Read by the lookup through a ref, so recording it never restarts a press.
+  const droppedStoreKey = `v2.teammate.dropped.${podId}.${source}`;
+  const [savedDrop] = useState((): { key: string; token: string } | null => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(droppedStoreKey) || 'null');
+      return saved && typeof saved.key === 'string' && /^[a-f0-9]{32}$/.test(saved.token)
+        ? { key: saved.key, token: saved.token } : null;
+    } catch { return null; }
+  });
+  const dropped = useRef(savedDrop);
+  const [droppedKey, setDroppedKey] = useState(savedDrop?.key || '');
+  const serverDropped = Boolean(highlightKey) && droppedKey === highlightKey;
   // The pod the link opens. In the workspace it is the pod a press created,
   // kept so a retry or a reload reuses it rather than making another.
   // One saved pod per workspace and agent, so a second agent's card never
@@ -174,9 +189,13 @@ const BringTeammateContent: React.FC<Props> = ({
     }
     const existing = rows.find((row) => {
       const creator = typeof row.createdBy === 'string' ? row.createdBy : row.createdBy?._id;
-      // A link reused must name the same work, or none when this card names none.
+      // A link reused must name the same work, or none when this card names
+      // none, or be the link the server made without it for this same work.
       const rowKey = row.highlight ? `${row.highlight.kind}:${row.highlight.refId}` : '';
-      return creator === userId && row.source === source && rowKey === highlightKey && /^[a-f0-9]{32}$/.test(row.token)
+      const madeWithout = Boolean(highlightKey) && !row.highlight
+        && dropped.current?.key === highlightKey && dropped.current.token === row.token;
+      return creator === userId && row.source === source && (rowKey === highlightKey || madeWithout)
+        && /^[a-f0-9]{32}$/.test(row.token)
         && (!row.expiresAt || Date.parse(row.expiresAt) > Date.now())
         && (row.maxUses == null || (row.uses || 0) < row.maxUses);
     });
@@ -187,6 +206,10 @@ const BringTeammateContent: React.FC<Props> = ({
     generation.current += 1;
     active.current = !dismissed;
     lookup.current = null;
+    // A link found for other work (or none) never goes out under this card,
+    // and a press made for that work no longer speaks for it.
+    setUrl('');
+    setState('idle');
     return () => {
       active.current = false;
       clearTimeout(copiedTimer.current);
@@ -227,11 +250,19 @@ const BringTeammateContent: React.FC<Props> = ({
         destination = await lookup.current;
         if (!stillHere()) return;
         if (!destination) {
-          const created = await apiRef.current.post<{ token: string }>(`/api/pods/${target}/invites`, {
-            expiresInHours: 168, maxUses: null, source, ...(highlight ? { highlight } : {}),
-          });
+          const created = await apiRef.current.post<{ token: string; highlight?: InviteHighlight | null }>(
+            `/api/pods/${target}/invites`,
+            { expiresInHours: 168, maxUses: null, source, ...(highlight ? { highlight } : {}) },
+          );
           if (!/^[a-f0-9]{32}$/.test(created.token)) throw new Error('invalid invite token');
           destination = `${window.location.origin}/v2/invite/${created.token}`;
+          // `null` is the server saying it stored none; an older server says nothing.
+          if (highlight && created.highlight === null) {
+            const drop = { key: highlightKey, token: created.token };
+            dropped.current = drop;
+            setDroppedKey(drop.key);
+            try { localStorage.setItem(droppedStoreKey, JSON.stringify(drop)); } catch { /* this mount still has it */ }
+          }
         }
       }
       if (!stillHere()) return;
@@ -254,15 +285,17 @@ const BringTeammateContent: React.FC<Props> = ({
       if (inNewPod && podGone(error)) forgetNewPod();
       if (stillHere()) setState('error');
     } finally {
+      // Always: a press that outlived its card's moment must not leave the
+      // button off. Only a press started after this can copy again.
       busy.current = false;
-      if (stillHere()) setCopyBusy(false);
+      setCopyBusy(false);
     }
   };
 
   const body = source === 'first-agent-post' ? 'agentPost' : source === 'scout-first-session' ? 'scout' : 'solo';
   // F781: name the work when there's a title to name; the workspace keeps its
   // own copy, since its invite opens a new pod.
-  const momentText = !newPod && moment?.title && (moment.kind === 'file-shared' || moment.kind === 'task-done')
+  const momentText = !newPod && !serverDropped && moment?.title && (moment.kind === 'file-shared' || moment.kind === 'task-done')
     ? t(moment.kind === 'task-done' ? 'teammate.moment.taskDone' : 'teammate.moment.fileShared', {
       agentName, title: moment.title,
     })

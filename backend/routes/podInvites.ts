@@ -119,6 +119,9 @@ router.post('/pods/:podId/invites', inviteWriteRateLimit, auth, async (req: any,
       expiresAt: invite.expiresAt,
       maxUses: invite.maxUses,
       createdAt: invite.createdAt,
+      // F781: what was stored, so a card whose highlight was dropped stops
+      // saying the invite names the work, and can reuse this link.
+      highlight: highlight ? { kind: highlight.kind, refId: highlight.refId } : null,
     });
   } catch (err: any) {
     logOutboundFailure('Create invite failed:', err);
@@ -200,8 +203,10 @@ router.delete('/invites/:token', inviteWriteRateLimit, auth, async (req: any, re
 // GET /api/invites/:token/preview — ANONYMOUS, minimal disclosure. Lets the
 // redeem page show "you've been invited to <pod>" to logged-out visitors so
 // a shared link funnels into signup instead of a context-free login wall.
-// Returns pod NAME + member count only: no podId, no description, no member
-// identities. Invalid/expired/DM-pod invites all collapse to the same 404 so
+// Returns pod NAME + member count: no podId, no description, no member
+// identities. An invite that names an agent's work (F781) adds that agent's
+// display name and the kind of work, never its title. Invalid/expired/DM-pod
+// invites all collapse to the same 404 so
 // the endpoint can't be used to probe which tokens exist for what.
 router.get('/invites/:token/preview', inviteReadRateLimit, async (req: any, res: any) => {
   try {

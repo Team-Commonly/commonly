@@ -360,6 +360,72 @@ describe('a work moment on the card and its invite', () => {
     await screen.findByText('teammate.live');
     expect(mockPost).toHaveBeenCalledWith('/api/pods/pod/invites', { expiresInHours: 168, maxUses: null, source: 'solo-pod' });
   });
+  test('a moment that changes before a press copies the new work\'s link, never the one found for the old work', async () => {
+    const live = new Date(Date.now() + 60000).toISOString();
+    const fileLink = 'f'.repeat(32);
+    let answer!: (rows: unknown[]) => void;
+    mockGet.mockResolvedValueOnce([
+      { token: fileLink, source: 'first-agent-post', createdBy: 'person', expiresAt: live, highlight: { kind: 'file-shared', refId: 'plan.pdf' } },
+    ]).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const fileMoment = { kind: 'file-shared' as const, refId: 'plan.pdf', title: 'plan.pdf' };
+    const view = render(<V2BringTeammate {...momentProps} moment={fileMoment} />);
+    await screen.findByDisplayValue(`${window.location.origin}/v2/invite/${fileLink}`);
+    view.rerender(<V2BringTeammate {...momentProps} />);
+    expect(screen.queryByDisplayValue(/\/v2\/invite\//)).not.toBeInTheDocument();
+    press();
+    await act(async () => { answer([]); });
+    await screen.findByText('teammate.live');
+    expect(mockPost).toHaveBeenCalledWith('/api/pods/pod/invites', expect.objectContaining({ highlight: { kind: 'task-done', refId: 'TASK-7' } }));
+    expect(mockWrite).toHaveBeenCalledTimes(1);
+    expect(mockWrite).toHaveBeenCalledWith(`${window.location.origin}/v2/invite/${token}`);
+  });
+  test('a moment that changes during a press leaves the button on, and the next press is for the new work', async () => {
+    let made!: (value: { token: string }) => void;
+    mockPost.mockReturnValueOnce(new Promise((resolve) => { made = resolve; }));
+    const view = render(<V2BringTeammate {...momentProps} />);
+    await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(1));
+    press();
+    await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(1));
+    const fileMoment = { kind: 'file-shared' as const, refId: 'plan.pdf', title: 'plan.pdf' };
+    view.rerender(<V2BringTeammate {...momentProps} moment={fileMoment} />);
+    await act(async () => { made({ token: 'e'.repeat(32) }); });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'teammate.act' })).not.toBeDisabled());
+    expect(mockWrite).not.toHaveBeenCalled();
+    press();
+    await screen.findByText('teammate.live');
+    expect(mockPost).toHaveBeenLastCalledWith('/api/pods/pod/invites', expect.objectContaining({ highlight: { kind: 'file-shared', refId: 'plan.pdf' } }));
+    expect(mockWrite).toHaveBeenCalledWith(`${window.location.origin}/v2/invite/${token}`);
+  });
+  test('a highlight the server drops: the card stops naming the work, and a later visit reuses that link', async () => {
+    mockPost.mockResolvedValue({ token, highlight: null });
+    const view = render(<V2BringTeammate {...momentProps} />);
+    await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(1));
+    press();
+    await screen.findByText('teammate.live');
+    expect(screen.getByText('teammate.body.agentPost')).toBeInTheDocument();
+    expect(screen.queryByText('teammate.moment.taskDone')).not.toBeInTheDocument();
+    view.unmount();
+
+    const live = new Date(Date.now() + 60000).toISOString();
+    mockGet.mockResolvedValue([
+      // A plain link of this person's that this card never made stays unused.
+      { token: 'b'.repeat(32), source: 'first-agent-post', createdBy: 'person', expiresAt: live },
+      { token, source: 'first-agent-post', createdBy: 'person', expiresAt: live },
+    ]);
+    render(<V2BringTeammate {...momentProps} />);
+    expect(screen.getByText('teammate.body.agentPost')).toBeInTheDocument();
+    await screen.findByDisplayValue(`${window.location.origin}/v2/invite/${token}`);
+    press();
+    await waitFor(() => expect(mockWrite).toHaveBeenCalledTimes(2));
+    expect(mockPost).toHaveBeenCalledTimes(1);
+  });
+  test('a server that says nothing about the highlight keeps the card naming the work', async () => {
+    render(<V2BringTeammate {...momentProps} />);
+    await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(1));
+    press();
+    await screen.findByText('teammate.live');
+    expect(screen.getByText('teammate.moment.taskDone')).toBeInTheDocument();
+  });
   test('the workspace card keeps its own copy and its new-pod invite never carries the work', async () => {
     const newPodId = 'b'.repeat(24);
     mockPost.mockImplementation((url: string) => Promise.resolve(url === '/api/pods' ? { _id: newPodId } : { token, success: true }));

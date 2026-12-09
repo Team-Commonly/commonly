@@ -102,6 +102,21 @@ test('the earliest work moment wins, a file or a task', () => {
     .toBe('file-shared');
 });
 
+test('in the owned workspace a task Scout finished first doesn\'t take the place of the person\'s own agent\'s file', () => {
+  const scout = new Set(['scout-person']);
+  const both = new Map([['helper', 'helper'], ['scout', 'scout-person']]);
+  const messages = [ask('1', at(1)), reply('2', at(1, 1), 'On it', 'scout-person'), reply('3', at(1, 40), `Mine ${upload}`)];
+  const tasks = [{ taskId: 'TASK-1', title: 'Scout\'s', status: 'done', assignee: 'scout', completedAt: at(1, 10) }];
+  expect(teammateInviteMoment(messages, 'person', new Set(['scout-person', 'helper']), scout, true, { tasks, ownBoards: both }))
+    .toEqual({
+      messageId: '3', username: 'helper', source: 'workspace-own-agent',
+      moment: { kind: 'file-shared', refId: 'user-bot-1.pdf', title: 'launch-checklist.pdf' },
+    });
+  // Outside the workspace Scout's finished task counts like any agent's.
+  expect(teammateInviteMoment(messages, 'person', new Set(['scout-person', 'helper']), scout, false, { tasks, ownBoards: both }))
+    .toMatchObject({ username: 'scout-person', moment: { kind: 'task-done', refId: 'TASK-1' } });
+});
+
 test('in the owned workspace Scout\'s work never counts; the person\'s own agent\'s does, as its own placement', () => {
   const scout = new Set(['scout-person']);
   const scoutFile = reply('2', at(1, 1), `Here ${upload}`, 'scout-person');
