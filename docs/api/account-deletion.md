@@ -360,18 +360,20 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   in the ledger first, so a write for them that the ledger read missed lands
   after the memory read and the delete can't match it. The install rows and
   the pods are read after the memory too, so someone who reaches the agent
-  without a ledger row (a hosted agent's own pod, whose row names its owner,
-  or a handover, which rewrites `installedBy`) is seen there the same way. A
-  record written since the read stays, and the next sweep judges again. Pausing a runtime doesn't
-  stop a write already past its auth check, so the pass marks itself done
+  without a ledger row of their own (a guest in a DM pod with a hosted agent,
+  whose install row names the agent's owner, or a handover, which rewrites
+  `installedBy`) is seen there the same way. A record written since the read
+  stays, and the next sweep judges again. Pausing a runtime doesn't stop a
+  write already past its auth check, so the pass marks itself done
   (`memoryCheckedAt`) only on a round that finds nothing to delete at least
   the solo-pod settle time (`soloPodSettle`) after the last round that deleted
   something, found such a write, or first ran (`memoryCleanAt`). A late write
   is judged again and deleted, which starts that wait over. The person's own
-  delete request doesn't run the pass: it waits for the pods, which are usually still waiting then. The deletion screen says so: "If
-  we can tell an agent only ever worked with you, it loses the memory Commonly
-  keeps for it." Runtime-side files, such as a runtime's own `MEMORY.md` or
-  files on someone's computer, are out of reach.
+  delete request doesn't run the pass: it waits for the pods, which are
+  usually still waiting then. The deletion screen says so: "If we can tell an
+  agent only ever worked with you, it loses the memory Commonly keeps for it."
+  Runtime-side files, such as a runtime's own `MEMORY.md` or files on
+  someone's computer, are out of reach.
 - **Its bounds.** The rule asks who was in the pods, not what the memory
   says: memory can hold what someone said in a pod whose content has since
   expired, and the solo test can't see expired content. An install made by an
@@ -381,9 +383,9 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   (`POD_LIST_ROLLOUT_MARGIN_MS`), so an identity created while older replicas
   were still serving reads as from before the ledger and keeps its memory. A
   deploy left half done for more than a day, with older replicas still taking
-  installs, isn't covered: finish or roll back a stuck deploy before then. A
-  rollback past the ledger isn't covered either: roll back past it only with
-  the memory pass in mind.
+  installs, isn't covered: finish a stuck deploy before then. A rollback past
+  the ledger isn't covered either: roll back past it only with the memory
+  pass in mind.
 
 ## Failures and retries
 
