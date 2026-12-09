@@ -1,8 +1,8 @@
-import { constants as fsConstants, mkdirSync } from 'node:fs';
+import { constants as fsConstants, mkdirSync, realpathSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import {
-  dirname, isAbsolute, join, resolve as pathResolve,
+  dirname, isAbsolute, join, relative, resolve as pathResolve, sep,
 } from 'node:path';
 import { effectiveSandboxTrust } from './environment.js';
 import { resolveProviderKeyFile } from './provider-proxy.js';
@@ -48,10 +48,16 @@ const LOGIN_ENVS = Object.freeze({
 
 const LABEL = 'The key file';
 
+// Where an adapter with no provider block gets its key instead.
+const OWN_KEY = Object.freeze({
+  hermes: 'a Hermes agent takes no provider block; set OPENROUTER_API_KEY where it runs',
+  acp: 'an ACP agent takes no provider block, and signs in or reads its key on its own where it runs',
+});
+
 /** Why this adapter can't take a key file, or null when it can. */
 export const keyFileRefusal = (adapterName) => (SEAT_KEY_ENV[adapterName] ? null
-  : `--key-file is for Claude Code and Codex agents; a ${adapterName || 'other'} agent reads its key `
-    + 'from provider.keyFile in its environment file');
+  : `--key-file is for Claude Code and Codex agents; ${OWN_KEY[adapterName]
+    || `a ${adapterName || 'other'} agent reads its key from provider.keyFile in its environment file`}`);
 
 /** An absolute path for a `--key-file` the person typed, relative to where they typed it. */
 export const keyFileArgument = (value, cwd = process.cwd()) => pathResolve(cwd, String(value));
@@ -114,6 +120,37 @@ export const confinedClaudeReads = (adapterName, environment, {
     ? [...binaryFolders(), workspacePath ? hooksFolder(workspacePath) : null].filter((entry) => typeof entry === 'string' && isAbsolute(entry))
     : [];
   return [dirname(publicClaudeStateRoot('seat')), ...declared, ...linux];
+};
+
+/**
+ * The git hooks folder a confined Claude turn is about to bind, when the
+ * seat's key file is inside it; null when it isn't, or when this seat's turns
+ * bind no hooks folder. On Linux the jail binds, read-only, the hooks folder
+ * git resolves for the turn's working folder, each turn. The startup check
+ * reads that folder for the workspace once, but a seat with no workspace works
+ * in a scratch folder its own shell can `git init`, and a turn can set that
+ * repository's core.hooksPath to the key's folder; an operator can change a
+ * global core.hooksPath at any time. So each turn checks the folder it binds.
+ * On macOS the jail runs only the hooks that are executable, and the key file
+ * is mode 0600, so none of this applies there. A folder that can't be resolved
+ * is compared as given.
+ */
+export const keyInsideTurnHooks = ({
+  keyFile, adapterName, environment, hooksPath, platform = process.platform, realpath = realpathSync,
+}) => {
+  if (!keyFile || typeof hooksPath !== 'string' || !isAbsolute(hooksPath)) return null;
+  if (platform !== 'linux' || !confinedClaudeReads(adapterName, environment, { platform, binaryFolders: () => [] })) {
+    return null;
+  }
+  let folder = hooksPath;
+  try {
+    folder = realpath(hooksPath);
+  } catch {
+    // Compared as given.
+  }
+  const inside = relative(folder, keyFile);
+  const outside = inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside);
+  return outside ? null : folder;
 };
 
 /**

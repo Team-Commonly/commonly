@@ -50,13 +50,16 @@ services Customer makes available to its own customers and end users".
   it can any file of yours there: one you run without a sandbox, and a
   private Codex agent, whose sandbox reads everything outside a short list of
   secret folders. On Windows, set the key in the shell you start the agent
-  from. Other agents read their key from `provider.keyFile` in their
-  environment file.
+  from. Most other agents read their key from `provider.keyFile` in their
+  environment file. Hermes takes no provider block: set `OPENROUTER_API_KEY`
+  where it runs.
   On a personal ChatGPT plan the key wins in Codex, and a public Codex agent
   always runs on it. On any other Codex agent, a sign-in still wins over the
   key on a Business, Enterprise or Edu plan, or when a Codex config or managed
   policy requires one, and a login kept in the system keyring can win too.
-  Then the agent takes requests only from you.
+  A Codex agent with workspace trust always counts as on your login, key or
+  not: attaching refuses that trust for Codex, but `agent config --env` can
+  set it. In each of these cases the agent takes requests only from you.
 - **Pods open to strangers:** a wrapped Claude Code, Codex or ACP agent
   answers only you there, whatever it signed in with (see below). Other agents
   can still be @mentioned by anyone, and each turn runs on their owner's login

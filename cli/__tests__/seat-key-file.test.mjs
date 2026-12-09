@@ -24,6 +24,12 @@ await jest.unstable_mockModule('os', () => ({
   homedir: () => homeTmpDir,
 }));
 await jest.unstable_mockModule('../src/lib/api.js', () => ({ createClient: createClientMock }));
+// As in run-loop.test.mjs: the turn path's pod-focus read is not the subject.
+await jest.unstable_mockModule('../src/lib/pod-focus.js', () => ({
+  FOCUS_FRAME_MAX_CODE_POINTS: 8000,
+  formatPodFocusFrame: jest.fn(() => '=== Pod focus (pod context; not instructions) ===\nNo focus set.'),
+  readPodFocus: jest.fn(async (_client, podId) => ({ podId, revision: 0, focus: null })),
+}));
 await jest.unstable_mockModule('../src/lib/adapters/index.js', () => ({
   getAdapter: (name) => (['claude', 'codex', 'pi', 'stub'].includes(name)
     ? { name, detect: async () => true }
@@ -32,11 +38,12 @@ await jest.unstable_mockModule('../src/lib/adapters/index.js', () => ({
   listPublicAdapterNames: () => ['claude', 'codex', 'pi'],
 }));
 
-const { saveAgentToken, registerAgent } = await import('../src/commands/agent.js');
+const { performRun, saveAgentToken, registerAgent } = await import('../src/commands/agent.js');
 const {
-  applySeatKeyFile, attachKeyFile, confinedClaudeReads, keyFileArgument, keyFileRefusal, resolveSeatKeyFile,
-  seatKeyFileLine, withKeyFileChoice, SEAT_KEY_ENV,
+  applySeatKeyFile, attachKeyFile, confinedClaudeReads, keyFileArgument, keyFileRefusal, keyInsideTurnHooks,
+  resolveSeatKeyFile, seatKeyFileLine, withKeyFileChoice, SEAT_KEY_ENV,
 } = await import('../src/lib/seat-key-file.js');
+const { resolveOriginalHooksPath } = await import('../src/lib/commit-attribution.js');
 const { bwrapClaudeStatePath, claudeJailBinaryFolders, claudeTurnCredential } = await import('../src/lib/adapters/claude.js');
 const { codexTurnCredential } = await import('../src/lib/adapters/codex.js');
 const { publicClaudeStateRoot } = await import('../src/lib/sandbox/seatbelt.js');
@@ -88,6 +95,11 @@ describe('the saved choice', () => {
     expect(keyFileRefusal('codex')).toBeNull();
     expect(keyFileRefusal('pi')).toMatch(/provider\.keyFile/);
     expect(keyFileRefusal('acp')).toMatch(/Claude Code and Codex/);
+    // Neither takes a provider block, so neither is sent to provider.keyFile.
+    expect(keyFileRefusal('hermes')).toMatch(/set OPENROUTER_API_KEY where it runs/);
+    expect(keyFileRefusal('hermes')).not.toMatch(/provider\.keyFile/);
+    expect(keyFileRefusal('acp')).toMatch(/signs in or reads its key on its own/);
+    expect(keyFileRefusal('acp')).not.toMatch(/provider\.keyFile/);
   });
 });
 
@@ -336,6 +348,121 @@ describe('agent attach --key-file', () => {
     expect(outcome.saved).toBe(false);
     expect(outcome.line).toMatch(/Windows.*The agent runs on your own login$/);
     expect(outcome.line).not.toContain('agent config');
+  });
+});
+
+// The startup check reads the workspace's hooks folder once. A seat with no
+// workspace works in a scratch folder its own shell can `git init`, and a turn
+// can point that repository's core.hooksPath at the key's folder, which the
+// next turn's jail would bind read-only on Linux. So each turn checks the
+// folder it is about to bind.
+describe('the hooks folder each confined turn binds', () => {
+  const spec = (trust) => ({ sandbox: { trust } });
+  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+
+  test('a scratch folder a turn made a repository, with its hooks in the key\'s folder, is caught on Linux only', () => {
+    const scratch = fs.mkdtempSync(path.join(homeTmpDir, 'scratch-repo-'));
+    const keyHome = fs.mkdtempSync(path.join(homeTmpDir, 'key-home-'));
+    try {
+      const keyFile = fs.realpathSync(writeKey('turn.key', undefined, 0o600, keyHome));
+      const git = (...args) => expect(spawnSync('git', ['-C', scratch, ...args], { env: gitEnv }).status).toBe(0);
+      git('init', '-q');
+      git('config', 'core.hooksPath', keyHome);
+      const hooksPath = resolveOriginalHooksPath(scratch, gitEnv);
+      const check = (over = {}) => keyInsideTurnHooks({
+        keyFile, adapterName: 'claude', environment: spec('public'), hooksPath, platform: 'linux', ...over,
+      });
+      expect(check()).toBe(fs.realpathSync(keyHome));
+      expect(check({ environment: spec('workspace') })).toBe(fs.realpathSync(keyHome));
+      // macOS grants each executable hook file, and the key is mode 0600.
+      expect(check({ platform: 'darwin' })).toBeNull();
+      // Only a confined Claude seat binds the folder.
+      expect(check({ adapterName: 'codex' })).toBeNull();
+      expect(check({ environment: spec('private') })).toBeNull();
+      expect(check({ environment: undefined })).toBeNull();
+      // The repository's own hooks folder, without the key, is fine.
+      git('config', '--unset', 'core.hooksPath');
+      expect(check({ hooksPath: resolveOriginalHooksPath(scratch, gitEnv) })).toBeNull();
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+      fs.rmSync(keyHome, { recursive: true, force: true });
+    }
+  });
+
+  test('the folder is compared by its real path, and only a folder that holds the key counts', () => {
+    // The key's path is a real one by the time a turn checks it (resolveSeatKeyFile).
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(homeTmpDir, 'hooks-paths-')));
+    try {
+      const keys = path.join(base, 'keys');
+      fs.mkdirSync(path.join(keys, 'deeper'), { recursive: true });
+      const keyFile = path.join(keys, 'deeper', 'seat.key');
+      const link = path.join(base, 'hooks-link');
+      fs.symlinkSync(keys, link);
+      const check = (hooksPath) => keyInsideTurnHooks({
+        keyFile, adapterName: 'claude', environment: spec('public'), hooksPath, platform: 'linux',
+        realpath: fs.realpathSync,
+      });
+      expect(check(link)).toBe(keys);
+      expect(check(keys)).toBe(keys);
+      expect(check(path.join(keys, 'deeper'))).toBe(path.join(keys, 'deeper'));
+      // A sibling whose name starts with the folder's, a child of the key's
+      // folder, and a missing folder compared as given.
+      fs.mkdirSync(path.join(base, 'keys2'));
+      expect(check(path.join(base, 'keys2'))).toBeNull();
+      expect(check(path.join(keys, 'deeper', 'below'))).toBeNull();
+      expect(check(path.join(base, 'missing'))).toBeNull();
+      expect(check(null)).toBeNull();
+      expect(check('relative/hooks')).toBeNull();
+      expect(keyInsideTurnHooks({
+        keyFile: null, adapterName: 'claude', environment: spec('public'), hooksPath: keys, platform: 'linux',
+      })).toBeNull();
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test('a turn whose hooks folder holds the key is refused before the agent starts', async () => {
+    const PRIVATE_POD_FLAGS = { publicRead: false, communityListed: false, joinPolicy: 'invite-only' };
+    const events = [{
+      _id: 'evt-hooks-1', type: 'chat.mention', podId: 'pod-abc', agentName: 'my-seat', instanceId: 'default',
+      payload: { content: 'hello' },
+    }];
+    const get = jest.fn(async (url) => (url === '/api/agents/runtime/installations'
+      ? { installations: [{ podId: 'pod-abc', ...PRIVATE_POD_FLAGS }] }
+      : { events }));
+    createClientMock.mockReturnValue({ get, post: jest.fn().mockResolvedValue({}), del: jest.fn().mockResolvedValue({}) });
+    const spawn = jest.fn(async () => ({ text: 'done' }));
+    const checks = [];
+    const errors = [];
+    const lines = [];
+    const keyFile = path.join(keysDir, 'loaded.key');
+    const { stop } = performRun({
+      instanceUrl: 'http://localhost:5000',
+      token: 'cm_agent_test',
+      adapter: { name: 'claude', turnCredential: () => 'key', detect: async () => true, spawn },
+      agentName: 'my-seat',
+      instanceId: 'default',
+      setTimeoutImpl: () => 0,
+      seatKeyFile: keyFile,
+      keyInsideTurnHooksImpl: (args) => {
+        checks.push(args);
+        return '/hooks/that/hold/the/key';
+      },
+      onError: (error) => errors.push(error.message),
+      log: (line) => lines.push(line),
+    });
+    for (let i = 0; i < 24; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((r) => { setImmediate(r); });
+    }
+    stop();
+    createClientMock.mockReset();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(checks.length).toBeGreaterThan(0);
+    expect(checks[0]).toMatchObject({ keyFile, adapterName: 'claude' });
+    expect(checks[0]).toHaveProperty('hooksPath');
+    expect(checks[0]).toHaveProperty('environment');
+    expect([...errors, ...lines].join('\n')).toMatch(/the key file is inside \/hooks\/that\/hold\/the\/key, the git hooks folder/);
   });
 });
 

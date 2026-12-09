@@ -266,12 +266,14 @@ describe('a Seatbelt Claude seat\'s state folder (F153)', () => {
     const { impl } = okImpl({ code: 1, stdout: 'Not logged in · Please run /login' });
     const error = await seatbeltSpawn(impl, { key: true }).catch((err) => err);
     expect(error.message).toMatch(/Not logged in/);
+    expect(error.message).not.toContain('--key-file');
     expect(error.message).not.toContain('set ANTHROPIC_API_KEY');
   });
 
   test('an unrelated failure of a keyless seat carries no key hint', async () => {
     const { impl } = okImpl({ code: 1, stdout: 'boom' });
     const error = await seatbeltSpawn(impl).catch((err) => err);
+    expect(error.message).not.toContain('--key-file');
     expect(error.message).not.toContain('set ANTHROPIC_API_KEY');
   });
 });
