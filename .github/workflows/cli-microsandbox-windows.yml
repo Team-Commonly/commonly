@@ -21,6 +21,7 @@ on:
       - 'cli/src/lib/sandbox/host-check.js'
       - 'cli/src/lib/adapters/claude.js'
       - 'cli/src/lib/adapters/codex.js'
+      - 'cli/src/lib/adapters/codex-tool-probe.js'
       - 'cli/src/lib/provider-proxy.js'
       - 'packages/provider-proxy/**'
       - 'packages/seats/src/wire/provider-proxy.js'

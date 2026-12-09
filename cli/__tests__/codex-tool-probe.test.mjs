@@ -14,9 +14,11 @@ import {
 import http from 'http';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { Readable } from 'stream';
 import {
   MEASURED_PUBLIC_CODEX_TOOLS,
   PUBLIC_CODEX_TOOLS_CODE,
+  TOOL_CHECK_KEY,
   catalogReplacesCodexOwn,
   checkOfferedTools,
   codexCatalogEntry,
@@ -30,6 +32,7 @@ import {
   unmeasuredTools,
 } from '../src/lib/adapters/codex-tool-probe.js';
 import { SPAWN_FAILURE_CLASS, classifySpawnFailure } from '../src/lib/spawn-retry.js';
+import { redactProviderMaterial } from '../src/lib/provider-proxy.js';
 
 // The stub's own MCP tool, as Codex names it on each model.
 const STUB_TOOL_FLAT = 'mcp__commonly__commonly_tool_probe';
@@ -47,29 +50,38 @@ const readItems = (text) => text.split('\n')
   .filter((event) => event.type === 'response.output_item.done')
   .map((event) => event.item);
 
-const post = async (env, body) => {
+const post = async (env, body, through = async (text) => text) => {
   const res = await fetch(`${env.OPENAI_BASE_URL}/responses`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   });
-  return readItems(await res.text());
+  return readItems(await through(await res.text()));
+};
+
+// What the host provider proxy does to every response on its way to Codex.
+const scrubbedOf = (key) => async (text) => {
+  const chunks = [];
+  for await (const chunk of Readable.from([Buffer.from(text)]).pipe(redactProviderMaterial(key))) chunks.push(chunk);
+  return Buffer.concat(chunks).toString();
 };
 
 /**
  * A turn the way Codex runs one: it offers `tools`, and when the model calls
  * `exec`, it runs the script and sends back what `nested` lists.
  */
-const fakeCodex = ({ tools, nested = null, answer = true } = {}) => jest.fn(async ({ env }) => {
-  const items = await post(env, { model: 'm', tools, input: [{ type: 'message', role: 'user', content: 'hi' }] });
+const fakeCodex = ({
+  tools, nested = null, answer = true, output = null, through,
+} = {}) => jest.fn(async ({ env }) => {
+  const items = await post(env, { model: 'm', tools, input: [{ type: 'message', role: 'user', content: 'hi' }] }, through);
   const call = items.find((item) => item.type === 'custom_tool_call' && item.name === 'exec');
   if (!call || !answer) return;
   await post(env, {
     model: 'm',
     tools,
-    input: [call, {
+    input: [call, ...(answer === 'no-output' ? [] : [{
       type: 'custom_tool_call_output',
       call_id: call.call_id,
-      output: [{ type: 'input_text', text: 'Script completed' }, { type: 'input_text', text: JSON.stringify(nested) }],
-    }],
+      output: output ?? [{ type: 'input_text', text: 'Script completed' }, { type: 'input_text', text: JSON.stringify(nested) }],
+    }])],
   });
 });
 
@@ -125,6 +137,22 @@ describe('readOfferedTools', () => {
     const names = await readOfferedTools({ runTurn, version: '0.162.1', model: 'gpt-6-astra' });
     expect(names).toEqual(['exec', 'wait', 'apply_patch', 'exec_command']);
     expect(runTurn).toHaveBeenCalledTimes(1);
+  });
+
+  // A microVM dry turn reaches the stub through the host proxy, which scrubs
+  // its key from every response. The listing's call id once was the key.
+  test.each([
+    ['the dry turn\'s key', TOOL_CHECK_KEY, true],
+    ['a key equal to the listing\'s call id', 'commonly-tool-probe', false],
+  ])('the listing through a proxy that scrubs %s', async (_label, key, listed) => {
+    const runTurn = fakeCodex({
+      tools: [{ type: 'namespace', name: 'functions', tools: [fn('exec')] }],
+      nested: ['exec_command'],
+      through: scrubbedOf(key),
+    });
+    const read = readOfferedTools({ runTurn, version: '0.172.0', model: 'gpt-6.1-sol' });
+    if (listed) await expect(read).resolves.toEqual(['exec', 'exec_command']);
+    else await expect(read).rejects.toThrow(/answered without the listing's output.*custom_tool_call exec \[redacted\]/);
   });
 
   test('the dry turn gets a loopback model route, a scratch root and the stub MCP server', async () => {
@@ -208,13 +236,34 @@ describe('readOfferedTools', () => {
     ['a turn that never asks the model', async () => {}, /Codex sent no request/],
     ['exec offered, its tools never listed', fakeCodex({
       tools: [{ type: 'namespace', name: 'functions', tools: [fn('exec')] }], answer: false,
-    }), /tools nested under exec could not be listed/],
+    }), /tools nested under exec could not be listed: Codex sent nothing after asking exec to list them/],
+    ['exec answered without its output', fakeCodex({
+      tools: [{ type: 'namespace', name: 'functions', tools: [fn('exec')] }], answer: 'no-output',
+    }), /could not be listed: Codex answered without the listing's output, in 1 more request\(s\), the last ending with: custom_tool_call exec commonly-tool-probe\)/],
+    ['exec printed no list', fakeCodex({
+      tools: [{ type: 'namespace', name: 'functions', tools: [fn('exec')] }],
+      output: [{ type: 'input_text', text: 'Script failed:\n  ReferenceError: tools is not defined' }],
+    }), /could not be listed: the listing printed "Script failed: ReferenceError: tools is not defined"/],
+    ['exec printed nothing', fakeCodex({
+      tools: [{ type: 'namespace', name: 'functions', tools: [fn('exec')] }], output: '',
+    }), /could not be listed: the listing printed nothing/],
   ])('%s is a failed check, not an empty list', async (_name, runTurn, why) => {
     const error = await readOfferedTools({ runTurn, version: '0.170.0', model: 'gpt-6-astra' }).catch((e) => e);
     expect(error.code).toBe(PUBLIC_CODEX_TOOLS_CODE);
     expect(error.unmeasuredTools).toEqual([]);
     expect(error.message).toMatch(why);
     expect(error.message).toContain('Codex 0.170.0');
+  });
+
+  test('a listing that failed carries the top-level tools, and quotes at most 300 characters', async () => {
+    const runTurn = fakeCodex({
+      tools: [{ type: 'namespace', name: 'functions', tools: [fn('exec'), fn('wait'), fn(STUB_TOOL_FLAT)] }],
+      output: 'x'.repeat(400),
+    });
+    const error = await readOfferedTools({ runTurn, version: '0.170.0', model: 'gpt-6-astra' }).catch((e) => e);
+    expect(error.offered).toEqual(['exec', 'wait']);
+    expect(error.message).toContain(`printed "${'x'.repeat(300)}"`);
+    expect(error.message).not.toContain('x'.repeat(301));
   });
 
   // A failed setup is a check that couldn't run, so it is retried as runtime.
@@ -414,6 +463,21 @@ describe('readSeatModelCatalog', () => {
   ])('a list with no listed model and no entry Codex picks for %s is no catalog', async (_label, model) => {
     await cache({ models: [hidden, { slug: 'gpt-5.5', visibility: 'hide' }] });
     await expect(readSeatModelCatalog(home, { version: '0.162.1', model })).resolves.toBeNull();
+  });
+
+  // Codex's merge replaces an entry of the same name as it goes, so the last
+  // of two is kept, where the first was; a list it runs on alone is left be.
+  test('of two entries with one name in a list that lists no model, the last is read, where the first was', async () => {
+    const first = { slug: 'gpt-5.5', visibility: 'hide', tool_mode: 'code_mode_only' };
+    const last = { slug: 'gpt-5.5', visibility: 'hide', tool_mode: 'code_mode' };
+    await cache({ models: [first, hidden, last] });
+    await expect(readSeatModelCatalog(home, { version: '0.162.1', model: 'gpt-5.5' })).resolves.toEqual([last, hidden]);
+  });
+
+  test('a list that lists a model keeps two entries with one name as they are', async () => {
+    const twice = [listed, { ...listed, experimental_supported_tools: [] }];
+    await cache({ models: twice });
+    await expect(readSeatModelCatalog(home, { version: '0.162.1' })).resolves.toEqual(twice);
   });
 
   test('a list that lists a model is read whatever the seat\'s model: it replaces Codex\'s own catalog', async () => {
@@ -621,6 +685,20 @@ describe('checkOfferedTools', () => {
       + 'gpt-6.1-sol a tool this seat has not been checked with: send_user_message_async.');
     expect(error.message).toContain('Give the agent a model whose tools were measured, run it on an API key, '
       + 'or update the Commonly CLI');
+  });
+
+  // F796: a microVM guest's dry turn boots a VM, so it takes a longer limit,
+  // and its refusal names the one way its Codex changes.
+  test('a timeout is handed to the read, and a guest\'s refusal says the CLI pins its Codex', async () => {
+    const read = jest.fn(async () => ['exec_command', 'web_fetch']);
+    const error = await checkOfferedTools({
+      version: '0.172.0 (microVM guest)', model: 'gpt-5.5', runTurn, read, sandboxMode: 'microvm', timeoutMs: 300000, guest: true,
+    }).catch((e) => e);
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 300000 }));
+    expect(error.code).toBe(PUBLIC_CODEX_TOOLS_CODE);
+    expect(error.message).toContain('Codex 0.172.0 (microVM guest) offers gpt-5.5 a tool this seat has not been checked with: web_fetch.');
+    expect(error.message).toContain('The microVM runs the Codex version this Commonly CLI pins: update the Commonly CLI');
+    expect(error.message).not.toContain('Install a Codex version');
   });
 
   test('a seat that stops ends its own wait, and the read goes on for another seat', async () => {

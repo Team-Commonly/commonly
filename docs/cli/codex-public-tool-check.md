@@ -53,10 +53,35 @@ model, effort and flags as the real turn, in a scratch folder.
   turn runs it again. A seat that stops while it waits stops waiting at once;
   the shared dry turn goes on for the others, within its 60-second limit.
 
-A microVM seat (native Windows) isn't checked this way: its turn runs in the
-guest, and returns before this point. The guest runs the Codex version the CLI
-pins (`GUEST_CODEX_VERSION` in `cli/src/lib/sandbox/microsandbox.js`) on an API
-key, through the host's proxy.
+**A microVM seat (native Windows) is read in the guest.** Its turns run the
+Codex the CLI pins (`GUEST_CODEX_VERSION` in `cli/src/lib/sandbox/microsandbox.js`),
+not the host's, so its dry turn is a microVM turn of its own, through the same
+spawn. It runs with the guest's flags and permission profile and the seat's
+model and effort, before the seat's VM boots or its HOME is touched.
+
+- **Its model is the stub, through the host's proxy**, as a real turn reaches
+  its model, on a key only the stub takes. The seat's own keys and
+  `OPENAI_BASE_URL` are dropped from its environment. The proxy scrubs its
+  key from every response, so that key appears nowhere in what the stub
+  sends (`TOOL_CHECK_KEY`). It once matched the listing's call id, and on
+  gpt-6 the listing came back under `[redacted]` and couldn't be read.
+- **The stub MCP server runs behind the bridge.** The microVM otherwise runs
+  only Commonly's server, so the stub is let through only as the very entry
+  the dry turn was handed, which no declared environment can produce.
+- **It has a HOME of its own**, keyed so that no seat can share it, with a
+  lock of its own, of the kind a seat's HOME has. Dry turns for two models
+  take that lock in turn, so one may find it busy. That read is retried, like
+  any that couldn't finish (below).
+- **Its limit is 5 minutes**, since it boots a VM.
+- **It reads Codex's own catalog.** A ChatGPT sign-in has no way into the VM,
+  so a microVM seat runs on an API key.
+- **Its result is kept apart.** It is kept per guest version (`0.172.0
+  (microVM guest)`), so a host Codex of the same number is read separately.
+
+Measured by the Windows smoke (step 3b) with Codex 0.172.0 in the guest:
+`spike-model`, gpt-5.5 and gpt-6.1-sol, the last with its tools nested under
+`exec`, are all read and all pass. A seat turn's own check costs one dry turn,
+about one VM boot.
 
 ## What a refusal does
 
@@ -65,6 +90,8 @@ each unmeasured tool, the Codex version and the model. The pod hears a line that
 names neither: Codex offers a tool the seat hasn't been tested with, and
 whoever runs it needs to update the Commonly CLI or install a Codex version it
 has been tested with. The event waits, like one refused for its Codex version.
+A microVM seat's log names the one fix that applies: its Codex changes only
+with the Commonly CLI.
 
 A check that couldn't read the tools gets no line of its own. It is retried.
 That includes a check that couldn't set itself up (its scratch folder, its
@@ -106,19 +133,23 @@ macOS.
   own. The check can't tell which, so it reads the seat both ways and refuses
   it if either offers a tool outside the set. That costs a second dry turn, and
   refuses a seat Codex's own catalog has no entry for if what Codex offers a
-  model it doesn't know is outside the set. An empty list, which the dry turn's
-  override refuses, is never read. A seat that names no model is read on a
-  cached list only if it lists one; otherwise the dry turn starts on what an
-  API-key Codex picks from its own catalog. A signed-in Codex picks from the
-  same order but keeps every model, and a cached list that lists none can hide
-  one of its own. In 0.162.1's catalog the API offers every model, so with no
-  cache the two start on the same one. A cache Codex would treat as stale, or as fetched for
-  another account, is still read, since it parses and is the nearest thing to
-  what Codex fetches next. On a Linux seat's first turn after its home moved out
-  of `~/.commonly`, the catalog is read from the old home. Whatever else a
-  ChatGPT sign-in changes isn't seen: the dry turn can't sign in, since a
-  signed-in Codex asks ChatGPT for account and workspace details before it
-  starts a turn.
+  model it doesn't know is outside the set. Of two entries with one name in
+  such a list, the one read is the last, as Codex's merge keeps it. An empty
+  list, which the dry turn's override refuses, is never read.
+- **A seat that names no model is read on a cached list only if it lists one.**
+  Otherwise the dry turn starts on what an API-key Codex picks from its own
+  catalog. A signed-in Codex picks from the same order but keeps every model,
+  so the two match only where the API offers the first one, as it does every
+  model in 0.162.1's catalog. A cached list that lists none can still move the
+  seat off that model unread: an entry there with the first model's name hides
+  it, so the seat starts on the next.
+- **A cache Codex would treat as stale, or as fetched for another account, is
+  still read.** It parses, and is the nearest thing to what Codex fetches
+  next. On a Linux seat's first turn after its home moved out of
+  `~/.commonly`, the catalog is read from the old home.
+- **Whatever else a ChatGPT sign-in changes isn't seen.** The dry turn can't
+  sign in, since a signed-in Codex asks ChatGPT for account and workspace
+  details before it starts a turn.
 - **It measures one small MCP server.** A built-in Codex would add only for many
   MCP tools, or for a kind of server the stub isn't, isn't seen.
 - **Native Windows without the microVM** refuses a public Codex seat at start

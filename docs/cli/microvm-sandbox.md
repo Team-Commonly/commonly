@@ -95,6 +95,13 @@ read through `/proc/<pid>/cmdline`. The turn folder's `mcp.json` carries no
 server and no secret for a Codex turn. Any other declared server, and any HTTP server,
 including the grant broker, is refused, as for Claude.
 
+**The start check of offered tools.** Before a public seat's turn, the guest's
+Codex is asked which tools it offers the seat's model, by a dry turn of its
+own through this same spawn, and a tool outside the measured set refuses the
+turn before the seat's VM boots. How the dry turn reaches its stub model and
+stub MCP server through the proxy and the bridge is in
+[codex-public-tool-check.md](codex-public-tool-check.md).
+
 **What Codex runs with inside the VM.** It runs under its own public permission
 profile, `read-only`, with the network off, just as on macOS and Linux. It is
 never given `danger-full-access` or `--dangerously-bypass-approvals-and-sandbox`.
@@ -304,6 +311,9 @@ instead of failing to resume it on every turn.
   another seat's VM neither blocks nor is stopped. Two concurrent turns of one
   seat: the second waits at the lock without touching the HOME, or refuses. An
   orphaned `msb.exe` is swept before the VM check, and a failed sweep refuses;
+  the start check of offered tools runs before the seat's VM or HOME, as a
+  microVM turn of its own with the stub as its model and none of the seat's
+  keys, and lets its stub MCP server through only by identity;
   a stale reply is removed; a stored thread with no guest rollout starts fresh;
   everything in the Codex home but `sessions/` and `tmp/arg0-linux/` is cleared,
   and a link there refuses the turn.
@@ -321,8 +331,12 @@ instead of failing to resume it on every turn.
   refuse writes. A second smoke, `cli/scripts/windows-microvm-codex-smoke.mjs`,
   runs one public Codex turn through the codex adapter's own spawn. The model
   is a stub on the runner, behind the CLI's real provider proxy, holding a fake
-  key. It first plants a junction at a seat HOME's `codex-home` and expects a
-  refusal with the target untouched. Then it checks that Codex answers, that the
+  key. It first runs the start check of offered tools for three models, each
+  stopped once its check is done. Each read must succeed as one msb run before
+  the seat's HOME exists, and the smoke's own model must pass; the tools each
+  model is offered are logged. It then plants a junction at a seat HOME's
+  `codex-home` and expects a refusal with the target untouched. Then it checks
+  that the turn's own check ran one dry turn, that Codex answers, that the
   stub's own request log shows the key in every request's Authorization header,
   and that neither msb's arguments nor the guest's turn files carry it. It then
   checks that the host reaches the public URLs (or stops as inconclusive), and

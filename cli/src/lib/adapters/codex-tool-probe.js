@@ -65,6 +65,13 @@ const PROBE_TIMEOUT_MS = 60000;
 const LIST_NESTED = 'text(JSON.stringify(Object.keys(tools)))';
 const LIST_CALL_ID = 'commonly-tool-probe';
 
+// The dry turn's API key, which only the stub takes. A microVM dry turn
+// reaches the stub through the host proxy, which scrubs its key from every
+// response, so the key must appear nowhere in what the stub sends. It once
+// equalled the listing's call id: Codex got `[redacted]` as the id, and the
+// listing's output never matched.
+export const TOOL_CHECK_KEY = 'commonly-tool-check-key';
+
 // The stub MCP server's one tool. Codex offers it under a name of its own
 // making (`mcp__commonly.commonly_tool_probe`, `mcp__commonly__commonly_tool_probe`),
 // so any offered name holding it is the stub's, not a built-in.
@@ -91,6 +98,26 @@ process.stdin.on('data', (data) => {
 `;
 
 const builtIn = (names) => names.filter((name) => !name.includes(PROBE_MCP_TOOL));
+
+// How far the `exec` listing got, for the log of a check that couldn't read it.
+// What it printed is the stub's own script running, so it holds no secret.
+const listingOutcome = (requests, listed) => {
+  if (requests.length < 2) return 'Codex sent nothing after asking exec to list them';
+  if (!listed) {
+    // What it sent instead, by kind and call id only, never content.
+    const last = (requests.at(-1)?.input || []).slice(-5)
+      .map((item) => [item?.type || 'message', item?.name, item?.call_id].filter(Boolean).join(' '));
+    return `Codex answered without the listing's output, in ${requests.length - 1} more request(s), `
+      + `the last ending with: ${last.join(', ') || 'nothing'}`;
+  }
+  const text = (Array.isArray(listed.output) ? listed.output : [listed.output])
+    .map((part) => (typeof part === 'string' ? part : part?.text))
+    .filter((part) => typeof part === 'string')
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `the listing printed ${text ? JSON.stringify(text.slice(0, 300)) : 'nothing'}`;
+};
 
 /** Every tool name a Responses request offers, with namespaces as `ns.name`. */
 export const offeredToolNames = (body) => {
@@ -276,11 +303,30 @@ export const readSeatModelCatalog = async (codexHome, { version = null, model = 
   }
   const models = cached?.models;
   if (!Array.isArray(models)) return null;
-  if (!catalogReplacesCodexOwn(models) && !codexCatalogEntry(model, models)) return null;
+  const replaces = catalogReplacesCodexOwn(models);
+  if (!replaces && !codexCatalogEntry(model, models)) return null;
   // Codex compares its version without a pre-release part (client_version_to_whole).
   const whole = typeof version === 'string' ? version.split(/[-+]/)[0] : null;
   if (whole && cached.client_version !== whole) return null;
-  return models;
+  return replaces ? models : lastOfEachName(models);
+};
+
+// Codex merges a list that lists no model into its own one entry at a time,
+// each replacing the entry of its name already there, so of two with one name
+// the last is kept, where the first was. The dry turn would pick the first.
+const lastOfEachName = (models) => {
+  const kept = [];
+  const at = new Map();
+  for (const entry of models) {
+    const slug = entry?.slug;
+    if (at.has(slug)) {
+      kept[at.get(slug)] = entry;
+    } else {
+      at.set(slug, kept.length);
+      kept.push(entry);
+    }
+  }
+  return kept;
 };
 
 const catalogHash = (models) => (models
@@ -314,7 +360,7 @@ export const readOfferedTools = async ({
       await Promise.all(['workspace', 'home', 'operator'].map((dir) => mkdir(join(root, dir))));
       await writeFile(
         join(root, 'operator', 'auth.json'),
-        JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'commonly-tool-probe' }),
+        JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: TOOL_CHECK_KEY }),
       );
       await writeFile(join(root, 'mcp.mjs'), PROBE_MCP_SERVER);
       if (modelCatalog) await writeFile(modelCatalog, JSON.stringify({ models: catalog }));
@@ -349,7 +395,12 @@ export const readOfferedTools = async ({
       .flatMap((body) => body?.input || [])
       .find((item) => item?.call_id === LIST_CALL_ID && /output/.test(String(item?.type)));
     const nested = listed ? nestedToolNames(listed.output) : null;
-    if (!nested) throw probeFailure(version, model, 'the tools nested under exec could not be listed');
+    if (!nested) {
+      throw Object.assign(
+        probeFailure(version, model, `the tools nested under exec could not be listed: ${listingOutcome(stub.requests, listed)}`),
+        { offered: builtIn(top) },
+      );
+    }
     return builtIn([...top, ...nested]);
   } finally {
     // A close that fails must not replace the turn's own outcome, nor skip the rm.
@@ -367,19 +418,23 @@ export const unmeasuredTools = (names, measured = MEASURED_PUBLIC_CODEX_TOOLS) =
 };
 
 export const publicCodexToolsError = ({
-  version, model, tools, catalog = false,
+  version, model, tools, catalog = false, guest = false,
 }) => {
   const error = new Error('public seat refused this turn: '
     + `${catalog ? 'with the model catalog its ChatGPT sign-in fetched, ' : ''}`
     + `Codex ${version} offers ${model ? `${model} ` : ''}`
     + `${tools.length === 1 ? 'a tool' : 'tools'} this seat has not been checked with: ${tools.join(', ')}. `
     + 'A public seat answers strangers, so it runs only with tools that were measured. '
-    + (catalog
-      // The tool may come from the catalog or from Codex itself.
-      ? 'Give the agent a model whose tools were measured, run it on an API key, or update the Commonly CLI, '
-        + 'then start it again.'
-      : 'Install a Codex version that a released Commonly CLI was checked with, or update the Commonly CLI, '
-        + 'then start the agent again.'));
+    + (guest
+      // The microVM runs the Codex this CLI pins, so only a CLI update changes it.
+      ? 'The microVM runs the Codex version this Commonly CLI pins: update the Commonly CLI, or give the agent '
+        + 'a model whose tools were measured, then start it again.'
+      : catalog
+        // The tool may come from the catalog or from Codex itself.
+        ? 'Give the agent a model whose tools were measured, run it on an API key, or update the Commonly CLI, '
+          + 'then start it again.'
+        : 'Install a Codex version that a released Commonly CLI was checked with, or update the Commonly CLI, '
+          + 'then start the agent again.'));
   error.code = PUBLIC_CODEX_TOOLS_CODE;
   error.unmeasuredTools = tools;
   return error;
@@ -414,7 +469,7 @@ const untilAborted = (promise, signal) => {
  */
 export const checkOfferedTools = async ({
   version, model, runTurn, path, read = readOfferedTools, measured = MEASURED_PUBLIC_CODEX_TOOLS,
-  catalog = null, sandboxMode = null, effort = null, signal,
+  catalog = null, sandboxMode = null, effort = null, signal, timeoutMs, guest = false,
 }) => {
   // A seat already stopped starts no dry turn.
   if (signal?.aborted) throw signal.reason || new Error('the tool check was cancelled');
@@ -422,13 +477,17 @@ export const checkOfferedTools = async ({
   let names = offered.get(key);
   if (!names) {
     names = read({
-      runTurn, version, model, path, catalog,
+      runTurn, version, model, path, catalog, timeoutMs,
     });
     offered.set(key, names);
     names.catch(() => { if (offered.get(key) === names) offered.delete(key); });
   }
   const tools = unmeasuredTools(await untilAborted(names, signal), measured);
-  if (tools.length > 0) throw publicCodexToolsError({ version, model, tools, catalog: Boolean(catalog) });
+  if (tools.length > 0) {
+    throw publicCodexToolsError({
+      version, model, tools, catalog: Boolean(catalog), guest,
+    });
+  }
 };
 
 /** For tests: forget every read. */
