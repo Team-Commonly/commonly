@@ -980,6 +980,36 @@ describe('performAttach', () => {
       const logs = await attachAs('stub');
       expect(logs.join('\n')).not.toMatch(/login or API key|open to people outside your team/);
     });
+
+    // F684, CodeRabbit on #4498: an adapter bound by this change prints its
+    // line too, worded by its real declaration (the three-adapter guard printed
+    // none for these).
+    const attachReal = async (name) => {
+      const real = (await import(`../src/lib/adapters/${name}.js`)).default;
+      const client = makeClient({ runtimeToken: 'cm_agent_acct' });
+      const logs = [];
+      await performAttach({
+        client, adapterName: name, agentName: `${name}-seat`, podId: 'pod-acct',
+        log: (line) => logs.push(line),
+        seatbelt: () => ({ available: true }),
+        bwrap: () => ({ available: true }),
+        adapterRegistry: {
+          getAdapter: () => ({ ...real, detect: async () => ({ path: `/bin/${name}`, version: '1' }) }),
+          listAdapterNames: () => [name],
+        },
+      });
+      return logs;
+    };
+
+    test('a goose attach says it runs on an API key', async () => {
+      expect(await attachReal('goose')).toContain('This Goose agent runs on an API key, so anyone in this pod can start a '
+        + 'turn on it; in public or listed pods it answers only you.');
+    });
+
+    test('an opencode attach with no provider block counts as a login, and says how to open it', async () => {
+      const logs = await attachReal('opencode');
+      expect(logs.join('\n')).toMatch(/^Commonly can't tell which login this OpenCode agent signs in with, so it counts as your own login and answers only you\. To run it on an API key, give it a provider block/m);
+    });
   });
 
   test('attach sends the handoff in the install request and consumes its result', async () => {

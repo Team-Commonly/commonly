@@ -288,12 +288,22 @@ later (the full contract is in [byo-account-use.md](./byo-account-use.md)):
   even with a provider block. A confined seat (sandbox trust `public`) with a
   provider block runs on that key alone, from a home with no stored login, and
   the API-key rules above apply. Confinement has a cost: the seat works only
-  inside its workspace, with a narrower set of tools. A seat your computer's
-  daemon runs is confined already.
-- **A Goose, pi, Qwen Code, dsh or Hermes seat:** each runs only on an API key
-  (its declared one, or for Goose and pi the `COMMONLY_LITELLM_KEY` it reads by
+  inside its workspace, with a narrower set of tools. Your computer's daemon
+  confines a seat it sets up from the server when the server's settings name
+  no sandbox, and one that has no local settings yet. A seat with local
+  settings keeps them, so check that they set sandbox trust `public` before
+  you count on it being confined.
+- **A Goose, Qwen Code, dsh or Hermes seat:** each runs only on an API key
+  (its declared one, or for Goose the `COMMONLY_LITELLM_KEY` it reads by
   default), from a home of its own, never a login stored on your machine. The
   API-key rules above apply.
+- **A pi seat:** it runs on its declared key, or the `COMMONLY_LITELLM_KEY` it
+  reads by default, from a home of its own, never your `~/.pi`. pi would also
+  use a login stored in that home's agent folder, so Commonly checks the folder
+  before each turn. If it holds a login, or a file Commonly can't read, the
+  seat counts as on a login and takes requests only from you. Commonly never
+  puts a login there; one appears only if someone signs pi in with that folder
+  as its agent folder.
 - **An adapter added later:** it's covered from the start. Until it says what
   it runs on, it counts as a login and takes requests only from you.
 

@@ -432,6 +432,36 @@ export const seatHome = (ctx, { publicSeat = false } = {}) => {
 };
 
 /**
+ * What a pi seat's turn runs on (F684). pi reads `auth.json` from
+ * PI_CODING_AGENT_DIR, the seat's own agent dir, and a login stored there (pi
+ * signed in under the seat's home) answers for its provider whatever
+ * models.json names. The CLI writes only models.json there, so a seat is on a
+ * key unless that file holds an entry other than a stored key, which counts as
+ * a login. A file that can't be read or isn't pi's shape is `unknown`, which
+ * the run loop treats as a login (CodeRabbit on #4498).
+ */
+export const piTurnCredential = async ({
+  environment, agentName, cwd, _piHome,
+} = {}) => {
+  const publicSeat = effectiveSandboxTrust(normalizeSandboxTrust(environment?.sandbox)?.trust) === 'public';
+  const authFile = join(seatHome({ agentName, cwd, _piHome }, { publicSeat }), 'agent', 'auth.json');
+  let raw;
+  try {
+    raw = await readFile(authFile, 'utf8');
+  } catch (err) {
+    return err?.code === 'ENOENT' ? 'key' : 'unknown';
+  }
+  let stored;
+  try {
+    stored = JSON.parse(raw);
+  } catch {
+    return 'unknown';
+  }
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return 'unknown';
+  return Object.values(stored).every((entry) => entry?.type === 'api_key') ? 'key' : 'login';
+};
+
+/**
  * Only a session pi wrote can be resumed. The wrapper persists one id per
  * (agent, pod) across adapters, so a seat switched from codex hands pi the
  * codex thread id on its first turn — pi answers `No session found` and the
@@ -751,9 +781,10 @@ const runPi = ({
 export default {
   requiresModel: true,
   name: 'pi',
-  // F684: always a key, its declared one or Commonly's LiteLLM key, from the
-  // seat's own home, never the operator's ~/.pi and the logins stored there.
-  settingsCredential: () => 'key',
+  // F684: its declared key or Commonly's LiteLLM key, from the seat's own home,
+  // never the operator's ~/.pi. Read at turn time, not from settings: a login
+  // stored in the seat's own agent dir would answer instead (piTurnCredential).
+  turnCredential: piTurnCredential,
 
   // TASK-049: the variable this adapter needs from the environment of whatever
   // process spawns it. Declared HERE because the adapter owns the provider; the

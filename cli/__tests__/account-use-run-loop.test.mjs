@@ -1252,7 +1252,98 @@ describe('every wrapped CLI adapter (F684)', () => {
     expect(out.spawn).not.toHaveBeenCalled();
   });
 
-  test('every registered adapter but the stub is bound, and each but Claude Code and Codex says what it runs on from its settings', async () => {
+  // CodeRabbit on #4498: the real declarations, through the guard, so a key
+  // declaration that turned into 'login' fails here, not only in a type check.
+  test.each(['qwen', 'dsh'])('a %s seat runs a teammate\'s turn on its real key declaration', async (name) => {
+    const { getAdapter } = await import('../src/lib/adapters/index.js');
+    const { settingsCredential } = getAdapter(name);
+    const team = await run({ events: [mention({ pod: TEAM })], adapterName: name, settingsCredential });
+    expect(team.spawn).toHaveBeenCalledTimes(1);
+    const open = await run({ events: [mention({ pod: LISTED })], adapterName: name, settingsCredential });
+    expect(open.spawn).not.toHaveBeenCalled();
+  });
+
+  describe('a pi seat, read at turn time from its own agent dir', () => {
+    let piHome;
+    beforeEach(() => {
+      piHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-home-'));
+    });
+    afterEach(() => fs.rmSync(piHome, { recursive: true, force: true }));
+    const piWith = async (stored) => {
+      const { getAdapter } = await import('../src/lib/adapters/index.js');
+      const pi = getAdapter('pi');
+      // The private seat's home: the default environment above is public, so
+      // this one is private, the case a stored login would reach.
+      if (stored !== undefined) {
+        fs.mkdirSync(path.join(piHome, 'agent'), { recursive: true });
+        fs.writeFileSync(path.join(piHome, 'agent', 'auth.json'), typeof stored === 'string' ? stored : JSON.stringify(stored));
+      }
+      return jest.fn((args) => pi.turnCredential({ ...args, _piHome: piHome }));
+    };
+    // A private pi seat runs unconfined, so it answers only in pods the server
+    // lists as private and invite-only: this one is.
+    const privateSeat = { model: 'm' };
+    const privateTeamPod = {
+      ownerUserId: OWNER,
+      installations: [{
+        podId: POD, podType: 'chat', publicRead: false, communityListed: false, joinPolicy: 'invite-only',
+      }],
+    };
+    const runPi = (opts) => run({
+      adapterName: 'pi', environment: privateSeat, installations: privateTeamPod, ...opts,
+    });
+
+    test('with no stored login, a teammate\'s turn runs', async () => {
+      const turnCredential = await piWith(undefined);
+      const out = await runPi({ events: [mention({ pod: TEAM })], turnCredential });
+      expect(turnCredential).toHaveBeenCalledWith(expect.objectContaining({ agentName: 'seat' }));
+      expect(out.spawn).toHaveBeenCalledTimes(1);
+    });
+
+    test('a stored key is still a key', async () => {
+      const turnCredential = await piWith({ anthropic: { type: 'api_key', key: 'k' } });
+      const out = await runPi({ events: [mention({ pod: TEAM })], turnCredential });
+      expect(out.spawn).toHaveBeenCalledTimes(1);
+    });
+
+    test.each([
+      ['a stored login', { anthropic: { type: 'oauth', access: 'a', refresh: 'r', expires: 1 } }],
+      ['a login beside a key', { openai: { type: 'api_key', key: 'k' }, anthropic: { type: 'oauth', access: 'a', refresh: 'r', expires: 1 } }],
+      ['a file that is not JSON', 'not json'],
+      ['a file of the wrong shape', '[]'],
+    ])('%s refuses a teammate, and its owner is still answered', async (_label, stored) => {
+      const turnCredential = await piWith(stored);
+      const team = await runPi({ events: [mention({ pod: TEAM })], turnCredential });
+      expect(team.spawn).not.toHaveBeenCalled();
+      expect(team.acks[0].result).toEqual(REFUSED_ACK);
+      const owner = await runPi({ events: [mention({ from: OWNER, pod: TEAM })], turnCredential });
+      expect(owner.spawn).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test('a public pi seat reads its own public home, not the private one', async () => {
+    const { getAdapter } = await import('../src/lib/adapters/index.js');
+    const pi = getAdapter('pi');
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-home-'));
+    try {
+      const login = JSON.stringify({ anthropic: { type: 'oauth', access: 'a', refresh: 'r', expires: 1 } });
+      const turnCredential = (args) => pi.turnCredential({ ...args, _piHome: base });
+      fs.mkdirSync(path.join(base, 'agent'), { recursive: true });
+      fs.writeFileSync(path.join(base, 'agent', 'auth.json'), login);
+      const privateOnly = await run({ events: [mention({ pod: TEAM })], adapterName: 'pi', turnCredential });
+      expect(privateOnly.spawn).toHaveBeenCalledTimes(1);
+      fs.mkdirSync(path.join(`${base}-public`, 'agent'), { recursive: true });
+      fs.writeFileSync(path.join(`${base}-public`, 'agent', 'auth.json'), login);
+      const own = await run({ events: [mention({ pod: TEAM })], adapterName: 'pi', turnCredential });
+      expect(own.spawn).not.toHaveBeenCalled();
+      expect(own.acks[0].result).toEqual(REFUSED_ACK);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+      fs.rmSync(`${base}-public`, { recursive: true, force: true });
+    }
+  });
+
+  test('every registered adapter but the stub is bound, and each but Claude Code, Codex and pi says what it runs on from its settings', async () => {
     const { getAdapter, listAdapterNames } = await import('../src/lib/adapters/index.js');
     const { accountBound } = await import('../src/lib/account-use-guard.js');
     const adapters = listAdapterNames().map(getAdapter);
@@ -1260,7 +1351,7 @@ describe('every wrapped CLI adapter (F684)', () => {
     for (const adapter of adapters) {
       expect([adapter.name, accountBound(adapter.name)]).toEqual([adapter.name, adapter.name !== 'stub']);
       if (adapter.name === 'stub') continue;
-      const turnTime = ['claude', 'codex'].includes(adapter.name);
+      const turnTime = ['claude', 'codex', 'pi'].includes(adapter.name);
       expect([adapter.name, typeof adapter.settingsCredential]).toEqual([adapter.name, turnTime ? 'undefined' : 'function']);
       expect([adapter.name, typeof adapter.turnCredential === 'function' || !turnTime]).toEqual([adapter.name, true]);
     }
