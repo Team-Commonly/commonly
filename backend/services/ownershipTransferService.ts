@@ -411,7 +411,9 @@ const podsWithout = async (podRows: AgentRow[], userId: unknown): Promise<string
  */
 const ownerAwayFrom = async (podRows: AgentRow[], ownerId: unknown): Promise<boolean> => {
   const podCount = new Set(podRows.map((row) => String(row.podId))).size;
-  return await personGone(ownerId) || (await podsWithout(podRows, ownerId)).length === podCount;
+  // An agent in no pod has no pod for its owner to have left.
+  return await personGone(ownerId)
+    || (podCount > 0 && (await podsWithout(podRows, ownerId)).length === podCount);
 };
 
 type PodSnapshot = { _id: unknown; type?: string; members?: unknown[] };
@@ -1625,7 +1627,9 @@ export const transferOptions = async (input: {
     if (otherInstallers(ctx.bot, ctx.podRows, String(ownerId)).length) blocked = 'another_installer';
     else if (!ctx.podRows.length) blocked = 'agent_in_no_pod';
     const pods = await agentPods(ctx.podRows);
-    // An admin's list skips this, as an admin's start does.
+    // The owner must see every pod. An admin is let through, as for an
+    // admin's start: an admin can view every pod, so the check would always
+    // pass for them.
     if (!asAdmin && !(await ownerSeesEveryPod(input.actorId, pods))) {
       // No candidates at all: who could receive it depends on a pod the owner
       // can't see. Another installer stays the reason shown: it's the one the

@@ -2260,6 +2260,38 @@ describe('handing an agent or a pod to another person (F659)', () => {
         expect(res.body.candidates).toBeUndefined();
       });
 
+      test('an admin is refused for an agent in no pod whose owner is still here, and starts nothing for it', async () => {
+        // An agent left only in DMs is in no pod, so "left every pod" can't
+        // count as the owner being away: there was no pod to leave.
+        const { ana, ben, seat, podA, podB } = await scene();
+        const admin = await person('admin', { role: 'admin' });
+        await AgentInstallation.deleteMany({ podId: { $in: [podA._id, podB._id] } });
+        const res = await optionsAs(admin);
+        expect(res.status).toBe(403);
+        expect(res.body.error).toBe('not_owner');
+        expect(res.body).not.toHaveProperty('asAdmin');
+        const start = await post(admin, '', { kind: 'agent', agentName: seat.name, instanceId: seat.instanceId, toUserId: String(ben._id) });
+        expect(start.status).toBe(403);
+        expect(start.body.error).toBe('not_owner');
+        // The owner keeps their own answer: the agent isn't in a pod.
+        const own = await optionsAs(ana);
+        expect(own.status).toBe(200);
+        expect(own.body.blocked).toBe('agent_in_no_pod');
+      });
+
+      test('an admin is refused for an agent with no owner on record', async () => {
+        // No owner on the bot, and two people installed it in its pods: no
+        // single owner, so nobody's absence lets an admin reassign it.
+        const { ana, ben, seat, podA, podB } = await scene();
+        const admin = await person('admin', { role: 'admin' });
+        await User.updateOne({ _id: seat.bot._id }, { $unset: { 'botMetadata.ownerUserId': '' } });
+        await AgentInstallation.updateOne({ podId: podB._id }, { $set: { installedBy: ben._id } });
+        await Pod.updateMany({ _id: { $in: [podA._id, podB._id] } }, { $pull: { members: { $in: [ana._id, ben._id] } } });
+        const res = await optionsAs(admin);
+        expect(res.status).toBe(403);
+        expect(res.body.error).toBe('not_owner');
+      });
+
       test('an admin gets the people in every pod, marked asAdmin, once the owner left every pod', async () => {
         const { ana, ben, cy, podA, podB } = await scene();
         const admin = await person('admin', { role: 'admin' });
