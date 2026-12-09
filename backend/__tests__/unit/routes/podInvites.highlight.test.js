@@ -188,6 +188,35 @@ describe('an invite that names what the inviter\'s agent did (F781)', () => {
     [usedUp, elsewhere].forEach((token) => expect(row(token)).toMatchObject({ highlight: null, highlighted: true }));
   });
 
+  test.each([
+    ['an unknown placement', '?source=bogus'],
+    ['a repeated placement', '?source=first-agent-post&source=first-agent-post'],
+  ])('%s names none, so links for every placement count toward the five', async (_label, query) => {
+    const done = await task(pod, { assignee: 'helper' });
+    const at = (token, minute, extra = {}) => PodInvite.collection.updateOne(
+      { token }, { $set: { createdAt: new Date(Date.UTC(2026, 11, 1, 0, minute)), ...extra } },
+    );
+    const here = [];
+    for (let i = 0; i < 5; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const { token } = (await mint({ kind: 'task-done', refId: done.taskId })).body;
+      // eslint-disable-next-line no-await-in-loop
+      await at(token, i);
+      here.push(token);
+    }
+    // The newest link is for another placement. Named, the placement would
+    // leave it out; unnamed, it takes the fifth slot from the oldest link here.
+    const elsewhere = (await mint({ kind: 'task-done', refId: done.taskId })).body.token;
+    await at(elsewhere, 11, { source: 'solo-pod' });
+
+    const list = await request(app).get(`/api/pods/${pod.id}/invites${query}`).set('x-user', ana.id)
+      .set('authorization', ownKey()).expect(200);
+    const row = (token) => list.body.find((entry) => entry.token === token);
+    expect(row(elsewhere).highlight).toEqual({ kind: 'task-done', refId: done.taskId });
+    expect(row(here[0])).toMatchObject({ highlight: null, highlighted: true });
+    here.slice(1).forEach((token) => expect(row(token).highlight).toEqual({ kind: 'task-done', refId: done.taskId }));
+  });
+
   test('links made in the same instant are taken newest first, so the fifth is never arbitrary', async () => {
     const done = await task(pod, { assignee: 'helper' });
     const same = new Date(Date.UTC(2026, 11, 1));
@@ -201,7 +230,8 @@ describe('an invite that names what the inviter\'s agent did (F781)', () => {
     }
     const list = await request(app).get(`/api/pods/${pod.id}/invites`).set('x-user', ana.id)
       .set('authorization', ownKey()).expect(200);
-    // Made in order, so the later id is the newer link.
+    // Made in order by one process, so here the later id is the newer link.
+    // Across servers the tie-break is only fixed, not by time.
     expect(list.body.map((entry) => entry.token)).toEqual([...tokens].reverse());
     const row = (token) => list.body.find((entry) => entry.token === token);
     tokens.slice(2).forEach((token) => expect(row(token).highlight).toEqual({ kind: 'task-done', refId: done.taskId }));
