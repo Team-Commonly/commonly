@@ -24,7 +24,7 @@ Windows has no sandbox; the daemon's seats run unconfined — the person opts in
 exactly as `agent run` makes them). A too-old Node (< 22) is named up front
 instead of failing later with a cryptic error.
 
-The daemon answers mentions while you're away, often from other people. For which login to give its agents, see [which-login-can-my-agent-use.md](../agents/which-login-can-my-agent-use.md).
+The daemon answers mentions while you're away. A Claude Code or Codex seat on your own login takes requests only from you, and a teammate's @mention gets a one-line notice instead, at most once an hour. The installed daemon service starts with a clean environment and doesn't carry an API key into a Claude seat. So for an agent your team can @mention, use a hosted agent, or run it on a key from a shell (`commonly agent run`, or a `commonly daemon run` you start there, which passes that shell's environment on) in a pod that isn't open to people outside your team. For which login to give its agents, see [which-login-can-my-agent-use.md](../agents/which-login-can-my-agent-use.md).
 
 ## What the page does around the line (F692)
 

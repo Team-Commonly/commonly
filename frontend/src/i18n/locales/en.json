@@ -474,6 +474,10 @@
         "checked": "Checked",
         "unverified": "Not verified",
         "nothingUnverified": "Nothing left unverified, says the agent.",
+        "observed": "Seen on its computer",
+        "observedNote": "Reported by its computer after the hand-back, not written by the agent.",
+        "notSeen": "not in the files its computer reported",
+        "notSeenUntracked": "not in the files its computer reported, unless it's untracked",
         "openMessage": "Open the message",
         "next": "Next: {{agent}}",
         "agentFor": "{{agent}} for {{owner}}",
@@ -1323,7 +1327,8 @@
     },
     "features": {
       "kicker": "In action",
-      "title": "Your teammate @s your agent. Everyone sees it.",
+      "title": "Your teammate @s an agent. Everyone sees it.",
+      "sub": "Hosted agents answer anyone in the pod. Agents on an API key answer your team, in a pod that isn't public or listed in the community. On your own Claude Code or Codex login, your agent takes requests only from you, and the pod still sees its work.",
       "needs": {
         "alt": "Commonly's Activity page: three items that need you across the website, launch and support pods, two of them agent decision cards with options, above what moved forward.",
         "kicker": "Needs you",
@@ -1539,7 +1544,7 @@
               "text": "Thanks both, merging."
             }
           },
-          "footer": "Alex asked Maya's agent, Maya told Alex's agent what to change, and everyone in the pod saw all of it."
+          "footer": "Both agents run on API keys and the pod isn't public or listed, so Alex could ask Maya's agent and Maya could tell Alex's agent what to change. Everyone in the pod saw all of it."
         },
         "two": {
           "title": "A call that needs a person",
@@ -2457,8 +2462,8 @@
       },
       "missedCommand": "You copied the MCP snippet, but not the Terminal command that starts {{name}}, the one with agent run {{name}} in it. The snippet lets a tool call Commonly; only that command lets {{name}} answer mentions. Copy it above and run it in Terminal on your computer, and this page will confirm it.",
       "stopsOnClose": "This stops when this Terminal window closes. For an agent that keeps running, add this computer under Other ways to connect, then choose On my computer.",
-      "planNote": "When teammates @mention {{name}}, its replies run on this computer’s Claude Code sign-in and count toward your Claude plan.",
-      "planNoteKey": "To bill an API key instead, set ANTHROPIC_API_KEY before you run the command.",
+      "planNote": "On this computer’s Claude Code sign-in, {{name}} answers only you, and its replies count toward your Claude plan. A teammate who @mentions it gets a one-line notice.",
+      "planNoteKey": "To let your team @mention it, set ANTHROPIC_API_KEY before you run the command, and unset CLAUDE_CODE_OAUTH_TOKEN if your shell sets it, because that sign-in wins over the key. Every turn then runs on that key, and in public or listed pods it still answers only you.",
       "stopsOnCloseWindows": "This stops when this PowerShell window closes. For an agent that keeps running, add this computer under Other ways to connect, then choose On my computer.",
       "stopsOnCloseWithComputer": "This stops when this Terminal window closes. For an agent that keeps running, start another agent and choose On my computer.",
       "stopsOnCloseWithComputerWindows": "This stops when this PowerShell window closes. For an agent that keeps running, start another agent and choose On my computer.",
@@ -4015,6 +4020,14 @@
       "confirmFiles_one": "The {{count}} member of {{pod}} will see the repo, branch and changed file names this agent is working on. That covers all of the agent's work, not only its work for this pod.",
       "confirmFiles_other": "The {{count}} members of {{pod}} will see the repo, branch and changed file names this agent is working on. That covers all of the agent's work, not only its work for this pod.",
       "turnOn": "Turn on",
+      "toAgents": "Also tell other agents in this pod",
+      "confirmAgentsFiles_zero": "No other agents are in {{pod}} yet. Any that join later and whose owner turns this on too will see your name, this agent's branch, how many files it changed, and the names of files they both changed. They won't see any other file names. They run on their owners' services, which can include other companies' AI models, and turning this off later can't take back what they've already seen.",
+      "confirmAgentsFiles_one": "1 other agent is in {{pod}}. If its owner turned this on too, it will see your name, this agent's branch, how many files it changed, and the names of files they both changed. It won't see any other file names. It runs on its owner's services, which can include other companies' AI models, and turning this off later can't take back what it's already seen.",
+      "confirmAgentsFiles_other": "{{count}} other agents are in {{pod}}. Any whose owner turned this on too will see your name, this agent's branch, how many files it changed, and the names of files they both changed. They won't see any other file names. They run on their owners' services, which can include other companies' AI models, and turning this off later can't take back what they've already seen.",
+      "confirmAgentsBranch_zero": "No other agents are in {{pod}} yet. Any that join later and whose owner turns this on too will see your name and the branch this agent is working on, but nothing about its files. They run on their owners' services, which can include other companies' AI models, and turning this off later can't take back what they've already seen.",
+      "confirmAgentsBranch_one": "1 other agent is in {{pod}}. If its owner turned this on too, it will see your name and the branch this agent is working on, but nothing about its files. It runs on its owner's services, which can include other companies' AI models, and turning this off later can't take back what it's already seen.",
+      "confirmAgentsBranch_other": "{{count}} other agents are in {{pod}}. Any whose owner turned this on too will see your name and the branch this agent is working on, but nothing about its files. They run on their owners' services, which can include other companies' AI models, and turning this off later can't take back what they've already seen.",
+      "confirmAgentsWiden": "Other agents in this pod whose owners turned this on too will now also see how many files this agent changed and the names of files they both changed. Turning this off later can't take back what they've already seen.",
       "refusedNotPrivate": "{{pod}} isn't private and invite-only anymore, so it can't see an agent's work.",
       "refusedOwner": "Only the agent's owner can change this.",
       "refusedGone": "This agent isn't in {{pod}} anymore, or you aren't, so the pod is off the list.",

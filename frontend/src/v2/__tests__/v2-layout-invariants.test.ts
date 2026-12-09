@@ -193,6 +193,10 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     expect(ruleBody(readV2Css(), '.v2-hand-over__select')).toContain('min-width: 0');
   });
 
+  test('a decision card\'s observed work, with its long paths, shrinks inside the card (F765)', () => {
+    expect(ruleBody(readV2Css(), '.v2-decision-card__handback-observed')).toContain('min-width: 0');
+  });
+
   test('a fold never grows past its panel, so an ellipsized row truncates (F372)', () => {
     expect(ruleBody(readV2Css(), '.v2-fold > .v2-fold__inner')).toContain('min-width: 0');
   });
@@ -7257,6 +7261,14 @@ describe('the work-sharing list stacks its choices on a phone', () => {
     const choices = selectorRuleBody(phone, '.v2-agent-settings-page .v2-agent-work-sharing__pod .ac');
     expect(choices).toContain('grid-column: 1 / -1;');
     expect(choices).toContain('justify-content: flex-start;');
+  });
+  // F767: the "also tell other agents" switch sits on its own row under the
+  // pod's choices at every width. Without the span it lands in the row's next
+  // free cell, beside the name, and squeezes it.
+  it('puts the agents switch on a full-width row of its own', () => {
+    const body = ruleBody(surface, '.v2-agent-settings-page .v2-agent-work-sharing__agents');
+    expect(body).not.toBe('');
+    expect(body).toContain('grid-column: 1 / -1;');
   });
 });
 

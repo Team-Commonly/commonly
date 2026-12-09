@@ -387,7 +387,13 @@
 .v2-agent-settings-page .v2-agent-work-sharing__pod .lb a:hover { text-decoration: underline; }
 .v2-agent-settings-page .v2-agent-work-sharing .seg > label:has(input:disabled) { opacity: .55; cursor: default; }
 .v2-agent-settings-page .v2-agent-work-sharing__note { grid-column: 1 / -1; margin-top: -8px; font-size: 12px; line-height: 1.4; color: var(--mu); }
+/* ADR-038 §9 (F767): the agents' switch sits on its own line under the mode choices, aligned with them. */
+.v2-agent-settings-page .v2-agent-work-sharing__agents { grid-column: 1 / -1; justify-self: end; position: relative; display: inline-flex; align-items: center; gap: 8px; margin-top: -6px; font-size: 12.5px; line-height: 1.4; color: var(--ink2); cursor: pointer; }
+.v2-agent-settings-page .v2-agent-work-sharing__agents input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.v2-agent-settings-page .v2-agent-work-sharing__agents input:focus-visible + .tg { box-shadow: var(--v2-focus-ring); }
+.v2-agent-settings-page .v2-agent-work-sharing__agents:has(input:disabled) { opacity: .55; cursor: default; }
 @media (max-width: 600px) {
   .v2-agent-settings-page .v2-agent-work-sharing__pod { grid-template-columns: minmax(0, 1fr) auto; padding: 8px 4px 8px 12px; }
   .v2-agent-settings-page .v2-agent-work-sharing__pod .ac { grid-column: 1 / -1; justify-content: flex-start; }
+  .v2-agent-settings-page .v2-agent-work-sharing__agents { justify-self: start; min-height: 44px; margin-top: 0; }
 }

@@ -260,7 +260,11 @@ export interface IAgentInstallationRegistry extends Document {
   // Never map this to the client-editable `scopes` array.
   githubIssueWrite: boolean;
   /** ADR-038: whether this pod's members see where the agent is working; see agentWorkState. */
-  workSharing?: { mode: 'off' | 'branch' | 'files'; setBy?: Types.ObjectId; setAt?: Date; grantId?: Types.ObjectId };
+  workSharing?: {
+    mode: 'off' | 'branch' | 'files'; setBy?: Types.ObjectId; setAt?: Date; grantId?: Types.ObjectId;
+    /** ADR-038 §9: also tell the pod's other agents, in their turns; only under branch or files. */
+    toAgents?: boolean;
+  };
   /** ADR-038: moves on every consent write, in the write itself; see workSharing. */
   workSharingRevision?: number;
   /** ADR-038: moves on every uninstall and every return from uninstalled; see workSharing. */
@@ -352,6 +356,10 @@ const AgentInstallationSchema = new Schema<IAgentInstallationRegistry>(
         // New on every change of mode: a work record shows only under the
         // grant it was written under (agentWorkState.attachWorkRecords).
         grantId: { type: Schema.Types.ObjectId },
+        // ADR-038 §9 (F767): the pod's other agents hear this agent's branch
+        // and the paths they changed too, in their own turns. Its own consent:
+        // a change of it is a new grant, as a change of mode is.
+        toAgents: { type: Boolean },
       }, { _id: false }),
       default: undefined,
     },

@@ -587,10 +587,24 @@ class AgentWebSocketService {
       // its wire shape identical to list(): every driver reads its nonce from
       // payload.deliveryId, never from a transport-only top-level field.
       const { deliveryId, ...wireEvent } = event;
-      target.socket.emit('event', {
-        ...wireEvent,
-        payload: { ...wireEvent.payload, deliveryId },
+      // To the agent's socket at the moment of sending, read from the map
+      // again: building the frame below awaits, and a reconnect in between
+      // replaces the socket. The event is already claimed, so the new
+      // socket's replay can't recover a push sent to the old one. With none
+      // connected, nothing is sent; the claimed event is the stuck sweep's.
+      const emit = (sent: typeof wireEvent) => this.connectedAgents.get(agentKey)?.socket.emit('event', {
+        ...sent,
+        payload: { ...sent.payload, deliveryId },
       });
+      // ADR-038 §9: a marked event goes out with its peer-work frame, built
+      // now and never stored. An unmarked one is sent at once, as before.
+      if ((wireEvent.payload as { workCue?: unknown } | undefined)?.workCue) {
+        void Promise.resolve(AgentEventService.withWorkCues([wireEvent]))
+          .then(([sent]: Array<typeof wireEvent>) => emit(sent))
+          .catch(() => emit(wireEvent));
+      } else {
+        emit(wireEvent);
+      }
     } else {
       // A queued event has no delivery nonce until list() atomically claims
       // it. Do not broadcast the raw pending record: a socket that processes

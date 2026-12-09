@@ -40,6 +40,21 @@ export interface V2HandBackAttempt {
   steps: V2HandBackStep[];
 }
 
+/**
+ * F765 (ADR-038 §8): the work its computer reported just after the agent
+ * handed back. Under `branch` its owner shares no paths.
+ */
+export interface V2HandBackObserved {
+  mode: 'branch' | 'files';
+  branch?: string;
+  headSha?: string;
+  paths?: string[];
+  pathsTruncated?: boolean;
+  untrackedCount?: number;
+  /** Its computer said the list holds every committed change; only then is a claim checked against it. */
+  committedRead?: boolean;
+}
+
 /** ADR-037: the hand-back record a card decides, as the shell shows it. */
 export interface V2HandBackView {
   status: string;
@@ -57,6 +72,8 @@ export interface V2HandBackView {
   isRedo?: boolean;
   /** F687: every attempt in this card's chain, oldest first. */
   history?: V2HandBackAttempt[];
+  /** F765: present only when its owner shared work with this pod when it handed back. */
+  observed?: V2HandBackObserved;
 }
 
 export interface V2DecisionCardData {
@@ -175,9 +192,98 @@ const ChangedMessage: React.FC<{ id: string; note?: string; links: V2HandBackMes
   );
 };
 
+// F765: a claimed file as its computer would list it: forward slashes, no
+// leading `./`, relative to the repo, and (unless `literal`) no trailing `:12`,
+// `:12-20` or `#L12-L20`.
+const claimedPath = (ref: string, literal = false): string => {
+  const slashed = String(ref || '').trim().replace(/\\/g, '/');
+  const path = (literal ? slashed : slashed
+    .replace(/#L\d+(?:-L?\d+)?$/i, '')
+    .replace(/:\d+(?:[-:]\d+)?$/, ''))
+    .replace(/^(?:\.\/)+/, '');
+  // One pass from the end, not /\/+$/, which backtracks on a long run of slashes.
+  let end = path.length;
+  while (end > 0 && path[end - 1] === '/') end -= 1;
+  return path.slice(0, end);
+};
+
+const ABSOLUTE = /^(?:\/|~\/|[A-Za-z]:\/)/;
+// ADR-038 §3 "Never sent": no report lists a path under one of these names,
+// so a claim under one can't be checked and is never marked.
+const NEVER_LISTED = /^(?:\.env(?:\..*)?|\.npmrc|\.yarnrc.*|\.commonly|\.codex)$/i;
+
+/**
+ * F765: whether its computer reported this claimed file. A claim may be the
+ * path, a folder holding one, the path written as a diff writes it (`a/…`,
+ * `b/…`), or an absolute path ending in it. A relative path that only ends
+ * the same way (`lib/a.ts` for `a.ts`) is another file. A claim under a name
+ * no report lists counts as reported: there is nothing to check it against.
+ * A name that really ends in `:12` or `#L12` matches as written, as well as
+ * read as a line reference.
+ */
+export const reportedClaim = (paths: string[], ref: string): boolean => {
+  const claim = claimedPath(ref);
+  if (!claim) return true;
+  // Also with only a `#L` reference dropped: `notes/build:12#L3` is line 3 of
+  // a file named `notes/build:12`.
+  const withoutLine = claimedPath(String(ref || '').trim().replace(/#L\d+(?:-L?\d+)?$/i, ''), true);
+  const claims = [...new Set([claimedPath(ref, true), withoutLine, claim])].filter(Boolean);
+  if (claims.some((one) => one.split('/').some((segment) => NEVER_LISTED.test(segment)))) return true;
+  return claims.some((one) => {
+    const forms = /^[ab]\//.test(one) ? [one, one.slice(2)] : [one];
+    return paths.some((path) => forms.some((form) => form === path || path.startsWith(`${form}/`))
+      || (ABSOLUTE.test(one) && one.endsWith(`/${path}`)));
+  });
+};
+
+const ObservedWork: React.FC<{ observed: V2HandBackObserved }> = ({ observed }) => {
+  const { t } = useTranslation();
+  const { paths } = observed;
+  let files: string | null = null;
+  if (observed.mode === 'files' && paths) {
+    if (paths.length === 0) {
+      files = t(observed.pathsTruncated ? 'inspector.workspace.work.filesUnlisted' : 'inspector.workspace.work.noFiles');
+    } else {
+      files = observed.pathsTruncated
+        ? t('inspector.workspace.work.filesAtLeast', { count: paths.length })
+        : t('inspector.workspace.work.files', { count: paths.length });
+    }
+  }
+  const line = [observed.branch, observed.headSha?.slice(0, 7), files].filter(Boolean).join(' · ');
+  return (
+    <>
+      <p className="v2-decision-card__handback-label">{t('activity.decision.handBack.observed')}</p>
+      {observed.mode === 'files' && paths && paths.length > 0 ? (
+        <details className="v2-decision-card__handback-observed">
+          <summary>{line}</summary>
+          <ul>{paths.map((path) => <li key={path}>{path}</li>)}</ul>
+        </details>
+      ) : line && <p className="v2-decision-card__handback-observed">{line}</p>}
+      {observed.mode === 'branch' && (
+        <p className="v2-decision-card__handback-provenance">{t('inspector.workspace.work.branchOnly')}</p>
+      )}
+      {(observed.untrackedCount || 0) > 0 && (
+        <p className="v2-decision-card__handback-provenance">
+          {t('inspector.workspace.work.untracked', { count: observed.untrackedCount })}
+        </p>
+      )}
+      <p className="v2-decision-card__handback-provenance">{t('activity.decision.handBack.observedNote')}</p>
+    </>
+  );
+};
+
 const HandBackFields: React.FC<{ handBack: V2HandBackView; links?: V2HandBackMessageLinks }> = ({ handBack, links = {} }) => {
   const { t } = useTranslation();
-  const { asked } = handBack;
+  const { asked, observed } = handBack;
+  // F765: a claimed file is checked only against a full list of paths: under
+  // `files`, not cut short, and with the committed changes read (a computer
+  // that couldn't read them, or an older one that doesn't say, never marks).
+  // A commit, PR, message or link claim is never flagged.
+  const comparable = observed?.mode === 'files' && !observed.pathsTruncated && observed.committedRead === true
+    && Array.isArray(observed.paths) ? observed.paths : null;
+  const notReported = (item: { kind: string; ref: string }): boolean => (
+    Boolean(comparable) && item.kind === 'file' && !isWebLink(item.ref) && !reportedClaim(comparable!, item.ref)
+  );
   return (
     <div className="v2-decision-card__handback">
       <p className="v2-decision-card__handback-label">{t('activity.decision.handBack.asked')}</p>
@@ -201,15 +307,23 @@ const HandBackFields: React.FC<{ handBack: V2HandBackView; links?: V2HandBackMes
                 return <ChangedMessage key={`${item.kind}:${item.ref}`} id={messageId} note={item.note} links={links} />;
               }
               return (
-                <li key={`${item.kind}:${item.ref}`}>
+                <li key={`${item.kind}:${item.ref}`} data-not-reported={notReported(item) ? 'true' : undefined}>
                   {item.kind}: {isWebLink(item.ref)
                     ? <a href={item.ref} target="_blank" rel="noopener noreferrer">{item.ref}</a>
                     : item.ref}
                   {item.note ? ` (${item.note})` : ''}
+                  {notReported(item) && (
+                    <span className="v2-decision-card__handback-flag">
+                      {t((observed?.untrackedCount || 0) > 0
+                        ? 'activity.decision.handBack.notSeenUntracked'
+                        : 'activity.decision.handBack.notSeen')}
+                    </span>
+                  )}
                 </li>
               );
             })}
           </ul>
+          {observed && <ObservedWork observed={observed} />}
           <p className="v2-decision-card__handback-label">{t('activity.decision.handBack.checked')}</p>
           <ul>
             {(handBack.checked || []).map((item) => <li key={item.what}>{item.what}: {item.how}</li>)}
@@ -740,7 +854,39 @@ interface HandBackRecordWire {
   planOverdueTold?: string[] | null;
   handbackOverdueAt?: string | null;
   handbackOverdueTold?: string[] | null;
+  // F765 (ADR-038 §8): only on the people's read, and only while it may be shown.
+  workSnapshot?: {
+    mode?: string;
+    branch?: string | null;
+    headSha?: string | null;
+    paths?: unknown;
+    pathsTruncated?: boolean;
+    untrackedCount?: number;
+    committedRead?: boolean;
+  } | null;
 }
+
+/** F765: the stored snapshot as the card draws it, or nothing when it is not one. */
+const observedOf = (snapshot: HandBackRecordWire['workSnapshot']): V2HandBackObserved | undefined => {
+  if (!snapshot || (snapshot.mode !== 'files' && snapshot.mode !== 'branch')) return undefined;
+  const text = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
+  const observed: V2HandBackObserved = {
+    mode: snapshot.mode,
+    ...(text(snapshot.branch) ? { branch: text(snapshot.branch) } : {}),
+    ...(text(snapshot.headSha) ? { headSha: text(snapshot.headSha) } : {}),
+  };
+  if (snapshot.mode === 'files') {
+    if (Array.isArray(snapshot.paths)) {
+      observed.paths = snapshot.paths.filter((path): path is string => typeof path === 'string' && Boolean(path));
+    }
+    observed.pathsTruncated = snapshot.pathsTruncated === true;
+    if (snapshot.committedRead === true) observed.committedRead = true;
+    if (Number.isInteger(snapshot.untrackedCount) && (snapshot.untrackedCount as number) > 0) {
+      observed.untrackedCount = snapshot.untrackedCount;
+    }
+  }
+  return observed;
+};
 
 /** F687: what toHandBackView needs to draw the chain: the records it read, and the names people read. */
 interface HandBackChainContext {
@@ -915,6 +1061,7 @@ export const toHandBackView = (
     reviewerName: nameOf(record.reviewerUserId) || undefined,
     isRedo: Boolean(record.supersedes),
     history: chain.map((item) => ({ id: item.id, current: item.id === record.id, steps: stepsOf(item, nameOf) })),
+    ...(observedOf(record.workSnapshot) ? { observed: observedOf(record.workSnapshot) } : {}),
   };
 };
 
