@@ -1,11 +1,16 @@
 # ADR-036: Argument limits on connector grants
 
-**Status:** Proposed 2026-11-19, open for comment. Nothing is built yet. Building waits until the
-merge-queue support for the signed-review check (#791) lands, so the warrant shape is settled once
-and nobody builds this twice. It moves to Accepted once the comment round closes, before anything
-is built, so it never ships as an unratified decision. The Tenuo mapping is settled (D8). Acknowledged
-unknowns: whether a later `each` form should reach nested arguments, and which derived arguments join
-D3's list; see §5.
+**Status:** **Accepted** 2026-12-09, ratified by the maintainers under the founder's standing
+delegation. It was proposed 2026-11-19, and the comment round closed with nothing outstanding. The
+Tenuo mapping is settled (D8). **Accepting it does not settle these:**
+
+- **Nothing is built.** Building waits until the merge-queue support for the signed-review check
+  (#791) lands, so the warrant shape is settled once and nobody builds this twice (§6).
+- **The `each` form is deferred.** Limits name top-level arguments only. A form that reaches nested
+  arguments would change the warrant format, so it is a separate decision (§5, question 3).
+- **A path kind is out of scope.** A limit on file paths would need its own kind, one that resolves
+  `..` before comparing (Tenuo's `Subpath`), not `prefix` (D2).
+- **D3's list of derived arguments is still open** (§5, question 4).
 
 **Scope.** [ADR-025](ADR-025-connector-substrate.md) owns `RoomGrant` and the tool broker, and
 [ADR-033](ADR-033-grant-record.md) owns the grant record. This ADR adds one optional field to a
