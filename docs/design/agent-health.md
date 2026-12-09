@@ -62,10 +62,17 @@ name or pod text, like every Needs you email. The five-minute pass closes the ro
 listens again in that pod, has left it (no install row there, or an uninstalled one), or completes a turn
 after the row. Whether it listens is `agentReach`, which reads the active row event delivery reads (the id
 matched exactly), and only where delivery finds none, the agent's install in an older stored shape: a default
-row from before instance ids were stored, or an id stored in another case. Mentions reach every active row in
-the pod, so that older row is where the agent answers, also while its own row is paused: a pause moves the
-older rows its caller installed (every one for an instance admin, F795), so one another person installed can
-stay active. A native or push webhook row with no stored id reads `unknown`: its
+row from before instance ids were stored, or an id stored in another case. A mention reaches one row, not every
+active row: its handle resolves to one of the pod's active rows, its event is stored under one id, and delivery
+matches that id exactly. So an older row answers only when the handle resolves to it, which can happen while
+the agent's own row is paused, since a paused row is not resolved. One handle is the exception: a legacy alias
+(`@guide` for scout) binds to a row only when the agent has one active row in the pod, and with more it names
+none, so each active row gets its own event. In a pod, a pause moves older rows only where its write reached
+(where the agent's own row is one the write updates), and only the ones its caller installed (every one there
+for an instance admin, F795). DMs go further: the agent's owner, or an instance admin, pauses every DM row of
+the agent, older shapes included, whoever opened the DM, and a co-owner pauses the DM rows they opened. An
+older row outside those, in another pod or installed by another person, can stay active. A native or push
+webhook row with no stored id reads `unknown`: its
 events carry `default`, which the in-process runtime and the push match exactly, so nothing runs them (F794).
 A completed turn is read from the
 runner's record or, for an agent with no runner, from `User.lastCompletedTurnAt`, which `/turn-report` stamps
