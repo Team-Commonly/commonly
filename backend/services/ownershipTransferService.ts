@@ -1170,8 +1170,9 @@ const acceptPod = async (transfer: Transfer) => {
   const mirrored = await require('./pgMirrorWrite').mirrorPodOwnerChanged(String(transfer.podId), to, generation);
   // A mirror write that failed leaves the record accepting (carryOut), so the
   // next Accept or the hourly job writes it again: the pod is already the
-  // recipient's, so that run goes straight here. Nothing else would ever
-  // bring Postgres's creator up to date.
+  // recipient's, so that run goes straight here. Closing it now would leave
+  // Postgres's creator wrong until the nightly mirror repair; while Postgres
+  // stays down, the handover stays accepting until a write lands.
   if (!mirrored) throw new Error('the pod owner mirror write failed');
   return { mirrored };
 };

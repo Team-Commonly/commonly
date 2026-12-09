@@ -40,7 +40,9 @@ const shortPodName = (name: string): string => (
 
 
 // F659: the handover refusals that leave the offer open, so its keys stay on.
-const HANDOVER_RETRYABLE_REFUSALS = new Set(['accept_in_progress', 'pod_busy', 'agent_busy', 'rate_limited']);
+// A server error (5xx) leaves it open too: an accept that stopped partway
+// stays `accepting`, and the next Accept carries it on.
+const HANDOVER_RETRYABLE_REFUSALS = new Set(['accept_in_progress', 'pod_busy', 'agent_busy', 'rate_limited', 'server_error']);
 
 interface NeedsYouItem {
   id: string;
@@ -1221,13 +1223,15 @@ const V2ActivityPage: React.FC = () => {
       notifyAttentionChanged();
       setReloadKey((value) => value + 1);
     } catch (err) {
-      const refused = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
+      const failure = (err as { response?: { status?: number; data?: { error?: string } } })?.response;
+      const refused = failure?.data?.error;
       setActionErrorItemId(item.id);
       if (item.sourceType === 'ownership_transfer') {
-        // Only a handover still being finished, a busy agent or pod, or a
-        // failure with no refusal behind it can be tried again: any other
+        // Only a handover still being finished, a busy agent or pod, a server
+        // error, or a failure with no answer can be tried again: any other
         // refusal ended the offer on the server.
-        const retryable = !refused || HANDOVER_RETRYABLE_REFUSALS.has(refused);
+        const serverFailed = typeof failure?.status === 'number' && failure.status >= 500;
+        const retryable = !refused || serverFailed || HANDOVER_RETRYABLE_REFUSALS.has(refused);
         setActionError(t(refused === 'recipient_not_in_every_pod' ? 'activity.ownership.notInEveryPod'
           : refused === 'accept_in_progress' ? 'activity.ownership.inProgress'
           : retryable ? 'activity.ownership.failed'

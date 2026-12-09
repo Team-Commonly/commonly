@@ -138,6 +138,10 @@ export const claimPodForDelete = async (
       // - another's (this one was taken over): this delete records that it
       //   has let go, so the delete holding it now never puts this one's
       //   stamp back.
+      // A release that leaves the pod unclaimed clears that record: no delete
+      // holds the pod to read it. Only the stamp a delete took over itself
+      // goes back on, so after two takeovers in a row the first stamp isn't
+      // restored (each takeover needs the claim stalled past its hold).
       const released = { $ifNull: ['$releasedDeleteClaimIds', []] };
       const isOurs = { $eq: ['$deleteClaimId', id] };
       const restore = tookOver?.deleteClaimId
@@ -146,7 +150,11 @@ export const claimPodForDelete = async (
       const stillReleased = tookOver?.deleteClaimId ? { $setDifference: [released, [tookOver.deleteClaimId]] } : released;
       const heldByAnother = { $ne: [{ $ifNull: ['$deleteClaimId', null] }, null] };
       const releasedIds = {
-        $cond: [isOurs, stillReleased, { $cond: [heldByAnother, { $setUnion: [released, [id]] }, released] }],
+        $cond: [
+          isOurs,
+          { $cond: [restore, stillReleased, []] },
+          { $cond: [heldByAnother, { $setUnion: [released, [id]] }, released] },
+        ],
       };
       await Pod.updateOne({ _id: podId }, [{
         $set: {

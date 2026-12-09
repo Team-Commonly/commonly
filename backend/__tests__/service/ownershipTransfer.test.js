@@ -4855,6 +4855,19 @@ describe('handing an agent or a pod to another person (F659)', () => {
         await stalled.release();
         await expectNoClaim(pod);
       });
+
+      test('after two takeovers in a row, the deletes letting go oldest first leave nothing on the pod', async () => {
+        const { pod, stalled, later } = await stalledThenTakenOver();
+        // The second delete stalls past its hold too, and a third takes over.
+        await Pod.updateOne({ _id: pod._id }, { $set: { deletingAt: new Date(Date.now() - 11 * 60 * 1000) } });
+        const third = await podDeletion.claimPodForDelete(pod._id, { createdBy: (await Pod.findById(pod._id).lean()).createdBy });
+        expect(third).not.toBeNull();
+        await stalled.release();
+        await later.release();
+        expect((await claimOf(pod)).releasedDeleteClaimIds).toHaveLength(2);
+        await third.release();
+        await expectNoClaim(pod);
+      });
     });
 
     test('the creator hands it to a member, who then holds the creator\'s powers', async () => {

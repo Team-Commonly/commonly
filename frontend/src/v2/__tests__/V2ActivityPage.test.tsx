@@ -634,11 +634,29 @@ describe('V2ActivityPage', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Accept' }));
       expect(await screen.findByText('This handover is still being finished. Try again in a minute.')).toBeInTheDocument();
       await waitFor(() => keys().forEach((key) => expect(key).toBeEnabled()));
-      // A failure with no refusal behind it can be tried again too.
+      // A failure with no answer can be tried again too.
       mockPost.mockRejectedValueOnce(new Error('Network Error'));
       fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
       await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(2));
       await waitFor(() => keys().forEach((key) => expect(key).toBeEnabled()));
+    });
+
+    test.each([
+      ['the route\'s server_error', { status: 500, data: { error: 'server_error', message: 'Server error' } }],
+      ['any other 5xx', { status: 503, data: { error: 'unavailable' } }],
+    ])('an accept that stopped partway (%s) says it failed, and both keys stay on to try again', async (_how, response) => {
+      serve();
+      mockPost.mockRejectedValueOnce({ response });
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Accept' }));
+      await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(1));
+      await waitFor(() => keys().forEach((key) => expect(key).toBeEnabled()));
+      expect(screen.queryByText('This offer has ended.')).toBeNull();
+      // The next Accept carries it on.
+      answer({ transfer: { status: 'accepted' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+      await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(screen.queryByText('Ana wants to hand you Scout')).toBeNull());
     });
 
     test.each([

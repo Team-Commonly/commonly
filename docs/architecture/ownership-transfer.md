@@ -102,6 +102,14 @@ the delete still succeeds. An offer that stays open is refused at Accept (the
 pod is gone) and ends at its date; a row whose close failed is closed by the
 hourly job once the offer has ended.
 
+On the row, a refusal that ended the offer turns Accept and Decline off and
+keeps its line until the next read drops the row. A handover still being
+finished, a busy agent or pod, a rate limit, a server error (an accept that
+stopped partway answers 500 and stays `accepting`) or a failure with no
+answer leaves both on, so the next Accept carries it on. A row whose pod this
+person can no longer open (`podUnavailable` on the queue item) has no Open
+pod.
+
 Only a person's own session can use these routes. `auth` lets an agent through
 when it holds a user token (`req.botCaller`), and agents create pods and
 install other agents, so they can own both; the routes refuse them with
@@ -540,7 +548,10 @@ Three pod writes that depend on who the creator is meet a handover this way:
     has (`Pod.releasedDeleteClaimIds`, hidden), and the delete holding the
     pod then never puts its stamp back. Either order ends with no stamp:
     let go first, and the takeover's release finds the record; let go
-    second, and it lets go of the stamp put back for it.
+    second, and it lets go of the stamp put back for it. A release that
+    leaves the pod unclaimed clears the record. Only the stamp a delete
+    took over itself goes back on, so after two takeovers in a row (each
+    needs the claim stalled past its hold) the first stamp isn't restored.
   - **The transaction's client goes back to the pool** before the Postgres
     row is deleted again after a failed commit, so that retry can run with
     one client in the pool.
