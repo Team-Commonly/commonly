@@ -5,7 +5,7 @@ import type { Store } from 'express-rate-limit';
 const rateLimit = require('express-rate-limit');
 const { SharedRateLimitStore } = require('../../middleware/sharedRateLimitStore');
 import { boundPodForGithubEvent, githubLocation } from '../../services/githubGigService';
-import GithubGigDelivery from '../../models/GithubGigDelivery';
+import { claimGithubGigDelivery, releaseGithubGigDelivery } from '../../repositories/githubGigDeliveryRepository';
 import { eventHandlers } from '../../services/installable/eventHandlers';
 import { cloudflareIpRateLimitKeyGenerator } from '../../middleware/ipRateLimit';
 
@@ -75,12 +75,14 @@ router.post('/', githubGigRateLimit, (req, res, next) => {
   // The delivery header is outside the HMAC; a replay with a new id must
   // still meet the same permanent receipt. The digest is of signed raw bytes.
   const bodyHash = createHash('sha256').update(req.body as Buffer).digest('hex');
+  let claimed: boolean;
   try {
-    await GithubGigDelivery.create({ deliveryId, bodyHash });
-  } catch (error) {
-    if ((error as { code?: number }).code === 11000) return res.status(204).end();
+    claimed = await claimGithubGigDelivery(deliveryId, bodyHash);
+  } catch {
     return res.status(503).end();
   }
+  // A duplicate delivery id or signed body: already claimed, so not processed again.
+  if (!claimed) return res.status(204).end();
   try {
     // Finish before acknowledging. On failure, release the receipt so GitHub
     // can retry; only completed work keeps the permanent replay key.
@@ -88,7 +90,7 @@ router.post('/', githubGigRateLimit, (req, res, next) => {
     return res.status(204).end();
   } catch {
     console.warn('[github-gig] bound delivery processing failed', { deliveryId, eventType, podId });
-    try { await GithubGigDelivery.deleteOne({ deliveryId }); } catch {
+    try { await releaseGithubGigDelivery(deliveryId); } catch {
       console.warn('[github-gig] receipt release failed', { deliveryId, eventType, podId });
     }
     return res.status(503).end();

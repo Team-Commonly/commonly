@@ -37,6 +37,12 @@ export const DUAL_STORED_MODELS: Record<string, () => DualStore> = {
   StalledConnectEpisode: () => require('./stalledConnectEpisodeRepository').stalledConnectEpisodeStore(),
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   AuditLog: () => require('./auditLogRepository').auditLogStore(),
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  GithubGigDelivery: () => require('./githubGigDeliveryRepository').githubGigDeliveryStore(),
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  GithubGigBinding: () => require('./githubGigBindingRepository').githubGigBindingStore(),
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  OnboardingSilenceEpisode: () => require('./onboardingSilenceEpisodeRepository').onboardingSilenceEpisodeStore(),
 };
 
 type RepairCounts = Awaited<ReturnType<DualStore['repair']>>;

@@ -704,6 +704,119 @@ already have reached the provider, and would delete the stored requester ids
 for good. Rolling forward again re-runs `ADD COLUMN IF NOT EXISTS`, which keeps
 them.
 
+## Sixteenth model: GithubGigDelivery
+
+`GithubGigDelivery` (the permanent replay receipt of one GitHub webhook delivery
+to a bound pod) follows the same template, and is the first tombstone store.
+Its table is `github_gig_deliveries` (`0045`): the Mongo `_id` as `id`,
+`delivery_id` (the `X-GitHub-Delivery` header), `body_hash` (sha256 hex of the
+signed raw body, NULL for a receipt from before body hashing), `created_at`,
+and the tombstone columns `pg_deleted` and `deleted_at`. Every payload column
+is nullable, so a tombstone holds none, and a `CHECK` keeps a live row's
+`delivery_id` set. `delivery_id` is unique, `body_hash` is unique `WHERE
+body_hash IS NOT NULL` (Mongo's partial index), and a partial index on
+`deleted_at` `WHERE pg_deleted` serves a later prune; there is no TTL in either
+store. `STORE_MODE_GITHUB_GIG_DELIVERY` selects the store. Its one caller,
+`routes/webhooks/github.ts`, imports `repositories/githubGigDeliveryRepository`;
+ESLint fences the model. `0045` must be applied after `0044`, never before it.
+
+- `claimGithubGigDelivery(deliveryId, bodyHash)` takes the receipt: true, or
+  false on a duplicate key (a redelivery, or the same body under a new id).
+- `releaseGithubGigDelivery(deliveryId)` removes it after a failed processing,
+  so a redelivery can claim again.
+
+In `mongo` each makes its pre-step-2 Mongoose call (`create`, then
+`deleteOne({ deliveryId })`). In `dual` and `pg-read` the claim is the helper's
+`create` (Mongo's unique indexes decide, before any copy) and the release is
+the helper's `removeWhere({ deliveryId })`, which leaves a tombstone row; the
+store passes `deletes: 'tombstone'` and `releaseKeys` for both keys. No caller
+reads the model. `pg` refuses both until step 4, before any write.
+
+## Seventeenth model: GithubGigBinding
+
+`GithubGigBinding` (an admin's explicit opt-in for one GitHub App installation's
+repository to post its activity in one pod) follows the same template, and is
+the second tombstone store. Its table is `github_gig_bindings` (`0046`): the
+Mongo `_id` as `id`, `installation_id`, `owner` and `repo` (lowercased),
+`pod_id` and `created_by` as hex, `created_at`, `updated_at`, and the tombstone
+columns `pg_deleted` and `deleted_at`. Every payload column is nullable, so a
+tombstone holds none, and a `CHECK` keeps a live row's key columns set.
+`(installation_id, owner, repo)` is unique (a plain index, as Mongo's is), and a
+partial index on `deleted_at` `WHERE pg_deleted` serves a later prune.
+`STORE_MODE_GITHUB_GIG_BINDING` selects the store. Its callers,
+`routes/integrations.ts` and `services/githubGigService.ts`, import
+`repositories/githubGigBindingRepository`; ESLint fences the model. `0046` must
+be applied after `0045`, never before it.
+
+- `upsertGithubGigBinding(key, podId, createdBy)` binds a repository, or moves
+  its binding to another pod.
+- `removeGithubGigBinding(key)` unbinds it; the same key can be bound again.
+- `findGithubGigBinding(key)` is the webhook's lookup of the bound pod.
+
+In `mongo` each makes its pre-step-2 Mongoose call (`findOneAndUpdate` with
+`{ new: true, upsert: true }`, `deleteOne(key)`, `findOne(key).select('podId')
+.lean()`). In `dual` and `pg-read` the bind is the helper's
+`findOneAndUpdateWhere` with `upsert` and the unbind the helper's
+`removeWhere(key)`, which leaves a tombstone row; the store passes
+`deletes: 'tombstone'` and `releaseKeys: { repo: 'sentinel' }`. The lookup reads
+Mongo in `mongo`, `dual` and `pg-read`, because it decides whether a delivery is
+processed and into which pod, and Postgres only in `pg`. `pg` refuses the bind
+and the unbind until step 4, before any write.
+
+## Eighteenth model: OnboardingSilenceEpisode
+
+`OnboardingSilenceEpisode` (the record behind the "signed up, typed, got no
+reply" alert: one episode per (user, pod) silence, open until something
+answers) follows the same template, and is the third tombstone store. Its table
+is `onboarding_silence_episodes` (`0047`): the Mongo `_id` as `id`, `user_id`
+as hex, `pod_id`, `username` and `pod_name`, `first_message_id`,
+`first_typed_at`, `account_age_minutes`, `message_count`, `last_absorbed_at`,
+`last_absorbed_message_id`, `status`, `outcome`, `detected_at`,
+`alert_sent_at`, `collapsed_into_rollup`, `event_snapshot` (JSONB),
+`resolved_at`, `resolution_lag_seconds`, `created_at`, `updated_at`, and the
+tombstone columns `pg_deleted` and `deleted_at`. Numbers are
+`DOUBLE PRECISION`. Every payload column is nullable, so a tombstone holds
+none; one `CHECK` keeps a live row's required fields set and two mirror the
+`status` and `outcome` enums. `(user_id, pod_id)` is unique `WHERE status =
+'open'`, as Mongo's partial index is, and a partial index on `deleted_at`
+`WHERE pg_deleted` serves a later prune. `STORE_MODE_ONBOARDING_SILENCE_EPISODE`
+selects the store. Its callers, `services/onboardingSilenceService.ts`,
+`services/onboardingAlertService.ts`, `routes/admin/analytics.ts`,
+`services/syntheticAccountPurgeService.ts` and `services/podDeletionService.ts`, import
+`repositories/onboardingSilenceEpisodeRepository`; ESLint fences the model.
+`0047` must be applied after `0046`, never before it.
+
+- `isCoveredByResolvedEpisode`, `findOpenEpisode`, `absorbIntoOpenEpisode`,
+  `openEpisode`, `listOpenEpisodesForResolution` and `resolveEpisode` are the
+  scan's.
+- `countEpisodesDetectedSince`, `markEpisodesCollapsedIntoRollup` and
+  `markEpisodeAlertSent` are the alert's.
+- `listEpisodesDetectedSince` is the admin report's.
+- `countEpisodesForPurge` and `removeEpisodesForPurge` are the purge's, and
+  `removeEpisodesForPurge` is also a solo pod's delete, by pod.
+- `readEpisodesForPodCopy` and `removeCopiedEpisodes` are a solo pod's delete
+  with the backfill's copy. In `mongo` they read and remove as every other
+  model's rows there (the matching documents as stored, and a `deleteMany`
+  of each one still exactly as read). In `dual` and `pg-read` the read leaves
+  out a marked document and the removal is `removeWhere` matching the episode
+  as read (its `pgVersion` and every top-level scalar field), a tombstone per episode, so
+  an unversioned write from a replica still in `mongo` keeps it too.
+
+In `mongo` each makes its pre-step-2 Mongoose call (`exists`, `findOne`,
+`updateOne`, `create`, `find(…).limit(200).lean()`, `countDocuments`,
+`updateMany`, `find(…).sort({ detectedAt: -1 }).limit(500).lean()`,
+`deleteMany`), with `pgDeleted: { $ne: true }` added to every filter, so after a
+rollback the reads, counts and filtered writes leave out a document a dual
+delete left marked. `create` takes no filter: a marked episode that was still
+open keeps the open key, so a new open for that pair fails as already open
+until repair, back in `dual`, finishes the delete. In `dual` and `pg-read` the writes are the helper's `create`,
+`findOneAndUpdateWhere`, `setWhere`, `updateManyWhere` and `removeManyWhere`
+(which leaves a tombstone row per episode); the store passes
+`deletes: 'tombstone'` and no `releaseKeys`. Every read stays on Mongo in
+`mongo`, `dual` and `pg-read` (`findPageMongo`, `countMongo`), because each
+decides what is processed or what someone is told. `pg` refuses every call
+until step 4.
+
 ## Verification
 
 The pg-mem suite executes ordering, retrofit, history and repeat-boot checks.

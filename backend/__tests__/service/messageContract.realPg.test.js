@@ -70,7 +70,10 @@ real('message contract columns on real PostgreSQL', () => {
       '0035_message_mention_targets.sql', '0036_agent_installers.sql', '0040_audit_logs.sql',
       '0041_hand_back_work_snapshot.sql',
       '0042_ownership_transfers.sql', '0043_tool_call_on_behalf_of.sql',
-      '0044_agent_install_pods.sql']);
+      '0044_agent_install_pods.sql',
+      '0045_github_gig_deliveries.sql',
+      '0046_github_gig_bindings.sql',
+      '0047_onboarding_silence_episodes.sql']);
     expect((await pool.query('SELECT content, summary, kind, receipt, mention_targets FROM messages')).rows)
       .toEqual([{
         content: 'kept', summary: null, kind: null, receipt: null, mention_targets: null,

@@ -117,6 +117,15 @@ module.exports = {
           }, {
             group: ['**/models/AuditLog', '**/models/AuditLog.*'],
             message: 'Use repositories/auditLogRepository.',
+          }, {
+            group: ['**/models/GithubGigDelivery', '**/models/GithubGigDelivery.*'],
+            message: 'Use repositories/githubGigDeliveryRepository.',
+          }, {
+            group: ['**/models/GithubGigBinding', '**/models/GithubGigBinding.*'],
+            message: 'Use repositories/githubGigBindingRepository.',
+          }, {
+            group: ['**/models/OnboardingSilenceEpisode', '**/models/OnboardingSilenceEpisode.*'],
+            message: 'Use repositories/onboardingSilenceEpisodeRepository.',
           }],
         }],
         'no-restricted-modules': ['error', {
@@ -136,6 +145,9 @@ module.exports = {
             '**/models/WaitlistRequest', '**/models/WaitlistRequest.*',
             '**/models/StalledConnectEpisode', '**/models/StalledConnectEpisode.*',
             '**/models/AuditLog', '**/models/AuditLog.*',
+            '**/models/GithubGigDelivery', '**/models/GithubGigDelivery.*',
+            '**/models/GithubGigBinding', '**/models/GithubGigBinding.*',
+            '**/models/OnboardingSilenceEpisode', '**/models/OnboardingSilenceEpisode.*',
           ],
         }],
       },

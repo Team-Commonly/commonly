@@ -78,7 +78,8 @@ to the lead and wait.
 ## 2. Apply, twice
 
 ```sh
-node dist/scripts/backfill-solo-pods.js --apply --plan <durable>/plan.json --backup <durable>/backups
+STORE_MODE_ONBOARDING_SILENCE_EPISODE=<the backend's value> \
+  node dist/scripts/backfill-solo-pods.js --apply --plan <durable>/plan.json --backup <durable>/backups
 ```
 
 The script refuses (and deletes nothing) without a backup directory that is
@@ -87,6 +88,14 @@ will outlive the container; the check in step 0 can. Every apply uses the
 plan from step 1; never a new dry run's. It also refuses when `PG_POOL_MAX`
 is under 2: the lock below holds one connection for the whole run, and each
 pod's delete needs another.
+
+It also refuses until `STORE_MODE_ONBOARDING_SILENCE_EPISODE` is set to the
+backend's own value: read it from the backend's deployment, and set `mongo`
+where the backend leaves it unset (`dual` or `pg-read` once that model has
+moved; `pg` is refused). A pod's silence episodes are deleted through their
+store, which takes an unset mode as `mongo`. A runner without the backend's
+`dual` would delete each episode from Mongo alone and leave its live Postgres
+row, which no repair finds.
 
 **One apply at a time.** Each `--apply` holds a Postgres advisory lock for the
 whole run, and a second one, from this runner or any other, refuses before it
@@ -219,6 +228,28 @@ and a later run copies it again as it is when it's deleted. Rebuilding means:
 
 Inserting in file order instead would restore the older state first, then
 skip the deleted one because its id is already there.
+
+**A silence episode restored while its store is in `dual` or `pg-read`**
+needs one more step (ADR-034, `docs/runbooks/adr-034-model-move.md`). Its
+delete left a Postgres tombstone at a newer version than the copy holds, and
+that tombstone refuses the restored document's copy: the model's backfill
+counts it as already current, and its Postgres row stays missing. For each
+`OnboardingSilenceEpisode` id you restored, after inserting the document:
+
+1. Delete that id's tombstone and nothing else:
+   `DELETE FROM onboarding_silence_episodes WHERE id = '<id>' AND pg_deleted`.
+   Every other tombstone stays; each one refuses a late copy of its episode.
+2. Copy it: `node dist/scripts/dual-store-backfill.js --model OnboardingSilenceEpisode --apply`.
+   The repair job copies only documents with a pending marker, and a
+   restored one has none.
+3. Check both stores agree: `--verify` for the model reports `missing`,
+   `differs` and `extra` at 0, and
+   `SELECT pg_deleted, pg_version FROM onboarding_silence_episodes WHERE id = '<id>'`
+   reads `false` and the document's `pgVersion`, or `0` when the document
+   has none (one written before the store took over; the backfill copies it
+   at version 0).
+
+In `mongo` there is no tombstone, and the inserted document is all there is.
 
 A file with no `runStartedAt` comes from a version of this script without
 the lock, when two applies could overlap, so its order against other files is

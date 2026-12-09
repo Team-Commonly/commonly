@@ -1,4 +1,5 @@
 import mongoose, { Document, Model, Schema, Types } from 'mongoose';
+import { dualStorePlugin } from '../repositories/dualStore';
 
 /**
  * A newcomer typed into a room that could have answered, and nothing did.
@@ -159,6 +160,8 @@ OnboardingSilenceEpisodeSchema.index({ status: 1, detectedAt: -1 });
 // the window it asks about is "how long since the person spoke", not "how long
 // since we noticed".
 OnboardingSilenceEpisodeSchema.index({ status: 1, firstTypedAt: 1 });
+// ADR-034 step 2: the repair markers (pgVersion, pgPending, pgDeleted) and their sparse index.
+dualStorePlugin(OnboardingSilenceEpisodeSchema);
 
 const OnboardingSilenceEpisode: Model<IOnboardingSilenceEpisode> =
   (mongoose.models.OnboardingSilenceEpisode as Model<IOnboardingSilenceEpisode>)

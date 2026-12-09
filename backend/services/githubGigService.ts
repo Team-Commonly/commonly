@@ -2,7 +2,7 @@
 import { Types } from 'mongoose';
 import Task from '../models/Task';
 import { onTaskClosed } from './roomGrantService';
-import GithubGigBinding from '../models/GithubGigBinding';
+import { findGithubGigBinding } from '../repositories/githubGigBindingRepository';
 import { MERGE_EVIDENCE_TEXT } from './initiativeStatus';
 
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -41,9 +41,10 @@ export const boundPodForGithubEvent = async (location: ReturnType<typeof githubL
   // One compound indexed read. A tool connection can cover one repository,
   // while the App webhook can deliver many; activity subscriptions are their
   // own explicit pod binding and do not change broker grant ownership.
-  const row = await GithubGigBinding.findOne({
+  // It reads Mongo in every mode but pg (see findGithubGigBinding).
+  const row = await findGithubGigBinding({
     installationId: location.installationId, owner: location.owner.toLowerCase(), repo: location.repo.toLowerCase(),
-  }).select('podId').lean();
+  });
   const podId = row?.podId;
   return Types.ObjectId.isValid(String(podId || '')) ? String(podId) : null;
 };
