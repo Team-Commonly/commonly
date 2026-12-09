@@ -123,8 +123,12 @@ describe('AgentMessageService.withMentionHandles', () => {
 
     await AgentMessageService.withMentionHandles(messages, 'pod-1');
 
-    expect(User.find).toHaveBeenCalledTimes(1);
-    expect(User.find.mock.calls[0][0]).toEqual({ _id: { $in: [BOT_ID] } });
+    // The pod's mention map also reads its agents' labels by username (F740);
+    // the author lookup is the one by id.
+    const authorLookups = User.find.mock.calls
+      .map(([filter]) => filter)
+      .filter((filter) => filter && '_id' in filter);
+    expect(authorLookups).toEqual([{ _id: { $in: [BOT_ID] } }]);
   });
 
   it('leaves mention empty for an author id that is not an ObjectId', async () => {

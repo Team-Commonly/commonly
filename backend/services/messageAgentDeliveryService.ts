@@ -105,6 +105,18 @@ export const deliverMessageToAgents = async <T extends MessageForAgentDelivery>(
     ...(onlyExplicitMentions ? { onlyExplicitMentions: true } : {}),
   };
   const mentionResult = await AgentMentionService.enqueueMentions(mentionOptions);
+  // F757: a handle that reached no agent because its labels couldn't be read.
+  // The sender can send it again; a handle already noticed above keeps that
+  // notice, one per handle.
+  const noticed = new Set(mentionNotices.map((notice) => String((notice as { handle?: string }).handle)));
+  const undeliveredNotices = ((mentionResult.undelivered || []) as string[])
+    .filter((handle) => !noticed.has(handle))
+    .map((handle) => ({
+      code: 'MENTION_UNDELIVERED' as const,
+      handle,
+      message: `${handle} didn't get this message. Send it again in a moment.`,
+    }));
+  const notices = [...mentionNotices, ...undeliveredNotices];
   let agentsInPod = 0;
   try {
     agentsInPod = await AgentInstallation.countDocuments({ podId, status: 'active' });
@@ -116,7 +128,7 @@ export const deliverMessageToAgents = async <T extends MessageForAgentDelivery>(
 
   return {
     ...message,
-    ...(mentionNotices.length ? { mentionNotices } : {}),
+    ...(notices.length ? { mentionNotices: notices } : {}),
     agentDelivery: {
       enqueued: mentionResult.enqueued.length,
       implicit: mentionResult.implicit || [],

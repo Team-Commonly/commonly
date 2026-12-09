@@ -30,14 +30,18 @@ const environment = {
 
 beforeEach(() => resolveProviderKeyFile.mockClear());
 
-test.each([['goose', goose], ['qwen', qwen], ['opencode', opencode], ['pi', pi]])(
-  '%s hands the shared resolver the environment it is validating',
-  async (_name, adapter) => {
+// The label leads every key-file refusal ("OpenCode provider.keyFile must have
+// mode 0600"), so an adapter that drops it gives its owner the package's
+// generic message instead of its own.
+test.each([['goose', goose, 'Goose'], ['qwen', qwen, 'Qwen'], ['opencode', opencode, 'OpenCode'], ['pi', pi, 'pi']])(
+  '%s hands the shared resolver the environment it is validating, under its own label',
+  async (_name, adapter, label) => {
     await adapter.validateEnvironment(environment, '/work');
     expect(resolveProviderKeyFile).toHaveBeenCalledTimes(1);
-    const [provider, workspace, , options] = resolveProviderKeyFile.mock.calls[0];
+    const [provider, workspace, adapterLabel, options] = resolveProviderKeyFile.mock.calls[0];
     expect(provider).toBe(environment.provider);
     expect(workspace).toBe('/work');
+    expect(adapterLabel).toBe(label);
     expect(options.environment).toBe(environment);
   },
 );
@@ -51,7 +55,8 @@ test.each([
   const env = { ...environment, ...extra };
   const probed = { ...dsh, detect: async () => ({ version: TESTED_DSH_VERSIONS[0] }) };
   await dsh.validateEnvironment.call(probed, env, '/work');
-  const [, , , options] = resolveProviderKeyFile.mock.calls[0];
+  const [, , adapterLabel, options] = resolveProviderKeyFile.mock.calls[0];
+  expect(adapterLabel).toBe('dsh');
   expect(options.environment).toBe(env);
   expect(options.sandboxed).toBe(sandboxed);
 });

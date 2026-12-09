@@ -26,8 +26,14 @@ its rows do not determine which SQL files the runner executes.
 
 ## Adding a migration
 
-1. Pick the next unused `NNNN_name.sql`. Coordinate numbers across open lanes.
-   Add its name to `SHIPPED` in `backend/__tests__/service/pgMigrations.test.js`;
+1. Take the next number above every migration on main as it is now, not just
+   above your branch's base: the runner matches applied history by position, so
+   a lower number that merges after a higher one stops every backend that ran
+   the higher one. The `New migrations sort after main's` check in Tests
+   (`scripts/check-migration-order.mjs`) fails a PR that doesn't, and names the
+   number to take. In the merge queue it compares against main plus the PRs
+   ahead. Migrations merge in ascending order, so coordinate numbers across open
+   lanes. Add the name to `SHIPPED` in `backend/__tests__/service/pgMigrations.test.js`;
    two lanes taking the same number then conflict on that line.
 2. Write SQL that upgrades a populated previous schema. A column inside
    `CREATE TABLE IF NOT EXISTS` alone never upgrades an existing table. Keep
@@ -546,6 +552,81 @@ inside its repository, and return plain values. Do not expose `find`, `save`,
 then compare existing service behavior against a real database. A later storage
 switch belongs inside that module and needs its own authority/partial-write
 contract before dual writes begin.
+
+## Fourteenth model: StalledConnectEpisode
+
+`StalledConnectEpisode` (a seat installed whose newest runtime token was never
+used: the installer's private Needs-you row, its close, and the installer's
+digest and waiting-owner email lines) follows the same template. Its table is
+`stalled_connect_episodes` (`0034`): the Mongo `_id` as `id`,
+`installation_id` and `installed_by` (ObjectIds as hex), `pod_id`,
+`installer_username`, `agent_name`, `instance_id`, `display_name`,
+`token_issued_at`, `token_source`, `producer`, `nudged_at`,
+`nudge_message_id`, `noticed_at`, `resolved_at`, `resolution_message_id`,
+`digested_at`, `digested_again_at`, `status`, `created_at` and `updated_at`.
+`nudge_message_id` and `resolution_message_id` hold only the pod posts of
+episodes from before the Needs-you row replaced them; new episodes set
+`noticed_at` instead. `(installation_id, token_issued_at)` is unique,
+mirroring Mongo's one notice per token-episode; `(status, nudged_at)` and
+`(installed_by, status)` are plain; there is no TTL.
+`STORE_MODE_STALLED_CONNECT_EPISODE` selects the store. Its callers,
+`services/stalledConnectService.ts`, `services/dailyDigestService.ts`,
+`services/digestEmailService.ts`, `services/waitingOwnerEmailService.ts` and
+`scripts/backfill-message-author-kind.ts`, import
+`repositories/stalledConnectEpisodeRepository`; ESLint fences the model.
+`0034` must be applied after `0032`, never before it. `0033` was held by
+another open lane, which renumbered to `0036` (the installer ledger). The
+runner matches history to the sorted file list by position: once any instance has run `0034`, a `0033` file merged after
+it sits before applied history and that instance refuses to boot. So
+whichever of the two merges second renumbers above the other; keeping both
+numbers passes the fresh-database `pgMigrations` test and still breaks an
+instance that already ran the higher one.
+
+- `claimStalledConnectEpisode(fields)` claims a token-episode before the
+  installer's row is written (null on a duplicate key);
+  `recordEpisodeNoticed(id, at)` and `resolveStalledConnectEpisode(id, fields)`
+  record the notice and the close.
+- `findExplainedEpisodes(agentNames)` and `findOpenEpisodesPage(after,
+  limit)` are the scan's reads, `findUnnoticedOpenEpisode(installationId,
+  tokenIssuedAt)` its retry of a claim whose notice never landed, and
+  `findEpisodeStatus(id)` its re-read after the write.
+- `findDueStalledEpisodes(cutoff)`, `findInstallerStalledEpisodes(userId,
+  cutoff)` and `markStalledEpisodeDigested(id, fields)` are the digest's.
+- `findNewestOpenEpisodes(limit)` is the waiting-owner email's read, and
+  `findEpisodeMessageFields(filter, fields)` the author-kind backfill's.
+
+In `mongo` each makes its pre-step-2 Mongoose call. In `dual` and `pg-read`
+the claim is the helper's `create` (Mongo's unique index decides, before any
+copy), the notice, close and marks are `setWhere`, and every read is
+`findPageMongo` on Mongo, since each decides what someone is told; the
+unbounded ones page in `_id` order. `pg` refuses them all until step 4.
+
+## Fifteenth model: AuditLog
+
+`AuditLog` (the append-only record of security-relevant actions: attachment
+token mints, connect-code redemptions, a pod's visibility, join policy, run cap
+or name changing, an admin's pod change, an owned registry entry's change)
+follows the same template. Its table is `audit_logs` (`0040`; `0037` to `0039`
+belong to other open lanes): the Mongo `_id` (hex) as `id`, `action`, the
+nullable free-form `file_name`, `target` and `detail`, the nullable `user_id`
+(hex), `ip` and `user_agent`, and the nullable `created_at`. The model has no
+`updatedAt`. Indexes mirror Mongo's on `action` and `createdAt`. The row holds
+what the Mongo document holds, ip and user agent included, for as long.
+`STORE_MODE_AUDIT_LOG` selects the store. Its writers, `services/auditService.ts`,
+`services/agentConnectCodeService.ts`, `routes/pods.ts` (four),
+`routes/admin/pods.ts` (two) and `routes/registry/owned-entry.ts`, call
+`recordAudit(fields)` from `repositories/auditLogRepository`; ESLint fences the
+model.
+
+The model is insert-only, and nothing in the backend reads, updates or deletes
+it. In `mongo` the write is the pre-step-2 `AuditLog.create(fields)`, with no
+Postgres call. In `dual` and `pg-read` it is the helper's `create`, which is
+`Model.create` (the same validation and defaults) with the version and the
+marker; a copy that fails after the insert still resolves, with the marker
+left for `repair`. Each caller already logs a failed audit write and carries
+on, and that is unchanged. `pg` refuses before any write until step 4.
+Postgres text can't hold NUL, which Mongo stores, so the row holds a NUL in
+any text field as U+FFFD; a pod name with one passes the route's checks.
 
 ## Verification
 

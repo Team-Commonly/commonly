@@ -28,11 +28,21 @@ jest.mock('../../../services/slackApi', () => {
 // The relay's classification is this service's own, tested against a real
 // database in connectorDeliveryFailureService.test.js. Here the mock exists to
 // witness the WIRING: which channel and which result reach it.
+// The real resolver, so a test can stand in one card reply.
+jest.mock('../../../services/decisionCardReply', () => {
+  const actual = jest.requireActual('../../../services/decisionCardReply');
+  return { ...actual, resolveDecisionCardReply: jest.fn(actual.resolveDecisionCardReply) };
+});
 jest.mock('../../../services/connectorDeliveryFailureService', () => ({
   noteBoundChatDeliveryFailure: jest.fn().mockResolvedValue(false),
+  // Pure: which Slack errors say the chat is gone for good. The real one, so a
+  // reply kept for a retry is decided by the same list the relay uses.
+  classifySlackDeliveryFailure: jest.requireActual('../../../services/connectorDeliveryFailureService')
+    .classifySlackDeliveryFailure,
 }));
 
 const util = require('util');
+const { resolveDecisionCardReply } = require('../../../services/decisionCardReply');
 const Integration = require('../../../models/Integration');
 const Pod = require('../../../models/Pod');
 const User = require('../../../models/User');
@@ -40,6 +50,8 @@ const PGMessage = require('../../../models/pg/Message');
 const { deliverMessageToAgents } = require('../../../services/messageAgentDeliveryService');
 const connectorSecrets = require('../../../services/connectorSecrets');
 const SlackApi = require('../../../services/slackApi');
+// Every send through the bridge carries an abort signal for its reply timeout.
+const SIGNAL = expect.any(AbortSignal);
 const deliveryFailures = require('../../../services/connectorDeliveryFailureService');
 const {
   relayAgentMessageToSlack,
@@ -47,6 +59,7 @@ const {
   routeSlackReplyContent,
   isRelayableIntegration,
   isInboundRelayableIntegration,
+  SLACK_REPLY_TIMEOUT_MS,
 } = require('../../../services/slackBridgeService');
 
 // A user-scoped Slack projection: its installer is both creator and linked user.
@@ -282,7 +295,7 @@ describe('Slack installable bridge', () => {
 
     expect(result).toEqual({ relayed: false });
     expect(PGMessage.create).not.toHaveBeenCalled();
-    expect(api.postMessage).toHaveBeenCalledWith('D1', said);
+    expect(api.postMessage).toHaveBeenCalledWith('D1', said, undefined, undefined, SIGNAL);
   });
 
   // Best effort: a refusal that doesn't send is logged with where and when,
@@ -447,10 +460,15 @@ describe('Slack installable bridge', () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(SlackApi.mock.results[0].value.postMessage).toHaveBeenCalledWith(
       'D1', expect.stringContaining('no lead agent is selected'),
+      undefined, undefined, SIGNAL,
     );
   });
 
-  test('a stalled no-lead Slack notice cannot hold pod delivery', async () => {
+  // F727: the run waits for the no-lead notice, so a failed one is kept while
+  // it holds its row, but only until the reply timeout: a stalled Slack send
+  // can't hold it longer.
+  test('a stalled no-lead Slack notice holds the relay only until the reply timeout', async () => {
+    jest.useFakeTimers();
     Pod.findById.mockReturnValue(podWithMembers('Alpha'));
     PGMessage.create.mockResolvedValue({ id: 'pg-1' });
     PGMessage.findById.mockResolvedValue({ id: 'pg-1', content: 'relayed' });
@@ -460,17 +478,57 @@ describe('Slack installable bridge', () => {
     deliverMessageToAgents.mockResolvedValue(undefined);
     SlackApi.mockImplementationOnce(() => ({ postMessage: jest.fn(() => new Promise(() => {})) }));
 
-    const result = await relaySlackMessageToPod({
-      integration: {
-        ...integration,
-        scope: 'user',
-        config: { ...integration.config, linkedUserId: 'user-1', slackUserId: 'U1', gates: {} },
-      },
-      event: { text: 'hello', user: 'U1' },
-    });
+    try {
+      let settled = false;
+      const relay = relaySlackMessageToPod({
+        integration: {
+          ...integration,
+          scope: 'user',
+          config: { ...integration.config, linkedUserId: 'user-1', slackUserId: 'U1', gates: {} },
+        },
+        event: { text: 'hello', user: 'U1' },
+      }).finally(() => { settled = true; });
+      // It waits for the notice up to the timeout, and no longer.
+      await jest.advanceTimersByTimeAsync(SLACK_REPLY_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      const result = await relay;
+      expect(result.relayed).toBe(true);
+      expect(deliverMessageToAgents).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
-    expect(result.relayed).toBe(true);
-    expect(deliverMessageToAgents).toHaveBeenCalledTimes(1);
+  // F727: a decision card's confirmation goes out under the same deadline, so
+  // a stalled send can't hold the run, or on the sweep the whole pass. One
+  // that runs out is logged; the ruling stands.
+  test('a stalled decision-card confirmation holds the relay only until the reply timeout', async () => {
+    jest.useFakeTimers();
+    const postMessage = jest.fn(() => new Promise(() => {}));
+    SlackApi.mockImplementationOnce(() => ({ postMessage }));
+    resolveDecisionCardReply.mockResolvedValueOnce({
+      handled: true, confirmation: '✓ Ruled: Now', externalMessageId: '42.001',
+    });
+    try {
+      let settled = false;
+      const relay = relaySlackMessageToPod({
+        integration: {
+          ...integration,
+          scope: 'user',
+          config: { ...integration.config, linkedUserId: 'user-1', slackUserId: 'U1', gates: {} },
+        },
+        event: { text: '2', user: 'U1', thread_ts: '42.001' },
+      }).finally(() => { settled = true; });
+      await jest.advanceTimersByTimeAsync(SLACK_REPLY_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(await relay).toEqual({ relayed: false });
+      expect(postMessage).toHaveBeenCalledWith(String(integration.config.chatId), '✓ Ruled: Now', undefined, '42.001', SIGNAL);
+      expect(PGMessage.create).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('does not wake a selected lead after that bot leaves the pod', async () => {
@@ -496,6 +554,7 @@ describe('Slack installable bridge', () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(SlackApi.mock.results[0].value.postMessage).toHaveBeenCalledWith(
       'D1', expect.stringContaining('no lead agent is selected'),
+      undefined, undefined, SIGNAL,
     );
   });
 
@@ -521,7 +580,7 @@ describe('Slack installable bridge', () => {
     expect(PGMessage.create).not.toHaveBeenCalled();
     expect(deliverMessageToAgents).not.toHaveBeenCalled();
     const api = SlackApi.mock.results[0].value;
-    expect(api.postMessage).toHaveBeenCalledWith('D1', expect.stringContaining('Launch'));
+    expect(api.postMessage).toHaveBeenCalledWith('D1', expect.stringContaining('Launch'), undefined, undefined, SIGNAL);
   });
 
   test('escapes the pod name it refuses with, so the name cannot ping the chat or plant a link', async () => {
@@ -547,6 +606,7 @@ describe('Slack installable bridge', () => {
       'D1',
       '⚠️ That line came from “R&amp;D &lt;!channel&gt; &lt;https://evil.example|open&gt;”, '
         + 'which this chat no longer reaches. Nothing was posted — open Commonly to reply there.',
+        undefined, undefined, SIGNAL,
     );
   });
 
@@ -583,7 +643,7 @@ describe('Slack installable bridge', () => {
     expect(PGMessage.create).not.toHaveBeenCalled();
     expect(deliverMessageToAgents).not.toHaveBeenCalled();
     const api = SlackApi.mock.results[0].value;
-    expect(api.postMessage).toHaveBeenCalledWith('D1', expect.stringContaining('Launch'));
+    expect(api.postMessage).toHaveBeenCalledWith('D1', expect.stringContaining('Launch'), undefined, undefined, SIGNAL);
   });
 
   test('routes a pre-D11 map entry (no podId) to the active pod', async () => {
@@ -655,6 +715,7 @@ describe('Slack installable bridge', () => {
     const api = SlackApi.mock.results[0].value;
     expect(api.postMessage).toHaveBeenCalledWith(
       'D1', 'This connector has no active pod. Choose one in Commonly first.',
+      undefined, undefined, SIGNAL,
     );
   });
 
@@ -677,6 +738,7 @@ describe('Slack installable bridge', () => {
     const api = SlackApi.mock.results[0].value;
     expect(api.postMessage).toHaveBeenCalledWith(
       'D1', 'This connector has no active pod. Choose one in Commonly first.',
+      undefined, undefined, SIGNAL,
     );
   });
 
@@ -705,6 +767,113 @@ describe('Slack installable bridge', () => {
     expect(api.postMessage).toHaveBeenCalledWith(
       'D1',
       'This connector has no active pod. Choose one in Commonly first.',
+      undefined, undefined, SIGNAL,
     );
+  });
+});
+
+// F727: a reply to the chat that didn't send is sent again from the delivery
+// row. Each answer says whether to keep the reply for another try.
+describe('sending a kept reply again', () => {
+  const { sendSlackNoticeAgain } = require('../../../services/slackBridgeService');
+  const id = '64b000000000000000000001';
+  let post;
+  beforeEach(() => {
+    jest.clearAllMocks();
+    post = jest.fn();
+    SlackApi.mockImplementation(() => ({ postMessage: post }));
+    connectorSecrets.get.mockResolvedValue('xoxb-test');
+    Integration.findOne.mockReturnValue({ lean: jest.fn().mockResolvedValue(integration) });
+  });
+
+  test('sends to the bound chat, only while the connector is live', async () => {
+    post.mockResolvedValue({ ok: true });
+    await expect(sendSlackNoticeAgain(id, 'kept text', 'D1')).resolves.toBe('sent');
+    expect(post).toHaveBeenCalledWith('D1', 'kept text', undefined, undefined, SIGNAL);
+    expect(Integration.findOne).toHaveBeenCalledWith({
+      _id: id,
+      type: 'slack',
+      isActive: true,
+      status: { $ne: 'error' },
+      'config.liveRelay': true,
+      'config.adminPause': { $exists: false },
+    });
+  });
+
+  test.each([
+    ['a throw', () => post.mockRejectedValue(new Error('socket hang up')), 'retry'],
+    ['a rate limit', () => post.mockResolvedValue({ ok: false, error: 'ratelimited' }), 'retry'],
+    ['a chat that is gone', () => post.mockResolvedValue({ ok: false, error: 'channel_not_found' }), 'final'],
+    ['the shared app\'s auth', () => post.mockResolvedValue({ ok: false, error: 'invalid_auth' }), 'final'],
+  ])('%s answers %s', async (_name, arrange, expected) => {
+    arrange();
+    await expect(sendSlackNoticeAgain(id, 'kept text', 'D1')).resolves.toBe(expected);
+  });
+
+  test('a connector switched off sends nothing', async () => {
+    Integration.findOne.mockReturnValue({ lean: jest.fn().mockResolvedValue(null) });
+    await expect(sendSlackNoticeAgain(id, 'kept text', 'D1')).resolves.toBe('final');
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  test('an id that isn\'t one is never looked up', async () => {
+    await expect(sendSlackNoticeAgain({ $ne: null }, 'kept text', 'D1')).resolves.toBe('final');
+    await expect(sendSlackNoticeAgain('not-an-id', 'kept text', 'D1')).resolves.toBe('final');
+    expect(Integration.findOne).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  // A reply names the pod it came from: one written for another chat, before
+  // the connector was bound again, never goes to the new one.
+  test.each([
+    ['another chat', 'D9'],
+    ['no chat recorded', ''],
+  ])('a reply written for %s is dropped, not sent', async (_name, chatId) => {
+    await expect(sendSlackNoticeAgain(id, 'kept text', chatId)).resolves.toBe('final');
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  // The timeout aborts the request it gave up on, so the socket doesn't stay
+  // open and a send Slack hasn't accepted yet can't post after the reply was
+  // kept for the retry.
+  test('a send that stalls is aborted, and answers retry, once the reply timeout runs out', async () => {
+    jest.useFakeTimers();
+    try {
+      let signal;
+      post.mockImplementation((...args) => {
+        [, , , , signal] = args;
+        return new Promise(() => {});
+      });
+      const answer = sendSlackNoticeAgain(id, 'kept text', 'D1');
+      await jest.advanceTimersByTimeAsync(SLACK_REPLY_TIMEOUT_MS - 1);
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal.aborted).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(signal.aborted).toBe(true);
+      await expect(answer).resolves.toBe('retry');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('a send that answers in time is never aborted', async () => {
+    jest.useFakeTimers();
+    try {
+      let signal;
+      post.mockImplementation(async (...args) => {
+        [, , , , signal] = args;
+        return { ok: true };
+      });
+      await expect(sendSlackNoticeAgain(id, 'kept text', 'D1')).resolves.toBe('sent');
+      await jest.advanceTimersByTimeAsync(SLACK_REPLY_TIMEOUT_MS * 2);
+      expect(signal.aborted).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('a lookup that throws is tried again', async () => {
+    Integration.findOne.mockReturnValue({ lean: jest.fn().mockRejectedValue(new Error('connection reset')) });
+    await expect(sendSlackNoticeAgain(id, 'kept text', 'D1')).resolves.toBe('retry');
   });
 });

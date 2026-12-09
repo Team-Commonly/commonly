@@ -230,6 +230,51 @@ interface EventDoc {
 
 type DigestScope = { agentName: string; instanceId: string; podId: unknown };
 
+/**
+ * ADR-038 §9 (F767): the payload an event leaves the server with, carrying its
+ * peer-work frame when the stored row holds the cue marker. The frame is built
+ * here, at delivery, from the consent standing now, and is never written back,
+ * so a held or queued row can't deliver a peer's withdrawn work and the admin
+ * events list never shows it. Every seam that hands an event's content to a
+ * runtime goes through this: the claim (CAP poll, inbox, WebSocket replay,
+ * `/bot/events`), the native turn, the webhook POST and the WebSocket push of
+ * a native event. An unmarked event costs nothing, and any failure delivers
+ * the payload unchanged.
+ *
+ * Takes plain fields, never a Mongoose document, and returns a new payload
+ * object only when it adds a frame.
+ */
+const deliveredPayloads = async (
+  events: Array<Pick<EventDoc, 'podId' | 'agentName' | 'instanceId' | 'type' | 'deliveryMode' | 'payload'>>,
+): Promise<Array<Record<string, unknown> | undefined>> => {
+  if (!events.some((event) => event?.payload?.workCue)) return events.map((event) => event?.payload);
+  try {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { workCuePayloads } = require('./agentWorkState') as {
+      workCuePayloads: (rows: unknown[]) => Promise<Array<Record<string, unknown> | undefined>>;
+    };
+    return await workCuePayloads(events.map((event) => ({
+      podId: event.podId,
+      agentName: event.agentName,
+      instanceId: event.instanceId,
+      type: event.type,
+      deliveryMode: event.deliveryMode,
+      payload: event.payload,
+    })));
+  } catch (err) {
+    console.warn('[work-cue] delivered without a frame:', (err as Error).message);
+    return events.map((event) => event?.payload);
+  }
+};
+
+/** Lean events with their delivery payloads (deliveredPayloads); unmarked ones are returned as they are. */
+const withWorkCues = async <E extends EventDoc>(events: E[]): Promise<E[]> => {
+  const payloads = await deliveredPayloads(events);
+  return events.map((event, index) => (
+    payloads[index] === event.payload ? event : { ...event, payload: payloads[index] }
+  ));
+};
+
 interface InstallationDoc {
   _id?: unknown;
   agentName?: string;
@@ -464,6 +509,8 @@ const deliverEventViaWebhook = async (installation: InstallationDoc, event: Even
     console.warn('[webhook] digest attachment failed:', err.message);
   });
 
+  // The peer-work frame (ADR-038 §9) for the POST only; the row keeps none.
+  const [deliveredPayload] = await deliveredPayloads([event]);
   const payload = JSON.stringify({
     _id: event._id,
     type: event.type,
@@ -471,7 +518,7 @@ const deliverEventViaWebhook = async (installation: InstallationDoc, event: Even
     agentName: event.agentName,
     instanceId: event.instanceId,
     createdAt: event.createdAt,
-    payload: event.payload,
+    payload: deliveredPayload,
   });
 
   const signature = webhookSecret
@@ -665,6 +712,26 @@ const signalAgentTyping = async (event: EventDoc): Promise<void> => {
 
 type LaneHold = { release: () => void; superseded: boolean };
 
+// F741: the statuses a row still waits in (see expireWaitingInPod).
+const WAITING_STATUSES = ['pending', 'delivered'];
+
+// F741: a waiting row as an uninstall's cleanup read it, before it read the
+// install row (AgentEventService.waitingInPod).
+export interface WaitingEvent {
+  _id: unknown;
+  status: string;
+  deliveryNonce: string | null;
+  joined: number;
+  updatedAt: Date | null;
+}
+
+// Same guard as list(): only a real id reaches the query.
+const podObjectId = (podId: unknown): Types.ObjectId | null => {
+  const podKey = podId instanceof Types.ObjectId || typeof podId === 'string' ? String(podId) : '';
+  if (!Types.ObjectId.isValid(podKey) || !/^[0-9a-f]{24}$/i.test(podKey)) return null;
+  return new Types.ObjectId(podKey);
+};
+
 class AgentEventService {
   private static inProcessDraining = false;
   private static inProcessWork = new Set<Promise<unknown>>();
@@ -853,6 +920,11 @@ class AgentEventService {
   // Test seam: unit tests drive the real webhook delivery, not a copy of it.
   static deliverEventViaWebhook(installation: InstallationDoc, event: EventDoc): Promise<void> {
     return deliverEventViaWebhook(installation, event);
+  }
+
+  /** Lean events as a runtime receives them: with the ADR-038 §9 frame where marked (never stored). */
+  static withWorkCues<E extends EventDoc>(events: E[]): Promise<E[]> {
+    return withWorkCues(events);
   }
 
   static normalizeDeliveryMeta(input: unknown = {}): DeliveryMeta | null {
@@ -1255,6 +1327,95 @@ class AgentEventService {
       }
     }
     return expiredCount;
+  }
+
+  /**
+   * F741. What `expireWaitingInPod` can end for one agent in one pod, read
+   * before an uninstall's cleanup reads the install row: each waiting row
+   * with what a later write would change, its status, its delivery nonce
+   * (a claim mints one), how many messages have joined it (a join only ever
+   * pushes one on) and its updatedAt. The cleanup passes it back as `only`.
+   */
+  static async waitingInPod(
+    podId: unknown,
+    { agentName, instanceId }: { agentName: string; instanceId?: string },
+  ): Promise<WaitingEvent[]> {
+    const pod = podObjectId(podId);
+    if (!pod) return [];
+    const rows = await AgentEvent.find({
+      podId: pod,
+      status: { $in: WAITING_STATUSES },
+      agentName: String(agentName).toLowerCase(),
+      instanceId: String(instanceId || 'default'),
+    }).select('_id status deliveryNonce payload.coalesced updatedAt').lean() as EventDoc[];
+    return rows.map((row) => {
+      const joined = row.payload?.coalesced;
+      return {
+        _id: row._id,
+        status: String(row.status),
+        deliveryNonce: row.deliveryNonce ?? null,
+        joined: Array.isArray(joined) ? joined.length : 0,
+        updatedAt: row.updatedAt ?? null,
+      };
+    });
+  }
+
+  /**
+   * F741. Ends the events still waiting in one pod when nothing is left there
+   * to answer them: an agent uninstalled from it, or the pod deleted. A poll
+   * lists only the pods its agent is installed in, so these rows would
+   * otherwise sit: pending until the week-long GC, and a first_contact for
+   * good.
+   *
+   * Waiting means pending (wake or digest) or delivered and not yet acked;
+   * a `folding` digest row belongs to the fold that is deleting it. Rows are
+   * marked 'expired', not deleted, as the GC does (F381), so they stay on
+   * record.
+   *
+   * An uninstall passes `only`, what `waitingInPod` read before the cleanup
+   * read the install row, and a row goes only if it is as that read found
+   * it: same status, same delivery nonce, no message joined, same updatedAt.
+   * So a reinstall that lands after that read keeps the rows it makes, and
+   * any older row a new mention joins or its agent claims. Those two need no
+   * clock: a join adds a joined message and a claim mints a nonce, whenever
+   * they are stamped. updatedAt, compared for equality, catches any other
+   * write (a board-wake fold, say) stamped in a later millisecond than the
+   * row's write before it. Each row is tested and written in one step: a join
+   * that lands after finds the row no longer pending and makes a row of its
+   * own. A pod delete passes nothing, and every agent's waiting rows there
+   * go. Returns how many rows it expired.
+   */
+  static async expireWaitingInPod(
+    podId: unknown,
+    { only }: { only?: WaitingEvent[] } = {},
+  ): Promise<number> {
+    const pod = podObjectId(podId);
+    if (!pod) return 0;
+    const expire = { $set: { status: 'expired', expiredAt: new Date() } };
+    if (!only) {
+      const result = await AgentEvent.updateMany(
+        { podId: pod, status: { $in: WAITING_STATUSES } },
+        expire,
+      ) as { modifiedCount?: number };
+      return result?.modifiedCount || 0;
+    }
+    if (only.length === 0) return 0;
+    const result = await AgentEvent.bulkWrite(only.map((row) => ({
+      updateOne: {
+        filter: {
+          _id: row._id,
+          podId: pod,
+          status: row.status,
+          deliveryNonce: row.deliveryNonce,
+          // An array never shrinks here, so no entry at this index means
+          // nothing has joined since the read.
+          [`payload.coalesced.${row.joined}`]: { $exists: false },
+          updatedAt: row.updatedAt,
+        },
+        update: expire,
+      },
+    })), { ordered: false }) as { modifiedCount?: number };
+    return result?.modifiedCount || 0;
   }
 
   /**
@@ -2417,14 +2578,24 @@ class AgentEventService {
         } catch (digestErr) {
           console.warn('[native-runtime] digest lookup failed:', (digestErr as Error).message);
         }
-        const baseContent = String(turnPayload?.content || turnPayload?.prompt || turnPayload?.text || '');
+        // The peer-work frame (ADR-038 §9), built now, after any lane wait,
+        // for this turn only; the stored row keeps none.
+        const [cuedPayload] = await deliveredPayloads([{
+          podId: event.podId,
+          agentName: event.agentName || agentName,
+          instanceId: event.instanceId || instanceId,
+          type: event.type || type,
+          deliveryMode: event.deliveryMode,
+          payload: turnPayload,
+        }]);
+        const baseContent = String(cuedPayload?.content || cuedPayload?.prompt || cuedPayload?.text || '');
         const summary = digest.length || folded?.unreadCount
           ? digestConversationFrame(digest, (folded?.unreadCount || 0) + olderDigest, folded?.conversations)
           : null;
         const payload = summary ? {
-          ...turnPayload,
+          ...cuedPayload,
           content: `${baseContent}\n\n${summary}`,
-        } : turnPayload;
+        } : cuedPayload;
         // Draining, or the runner lease lapsed while this turn waited for its
         // lane (F52): give the turn back. Checked with no await before runAgent.
         // If even the requeue fails it stays delivered for the stuck sweep,
@@ -2602,6 +2773,15 @@ class AgentEventService {
       Boolean((normalizeConfig(install.config)?.runtime as { webhookUrl?: unknown } | undefined)?.webhookUrl)
     ));
 
+    // ADR-038 §9: a marked mention joining a row enqueued before its recipient
+    // opted in carries the marker onto that row, in the same write, or the
+    // turn would get no frame. Only a marker naming this pod; delivery reads
+    // the consent again either way (workCuePayloads), and an unmarked mention
+    // never takes a marker off.
+    const marker = payload.workCue as { podId?: unknown } | undefined;
+    const keepMarker = marker && typeof marker === 'object' && String(marker.podId ?? '') === safePodId
+      ? { $set: { 'payload.workCue': { podId: safePodId } } } : {};
+
     if (!postsAtEnqueue) {
       for (const row of live.filter((candidate) => candidate.status === 'pending')) {
         // eslint-disable-next-line no-await-in-loop -- bounded by LIVE_MENTION_LIMIT
@@ -2625,7 +2805,7 @@ class AgentEventService {
               'payload._contextOverflowRetryCount': { $exists: false },
               [`payload.coalesced.${MAX_COALESCED - 1}`]: { $exists: false },
             },
-            { $push: { 'payload.coalesced': coalescedEntry(payload) } },
+            { $push: { 'payload.coalesced': coalescedEntry(payload) }, ...keepMarker },
             { new: true },
           ).lean() as EventDoc | null;
           if (joined) {
@@ -3167,7 +3347,9 @@ class AgentEventService {
       }
       return { ...event, payload: enrichedPayload };
     });
-    return { events, inboxCount: includeInboxCount ? inboxCount : events.length };
+    // ADR-038 §9: the peer-work frame, one build per pod on this page.
+    const delivered = await withWorkCues(events);
+    return { events: delivered, inboxCount: includeInboxCount ? inboxCount : delivered.length };
   }
 
   // Keep a live wrapper's delivery from aging into the GC requeue while its

@@ -11,13 +11,15 @@ import V2Composer from './V2Composer';
 import {
   toHandBackView, type HandBackRecordWire, type V2DecisionCardData, type V2DecisionRuling, type V2HandBackView,
 } from './V2DecisionCard';
-import { MentionLabelsContext } from './V2MentionChip';
-import { buildAgentDisplayNames, useMentionLabelMap } from '../utils/mentionLabels';
+import { MentionIdentityLabelsContext, MentionLabelsContext } from './V2MentionChip';
+import { buildAgentDisplayNames, useMentionIdentityLabelMap, useMentionLabelMap } from '../utils/mentionLabels';
 import V2ThreadMessages, { ASK_START_ID, V2ThreadHistoryStatus } from './V2ThreadMessages';
 import { landOnMessage } from './V2MessageRow';
 import V2ThreadStarter from './V2ThreadStarter';
 import V2BringTeammate from './V2BringTeammate';
-import { isSoloHumanPod, teammateInviteMoment, type TeammateInviteMomentResult } from '../utils/teammateInviteMoment';
+import {
+  isSoloHumanPod, teammateInviteMoment, type TeammateInviteMomentResult, type TeammateMomentTask,
+} from '../utils/teammateInviteMoment';
 import {
   HistorySearchState,
   UseV2PodDetailResult,
@@ -538,7 +540,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     if (!pod?._id || !firstTaskProposalKey || !viewerOwnsPod) return;
     let active = true;
     void api.get<{ tasks: Array<{ title?: string; sourceRef?: string }> }>(
-      `/api/v1/tasks/${encodeURIComponent(pod._id)}`,
+      `/api/v1/tasks/${encodeURIComponent(pod._id)}?fields=title,sourceRef`,
     ).then(({ tasks }) => {
       if (!active || !Array.isArray(tasks)) return;
       const existing = new Set(tasks.map((task) => `${task.sourceRef || ''}\u0000${task.title || ''}`));
@@ -1782,6 +1784,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   // Every handle the pod can mention → the name people read. Keyed on the
   // names, not array identity, so the context value survives parent re-renders.
   const mentionLabels = useMentionLabelMap(members || [], agents || []);
+  // F740: each agent by its own username, for the names a message's pinned
+  // chips read.
+  const mentionIdentityLabels = useMentionIdentityLabelMap(members || [], agents || []);
   // Staging walk 2026-11-02: until the pod's creator sends anything after
   // Scout's welcome, the composer names the agent who just spoke, with an
   // example, instead of the pod.
@@ -2023,6 +2028,71 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     setDraft((current) => (current === handed ? addressed : current));
   }, [agents, setDraft]);
 
+  // F781: the teammate card waits for a work moment by the person's own
+  // agents. Their message keys (username, and the display name some agents
+  // post under) and their board names, which is what a task's assignee holds.
+  const ownAgents = React.useMemo(() => {
+    const keys = new Set<string>();
+    const boards = new Map<string, string>();
+    if (!pod?._id || agentStatesPodId !== pod._id) return { keys, boards };
+    agentStates.filter((row) => row?.isOwner).forEach((row) => {
+      const instanceId = String(row.instanceId || 'default');
+      const username = buildAgentUsername(row.agentName, instanceId).toLowerCase();
+      keys.add(username);
+      const agent = (agents || []).find((one) => one.agentName === row.agentName
+        && String(one.instanceId || 'default') === instanceId);
+      [agent?.displayName, agent?.profile?.displayName].forEach((name) => { if (name) keys.add(name.toLowerCase()); });
+      boards.set((instanceId.toLowerCase() === 'default' ? row.agentName : instanceId).toLowerCase(), username);
+    });
+    return { keys, boards };
+  }, [agentStates, agentStatesPodId, agents, pod?._id]);
+  // The pod's finished tasks, for the card's task moments. `podId` marks a
+  // read that has answered for that pod (a failed read answers with none), so
+  // the card waits for it before choosing a moment. `key` says which read
+  // answered: the thread's last post and the task changes heard by then. The
+  // card is pinned only from a read whose key is the current one.
+  const [momentTasks, setMomentTasks] = useState<{ podId: string; key: string; tasks: TeammateMomentTask[] } | null>(null);
+  const [momentTaskReads, setMomentTaskReads] = useState(0);
+  const lastMessageId = messages.length ? String(messages[messages.length - 1].id) : '';
+  const momentReadKey = `${pod?._id || ''}|${lastMessageId}|${momentTaskReads}`;
+  const momentPinnedHere = teammateMomentPin.current?.key === `${pod?._id}.${currentUser?._id || ''}`;
+  // The card shows only in a pod where the person is the one human.
+  const momentSoloPod = pod ? isSoloHumanPod(pod, members || [], currentUser?._id || '') : false;
+  const readsMomentTasks = Boolean(pod?._id) && momentSoloPod && ownAgents.boards.size > 0 && !momentPinnedHere;
+  useEffect(() => {
+    const podId = pod?._id;
+    if (!podId || !readsMomentTasks) return undefined;
+    let live = true;
+    const key = `${podId}|${lastMessageId}|${momentTaskReads}`;
+    // Re-read as the thread moves (a finished task often lands with a post),
+    // and when a task changes or the socket reconnects (below).
+    void api.get<{ tasks?: TeammateMomentTask[] }>(
+      `/api/v1/tasks/${encodeURIComponent(podId)}?status=done&fields=taskId,title,status,assignee,completedAt`,
+    ).then((data) => {
+      if (live) setMomentTasks({ podId, key, tasks: Array.isArray(data?.tasks) ? data.tasks : [] });
+    }).catch(() => {
+      // Keep what an earlier read of this pod found; otherwise answer with none.
+      // Either way this read has answered.
+      if (live) setMomentTasks((now) => (now?.podId === podId ? { ...now, key } : { podId, key, tasks: [] }));
+    });
+    return () => { live = false; };
+  }, [api, pod?._id, readsMomentTasks, lastMessageId, momentTaskReads]);
+  useEffect(() => {
+    const podId = pod?._id;
+    if (!podId || !socket || !readsMomentTasks) return undefined;
+    const reread = () => setMomentTaskReads((count) => count + 1);
+    const onTaskUpdated = (payload: { podId?: string } | null) => {
+      if (!payload || (payload.podId && payload.podId !== podId)) return;
+      reread();
+    };
+    socket.on('task_updated', onTaskUpdated);
+    socket.on('connect', reread);
+    return () => {
+      socket.off('task_updated', onTaskUpdated);
+      socket.off('connect', reread);
+    };
+  }, [pod?._id, socket, readsMomentTasks]);
+
   if (!pod) {
     return (
       <main className="v2-pane v2-pane--main">
@@ -2069,9 +2139,12 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       agent.displayName || '', agent.profile?.displayName || '',
     ]).filter(Boolean).map((key) => key.toLowerCase()));
   // A pod with more than a page of history loads with hasMore, so its first
-  // answer may be above the window: the card then follows the latest agent
-  // post in view and stays on that message for this pod, so newer posts or
-  // older pages don't move it.
+  // work moment may be above the window: the card then follows the first work
+  // moment in view and stays on that message for this pod, so newer posts or
+  // older pages don't move it. It waits for the first task read, so a task
+  // finished before a file in view is weighed before the card is placed, and
+  // it is pinned only from the read that covers the thread as shown and every
+  // task change heard: until then it can show, but a newer read may move it.
   const momentKey = `${pod._id}.${currentUserId || ''}`;
   if (teammateMomentPin.current?.key !== momentKey) teammateMomentPin.current = null;
   const pinnedMoment = teammateMomentPin.current?.moment || null;
@@ -2079,10 +2152,14 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   let rawTeammateMoment: TeammateInviteMomentResult | null = null;
   if (momentReady && pinnedMoment && messages.some((message) => String(message.id) === pinnedMoment.messageId)) {
     rawTeammateMoment = pinnedMoment;
-  } else if (momentReady && !pinnedMoment) {
-    rawTeammateMoment = teammateInviteMoment(messages, currentUserId || '', agentAuthorKeys, scoutKeys, scoutWorkspace,
-      { latestInView: hasMore });
-    if (rawTeammateMoment && hasMore) teammateMomentPin.current = { key: momentKey, moment: rawTeammateMoment };
+  } else if (momentReady && !pinnedMoment && (ownAgents.boards.size === 0 || momentTasks?.podId === pod._id)) {
+    rawTeammateMoment = teammateInviteMoment(messages, currentUserId || '', ownAgents.keys, scoutKeys, scoutWorkspace, {
+      tasks: momentTasks?.podId === pod._id ? momentTasks.tasks : [],
+      ownBoards: ownAgents.boards,
+      historyAbove: Boolean(hasMore),
+    });
+    const tasksCurrent = ownAgents.boards.size === 0 || momentTasks?.key === momentReadKey;
+    if (rawTeammateMoment && hasMore && tasksCurrent) teammateMomentPin.current = { key: momentKey, moment: rawTeammateMoment };
   }
   const momentAuthor = rawTeammateMoment?.username.toLowerCase() || '';
   const momentAgent = momentAuthor ? (agents || []).find((agent) => agent.agentName !== 'scout' && (
@@ -2602,6 +2679,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
 
   return (
     <MentionLabelsContext.Provider value={mentionLabels}>
+    <MentionIdentityLabelsContext.Provider value={mentionIdentityLabels}>
     <main className="v2-pane v2-pane--main">
       <div className="v2-chat v2-thread">
         <header className={`v2-thread__header v2-pod-header${isDirectPod ? ' v2-pod-header--direct' : ''}`}>
@@ -2735,6 +2813,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         <div className="v2-thread__transcript">
           <V2BringTeammate podId={pod._id} podName={pod.name} userId={currentUserId || ''}
             source={teammateSource}
+            moment={teammateMoment?.moment}
             agentName={teammateMoment ? agentDisplayNames.get(teammateMoment.username.toLowerCase()) || teammateMoment.username : undefined}
             enabled={Boolean(teammateMoment)}
             newPod={teammateNewPod}
@@ -3138,6 +3217,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
             )}
       </div>
     </main>
+    </MentionIdentityLabelsContext.Provider>
     </MentionLabelsContext.Provider>
   );
 };

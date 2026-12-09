@@ -20,6 +20,18 @@ timestamp can be later than the real first visit. Treat a gap as a lead to
 confirm, for example against `lastActive` or whether they sent a message
 (timestamps and ids).
 
+**Since F750, the marks the browser asks for follow the usage setting.** That
+covers `welcomeShownAt`, `byoOpenedAt` (with `byoOpenedOs`), and the shown,
+copy and setup marks the Bring your own page sends. They are written only for
+someone whose product usage is recorded: not with Do Not Track or Global
+Privacy Control, not after they switch it off, and not in the EU, the EEA or
+the UK, or from an unknown country (Tor included), unless they switched it
+on. From F750's deploy, a missing mark there can mean the person isn't
+counted. Count those marks as floors, and read
+`preferences.usageEvents` before treating a gap as a stall. The marks the
+server sets as it works (`podOpenedAt`, `firstStartAt`, the welcome hosted
+click, the connection marks) and the two dismissals are written for everyone.
+
 | mark | set when | tells you |
 |---|---|---|
 | `verifiedAt` | the click on the emailed link that turned `verified` from false to true (`GET /api/auth/verify-email`). | how long the email-verify leg took from `createdAt`. Absence is normal for Google and GitHub sign-ups, an instance with no mail, a password reset, and anyone verified before this mark was deployed to the instance (check that instance's deploy history for the date). |

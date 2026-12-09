@@ -2,7 +2,7 @@
 // docs/plans/microsandbox-windows-spike.md): what sits between a sandbox and the world.
 //   - stub model upstream on 127.0.0.1:18090 (Anthropic Messages + OpenAI Responses),
 //     which ECHOES the key it received, so a run shows whether our proxy redacted it;
-//   - Commonly's real provider proxy (packages/seats/src/wire/provider-proxy.js), one
+//   - Commonly's real provider proxy (packages/provider-proxy), one
 //     per wire, holding FAKE upstream keys;
 //   - forwarders on FRONT_BIND:18100/18101 to the loopback-only proxies, which a
 //     sandbox reaches through its host alias (host.openshell.internal,
@@ -14,7 +14,7 @@
 import { createServer } from 'node:http';
 import net from 'node:net';
 import { writeFileSync, mkdirSync, appendFileSync } from 'node:fs';
-import { startProviderProxy } from '../../packages/seats/src/wire/provider-proxy.js';
+import { startProviderProxy } from '../../packages/provider-proxy/src/index.js';
 
 const FAKE_ANTHROPIC_KEY = 'fake-anthropic-upstream-key-0001';
 const FAKE_OPENAI_KEY = 'fake-openai-upstream-key-0002';

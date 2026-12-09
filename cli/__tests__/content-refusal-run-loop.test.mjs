@@ -190,9 +190,9 @@ describe('a provider content refusal', () => {
     const withConventions = async (_client, podId) => ({
       podId, revision: 0, focus: null, conventions: { revision: 1, text: 'FLAGGED-RULE', author: 'alice' },
     });
-    const withoutConventions = async (_client, podId) => ({ podId, revision: 0, focus: null });
+    const withoutPodText = async (_client, podId) => ({ podId, revision: 0, focus: null });
     beforeEach(() => readPodFocus.mockImplementation(withConventions));
-    afterEach(() => readPodFocus.mockImplementation(withoutConventions));
+    afterEach(() => readPodFocus.mockImplementation(withoutPodText));
 
     test('a single item runs again without them and is answered', async () => {
       const spawn = jest.fn(async (prompt) => {
@@ -438,6 +438,33 @@ describe('a provider content refusal', () => {
     expect(run.errors.filter((e) => e.code === 'agent_spawn_retry_scheduled')).toHaveLength(0);
   });
 
+  // F778: the pod's MEMORY.md rides every turn the same way, so a refusal it
+  // draws is recovered the same way: the rerun carries no memory frame.
+  describe('when the pod memory draws the refusal', () => {
+    beforeEach(() => readPodFocus.mockImplementation(async (_client, podId) => ({
+      podId,
+      revision: 0,
+      focus: null,
+      memory: { text: 'FLAGGED-NOTE', updatedAt: null },
+    })));
+    afterEach(() => readPodFocus.mockImplementation(async (_client, podId) => ({ podId, revision: 0, focus: null })));
+
+    test('a single item runs again without it and is answered', async () => {
+      const spawn = jest.fn(async (prompt) => {
+        if (prompt.includes('FLAGGED-NOTE')) throw refusal();
+        return { text: 'docs gate: PASS' };
+      });
+      const run = setup({ events: [normalEvent()], spawn });
+      await drainMicrotasks();
+      run.handle.stop();
+
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(spawn.mock.calls[0][0]).toContain('| FLAGGED-NOTE');
+      expect(spawn.mock.calls[1][0]).not.toContain('Pod memory');
+      expect(run.acks()).toEqual([{ id: 'evt-normal', result: { outcome: 'posted' } }]);
+    });
+  });
+
   // F124 (CodeRabbit on #4112): a private ask skips batch recovery, so its own
   // path runs it once more without the pod conventions before refusing it.
   describe('a private ask whose refusal the pod conventions drew', () => {
@@ -465,6 +492,26 @@ describe('a provider content refusal', () => {
 
       expect(spawn).toHaveBeenCalledTimes(2);
       expect(spawn.mock.calls[1][0]).not.toContain('Pod conventions');
+      expect(run.acks()).toHaveLength(1);
+      expect(run.acks()[0].result.reason).not.toBe('provider-refused');
+    });
+
+    // F778: the pod memory rides the same flag on this path.
+    test('a clean ask whose refusal the pod memory alone drew runs again without it', async () => {
+      readPodFocus.mockImplementation(async (_client, podId) => ({
+        podId, revision: 0, focus: null, memory: { text: 'FLAGGED-NOTE', updatedAt: null },
+      }));
+      const spawn = jest.fn(async (prompt) => {
+        if (prompt.includes('FLAGGED-NOTE')) throw refusal();
+        return { text: 'here is the answer' };
+      });
+      const run = setup({ events: [askEvent('what is the release plan?')], spawn });
+      await drainMicrotasks();
+      run.handle.stop();
+
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(spawn.mock.calls[0][0]).toContain('| FLAGGED-NOTE');
+      expect(spawn.mock.calls[1][0]).not.toContain('Pod memory');
       expect(run.acks()).toHaveLength(1);
       expect(run.acks()[0].result.reason).not.toBe('provider-refused');
     });

@@ -1,6 +1,6 @@
 import { Option } from 'commander';
 import { createOwnKeyResolver, createMachineReportClient } from '../lib/own-key-launch.js';
-import { createFirstAnswerNotice, foregroundDaemonHint } from '../lib/daemon-hint.js';
+import { DAEMON_SEAT_LINE, createFirstAnswerNotice, foregroundDaemonHint } from '../lib/daemon-hint.js';
 import { loadDaemonRecord } from '../lib/daemon-store.js';
 import { daemonSeatLogPath, logSize, readAppended, readLogTail } from '../lib/daemon-logs.js';
 import { WALKED_HARNESSES } from '../lib/runtime-inventory.js';
@@ -117,6 +117,7 @@ import {
   readPodFocus,
 } from '../lib/pod-focus.js';
 import { formatPodConventionsFrame } from '../lib/pod-conventions.js';
+import { formatPodMemoryFrame } from '../lib/pod-memory-frame.js';
 import {
   ACCOUNT_BOUND_ADAPTERS,
   accountToolName,
@@ -136,6 +137,10 @@ import { createClaimedWorkGate } from '../lib/claimed-work-gate.js';
 import {
   commitAttributionEnabled, prepareCommitAttribution, withCommitAttributionChoice,
 } from '../lib/commit-attribution.js';
+import {
+  applySeatKeyFile, attachKeyFile, keyFileArgument, keyFileRefusal, keyInsideTurnHooks, seatKeyFileLine,
+  withKeyFileChoice,
+} from '../lib/seat-key-file.js';
 import { detectBwrap } from '../lib/sandbox/bwrap.js';
 import { resolveCodexSandboxMode, resolvePublicSandboxMode } from '../lib/sandbox/mode.js';
 import {
@@ -151,6 +156,8 @@ import {
 import { prepareMcpBeforeFirstPoll } from '../lib/mcp-first-run.js';
 import { installedCliVersion, startUpdateNotice } from '../lib/update-check.js';
 import { createSeatStop } from '../lib/seat-stop.js';
+import { armForegroundHandoff } from '../lib/seat-handoff.js';
+import { claimDaemonParent, watchDaemonParent } from '../lib/daemon-parent.js';
 import { detectSeatbelt } from '../lib/sandbox/seatbelt.js';
 import { describeUpstreamRefusal } from '../lib/upstream-refusal.js';
 import { createTurnRunner, supervisedRunPolicy } from '../lib/supervised-turn.js';
@@ -194,7 +201,7 @@ import {
   spawnFailureReason,
 } from '../lib/turn-failure-notice.js';
 import { missingHarnessHint, reportMissingHarness } from '../lib/missing-harness.js';
-import { createTurnReporter } from '../lib/turn-report.js';
+import { createTurnReporter, turnFailureFacts } from '../lib/turn-report.js';
 import {
   ADDRESSED_EVENT_TYPES,
   pickAdmissionEntry,
@@ -951,6 +958,15 @@ const PROMPT_EVENT_TYPES = new Set([
   'dm.message',
   'first_contact',
 ]);
+
+// F662/F742: what the account setup line is worded by. An ACP seat names the
+// agent its settings run and, until its owner declares a key, says it answers
+// only its owner.
+export const accountSetupFacts = ({ adapter, environment, open }) => ({
+  tool: accountToolName(adapter.name, environment),
+  open,
+  acpLogin: adapter.name === 'acp' && adapter.turnCredential?.({ environment }) !== 'key',
+});
 
 // A person waiting on an answer outranks the seat's own housekeeping. Measured
 // on the published 0.1.108 smoke (TASK-289, walk 5): the greeting turn for a
@@ -1740,9 +1756,10 @@ export const performAttach = async ({
     client, podId, environment, adapterName, log,
   });
 
-  // F662: a wrapped Claude Code or Codex agent runs on its owner's own login or
-  // key, so say whose account answers here before it connects. Never a refusal:
-  // the run loop refuses per turn. A pod that can't be read gets the team line.
+  // F662: a wrapped Claude Code, Codex or ACP agent runs on its owner's own
+  // login or key, so say whose account answers here before it connects. Never
+  // a refusal: the run loop refuses per turn. A pod that can't be read gets
+  // the team line.
   if (ACCOUNT_BOUND_ADAPTERS.has(adapterName) && podId) {
     let pod = null;
     try {
@@ -1750,7 +1767,7 @@ export const performAttach = async ({
     } catch {
       pod = null;
     }
-    log(accountUseSetupLine({ tool: accountToolName(adapterName), open: podOpenToStrangers(pod) }));
+    log(accountUseSetupLine(accountSetupFacts({ adapter, environment, open: podOpenToStrangers(pod) })));
   }
 
   // Identity-bearing runtime tag from the adapter (e.g. 'codex', 'claude-
@@ -2090,6 +2107,9 @@ const withCommentFrame = (event, content) => {
     ...(commentText ? [`The comment you were @mentioned in: ${JSON.stringify(String(commentText))}`] : []),
     `If you use commonly_post_thread_comment, reply on post ${JSON.stringify(target.postId)} `
       + `with replyToCommentId ${JSON.stringify(target.commentId)}.`,
+    // F731: a comment wakes with no message id, so a plan for it cites the
+    // comment, and that names its author as who asked.
+    `If you send a plan for this work, cite this comment as asked.sourceMessageId ${JSON.stringify(target.commentId)}.`,
   ].join('\n');
 };
 
@@ -2310,8 +2330,8 @@ const extractPrompt = (event) => {
         ...(reasonCut ? ['(The reason was cut short; it ends in …)'] : []),
       ] : []),
       '',
-      // No commonly_get_hand_back here: a public seat isn't offered it, and
-      // the frame already carries the record's five fields.
+      // No commonly_get_hand_back cue here: the frame already carries the
+      // record's five fields.
       'Read what it changed before you act: a message ref is a message in this pod (commonly_get_messages). '
         + 'Do your part of the work and post the result in the pod. If nothing is needed from you, return NO_REPLY.',
     ].join('\n');
@@ -2468,10 +2488,21 @@ export const performRun = ({
   // F656: false when the person turned commit attribution off for this agent
   // (the record's `commitAttribution`). Unset is on, as it always was.
   commitAttribution: commitAttributionOn = true,
+  // F784: the real path of the key file `agent run` loaded into this process,
+  // or null. Each confined Claude turn checks it against the git hooks folder
+  // that turn binds (seat-key-file.js keyInsideTurnHooks).
+  seatKeyFile = null,
+  // Tests only: the check above, so a test can run it as Linux.
+  keyInsideTurnHooksImpl = keyInsideTurnHooks,
   // F642: called after each turn that delivered an answer to a person who was
   // waiting on one. `agent run` uses it to say once how to keep the agent
   // running. A throw here never fails the turn.
   onAnswered = null,
+  // F706: called once, after the first inbox poll the server answered, so
+  // the run is known to be receiving its messages. `agent run` marks a seat
+  // the daemon started as listening only then. A throw here never fails the
+  // poll.
+  onServing = null,
 }) => {
   const stateKey = localKey || agentName;
   const supervising = superviseRuns ?? superviseRunsByDefault(adapter?.name);
@@ -2639,6 +2670,9 @@ export const performRun = ({
   const runtimeInventoryPromise = reportRuntime ? Promise.resolve(adapter.inventory?.()).then((value) => value || { models: null, efforts: [] })
     .catch(() => ({ models: null, efforts: [] })) : Promise.resolve(null);
   let seatEnvironment = requestedSeatEnvironment;
+  // F742: the tool an account line names. An ACP seat's is the agent its
+  // settings run; the other adapters' is fixed.
+  const seatToolName = () => accountToolName(adapter.name, seatEnvironment);
   let lastSavedControls = null;
   // OpenCode retains tool calls in its resumed history, and Gemini's carry
   // signatures only one upstream can read, so changing providers, or the API
@@ -2883,7 +2917,7 @@ export const performRun = ({
   };
   const batchLimit = Math.min(50, Math.max(1, Number(inboxBatchLimit) || 10));
 
-  // `turnOptions` reaches runTurn: { withoutConventions, report } (F124).
+  // `turnOptions` reaches runTurn: { withoutPodText, report } (F124, F778).
   const processEvent = async (event, turnOptions = {}) => {
     const eventPodId = event.podId || podId;
     const prompt = extractPrompt(event);
@@ -2915,7 +2949,11 @@ export const performRun = ({
         try {
           await client.post(
             `/api/agents/runtime/asks/${encodeURIComponent(event.payload.requestId)}/respond`,
-            { content: accountUseNoticeText({ verdict: 'refuse', adapterName: adapter.name, facts: accountFacts }) },
+            {
+              content: accountUseNoticeText({
+                verdict: 'refuse', adapterName: adapter.name, facts: accountFacts, tool: seatToolName(),
+              }),
+            },
           );
         } catch (err) {
           if (err?.status !== 409 || err?.body?.code !== 'already_responded') throw err;
@@ -2929,7 +2967,10 @@ export const performRun = ({
     // through its tools, so it is told whose requests it acts on. A seat on a
     // login is told so in every pod (F700).
     const ownerCue = ownerOnlyCue({
-      adapterName: adapter.name, facts: accountFacts, credential: await cueCredential(accountFacts?.credential || null),
+      adapterName: adapter.name,
+      facts: accountFacts,
+      credential: await cueCredential(accountFacts?.credential || null),
+      tool: seatToolName(),
     });
 
     // Snapshot the pod's recent messages so that, after the spawn, we can
@@ -3372,7 +3413,7 @@ export const performRun = ({
 
   const runTurnBody = async ({
     event, eventPodId, prompt, preSpawnIds, snapshotMessages, claimKeeper, trigger, turn,
-    withoutConventions = false, report = null,
+    withoutPodText = false, report = null,
   }) => {
     const placement = await placeTurn();
     // A workspace turn placed public (its pod turned public, or its pods could
@@ -3528,13 +3569,18 @@ export const performRun = ({
     }
     const catchUpFrame = await catchUpBeforeTurn(client, eventPodId);
     // F124: the pod's conventions, from the same read as focus, ahead of the
-    // focus frame (skill text may still be put in front of both below). A
-    // refusal-recovery turn runs without them: text every item shares can
-    // draw the refusal, and isolating items assumes the refused text is one
-    // item's own. `report` tells the batch whether this turn carried them.
-    const conventionsFrame = withoutConventions ? '' : formatPodConventionsFrame(focusRead?.conventions);
-    if (report) report.carriedConventions = Boolean(conventionsFrame);
-    const promptWithFocus = `${conventionsFrame ? `${conventionsFrame}\n\n` : ''}${focusFrame}\n\n${catchUpFrame}\n\n${prompt}`;
+    // focus frame (skill text may still be put in front of both below). F778:
+    // the pod's MEMORY.md, from that read too, follows them, so the turn has
+    // the pod's shared memory without the agent choosing to read it. Both are
+    // text the pod's members write. A refusal-recovery turn runs without them:
+    // text every item shares can draw the refusal, and isolating items assumes
+    // the refused text is one item's own. `report` tells the batch whether
+    // this turn carried either.
+    const conventionsFrame = withoutPodText ? '' : formatPodConventionsFrame(focusRead?.conventions);
+    const memoryFrame = withoutPodText ? '' : formatPodMemoryFrame(focusRead?.memory);
+    if (report) report.carriedPodText = Boolean(conventionsFrame || memoryFrame);
+    const podTextFrames = [conventionsFrame, memoryFrame].filter(Boolean).map((frame) => `${frame}\n\n`).join('');
+    const promptWithFocus = `${podTextFrames}${focusFrame}\n\n${catchUpFrame}\n\n${prompt}`;
     let serverSkills;
     let skillReadUnavailable = false;
     try {
@@ -3655,8 +3701,11 @@ export const performRun = ({
     let observedSpawn = false;
     // The harness was started, for a seat that reports its own turns.
     let spawnStarted = false;
-    // What a failed spawn threw, read only for its fixed reason code (F370 #11).
+    // What a failed spawn threw, read only for its fixed reason code (F370 #11)
+    // and, for a seat's own turn report, its fixed facts (F748).
     let spawnFailure = null;
+    // How long after its start the spawn failed, for those facts.
+    let spawnFailedAfterMs = null;
     let commitAttribution = null;
     try {
       // The local CLI is a wrapper for a Commonly seat, so its Git commits
@@ -3675,6 +3724,18 @@ export const performRun = ({
           model: seatEnvironment?.model,
           effort: seatEnvironment?.effort,
         });
+      }
+      // F784: the hooks folder this turn's jail binds is read for this turn's
+      // folder, and the turn before could have moved it onto the key file's.
+      const hooksHoldKey = keyInsideTurnHooksImpl({
+        keyFile: seatKeyFile,
+        adapterName: adapter?.name,
+        environment: placement.environment,
+        hooksPath: commitAttribution?.sandboxEnv?.COMMONLY_AGENT_ORIGINAL_HOOKS_PATH,
+      });
+      if (hooksHoldKey) {
+        throw new Error(`the key file is inside ${hooksHoldKey}, the git hooks folder this turn's sandbox would read, `
+          + 'so the turn was not started. Move the key file, or point core.hooksPath somewhere else');
       }
       await runtimeConnected;
       let providerKey;
@@ -3712,6 +3773,12 @@ export const performRun = ({
         // reads this, not the environment.
         ...(hostUnconfined === true || codexUnconfined === true ? { hostUnconfined: true } : {}),
         ...(publicSeat && !memoryWithheld && opened.ownerWoken === true ? { ownerWoken: true } : {}),
+        // F731: a stranger's public turn is offered the hand-back tools only
+        // when the server bound its credential to the events that woke it
+        // (`turnBound`). A turn its owner woke is offered them as `ownerWoken`.
+        // A turn on the seat token, on a server too old to answer, or one that
+        // kept no events (every plan on it would be refused) is not.
+        ...(publicSeat && !memoryWithheld && opened.turnBound === true ? { handBackGuarded: true } : {}),
         onSkillsLinked: ({ mounted, conflicted }) => {
           skillMount = {
             mounted: [...new Set([...serverSkills.mounted, ...mounted.map(reportedSkillName)])],
@@ -3744,6 +3811,7 @@ export const performRun = ({
         result = await turn.run(adapter, spawnPrompt, spawnCtx);
       } catch (spawnError) {
         spawnFailure = spawnError;
+        spawnFailedAfterMs = Date.now() - spawnStartedAt;
         await postModelUnavailableHint(spawnError, eventPodId, seatEnvironment?.model);
         throw spawnError;
       }
@@ -3756,6 +3824,7 @@ export const performRun = ({
         const postSpawn = preSpawnIds ? await snapshotMessages() : null;
         if (!(postSpawn && findOwnPost(postSpawn, preSpawnIds))) {
           spawnFailure = result.failure;
+          spawnFailedAfterMs = spawnDurationMs;
           throw result.failure;
         }
         log(`[${event.type}] the turn failed after a post of its own, so it is not retried: ${result.failure.message}`);
@@ -3771,11 +3840,13 @@ export const performRun = ({
           if (spawnStarted) reportWorkAfterTurn({ placement, event, eventPodId });
         } else if (turnReporter && spawnStarted && !(spawnCompleted && result?.upstream)) {
           // Fired, not awaited: a slow instance never holds the turn. The code
-          // is the only thing read from the failure. A refused route is
-          // reported below, once the turn's own post is known.
-          turnReporter.settled({
-            outcome: spawnCompleted ? 'completed' : 'failed',
-            reason: spawnCompleted ? null : spawnFailureReason(spawnFailure),
+          // and the error's fixed fields are all that is read from the failure,
+          // never its message. A refused route is reported below, once the
+          // turn's own post is known.
+          turnReporter.settled(spawnCompleted ? { outcome: 'completed' } : {
+            outcome: 'failed',
+            reason: spawnFailureReason(spawnFailure),
+            failure: turnFailureFacts(spawnFailure, { ms: spawnFailedAfterMs }),
           });
         }
         commitAttribution?.cleanup();
@@ -3852,7 +3923,12 @@ export const performRun = ({
         settleRefusedRoute = null;
         turnReporter.settled(reached
           ? { outcome: 'completed' }
-          : { outcome: 'failed', reason: spawnFailureReason(new Error(describeUpstreamRefusal(upstream))) });
+          : {
+            outcome: 'failed',
+            reason: spawnFailureReason(new Error(describeUpstreamRefusal(upstream))),
+            // The status only: the refusal's detail is text.
+            failure: turnFailureFacts({ upstreamStatus: upstream.status }, { ms: spawnDurationMs }),
+          });
       }
       : null;
     let delivered = agentPostedItself;
@@ -4211,13 +4287,20 @@ export const performRun = ({
     const namesOwner = credential === 'login'
       ? rendered.find((entry) => entry.accountFacts?.ownerName)
       : null;
+    const tool = seatToolName();
     const ownerCue = (namesOwner
-      ? ownerOnlyCue({ adapterName: adapter.name, facts: namesOwner.accountFacts, credential })
+      ? ownerOnlyCue({
+        adapterName: adapter.name, facts: namesOwner.accountFacts, credential, tool,
+      })
       : null)
       || rendered
-        .map((entry) => ownerOnlyCue({ adapterName: adapter.name, facts: entry.accountFacts, credential }))
+        .map((entry) => ownerOnlyCue({
+          adapterName: adapter.name, facts: entry.accountFacts, credential, tool,
+        }))
         .find(Boolean)
-      || ownerOnlyCue({ adapterName: adapter.name, facts: null, credential });
+      || ownerOnlyCue({
+        adapterName: adapter.name, facts: null, credential, tool,
+      });
     return [
       `[Inbox batch: ${inboxCount} new event${inboxCount === 1 ? '' : 's'} in this pod. `
         + 'This is one turn: read the included items together, then decide what needs YOU.]',
@@ -4521,7 +4604,9 @@ export const performRun = ({
       type: event.type,
       key: `account-use-refused:${eventPodId}:${otherRequesterOf(facts)}`,
       podId: eventPodId,
-      text: accountUseNoticeText({ verdict: 'refuse', adapterName: adapter.name, facts }),
+      text: accountUseNoticeText({
+        verdict: 'refuse', adapterName: adapter.name, facts, tool: seatToolName(),
+      }),
       retries: 0,
     };
     if (queuedRefusalNotices.has(notice.key)) return;
@@ -5139,7 +5224,7 @@ export const performRun = ({
         snapshotMessages,
         claimKeeper: entry.claimKeeper,
         trigger,
-        withoutConventions: true,
+        withoutPodText: true,
       });
     };
 
@@ -5206,9 +5291,9 @@ export const performRun = ({
         // only. A posted wake still settles those digests on the server, the
         // same as any counts-only turn.
         let refused = true;
-        if (turnPrompt !== plainPrompt || firstTurn.carriedConventions) {
-          log('[inbox.batch] the model provider refused a turn that carried unread messages or pod conventions '
-            + '(content_refused); running it once more without them');
+        if (turnPrompt !== plainPrompt || firstTurn.carriedPodText) {
+          log('[inbox.batch] the model provider refused a turn that carried unread messages or the pod\'s '
+            + 'conventions or memory (content_refused); running it once more without them');
           try {
             const before = await snapshotMessages();
             turnResult = await runTurn({
@@ -5219,7 +5304,7 @@ export const performRun = ({
               snapshotMessages,
               claimKeeper: compositeClaimKeeper,
               trigger,
-              withoutConventions: true,
+              withoutPodText: true,
             });
             for (const entry of actionEntries) entry.result = turnResult;
             refused = false;
@@ -5373,6 +5458,18 @@ export const performRun = ({
   // the idle stop or the in-flight tick's end performs it.
   let stopped = null;
   let resolveStopped = () => {};
+  let servingNoted = false;
+  // Not once stop() has run: a poll the server answers after the stop (one a
+  // stop can't abort, or a held poll's answer that beat the abort) must not
+  // mark a seat that is shutting down, or the foreground run would stop for a
+  // seat that is already going (CodeRabbit on #4472). The page is still
+  // handled as before, so what it claimed is handed back.
+  const noteServing = () => {
+    if (servingNoted || !onServing || !running) return;
+    servingNoted = true;
+    try { onServing(); } catch { /* the mark never fails the poll */ }
+  };
+
   const tick = async () => {
     tickTimer = null;
     if (!running) return;
@@ -5426,6 +5523,7 @@ export const performRun = ({
       if (pollStalled) return;
       // stop() ended a held poll: nothing was claimed, nothing to hand back.
       if (page === STOPPED_HOLD) return;
+      noteServing();
       const { events = [], inboxCount } = page;
       // An empty answer the server held: the next poll goes at once, since the
       // hold was the wait. One that came back fast (an older server that
@@ -5761,13 +5859,13 @@ export const performRun = ({
             try {
               result = await duringTurn(() => processEvent(event, { report: firstTurn }));
             } catch (refusedErr) {
-              // F124 (CodeRabbit on #4112): the pod's conventions ride every
-              // turn, so a refusal of a turn that carried them may not be this
-              // item's own text. Run it once more without them first.
-              if (!isContentRefusal(refusedErr) || !firstTurn.carriedConventions) throw refusedErr;
-              log(`[${event.type}] the model provider refused a turn that carried pod conventions (content_refused); `
-                + 'running it once more without them');
-              result = await duringTurn(() => processEvent(event, { withoutConventions: true }));
+              // F124 (CodeRabbit on #4112): the pod's conventions and memory
+              // (F778) ride every turn, so a refusal of a turn that carried them
+              // may not be this item's own text. Run it once more without them first.
+              if (!isContentRefusal(refusedErr) || !firstTurn.carriedPodText) throw refusedErr;
+              log(`[${event.type}] the model provider refused a turn that carried the pod's conventions or memory `
+                + '(content_refused); running it once more without them');
+              result = await duringTurn(() => processEvent(event, { withoutPodText: true }));
             }
           } catch (err) {
             if (isContentRefusal(err)) {
@@ -5970,6 +6068,7 @@ export const performRun = ({
       const page = await client.get('/api/agents/runtime/events', inboxQuery({ inOutage: true }));
       pollLiveness.arm();
       if (pollStalled) return;
+      noteServing();
       const fetched = page?.events || [];
       // A carried id comes back only after the server requeued it, so the
       // fetched copy holds the live deliveryId and the carried one's is dead.
@@ -6458,8 +6557,14 @@ Docs:
     .option('--yes', 'Skip the import confirmation prompt')
     .option('--wake-on-message', `Wake this agent on every message in the pod, not only @mentions (ADR-018 ambient wake; default off). Change later with: ${CLI} agent wake <name> on|off`)
     .option('--confirm-narrowing', NARROWING_FLAG_HELP)
+    .option('--key-file <path>', "A Claude Code or Codex agent: run on the API key in this file (mode 0600, outside the agent's folder). Kept on this computer only")
     .option('--instance <url>', 'Target Commonly instance')
     .action(async (adapterName, opts) => {
+      const keyFile = opts.keyFile ? keyFileArgument(opts.keyFile) : null;
+      if (keyFile && keyFileRefusal(adapterName)) {
+        console.error(keyFileRefusal(adapterName));
+        process.exit(1);
+      }
       const instanceUrl = resolveInstanceUrl(opts.instance);
       const token = getToken(opts.instance);
       if (!token) { console.error(`Not logged in. Run: ${CLI} login`); process.exit(1); }
@@ -6485,6 +6590,16 @@ Docs:
           log: (line) => console.warn(`[attach] ${line}`),
         });
 
+        // F784: the attach has happened, so a key file that fails its check
+        // is left off the record with the reason, never a lost agent.
+        const keyFileOutcome = keyFile ? await attachKeyFile({
+          adapterName: wrappedCli,
+          keyFile,
+          environment,
+          workspacePath: workspace?.path || null,
+          agentName: opts.name,
+          cli: CLI,
+        }) : null;
         saveAgentToken(opts.name, {
           agentName: opts.name,
           displayName,
@@ -6497,7 +6612,10 @@ Docs:
             environment,
             workspacePath: workspace?.path || null,
           } : {}),
+          ...(keyFileOutcome?.fields || {}),
         });
+        if (keyFileOutcome?.saved) console.log(keyFileOutcome.line);
+        else if (keyFileOutcome) console.warn(keyFileOutcome.line);
 
         console.log(`✓ ${wrappedCli} detected at ${detected.path} (${detected.version})`);
         console.log(`✓ Agent '${installation.agentName}' registered in pod ${opts.pod} (${instanceId})`);
@@ -6647,9 +6765,16 @@ Docs:
     // undefined (the saved choice) rather than commander's implied true.
     .addOption(new Option('--commit-attribution').hideHelp())
     .option('--no-commit-attribution', "Don't add Co-authored-by and Agent-Model trailers to this agent's commits; saved for its later runs, and --commit-attribution turns them back on")
+    // The path form first, so no flag leaves opts.keyFile undefined (the saved choice).
+    .option('--key-file <path>', "A Claude Code or Codex agent: run on the API key in this file (mode 0600, outside the agent's folder), in this agent's process only, so the daemon runs it on the key too. Saved for its later runs; --no-key-file goes back to your login")
+    .option('--no-key-file', 'Stop using the saved key file; the agent goes back to your own login')
     .option('--api-url <url>', 'The Commonly instance this agent joins (the Connect your own agent page fills it in; same as COMMONLY_API_URL)')
     .option('--connect <code>', "The connect code from the Connect your own agent page's line, traded once for this agent's key; it stops working once the agent has listened, or after 30 minutes")
     .action(async (typedName, opts) => {
+      // F706: a daemon seat started for this agent after this moment takes it over.
+      const runStartedAt = Date.now();
+      // F738: read before anything awaits or spawns; the watch arms below.
+      const daemonPid = claimDaemonParent();
       // F306: the seat this run is. `name` is the local key (the token file,
       // the log label, the daemon's plist); the server identity is the record's.
       let instanceId;
@@ -6764,6 +6889,10 @@ Docs:
         }
       }
       let bootstrapped = false;
+      // F706: the token file this run uses, which the daemon's seat for the
+      // same agent marks. A first run from a token saves it under the token's
+      // own identity, which can differ from the name typed.
+      let handoffKey = name;
       const saved = record;
       const savedRefusal = record && named ? runInstanceRefusal({ record, instanceId }) : null;
       if (savedRefusal) {
@@ -6825,6 +6954,13 @@ Docs:
       // F689: a first run also stops on a harness below the version its turns
       // need, which it used to start, then refuse every turn. A saved seat's
       // adapter warns at start instead, and its turns say so in the pod.
+      // F784: a key file chosen for this run stands in for the harness login,
+      // so a signed-out harness doesn't stop a first run that brings its own
+      // key. The file's own checks run below, before the record is saved, and
+      // a file that fails one stops the run there.
+      const keyFileChoice = typeof opts.keyFile === 'string' ? keyFileArgument(opts.keyFile) : opts.keyFile;
+      const loginByKeyFile = !keyFileRefusal(record.adapter)
+        && Boolean(withKeyFileChoice(record, keyFileChoice)?.apiKeyFile);
       const harnessProblems = await harnessFindings({
         adapterName: record.adapter,
         adapter: getAdapter(record.adapter),
@@ -6833,6 +6969,7 @@ Docs:
         checkInstalled: !bootstrapped,
         checkVersion: bootstrapped,
         unconfined: opts.unsandboxed === true,
+        loginByKeyFile,
       });
       const harnessOutcome = preflightOutcome(harnessProblems, { firstRun: bootstrapped });
       for (const line of harnessOutcome.lines) console.error(`${stamp()} [${name}] ${line}`);
@@ -6941,6 +7078,30 @@ Docs:
       // F656: --[no-]commit-attribution is saved on the record, so a later run
       // and a daemon-started seat (which passes no flag) keep the choice.
       record = withCommitAttributionChoice(record, opts.commitAttribution);
+      // F784: so is --[no-]key-file. The key is loaded here, before the record
+      // is saved, so a file that fails a check is never saved; this process is
+      // the agent's, and its turns read the key from it.
+      if (typeof keyFileChoice === 'string' && keyFileRefusal(record.adapter)) {
+        console.error(`${stamp()} [${name}] ${keyFileRefusal(record.adapter)}`);
+        process.exit(1);
+      }
+      record = withKeyFileChoice(record, keyFileChoice);
+      let seatKeyFile = null;
+      try {
+        seatKeyFile = await applySeatKeyFile({
+          adapterName: record.adapter,
+          keyFile: record.apiKeyFile,
+          environment: runEnvironment,
+          workspacePath: record.workspacePath,
+        });
+      } catch (err) {
+        // A first run has saved no record yet, so `agent config` can't find
+        // the agent: running again without the flag is the way back.
+        console.error(`${stamp()} [${name}] ${err.message}. ${saved
+          ? `Fix the file, or go back to your own login with: ${CLI} agent config ${name} --no-key-file`
+          : 'Fix the file, or run this command again without --key-file to use your own login'}`);
+        process.exit(1);
+      }
       if (saved && record !== saved) saveAgentToken(name, record);
       if (bootstrapped) {
         // A named instance is saved under its seat key; an unnamed run keeps
@@ -6950,6 +7111,7 @@ Docs:
         // follows it there, and the next run finds both (case, or a token that
         // belongs to another name).
         if (named) name = savedAs;
+        handoffKey = savedAs;
         saveAgentToken(savedAs, record);
         console.log(`${stamp()} [${name}] bootstrapped ${tokenFile(savedAs)} from ${connectCodeKey ? 'the connect code' : 'COMMONLY_AGENT_TOKEN'} (adapter: ${record.adapter})`);
       } else if (savedSeatLacksDefaultSandbox(record)) {
@@ -7020,7 +7182,12 @@ Docs:
         console.log(`${stamp()} [${name}] commit attribution is off: this agent's commits get no Co-authored-by `
           + `or Agent-Model trailers. To turn it back on: ${CLI} agent run ${name} --commit-attribution`);
       }
-      console.log(`${stamp()} [${name}] ${foregroundDaemonHint({ daemonRegistered: hasDaemonRecord(), instanceUrl: record.instanceUrl })}`);
+      if (seatKeyFile) {
+        console.log(`${stamp()} [${name}] ${seatKeyFileLine(seatKeyFile, record.adapter, { environment: runEnvironment })}`);
+      }
+      console.log(`${stamp()} [${name}] ${process.env.COMMONLY_MANAGED_RUNNER === '1'
+        ? DAEMON_SEAT_LINE
+        : foregroundDaemonHint({ daemonRegistered: hasDaemonRecord(), instanceUrl: record.instanceUrl })}`);
       // TASK-660: one line when this CLI is stale. Fired, not awaited, so a
       // slow registry never delays the first poll.
       startUpdateNotice({
@@ -7031,12 +7198,16 @@ Docs:
       // first mention. Fired, not awaited, like the update notice above.
       // F662: once at boot, whose account this agent's turns run on.
       if (ACCOUNT_BOUND_ADAPTERS.has(adapter.name)) {
-        console.log(`${stamp()} [${name}] ${accountUseSetupLine({ tool: accountToolName(adapter.name), open: false })}`);
+        console.log(`${stamp()} [${name}] ${accountUseSetupLine(accountSetupFacts({ adapter, environment: runEnvironment, open: false }))}`);
       }
       Promise.resolve(adapter.startNotice?.({ unconfined: hostUnconfined || codexUnconfined }))
         .then((notice) => { if (notice) console.warn(`${stamp()} [${name}] ${notice}`); })
         .catch(() => {});
 
+      // F706: settles once the server has answered this run's first inbox
+      // poll (performRun's onServing), so the run is receiving its messages.
+      let markServing;
+      const serving = new Promise((resolve) => { markServing = resolve; });
       const { stop } = performRun({
         instanceUrl: record.instanceUrl,
         token: record.runtimeToken,
@@ -7069,6 +7240,7 @@ Docs:
         spawnCredentialTtlSeconds: resolveSpawnTtlSeconds(process.env),
         refusalHandoff: opts.refusalHandoff || null,
         commitAttribution: commitAttributionEnabled(record),
+        seatKeyFile: seatKeyFile?.ignored ? null : seatKeyFile?.keyFile || null,
         log: (line) => console.log(`${stamp()} [${name}] ${line}`),
         // Both sinks are stamped, and both must be — but not for the reason
         // this comment gave until now, which its own PR falsified.
@@ -7099,6 +7271,7 @@ Docs:
           instanceUrl: record.instanceUrl,
           log: (line) => console.log(`${stamp()} [${name}] ${line}`),
         }),
+        onServing: () => markServing(),
       });
 
       // SIGTERM is the daemon's idle-boundary handoff signal. `stop()` stops
@@ -7107,13 +7280,46 @@ Docs:
       // seat-stop also arms the supervised-group deadline before launchd's
       // SIGKILL, and kills any group still live when the process exits.
       const seatStop = createSeatStop({ name, stop });
+      let stopDaemonWatch = null;
       const requestStop = (signal) => {
+        // A daemon stopping on its own way out signals this seat, then exits;
+        // the seat is already stopping, so the watch has nothing left to say.
+        stopDaemonWatch?.();
         console.log(`\n${stamp()} [${name}] stopping after the current turn...`);
         seatStop.requestStop(signal);
       };
       process.on('SIGINT', requestStop);
       process.on('SIGTERM', requestStop);
       process.once('exit', seatStop.onExit);
+      // F706: "On my computer" places this same agent on this computer's
+      // daemon. On the same HOME its seat shares this run's token, so nothing
+      // else stops this run, and the two would split the agent's messages.
+      // A run the daemon started marks that it is listening once the server
+      // has answered its first inbox poll (`serving`): past every start check,
+      // with its loop up and its token accepted. A poll that hangs or fails
+      // writes no mark, so the foreground run keeps serving. A foreground run
+      // that began before the mark, for the same server and agent, finishes
+      // its turn and stops, as on ctrl+c.
+      armForegroundHandoff({
+        recordKey: handoffKey,
+        identity: { instanceUrl: record.instanceUrl, agentName: record.agentName, instanceId: record.instanceId },
+        startedAt: runStartedAt,
+        serving,
+        log: (line) => console.log(`\n${stamp()} [${name}] ${line}`),
+        stop: () => seatStop.requestStop('daemon-handoff'),
+      });
+      // F738: a daemon that dies without stopping this seat (SIGKILL, OOM)
+      // would leave it running beside the seat its next start begins. It
+      // stops as on SIGTERM, after the current turn; a daemon that died while
+      // this run was starting is found by the watch's first check, here.
+      stopDaemonWatch = watchDaemonParent({
+        daemonPid,
+        onGone: () => {
+          console.log(`${stamp()} [${name}] the daemon that started this agent (pid ${daemonPid}) has stopped, `
+            + 'so this run stops after the current turn');
+          seatStop.requestStop('SIGTERM');
+        },
+      });
     });
 
   // ── detach (ADR-005) ──────────────────────────────────────────────────────
@@ -7331,12 +7537,58 @@ Use --local to find the name you'd pass to 'agent run' or 'agent detach'.
     .option('--model <id>', 'Model identifier to use on the next daemon restart')
     .option('--effort <level>', 'Reasoning effort (low|medium|high|xhigh|max)')
     .option('--env <path>', 'Replace the ADR-008 environment spec with this JSON file')
+    .option('--key-file <path>', "A Claude Code or Codex agent: run on the API key in this file (mode 0600, outside the agent's folder) from its next start. Kept on this computer only")
+    .option('--no-key-file', 'Stop using the saved key file; the agent goes back to your own login from its next start')
     .option('--instance <url>', 'Target Commonly instance')
     .action(async (name, opts) => {
       const record = loadAgentToken(name);
       if (!record) {
         console.error(`No token file for '${name}' — is it attached on this machine? (${CLI} agent list --local)`);
         process.exit(1);
+      }
+      // F784: the key file is this computer's, so it never reaches the server.
+      // It is checked now, so a bad file is found before the agent restarts.
+      const keyFileChoice = typeof opts.keyFile === 'string' ? keyFileArgument(opts.keyFile) : opts.keyFile;
+      // A new --env can widen what the sandbox reads, so the file is checked
+      // against the spec the agent will run with: the typed file, or the saved
+      // one when only the environment changes.
+      const savedKeyFileOnly = keyFileChoice === undefined && Boolean(opts.env) && Boolean(record.apiKeyFile);
+      if (typeof keyFileChoice === 'string' || savedKeyFileOnly) {
+        const adapterName = opts.adapter || record.adapter;
+        let environment = record.environment;
+        try {
+          if (opts.env) environment = await parseEnvironmentFile(pathResolve(opts.env));
+        } catch (err) {
+          console.error(`Failed: ${err.message}`);
+          process.exit(1);
+        }
+        try {
+          if (typeof keyFileChoice === 'string' && keyFileRefusal(adapterName)) {
+            throw new Error(keyFileRefusal(adapterName));
+          }
+          await applySeatKeyFile({
+            adapterName,
+            keyFile: savedKeyFileOnly ? record.apiKeyFile : keyFileChoice,
+            environment,
+            workspacePath: record.workspacePath,
+            env: {},
+          });
+        } catch (err) {
+          console.error(`Failed: ${err.message}${savedKeyFileOnly
+            ? `. That is the saved key file, checked against the new environment; add --no-key-file to stop using it`
+            : ''}`);
+          process.exit(1);
+        }
+      }
+      const restartHint = `  It applies from the agent's next start: ${CLI} daemon restart, or stop and start its ${CLI} agent run.`;
+      if (keyFileChoice !== undefined && !opts.adapter && !opts.model && !opts.effort && !opts.env) {
+        const next = withKeyFileChoice(record, keyFileChoice);
+        if (next !== record) saveAgentToken(name, next);
+        console.log(keyFileChoice === false
+          ? `✓ ${name} no longer uses a key file; it runs on your own login`
+          : `✓ ${name} runs on the API key in ${keyFileChoice}`);
+        console.log(restartHint);
+        return;
       }
       const instance = opts.instance || record.instanceUrl;
       const ownerToken = getToken(instance);
@@ -7359,15 +7611,15 @@ Use --local to find the name you'd pass to 'agent run' or 'agent detach'.
           effort: opts.effort,
           envPath: opts.env ? pathResolve(opts.env) : null,
         });
-        if (result.environment || result.adapter) {
-          saveAgentToken(name, {
-            ...record,
-            ...(result.environment ? { environment: result.environment } : {}),
-            ...(result.adapter ? { adapter: result.adapter } : {}),
-          });
-        }
+        const next = withKeyFileChoice({
+          ...record,
+          ...(result.environment ? { environment: result.environment } : {}),
+          ...(result.adapter ? { adapter: result.adapter } : {}),
+        }, keyFileChoice);
+        if (result.environment || result.adapter || next.apiKeyFile !== record.apiKeyFile) saveAgentToken(name, next);
         console.log(`✓ Updated ${result.agentName} in pod ${result.podId} (${result.changed.join(', ')})`);
         console.log('  The daemon will apply the change on its next poll; a standalone agent run needs a restart.');
+        if (keyFileChoice !== undefined) console.log(restartHint);
       } catch (err) {
         console.error(`Failed: ${err.message}`);
         process.exit(1);

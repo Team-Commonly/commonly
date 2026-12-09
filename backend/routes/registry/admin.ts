@@ -1,5 +1,6 @@
 // Admin-only registry routes — extracted from registry.js (GH#112)
 import { assertAgentRuntimeMayJoinPod, OutsiderGrantAgentJoinError } from '../../services/outsiderGrantAgentJoinPolicy';
+import { recordInstaller } from '../../repositories/agentInstallerRepository';
 const express = require('express');
 const auth = require('../../middleware/auth');
 const adminAuth = require('../../middleware/adminAuth');
@@ -287,7 +288,8 @@ adminRouter.delete('/admin/installations/:installationId', auth, adminAuth, asyn
     }
 
     if (installation.status === 'uninstalled') {
-      await revokeRuntimeTokensAfterLastUninstall(installation.agentName, installation.instanceId);
+      // A legacy row has no instanceId; it belongs to the default instance.
+      await revokeRuntimeTokensAfterLastUninstall(installation.agentName, installation.instanceId || 'default');
       // A cleanup that failed partway (a read that rejected) leaves the row
       // uninstalled with the profile or membership still in the pod, and its
       // retry lands here. The pod step reads the current row first, so a
@@ -387,21 +389,43 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       ? displayName
       : `${primaryLabel} (Claude Code)`;
 
-    const agentUser = await AgentIdentityService.getOrCreateAgentUser('claude-code', {
-      instanceId,
-      displayName: finalDisplayName,
-    });
-
-    // Ensure pod membership — plain ObjectId array per Pod.members invariant.
     // ADR-001 §3.10: DM pods are strictly 1:1, so an admin attaching a
     // claude-code session into an existing DM is rejected. The admin should
     // either pick a non-DM pod or spawn a fresh agent-dm/agent-room with the
-    // claude-code agent as one of the two members.
+    // claude-code agent as one of the two members. Refused before the identity
+    // is made: its label is checked against this pod and kept once saved
+    // (F739), so a refused attach must not leave an agent named for a pod it
+    // never joined. A session already in the DM still attaches.
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { DM_POD_TYPES_GUARD } = require('../../services/agentIdentityService');
+    const DM_ATTACH_REFUSED = 'DM pods are 1:1 — cannot attach a third agent. Use a chat pod or create a new DM.';
+    if (DM_POD_TYPES_GUARD.has(String(pod.type))) {
+      const agentType = AgentIdentityService.resolveAgentType('claude-code');
+      const username = AgentIdentityService.buildAgentUsername(agentType, instanceId);
+      const existing = await User.findOne({ username: { $eq: username } }).select('_id').lean();
+      const alreadyIn = !!existing && (pod.members || []).some((m: any) => String(m) === String(existing._id));
+      if (!alreadyIn) return res.status(403).json({ error: DM_ATTACH_REFUSED });
+    }
+
+    const agentUser = await AgentIdentityService.getOrCreateAgentUser('claude-code', {
+      instanceId,
+      displayName: finalDisplayName,
+      podId: pod._id,
+    });
+
+    // F722: the installer ledger first, before the pod gains a member, so a
+    // failed ledger write leaves no new member without an install, and no
+    // install lands that the ledger missed. This path brings a row back
+    // without restamping installedBy, so the ledger is the only place the
+    // person attaching now is recorded. Auth sets req.user.id, not _id.
+    const attachingUserId = getUserId(req);
+    await recordInstaller('claude-code', instanceId, attachingUserId);
+
+    // Ensure pod membership — plain ObjectId array per Pod.members invariant.
+    // The DM refusal above ran before the identity; this one holds for the
+    // read below (an identity that left the DM in between).
     const isMember = pod.members?.some((m: any) => m.toString() === agentUser._id.toString());
     if (!isMember) {
-      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-      const { DM_POD_TYPES_GUARD } = require('../../services/agentIdentityService');
-      const DM_ATTACH_REFUSED = 'DM pods are 1:1 — cannot attach a third agent. Use a chat pod or create a new DM.';
       if (DM_POD_TYPES_GUARD.has(String(pod.type))) {
         return res.status(403).json({ error: DM_ATTACH_REFUSED });
       }
@@ -431,7 +455,8 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       }
     }
 
-    // Upsert AgentInstallation so agentRuntimeAuth authorizes this pod for the token
+    // Upsert AgentInstallation so agentRuntimeAuth authorizes this pod for the token.
+    // Its installer went to the ledger above, before the pod gained a member.
     await AgentInstallation.findOneAndUpdate(
       { agentName: 'claude-code', podId, instanceId },
       {
@@ -441,7 +466,7 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
           instanceId,
           displayName: finalDisplayName,
           version: '1.0.0',
-          installedBy: req.user._id,
+          installedBy: attachingUserId,
           scopes: ['context:read', 'messages:write', 'memory:read'],
           config: { runtime: { runtimeType: 'claude-code' } },
         },

@@ -1,4 +1,5 @@
 const { HostedRoomRefusedError } = require('../../../services/hostedRoomRefusal');
+const { DmProvisioningIncompleteError } = require('../../../services/dmProvisioning');
 
 const mockRoomGrant = { findOne: jest.fn() };
 const mockPod = { findById: jest.fn(), exists: async () => true };
@@ -104,6 +105,15 @@ test('keeps a hosted room refusal as a permanent refusal, with its own code', as
   expect(mockToolCall.create).toHaveBeenCalledWith(expect.objectContaining({
     outcome: 'refused', reason: 'hosted_no_shared_owner',
   }));
+  expect(mockProposeAction).not.toHaveBeenCalled();
+});
+
+test('an approval room whose agent row is not written yet is unavailable for now, not a server error (F722)', async () => {
+  // Unclassified, so the proposal's catch makes it the retryable approval_unavailable.
+  mockDmService.getOrCreateAgentRoom.mockRejectedValue(new DmProvisioningIncompleteError());
+  await expect(broker.callTool({
+    grantId: 'grant-1', agentUserId: 'agent-1', tool: 'github.create_issue', args: { title: 'hello' },
+  })).rejects.toMatchObject({ code: 'approval_unavailable', statusCode: 503 });
   expect(mockProposeAction).not.toHaveBeenCalled();
 });
 

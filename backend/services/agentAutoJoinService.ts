@@ -41,6 +41,7 @@ class AgentAutoJoinService {
       const agentUser = await AgentIdentityService.getOrCreateAgentUser(String(sourceInstall.agentName), {
         instanceId,
         displayName: String(sourceInstall.displayName || ''),
+        podId: sourceInstall.podId,
       });
       // eslint-disable-next-line no-await-in-loop
       const agentOwnedPods = await Pod.find({

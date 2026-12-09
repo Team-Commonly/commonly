@@ -1,4 +1,5 @@
 import { resolvePgMessageId } from '../../services/pgMessageId';
+import { replyExcerpt } from '../../utils/replyExcerpt';
 interface PgPool {
   query: (sql: string, params?: unknown[]) => Promise<{
     rows: Record<string, unknown>[];
@@ -25,6 +26,9 @@ interface MessageRow {
   // ADR-020 D3: structured component payload (approval cards). JSONB; null
   // for ordinary messages.
   payload?: unknown;
+  // F740 (migration 0035): the agent each @handle reached when the message was
+  // sent. JSONB; null on older rows and on a message that reached no agent.
+  mention_targets?: MentionTarget[] | null;
   reply_to_message_id?: string;
   thread_root_id?: string | number | null;
   // TASK-313 part 2: the Mongo id this row was reconciled from. Clients keep
@@ -40,6 +44,13 @@ interface MessageRow {
   reply_user_id?: string;
   reply_username?: string;
   reply_message_type?: string;
+}
+
+export interface MentionTarget {
+  handle: string;
+  agentName: string;
+  instanceId: string;
+  label: string;
 }
 
 interface FormattedMessage extends MessageRow {
@@ -124,7 +135,8 @@ function formatMessage(raw: MessageRow): FormattedMessage {
     replyTo: msg.reply_msg_id
       ? {
           id: msg.reply_msg_id.toString(),
-          content: (msg.reply_content || '').slice(0, 150),
+          // F734: cut at a word, with an ellipsis, never inside a file marker.
+          content: replyExcerpt(msg.reply_content || ''),
           username: msg.reply_username || 'Unknown',
           userId: msg.reply_user_id || '',
           // A system parent is the platform's, whoever it is stored under (F434).
@@ -320,7 +332,7 @@ class Message {
       let query = `
         SELECT
           m.id, m.legacy_mongo_id, m.pod_id, m.user_id, m.content, m.message_type, m.author_kind, m.payload,
-          m.summary, m.kind, m.receipt,
+          m.summary, m.kind, m.receipt, m.mention_targets,
           m.reply_to_message_id,
           -- MUST be selected. Late columns are easy to miss in an explicit
           -- projection, and this one is read by the wake path.
@@ -393,7 +405,7 @@ class Message {
       const query = `
         SELECT
           m.id, m.legacy_mongo_id, m.pod_id, m.user_id, m.content, m.message_type, m.author_kind, m.payload,
-          m.summary, m.kind, m.receipt,
+          m.summary, m.kind, m.receipt, m.mention_targets,
           m.reply_to_message_id,
           -- MUST be selected. The controller prefers THIS row over create()'s
           -- RETURNING * (message = populated || created) and hands it to
@@ -527,6 +539,24 @@ class Message {
     `;
     const result = await (pool as PgPool).query(query, [content, pgId]);
     return withoutActor(result.rows[0] as unknown as MessageRow | undefined);
+  }
+
+  /**
+   * F740: records the agent each @handle reached, once. The first send is what
+   * a chip names, so a later call never rewrites it (the `IS NULL` guard). An
+   * empty list writes nothing. True when it wrote; false for an unknown id, a
+   * row that already has targets, or nothing to write. An edit keeps them: a
+   * handle still in the text still names the agent it reached.
+   */
+  static async setMentionTargets(id: string, targets: MentionTarget[]): Promise<boolean> {
+    if (!pool || !Array.isArray(targets) || targets.length === 0) return false;
+    const pgId = await Message.resolveId(id);
+    if (!pgId) return false;
+    const result = await (pool as PgPool).query(
+      'UPDATE messages SET mention_targets = $1::jsonb WHERE id = $2 AND mention_targets IS NULL',
+      [JSON.stringify(targets), pgId],
+    );
+    return (result.rowCount ?? 0) > 0;
   }
 
   // ADR-020 D3: card status transitions rewrite the message's payload so

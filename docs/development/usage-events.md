@@ -82,7 +82,7 @@ When a published page is added or removed, regenerate `backend/config/publicPage
 
 ## Sent by the teammate card
 
-`teammate-card-shown` (once per pod and placement per page load), `teammate-card-click` and `teammate-card-dismiss`, each with `where: workspace | pod`. `workspace` is the card in the person's own workspace, whose press makes a new pod with their agent in it; `pod` is every other placement.
+`teammate-card-shown` (once per pod and placement per page load), `teammate-card-click` and `teammate-card-dismiss`, each with `where: workspace | pod`. Since F781, shown and click also carry `moment: file-shared | task-done | came-back`, the work moment the card named. `workspace` is the card in the person's own workspace, whose press makes a new pod with their agent in it; `pod` is every other placement.
 
 ## Discord link clicks
 

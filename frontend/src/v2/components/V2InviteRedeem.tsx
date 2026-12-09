@@ -24,9 +24,20 @@ interface InvitePodInfo {
   memberCount?: number;
 }
 
+/**
+ * F781: one thing the inviter's agent did in the pod, checked by the server on
+ * every read. The anonymous preview never carries the title.
+ */
+interface InviteHighlight {
+  kind: 'task-done' | 'file-shared';
+  agentName: string;
+  title?: string;
+}
+
 interface InviteResolveResponse {
   token: string;
   pod: InvitePodInfo;
+  highlight?: InviteHighlight;
   alreadyMember?: boolean;
   isOwner?: boolean;
   expiresAt?: string | null;
@@ -51,11 +62,23 @@ const takeArmedJoin = (token: string): boolean => {
 
 interface InvitePreviewResponse {
   pod: { name?: string; memberCount?: number };
+  highlight?: InviteHighlight;
   expiresAt?: string | null;
 }
 
 const V2InviteRedeem: React.FC = () => {
   const { t, i18n } = useTranslation();
+  const highlightLine = (highlight?: InviteHighlight) => {
+    if (!highlight?.agentName || (highlight.kind !== 'task-done' && highlight.kind !== 'file-shared')) return null;
+    const key = highlight.kind === 'task-done' ? 'taskDone' : 'fileShared';
+    return (
+      <p className="v2-invite__description" data-testid="invite-highlight">
+        {highlight.title
+          ? t(`inviteRedeem.highlight.${key}Titled`, { agentName: highlight.agentName, title: highlight.title })
+          : t(`inviteRedeem.highlight.${key}`, { agentName: highlight.agentName })}
+      </p>
+    );
+  };
   const numberFormatter = new Intl.NumberFormat(i18n.resolvedLanguage || i18n.language || 'en');
   const { token } = useParams<{ token: string }>();
   const navigate = useNavigate();
@@ -208,6 +231,7 @@ const V2InviteRedeem: React.FC = () => {
         <p className="v2-invite__meta">
           {t('inviteRedeem.previewMeta', { count, formattedCount: numberFormatter.format(count) })}
         </p>
+        {highlightLine(preview.highlight)}
         <button
           type="button"
           className="v2-login__submit"
@@ -256,6 +280,7 @@ const V2InviteRedeem: React.FC = () => {
           formattedCount: numberFormatter.format(pod.memberCount ?? 0),
         })}
       </p>
+      {highlightLine(invite.highlight)}
       {error && <V2AuthNotice>{error}</V2AuthNotice>}
       {invite.alreadyMember ? (
         <button

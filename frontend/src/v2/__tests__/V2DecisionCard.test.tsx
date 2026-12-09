@@ -47,6 +47,30 @@ describe('V2DecisionCard', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('Sam ruled: Ship the rebuilt workspace');
   });
 
+  // F733: agents write PR references without a scheme.
+  test("a bare github.com link in an option's description opens, and the choice still reads the whole description", () => {
+    const described = 'It touches the sandbox (github.com/Team-Commonly/commonly/pull/4349).';
+    render(<V2DecisionCard decision={{
+      ...decision,
+      options: [
+        { label: 'Merge it', description: described },
+        { label: 'Wait', description: 'Read www.example.com/notes or notes.md first.' },
+      ],
+    }}
+    />);
+    const pr = screen.getByRole('link', { name: 'github.com/Team-Commonly/commonly/pull/4349' });
+    expect(pr).toHaveAttribute('href', 'https://github.com/Team-Commonly/commonly/pull/4349');
+    expect(pr).toHaveAttribute('target', '_blank');
+    expect(pr).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(pr).toHaveClass('v2-inline-link');
+    // The choice still points at the whole description. (jsdom spaces an
+    // inline link inside an accessible description; a browser does not.)
+    const describedBy = screen.getByRole('button', { name: 'Merge it' }).getAttribute('aria-describedby');
+    expect(document.getElementById(describedBy as string)).toHaveTextContent(described, { normalizeWhitespace: false });
+    expect(screen.getByRole('link', { name: 'www.example.com/notes' })).toHaveAttribute('href', 'https://www.example.com/notes');
+    expect(screen.getAllByRole('link')).toHaveLength(2);
+  });
+
   test('shows the standing ruling from a racing human instead of presenting a second choice', async () => {
     mockPost.mockRejectedValue({
       response: { status: 409, data: { decision: { ruling: { value: 'Keep the legacy chat', by: 'Lily' } } } },

@@ -103,6 +103,8 @@ describe('V2YourTeamPage location mark and hosted meter', () => {
     expect(within(await cardOf('Moltbotunstamped')).getByRole('img', { name: 'Runs on Commonly' })).toBeInTheDocument();
     // The own-agent tile is the viewer's own machine by definition.
     expect(screen.getByTestId('team-own-card').querySelector('[role="img"]')).not.toBeNull();
+    // Who holds which task: two columns of the claimed rows, never their history (F762).
+    expect(axios.get).toHaveBeenCalledWith('/api/v1/tasks/pod-1?status=claimed&fields=taskId,claimedBy', expect.anything());
   });
 
   it('shows the server meter on the hosted card only, and only reads it for hosted seats', async () => {

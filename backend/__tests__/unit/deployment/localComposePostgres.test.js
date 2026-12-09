@@ -17,9 +17,11 @@ const serviceBlock = (name) => {
 };
 
 describe('local compose runs Postgres for chat', () => {
-  it('declares a Postgres service pinned to a major version, with a health check and a volume', () => {
+  it('declares a Postgres service pinned to a version and a digest, with a health check and a volume', () => {
     const pg = serviceBlock('postgres');
-    expect(pg).toMatch(/image: postgres:\d+(-alpine)?\s*$/m);
+    // An exact version for people reading the file, and the digest that a
+    // retagged image can't change.
+    expect(pg).toMatch(/image: postgres:\d+(\.\d+)*(-alpine)?@sha256:[0-9a-f]{64}\s*$/m);
     expect(pg).toMatch(/pg_isready/);
     expect(pg).toMatch(/postgres-data:\/var\/lib\/postgresql\/data/);
     expect(compose).toMatch(/^volumes:[\s\S]*^ {2}postgres-data:/m);

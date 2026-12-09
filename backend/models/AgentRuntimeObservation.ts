@@ -51,6 +51,9 @@ const schema = new Schema({
   turnRunning: { type: Boolean, default: false },
   lastTurnAt: { type: Date, default: null },
   lastSpawnOutcome: { type: String, enum: ['completed', 'failed', null], default: null },
+  // When a turn last settled as completed. The next spawn clears
+  // lastSpawnOutcome but leaves this, so a recovery stays readable after it.
+  lastCompletedAt: { type: Date, default: null },
   lastSpawnFailure: { type: String, enum: [...SPAWN_FAILURE_REASONS, null], default: null },
   lastSpawn: { type: receipt, default: null },
   work: { type: work, default: undefined },

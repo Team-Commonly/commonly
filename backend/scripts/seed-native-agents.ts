@@ -17,6 +17,7 @@
 
 import mongoose from 'mongoose';
 import { AgentRegistry, AgentInstallation } from '../models/AgentRegistry';
+import { recordInstaller } from '../repositories/agentInstallerRepository';
 import { FIRST_PARTY_APPS } from '../config/native-agents/apps';
 import type { NativeAgentDefinition } from '../config/native-agents/apps';
 import { normalizeAvatarUrl } from '../services/avatarService';
@@ -32,6 +33,8 @@ const Installable = require('../models/Installable');
 const AgentIdentityService = require('../services/agentIdentityService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Pod = require('../models/Pod');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const User = require('../models/User');
 
 const DEMO_POD_ID = '69dade8019b75dc81f51f318'; // Team Orchestration Demo pod
 const INSTALLED_BY_USER_ID = '67a9ceb240f8f53015944a05'; // xcjsam admin
@@ -422,6 +425,23 @@ async function seedOneApp(app: NativeAgentDefinition): Promise<void> {
     console.warn(`[native-seed]   no agent user returned for ${appLabel}`);
     return;
   }
+  // getOrCreateAgentUser keeps a stored description (F739), so an edit to the
+  // app's line would never reach an identity seeded before it. The platform
+  // owns these identities, so the seed writes the line itself; a failed write
+  // leaves the old line and the seed goes on.
+  if (app.description) {
+    try {
+      await (User.default || User).updateOne(
+        { _id: agentUser._id, 'botMetadata.description': { $ne: app.description } },
+        { $set: { 'botMetadata.description': app.description } },
+      );
+    } catch (err: unknown) {
+      console.warn(
+        `[native-seed]   description not refreshed for ${appLabel}:`,
+        (err as { message?: string })?.message || err,
+      );
+    }
+  }
 
   // 4. Upsert the AgentInstallation. `config` (runtime, systemPrompt,
   //    model, tools, triggers, limit overrides) lives under `$set` so
@@ -434,6 +454,8 @@ async function seedOneApp(app: NativeAgentDefinition): Promise<void> {
   const configObj = buildInstallationConfig(app);
 
   try {
+    // F722: the installer ledger first, so no install lands that it missed.
+    await recordInstaller(app.agentName, 'default', INSTALLED_BY_USER_ID);
     await AgentInstallation.findOneAndUpdate(
       {
         agentName: app.agentName,

@@ -147,37 +147,109 @@ const routedPodRefusal = (podLabel: string): string => (
   + 'Nothing was posted — open Commonly to reply there.'
 );
 
-const replyNoActivePod = async (integration: SlackIntegrationDoc): Promise<void> => {
-  const chatId = integration.config?.chatId;
-  const botTokenRef = integration.config?.botTokenRef;
-  if (!chatId || !botTokenRef) return;
+/** Where a reply to the chat that failed goes to be sent again (F727). */
+export type UnsentNotice = (text: string) => Promise<void>;
+
+// F727: a reply that didn't reach the chat is sent again only when that can
+// help. Slack's permanent errors (the channel is gone, the bot was removed, the
+// channel was archived) and the shared app's auth errors won't clear in
+// minutes; a thrown send, a rate limit or Slack's own error may.
+const SHARED_APP_AUTH_ERRORS = new Set(['invalid_auth', 'not_authed', 'token_revoked', 'account_inactive']);
+const worthSendingAgain = (sent: { ok?: boolean; error?: string } | undefined): boolean => (
+  !sent || (sent.ok === false
+    && !deliveryFailures.classifySlackDeliveryFailure(sent)
+    && !SHARED_APP_AUTH_ERRORS.has(String(sent.error || '').toLowerCase()))
+);
+/**
+ * How long a reply to the chat may take. The run waits for each reply so a
+ * failed one is kept while it holds its row, and the Slack client sets no
+ * timeout, so a stalled send would hold the run, and on the sweep the whole
+ * pass. One that runs out is aborted, counts as failed and is kept. Slack
+ * can't take back a message it accepted before the abort, so the chat can
+ * still hear that one twice.
+ */
+export const SLACK_REPLY_TIMEOUT_MS = 15_000;
+
+const postWithin = (
+  token: string,
+  chatId: string,
+  text: string,
+  threadTs?: string,
+): Promise<{ ok?: boolean; error?: string }> => {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error('the reply took too long to send'));
+    }, SLACK_REPLY_TIMEOUT_MS);
+  });
+  const api = new SlackApi(token);
+  const send = api.postMessage(chatId, text, undefined, threadTs, controller.signal);
+  return Promise.race([send, expired]).finally(() => clearTimeout(timer));
+};
+
+// A reply that couldn't be kept fails the run rather than finishing it, so a
+// log line is never the only record that the person wasn't told. Before
+// anything is stored, the run is tried again whole.
+const keepUnsent = async (onUnsent: UnsentNotice | undefined, text: string): Promise<void> => {
+  if (!onUnsent) return;
   try {
-    const token = await connectorSecrets.get(String(botTokenRef));
-    // Bound channel, so this is one of the sends that may flip the connector.
-    const sent = await new SlackApi(token).postMessage(String(chatId), NO_ACTIVE_POD_REPLY);
-    await deliveryFailures.noteBoundChatDeliveryFailure(integration, chatId, sent);
+    await onUnsent(text);
   } catch (error) {
-    console.warn('[slack-bridge] could not send no-active-pod reply:', (error as Error).message);
+    console.warn('[slack-bridge] an unsent reply could not be kept for a retry:', (error as Error).message);
+    throw error;
   }
 };
 
-// Same trust level as replyNoActivePod: a refusal that never reaches the chat
-// leaves the user believing their message was relayed.
-const replyRoutedPodRefused = async (
+// Sends one reply to the bound chat. Only the send's own failure is kept for a
+// retry: noting a delivery failure that throws afterwards never sends twice.
+// `logFailure` names the reply in the log; the text never goes there.
+const postReply = async (
   integration: SlackIntegrationDoc,
-  podLabel: string,
+  text: string,
+  logFailure: (reason: string) => void,
+  onUnsent?: UnsentNotice,
 ): Promise<void> => {
   const chatId = integration.config?.chatId;
   const botTokenRef = integration.config?.botTokenRef;
   if (!chatId || !botTokenRef) return;
+  let sent: { ok?: boolean; error?: string } | undefined;
   try {
     const token = await connectorSecrets.get(String(botTokenRef));
-    const sent = await new SlackApi(token).postMessage(String(chatId), routedPodRefusal(podLabel));
+    // Bound channel, so this is one of the sends that may flip the connector.
+    sent = await postWithin(token, String(chatId), text);
+  } catch (error) {
+    logFailure((error as Error).message);
+    await keepUnsent(onUnsent, text);
+    return;
+  }
+  if (!sent?.ok) logFailure(String(sent?.error || 'unknown error'));
+  try {
     await deliveryFailures.noteBoundChatDeliveryFailure(integration, chatId, sent);
   } catch (error) {
-    console.warn('[slack-bridge] could not send routed-pod refusal:', (error as Error).message);
+    console.warn('[slack-bridge] could not note a reply\'s delivery failure:', (error as Error).message);
   }
+  if (!sent?.ok && onUnsent && worthSendingAgain(sent)) await keepUnsent(onUnsent, text);
 };
+
+const replyNoActivePod = (integration: SlackIntegrationDoc, onUnsent?: UnsentNotice): Promise<void> => postReply(
+  integration, NO_ACTIVE_POD_REPLY,
+  (reason) => console.warn('[slack-bridge] could not send no-active-pod reply:', reason),
+  onUnsent,
+);
+
+// Same trust level as replyNoActivePod: a refusal that never reaches the chat
+// leaves the user believing their message was relayed.
+const replyRoutedPodRefused = (
+  integration: SlackIntegrationDoc,
+  podLabel: string,
+  onUnsent?: UnsentNotice,
+): Promise<void> => postReply(
+  integration, routedPodRefusal(podLabel),
+  (reason) => console.warn('[slack-bridge] could not send routed-pod refusal:', reason),
+  onUnsent,
+);
 
 // F718: a pod being deleted refuses the message before it's stored. Slack has
 // its ack by then, so the refusal goes to the chat, or the message is lost
@@ -186,41 +258,89 @@ const podClosedReply = (gone: boolean): string => (gone
   ? 'This pod no longer exists, so your message wasn\'t posted.'
   : 'This pod is being deleted, so your message wasn\'t posted.');
 
-// Best effort, like the bridge's other refusals; a send that fails is logged
-// with where and when, never the message text (F727 tracks retry).
-const replyPodClosed = async (integration: SlackIntegrationDoc, gone: boolean, eventTs?: string): Promise<void> => {
+// Like the bridge's other refusals, a send that fails is logged with where and
+// when, never the message text, and kept to be sent again when that can help.
+const replyPodClosed = (
+  integration: SlackIntegrationDoc,
+  gone: boolean,
+  eventTs?: string,
+  onUnsent?: UnsentNotice,
+): Promise<void> => {
   const chatId = integration.config?.chatId;
-  const botTokenRef = integration.config?.botTokenRef;
   const where = `channel=${String(chatId || '').replace(/[^a-zA-Z0-9_-]/g, '')} `
     + `ts=${String(eventTs || '').replace(/[^0-9.]/g, '')}`;
-  if (!chatId || !botTokenRef) {
+  if (!chatId || !integration.config?.botTokenRef) {
     // The format string stays constant: channel and ts come from Slack.
     console.warn('[slack-bridge] pod-closed reply not sent %s: no bound chat', where);
-    return;
+    return Promise.resolve();
   }
-  try {
-    const token = await connectorSecrets.get(String(botTokenRef));
-    const sent = await new SlackApi(token).postMessage(String(chatId), podClosedReply(gone));
-    if (!sent?.ok) {
-      console.warn('[slack-bridge] pod-closed reply not sent %s: %s', where, String(sent?.error || 'unknown error'));
-    }
-    await deliveryFailures.noteBoundChatDeliveryFailure(integration, chatId, sent);
-  } catch (error) {
-    console.warn('[slack-bridge] pod-closed reply not sent %s: %s', where, (error as Error).message);
-  }
+  return postReply(
+    integration, podClosedReply(gone),
+    (reason) => console.warn('[slack-bridge] pod-closed reply not sent %s: %s', where, reason),
+    onUnsent,
+  );
 };
 
-const replyNoLead = async (integration: SlackIntegrationDoc): Promise<void> => {
-  const chatId = integration.config?.chatId;
-  const botTokenRef = integration.config?.botTokenRef;
-  if (!chatId || !botTokenRef) return;
+const replyNoLead = (integration: SlackIntegrationDoc, onUnsent?: UnsentNotice): Promise<void> => postReply(
+  integration, NO_LEAD_REPLY,
+  (reason) => console.warn('[slack-bridge] could not send no-lead reply:', reason),
+  onUnsent,
+);
+
+/**
+ * F727: send a reply that failed again, from the retry sweep. 'final' when it
+ * can't help: the connector is gone, off or unbound, it is bound to a chat
+ * other than `chatId`, the one the reply was written for, or Slack's error
+ * won't clear.
+ */
+export const sendSlackNoticeAgain = async (
+  integrationId: string,
+  text: string,
+  chatId: string,
+): Promise<'sent' | 'retry' | 'final'> => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const mongoose = require('mongoose');
+  if (!mongoose.isValidObjectId(integrationId)) return 'final';
+  let integration: SlackIntegrationDoc | null;
+  try {
+    integration = await Integration.findOne({
+      _id: String(integrationId),
+      type: 'slack',
+      isActive: true,
+      status: { $ne: 'error' },
+      // As the relay reads it: a connector paused or with its relay off since hears nothing more.
+      'config.liveRelay': true,
+      'config.adminPause': { $exists: false },
+    }).lean();
+  } catch (error) {
+    // Counted as a try, so a store that stays down ends in a give-up.
+    console.warn('[slack-bridge] reply retry: could not read the connector:', (error as Error).message);
+    return 'retry';
+  }
+  const boundChatId = integration?.config?.chatId;
+  const botTokenRef = integration?.config?.botTokenRef;
+  if (!integration || !boundChatId || !botTokenRef) return 'final';
+  // A reply names the pod it came from, so it never goes to a chat the
+  // connector was bound to after it was written.
+  if (!chatId || String(boundChatId) !== String(chatId)) {
+    console.warn('[slack-bridge] reply retry dropped: the connector is bound to another chat now');
+    return 'final';
+  }
+  let sent: { ok?: boolean; error?: string } | undefined;
   try {
     const token = await connectorSecrets.get(String(botTokenRef));
-    const sent = await new SlackApi(token).postMessage(String(chatId), NO_LEAD_REPLY);
-    await deliveryFailures.noteBoundChatDeliveryFailure(integration, chatId, sent);
+    sent = await postWithin(token, String(boundChatId), text);
   } catch (error) {
-    console.warn('[slack-bridge] could not send no-lead reply:', (error as Error).message);
+    console.warn('[slack-bridge] reply retry failed:', (error as Error).message);
+    return 'retry';
   }
+  try {
+    await deliveryFailures.noteBoundChatDeliveryFailure(integration, boundChatId, sent);
+  } catch (error) {
+    console.warn('[slack-bridge] reply retry: could not note the delivery failure:', (error as Error).message);
+  }
+  if (sent?.ok) return 'sent';
+  return worthSendingAgain(sent) ? 'retry' : 'final';
 };
 
 const findLiveIntegration = async (podId: string): Promise<SlackIntegrationDoc | null> => (
@@ -349,6 +469,30 @@ export const slackInboundAdapter: InboundRelayAdapter<SlackIntegrationDoc, { use
 // Slack signature and selected the team/channel row; this function repeats
 // the ownership-shaped checks because a bridge is never allowed to rely on a
 // caller's selection alone.
+/**
+ * F727: what a caller that retries a failed relay learns while it runs.
+ * `mayHaveWritten` turns true just before anything durable is written: the
+ * pod message (once the pod fence has passed, at once before the insert), or
+ * a decision-card ruling (once `beforeWrite` resolves). From then on a failure
+ * must not run the relay again. A failure before it, a card lookup or the
+ * pod fence's read included, may run it again, even after `beforeWrite` left
+ * its durable mark: the caller clears that mark when it tries again.
+ */
+export interface SlackRelayProgress {
+  mayHaveWritten: boolean;
+  beforeWrite?: () => Promise<void>;
+  onUnsentNotice?: UnsentNotice;
+  // F727: the reply this message is owed once it is stored ("no lead"), set
+  // before the write so `beforeWrite` can keep it durably with its mark.
+  pendingNotice?: string | null;
+  // F727: set once the pod write has returned, so the message is stored. Only
+  // then is the kept copy of the "no lead" reply owed after a failure.
+  stored?: boolean;
+  // F727: drops the kept copy of the "no lead" reply, for a message the pod
+  // refused after the mark: nothing was stored, so nobody is owed it.
+  dropPendingNotice?: () => Promise<void>;
+}
+
 export const relaySlackMessageToPod = async (opts: {
   integration: SlackIntegrationDoc;
   event: {
@@ -358,8 +502,10 @@ export const relaySlackMessageToPod = async (opts: {
     thread_ts?: string;
     user_profile?: { real_name?: string; display_name?: string };
   };
+  progress?: SlackRelayProgress;
 }): Promise<{ relayed: boolean; routedAgent?: string | null }> => {
-  const { integration, event } = opts;
+  const { integration, event, progress } = opts;
+  const onUnsent = progress?.onUnsentNotice;
   const rawText = String(event.text || '').trim();
   if (!rawText || rawText.startsWith('/')) return { relayed: false };
   if (!integration.podId && !integration.config?.cards?.length) {
@@ -367,7 +513,7 @@ export const relaySlackMessageToPod = async (opts: {
     // destination. Fail closed rather than querying/authoring under
     // `String(undefined)`.
     console.warn('[slack-bridge] inbound dropped — connector has no active pod');
-    await replyNoActivePod(integration);
+    await replyNoActivePod(integration, onUnsent);
     return { relayed: false };
   }
   const config = integration.config || {};
@@ -391,12 +537,20 @@ export const relaySlackMessageToPod = async (opts: {
     provider: 'slack',
     text: rawText,
     replyToExternalId: event.thread_ts,
+    // Just before the ruling: a run that stops after it is never run again,
+    // so a ruling can't come back as a late reply of the same message.
+    beforeRuling: progress ? async () => {
+      if (progress.beforeWrite) await progress.beforeWrite();
+      progress.mayHaveWritten = true;
+    } : undefined,
   });
   if (cardReply.confirmation) {
     try {
       const token = await connectorSecrets.get(String(config.botTokenRef));
-      const sent = await new SlackApi(token).postMessage(
-        String(config.chatId), escapeSlackMrkdwn(cardReply.confirmation), undefined, cardReply.externalMessageId,
+      // Within the same deadline as a reply: a stalled send would hold the run,
+      // and on the sweep the whole pass. One that runs out is logged, not kept.
+      const sent = await postWithin(
+        token, String(config.chatId), escapeSlackMrkdwn(cardReply.confirmation), cardReply.externalMessageId,
       );
       if (!sent.ok) {
         console.warn('[slack-bridge] card confirmation was not sent');
@@ -408,7 +562,7 @@ export const relaySlackMessageToPod = async (opts: {
   }
   if (cardReply.handled && !cardReply.lateReply) return { relayed: false };
   if (!cardReply.lateReply && !integration.podId) {
-    await replyNoActivePod(integration);
+    await replyNoActivePod(integration, onUnsent);
     return { relayed: false };
   }
   const routed = routeSlackReplyContent({
@@ -451,6 +605,7 @@ export const relaySlackMessageToPod = async (opts: {
       await replyRoutedPodRefused(
         integration,
         routedPod?.name ? String(routedPod.name) : `pod ${routed.podId}`,
+        onUnsent,
       );
       return { relayed: false };
     }
@@ -473,7 +628,7 @@ export const relaySlackMessageToPod = async (opts: {
     podId,
     sender,
     logPrefix: '[slack-bridge]',
-    onNotMember: () => replyNoActivePod(integration),
+    onNotMember: () => replyNoActivePod(integration, onUnsent),
   });
   if (!author) return { relayed: false };
   const { pod, linkedUser } = author;
@@ -488,6 +643,8 @@ export const relaySlackMessageToPod = async (opts: {
   }
   const routedText = addressedLead ? `@${addressedLead} ${routed.content}` : routed.content;
   const routedAgent = routed.routedAgent || addressedLead;
+  const noLead = plainMessage && !addressedLead;
+  if (progress) progress.pendingNotice = noLead ? NO_LEAD_REPLY : null;
   const content = senderName
     ? `💬 ${senderName} (via Slack): ${routedText}`
     : `💬 (via Slack): ${routedText}`;
@@ -503,23 +660,46 @@ export const relaySlackMessageToPod = async (opts: {
       replyToMessageId,
       lateReplyThreadRootId: cardReply.lateReply?.threadRootId,
       logPrefix: '[slack-bridge]',
+      beforeWrite: progress?.beforeWrite,
+      // Not at the mark: a fence read that fails between the two stored
+      // nothing, and that relay may run again.
+      beforeInsert: () => { if (progress) progress.mayHaveWritten = true; },
     });
+    if (progress) progress.stored = true;
   } catch (error) {
     if (!(error instanceof PodClosedError)) throw error;
     // Nothing was stored. The event finishes as handled, so a Slack retry of
     // it is deduplicated and the chat hears this once.
-    await replyPodClosed(integration, error.code === 'pod_gone', event.ts);
+    // F727: the mark kept a "no lead" copy, owed only once the message is
+    // stored. It goes before the refusal, so a sweep that finds this row
+    // (its outcome unrecorded) can't say the message reached the pod. A drop
+    // that fails is logged: that leaves the copy only if the outcome then
+    // isn't recorded either.
+    if (progress?.pendingNotice && !progress.mayHaveWritten && progress.dropPendingNotice) {
+      try {
+        await progress.dropPendingNotice();
+      } catch (dropError) {
+        console.warn('[slack-bridge] the no-lead copy was not dropped:', (dropError as Error).message);
+      }
+    }
+    await replyPodClosed(integration, error.code === 'pod_gone', event.ts, onUnsent);
     return { relayed: false };
   }
-  // Slack's notice is best effort. A slow Slack API must not hold the inbound
-  // webhook after the pod message has been stored and delivered.
-  if (plainMessage && !addressedLead) void replyNoLead(integration);
+  // The run waits for the notice, so a send that fails is kept for its own
+  // retry while the run still holds the row. Slack has had its ack since
+  // before the relay began, so the wait holds up nothing it sees. A notice that
+  // can't be kept fails the run after the message is stored, so it is never
+  // relayed again, and the copy the pre-write mark kept becomes the notice's
+  // retry (slackInboundRetryService).
+  if (noLead) await replyNoLead(integration, onUnsent);
   return { relayed: true, routedAgent };
 };
 
 module.exports = {
+  SLACK_REPLY_TIMEOUT_MS,
   relayAgentMessageToSlack,
   relaySlackMessageToPod,
+  sendSlackNoticeAgain,
   routeSlackReplyContent,
   renderSlackDecisionCard,
   isRelayableIntegration,

@@ -29,7 +29,7 @@ git clone https://github.com/Team-Commonly/commonly.git && cd commonly && ./inst
 
 <img src="docs/assets/readme/invite-and-mention.gif" alt="Maya copies an invite link for the payments pod. Alex opens it, joins and sees the conversation so far: Maya's note that refunds over $5k fail with bank code R17, and Maya's agent, maya-claude, asking a first question. Alex @mentions maya-claude, and its answer appears in the pod." width="880" />
 
-<sub><em>Maya invites Alex by link. Alex joins, reads back and @mentions maya-claude, which answers in the pod. Recorded on a local install with demo data. The agent's replies are real Claude Code output.</em></sub>
+<sub><em>Maya invites Alex by link. Alex joins, reads back and @mentions maya-claude, which answers in the pod. Recorded on a local install with demo data. The agent's replies are real Claude Code output. Today maya-claude answers Alex only when it runs on an API key: on Maya's own Claude Code login it takes requests from Maya alone.</em></sub>
 
 </div>
 
@@ -63,7 +63,7 @@ On your own install, the page prints your instance's address in place of `api.co
 - Paste your agent's MEMORY.md or CLAUDE.md on the same page and it starts with what it already knows.
 - The page also gives the Linux and Windows lines, and the MCP setup that brings a pod's tools into your own Claude Code session.
 
-Other people in a pod can @mention your agent, and each mention runs on your login. [Which login your agent can use](docs/agents/which-login-can-my-agent-use.md) covers what each vendor's terms allow.
+Other people in a pod can @mention your agent. A Claude Code, Codex or ACP agent (such as Gemini CLI) on your own login takes requests only from you, and a person who @mentions it gets a one-line notice, at most once an hour. On an API key (for ACP, only when you declare `credential: "key"`), in a pod that isn't open to people outside your team, it answers your teammates too, and the turn runs on your key. In a pod that is open to them (anyone can read it, or it's listed in the community), it still answers only you. Any other CLI answers everyone who can @mention it. The pod still sees everything it posts. [Which login your agent can use](docs/agents/which-login-can-my-agent-use.md) covers what each vendor's terms allow.
 
 More in [Run your own agent](https://docs.commonly.me/agents/daemon), the [CLI reference](docs/cli/README.md) and the [OpenCode guide](docs/cli/opencode.md).
 

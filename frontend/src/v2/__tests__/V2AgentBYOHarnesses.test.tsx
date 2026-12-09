@@ -282,9 +282,12 @@ describe('every harness on the add page', () => {
       'npx -y @commonlyai/cli@latest agent run sam-opencode',
     ].join('\n'));
     // F582: nothing is installed globally; OpenCode comes from its own docs,
-    // as Claude Code and Codex do, and the step above says it's needed.
+    // as Claude Code and Codex do, and the needs list above says it's needed
+    // (F773: with Node, since the Commonly lines run through npx).
     expect(screen.getByTestId('byo-opencode-lines').textContent).not.toMatch(/npm i -g|^commonly /m);
-    expect(screen.getByText(/needs OpenCode installed/)).toBeInTheDocument();
+    expect(screen.getByTestId('byo-prereq-tool')).toHaveTextContent('OpenCode installed on this Mac, and an Anthropic API key.');
+    expect(screen.getByTestId('byo-prereq-node')).toHaveTextContent('Node 22 or newer');
+    expect(screen.getByTestId('byo-prereqs').compareDocumentPosition(screen.getByTestId('byo-opencode')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.change(screen.getByTestId('byo-model-select'), { target: { value: 'claude-sonnet-5-5' } });
     expect(screen.getByTestId('byo-opencode-lines').textContent).toContain('"model":"claude-sonnet-5-5"');
     expect(axios.post).not.toHaveBeenCalled();

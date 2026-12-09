@@ -729,6 +729,31 @@ describe('OAuth Controller', () => {
       expect(await User.countDocuments({ isBot: { $ne: true } })).toBe(0);
     });
 
+    // Self-host: an instance that opens for its first account lets a provider
+    // sign-up make it, and closes once a person has an account.
+    it('lets the first account sign up through a provider when the instance opens for it, and only the first', async () => {
+      process.env.REGISTRATION_INVITE_ONLY = 'true';
+      process.env.REGISTRATION_FIRST_ACCOUNT_OPEN = 'true';
+      try {
+        await seedState();
+        mockGithubProfile();
+        const first = mockRes();
+        await oauthController.oauthCallback(callbackReq(), first);
+        expect(first.redirect).not.toHaveBeenCalledWith(expect.stringContaining('oauthError='));
+        expect(await User.countDocuments({ email: 'octo@example.com' })).toBe(1);
+
+        await OAuthLoginState.deleteMany({});
+        await seedState();
+        mockGithubProfile({ id: 5151, login: 'second-dev', email: 'second@example.com' });
+        const second = mockRes();
+        await oauthController.oauthCallback(callbackReq(), second);
+        expect(second.redirect).toHaveBeenCalledWith(expect.stringContaining('oauthError=invitation_required'));
+        expect(await User.countDocuments({ email: 'second@example.com' })).toBe(0);
+      } finally {
+        delete process.env.REGISTRATION_FIRST_ACCOUNT_OPEN;
+      }
+    });
+
     it('consumes a DB invitation code captured at /start', async () => {
       process.env.REGISTRATION_INVITE_ONLY = 'true';
       const admin = await User.create({

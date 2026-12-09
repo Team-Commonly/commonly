@@ -1,7 +1,8 @@
 // What deleting a pod removes, in one place. `DELETE /api/pods/:id`
-// (podController.deletePod) and the synthetic-account purge
-// (syntheticAccountPurgeService) both call this, so the two cannot drift apart
-// about what a pod's deletion takes with it. Authorization is the caller's.
+// (podController.deletePod), account deletion's solo pods (soloPodService)
+// and the synthetic-account purge (syntheticAccountPurgeService) all call
+// this, so they cannot drift apart about what a pod's deletion takes with it.
+// Authorization is the caller's.
 const Pod = require('../models/Pod');
 const Message = require('../models/Message');
 const Post = require('../models/Post');
@@ -9,6 +10,15 @@ const Summary = require('../models/Summary');
 const PodAsset = require('../models/PodAsset');
 const Integration = require('../models/Integration');
 const ExternalLink = require('../models/ExternalLink');
+const File = require('../models/File');
+const Task = require('../models/Task');
+const Announcement = require('../models/Announcement');
+const AgentEvent = require('../models/AgentEvent');
+const AgentRun = require('../models/AgentRun');
+const ApprovalAction = require('../models/ApprovalAction');
+const PodMemberFirstMessage = require('../models/PodMemberFirstMessage');
+const OnboardingSilenceEpisode = require('../models/OnboardingSilenceEpisode');
+import mongoose from 'mongoose';
 import { getObjectStore } from './objectStore';
 const { AgentInstallation } = require('../models/AgentRegistry');
 const AgentProfile = require('../models/AgentProfile');
@@ -29,15 +39,377 @@ if (process.env.PG_HOST) {
 }
 
 /**
- * `requireAll` (account deletion's solo pods): when any of the parts deleted
- * together fails, throw after trying them all, before the pod's own rows go,
- * so the caller can retry the whole cascade. Without it a failed part is
- * dropped, as a pod delete always has.
+ * F755: receives rows a pod's delete is about to remove, a batch at a time,
+ * with the name of the store they come from ('Message', 'messages', ...). A
+ * row is removed only after the call that carried it has returned, and only
+ * if it is still exactly the row that was read; a row changed in between is
+ * read and handed over again. If the call throws, the rows it carried stay.
+ * So do rows that earlier calls in the same Postgres pass carried: a failed
+ * pass rolls back every delete in it, so they are back in Postgres as well as
+ * in the copy. Mongo rows and the rows of a pass that committed are already
+ * gone. The rows are the
+ * call's own: the delete compares against its own copy, so a call may redact
+ * or drop fields in place. Rows come whole: an integration's config and
+ * ingest tokens, an install's config and runtime tokens, and a legacy
+ * upload's inline bytes included, so a copy that keeps them somewhere drops
+ * those fields first. Mongo rows come as the driver read them: ids, dates,
+ * decimals and binary data keep their types, while a whole-number double or a
+ * 64-bit integer in the safe range is a plain number, as in any read. A
+ * Postgres date or timestamp comes as the text Postgres wrote, microseconds
+ * included. Calls
+ * never overlap. Postgres rows are handed over inside their transaction, with
+ * the pod's rows locked, so a copy should return quickly and must not use the
+ * database itself.
+ */
+export type PodRowCopy = (part: string, rows: Record<string, unknown>[]) => Promise<void>;
+
+const OBJECT_ID = /^[0-9a-f]{24}$/i;
+const COPY_BATCH = 500;
+// Each batch's delete repeats every row it matches whole, and a command can't
+// pass 16 MB, so a batch also stops at this many bytes of rows (one row at the
+// least). A single row within 16 KB or so of Mongo's 16 MB document limit can't
+// be matched whole: its delete fails, and the pod stays.
+const COPY_BATCH_BYTES = 4 * 1024 * 1024;
+// A pass that removes anything is followed by another, until one removes
+// nothing. A pod still receiving rows after this many passes is left to the
+// caller's retry (or, without requireAll, deleted with what it has).
+const MAX_PASSES = 10;
+// Batches in a row that removed nothing because every row changed after its copy.
+const MAX_STALLS = 3;
+
+/**
+ * What a copy is handed: its own rows, with the types the driver read them
+ * as, so nothing it changes in them reaches the rows the delete matches
+ * against.
+ */
+export const forCopy = (rows: Record<string, unknown>[]): Record<string, unknown>[] => rows
+  .map((row) => mongoose.mongo.BSON.deserialize(mongoose.mongo.BSON.serialize(row)));
+
+/** Matches one row only while it is still exactly the row that was read. */
+const sameRow = (row: Record<string, unknown>) => ({
+  _id: row._id,
+  $expr: { $eq: ['$$ROOT', { $literal: row }] },
+});
+
+/** Up to COPY_BATCH rows, or COPY_BATCH_BYTES of them, in _id order; read through the driver. */
+const readBatch = async (collection: any, conditions: Record<string, unknown>): Promise<Record<string, unknown>[]> => {
+  const cursor = collection.find(conditions).sort({ _id: 1 }).batchSize(50);
+  const rows: Record<string, unknown>[] = [];
+  let bytes = 0;
+  try {
+    for await (const row of cursor) {
+      // The driver Mongoose reads with, so the sizes are of the rows it returned.
+      const size = mongoose.mongo.BSON.calculateObjectSize(row);
+      // A row that would take the batch past the budget starts the next one.
+      if (rows.length && bytes + size > COPY_BATCH_BYTES) break;
+      rows.push(row);
+      bytes += size;
+      if (rows.length >= COPY_BATCH) break;
+    }
+  } finally {
+    await cursor.close();
+  }
+  return rows;
+};
+
+/**
+ * Removes one model's rows that match `filter`; returns how many went.
+ * Without `copy`, one deleteMany. With it, a batch at a time: read through the
+ * driver (every field, whatever the schema hides), hand the batch to `copy`,
+ * then remove each row only if it's unchanged.
+ */
+const removeRows = async (
+  part: string,
+  model: any,
+  filter: Record<string, unknown>,
+  copy?: PodRowCopy,
+): Promise<number> => {
+  if (!copy) {
+    const result = await model.deleteMany(filter);
+    return result?.deletedCount ?? 0;
+  }
+  const conditions = model.find(filter).cast(model);
+  let removed = 0;
+  let stalls = 0;
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    const rows = await readBatch(model.collection, conditions);
+    if (!rows.length) return removed;
+    // eslint-disable-next-line no-await-in-loop
+    await copy(part, forCopy(rows));
+    // eslint-disable-next-line no-await-in-loop
+    const { deletedCount } = await model.collection.deleteMany({ $or: rows.map(sameRow) });
+    removed += deletedCount;
+    stalls = deletedCount ? 0 : stalls + 1;
+    if (stalls >= MAX_STALLS) throw new Error(`${part}: its rows kept changing while they were copied`);
+  }
+};
+
+/**
+ * F726: the files uploaded into a pod go with it, whoever uploaded them (an
+ * agent's upload included), on every pod delete. The bytes go first and then
+ * the File row, so a file whose bytes couldn't be deleted keeps the row that
+ * names them. Each failure is logged, and the part fails after trying every
+ * file. Under `requireAll` the solo-pod sweep retries and finds the row; a
+ * plain pod delete drops the part, as it does any other, and the row stays.
+ * With `copy`, the rows are copied before any bytes go. The object-store bytes
+ * aren't rows and aren't copied; a legacy row's inline `data` is part of its
+ * row and is.
+ */
+const removeUploads = async (podId: string, copy?: PodRowCopy): Promise<number> => {
+  if (!OBJECT_ID.test(String(podId))) return 0;
+  const id = new mongoose.Types.ObjectId(String(podId));
+  const store = getObjectStore();
+  let removed = 0;
+  let stalls = 0;
+  // Without a copy, one round, as always. With one, rounds until none are left,
+  // so a row changed after its copy is copied again here, not left for a pass
+  // that might not come after its bytes went.
+  for (;;) {
+    const files = (copy
+      // eslint-disable-next-line no-await-in-loop
+      ? await readBatch(File.collection, { podId: id })
+      // eslint-disable-next-line no-await-in-loop
+      : await File.find({ podId: id }).select('_id fileName').lean()) as Record<string, any>[];
+    if (copy && !files.length) return removed;
+    // eslint-disable-next-line no-await-in-loop
+    if (copy) await copy('File', forCopy(files));
+    let failed = 0;
+    let round = 0;
+    for (const file of files) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await store.delete(file.fileName);
+        const result = copy
+          // eslint-disable-next-line no-await-in-loop
+          ? await File.collection.deleteOne(sameRow(file))
+          // eslint-disable-next-line no-await-in-loop
+          : await File.deleteOne({ _id: file._id, podId: id });
+        round += result?.deletedCount ?? 0;
+      } catch (err) {
+        failed += 1;
+        console.error('[pod-delete] upload %s of pod %s not deleted:', file.fileName, String(id),
+          (err as Error).message);
+      }
+    }
+    removed += round;
+    if (failed) throw new Error(`${failed} of the pod's uploads weren't deleted`);
+    if (!copy) return removed;
+    stalls = round ? 0 : stalls + 1;
+    if (stalls >= MAX_STALLS) throw new Error('File: its rows kept changing while they were copied');
+  }
+};
+
+/**
+ * With `copy`, the pod's Postgres rows in one transaction: each delete returns
+ * the rows it removed, they're handed to `copy`, and the transaction commits
+ * only after every call returned, so a failed copy rolls them all back. The
+ * pod's messages are locked first, so no reaction or thread read state can be
+ * added to them until the commit (it fails then, the message being gone), and
+ * a message's own cascade never removes a row that wasn't copied. With the pod
+ * row (the last pass), the pod row is locked first too, which holds off any new
+ * message or member the same way, and everything that cascades from it is
+ * deleted explicitly before it goes. Dates and timestamps are read as the
+ * text Postgres wrote: a JS Date would drop their microseconds from the copy.
+ */
+// date, timestamp, timestamptz: kept as Postgres's text. Every other type is
+// parsed as the pool parses it.
+const STORED_AS_TEXT = new Set([1082, 1114, 1184]);
+const AS_STORED = {
+  getTypeParser: (oid: number, format?: string) => (STORED_AS_TEXT.has(oid)
+    ? (value: string) => value
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    : require('pg').types.getTypeParser(oid, format)),
+};
+
+const drainPostgres = async (
+  podId: string,
+  copy: PodRowCopy,
+  { withPodRow, withLeftovers }: { withPodRow: boolean; withLeftovers: boolean },
+): Promise<number> => {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { pool } = require('../config/db-pg');
+  if (!pool) return 0;
+  const client = await pool.connect();
+  let removed = 0;
+  let messageIds: number[] = [];
+  try {
+    await client.query('BEGIN');
+    if (withPodRow) {
+      // A message insert takes the pod's revision counter (its trigger) and
+      // only then the pod row (its key check), so this takes them in the same
+      // order: a late insert either finishes first, and its message is locked
+      // and copied below, or waits on the counter holding nothing this pass
+      // needs. A member insert takes only the pod row.
+      await client.query('SELECT pod_id FROM pod_message_revisions WHERE pod_id = $1 FOR UPDATE', [podId]);
+      await client.query('SELECT id FROM pods WHERE id = $1 FOR UPDATE', [podId]);
+    }
+    const locked = await client.query('SELECT id FROM messages WHERE pod_id = $1 ORDER BY id FOR UPDATE', [podId]);
+    const lockedIds = locked.rows.map((row: { id: number }) => row.id);
+    type Step = [string, string, unknown[]];
+    const steps: Step[] = [
+      ['message_reactions', 'DELETE FROM message_reactions WHERE message_id = ANY($1::int[]) RETURNING *', [lockedIds]],
+      ['thread_user_state', 'DELETE FROM thread_user_state WHERE thread_root_id = ANY($1::int[]) RETURNING *',
+        [lockedIds]],
+      ['messages', 'DELETE FROM messages WHERE id = ANY($1::int[]) RETURNING *', [lockedIds]],
+      ['hand_backs', 'DELETE FROM hand_backs WHERE pod_id = $1 RETURNING *', [podId]],
+      ...(withLeftovers
+        ? [['message_claims', 'DELETE FROM message_claims WHERE pod_id = $1 RETURNING *', [podId]] as Step]
+        : []),
+      ...(withPodRow ? [
+        ['pod_members', 'DELETE FROM pod_members WHERE pod_id = $1 RETURNING *', [podId]],
+        ['pod_message_revisions', 'DELETE FROM pod_message_revisions WHERE pod_id = $1 RETURNING *', [podId]],
+        ['pods', 'DELETE FROM pods WHERE id = $1 RETURNING *', [podId]],
+      ] as Step[] : []),
+    ];
+    for (const [table, sql, params] of steps) {
+      // eslint-disable-next-line no-await-in-loop
+      const { rows } = await client.query({ text: sql, values: params, types: AS_STORED });
+      if (rows.length) {
+        // Taken before the copy, which may change the rows it's handed.
+        removed += rows.length;
+        if (table === 'messages') messageIds = rows.map((row: { id: number }) => row.id);
+        // eslint-disable-next-line no-await-in-loop
+        await copy(table, rows);
+      }
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+  if (messageIds.length) {
+    // As PGMessage.deleteByPodId does: what a deleted message raised is resolved.
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { resolveMany } = require('./attentionItemService');
+    await resolveMany('message', messageIds);
+  }
+  return removed;
+};
+
+type Part = { part: string; run: (podId: string, copy?: PodRowCopy) => Promise<number> };
+const byPodId = (podId: string): Record<string, unknown> => ({ podId });
+const keyedToPod = (part: string, model: any, filter = byPodId): Part => ({
+  part, run: (podId, copy) => removeRows(part, model, filter(podId), copy),
+});
+
+// The pod's other rows, removed side by side: one failing doesn't stop the rest.
+const CASCADE_PARTS: Part[] = [
+  keyedToPod('Post', Post),
+  keyedToPod('Summary', Summary),
+  keyedToPod('PodAsset', PodAsset),
+  keyedToPod('Integration', Integration),
+  keyedToPod('AgentInstallation', AgentInstallation),
+  keyedToPod('AgentProfile', AgentProfile),
+  // F406: a pod's links go with it, and so do the QR images they stored.
+  keyedToPod('ExternalLink', ExternalLink),
+  // F714: its decision cards, the attention rows they and its messages
+  // raised, and its hand-back records. Left behind, they outlived the pod
+  // with nothing that could show or close them. A spend-cap row stays: a
+  // hosted agent has one a day, moved to whichever pod the last cap hit was
+  // in, and its email goes out only when it is first written, so deleting it
+  // would send that day's cap email again.
+  keyedToPod('DecisionRequest', DecisionRequest),
+  keyedToPod('AttentionItem', AttentionItem, (podId) => ({ podId, 'source.type': { $ne: 'spend_cap' } })),
+  // With a copy, Postgres's hand-backs go in drainPostgres's transaction.
+  {
+    part: 'hand_backs',
+    run: async (podId, copy) => (copy ? 0 : (await handBackRepository.deleteForPod(String(podId))) ?? 0),
+  },
+  {
+    part: 'qr',
+    // Image bytes, not rows: never counted, never copied.
+    run: async (podId) => {
+      if (OBJECT_ID.test(String(podId))) await getObjectStore().deletePrefix(`qr/${podId}/`);
+      return 0;
+    },
+  },
+  { part: 'File', run: removeUploads },
+];
+
+// `withLeftovers` (account deletion's solo pods): the rows keyed to a pod that a
+// plain pod delete leaves. Its tasks, announcements, agent events (a mention's
+// payload holds the message text), agent runs, approvals, first-message and
+// silence marks, and Postgres message claims. The synthetic-account purge
+// (syntheticAccountPurgeService) removes the same list beside the cascade,
+// less announcements; keep the two in step.
+const LEFTOVER_PARTS: Part[] = [
+  keyedToPod('Task', Task),
+  keyedToPod('Announcement', Announcement),
+  keyedToPod('AgentEvent', AgentEvent),
+  keyedToPod('AgentRun', AgentRun),
+  keyedToPod('ApprovalAction', ApprovalAction),
+  keyedToPod('PodMemberFirstMessage', PodMemberFirstMessage),
+  keyedToPod('OnboardingSilenceEpisode', OnboardingSilenceEpisode),
+  {
+    part: 'message_claims',
+    run: async (podId, copy) => {
+      if (copy) return 0; // in drainPostgres's transaction
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const { pool } = require('../config/db-pg');
+      if (!pool) return 0;
+      return (await pool.query('DELETE FROM message_claims WHERE pod_id = $1', [podId]))?.rowCount ?? 0;
+    },
+  },
+];
+
+// F741: a plain delete keeps the pod's agent events (only `withLeftovers`
+// removes them), and nothing is left in the pod to answer the waiting ones.
+// They're expired, not deleted, so they stay on record (F381). What it expires
+// counts as a pass's work, so an event that lands during the delete is expired
+// by the next pass. The service is required when the part runs, so a failure
+// to load fails this part alone, like any other.
+const EXPIRE_WAITING_EVENTS: Part = {
+  part: 'AgentEvent expiry',
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  run: async (podId) => require('./agentEventService').expireWaitingInPod(podId),
+};
+
+type Settled = { status: 'fulfilled'; value: number } | { status: 'rejected'; reason: unknown };
+
+/** Side by side without a copy; one at a time with one, so copy calls never overlap. */
+const runParts = async (parts: Part[], podId: string, copy?: PodRowCopy): Promise<Settled[]> => {
+  if (!copy) return Promise.allSettled(parts.map((part) => part.run(podId))) as Promise<Settled[]>;
+  const settled: Settled[] = [];
+  for (const part of parts) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      settled.push({ status: 'fulfilled', value: await part.run(podId, copy) });
+    } catch (reason) {
+      settled.push({ status: 'rejected', reason });
+    }
+  }
+  return settled;
+};
+
+/**
+ * Deletes a pod and what's keyed to it. The rows go in passes, each removing
+ * whatever is there, until a pass finds nothing: a write admitted before the
+ * delete that lands during it is removed by the next pass, not left behind.
+ * The pod's own rows go last (Postgres, then Mongo).
+ *
+ * `requireAll` (account deletion's solo pods): when any part fails, throw after
+ * trying them all, before the pod's own rows go, so the caller can retry the
+ * whole cascade. Without it a failed part is dropped, as a pod delete always
+ * has. `copy` (F755) hands every row to the caller before it's removed (see
+ * PodRowCopy) and implies requireAll: a part whose copy failed keeps its rows,
+ * and so does the pod. `withLeftovers` adds LEFTOVER_PARTS; without it, the
+ * pod's waiting agent events are expired in each pass instead (F741).
+ *
+ * Not rows, so not copied: uploaded files' and QR images' bytes, and the
+ * changes the delete makes outside the pod's rows (installs marked
+ * uninstalled first, child pods unlinked, an agent's hosted-room and DM rows
+ * retired, runtime tokens revoked).
  */
 export const deletePodCascade = async (
   podId: string,
-  { requireAll = false }: { requireAll?: boolean } = {},
+  { requireAll = false, copy, withLeftovers = false }: {
+    requireAll?: boolean; copy?: PodRowCopy; withLeftovers?: boolean;
+  } = {},
 ): Promise<void> => {
+  const strict = requireAll || Boolean(copy);
   // An agent whose last install was in this pod loses its runtime token, as
   // on uninstall. Uninstall the rows and revoke before deleting anything:
   // if a revoke throws, the rows are still here and a retried delete finds
@@ -63,40 +435,47 @@ export const deletePodCascade = async (
   // leaves the pod and its content for the retry.
   // A hierarchy link is not ownership. Keep children and their contents.
   await Pod.updateMany({ parentPod: podId }, { $unset: { parentPod: 1 } });
-  await Message.deleteMany({ podId });
-  if (PGMessage) {
-    await PGMessage.deleteByPodId(podId);
+
+  const parts = [...CASCADE_PARTS, ...(withLeftovers ? LEFTOVER_PARTS : [EXPIRE_WAITING_EVENTS])];
+  const failed = new Set<string>();
+  for (let pass = 1; ; pass += 1) {
+    // Messages first and on their own, as always: a failure here stops the delete.
+    let removed = await removeRows('Message', Message, { podId }, copy);
+    if (copy) {
+      if (PGPod) removed += await drainPostgres(podId, copy, { withPodRow: false, withLeftovers });
+    } else if (PGMessage) {
+      removed += (await PGMessage.deleteByPodId(podId))?.length ?? 0;
+    }
+    const active = parts.filter(({ part }) => !failed.has(part));
+    const settled = await runParts(active, podId, copy);
+    settled.forEach((result, index) => {
+      if (result.status === 'rejected') {
+        failed.add(active[index].part);
+        console.error('[pod-delete] %s of pod %s not deleted:', active[index].part, podId,
+          (result.reason as Error)?.message);
+      } else {
+        removed += result.value || 0;
+      }
+    });
+    if (!removed) break;
+    if (pass >= MAX_PASSES) {
+      failed.add('passes');
+      console.error('[pod-delete] pod %s was still receiving rows after %d passes', podId, MAX_PASSES);
+      break;
+    }
   }
+  if (strict && failed.size) throw new Error(`${failed.size} of the pod's deletions failed`);
 
-  const settled = await Promise.allSettled([
-    Post.deleteMany({ podId }),
-    Summary.deleteMany({ podId }),
-    PodAsset.deleteMany({ podId }),
-    Integration.deleteMany({ podId }),
-    AgentInstallation.deleteMany({ podId }),
-    AgentProfile.deleteMany({ podId }),
-    // F406: a pod's links go with it, and so do the QR images they stored.
-    ExternalLink.deleteMany({ podId }),
-    // F714: its decision cards, the attention rows they and its messages
-    // raised, and its hand-back records. Left behind, they outlived the pod
-    // with nothing that could show or close them. A spend-cap row stays: a
-    // hosted agent has one a day, moved to whichever pod the last cap hit was
-    // in, and its email goes out only when it is first written, so deleting it
-    // would send that day's cap email again.
-    DecisionRequest.deleteMany({ podId }),
-    AttentionItem.deleteMany({ podId, 'source.type': { $ne: 'spend_cap' } }),
-    handBackRepository.deleteForPod(String(podId)),
-    ...(/^[0-9a-f]{24}$/i.test(String(podId)) ? [getObjectStore().deletePrefix(`qr/${podId}/`)] : []),
-  ]);
-  const failed = settled.filter((result) => result.status === 'rejected').length;
-  if (requireAll && failed) throw new Error(`${failed} of the pod's deletions failed`);
-
+  if (copy) {
+    if (PGPod) await drainPostgres(podId, copy, { withPodRow: true, withLeftovers });
+    await removeRows('Pod', Pod, { _id: podId }, copy);
+    return;
+  }
   if (PGPod) {
     await PGPod.delete(podId);
   }
-
   await Pod.deleteOne({ _id: podId });
 };
 
 // CJS compat, same shape as sibling services.
-module.exports = { deletePodCascade };
+module.exports = { deletePodCascade, forCopy };

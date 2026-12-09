@@ -10,6 +10,7 @@ import { usePhone } from '../connectors/usePhone';
 import { compactAge, compactNow } from '../utils/compactTime';
 import { attentionRowText, type AttentionText } from '../utils/attentionText';
 import { decisionClosedCopy, type V2DecisionClosedBy } from './V2DecisionCard';
+import V2LinkifiedText from './V2LinkifiedText';
 import './V2ActivityPage.css';
 
 type ActivityWindow = 'today' | '7d';
@@ -1724,7 +1725,7 @@ const V2ActivityPage: React.FC = () => {
                                       <li key={option.label}>
                                         <b>{option.label}</b>
                                         {' '}
-                                        <span id={`${rowDomId(item)}-${index}-description`} className="v2-activity__option-description">{option.description}</span>
+                                        <span id={`${rowDomId(item)}-${index}-description`} className="v2-activity__option-description"><V2LinkifiedText text={option.description} /></span>
                                       </li>
                                     ))}
                                   </ul>

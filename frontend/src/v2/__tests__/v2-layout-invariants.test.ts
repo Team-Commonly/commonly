@@ -188,6 +188,10 @@ describe('v2 layout invariants (CSS rule presence)', () => {
   });
 
 
+  test('a decision card\'s observed work, with its long paths, shrinks inside the card (F765)', () => {
+    expect(ruleBody(readV2Css(), '.v2-decision-card__handback-observed')).toContain('min-width: 0');
+  });
+
   test('a fold never grows past its panel, so an ellipsized row truncates (F372)', () => {
     expect(ruleBody(readV2Css(), '.v2-fold > .v2-fold__inner')).toContain('min-width: 0');
   });
@@ -7252,5 +7256,27 @@ describe('the work-sharing list stacks its choices on a phone', () => {
     const choices = selectorRuleBody(phone, '.v2-agent-settings-page .v2-agent-work-sharing__pod .ac');
     expect(choices).toContain('grid-column: 1 / -1;');
     expect(choices).toContain('justify-content: flex-start;');
+  });
+  // F767: the "also tell other agents" switch sits on its own row under the
+  // pod's choices at every width. Without the span it lands in the row's next
+  // free cell, beside the name, and squeezes it.
+  it('puts the agents switch on a full-width row of its own', () => {
+    const body = ruleBody(surface, '.v2-agent-settings-page .v2-agent-work-sharing__agents');
+    expect(body).not.toBe('');
+    expect(body).toContain('grid-column: 1 / -1;');
+  });
+});
+
+// F733: a bare link in a decision option's description (V2LinkifiedText).
+// `.v2-root a { color: inherit; text-decoration: none }` outranks a single
+// class, so without the prefix the link reads as plain text: the bug it fixed.
+// A long URL wraps inside the option instead of widening it (browser check,
+// 12-07).
+describe('a bare link in plain text reads as a link', () => {
+  it('styles .v2-inline-link under the .v2-root prefix, underlined, and lets it wrap', () => {
+    const body = ruleBody(readV2Css(), '.v2-root a.v2-inline-link');
+    expect(body).toContain('color: var(--v2-accent-text);');
+    expect(body).toContain('text-decoration: underline;');
+    expect(body).toContain('overflow-wrap: anywhere;');
   });
 });

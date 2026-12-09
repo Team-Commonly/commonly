@@ -29,6 +29,7 @@ const {
   ownsRuntimeIdentity,
   relabelIdentityDmRows,
   setIdentityDmRowsStatus,
+  setIdentityOlderRowsStatus,
   takeBackInstallation,
   webhookUrlRefusal,
 } = require('../../services/runtimeIdentityOwnership');
@@ -535,6 +536,12 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       if (rowsToRestore.length && await holdsToken()) {
         await Promise.all(rowsToRestore.map(({ key, previous }: any) => takeBackInstallation(key, previous)));
         return refuseTokenHeld();
+      }
+      // The rows above are read by the exact id, so an older row of this agent
+      // in the same pod would stay active and keep answering there.
+      if (status === 'active' || status === 'paused') {
+        await setIdentityOlderRowsStatus(name.toLowerCase(), normalizedInstanceId, status, writablePodIds,
+          isInstanceAdmin ? undefined : userId);
       }
       if (effectiveDisplayName) {
         const dmPodIds = await relabelIdentityDmRows(name.toLowerCase(), normalizedInstanceId, effectiveDisplayName);

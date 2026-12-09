@@ -4,7 +4,12 @@
  * refused before anything spawns.
  *
  * The seat names the agent's argv in `environment.acp.command` (an array, the
- * first entry absolute or a bare name on PATH, never through a shell). One turn
+ * first entry absolute or a bare name on PATH, never through a shell).
+ *
+ * F742: the agent signs in however its own CLI does, often on its owner's
+ * personal login, and nothing here can tell which. So a seat counts as on a
+ * login, and takes requests only from its owner, until the owner declares
+ * `environment.acp.credential: "key"` (see account-use-guard.js). One turn
  * is one process: initialize, session/new, session/prompt, then the child is
  * killed and the per-turn credential directory removed.
  *
@@ -78,7 +83,9 @@ const CLIENT_CAPABILITIES = Object.freeze({
   terminal: false,
   auth: { terminal: false },
 });
-const ACP_KEYS = new Set(['command', 'passEnv', 'secretEnv']);
+const ACP_KEYS = new Set(['command', 'passEnv', 'secretEnv', 'credential']);
+// What the owner says the agent signs in with. The adapter can't check it.
+const ACP_CREDENTIALS = new Set(['key', 'login']);
 // The same allowlist the goose, dsh and pi adapters start from. HOME is added
 // for a private seat: an ACP agent signs in through its own login, which lives
 // in the operator's home.
@@ -111,7 +118,12 @@ export const validateAcpSpec = (spec) => {
   for (const key of Object.keys(spec)) {
     if (!ACP_KEYS.has(key)) throw new Error(`acp adapter: unknown acp key ${JSON.stringify(clamp(key))} (allowed: ${[...ACP_KEYS].join(', ')})`);
   }
-  const { command, passEnv, secretEnv } = spec;
+  const {
+    command, passEnv, secretEnv, credential = 'login',
+  } = spec;
+  if (!ACP_CREDENTIALS.has(credential)) {
+    throw new Error('acp adapter: environment.acp.credential must be "key" or "login" (what the agent signs in with)');
+  }
   if (!Array.isArray(command) || command.length === 0 || command.length > MAX_ARGV) {
     throw new Error('acp adapter: environment.acp.command must be a non-empty array of strings (the agent\'s argv)');
   }
@@ -124,7 +136,9 @@ export const validateAcpSpec = (spec) => {
   if (!isAbsolute(program) && /[\\/]/.test(program)) {
     throw new Error('acp adapter: environment.acp.command[0] must be an absolute path or a bare name on PATH');
   }
-  return { command: [...command], passEnv: envNames(passEnv, 'passEnv'), secretEnv: envNames(secretEnv, 'secretEnv') };
+  return {
+    command: [...command], passEnv: envNames(passEnv, 'passEnv'), secretEnv: envNames(secretEnv, 'secretEnv'), credential,
+  };
 };
 
 // A passEnv or secretEnv list, checked: names only, and never a COMMONLY_ one.
@@ -461,6 +475,18 @@ export default {
     const validation = validateEnvironmentSpec(env);
     if (!validation.ok) throw new Error(validation.errors.join('; '));
     return validateAcpSpec(env.acp);
+  },
+
+  // F742: what this seat's turns run on, for the owner-only rule. Only the
+  // owner's declaration makes it a key: a key in the environment proves
+  // nothing, since the agent's own settings may still sign it in with the
+  // login. A spec this adapter would refuse is a login.
+  turnCredential({ environment } = {}) {
+    try {
+      return validateAcpSpec(environment?.acp).credential === 'key' ? 'key' : 'login';
+    } catch {
+      return 'login';
+    }
   },
 
   // The agent's program is named by the seat's host-local `acp.command`, so

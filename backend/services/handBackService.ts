@@ -29,6 +29,7 @@ import type {
 
 /* eslint-disable @typescript-eslint/no-require-imports, global-require */
 const repo = require('../repositories/handBackRepository');
+const mongoose = require('mongoose');
 const DecisionRequest = require('../models/DecisionRequest');
 const Pod = require('../models/Pod');
 const User = require('../models/User');
@@ -36,6 +37,7 @@ const Task = require('../models/Task');
 const AgentEvent = require('../models/AgentEvent');
 const { AgentInstallation } = require('../models/AgentRegistry');
 const { isListedPodMember } = require('../utils/isPodMember');
+const agentWorkState = require('./agentWorkState');
 /* eslint-enable @typescript-eslint/no-require-imports, global-require */
 
 export const SUBJECT_TYPE = 'hand_back';
@@ -181,6 +183,10 @@ interface Author {
   instanceId: string;
   displayName?: string;
   installationConfig?: Record<string, unknown> | null;
+  // F731: on a public seat's turn that its owner didn't wake (F145's marker
+  // on the spawn credential), the events that woke it. A stranger may have
+  // steered that turn. Absent or null on every other caller.
+  strangerTurnEventIds?: string[] | null;
 }
 
 /** ADR-037 §4: both owner sources, each kept only when it names a person. */
@@ -208,17 +214,76 @@ const resolveOwners = async (author: Author, podId: string): Promise<{
   return owners;
 };
 
+type Requester = {
+  requesterUserId: string;
+  requesterAgentUserId?: string;
+  provenance: 'message' | 'task' | 'owner';
+  sourceMessageId?: string;
+  // Set when a redo keeps who asked from the refused attempt it replaces.
+  inheritedFrom?: HandBackRecord;
+};
+
+/**
+ * F731: a refused attempt's redo on a stranger's turn. The refusal wakes the
+ * agent with decision.ruled, which carries no message, so the redo can't cite
+ * who asked. It keeps the refused attempt's requester instead, but only on the
+ * turn that refusal's ruling woke, so a stranger can't reach back to an old
+ * record. A withdrawn attempt has no ruling, and gets nothing here.
+ */
+const inheritFromRuling = async (input: {
+  author: Author; podId: string; turnEventIds: string[]; prior?: HandBackRecord | null;
+}): Promise<Requester | null> => {
+  const { author, podId, turnEventIds, prior } = input;
+  if (!prior?.asked?.requesterUserId || !turnEventIds.length) return null;
+  const decisionId = prior.status === 'plan_refused' ? prior.planDecisionId
+    : prior.status === 'refused' ? prior.handbackDecisionId : null;
+  if (!decisionId) return null;
+  const ruled = await AgentEvent.exists({
+    _id: { $in: turnEventIds },
+    agentName: author.agentName,
+    instanceId: author.instanceId,
+    podId,
+    type: 'decision.ruled',
+    status: { $in: ['delivered', 'acked'] },
+    'payload.decisionId': String(decisionId),
+  });
+  if (!ruled) return null;
+  const { asked } = prior;
+  return {
+    requesterUserId: asked.requesterUserId,
+    ...(asked.requesterAgentUserId ? { requesterAgentUserId: asked.requesterAgentUserId } : {}),
+    provenance: asked.provenance,
+    ...(asked.sourceMessageId ? { sourceMessageId: asked.sourceMessageId } : {}),
+    inheritedFrom: prior,
+  };
+};
+
 /**
  * ADR-037 §3: the requester is derived, never chosen by the agent. A message
  * delivered to this agent as a wake, else the task's creator, else the owner.
  */
 const resolveRequester = async (input: {
   author: Author; podId: string; sourceMessageId: string; task: any; owners: { ownerInstalledBy: string | null; ownerUserId: string | null };
-}): Promise<{ requesterUserId: string; requesterAgentUserId?: string; provenance: 'message' | 'task' | 'owner' }> => {
-  const { author, podId, sourceMessageId, task, owners } = input;
+  prior?: HandBackRecord | null;
+}): Promise<Requester> => {
+  const { author, podId, sourceMessageId, task, owners, prior } = input;
   const unresolved = (): never => fail(
     "Commonly couldn't find the person this work is for", 422, 'requester_unresolved',
   );
+  // F731: on a stranger's public turn, who asked is someone whose message woke
+  // this turn. A plan with no source would fall back to the owner, and a task
+  // or an older message names someone the stranger picked, so either way the
+  // stranger could review their own plan.
+  const turnEventIds = author.strangerTurnEventIds;
+  if (turnEventIds && !sourceMessageId) {
+    // The one exception: the redo of a refused attempt, on the turn that
+    // refusal woke. It keeps who asked from the attempt it replaces, which a
+    // message of that person's woke, and goes back to the same reviewer.
+    const inherited = await inheritFromRuling({ author, podId, turnEventIds, prior });
+    if (inherited) return inherited;
+    fail('On a public seat a plan must cite the message that asked for this work: pass asked.sourceMessageId',
+      400, 'source_required');
+  }
   const personOrOwner = async (userId: string) => {
     const user = (await usersById([userId])).get(userId);
     if (!user) return unresolved();
@@ -229,6 +294,13 @@ const resolveRequester = async (input: {
   };
 
   if (sourceMessageId) {
+    // A post comment wakes its agent with the comment's id and no message id
+    // (postController), its author as the event's userId. So a comment is cited
+    // by that id, stored as an ObjectId or a string.
+    const commentId = OBJECT_ID.test(sourceMessageId) ? sourceMessageId.toLowerCase() : '';
+    const byComment = commentId
+      ? [{ 'payload.thread.commentId': { $in: [commentId, new mongoose.Types.ObjectId(commentId)] } }]
+      : [];
     const event = await AgentEvent.findOne({
       agentName: author.agentName,
       instanceId: author.instanceId,
@@ -236,19 +308,24 @@ const resolveRequester = async (input: {
       type: { $in: WAKE_TYPES },
       status: { $in: ['delivered', 'acked'] },
       deliveryMode: { $ne: 'digest' },
-      $or: [{ 'payload.messageId': sourceMessageId }, { 'payload.coalesced.messageId': sourceMessageId }],
+      $or: [{ 'payload.messageId': sourceMessageId }, { 'payload.coalesced.messageId': sourceMessageId }, ...byComment],
+      ...(turnEventIds ? { _id: { $in: turnEventIds } } : {}),
     }).select('payload').lean();
+    if (!event && turnEventIds) {
+      fail('On a public seat a plan can cite only a message that woke this turn', 400, 'source_not_in_turn');
+    }
     if (!event) {
       return fail('That message was not delivered to this agent, so it cannot name who asked',
         400, 'source_not_delivered');
     }
     const payload = event.payload || {};
-    const entry = String(payload.messageId) === sourceMessageId
+    const isComment = Boolean(commentId) && String(payload.thread?.commentId || '').toLowerCase() === commentId;
+    const entry = String(payload.messageId) === sourceMessageId || isComment
       ? payload
       : (payload.coalesced || []).find((item: any) => String(item?.messageId) === sourceMessageId);
     const authorId = entry?.userId ? String(entry.userId) : '';
     if (!authorId) return unresolved();
-    return { ...(await personOrOwner(authorId)), provenance: 'message' };
+    return { ...(await personOrOwner(authorId)), provenance: 'message', sourceMessageId: isComment ? commentId : sourceMessageId };
   }
   // A task the author agent made itself says nothing about who asked: that
   // falls through to the owner, and the card says so.
@@ -362,7 +439,20 @@ export const sendPlan = async (input: {
     task = await Task.findOne({ podId, taskId }).select('taskId createdByUserId').lean();
     if (!task) fail('No task with that id in this pod', 400, 'task_not_found');
   }
-  const requester = await resolveRequester({ author, podId, sourceMessageId, task, owners });
+  // The record a redo replaces is checked first: on a stranger's turn it may
+  // name who asked (inheritFromRuling).
+  let prior: HandBackRecord | null = null;
+  if (supersedes) {
+    prior = await repo.findById(supersedes);
+    if (!prior || prior.podId !== podId || prior.authorAgentUserId !== author.agentUserId
+      || !['plan_refused', 'refused', 'withdrawn'].includes(prior.status)) {
+      fail('supersedes must name a refused or withdrawn record of yours in this pod', 400, 'invalid_supersedes');
+    }
+  }
+  const requester = await resolveRequester({ author, podId, sourceMessageId, task, owners, prior });
+  if (requester.inheritedFrom && requester.inheritedFrom.reviewerUserId !== reviewerUserId) {
+    fail('A redo of a refused attempt goes back to the reviewer who refused it', 400, 'invalid_supersedes');
+  }
   let next: HandBackRecord['next'] = null;
   if (nextInput) {
     const installed = await AgentInstallation.findOne({
@@ -374,13 +464,6 @@ export const sendPlan = async (input: {
     }).select('_id').lean();
     next = { agentUserId: nextUser?._id ? String(nextUser._id) : null, ...nextInput };
   }
-  if (supersedes) {
-    const prior = await repo.findById(supersedes);
-    if (!prior || prior.podId !== podId || prior.authorAgentUserId !== author.agentUserId
-      || !['plan_refused', 'refused', 'withdrawn'].includes(prior.status)) {
-      fail('supersedes must name a refused or withdrawn record of yours in this pod', 400, 'invalid_supersedes');
-    }
-  }
   await checkReviewer({ pod, reviewerUserId, requesterUserId: requester.requesterUserId, owners });
 
   const asked: HandBackRecord['asked'] = {
@@ -388,7 +471,8 @@ export const sendPlan = async (input: {
     requesterUserId: requester.requesterUserId,
     ...(requester.requesterAgentUserId ? { requesterAgentUserId: requester.requesterAgentUserId } : {}),
     provenance: requester.provenance,
-    ...(requester.provenance === 'message' ? { sourceMessageId } : {}),
+    ...(requester.provenance === 'message' && requester.sourceMessageId
+      ? { sourceMessageId: requester.sourceMessageId } : {}),
   };
   const id = crypto.randomUUID();
   const now = new Date();
@@ -690,9 +774,188 @@ const cardBySubject = async (id: string, stage: 'plan' | 'result', attempt?: str
 /** Undo a result submission whose card was never posted: only that attempt, and only while it has no card. */
 const undoSubmission = (id: string, attempt: Date) => repo.transition({
   id, from: 'handed_back', to: 'plan_accepted',
-  set: { changed: null, checked: null, unverified: null, handed_back_at: null },
+  set: {
+    changed: null, checked: null, unverified: null, handed_back_at: null,
+    // F765: the attempt's snapshot, or its wait for one, goes with it.
+    work_snapshot: null, work_snapshot_due_by: null, work_snapshot_grant: null,
+    work_snapshot_installation: null, work_snapshot_generation: null, work_snapshot_giver: null,
+    work_snapshot_revision: null,
+  },
   where: { handback_decision_id: null, handed_back_at: attempt }, now: new Date(),
 });
+
+/**
+ * F765 (ADR-038 §8): a hand-back waits for a snapshot of its agent's work only
+ * when the agent's owner shares work with the pod at the moment it is filed.
+ * The wrapper reports after the turn settles, so the hand-back is marked and
+ * the agent's next report under the same grant, within the record window,
+ * fills it (agentRuntimeObservation). A failed consent read marks nothing, so
+ * the hand-back is filed without a snapshot. The wait names the install row
+ * and the consent revision it was set under, so a consent change's cleanup
+ * that runs late never ends it (rewriteWorkSnapshots).
+ */
+const workSnapshotDue = async (record: HandBackRecord, now: Date): Promise<Record<string, unknown>> => {
+  try {
+    const consent = await agentWorkState.workSharingForReport(record.agentName, record.instanceId, record.podId);
+    if (!consent) return {};
+    return {
+      work_snapshot_due_by: new Date(now.getTime() + agentWorkState.WORK_RECORD_TTL_MS),
+      work_snapshot_grant: consent.grantId,
+      work_snapshot_installation: consent.installationId,
+      work_snapshot_revision: consent.revision,
+    };
+  } catch (error) {
+    console.warn('[hand-back] work sharing not read; no snapshot for this hand-back:', (error as Error).message);
+    return {};
+  }
+};
+
+type SnapshotInstall = {
+  _id?: unknown; status?: string; installGeneration?: number; agentName?: string; instanceId?: string;
+  workSharing?: { mode?: string; setBy?: unknown; grantId?: unknown; setAt?: unknown };
+};
+
+/**
+ * F765 (ADR-038 §8): where a stored snapshot stands against the install row it
+ * was taken under. `gone` can never show again (the row is gone, uninstalled
+ * or at a new generation, or sharing is off), so it is deleted. `replaced`
+ * was taken under a grant no longer standing; the change that replaced it
+ * moves it onto the new grant right after its own write, so only the sweep
+ * deletes one, once that change is old enough to have run. `paused` (the row
+ * isn't active) may show again. `stands` shows, subject to the reader.
+ */
+const snapshotStanding = (
+  stored: { generation: number | null; grant: string | null }, install: SnapshotInstall | undefined,
+): 'gone' | 'replaced' | 'paused' | 'stands' => {
+  if (!install || install.status === 'uninstalled'
+    || (Number(install.installGeneration) || 0) !== stored.generation) return 'gone';
+  if (!agentWorkState.sharesWork(install.workSharing?.mode)) return 'gone';
+  if (String(install.workSharing?.grantId ?? '') !== String(stored.grant ?? '')) return 'replaced';
+  if (install.status !== 'active') return 'paused';
+  return 'stands';
+};
+
+const snapshotInstalls = async (stored: Array<{ installationId: string | null }>) => {
+  const ids = [...new Set(stored.map((row) => row.installationId).filter((id) => mongoose.isValidObjectId(id)))];
+  if (!ids.length) return new Map<string, SnapshotInstall>();
+  return new Map<string, SnapshotInstall>(
+    (await AgentInstallation.find({ _id: { $in: ids } })
+      .select('status installGeneration agentName instanceId workSharing').lean())
+      .map((row: any) => [String(row._id), row]),
+  );
+};
+
+const purgeSnapshot = (stored: Parameters<typeof repo.purgeWorkSnapshot>[0]): void => {
+  repo.purgeWorkSnapshot(stored).catch((error: Error) => {
+    console.warn('[hand-back] a withdrawn snapshot was not deleted yet; the sweep retries:', error.message);
+  });
+};
+
+/**
+ * F765 (ADR-038 §8): the people's read adds each record's stored snapshot,
+ * under the live record's own rule (§4) and never wider: a person, not an
+ * agent, who is in `pod.members` of a pod that still carries work (private,
+ * not a DM; an admin's view of a pod they aren't in gets none); the install
+ * row it was taken under active at the same generation, under the same
+ * grant, with sharing on; that row still the one that decides the agent's
+ * consent in the pod (its oldest active row, as for the live record); and
+ * that consent still standing (its giver in the pod and owning the agent).
+ * The pod, the deciding row and the giver's ownership are read again after
+ * the first ownership lookups, and every check that uses them runs on those
+ * reads, as the live record's does. The mode now decides the shape, so `branch` drops paths. A snapshot
+ * that can never show again is deleted here as well as by the sweep. A
+ * failed read shows none.
+ */
+const withWorkSnapshots = async (
+  pod: any, viewerUserId: string, records: HandBackRecord[],
+): Promise<HandBackRecord[]> => {
+  if (!records.length || !agentWorkState.podCarriesWork(pod) || !isListedPodMember(pod, viewerUserId)) return records;
+  try {
+    const rows = await repo.workSnapshotsFor(String(pod._id), records.map((record) => record.id));
+    if (!rows.length) return records;
+    // An agent in the pod can read this route with a user token; agents never get work (§4).
+    const viewer = await User.findById(viewerUserId).select('isBot').lean() as { isBot?: boolean } | null;
+    if (!viewer || viewer.isBot) return records;
+    const installs = await snapshotInstalls(rows);
+    const memo = new Map<string, Promise<boolean>>();
+    const owned: Array<{ row: (typeof rows)[number]; install: SnapshotInstall }> = [];
+    for (const row of rows) {
+      const install = row.installationId ? installs.get(row.installationId) : undefined;
+      const standing = snapshotStanding(row, install);
+      if (standing === 'gone') purgeSnapshot(row);
+      if (standing !== 'stands') continue;
+      // eslint-disable-next-line no-await-in-loop
+      if (!await agentWorkState.giverOwnsAgent(install!.agentName, install!.instanceId, install!.workSharing, memo)) continue;
+      owned.push({ row, install: install! });
+    }
+    if (!owned.length) return records;
+    // Read again after the lookups above, since any of it can change while
+    // they run: the viewer or the giver can leave, the pod can open up, an
+    // older install row can become active and decide the agent's consent, and
+    // someone else can install the agent (which pauses its consent).
+    const podId = String(pod._id);
+    const finalMemo = new Map<string, Promise<boolean>>();
+    const [podNow, decides, ownedNow] = await Promise.all([
+      Pod.findById(podId).select('type publicRead communityListed joinPolicy members').lean(),
+      agentWorkState.decidingRows(owned.map(({ install }) => install), [podId]),
+      Promise.all(owned.map(({ install }) => (
+        agentWorkState.giverOwnsAgent(install.agentName, install.instanceId, install.workSharing, finalMemo)
+      ))),
+    ]);
+    if (!podNow || !agentWorkState.podCarriesWork(podNow) || !isListedPodMember(podNow, viewerUserId)) return records;
+    const shown = new Map<string, any>();
+    for (const [index, { row, install }] of owned.entries()) {
+      if (!ownedNow[index]) continue;
+      // The row that decides now must be the one the snapshot was taken
+      // under, under the same grant: a consent on a newer duplicate, or on a
+      // row an older one has overtaken, shows nothing.
+      const deciding = decides.get(agentWorkState.decidingKey(install, podId));
+      const consent = deciding?.workSharing;
+      if (!deciding || String(deciding._id) !== String(row.installationId)
+        || String(consent?.grantId ?? '') !== String(row.grant ?? '')
+        || !agentWorkState.consentStands(consent, podNow)) continue;
+      const { branch, headSha, observedAt } = row.snapshot || {};
+      shown.set(row.id, consent?.mode === 'files' || row.snapshot?.mode === 'branch'
+        ? row.snapshot
+        : { branch, headSha, mode: 'branch', observedAt });
+    }
+    return records.map((record) => (shown.has(record.id) ? { ...record, workSnapshot: shown.get(record.id) } : record));
+  } catch (error) {
+    console.warn('[hand-back] work snapshots not read:', (error as Error).message);
+    return records;
+  }
+};
+
+// A change of grant moves its snapshots right after its own write; one still
+// under a replaced grant this long after the change was missed, and goes.
+const REPLACED_SNAPSHOT_GRACE_MS = 10 * 60 * 1000;
+const SNAPSHOT_SWEEP_BATCH = 200;
+let snapshotSweepCursor: string | null = null;
+
+/**
+ * F765: the sweep's pass over stored snapshots, a batch per run in id order,
+ * so every snapshot is looked at in turn. It deletes the ones that can never
+ * show again, which is how an uninstall's snapshots go in a pod nobody reads.
+ */
+const sweepWorkSnapshots = async (now: Date): Promise<number> => {
+  const rows = await repo.listStoredWorkSnapshots(snapshotSweepCursor, SNAPSHOT_SWEEP_BATCH);
+  snapshotSweepCursor = rows.length === SNAPSHOT_SWEEP_BATCH ? rows[rows.length - 1].id : null;
+  if (!rows.length) return 0;
+  const installs = await snapshotInstalls(rows);
+  let purged = 0;
+  for (const row of rows) {
+    const install = row.installationId ? installs.get(row.installationId) : undefined;
+    const standing = snapshotStanding(row, install);
+    const setAt = new Date(install?.workSharing?.setAt as string).getTime();
+    const settled = Number.isFinite(setAt) && now.getTime() - setAt >= REPLACED_SNAPSHOT_GRACE_MS;
+    if (standing === 'gone' || (standing === 'replaced' && settled)) {
+      // eslint-disable-next-line no-await-in-loop
+      await repo.purgeWorkSnapshot(row);
+      purged += 1;
+    }
+  }
+  return purged;
+};
 
 /**
  * A record waiting on a card whose id it never stored: the card post or the
@@ -793,10 +1056,17 @@ export const handBack = async (input: {
   // F718: a pod being deleted takes no new writes (podWriteFence).
   await refuseIfPodClosed(record.podId);
   const now = new Date();
+  const snapshotDue = await workSnapshotDue(record, now);
   // Write-once: the result fields are set by the one transition out of
   // plan_accepted. A second hand-back loses this compare-and-set.
   const moved = await repo.transition({
-    id: record.id, from: 'plan_accepted', to: 'handed_back', set: { changed, checked, unverified, handed_back_at: now }, now,
+    id: record.id,
+    from: 'plan_accepted',
+    to: 'handed_back',
+    set: {
+      changed, checked, unverified, handed_back_at: now, ...snapshotDue,
+    },
+    now,
   });
   if (!moved) fail('Someone else changed this record first', 409, 'stale_state');
   const rec = moved as HandBackRecord;
@@ -911,7 +1181,8 @@ const expandChains = async (podId: string, seed: HandBackRecord[]): Promise<Hand
 export const listForPod = async (podId: string, viewerUserId: string, ids?: string[], options: { chain?: boolean } = {}): Promise<{
   handBacks: HandBackRecord[]; people: Record<string, string>; names: Record<string, string>;
 }> => {
-  const pod = await Pod.findById(podId).select('_id type members').lean();
+  // The privacy fields are for the work snapshots (F765).
+  const pod = await Pod.findById(podId).select('_id type members publicRead communityListed joinPolicy').lean();
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const DMService = require('./dmService');
   if (!pod || !(await DMService.canViewPod(viewerUserId, pod))) {
@@ -933,7 +1204,7 @@ export const listForPod = async (podId: string, viewerUserId: string, ids?: stri
       ? resolveAgentDisplayLabel(user, handle)
       : String(user.displayName || handle);
   });
-  return { handBacks: records, people, names };
+  return { handBacks: await withWorkSnapshots(pod, viewerUserId, records), people, names };
 };
 
 /**
@@ -1301,6 +1572,11 @@ export const sweepHandBacks = async (now: Date = new Date()): Promise<{
     } catch (error) {
       console.warn('[hand-back] handback.received retry failed:', (error as Error).message);
     }
+  }
+  try {
+    await sweepWorkSnapshots(now);
+  } catch (error) {
+    console.warn('[hand-back] work snapshot pass failed:', (error as Error).message);
   }
   let overdue = 0;
   try {

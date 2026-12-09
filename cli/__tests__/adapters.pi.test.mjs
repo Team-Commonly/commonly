@@ -372,6 +372,7 @@ describe('spawn', () => {
       const { impl } = makeSpawnImpl({ stdout: interim + refused, code: 1 });
       const failure = await pi.spawn('p', baseCtx({ _spawnImpl: impl })).catch((err) => err);
       expect(failure.status).toBe(429);
+      expect(failure.upstreamStatus).toBe(429);
       expect(classifySpawnFailure(failure)).toBe('rate_limit');
     });
 
@@ -572,6 +573,8 @@ describe('spawn', () => {
       });
       const err = await pi.spawn('p', baseCtx({ _spawnImpl: impl })).catch((e) => e);
       expect(err.status).toBe(429);
+      // The turn report names the same status (F748).
+      expect(err.upstreamStatus).toBe(429);
     });
     // In pi's own order: the failed attempt, a retry, then the answer.
     const failedAttempt = stopped('error', '429: {"message":"Budget has been exceeded"}')

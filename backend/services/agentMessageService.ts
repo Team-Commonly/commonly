@@ -1699,8 +1699,11 @@ class AgentMessageService {
       const PodModel = require('../models/Pod');
       const podDoc = await PodModel.findById(podId).select('_id type').lean() as { _id?: unknown; type?: string } | null;
       if (!podDoc) {
-        const err: Error & { code?: string; statusCode?: number } = new Error('Pod not found');
-        err.code = 'pod_not_found';
+        // The same answer the write fence gives once a pod is gone (F719), so
+        // a pod deleted under the post reads the same from every route and
+        // from every caller that maps a thrown 4xx.
+        const err: Error & { code?: string; statusCode?: number } = new Error('This pod no longer exists.');
+        err.code = 'pod_gone';
         err.statusCode = 404;
         throw err;
       }
@@ -1712,6 +1715,16 @@ class AgentMessageService {
       err.statusCode = 403;
       throw err;
     }
+
+    // F718/F719: a pod being deleted takes no new writes, an agent's included
+    // (podWriteFence), so a deleted pod's backup holds every message the
+    // delete removes. Refused here, before the heartbeat fallback, the error
+    // notice and the duplicate check read or write the pod; _postToTarget
+    // checks again for the services that post through it directly. Above, an
+    // agent's join moves the pod's version, which opens it and stops the delete.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    const { refuseIfPodClosed } = require('./podWriteFence');
+    await refuseIfPodClosed(podId);
 
     const isHeartbeatEvent = AgentMessageService.isHeartbeatEvent(metadata);
     const isHeartbeatHousekeeping = AgentMessageService.isHeartbeatHousekeepingContent(sanitizedContent);
@@ -2101,19 +2114,31 @@ class AgentMessageService {
     });
 
     if (postSourceNotice) {
-      await AgentMessageService._postToTarget({
-        agentName,
-        instanceId,
-        podId,
-        content: '[Encountered an issue - details sent to debug DM]',
-        messageType: 'system',
-        metadata,
-        agentUser,
-        displayName,
-        skipDeliveryUpdate: true,
-        skipSummaryPersistence: true,
-        noOutboundRelay,
-      });
+      try {
+        await AgentMessageService._postToTarget({
+          agentName,
+          instanceId,
+          podId,
+          content: '[Encountered an issue - details sent to debug DM]',
+          messageType: 'system',
+          metadata,
+          agentUser,
+          displayName,
+          skipDeliveryUpdate: true,
+          skipSummaryPersistence: true,
+          noOutboundRelay,
+        });
+      } catch (noticeError) {
+        // F719: the source pod started closing, or is gone, after the DM was
+        // delivered. The notice is for that pod's readers, so the DM stands
+        // as delivered. A closing pod refuses with PodClosedError; a deleted
+        // one can refuse earlier, at the membership check, with pod_gone.
+        // Any other failure still fails the routing.
+        // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+        const { PodClosedError } = require('./podWriteFence');
+        const gone = (noticeError as { code?: string } | null)?.code === 'pod_gone';
+        if (!(noticeError instanceof PodClosedError) && !gone) throw noticeError;
+      }
     }
 
     return { routedToDM: true, dmPodId: dmPod._id };
@@ -2151,6 +2176,13 @@ class AgentMessageService {
     // sibling pod's label cannot leak into this room through the shared User.
     const senderDisplayName = displayName || agentUser?.botMetadata?.displayName || agentUser?.username;
     let message: MessageNormalized | null = null;
+
+    // F718/F719: every agent message into a pod is stored below, whoever
+    // calls (postMessage, its heartbeat fallback and error notice, approvals,
+    // GitHub gigs, spend alarms), so the fence is checked here too: a pod
+    // being deleted takes no new row, and its backup holds every one it loses.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    await require('./podWriteFence').refuseIfPodClosed(podId);
 
     // Resolve the explicit thread target BEFORE the PG try, and let a
     // ThreadRootError propagate: inside the try it would be swallowed into

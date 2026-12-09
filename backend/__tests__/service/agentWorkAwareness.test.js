@@ -343,7 +343,12 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
 
       expect(await workOf(bob, pod, claude)).toBeUndefined();
       expect((await report(claude, pod, tree())).status).toBe(403);
-      expect((await share(alice, claude, pod, 'branch')).status).toBe(409);
+      // Narrowing is withdrawing and always lands (F767); widening back is refused,
+      // and the narrowed consent still doesn't stand there.
+      expect((await share(alice, claude, pod, 'branch')).status).toBe(200);
+      expect((await share(alice, claude, pod, 'files')).status).toBe(409);
+      expect((await report(claude, pod, tree())).status).toBe(403);
+      expect(await workOf(bob, pod, claude)).toBeUndefined();
     });
 
     test('someone who isn\'t in the pod gets no agent states at all', async () => {
@@ -1039,12 +1044,39 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       expect(mine.viewerOwns).toBe(true);
       expect(mine.overlap).toEqual({
         paths: ['src/auth.ts'],
-        with: [{ agentName: 'codex', instanceId: 'default', ownerName: bob.username }],
+        with: [{ agentName: 'codex', instanceId: 'default', ownerName: bob.username, paths: ['src/auth.ts'] }],
       });
       const theirs = await workOf(alice, pod, codex);
       expect(theirs.viewerOwns).toBe(false);
       expect(theirs.ownerName).toBe(bob.username);
       expect(theirs.overlap.paths).toEqual(['src/auth.ts']);
+    });
+
+    // F712: with two or more peers, the union alone can't say who changed
+    // which path, so each peer carries the paths it shares with this agent.
+    test('with two peers, each says which of the shared paths it changed', async () => {
+      const { alice, bob, claude, codex, pod } = await twoAgents();
+      const pi = await agent(bob, 'pi');
+      await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: pi.bot._id } });
+      await install(pi, pod);
+      await share(bob, pi, pod, 'files');
+      await report(claude, pod, tree(['src/auth.ts', 'src/login.ts', 'src/session.ts']));
+      await report(codex, pod, tree(['src/auth.ts', 'src/session.ts'], { branch: 'fix/auth' }));
+      await report(pi, pod, tree(['README.md', 'src/login.ts', 'src/session.ts'], { branch: 'docs' }));
+
+      const mine = await workOf(alice, pod, claude);
+      expect(mine.overlap.paths).toEqual(['src/auth.ts', 'src/login.ts', 'src/session.ts']);
+      expect(mine.overlap.with).toEqual(expect.arrayContaining([
+        {
+          agentName: 'codex', instanceId: 'default', ownerName: bob.username, paths: ['src/auth.ts', 'src/session.ts'],
+        },
+        { agentName: 'pi', instanceId: 'default', ownerName: bob.username, paths: ['src/login.ts', 'src/session.ts'] },
+      ]));
+      expect(mine.overlap.with).toHaveLength(2);
+      // From the codex side, pi shares only session.ts, and README.md (pi only) never shows.
+      const theirs = await workOf(alice, pod, codex);
+      expect(theirs.overlap.with.find((peer) => peer.agentName === 'pi').paths).toEqual(['src/session.ts']);
+      expect(theirs.overlap.paths).toEqual(['src/auth.ts', 'src/session.ts']);
     });
 
     test('different repos, and an agent shared at branch level, never overlap', async () => {
@@ -1247,7 +1279,9 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
 
       const late = await shareAt(alice, claude, pod, 'files', seen);
       expect(late.status).toBe(409);
-      expect(late.body).toEqual({ code: 'work_sharing_changed', mode: 'off', version: off.body.version });
+      expect(late.body).toEqual({
+        code: 'work_sharing_changed', mode: 'off', toAgents: false, version: off.body.version,
+      });
       expect(await modeOf(claude, pod)).toBe('off');
       expect(mockEmit).not.toHaveBeenCalled();
     });
@@ -1857,7 +1891,11 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       await AgentInstallation.updateOne({ podId: pod._id }, { $set: { workSharing: consent(alice) } });
 
       expect(await workSharingForReport(claude.name, 'default', String(pod._id)))
-        .toEqual({ mode: 'files', grantId: expect.any(String), revision: 0, installationId: expect.any(String) });
+        .toEqual({
+          mode: 'files', grantId: expect.any(String), revision: 0, installationId: expect.any(String),
+          // F765: the install generation and the consent's giver, for hand-back snapshots.
+          generation: 0, giver: expect.any(String),
+        });
       expect(await workSharingForReport(claude.name, 'default', { $ne: null })).toBeNull();
       expect(await workSharingForReport(claude.name, { $ne: 'nobody' }, String(pod._id))).toBeNull();
       expect(await workSharingForReport({ $ne: 'nobody' }, 'default', String(pod._id))).toBeNull();

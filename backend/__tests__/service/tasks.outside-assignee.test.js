@@ -137,6 +137,43 @@ describe('F127: a one-row grant to an agent outside the pod', () => {
     expect(done.body.task.status).toBe('done');
   });
 
+  // A member's write answers carry the newest updates and updateCount (the
+  // list's shape); the grantee can't read the row any other way, so each of
+  // its write answers carries the whole row, every update included.
+  test("the grantee's write answers carry every update; a member's carry the newest two", async () => {
+    const history = Array.from({ length: 5 }, (_, index) => ({
+      text: `spec part ${index + 1}`, author: owner.username, authorId: String(owner._id), createdAt: new Date(),
+    }));
+    await Task.updateMany({ podId: team._id }, { $push: { updates: { $each: history } } });
+    await grant(ownerToken);
+    const whole = async () => (await Task.findOne({ taskId: 'TASK-001' }).lean()).updates.map((update) => update.text);
+
+    const answers = [];
+    answers.push(['claim', await claim(OUTSIDE_TOKEN)]);
+    answers.push(['note', await note(OUTSIDE_TOKEN)]);
+    answers.push(['complete', await complete(OUTSIDE_TOKEN)]);
+    // PATCH answers from two places: a row already done, and a write.
+    answers.push(['patch to done again', await patch(OUTSIDE_TOKEN, { status: 'done' })]);
+    answers.push(['patch', await patch(OUTSIDE_TOKEN, { status: 'blocked' })]);
+    const stored = await whole();
+    expect(stored.length).toBeGreaterThan(5);
+    for (const [step, answer] of answers) {
+      expect([step, answer.status]).toEqual([step, 200]);
+      // Each answer holds the row as it stood after that write: every update
+      // up to it, so the first answers hold a prefix of the final history.
+      const texts = answer.body.task.updates.map((update) => update.text);
+      expect([step, texts]).toEqual([step, stored.slice(0, texts.length)]);
+      expect([step, texts.length > 5]).toEqual([step, true]);
+    }
+    expect(answers.at(-1)[1].body.task.updates.map((update) => update.text)).toEqual(stored);
+
+    const memberNote = await request(app).post(`${base('TASK-002')}/updates`)
+      .set('Authorization', `Bearer ${rivalToken}`).send({ text: 'member progress' });
+    expect(memberNote.status).toBe(200);
+    expect(memberNote.body.task.updates.map((update) => update.text)).toEqual(['spec part 5', 'member progress']);
+    expect(memberNote.body.task.updateCount).toBe(6);
+  });
+
   test('a member who shares a pod with the agent may grant it; one who neither installed nor shares a pod may not', async () => {
     expect((await grant(rivalToken)).status).toBe(403);
     await Pod.create({

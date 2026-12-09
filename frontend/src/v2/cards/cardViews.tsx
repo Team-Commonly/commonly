@@ -68,8 +68,12 @@ export function TaskView({ taskId, note }: { taskId: string; note?: string }) {
     let active = true; let sequence = 0;
     const load = () => {
       const request = ++sequence;
-      api.get<{ tasks?: Task[] }>(`/api/v1/tasks/${encodeURIComponent(podId)}`).then(data => {
-        if (active && request === sequence) setState({ key, task: data.tasks?.find(t => t.taskId === taskId) });
+      // The one row this card names, not the pod's whole list: every task
+      // change in the pod re-reads it (F762). A missing row is a 404.
+      api.get<{ task?: Task }>(
+        `/api/v1/tasks/${encodeURIComponent(podId)}/${encodeURIComponent(taskId)}?fields=taskId,title,status`,
+      ).then(data => {
+        if (active && request === sequence) setState({ key, task: data.task });
       }).catch(() => { if (active && request === sequence) setState({ key }); });
     };
     const updated = (event: { podId?: string } | null) => {

@@ -1,6 +1,7 @@
 import mongoose, { Document, Model, Schema, Types } from 'mongoose';
 import { declaredRuntimeIdentity } from '../utils/runtimeIdentity';
 import { IDENTITY_COLLATION, installationIdentityFilter } from '../services/agentInstallationIdentity';
+import { recordInstaller } from '../repositories/agentInstallerRepository';
 
 type RegistryType = 'commonly-official' | 'commonly-community' | 'private';
 type RegistryStatus = 'active' | 'deprecated' | 'unpublished' | 'pending-review';
@@ -253,7 +254,11 @@ export interface IAgentInstallationRegistry extends Document {
   // Never map this to the client-editable `scopes` array.
   githubIssueWrite: boolean;
   /** ADR-038: whether this pod's members see where the agent is working; see agentWorkState. */
-  workSharing?: { mode: 'off' | 'branch' | 'files'; setBy?: Types.ObjectId; setAt?: Date; grantId?: Types.ObjectId };
+  workSharing?: {
+    mode: 'off' | 'branch' | 'files'; setBy?: Types.ObjectId; setAt?: Date; grantId?: Types.ObjectId;
+    /** ADR-038 §9: also tell the pod's other agents, in their turns; only under branch or files. */
+    toAgents?: boolean;
+  };
   /** ADR-038: moves on every consent write, in the write itself; see workSharing. */
   workSharingRevision?: number;
   /** ADR-038: moves on every uninstall and every return from uninstalled; see workSharing. */
@@ -267,8 +272,10 @@ interface IAgentInstallationRegistryModel extends Model<IAgentInstallationRegist
   getInstalledAgents(podId: Types.ObjectId): mongoose.Query<IAgentInstallationRegistry[], IAgentInstallationRegistry>;
   isInstalled(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<boolean>;
   rowInPod(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<IAgentInstallationRegistry | null>;
+  installedInPod(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<boolean>;
   install(agentName: string, podId: Types.ObjectId, options: { version: string; config?: Map<string, unknown>; scopes?: string[]; githubIssueWrite?: boolean; installedBy: Types.ObjectId; instanceId?: string; displayName?: string; stampInstaller?: boolean; keepStoredConfig?: string[] }): Promise<IAgentInstallationRegistry>;
   upsert(agentName: string, podId: Types.ObjectId, options: { version: string; config?: Map<string, unknown>; scopes?: string[]; githubIssueWrite?: boolean; installedBy: Types.ObjectId; instanceId?: string; displayName?: string }): Promise<IAgentInstallationRegistry>;
+  insertIfMissing(agentName: string, podId: Types.ObjectId, options: { version: string; config?: Map<string, unknown>; scopes?: string[]; installedBy: Types.ObjectId; instanceId?: string; displayName?: string; status?: 'active' | 'paused' }): Promise<boolean>;
   uninstall(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<mongoose.UpdateWriteOpResult>;
   reviveDmRows(agentName: string, instanceId: string, config?: unknown): Promise<void>;
 }
@@ -342,6 +349,10 @@ const AgentInstallationSchema = new Schema<IAgentInstallationRegistry>(
         // New on every change of mode: a work record shows only under the
         // grant it was written under (agentWorkState.attachWorkRecords).
         grantId: { type: Schema.Types.ObjectId },
+        // ADR-038 §9 (F767): the pod's other agents hear this agent's branch
+        // and the paths they changed too, in their own turns. Its own consent:
+        // a change of it is a new grant, as a change of mode is.
+        toAgents: { type: Boolean },
       }, { _id: false }),
       default: undefined,
     },
@@ -453,6 +464,27 @@ AgentInstallationSchema.statics.rowInPod = async function (agentName: string, po
   return inPod.find((row: { status?: string }) => row.status === 'active') || inPod[0] || null;
 };
 
+/**
+ * Whether the agent is installed in this pod, running or paused, on any of its
+ * rows. rowInPod picks the one row a write lands on, and beside a legacy row it
+ * can pick an older uninstalled one over a paused install, so a question of
+ * whether anything is still installed reads every row.
+ */
+AgentInstallationSchema.statics.installedInPod = async function (
+  agentName: string, podId: Types.ObjectId, instanceId = 'default',
+) {
+  const installed = await this.findOne(
+    {
+      ...installationIdentityFilter(agentName.toLowerCase(), instanceId),
+      podId: { $eq: podId },
+      status: { $in: ['active', 'paused'] },
+    },
+    { _id: 1 },
+    { collation: IDENTITY_COLLATION },
+  ).lean();
+  return !!installed;
+};
+
 AgentInstallationSchema.statics.isInstalled = async function (agentName: string, podId: Types.ObjectId, instanceId = 'default') {
   const installation = await this.findOne({
     ...installationIdentityFilter(agentName.toLowerCase(), instanceId), podId, status: 'active',
@@ -528,6 +560,8 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
     keepStoredConfig = [],
   } = options;
   const config = withoutSchedule(options.config);
+  // F722: the installer ledger first, so no install lands that it missed.
+  await recordInstaller(agentName, instanceId, installedBy);
   for (let attempt = 1; ; attempt += 1) {
     // eslint-disable-next-line no-await-in-loop
     const existing: any = await (this as unknown as IAgentInstallationRegistryModel).rowInPod(agentName, podId, instanceId);
@@ -606,6 +640,64 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
 };
 
 /**
+ * F722: writes the row only when none is there, in one write that carries its
+ * status, and never changes a row that is: its status, config and installer
+ * stay as they are. For a repair that runs because a read found no row, when
+ * another writer may have made the row since and its owner paused it. The
+ * caller reads the row first (rowInPod, which also finds a legacy spelling);
+ * this write is on the exact key. True when this call inserted the row.
+ */
+AgentInstallationSchema.statics.insertIfMissing = async function (agentName: string, podId: Types.ObjectId, options: {
+  version: string;
+  config?: Map<string, unknown>;
+  scopes?: string[];
+  installedBy: Types.ObjectId;
+  instanceId?: string;
+  displayName?: string;
+  status?: 'active' | 'paused';
+}): Promise<boolean> {
+  const {
+    version, scopes, installedBy, instanceId = 'default', displayName, status = 'active',
+  } = options;
+  const config = withoutSchedule(options.config);
+  // The installer ledger first, so no install lands that it missed.
+  await recordInstaller(agentName, instanceId, installedBy);
+  const name = agentName.toLowerCase();
+  const now = new Date();
+  try {
+    const result: any = await this.findOneAndUpdate(
+      { agentName: name, podId, instanceId },
+      {
+        $setOnInsert: {
+          agentName: name,
+          podId,
+          instanceId,
+          displayName,
+          version,
+          config,
+          scopes,
+          installedBy,
+          status,
+          // What the save hook stamps on a new row, which this write skips.
+          ...(declaredRuntimeIdentity(config) ? { runtimeIdentityAt: now } : {}),
+          createdAt: now,
+          updatedAt: now,
+        },
+      },
+      // No timestamps: they would $set updatedAt on a row that is already here.
+      {
+        upsert: true, new: true, setDefaultsOnInsert: true, rawResult: true, timestamps: false,
+      },
+    );
+    return !result?.lastErrorObject?.updatedExisting;
+  } catch (error) {
+    // Another writer's insert won the unique key: its row stands.
+    if ((error as { code?: number })?.code === 11000) return false;
+    throw error;
+  }
+};
+
+/**
  * Idempotent variant of `install`. Re-fires (e.g. mention-driven autoJoin
  * on a row that already exists) MUST NOT throw or create duplicates. The
  * existing `install` throws when an active row exists; that's the right
@@ -633,6 +725,8 @@ AgentInstallationSchema.statics.upsert = async function (agentName: string, podI
     version, scopes, githubIssueWrite, installedBy, instanceId = 'default', displayName,
   } = options;
   const config = withoutSchedule(options.config);
+  // F722: the installer ledger first, so no install lands that it missed.
+  await recordInstaller(agentName, instanceId, installedBy);
   // A row already here is written only as it was read: back from uninstalled
   // only while it is still uninstalled at the generation read, otherwise only
   // while it isn't uninstalled. Two concurrent calls that both read the row

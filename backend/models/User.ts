@@ -152,8 +152,18 @@ export interface IUser extends Document {
   // out of botMetadata, which post and comment reads send whole; select: false,
   // so only the owner's agent-connection read sees it.
   lastTurn?: {
-    harness: string; version: string | null; outcome: 'completed' | 'failed'; reason: string | null; at: Date;
+    harness: string; version: string | null; outcome: 'completed' | 'failed'; reason: string | null;
+    // F748: a failed turn's fixed facts, read from the error's fields, never its text.
+    failure?: {
+      platform: 'darwin' | 'linux' | 'win32' | null; exitCode: number | null; status: number | null;
+      providerCode: string | null; ms: number | null;
+    };
+    at: Date;
   } | null;
+  // When a turn report last said completed. A later failed report replaces
+  // lastTurn but not this, so the owner's signed-out row still sees the agent
+  // came back (agentDownNoticeService.sweepAgentDownRows).
+  lastCompletedTurnAt?: Date | null;
   isBot: boolean;
   botType: BotType;
   botMetadata: {
@@ -180,7 +190,6 @@ export interface IUser extends Document {
     requestedMachineId?: string | null;
     // Owner-approved request for the bound daemon to rotate the agent key.
     reconnectRequestedAt?: Date | null;
-    runtime?: string;
     icon?: string;
   };
   avatarMetadata: {
@@ -402,11 +411,26 @@ const userSchema = new Schema<IUser>({
       version: { type: String, default: null },
       outcome: { type: String, enum: ['completed', 'failed'], required: true },
       reason: { type: String, enum: [...SPAWN_FAILURE_REASONS, null], default: null },
+      // F748: a failed turn's fixed facts (routes/agentsRuntime.ts /turn-report).
+      failure: {
+        type: new Schema({
+          platform: { type: String, enum: ['darwin', 'linux', 'win32', null], default: null },
+          exitCode: { type: Number, default: null },
+          status: { type: Number, default: null },
+          providerCode: { type: String, default: null },
+          ms: { type: Number, default: null },
+        }, { _id: false }),
+        default: undefined,
+      },
       at: { type: Date, required: true },
     }, { _id: false }),
     default: undefined,
     select: false,
   },
+  // When a turn report last said completed. A later failed report replaces
+  // lastTurn but not this. Read only by the sweep that closes an owner's
+  // signed-out row.
+  lastCompletedTurnAt: { type: Date, default: undefined, select: false },
   isBot: { type: Boolean, default: false },
   botType: {
     type: String,

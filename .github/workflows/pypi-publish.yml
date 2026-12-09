@@ -1,0 +1,192 @@
+name: Publish the Python SDK
+
+# Publishes packages/sdk-python to PyPI as `commonly-sdk` through trusted
+# publishing (OIDC), so no token is stored anywhere. Same shape as
+# npm-publish.yml: a PR never sets the version; this workflow assigns it at
+# publish time (scripts/pypi_release_plan.py):
+#
+#   - PyPI serves nothing yet: the first release is pyproject's version.
+#   - PyPI's newest wheel holds the same commonly.py: nothing to do.
+#   - Otherwise: the next patch above the highest of PyPI's version,
+#     pyproject's and every sdk-python-v<version> tag, stamped into the
+#     working copy only, built, published, then tagged on the commit built.
+#
+# Only a change to commonly.py publishes. A change to the README or the
+# package metadata alone goes out with the next change to the module.
+#
+# Three jobs, so each holds only what it needs: `build` reads the repository
+# and builds, `publish` holds only the OIDC credential, `tag` holds only the
+# right to push a tag. If a publish goes out untagged (the tag job failed, or
+# PyPI was slow to show it), the next run that finds the same module tags it.
+# A run that brings a changed module publishes the next version instead, and
+# the untagged one stays untagged; the version order still holds, since PyPI
+# serves it.
+#
+# PyPI's index can lag a publish by minutes. A run by hand inside that window
+# compares this tree with the older wheel, so it can publish the module just
+# published again under the next version. Wait for the last run's tag first.
+#
+# Until PyPI is set up for this repository, the run skips with a notice. To
+# set it up, once:
+#   1. On pypi.org, signed in to the account that will own the project, add a
+#      pending publisher (Account settings, Publishing): project name
+#      commonly-sdk, owner Team-Commonly, repository commonly, workflow
+#      pypi-publish.yml, environment pypi-release.
+#   2. In this repository's settings, create the environment pypi-release with
+#      deployments allowed from main only.
+#   3. Set the repository variable PYPI_PUBLISHING to `on`.
+#   4. Run this workflow from main (Actions, Run workflow). The first publish
+#      creates the project on PyPI and turns the pending publisher into a
+#      normal one. After that, each push to main that changes
+#      packages/sdk-python/commonly.py publishes.
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'packages/sdk-python/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pypi-publish
+  cancel-in-progress: false   # never abort a publish mid-flight
+
+env:
+  PREFIX: sdk-python-v
+
+jobs:
+  gate:
+    name: PyPI is set up
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        env:
+          PYPI_PUBLISHING: ${{ vars.PYPI_PUBLISHING }}
+        run: |
+          if [ "$PYPI_PUBLISHING" = "on" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::commonly-sdk was not published: PyPI isn't set up for this repository yet (the variable PYPI_PUBLISHING is not 'on'). The steps are at the top of .github/workflows/pypi-publish.yml."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build commonly-sdk
+    needs: gate
+    if: needs.gate.outputs.ready == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      version: ${{ steps.plan.outputs.version }}
+      retag: ${{ steps.plan.outputs.retag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: The package's copy matches its source
+        run: cmp examples/sdk/python/commonly.py packages/sdk-python/commonly.py
+
+      - name: Decide whether this tree holds anything unpublished
+        id: plan
+        # Into files first: the default shell has no pipefail, so a pipe would
+        # hide a failed read or a failed plan.
+        run: |
+          git ls-remote --tags --refs origin "refs/tags/$PREFIX*" > "$RUNNER_TEMP/tags.txt"
+          tagged=$(sed -n "s|.*refs/tags/$PREFIX||p" "$RUNNER_TEMP/tags.txt" | paste -sd, -)
+          python3 -I scripts/pypi_release_plan.py packages/sdk-python "$tagged" > "$RUNNER_TEMP/plan.txt"
+          cat "$RUNNER_TEMP/plan.txt"
+          cat "$RUNNER_TEMP/plan.txt" >> "$GITHUB_OUTPUT"
+          action=$(sed -n 's/^action=//p' "$RUNNER_TEMP/plan.txt")
+          version=$(sed -n 's/^version=//p' "$RUNNER_TEMP/plan.txt")
+          retag=false
+          if [ "$action" = "skip" ]; then
+            case ",$tagged," in
+              *",$version,"*) ;;
+              *) retag=true; echo "::notice::PyPI serves $version but the tag $PREFIX$version is missing; tagging it on this commit, which holds the same module." ;;
+            esac
+          fi
+          echo "retag=$retag" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        if: steps.plan.outputs.action == 'publish'
+        working-directory: packages/sdk-python
+        run: |
+          python3 -m pip install --disable-pip-version-check build==1.2.2
+          python3 -m build
+          ls -l dist
+
+      - name: Keep the files built
+        if: steps.plan.outputs.action == 'publish'
+        uses: actions/upload-artifact@v4
+        with:
+          name: commonly-sdk-dist
+          path: packages/sdk-python/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish commonly-sdk
+    needs: build
+    if: needs.build.outputs.action == 'publish'
+    runs-on: ubuntu-latest
+    # PyPI's publisher names this environment, and the environment allows
+    # main only, so a run from any other ref can't get a publish credential.
+    environment: pypi-release
+    permissions:
+      id-token: write   # trusted publishing; nothing else
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: commonly-sdk-dist
+          path: dist/
+
+      - name: Publish
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
+
+      - name: PyPI serves the new version
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          for i in $(seq 1 12); do
+            if curl -fsS "https://pypi.org/pypi/commonly-sdk/$VERSION/json" >/dev/null; then
+              echo "commonly-sdk $VERSION is on PyPI"; exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::PyPI doesn't serve commonly-sdk $VERSION two minutes after the upload. It stays untagged until a run finds it served with the same module."
+          exit 1
+
+  tag:
+    name: Tag the commit
+    needs: [ build, publish ]
+    # After a publish, or with no publish when PyPI serves an untagged version.
+    if: >-
+      always() && needs.build.result == 'success' && (
+        needs.publish.result == 'success' ||
+        (needs.publish.result == 'skipped' && needs.build.outputs.retag == 'true'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # push the sdk-python-v<version> tag
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          git tag "$PREFIX$VERSION" "$GITHUB_SHA"
+          git push origin "refs/tags/$PREFIX$VERSION"

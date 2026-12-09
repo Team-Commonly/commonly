@@ -5,3 +5,8 @@
 export const SPAWN_FAILURE_REASONS = [
   'claude-signed-out', 'login', 'wont-start', 'out-of-allowance', 'tools-unavailable', 'codex-version', 'model-unavailable',
 ] as const;
+
+// F783: the codes only a fix on the owner's computer settles, so the owner
+// hears of them outside the app: Claude Code signed out, and a 401 from the
+// key or the login, whichever CLI.
+export const OWNER_FIX_FAILURE_REASONS: readonly string[] = ['claude-signed-out', 'login'];

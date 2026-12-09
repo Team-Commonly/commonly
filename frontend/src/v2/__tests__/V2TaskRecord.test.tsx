@@ -27,7 +27,7 @@ const recordUrl = `/api/pods/${POD}/record/tasks/TASK-7`;
 // The first page the view asks for; later pages add `after` by the last seq.
 const pageUrl = `${recordUrl}?after=0&limit=1000`;
 
-const tasksUrl = `/api/v1/tasks/${POD}`;
+const tasksUrl = `/api/v1/tasks/${POD}/TASK-7?fields=title`;
 const wire = (
   record: () => Promise<unknown>,
   otlp: () => Promise<unknown> = () => Promise.resolve({ resourceSpans: [] }),
@@ -279,11 +279,8 @@ test('while the record loads, the header is in place and a status is announced',
   expect(screen.queryByRole('button', { name: 'Download' })).toBeNull();
 });
 
-test('the heading is the task\'s title from the board list, with the id on the line below', async () => {
-  wire(() => Promise.resolve(JSONL), undefined, () => Promise.resolve({ tasks: [
-    { taskId: 'TASK-6', title: 'Not this one' },
-    { taskId: 'TASK-7', title: '<b>CI check</b>: fail a PR' },
-  ] }));
+test('the heading is the title read from the task\'s own row, with the id on the line below', async () => {
+  wire(() => Promise.resolve(JSONL), undefined, () => Promise.resolve({ task: { title: '<b>CI check</b>: fail a PR' } }));
   setup();
   // Plain text: markup in a title is shown as typed, never parsed.
   expect(await screen.findByRole('heading', { level: 2, name: '<b>CI check</b>: fail a PR' })).toBeInTheDocument();
@@ -295,10 +292,10 @@ test('the heading is the task\'s title from the board list, with the id on the l
 test.each([
   ['the tasks read fails', () => Promise.reject(new Error('down'))],
   ['the tasks read is refused', () => Promise.reject(Object.assign(new Error('http'), { response: { status: 403 } }))],
-  ['the task is missing from the list', () => Promise.resolve({ tasks: [{ taskId: 'TASK-8', title: 'Another' }] })],
-  ['the list is not a list', () => Promise.resolve({ tasks: 'nope' })],
-  ['the matching task\'s title is blank', () => Promise.resolve({ tasks: [{ taskId: 'TASK-7', title: '   ' }] })],
-  ['the matching task\'s title is not a string', () => Promise.resolve({ tasks: [{ taskId: 'TASK-7', title: { text: 'CI check' } }] })],
+  ['the task is not there', () => Promise.reject(Object.assign(new Error('http'), { response: { status: 404 } }))],
+  ['the answer carries no row', () => Promise.resolve({ task: 'nope' })],
+  ['the task\'s title is blank', () => Promise.resolve({ task: { title: '   ' } })],
+  ['the task\'s title is not a string', () => Promise.resolve({ task: { title: { text: 'CI check' } } })],
 ])('when %s, the heading stays the id and no error shows', async (_case, tasks) => {
   wire(() => Promise.resolve(JSONL), undefined, tasks);
   setup();
@@ -319,7 +316,7 @@ test('while the title is on its way the heading is a placeholder, and reads as t
 
 test('a long title keeps its full text in the heading\'s tooltip', async () => {
   const long = 'Long title '.repeat(20).trim();
-  wire(() => Promise.resolve(JSONL), undefined, () => Promise.resolve({ tasks: [{ taskId: 'TASK-7', title: long }] }));
+  wire(() => Promise.resolve(JSONL), undefined, () => Promise.resolve({ task: { title: long } }));
   setup();
   expect(await screen.findByRole('heading', { level: 2, name: long })).toHaveAttribute('title', long);
 });
@@ -330,7 +327,7 @@ test('the record never waits on the tasks read: it renders with the id, then tak
   setup();
   expect(await screen.findByText('Claimed')).toBeInTheDocument();
   expect(screen.getByRole('heading', { level: 2, name: 'TASK-7' })).toBeInTheDocument();
-  land({ tasks: [{ taskId: 'TASK-7', title: 'CI check' }] });
+  land({ task: { title: 'CI check' } });
   expect(await screen.findByRole('heading', { level: 2, name: 'CI check' })).toBeInTheDocument();
 });
 
@@ -387,9 +384,9 @@ test.each([
   mockGet.mockImplementation((url: string) => {
     if (url.startsWith(`/api/pods/${POD}/record/tasks/`)) return Promise.resolve(recordOf(url.includes('TASK-8') ? 'TASK-8' : 'TASK-7'));
     if (url === `/api/pods/${POD}`) return Promise.resolve({ members: [] });
-    if (url === tasksUrl) {
+    if (url.startsWith(`/api/v1/tasks/${POD}/`)) {
       tasksCalls += 1;
-      const list = { tasks: [{ taskId: 'TASK-7', title: 'Old title' }] };
+      const list = { task: { title: 'Old title' } };
       if (tasksCalls === 1) return late ? new Promise((resolve) => { landFirst = resolve; }) : Promise.resolve(list);
       return Promise.reject(new Error('down'));
     }
@@ -403,7 +400,7 @@ test.each([
   await waitFor(() => expect(tasksCalls).toBe(2));
   // Inside act, so a state update the late read makes is rendered before the check.
   await act(async () => {
-    landFirst({ tasks: [{ taskId: 'TASK-7', title: 'Old title' }] });
+    landFirst({ task: { title: 'Old title' } });
     await new Promise((resolve) => { setTimeout(resolve, 0); });
   });
   expect(screen.queryByText('Old title')).toBeNull();

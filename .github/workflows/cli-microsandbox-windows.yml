@@ -22,6 +22,7 @@ on:
       - 'cli/src/lib/adapters/claude.js'
       - 'cli/src/lib/adapters/codex.js'
       - 'cli/src/lib/provider-proxy.js'
+      - 'packages/provider-proxy/**'
       - 'packages/seats/src/wire/provider-proxy.js'
       - 'cli/scripts/windows-microvm-smoke.mjs'
       - 'cli/scripts/windows-microvm-codex-smoke.mjs'

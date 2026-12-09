@@ -97,6 +97,27 @@ describe('messageAgentDeliveryService', () => {
     expect(message).not.toHaveProperty('mentionNotices');
   });
 
+  it('tells the sender which handle reached no agent with the labels unread, once per handle (F757)', async () => {
+    const notInPod = { code: 'MENTION_NOT_IN_POD', handle: 'rhea', message: "rhea isn't in this pod." };
+    findNonMemberMentionNotices.mockResolvedValueOnce([notInPod]);
+    AgentMentionService.enqueueMentions.mockResolvedValueOnce({
+      enqueued: [], implicit: [], woken: [], undelivered: ['claude-code-default', 'rhea'],
+    });
+    const message = { id: 'm5', content: '@claude-code-default @rhea hi', userId: { username: 'sam' } };
+
+    const response = await deliverMessageToAgents({ podId: 'p1', podType: 'chat', message, userId: 'u1' });
+
+    expect(response.mentionNotices).toEqual([
+      notInPod,
+      {
+        code: 'MENTION_UNDELIVERED',
+        handle: 'claude-code-default',
+        message: "claude-code-default didn't get this message. Send it again in a moment.",
+      },
+    ]);
+    expect(message).not.toHaveProperty('mentionNotices');
+  });
+
   it('keeps delivery successful when the advisory lookup fails', async () => {
     findNonMemberMentionNotices.mockRejectedValueOnce(new Error('lookup unavailable'));
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
