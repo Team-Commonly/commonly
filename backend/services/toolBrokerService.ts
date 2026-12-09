@@ -147,6 +147,15 @@ export interface BrokerCallInput {
   /** Server-owned origin for approval cards posted into another pod. */
   runId?: string;
   runPodId?: string;
+  /**
+   * F658: the person the agent is acting for. Set only by the native runtime's
+   * in-process dispatch, from the author of the message its run claimed
+   * (`messageActorService.personWhoAsked`); never a request-body field, and no
+   * route passes one. It decides nothing here: the grant and the connection
+   * owner still decide the call. It is recorded on the trail row, on the
+   * parked envelope and on the record's agent actor (`actor.onBehalfOf`).
+   */
+  onBehalfOfUserId?: string;
 }
 
 interface BrokerCallResult {
@@ -1660,6 +1669,13 @@ const recordCall = async (
     vendorStatus?: number;
     vendorError?: string;
     callerConfinement?: CallerConfinement;
+    /**
+     * F658: a second person's park on a card that is already waiting. The
+     * trail keeps their row, but the record keeps one call per card: the
+     * card's resolution closes only the first call's lines, so a second call
+     * mirrored here would read as open forever.
+     */
+    reusedPark?: boolean;
   },
 ): Promise<string> => {
   const callId = overrides?.callId || `tool_call_${randomUUID()}`;
@@ -1679,9 +1695,10 @@ const recordCall = async (
     providerRepo: overrides?.providerRepo,
     approvalId: overrides?.approvalId,
     callerConfinement: overrides?.callerConfinement,
+    onBehalfOfUserId: input.onBehalfOfUserId,
   });
   // The trail row has committed; the record mirrors it (ADR-033 B1, B2, B5).
-  recordBrokerCall({
+  if (!overrides?.reusedPark) recordBrokerCall({
     grant: grant as Record<string, unknown> | undefined,
     callId,
     grantId: input.grantId,
@@ -1690,6 +1707,7 @@ const recordCall = async (
     outcome,
     approvalId: overrides?.approvalId,
     credentialOwnerId: overrides?.credentialOwnerId,
+    onBehalfOfUserId: input.onBehalfOfUserId,
   });
   return callId;
 };
@@ -1884,7 +1902,7 @@ export const callTool = async (input: BrokerCallInput): Promise<BrokerCallResult
       }
       let proposal: {
         ok: boolean; approvalId?: string; code?: string; reason?: string;
-        reused?: boolean; callId?: string; pending?: number; error?: string;
+        reused?: boolean; callId?: string; pending?: number; error?: string; onBehalfOfUserId?: string;
       } | undefined;
       try {
         const approvalPodId = await resolveApprovalPodId(
@@ -1932,6 +1950,8 @@ export const callTool = async (input: BrokerCallInput): Promise<BrokerCallResult
             // How this caller was judged, so the approved call is judged
             // again against it (TASK-783).
             callerConfinement,
+            // F658: who asked, so the rows the decision writes name them too.
+            ...(input.onBehalfOfUserId ? { onBehalfOfUserId: input.onBehalfOfUserId } : {}),
           },
         });
       } catch (error) {
@@ -1978,8 +1998,23 @@ export const callTool = async (input: BrokerCallInput): Promise<BrokerCallResult
       }
       if (proposal?.ok && proposal.reused && proposal.callId) {
         // F180: the same call is already waiting on the owner. Park again on
-        // that approval and its call id; no new card and no new trail row,
-        // because there is still only one call to decide.
+        // that approval and its call id; no new card, because there is still
+        // only one call to decide.
+        // F658: a second person asking for it still gets a parked row of their
+        // own, naming them, under this ask's id and that approval's id. The
+        // approval id is the join: the row that resolves the card supersedes
+        // this one, as it does the first person's. A repeat by the person the
+        // card was asked for, or by a run nobody asked for, adds no row.
+        if (input.onBehalfOfUserId && String(input.onBehalfOfUserId) !== String(proposal.onBehalfOfUserId || '')) {
+          await recordCall(input, grant, 'pending_approval', startedAt, 'approval_required', {
+            callId,
+            approvalId: proposal.approvalId,
+            args: canonicalArgs,
+            credentialOwnerId,
+            callerConfinement,
+            reusedPark: true,
+          });
+        }
         throw new RoomGrantError('approval_required', 'tool call requires approval', 403, {
           approvalId: proposal.approvalId,
           callId: proposal.callId,
@@ -2096,6 +2131,8 @@ interface ApprovedToolCallInput {
   /** The parked row's runtime identity, for judging the seat again. */
   agentName?: string;
   instanceId?: string;
+  /** F658: the envelope's `onBehalfOfUserId`, server-written at park time; recorded only. */
+  onBehalfOfUserId?: string;
 }
 
 /**
@@ -2213,7 +2250,8 @@ export const executeApprovedToolCall = async (
     let recorded: { callId: string; outcome: 'ok' | 'failed'; trailUnwritten?: UnwrittenTrailRow };
     try {
       recorded = await recordExecutionResult(
-        { grantId: input.grantId, agentUserId: input.agentUserId, tool: input.tool, args: input.args },
+        { grantId: input.grantId, agentUserId: input.agentUserId, tool: input.tool, args: input.args,
+          onBehalfOfUserId: input.onBehalfOfUserId },
         grant,
         result,
         startedAt,
@@ -2223,7 +2261,8 @@ export const executeApprovedToolCall = async (
       console.error(`[broker] approved call ran but its trail row failed approval=${input.approvalId}:`,
         (trailError as Error).name);
       const facts = trailFacts(
-        { grantId: input.grantId, agentUserId: input.agentUserId, tool: input.tool, args: input.args },
+        { grantId: input.grantId, agentUserId: input.agentUserId, tool: input.tool, args: input.args,
+          onBehalfOfUserId: input.onBehalfOfUserId },
         grant,
         startedAt,
       );
@@ -2251,7 +2290,8 @@ export const executeApprovedToolCall = async (
     const outcome = executionErrorOutcome(error);
     try {
       await recordCall(
-        { grantId: input.grantId, agentUserId: input.agentUserId, tool: input.tool, args: input.args },
+        { grantId: input.grantId, agentUserId: input.agentUserId, tool: input.tool, args: input.args,
+          onBehalfOfUserId: input.onBehalfOfUserId },
         grant,
         outcome,
         startedAt,

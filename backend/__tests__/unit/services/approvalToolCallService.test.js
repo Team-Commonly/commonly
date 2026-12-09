@@ -94,6 +94,18 @@ test('renders canonical args to the owner and to nobody else', () => {
   expect(service.buildOwnerCardPayload(pending, OTHER).toolCall).toEqual({ tool: toolCall.tool });
 });
 
+// F658: the person the agent acted for is recorded only; no card sends it,
+// the owner's own card included.
+test('neither card sends the asker the envelope carries', () => {
+  const pending = row({ toolCall: { ...toolCall, onBehalfOfUserId: OTHER } });
+  expect(JSON.stringify(service.buildCardPayload(pending))).not.toContain(OTHER);
+  const owners = service.buildOwnerCardPayload(pending, OWNER).toolCall;
+  expect(owners.canonicalArgs).toEqual(toolCall.canonicalArgs);
+  expect(owners).not.toHaveProperty('onBehalfOfUserId');
+  // The stored envelope keeps it for the rows the decision writes.
+  expect(pending.toolCall.onBehalfOfUserId).toBe(OTHER);
+});
+
 test('a legacy tool-call row never exposes stored vendor result or error on its card', () => {
   const completed = row({
     status: 'resolved', toolCallEnding: 'failed', toolCallCode: 'upstream_tool_error',
@@ -381,6 +393,37 @@ test('does not execute on declined', async () => {
   expect(mockEnqueue.mock.calls[0][0].payload).toMatchObject({
     actionType: 'tool_call', ending: 'declined', code: 'approval_declined',
   });
+});
+
+// F658: the person the agent acted for rides the parked envelope, so every row
+// the decision writes names them: the approved run, and a decline or expiry.
+test('an approved call hands the broker the asker its park carried', async () => {
+  const pending = row({ toolCall: { ...toolCall, onBehalfOfUserId: OTHER } });
+  const resolved = row({ status: 'resolved', decision: 'approved' });
+  mockApproval.findById.mockResolvedValue(pending);
+  mockApproval.findOneAndUpdate.mockResolvedValue(resolved);
+  broker.executeApprovedToolCall.mockResolvedValue({ callId: 'tool_call_second', outcome: 'ok', result: { id: 9 } });
+  await service.resolveApproval({ approvalId: pending._id, callerUserId: OWNER, decision: 'approved' });
+  expect(broker.executeApprovedToolCall).toHaveBeenCalledWith(expect.objectContaining({ onBehalfOfUserId: OTHER }));
+});
+
+test('a declined call names the asker on the row the decision writes, and one with no asker names no one', async () => {
+  const pending = row({ toolCall: { ...toolCall, onBehalfOfUserId: OTHER } });
+  mockApproval.findById.mockResolvedValue(pending);
+  mockApproval.findOneAndUpdate.mockResolvedValue(row({
+    status: 'resolved', decision: 'declined', toolCall: { ...toolCall, onBehalfOfUserId: OTHER, canonicalArgs: undefined },
+  }));
+  await service.resolveApproval({ approvalId: pending._id, callerUserId: OWNER, decision: 'declined' });
+  expect(mockToolCall.create).toHaveBeenLastCalledWith(expect.objectContaining({
+    outcome: 'refused', reason: 'approval_declined', onBehalfOfUserId: OTHER,
+  }));
+
+  mockApproval.findById.mockResolvedValue(row());
+  mockApproval.findOneAndUpdate.mockResolvedValue(row({
+    status: 'resolved', decision: 'declined', toolCall: { ...toolCall, canonicalArgs: undefined },
+  }));
+  await service.resolveApproval({ approvalId: 'approval-1', callerUserId: OWNER, decision: 'declined' });
+  expect(mockToolCall.create.mock.calls.at(-1)[0].onBehalfOfUserId).toBeUndefined();
 });
 
 test('a late decide before any sweep answers 409 and leaves no args', async () => {

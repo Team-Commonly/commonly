@@ -216,3 +216,56 @@ describe('grant lines', () => {
     expect(mockEmits.map((e) => e.key)).toEqual(['grant.issued/grant_1']);
   });
 });
+
+// F658: the person a hosted run acted for goes on the agent's actor, as
+// ADR-033's `actor.onBehalfOf {id, role: 'requester'}`, on every line the agent
+// authors; a line with another actor never carries it.
+describe('the person the agent acted for (F658)', () => {
+  const ASKER = '6a47891ee025ce2e0ca1d30c';
+  const persist = (lines) => {
+    let prev = null;
+    lines.forEach((line, i) => {
+      prev = appendEntry(prev, {
+        runId: 'srv-pod-0123456789abcdef', podId: POD, ts: `2026-12-08T09:00:0${i}.000Z`,
+        kind: line.kind, ...(line.actor === undefined ? {} : { actor: line.actor }), data: line.data,
+      });
+    });
+  };
+
+  it.each(['ok', 'refused', 'pending_approval'])('a %s call names the asker on each agent line, and the lines persist', async (outcome) => {
+    service.recordBrokerCall(row({
+      outcome, onBehalfOfUserId: ASKER, ...(outcome === 'pending_approval' ? { approvalId: 'approval_1', credentialOwnerId: OWNER } : {}),
+    }));
+    const lines = await linesOf(mockEmits[0]);
+    const agentLines = lines.filter((line) => line.actor?.type === 'agent');
+    expect(agentLines.length).toBeGreaterThan(0);
+    agentLines.forEach((line) => {
+      expect(line.actor).toEqual({ type: 'agent', id: AGENT, owner: OWNER, onBehalfOf: { id: ASKER, role: 'requester' } });
+    });
+    lines.filter((line) => line.actor && line.actor.type !== 'agent')
+      .forEach((line) => expect(line.actor).not.toHaveProperty('onBehalfOf'));
+    persist(lines);
+  });
+
+  it('a value that names no account is not written, and the lines go out as before', async () => {
+    service.recordBrokerCall(row({ outcome: 'ok', onBehalfOfUserId: 'Ana' }));
+    const lines = await linesOf(mockEmits[0]);
+    expect(lines[0].actor).toEqual({ type: 'agent', id: AGENT, owner: OWNER });
+  });
+
+  it('an approved call keeps the asker its park carried', async () => {
+    service.recordApprovalOutcome(
+      {
+        _id: 'approval_1', podId: POD, agentUserId: AGENT, toolCallEnding: 'ran',
+        decidedBy: OWNER, decidedByRole: 'credential-owner',
+      },
+      { grantId: 'grant_1', callId: 'tool_call_1', tool: 'sentry.resolve_issue', onBehalfOfUserId: ASKER },
+      { kind: 'approved' },
+    );
+    await flush();
+    const lines = await linesOf(mockEmits[0]);
+    const update = lines.find((line) => line.kind === 'tool.update');
+    expect(update.actor).toEqual({ type: 'agent', id: AGENT, owner: OWNER, onBehalfOf: { id: ASKER, role: 'requester' } });
+    persist(lines);
+  });
+});

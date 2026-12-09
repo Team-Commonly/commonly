@@ -628,6 +628,82 @@ on, and that is unchanged. `pg` refuses before any write until step 4.
 Postgres text can't hold NUL, which Mongo stores, so the row holds a NUL in
 any text field as U+FFFD; a pod name with one passes the route's checks.
 
+## Tool-call on-behalf-of column (0043)
+
+`0043_tool_call_on_behalf_of.sql` adds a nullable `on_behalf_of_user_id` to
+`tool_calls`. It holds the person a brokered call acted for (F658): the author
+of the message a native run claimed, by the same rule the message columns use
+(`messageActorService.personWhoAsked`: a person, in this pod, not the agent).
+The native runtime reads it once per run and passes it to the dispatch. No
+route and no request field can set it (`BrokerCallInput.onBehalfOfUserId`).
+A post the run makes reads the asker again by the same rule, so a post and a
+tool call made in one run usually name the same person. They can differ: a
+failed lookup records no one, so if one of the two reads fails, that row names
+no one while the other names the asker.
+
+It decides nothing about the call. The grant and its connection owner still
+do, and every hosted write still parks for that owner, whoever asked
+(ADR-020 D1). It does two things:
+
+- **It orders the run's own grants.** When two live grants cover a tool, a
+  grant the asker gave comes first (`hostedBrokerToolsForRun`), so their own
+  connection runs their request. Only this run's candidates are ordered: a
+  grant whose audience is this agent and whose target is this pod or this
+  agent's seat. A grant the asker gave another agent, or one for another pod,
+  is never in that set, so it can't be borrowed.
+- **It is recorded.** It goes on every row the call writes. The parked
+  envelope (`ApprovalAction.toolCall.onBehalfOfUserId`) carries it, so the rows
+  the decision writes name the person too: the approved run, a decline, an
+  expiry. On pods with the record on, the agent's actor on the call's lines
+  carries `actor.onBehalfOf {id, role: 'requester'}` (ADR-033). One card
+  serves a call that is already waiting: if a second person asks for the same
+  call (the same seat, pod, owner, grant, tool, arguments and tool definition)
+  while the first person's card is open, the second park reuses that card.
+  Its own `pending_approval` row names
+  the second person and carries the card's approval id, so it reads as
+  superseded once the card resolves. The approved run and its record lines
+  name the first: the record keeps one call per card, so the second park is
+  not mirrored there. A repeat by the person the card was asked for, or by a
+  run nobody asked for, adds no row. Each ask by anyone else adds a row, so a
+  person who asks twice while the card waits has two; all of them read as
+  superseded once it resolves.
+
+A run that no person started (a heartbeat, a schedule, another agent) stores
+NULL, and so does every older row. **External runtimes store NULL too**: a
+call from an agent running outside Commonly carries no trigger the server
+knows. Tying their calls to the event that woke them is a protocol change,
+tracked as F756.
+
+It is a person id, and no trail or card read sends it. The grant trail
+route (`GET /api/grants/:grantId/calls`) builds each line field by field and
+leaves it out. The owner-scoped read of a parked card returns the envelope
+without it (`buildOwnerCardPayload`). On the record it goes out as
+`actor.onBehalfOf.id`, under the record's per-viewer redaction
+(`recordRedaction.ts`), like `actor.owner`.
+
+The asker rule checks that the author is a person and the message is in this
+pod. It does not check that the author is still a member. That matches the
+message columns, and nothing here lets the asker decide a call. A writer that
+takes the asker from a less trusted event source (F756, for agents running
+outside Commonly) has to prove that the event really woke the run.
+
+**Numbering.** This file was `0038` while three lower-numbered lanes were
+open, and became `0043` once `0042` merged ahead of it. The runner matches
+history to the sorted file list by position, the rule the `0034` section
+states, so a lane merging after this one numbers above `0043`.
+
+**Rollback across 0043.** An image without this file fails boot on the extra
+`schema_migrations` row, as with 0030. Remove only that history row, with the
+release runbook's steps for rolling back across a Postgres migration
+([`release-checklist-and-rollback.md`](../runbooks/release-checklist-and-rollback.md)),
+which also cover a new-code pod that restarts mid-rollback and puts the row
+back. **Keep the column.** The older image names its columns in every insert
+and select on `tool_calls`, so it never writes or reads this one. Dropping it
+while new-image pods still run would fail their inserts, after a call may
+already have reached the provider, and would delete the stored requester ids
+for good. Rolling forward again re-runs `ADD COLUMN IF NOT EXISTS`, which keeps
+them.
+
 ## Verification
 
 The pg-mem suite executes ordering, retrofit, history and repeat-boot checks.

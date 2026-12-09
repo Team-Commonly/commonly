@@ -64,6 +64,12 @@ export interface ApprovalToolCall {
    * is judged again against it before anything reaches the provider.
    */
   callerConfinement?: CallerConfinement;
+  /**
+   * F658: the person the agent acted for, when a person started the run that
+   * parked this call. Server-written by the broker; recorded on the rows the
+   * decision writes, and never read to decide anything.
+   */
+  onBehalfOfUserId?: string;
 }
 
 export interface IApprovalAction extends Document {

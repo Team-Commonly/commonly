@@ -146,12 +146,15 @@ export const buildOwnerCardPayload = (
     toolCall?: ApprovalToolCall & { summary?: Record<string, unknown> };
   };
   if (row.actionType === 'tool_call' && String(row.ownerUserId) === String(callerUserId) && row.toolCall) {
-    const summary = prWriteApprovalSummary(row.toolCall.tool, row.toolCall.canonicalArgs);
+    // F658: who the agent acted for is a person id, recorded only; no read
+    // path sends it, the owner's own card included.
+    const { onBehalfOfUserId: _recordedOnly, ...shown } = row.toolCall;
+    const summary = prWriteApprovalSummary(shown.tool, shown.canonicalArgs);
     if (summary) {
-      const { canonicalArgs: _withheld, ...envelope } = row.toolCall;
+      const { canonicalArgs: _withheld, ...envelope } = shown;
       payload.toolCall = { ...envelope, summary };
     } else {
-      payload.toolCall = row.toolCall;
+      payload.toolCall = shown;
     }
   }
   return payload;
@@ -199,6 +202,12 @@ interface ProposeResult {
    */
   reused?: boolean;
   callId?: string;
+  /**
+   * F658: on a reused park, the person the waiting call was asked for (if
+   * any), so the broker can tell a second person's ask from a repeat of the
+   * first. Server-side only; never shown to the caller.
+   */
+  onBehalfOfUserId?: string;
   /** For `approval_queue_full`: how many of this seat's cards are waiting here. */
   pending?: number;
 }
@@ -462,7 +471,7 @@ type OpenToolCallRow = {
   messageId?: string;
   status?: string;
   expiresAt?: Date;
-  toolCall?: { callId?: string };
+  toolCall?: { callId?: string; onBehalfOfUserId?: unknown };
 };
 type WaitingRun = { runId: string; runPodId?: string };
 
@@ -535,6 +544,7 @@ const reuseOpenToolCall = async (
     approvalId: String(same._id),
     messageId: String(same.messageId || ''),
     callId: String(same.toolCall?.callId || ''),
+    ...(same.toolCall?.onBehalfOfUserId ? { onBehalfOfUserId: String(same.toolCall.onBehalfOfUserId) } : {}),
   };
 };
 
@@ -1060,6 +1070,7 @@ const recordToolCallDecision = async (
     await ToolCall.create({
       podId: String(row.podId),
       credentialOwnerId: toolCall.credentialOwnerId,
+      onBehalfOfUserId: toolCall.onBehalfOfUserId,
       ...brokerRow,
       callId,
       grantId: toolCall.grantId,
@@ -1562,6 +1573,7 @@ const executeApprovedToolCall = async (
     callerConfinement: toolCall.callerConfinement,
     agentName: caller.agentName,
     instanceId: caller.instanceId,
+    onBehalfOfUserId: toolCall.onBehalfOfUserId,
   });
   return response;
 };

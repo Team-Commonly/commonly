@@ -10,7 +10,7 @@
  * taskless and lands on the pod chain.
  */
 import {
-  agentActor, emitRecord, humanActor, isRecordEnabled, SERVER_ACTOR, type RecordActor,
+  actingForRequester, agentActor, emitRecord, humanActor, isRecordEnabled, SERVER_ACTOR, type RecordActor,
 } from './recordService';
 import {
   executedCallLines, expiredCallLines, grantIssuedLine, grantRevokedLine, parkedCallLines,
@@ -55,6 +55,8 @@ type BrokerTrailRow = {
   outcome: 'ok' | 'refused' | 'failed' | 'pending_approval';
   approvalId?: string;
   credentialOwnerId?: string;
+  /** F658: the person whose message started the run, when one did. */
+  onBehalfOfUserId?: string;
 };
 
 /**
@@ -67,7 +69,12 @@ export const recordBrokerCall = (row: BrokerTrailRow): void => {
   if (!podId || !isRecordEnabled(podId)) return;
   if (row.approvalId && row.outcome !== 'pending_approval') return;
   emitRecord({ podId }, `tool_call/${row.callId}`, async () => {
-    const call = { toolCallId: row.callId, tool: row.tool, grantId: row.grantId, agent: await agentById(row.agentUserId) };
+    const call = {
+      toolCallId: row.callId,
+      tool: row.tool,
+      grantId: row.grantId,
+      agent: actingForRequester(await agentById(row.agentUserId), row.onBehalfOfUserId),
+    };
     if (row.outcome === 'refused') return refusedCallLines(call);
     if (row.outcome === 'pending_approval') {
       // Asked of the credential owner, who is the only one who may decide (D5).
@@ -77,7 +84,9 @@ export const recordBrokerCall = (row: BrokerTrailRow): void => {
   });
 };
 
-type ParkedCall = { grantId?: unknown; callId?: unknown; tool?: unknown } | null | undefined;
+type ParkedCall = {
+  grantId?: unknown; callId?: unknown; tool?: unknown; onBehalfOfUserId?: unknown;
+} | null | undefined;
 type ApprovalRow = {
   _id?: unknown;
   podId?: unknown;
@@ -128,7 +137,7 @@ export const recordApprovalOutcome = (
         toolCallId: String(parkedCall.callId),
         tool: String(parkedCall.tool || ''),
         grantId: String(parkedCall.grantId),
-        agent: await agentById(row.agentUserId),
+        agent: actingForRequester(await agentById(row.agentUserId), parkedCall.onBehalfOfUserId),
       };
       if (outcome.kind === 'expired') return expiredCallLines(call, approvalId);
       const lines = resolvedCallLines(call, outcome.kind === 'approved', decidedBy, approvalId);

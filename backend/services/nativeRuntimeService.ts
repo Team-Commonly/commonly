@@ -3418,6 +3418,18 @@ export async function runAgent(
   // verdict here — the natural thing to do when someone notices a Mongo read
   // per tool call — would silently reopen that window for the rest of the run.
   const seatUserId = await resolveSeatUserId(podId, agentName, instanceId);
+  // F658: the person this run's broker calls act for, read once from the
+  // message the run claimed, by the rule its posts use (a person, in this pod,
+  // not the agent). Never from the model or the trigger's payload: a run no
+  // person started (a heartbeat, a schedule, another agent) has no one, and
+  // its calls record no one. It orders this run's own grants and is recorded
+  // on every call; the grant and its connection owner still decide each call.
+  const askerUserId: string | null = seatUserId && dispatchCtx.answeringMessageId
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    ? await require('./messageActorService').personWhoAsked(
+      String(podId), String(seatUserId), dispatchCtx.answeringMessageId,
+    )
+    : null;
   const assembleBroker = async (): Promise<HostedBrokerProjection> => {
     if (!seatUserId) return { tools: [], dispatch: new Map() };
     try {
@@ -3425,7 +3437,7 @@ export async function runAgent(
       // model: with no native model set, or a non-Claude one, they are not
       // offered at all (F92).
       return await hostedBrokerToolsForRun({
-        identityId: seatUserId, podId, limitedUse: isNoTrainingModel(NATIVE_RUNTIME_MODEL),
+        identityId: seatUserId, podId, limitedUse: isNoTrainingModel(NATIVE_RUNTIME_MODEL), askerUserId,
       });
     } catch (error) {
       // Fail closed: no broker tools for this run, and the run itself carries
@@ -4015,6 +4027,7 @@ export async function runAgent(
             agentName,
             instanceId,
             noOutboundRelay: Boolean(dispatchCtx.webTainted || dispatchCtx.brokerCallSeen),
+            onBehalfOfUserId: askerUserId,
           });
           const elapsed = Date.now() - toolStart;
           if (brokerCall) {

@@ -39,6 +39,8 @@ export type RecordActor = {
   type: 'agent' | 'human' | 'policy' | 'system';
   id: string;
   owner?: string;
+  /** Agents only (ADR-033, spec §1): the person the agent acts for, and why. */
+  onBehalfOf?: { id: string; role: 'requester' | 'assigner' };
 };
 export type RecordLineInput = {
   kind: string;
@@ -132,6 +134,19 @@ export const agentActor = (user: ActorSource): RecordActor | null => {
   if (!format.isUserId(id)) return null;
   const owner = user?.botMetadata?.ownerUserId ? String(user.botMetadata.ownerUserId) : '';
   return { type: 'agent', id, ...(format.isUserId(owner) && owner !== id ? { owner } : {}) };
+};
+
+/**
+ * An agent actor acting for the person whose message started its run
+ * (`role: 'requester'`, ADR-033 spec §1). The id comes from the run's trigger,
+ * never from the agent's owner: a run no person started passes nothing and the
+ * actor goes out unchanged. Only an agent actor carries it, and only an account
+ * id is written: the format's own id rule would also pass a display name.
+ */
+export const actingForRequester = (actor: RecordActor | null, requesterId: unknown): RecordActor | null => {
+  const id = requesterId ? String(requesterId) : '';
+  if (!actor || actor.type !== 'agent' || !/^[a-f\d]{24}$/i.test(id)) return actor;
+  return { ...actor, onBehalfOf: { id, role: 'requester' } };
 };
 
 export const humanActor = (userId: unknown): RecordActor | null => {
