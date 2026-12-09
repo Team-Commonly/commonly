@@ -347,6 +347,87 @@ describe('pausing and resuming an agent reach its older rows in the same pod', (
     expect(await statuses(dm._id)).toEqual([['default', 'paused']]);
   });
 
+  // Two resumes at once: B resumes and finishes while A is still under way,
+  // and A's own write then fails before it applies. A moved nothing, so it
+  // puts nothing back: B's resume stands, and so does the consent it leaves.
+  const consentIn = async (podId) => (await decidingRows([{ agentName: NAME, instanceId: 'default' }], [podId]))
+    .get(decidingKey({ agentName: NAME, instanceId: 'default' }, podId))?.workSharing?.mode;
+  const olderHoldsOffOwnHoldsFiles = async (podId) => {
+    await AgentInstallation.collection.updateOne(
+      { agentName: NAME, podId, instanceId: { $exists: false } },
+      { $set: { workSharing: { mode: 'off', setBy: owner._id } } },
+    );
+    await AgentInstallation.updateOne(
+      { agentName: NAME, podId, instanceId: 'default' },
+      { $set: { workSharing: { mode: 'files', setBy: owner._id } } },
+    );
+  };
+  it('a resume whose write fails leaves an older row another resume brought back, and the owner\'s latest choice still decides', async () => {
+    await olderHoldsOffOwnHoldsFiles(pods.noId._id);
+    await AgentInstallation.collection.updateOne(
+      { agentName: NAME, podId: pods.noId._id, instanceId: { $exists: false } }, { $set: { status: 'paused' } },
+    );
+    expect(await consentIn(pods.noId._id)).toBe('files');
+    const realUpdateMany = AgentInstallation.updateMany.bind(AgentInstallation);
+    const spy = jest.spyOn(AgentInstallation, 'updateMany').mockImplementationOnce(async () => {
+      // B: the same resume, from another request, all the way through.
+      jest.spyOn(AgentInstallation, 'updateMany').mockImplementation(realUpdateMany);
+      expect(await setIdentityOlderRowsStatus(NAME, 'default', 'active', [pods.noId._id])).toBe(1);
+      throw new Error('write failed');
+    });
+    try {
+      await expect(setIdentityOlderRowsStatus(NAME, 'default', 'active', [pods.noId._id])).rejects.toThrow('write failed');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'active'], ['default', 'active'], ['second', 'active']]);
+    expect(await consentIn(pods.noId._id)).toBe('off');
+  });
+
+  it('a DM resume whose write fails leaves a row another resume brought back', async () => {
+    const dm = await Pod.create({ name: 'Older rows competing DM', type: 'agent-room', createdBy: other._id, members: [other._id] });
+    await AgentInstallation.create({ ...own(dm._id), installedBy: other._id, status: 'paused' });
+    const realUpdateMany = AgentInstallation.updateMany.bind(AgentInstallation);
+    const spy = jest.spyOn(AgentInstallation, 'updateMany').mockImplementationOnce(async () => {
+      jest.spyOn(AgentInstallation, 'updateMany').mockImplementation(realUpdateMany);
+      await setIdentityDmRowsStatus(NAME, 'default', 'active');
+      throw new Error('write failed');
+    });
+    try {
+      await expect(setIdentityDmRowsStatus(NAME, 'default', 'active')).rejects.toThrow('write failed');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await statuses(dm._id)).toEqual([['default', 'active']]);
+  });
+
+  it('a resume that fails part-way leaves a resume another request saved since, and the owner\'s latest choice still decides', async () => {
+    await olderHoldsOffOwnHoldsFiles(pods.noId._id);
+    expect((await setStatus(owner, pods.noId._id, 'paused')).status).toBe(200);
+    const realUpdateMany = AgentInstallation.updateMany.bind(AgentInstallation);
+    const spy = jest.spyOn(AgentInstallation, 'updateMany').mockImplementation(async (filter, update) => {
+      if (update?.$set?.status !== 'active') return realUpdateMany(filter, update);
+      // A's older-row step. B saved the pod's own row after A did (its own
+      // resume id), and then resumed the older rows itself; A's write fails
+      // before it applies.
+      spy.mockImplementation(realUpdateMany);
+      await AgentInstallation.collection.updateOne(
+        { agentName: NAME, podId: pods.noId._id, instanceId: 'default' }, { $set: { resumeOp: 'another-request' } },
+      );
+      await setIdentityOlderRowsStatus(NAME, 'default', 'active', [pods.noId._id, pods.cased._id]);
+      throw new Error('write failed');
+    });
+    let res;
+    try {
+      res = await setStatus(owner, pods.noId._id, 'active');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(res.status).toBe(500);
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'active'], ['default', 'active'], ['second', 'active']]);
+    expect(await consentIn(pods.noId._id)).toBe('off');
+  });
+
   it('pauses another person\'s older row for an instance admin', async () => {
     const res = await setStatus(admin, pods.theirs._id, 'paused');
     expect(res.status).toBe(200);

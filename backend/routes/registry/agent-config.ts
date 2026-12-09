@@ -1,6 +1,7 @@
 // Agent configuration update route — extracted from registry.js (GH#112)
 // Handles: PATCH /pods/:podId/agents/:name
 const express = require('express');
+const { randomUUID } = require('crypto');
 const auth = require('../../middleware/auth');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentProfile = require('../../models/AgentProfile');
@@ -605,9 +606,12 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     // Puts a resumed row back to the status it had, and touches nothing else:
     // another write may have changed its settings since this one saved, and
     // that write stands. Only while the row is still active and as this write
-    // left it, so a reinstall since (even by the same installer) isn't paused.
+    // left it, so a reinstall since (even by the same installer) isn't paused,
+    // and only while it still carries this request's resumeOp (set by the save
+    // below), so a resume another request saved since stands.
+    const resumeOp = randomUUID();
     const pauseAgain = (rows: any[]) => Promise.all(rows.map(({ previous }: any) => AgentInstallation.updateOne(
-      { _id: { $eq: previous._id }, status: 'active', ...asThisWriteLeftIt(previous) },
+      { _id: { $eq: previous._id }, status: 'active', resumeOp: { $eq: resumeOp }, ...asThisWriteLeftIt(previous) },
       { $set: { status: previous.status } },
     )));
     const installerGone = {
@@ -624,6 +628,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     const keptPaused = new Set(goneBefore.map(({ previous }: any) => String(previous._id)));
     const keptPausedPodIds = new Set(goneBefore.map(({ previous }: any) => String(previous.podId)));
     const rowsResuming = rowsAsked.filter(({ previous }: any) => !keptPaused.has(String(previous._id)));
+    const resumingIds = new Set<string>(rowsResuming.map(({ previous }: any) => String(previous._id)));
     // The hosted cap counts only the rows that will resume: a row kept paused
     // above (its installer is gone) can't fill a cap that holds this pod back.
     if (status === 'active') {
@@ -735,6 +740,8 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
           };
           applyInstallationSettings(targetInstallation);
           if (keptPaused.has(String(targetInstallation._id))) targetInstallation.status = statusBefore;
+          // A row this request resumes carries its id, saved with the status.
+          if (resumingIds.has(String(targetInstallation._id))) targetInstallation.resumeOp = resumeOp;
           if (effectiveDisplayName) targetInstallation.displayName = effectiveDisplayName;
           // eslint-disable-next-line no-await-in-loop
           await targetInstallation.save();
@@ -777,7 +784,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
             pauseAgain(rowsResuming),
           ]).then((settled) => settled.forEach((result) => {
             if (result.status === 'rejected') {
-              console.error('[agent-config] putting rows back after the token check failed failed:', (result.reason as Error)?.message);
+              console.error('[agent-config] could not put rows back after the token check failed:', (result.reason as Error)?.message);
             }
           }));
           throw lookupError;
@@ -821,10 +828,12 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
           // this request resumed follow, before the error goes on. Left
           // running alone, the agent's own row would decide its pod's
           // settings, work-sharing consent among them, in place of an older
-          // row holding the owner's latest choice.
+          // row holding the owner's latest choice. Only statuses go back, as
+          // for the late installer check above: the saved settings, a rename
+          // and rows that entered in process stay as saved.
           if (status === 'active') {
             await pauseAgain(rowsResuming).catch((pauseError: Error) => {
-              console.error('[agent-config] pausing resumed rows after the older rows failed failed:', pauseError?.message);
+              console.error('[agent-config] could not pause resumed rows after the older rows failed:', pauseError?.message);
             });
           }
           throw olderRowsError;

@@ -269,6 +269,8 @@ export interface IAgentInstallationRegistry extends Document {
   workSharingRevision?: number;
   /** ADR-038: moves on every uninstall and every return from uninstalled; see workSharing. */
   installGeneration?: number;
+  /** F659: the request that last set this row active; see the schema field. */
+  resumeOp?: string;
   createdAt: Date;
   updatedAt: Date;
   recordUsage(tokens?: number): Promise<IAgentInstallationRegistry>;
@@ -375,6 +377,11 @@ const AgentInstallationSchema = new Schema<IAgentInstallationRegistry>(
     // install can't land on the next one, even though a reinstall keeps the
     // row's _id and puts back status 'active'.
     installGeneration: { type: Number, default: 0 },
+    // F659: the request that last set this row active, by an id written in
+    // the same update as the status. A resume that fails puts back only rows
+    // still carrying its own id, so it never undoes another request's resume,
+    // and a write whose answer was lost still carries it.
+    resumeOp: { type: String },
   },
   { timestamps: true },
 );

@@ -32,6 +32,7 @@
  * agent-config routes) applies it too, admins exempt.
  */
 
+import { randomUUID } from 'crypto';
 import mongoose from 'mongoose';
 import { installationIdentityFilter } from './agentInstallationIdentity';
 
@@ -517,9 +518,11 @@ const goneSince = async (rows: MovingRow[]): Promise<MovingRow[]> => {
 /**
  * Puts rows a resume just moved back to paused, each only while still active
  * and as the resume left it: the same installer and install generation, so a
- * reinstall since stands. Returns how many went back.
+ * reinstall since stands, and still carrying this resume's own `resumeOp`, so
+ * a row another request resumed meanwhile stays as that request left it.
+ * Returns how many went back.
  */
-const putBackResumedRows = async (rows: MovingRow[]): Promise<number> => {
+const putBackResumedRows = async (rows: MovingRow[], resumeOp: string): Promise<number> => {
   if (!rows.length) return 0;
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { AgentInstallation } = require('../models/AgentRegistry');
@@ -531,6 +534,7 @@ const putBackResumedRows = async (rows: MovingRow[]): Promise<number> => {
         installGeneration: row.installGeneration ? row.installGeneration : { $in: [null, 0] },
       })),
       status: 'active',
+      resumeOp: { $eq: resumeOp },
     },
     { $set: { status: 'paused' } },
   );
@@ -539,17 +543,19 @@ const putBackResumedRows = async (rows: MovingRow[]): Promise<number> => {
 
 /**
  * Runs a resume's write and its second look. When either can't be answered
- * (the write, a read or the put-back throws), every row the resume would move
+ * (the write, a read or the put-back throws), every row this resume moved
  * goes back to paused before the error goes on, so a failed lookup never
  * leaves a gone installer's row active, nor a write the database applied
- * after its answer was lost. A retry finds them paused and asks again.
+ * after its answer was lost. A retry finds them paused and asks again. Only
+ * rows carrying this resume's `resumeOp` go back: a write that failed before
+ * applying moved nothing, and a row another request resumed stays active.
  */
-const askAgainOrPutBack = async <T>(resumed: MovingRow[], look: () => Promise<T>): Promise<T> => {
+const askAgainOrPutBack = async <T>(resumed: MovingRow[], resumeOp: string, look: () => Promise<T>): Promise<T> => {
   try {
     return await look();
   } catch (error) {
     try {
-      await putBackResumedRows(resumed);
+      await putBackResumedRows(resumed, resumeOp);
     } catch (putBackError) {
       console.error('[runtime-identity] putting resumed rows back after a failed check failed:', (putBackError as Error)?.message);
     }
@@ -624,16 +630,19 @@ export const setIdentityDmRowsStatus = async (
     : moving.map(() => true);
   const dmRows = moving.filter((_row, index) => allowed[index]);
   if (dmRows.length) {
+    // A resume marks the rows it moves with its own id, in the same write.
+    const resumeOp = randomUUID();
     const write = () => AgentInstallation.updateMany(
-      { _id: { $in: dmRows.map((row) => row._id) }, status: from }, { $set: { status } },
+      { _id: { $in: dmRows.map((row) => row._id) }, status: from },
+      { $set: { status, ...(status === 'active' ? { resumeOp } : {}) } },
     );
     // A resume's write runs inside the guard too: one the database applied
     // but whose answer was lost goes back to paused, since a retry selects
     // only paused rows and would never reach it.
     if (status === 'active') {
-      await askAgainOrPutBack(dmRows, async () => {
+      await askAgainOrPutBack(dmRows, resumeOp, async () => {
         await write();
-        return putBackResumedRows(await goneSince(dmRows));
+        return putBackResumedRows(await goneSince(dmRows), resumeOp);
       });
     } else {
       await write();
@@ -694,14 +703,16 @@ export const setIdentityOlderRowsStatus = async (
   }
   if (!older.length) return 0;
   // Asked again here, since a row can be uninstalled and installed again by
-  // someone else between the read and this write.
+  // someone else between the read and this write. A resume marks the rows it
+  // moves with its own id, in the same write, as for a DM row.
+  const resumeOp = randomUUID();
   const write = () => AgentInstallation.updateMany(
     { _id: { $in: older.map((row) => row._id) }, status: from, ...installers },
-    { $set: { status } },
+    { $set: { status, ...(status === 'active' ? { resumeOp } : {}) } },
   );
   if (status !== 'active') return (await write()).modifiedCount;
   // A resume's write runs inside the guard too, as for a DM row.
-  return askAgainOrPutBack(older, async () => {
+  return askAgainOrPutBack(older, resumeOp, async () => {
     const { modifiedCount } = await write();
     const ownRows: Array<{ podId: unknown; instanceId?: string | null; status?: string }> = await AgentInstallation.find({
       ...installationIdentityFilter(agentName, instanceId),
@@ -712,7 +723,7 @@ export const setIdentityOlderRowsStatus = async (
       .map((row) => String(row.podId)));
     const gone = new Set((await goneSince(older)).map((row) => String(row._id)));
     const back = older.filter((row) => ownPaused.has(String(row.podId)) || gone.has(String(row._id)));
-    return Math.max(0, modifiedCount - await putBackResumedRows(back));
+    return Math.max(0, modifiedCount - await putBackResumedRows(back, resumeOp));
   });
 };
 

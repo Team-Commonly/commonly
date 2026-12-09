@@ -773,7 +773,13 @@ still its own, and lifts the hold when it ends.
     installer, so a settings write that landed in between stands; the rest of
     that request's write stands too, and it answers 409. When the question
     can't be answered after saving, every row the request resumed goes back
-    before the error does, and a retry asks again.
+    before the error does, and a retry asks again. "Every row the request
+    resumed" is literal: each resume write stamps the row with that request's
+    own id (`resumeOp`) in the same update as its status, and each put-back,
+    in the route and in the older-row and DM helpers, matches that id. So a
+    write that failed before applying puts nothing back, a write that applied
+    but lost its answer still does, and a resume another request saved since
+    stands, with the consent it leaves.
     Between that save and the check after it, the row is active, and a key
     the owner minted while it didn't count reaches that pod for that time.
     Closing it would take the installer's state inside the save (it lives in
