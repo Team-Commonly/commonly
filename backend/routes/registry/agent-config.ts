@@ -131,6 +131,21 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       return res.status(403).json({ error: 'Access denied' });
     }
 
+    // F659: a profile whose install couldn't take the agent's handover marks
+    // stays locked (install.ts, podController, podCurationService). It takes
+    // them here, with the same settle an install runs, before this request
+    // reads the profiles. A settle that fails leaves it locked, and the check
+    // before the first write refuses while this request would write it.
+    if (await AgentProfile.exists({ agentId: buildAgentProfileId(name, normalizedInstanceId), handoverBirthLock: true })) {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+        const { settleNewAgentProfiles } = require('../../services/ownershipTransferService');
+        await settleNewAgentProfiles(undefined, name, normalizedInstanceId);
+      } catch (settleError: unknown) {
+        console.warn('[agent-config] settling a locked agent profile failed:', (settleError as Error).message);
+      }
+    }
+
     // F659: each profile's write time, read before the installer check below.
     // This request writes a profile only while its time is still the one read
     // here and no handover has it marked (writeProfiles). A handover marks
@@ -618,14 +633,25 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     const writesProfiles = Boolean(status || modelPreferences) || displayName !== undefined
       || instructions !== undefined || persona !== undefined
       || normalizedToolPolicy !== null || normalizedContextPolicy !== null;
-    if (writesProfiles && profileTimes.size) {
+    // Only the profiles this request can write: its writable pods', and the
+    // identity's DMs' when it renames or pauses or resumes the agent. Another
+    // installer's pod, or one this caller can't reach, never holds it up.
+    const writesDmProfiles = displayName !== undefined || status === 'active' || status === 'paused';
+    const dmProfilePods = writesDmProfiles && profileTimes.size
+      ? new Set((await Pod.find({
+        _id: { $in: [...profileTimes.keys()] }, type: { $in: [...(AgentIdentityService.DM_POD_TYPES_GUARD || [])] },
+      }).select('_id').lean()).map((entry: any) => String(entry._id)))
+      : new Set<string>();
+    const writablePods = new Set(writablePodIds.map(String));
+    const checkedProfiles = [...profileTimes].filter(([pod]) => writablePods.has(pod) || dmProfilePods.has(pod));
+    if (writesProfiles && checkedProfiles.length) {
       const asRead = await AgentProfile.countDocuments({
         agentId: profileAgentId,
-        $or: [...profileTimes].map(([pod, time]) => ({ podId: pod, updatedAt: time ? new Date(time) : { $in: [null] } })),
+        $or: checkedProfiles.map(([pod, time]) => ({ podId: pod, updatedAt: time ? new Date(time) : { $in: [null] } })),
         $expr: { $lte: [{ $ifNull: ['$handoverMarkedThrough', 0] }, { $ifNull: ['$handoverClearedThrough', 0] }] },
         handoverBirthLock: { $ne: true },
       });
-      if (asRead !== profileTimes.size) {
+      if (asRead !== checkedProfiles.length) {
         return res.status(409).json({
           code: 'installation_changed',
           error: 'This agent changed hands or its settings changed while saving. Reload and try again.',
@@ -642,6 +668,12 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     } catch (renameError: any) {
       if (renameError?.code === 'agent_display_name_taken') {
         return res.status(409).json({ code: renameError.code, error: renameError.message });
+      }
+      if (renameError?.code === 'agent_identity_changed') {
+        return res.status(409).json({
+          code: 'installation_changed',
+          error: 'This agent changed hands while saving. Reload and try again.',
+        });
       }
       throw renameError;
     }
@@ -682,10 +714,17 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
           savedIds.add(String(targetInstallation._id));
         }
       } catch (saveError: any) {
+        // The rows this request saved into process go back too: the token
+        // question is asked again only once every row has saved, so a row
+        // saved before the failure would otherwise stay in process beside a
+        // key minted since. Each undo lands only on a row as this write left it.
         const resumedHere = rowsResuming.filter(({ previous }: any) => savedIds.has(String(previous._id)));
-        await pauseAgain(resumedHere).catch((pauseError: Error) => {
-          console.error('[agent-config] putting resumed rows back after a failed save failed:', pauseError.message);
-        });
+        const enteredHere = rowsToRestore.filter(({ previous }: any) => savedIds.has(String(previous._id)));
+        await Promise.allSettled([takeBack(enteredHere), pauseAgain(resumedHere)]).then((settled) => settled.forEach((result) => {
+          if (result.status === 'rejected') {
+            console.error('[agent-config] putting rows back after a failed save failed:', (result.reason as Error)?.message);
+          }
+        }));
         // Mongoose reports a save whose filter no longer matches as either name.
         if (['DocumentNotFoundError', 'VersionError'].includes(saveError?.name)) {
           return res.status(409).json({

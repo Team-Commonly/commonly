@@ -275,21 +275,27 @@ describe('podController', () => {
     expect(User.findById).not.toHaveBeenCalled();
   });
 
+  // Production-shaped ids, so the cascade's ObjectId-gated cleanup runs as it does live.
+  const DEL_POD_ID = '64b0c0ffee0000000000a001';
+  const DEL_CREATOR_ID = '64b0c0ffee0000000000b001';
+  const DEL_NEW_CREATOR_ID = '64b0c0ffee0000000000b002';
+  const DEL_ADMIN_ID = '64b0c0ffee0000000000c001';
+
   it.each([
-    ['an admin\'s', { id: 'global-admin', role: 'admin' }],
-    ['the creator\'s', { id: 'creator', role: 'user' }],
+    ['an admin\'s', { id: DEL_ADMIN_ID, role: 'admin' }],
+    ['the creator\'s', { id: DEL_CREATOR_ID, role: 'user' }],
   ])('%s delete whose claim missed on another delete\'s claim that let go before the read claims again', async (_who, user) => {
-    const pod = { _id: 'p1', createdBy: 'creator' };
+    const pod = { _id: DEL_POD_ID, createdBy: DEL_CREATOR_ID };
     Pod.findById
       .mockResolvedValueOnce(pod)
       // The read after the miss: no claim on it now, and the same creator.
-      .mockReturnValueOnce({ select: () => ({ lean: async () => ({ _id: 'p1', createdBy: 'creator' }) }) });
+      .mockReturnValueOnce({ select: () => ({ lean: async () => ({ _id: DEL_POD_ID, createdBy: DEL_CREATOR_ID }) }) });
     // The first claim misses (another delete held it); the second lands.
     Pod.findOneAndUpdate
       .mockReturnValueOnce({ lean: jest.fn().mockResolvedValue(null) })
-      .mockReturnValueOnce({ lean: jest.fn().mockResolvedValue({ _id: 'p1' }) });
+      .mockReturnValueOnce({ lean: jest.fn().mockResolvedValue({ _id: DEL_POD_ID }) });
     Pod.updateOne.mockResolvedValue({ matchedCount: 1 });
-    Pod.exists.mockResolvedValue({ _id: 'p1' });
+    Pod.exists.mockResolvedValue({ _id: DEL_POD_ID });
     Pod.deleteOne.mockResolvedValue({ deletedCount: 1 });
     Message.deleteMany.mockResolvedValue({ deletedCount: 0 });
     Post.deleteMany.mockResolvedValue({ deletedCount: 0 });
@@ -298,7 +304,7 @@ describe('podController', () => {
     Integration.deleteMany.mockResolvedValue({ deletedCount: 0 });
     AgentInstallation.deleteMany.mockResolvedValue({ deletedCount: 0 });
     AgentProfile.deleteMany.mockResolvedValue({ deletedCount: 0 });
-    const req = { params: { id: 'p1' }, userId: user.id, user };
+    const req = { params: { id: DEL_POD_ID }, userId: user.id, user };
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn(), send: jest.fn() };
 
     await podController.deletePod(req, res);
@@ -310,10 +316,10 @@ describe('podController', () => {
 
   it('a creator\'s delete whose claim missed on a new creator answers that the pod changed hands', async () => {
     Pod.findById
-      .mockResolvedValueOnce({ _id: 'p1', createdBy: 'creator' })
-      .mockReturnValueOnce({ select: () => ({ lean: async () => ({ _id: 'p1', createdBy: 'someone-else' }) }) });
+      .mockResolvedValueOnce({ _id: DEL_POD_ID, createdBy: DEL_CREATOR_ID })
+      .mockReturnValueOnce({ select: () => ({ lean: async () => ({ _id: DEL_POD_ID, createdBy: DEL_NEW_CREATOR_ID }) }) });
     Pod.findOneAndUpdate.mockReturnValueOnce({ lean: jest.fn().mockResolvedValue(null) });
-    const req = { params: { id: 'p1' }, userId: 'creator', user: { id: 'creator', role: 'user' } };
+    const req = { params: { id: DEL_POD_ID }, userId: DEL_CREATOR_ID, user: { id: DEL_CREATOR_ID, role: 'user' } };
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn(), send: jest.fn() };
 
     await podController.deletePod(req, res);

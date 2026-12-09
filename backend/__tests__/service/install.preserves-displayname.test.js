@@ -193,6 +193,63 @@ describe('Install endpoint preserves curated displayName (cycle-of-Aria regressi
     }
   });
 
+  it('keeps the profile locked when the agent can\'t be found either, and a settings edit refuses until it can', async () => {
+    // eslint-disable-next-line global-require
+    const AgentIdentityService = require('../../services/agentIdentityService');
+    const failing = jest.spyOn(AgentIdentityService, 'getOrCreateAgentUser')
+      .mockRejectedValueOnce(new Error('identity store down'));
+    // The lookup of the agent's marks by name fails too.
+    const realFindOne = User.findOne;
+    const lookups = jest.spyOn(User, 'findOne').mockImplementation(function findOne(...args) {
+      const query = realFindOne.apply(this, args);
+      const realSelect = query.select;
+      query.select = function select(fields, ...rest) {
+        if (typeof fields === 'string' && fields.includes('handoverMarkedThrough')) {
+          this.exec = () => Promise.reject(new Error('identity store down'));
+        }
+        return realSelect.call(this, fields, ...rest);
+      };
+      return query;
+    });
+    const logged = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const edit = () => request(app)
+      .patch(`/api/registry/pods/${pod._id}/agents/codex`)
+      .set('Authorization', `Bearer ${installerToken}`)
+      .send({ instanceId: 'aria', instructions: 'from the installer' });
+    const profileNow = () => AgentProfile.findOne({ podId: pod._id, agentName: 'codex', instanceId: 'aria' }).lean();
+    try {
+      const res = await request(app)
+        .post('/api/registry/install')
+        .set('Authorization', `Bearer ${installerToken}`)
+        .send({
+          agentName: 'codex', instanceId: 'aria', podId: pod._id.toString(), version: '1.0.0',
+          scopes: ['context:read', 'summaries:read', 'messages:write'],
+        });
+      expect(res.status).toBe(200);
+      expect(failing).toHaveBeenCalled();
+      const locked = await profileNow();
+      expect(locked.handoverBirthLock).toBe(true);
+      // The edit tries to settle it, can't, and refuses without writing.
+      const refused = await edit();
+      expect(refused.status).toBe(409);
+      expect(refused.body.code).toBe('installation_changed');
+      const unchanged = await profileNow();
+      expect(unchanged.handoverBirthLock).toBe(true);
+      expect(unchanged.instructions).toBe(locked.instructions);
+    } finally {
+      failing.mockRestore();
+      lookups.mockRestore();
+      logged.mockRestore();
+      errors.mockRestore();
+    }
+    // Once the agent can be read, the next edit settles the profile and lands.
+    expect((await edit()).status).toBe(200);
+    const settled = await profileNow();
+    expect(settled.handoverBirthLock).toBeUndefined();
+    expect(settled.instructions).toBe('from the installer');
+  });
+
   it('does not promote a legacy runtime-shaped User displayName into either higher-precedence label', async () => {
     await User.create({
       username: 'codex-nova',

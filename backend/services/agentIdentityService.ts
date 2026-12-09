@@ -151,6 +151,18 @@ class AgentDisplayNameTakenError extends Error {
   }
 }
 
+/** F659: the agent changed hands (or a handover began) between a rename's read and its write. */
+class AgentIdentityChangedError extends Error {
+  readonly code = 'agent_identity_changed';
+
+  readonly status = 409;
+
+  constructor() {
+    super('The agent changed hands while it was being renamed');
+    this.name = 'AgentIdentityChangedError';
+  }
+}
+
 /**
  * A row an agent install may adopt: one that already carries agent markers.
  * `isBot` alone is not the test — the branch this guards exists precisely for
@@ -535,7 +547,7 @@ class AgentIdentityService {
       isBot: true,
       'botMetadata.agentName': resolvedType,
       'botMetadata.instanceId': instanceId,
-    });
+    }).select('+ownershipFence');
     if (!user) return null;
     // Explicit renames must not inherit the install-time resolver's
     // already-suffixed fast path. That path preserves generated labels during
@@ -550,8 +562,22 @@ class AgentIdentityService {
       throw new AgentDisplayNameTakenError();
     }
     const displayName = await resolveCollisionFreeDisplayName(desiredName, instanceId, resolvedType, user._id);
-    user.botMetadata = { ...user.botMetadata, displayName };
-    await user.save();
+    // F659: only the label is written, and only while the agent's owner and
+    // ownership fence are still the ones read. Saving the botMetadata object
+    // read above would write all of it back, so a handover that finished
+    // during the collision lookup would get the last owner and their
+    // computer's binding back.
+    const written = await User.updateOne(
+      {
+        _id: user._id,
+        'botMetadata.ownerUserId': user.botMetadata?.ownerUserId ?? { $in: [null] },
+        ownershipFence: (user as { ownershipFence?: number }).ownershipFence ?? { $in: [null] },
+      },
+      { $set: { 'botMetadata.displayName': displayName } },
+    );
+    if (!written.matchedCount) throw new AgentIdentityChangedError();
+    // The mirror reads the row in memory; it is never saved.
+    if (user.botMetadata) user.botMetadata.displayName = displayName;
     const mirrorSynced = await AgentIdentityService.syncUserToPostgreSQL(user);
     return { displayName, mirrorSynced };
   }
@@ -565,8 +591,9 @@ class AgentIdentityService {
       'botMetadata.instanceId': instanceId,
     });
     if (!user) return null;
-    user.botMetadata = { ...user.botMetadata, description };
-    await user.save();
+    // Only the description: writing back the botMetadata object read above
+    // would also put back an owner or binding a handover changed since.
+    await User.updateOne({ _id: user._id }, { $set: { 'botMetadata.description': description } });
     return description;
   }
 

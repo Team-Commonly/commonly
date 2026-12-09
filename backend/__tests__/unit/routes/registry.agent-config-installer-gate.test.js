@@ -107,6 +107,9 @@ describe('agent config PATCH — installer gate', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     setProfileDefaults(AgentProfile);
+    // F659: the profile check before any write reads which profile pods are
+    // DMs. No DM pods unless a case says so.
+    Pod.find.mockReturnValue({ select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) }) });
     setInstallationsUnchanged(AgentInstallation);
     jest.spyOn(AgentIdentityService, 'renameAgentDisplayName').mockImplementation(async (_name, _instanceId, label) => ({ displayName: label, mirrorSynced: true }));
     ownsRuntimeIdentity.mockResolvedValue({ owned: true });

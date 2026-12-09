@@ -68,7 +68,7 @@ export interface PodDeleteClaim {
   /**
    * Stops renewing, then lets go of the claim, only while it's still this
    * delete's. A stamp this delete took over goes back on, since the delete
-   * that wrote it may still be writing.
+   * that wrote it may still be writing, unless that delete has let go since.
    */
   release: () => Promise<void>;
   /** Stops renewing: the pod is gone. */
@@ -132,10 +132,31 @@ export const claimPodForDelete = async (
     end,
     release: async () => {
       await end();
-      let putBack: Record<string, unknown> = { $unset: { deletingAt: 1, deleteClaimId: 1 } };
-      if (tookOver?.deleteClaimId) putBack = { $set: tookOver };
-      else if (tookOver) putBack = { $set: { deletingAt: tookOver.deletingAt }, $unset: { deleteClaimId: 1 } };
-      await Pod.updateOne({ _id: podId, ...ours }, putBack);
+      // One write, whichever claim the pod holds when it lands:
+      // - this delete's: it goes, and the stamp this delete took over goes
+      //   back on, unless the delete that wrote it has let go since;
+      // - another's (this one was taken over): this delete records that it
+      //   has let go, so the delete holding it now never puts this one's
+      //   stamp back.
+      const released = { $ifNull: ['$releasedDeleteClaimIds', []] };
+      const isOurs = { $eq: ['$deleteClaimId', id] };
+      const restore = tookOver?.deleteClaimId
+        ? { $not: [{ $in: [tookOver.deleteClaimId, released] }] }
+        : Boolean(tookOver);
+      const stillReleased = tookOver?.deleteClaimId ? { $setDifference: [released, [tookOver.deleteClaimId]] } : released;
+      const heldByAnother = { $ne: [{ $ifNull: ['$deleteClaimId', null] }, null] };
+      const releasedIds = {
+        $cond: [isOurs, stillReleased, { $cond: [heldByAnother, { $setUnion: [released, [id]] }, released] }],
+      };
+      await Pod.updateOne({ _id: podId }, [{
+        $set: {
+          deletingAt: { $cond: [isOurs, { $cond: [restore, tookOver?.deletingAt ?? null, '$$REMOVE'] }, '$deletingAt'] },
+          deleteClaimId: {
+            $cond: [isOurs, { $cond: [{ $and: [restore, Boolean(tookOver?.deleteClaimId)] }, tookOver?.deleteClaimId ?? null, '$$REMOVE'] }, '$deleteClaimId'],
+          },
+          releasedDeleteClaimIds: { $cond: [{ $eq: [{ $size: releasedIds }, 0] }, '$$REMOVE', releasedIds] },
+        },
+      }]);
     },
     whileHeld: (write) => write({ ...ours, deletingAt: claimWithHeadroom() }),
   };
@@ -539,6 +560,7 @@ const withMirrorRowGone = async (
   const client = await pool.connect();
   let gone: { deletedCount?: number } | null | undefined;
   let absent = false;
+  let failed: { error: unknown } | null = null;
   try {
     await client.query('BEGIN');
     await client.query('DELETE FROM pods WHERE id = $1', [podId]);
@@ -550,13 +572,18 @@ const withMirrorRowGone = async (
     await client.query(absent ? 'COMMIT' : 'ROLLBACK');
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
-    if (!absent) throw error;
+    failed = { error };
+  } finally {
+    // Back to the pool before the delete below, which takes a client of its
+    // own: with one client in the pool it would otherwise wait for this one.
+    client.release();
+  }
+  if (failed) {
+    if (!absent) throw failed.error;
     console.error('[pod-delete] the mirror row of pod %s stayed after its pod went; deleting it again:', podId,
-      (error as Error)?.message);
+      (failed.error as Error)?.message);
     await PGPod.delete(podId).catch((again: Error) => console.error('[pod-delete] mirror row of pod %s not deleted:',
       podId, again?.message));
-  } finally {
-    client.release();
   }
   return gone;
 };
@@ -695,4 +722,6 @@ export const deletePodCascade = async (
 module.exports = {
   deletePodCascade, forCopy, claimPodForDelete, liveDeleteClaim, PodChangedDuringDelete, DeleteClaimLost,
   POD_DELETE_CLAIM_MS, deleteClaimTiming,
+  // Its own unit test drives a failed commit through it.
+  withMirrorRowGone,
 };

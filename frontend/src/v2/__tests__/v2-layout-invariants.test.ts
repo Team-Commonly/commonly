@@ -189,7 +189,10 @@ describe('v2 layout invariants (CSS rule presence)', () => {
 
 
   test('the hand-over row wraps and its select can shrink, so a narrow inspector never overflows (F659)', () => {
-    expect(ruleBody(readV2Css(), '.v2-hand-over__row')).toContain('flex-wrap: wrap');
+    const row = ruleBody(readV2Css(), '.v2-hand-over__row');
+    // Without a flex container neither the wrap nor the select's shrink applies.
+    expect(row).toContain('display: flex');
+    expect(row).toContain('flex-wrap: wrap');
     expect(ruleBody(readV2Css(), '.v2-hand-over__select')).toContain('min-width: 0');
   });
 

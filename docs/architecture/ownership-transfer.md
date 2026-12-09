@@ -54,8 +54,11 @@ time the app read. So a claim that waited, whether before its query reached
 the database or behind another transaction's lock on the row, can't take an
 offer that ended while it waited. That includes a lock that changed nothing,
 after which Postgres re-checks nothing in a single `UPDATE`. An
-Accept that read the offer as open just before it ran out ends it as
-`expired` and answers `transfer_closed`, rather than starting the handover.
+Accept that read the offer as open just before it ran out answers
+`transfer_closed` and moves nothing. It records the expiry only when the app's
+own clock also has the date passed; when the database's clock runs ahead of
+the app's, the row stays `pending` until a later check on the app's clock
+closes it (the next Accept or the hourly job).
 
 The recipient sees the offer as a Needs-you row on Activity
 (`AttentionItem.source.type = 'ownership_transfer'`, kind `approval`) and
@@ -117,6 +120,11 @@ minute).
 A live person is one who isn't deleted, hasn't asked for deletion and isn't
 suspended. A suspended person is never a candidate, can't be offered
 anything, and is passed over when a deleted person's pods are offered.
+Every accept run asks again before anything moves: a run the next Accept or
+the hourly job carries on has no fresh request from the recipient behind it,
+so a recipient suspended or set to be deleted since ends the handover
+(`recipient_not_eligible`). A run that finds the agent or pod already moved
+finishes the steps after the move.
 
 Gone means the account is deleted, or its deletion is final: the request's
 own marker (`accountDeletionRequestedAt`) and the cleanup receipt
@@ -248,9 +256,20 @@ offer.
      agent has had (`identityNames`), so a profile kept under an older name
      is marked too.
      Before it writes anything (the rename, the rows, any profile), a
-     request that writes profiles also checks that every profile it read
-     still has the time it read and isn't marked, and answers 409
-     `installation_changed` if not. So the new owner, who passes the
+     request that writes profiles also checks that every profile it can
+     write (its writable pods', and the identity's DMs' when it renames,
+     pauses or resumes the agent) still has the time it read and isn't
+     marked, and answers 409 `installation_changed` if not. Another
+     installer's pod never holds it up. A profile still born-locked because
+     its install couldn't take the agent's marks takes them at the start of
+     the request, with the same settle; if that settle fails, the lock stays
+     and the check refuses.
+     The rename writes only the label on the agent's User row, and only
+     while its owner and ownership fence are the ones it read, so a rename
+     that read the row before a handover finished can't put back the last
+     owner or their computer's binding (409 `installation_changed`). The
+     same goes for a pod: a creator's change of its parent lands only while
+     they still created it (409 `pod_changed`). So the new owner, who passes the
      installer check once the rewrite has landed, is refused while the mark
      is still on, with nothing saved, and the same save goes through once
      the handover clears it. A request that still finds a profile changed at
@@ -447,7 +466,10 @@ member row the mirror lacks, it reads Mongo's members again and skips anyone
 gone, so a member who left since its snapshot (the agents a handover takes out
 of DMs included) is put back only if they leave between that re-read and the
 add. The re-read narrows that window; it doesn't close it. The old owner stays a member and can leave. A pod already the
-recipient's (a rerun) only mirrors. When the move misses and the read after it
+recipient's (a rerun) only mirrors. A mirror write that fails where Postgres
+is configured leaves the record accepting, so the next Accept or the hourly
+job, finding the pod already the recipient's, writes it again; only a written
+mirror, or one that already holds a later generation, lets the record close. When the move misses and the read after it
 finds the reason gone (a delete's stamp that went as that delete let go, with
 the pod still the old owner's and the recipient still in it), the move is
 tried again, up to 3 times; past that the run lets go and answers `409
@@ -513,7 +535,15 @@ Three pod writes that depend on who the creator is meet a handover this way:
     checks or lets go of a claim another delete took over, and a renewal whose
     answer was lost doesn't matter: whatever time it wrote, the claim is still
     the delete's own. A stamp put back after a takeover carries its own id
-    again, so the delete that wrote it can still let go of it.
+    again, so the delete that wrote it can still let go of it. A delete
+    that lets go after another took the pod over from it records that it
+    has (`Pod.releasedDeleteClaimIds`, hidden), and the delete holding the
+    pod then never puts its stamp back. Either order ends with no stamp:
+    let go first, and the takeover's release finds the record; let go
+    second, and it lets go of the stamp put back for it.
+  - **The transaction's client goes back to the pool** before the Postgres
+    row is deleted again after a failed commit, so that retry can run with
+    one client in the pool.
   - **An accept whose move had already landed** (a rerun after a run stopped
     partway) finishes, even with a delete stamp on the pod, rather than
     cancelling: the pod was already the recipient's.
@@ -549,9 +579,10 @@ round offers in cleanup order. If one receipt's stamp fails, that is logged
 and the round keeps its order; the receipt keeps its older stamp. So the
 guarantee holds only while stamps can be written: a receipt whose stamp
 keeps failing and whose offer keeps using the whole bound stays first, and
-the receipts after it wait for as long as that lasts. The order read and
-each stamp are bounded by the round's 30 seconds too, and no offer starts
-once they have run out.
+the receipts after it wait for as long as that lasts. The order read,
+the sweep's lease renewal before each receipt, and each stamp are bounded by
+the round's 30 seconds too, and no stamp or offer starts once they have run
+out. A membership check that answers after the deadline starts no offer.
 Running out stops the round's wait, not the work: an offer still under way can
 be made after the round moved on, and the next round leaves that open offer
 alone. A failure (the membership check, or one pod's offer) is logged and
@@ -566,7 +597,10 @@ owner on record, every person who installed it must be gone; otherwise it is
 refused with `owner_unknown`, so a shared identity's other copies keep their
 credentials.
 
-A retirement and an accept of the same agent never interleave. The retirement
+While a retirement's hold stands, no accept of the same agent runs beside it.
+The hold doesn't stop the two from interleaving once it runs out: a retirement
+that stalls past it can be overtaken by an accept that finishes first, and
+then revokes only the keys it read, so the new owner's keys stay. The retirement
 takes a generation from the accepts' sequence and, in one compare-and-set on
 the owner it read, stamps it on the agent with a hold (`User.retiringUntil`,
 hidden) of the accept lease's 2 minutes. Its generation is above every accept
@@ -587,7 +621,10 @@ still its own, and lifts the hold when it ends.
 
 - An agent installed by more than one person can't change hands.
 - The marketplace publisher stays with the listing's author; a handover never
-  touches a listing.
+  touches a listing. A self-serve agent's private registry entry keeps the
+  person who made it as publisher too, so install accepts that agent's new
+  owner on its own User row instead: the owner of that exact name and
+  instance, not of another instance under the name.
 - Installation rows that account deletion already paused stay paused after a
   handover; the new owner reinstalls in those pods.
 - An accept that fails on every run keeps its record accepting: it holds the
@@ -603,13 +640,18 @@ still its own, and lifts the hold when it ends.
   handover ran ends only the keys it read before that look, which were the old
   owner's. Its issue decides from the agent row its revoke loaded again. When
   the new owner's key was stored by then, it mints nothing and answers
-  `rotation_superseded`, from the daemon, browser key and provision routes
-  alike, with nothing about that key. A key stored after that reload isn't
+  `rotation_superseded`, from the daemon, browser key, provision and hosted
+  provision routes alike, with nothing about that key. A key stored after that reload isn't
   seen: the issue mints, its second look fails, and only its own key is taken
   back (`mint_authority_lost`). The late-key sweep (step 6) and an issuer's refusal end only the
   token they read or stored, so neither ends a key the new owner made after
-  it. Hosted provision and deprovision check who installed the agent once,
-  before they act.
+  it. Hosted provision reads who installed the agent before its revoke, which
+  ends only the keys it read, and again once its key is stored. It also
+  takes a place in the agent's provision order before it makes the key, and
+  the hosted worker refuses a provision older than the one it holds
+  (`provision_superseded`), so a provision that stalled past a handover can't
+  replace the new owner's key in the worker with the one the handover ended.
+  A deprovision checks once, before it acts.
 - Rows the old owner adds while a run of the accept is going (installing the
   agent in a new pod, or a hosted room opening) aren't handed over by that
   run: it reads the rows once. A later run reads them again and hands over

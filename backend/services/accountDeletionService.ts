@@ -104,12 +104,17 @@ export const podOfferBound = {
  * it has. The lookup that checks this, and the offers, share the pass's
  * deadline: one that fails or runs past it is logged, never fails the
  * deletion, and leaves the receipt to a later round. Running past the
- * deadline stops the wait, not the work: an offer still under way can be
- * made after it, and the next round leaves that pending offer as it is, since
+ * deadline stops the wait, and a lookup that answers after it starts no
+ * offer. It doesn't stop the work: an offer already under way can be made
+ * after it, and the next round leaves that pending offer as it is, since
  * a second one for the same pod is refused.
  */
 const offerTheirPods = async (userId: string, spent: Promise<void>): Promise<void> => {
-  const outOfTime = spent.then(() => { throw new Error('pod offers ran out of time'); });
+  let over = false;
+  const outOfTime = spent.then(() => {
+    over = true;
+    throw new Error('pod offers ran out of time');
+  });
   // Settled by the race below, or after it once the round's bound runs out.
   outOfTime.catch(() => {});
   const offer = async () => {
@@ -117,6 +122,9 @@ const offerTheirPods = async (userId: string, spent: Promise<void>): Promise<voi
       console.warn('[account-deletion] pod handover offers wait for user=%s to leave their pods', userId);
       return;
     }
+    // A lookup that answered after the bound starts nothing: the round has
+    // ended, and a later round offers.
+    if (over) return;
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     await require('./ownershipTransferService').offerOrphanedPods(userId);
   };
@@ -501,8 +509,11 @@ export const sweepAccountDeletions = async (): Promise<void> => {
     try {
       for (const receipt of offerOrder) {
         if (spent) break;
+        // Bounded like the writes below: a renewal still waiting when the
+        // bound runs out ends the round, before any stamp or offer. One that
+        // finds the lease lost still throws.
         // eslint-disable-next-line no-await-in-loop
-        await renewLease();
+        if ((await beforeSpent(renewLease())).spent || spent) break;
         try {
           // eslint-disable-next-line no-await-in-loop
           await beforeSpent(AccountDeletion.updateOne({ _id: receipt._id }, { $set: { podOffersTriedAt: new Date() } })

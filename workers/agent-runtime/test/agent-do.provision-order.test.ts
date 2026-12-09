@@ -1,0 +1,108 @@
+// F659 (CodeRabbit on #4491): two provisions for one hosted agent can reach
+// its object out of order, for example the last owner's start and the new
+// owner's start across a handover. The backend numbers each provision before
+// it makes the key; the object refuses one older than the one it holds, so a
+// stalled request can't put back a key the handover ended.
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const cap = vi.hoisted(() => ({
+  listEvents: vi.fn(),
+  ackEvent: vi.fn(),
+  postMessage: vi.fn(),
+}));
+const turn = vi.hoisted(() => ({ runTurn: vi.fn() }));
+
+vi.mock('../src/cap', () => ({
+  ...cap,
+  StaleDeliveryError: class StaleDeliveryError extends Error {},
+}));
+vi.mock('../src/turn', () => turn);
+
+import { AgentRuntimeDO } from '../src/agent-do';
+
+const fakeState = () => {
+  const data = new Map<string, unknown>();
+  const storage = {
+    get: vi.fn(async (key: string) => data.get(key)),
+    put: vi.fn(async (key: string | Record<string, unknown>, value?: unknown) => {
+      if (typeof key === 'string') data.set(key, value);
+      else Object.entries(key).forEach(([entry, stored]) => data.set(entry, stored));
+    }),
+    delete: vi.fn(async (key: string) => data.delete(key)),
+    deleteAll: vi.fn(async () => data.clear()),
+    list: vi.fn(async ({ prefix }: { prefix: string }) => new Map(
+      [...data.entries()].filter(([key]) => key.startsWith(prefix)),
+    )),
+    setAlarm: vi.fn(async () => undefined),
+    deleteAlarm: vi.fn(async () => undefined),
+  };
+  return { data, state: { storage } as unknown as DurableObjectState };
+};
+
+const request = (path: string, body?: unknown) => new Request(`https://do.test${path}`, {
+  method: 'POST',
+  ...(body ? { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } } : {}),
+});
+
+const provision = (runtime: AgentRuntimeDO, token: string, provisionSeq?: number) => runtime.fetch(
+  request('/provision', {
+    agentName: 'helper', instanceId: 'default', runtimeToken: token, ...(provisionSeq === undefined ? {} : { provisionSeq }),
+  }),
+);
+
+describe('provisions that reach the object out of order (F659)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('refuses a provision older than the one it holds, and keeps the newer key', async () => {
+    const { data, state } = fakeState();
+    const runtime = new AgentRuntimeDO(state, { COMMONLY_API_URL: 'https://api.test' } as never);
+    expect((await provision(runtime, 'cm_agent_new', 8)).status).toBe(200);
+
+    const stale = await provision(runtime, 'cm_agent_old', 7);
+
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ code: 'provision_superseded' });
+    expect(data.get('runtimeToken')).toBe('cm_agent_new');
+    expect(data.get('provisionSeq')).toBe(8);
+  });
+
+  it('takes a provision with the same or a later number', async () => {
+    const { data, state } = fakeState();
+    const runtime = new AgentRuntimeDO(state, { COMMONLY_API_URL: 'https://api.test' } as never);
+    await provision(runtime, 'cm_agent_a', 3);
+
+    expect((await provision(runtime, 'cm_agent_b', 3)).status).toBe(200);
+    expect(data.get('runtimeToken')).toBe('cm_agent_b');
+    expect((await provision(runtime, 'cm_agent_c', 9)).status).toBe(200);
+    expect(data.get('runtimeToken')).toBe('cm_agent_c');
+    expect(data.get('provisionSeq')).toBe(9);
+  });
+
+  it('keeps the number across a deprovision, so a stalled provision can\'t come back after one', async () => {
+    const { data, state } = fakeState();
+    const runtime = new AgentRuntimeDO(state, { COMMONLY_API_URL: 'https://api.test' } as never);
+    await provision(runtime, 'cm_agent_new', 8);
+
+    await runtime.fetch(request('/deprovision'));
+
+    expect([...data.keys()]).toEqual(['provisionSeq']);
+    expect((await provision(runtime, 'cm_agent_old', 7)).status).toBe(409);
+    expect(data.get('runtimeToken')).toBeUndefined();
+    expect((await provision(runtime, 'cm_agent_next', 9)).status).toBe(200);
+    expect(data.get('runtimeToken')).toBe('cm_agent_next');
+  });
+
+  it('a provision from a backend that sends no number is taken as before', async () => {
+    const { data, state } = fakeState();
+    const runtime = new AgentRuntimeDO(state, { COMMONLY_API_URL: 'https://api.test' } as never);
+    await provision(runtime, 'cm_agent_a', 4);
+
+    expect((await provision(runtime, 'cm_agent_b')).status).toBe(200);
+    expect(data.get('runtimeToken')).toBe('cm_agent_b');
+    // The number it held stays, so an older numbered one is still refused.
+    expect(data.get('provisionSeq')).toBe(4);
+    expect((await provision(runtime, 'cm_agent_c', 2)).status).toBe(409);
+  });
+});

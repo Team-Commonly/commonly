@@ -1540,6 +1540,9 @@ export const getOpenQueue = async (recipientUserId: unknown, options: OpenQueueO
     picked.push({
       id: String(row.source.id), attentionItemId: String(row._id), kind: renderKind(row), sourceType: row.source.type, title: row.title, actorName: row.actorName || undefined, actorUserId: row.actorUserId ? String(row.actorUserId) : undefined, detail: row.detail || '',
       podId: String(row.podId), podName: (allowed.get(String(row.podId)) as any)?.name || row.podName || 'Pod',
+      // F659: a handover shown in a pod that's gone, or that they've left,
+      // still stands, but there's no pod to open.
+      ...(row.source?.type === 'ownership_transfer' && !allowed.has(String(row.podId)) ? { podUnavailable: true } : {}),
       messageId: row.messageId, threadRootId: row.threadRootId, options: row.options || [], createdAt: row.createdAt,
       ...(row.reviewOnCard ? { reviewOnCard: true } : {}),
       ...(row.i18n ? { i18n: row.i18n } : {}),

@@ -169,6 +169,23 @@ const profileIdsOf = (agentName: string, instanceId: string): string[] => {
  * every profile it has, this one included. A failed read leaves the lock:
  * the profile is refused rather than written.
  */
+/**
+ * The identity's User row, found by its username and kept only when its stored
+ * name and instance are this identity's: `foo:bar` and `foo-bar:default`
+ * build the same username. A legacy alias of the name counts as the name, and
+ * a row that stores no name or instance is taken as found.
+ */
+const findAgentUser = async (agentName: string, instanceId: string, fields: string) => {
+  const type = AgentIdentityService.resolveAgentType(agentName);
+  const bot = await User.findOne({ username: AgentIdentityService.buildAgentUsername(type, instanceId), isBot: true })
+    .select(fields).lean() as { botMetadata?: { agentName?: string; instanceId?: string } } | null;
+  if (!bot) return null;
+  const stored = bot.botMetadata || {};
+  if (stored.agentName && AgentIdentityService.resolveAgentType(String(stored.agentName)) !== type) return null;
+  if (stored.instanceId && String(stored.instanceId).toLowerCase() !== String(instanceId).toLowerCase()) return null;
+  return bot;
+};
+
 export const settleNewAgentProfiles = async (
   botId: unknown,
   agentName: string,
@@ -187,10 +204,7 @@ export const settleNewAgentProfiles = async (
   const fields = '+handoverMarkedThrough +handoverClearedThrough';
   const agent = (botId
     ? await User.findById(botId).select(fields).lean()
-    : await User.findOne({
-      username: AgentIdentityService.buildAgentUsername(AgentIdentityService.resolveAgentType(agentName), instanceId),
-      isBot: true,
-    }).select(fields).lean()) as { handoverMarkedThrough?: number; handoverClearedThrough?: number } | null;
+    : await findAgentUser(agentName, instanceId, fields)) as { handoverMarkedThrough?: number; handoverClearedThrough?: number } | null;
   // A given id with no row leaves the lock.
   if (botId && !agent) return;
   const marked = agent?.handoverMarkedThrough || 0;
@@ -340,11 +354,9 @@ const audit = async (action: string, transfer: Transfer, userId: unknown, extra:
 
 interface AgentRow { _id: unknown; podId: unknown; installedBy?: unknown; status: string; podType?: string }
 
-const loadAgent = async (agentName: string, instanceId: string) => {
-  const type = AgentIdentityService.resolveAgentType(agentName);
-  const username = AgentIdentityService.buildAgentUsername(type, instanceId);
-  return User.findOne({ username, isBot: true }).select('_id username botMetadata').lean();
-};
+const loadAgent = async (agentName: string, instanceId: string) => (
+  findAgentUser(agentName, instanceId, '_id username botMetadata')
+) as Promise<any>;
 
 /**
  * The identity's rows that aren't uninstalled, each with its pod's type. The
@@ -848,6 +860,10 @@ const acceptAgent = async (transfer: Transfer) => {
   const fenced: Record<string, unknown> = {};
   if (!moved) {
     if (!sameId(ownerId, from)) return fail(409, 'owner_changed', 'The agent\'s owner changed since this was offered');
+    // Asked again before anything moves: a run the hourly job carries on has
+    // no request from the recipient behind it, and their account may have
+    // been suspended or set to be deleted since. A run past the move finishes.
+    if (!(await livePerson(to))) return fail(409, 'recipient_not_eligible', 'The person this was offered to can no longer take it');
     // The recipient isn't exempt: a pod row they added after the offer would
     // lose its keys and binding to the steps below.
     if (otherInstallers(bot, podRows, from).length) {
@@ -1109,6 +1125,12 @@ const acceptPod = async (transfer: Transfer) => {
     if (!(await Pod.exists({ _id: transfer.podId }))) return fail(404, 'pod_not_found', 'Pod not found');
     return fenceLost(transfer);
   }
+  // As for an agent, the recipient is asked again before the pod moves, and
+  // a pod already theirs (a run that moved it and stopped) is finished.
+  const before = await Pod.findById(transfer.podId).select('createdBy').lean() as { createdBy?: unknown } | null;
+  if (before && !sameId(before.createdBy, to) && !(await livePerson(to))) {
+    return fail(409, 'recipient_not_eligible', 'The person this was offered to can no longer take it');
+  }
   // Never while a delete has its stamp on the pod, even one past its hold:
   // its cascade could still be writing (a process that stalled with its
   // renewals failing), and every write would land on the recipient's pod. A
@@ -1146,6 +1168,11 @@ const acceptPod = async (transfer: Transfer) => {
   }
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const mirrored = await require('./pgMirrorWrite').mirrorPodOwnerChanged(String(transfer.podId), to, generation);
+  // A mirror write that failed leaves the record accepting (carryOut), so the
+  // next Accept or the hourly job writes it again: the pod is already the
+  // recipient's, so that run goes straight here. Nothing else would ever
+  // bring Postgres's creator up to date.
+  if (!mirrored) throw new Error('the pod owner mirror write failed');
   return { mirrored };
 };
 

@@ -86,6 +86,24 @@ const {
   previewInstallNarrowing, installNarrowingMessage, NARROWING_CONFIRM_CODE,
 } = require('../../services/outsiderGrantNarrowingPreview');
 
+/**
+ * F659: whether this person owns this exact identity on its own User row: a
+ * self-serve agent handed to them keeps the registry entry of the person who
+ * made it. The stored name and instance must be this identity's, since
+ * `foo:bar` and `foo-bar:default` share a username.
+ */
+const ownsTransferredIdentity = async (userId: unknown, agentName: string, instanceId: string): Promise<boolean> => {
+  const resolvedType = AgentIdentityService.resolveAgentType(agentName);
+  const bot = await User.findOne({
+    username: AgentIdentityService.buildAgentUsername(resolvedType, instanceId),
+    isBot: true,
+  }).select('botMetadata.agentName botMetadata.instanceId botMetadata.ownerUserId').lean();
+  return Boolean(bot?.botMetadata?.ownerUserId)
+    && String(bot.botMetadata.ownerUserId) === String(userId)
+    && String(bot.botMetadata.agentName || '') === resolvedType
+    && String(bot.botMetadata.instanceId || '') === instanceId;
+};
+
 // Inlined per-route limiter. This comment used to attribute its clean CodeQL
 // status to `js/missing-rate-limiting` "only seeing express-rate-limit calls
 // in the same file as the route registration" — copied from agentsRuntime.ts,
@@ -336,7 +354,12 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // Ephemeral registry names are owned for their whole lifetime, including
     // after uninstall. A per-instance installation check cannot protect a
     // second instance (or a bot User row whose name collides with one).
-    if (agent?.ephemeral && String(agent.publisher?.userId || '') !== String(userId)) {
+    // F659: a handover moves a self-serve agent to its new owner but leaves
+    // the registry entry's publisher as it was, so the new owner of THIS
+    // identity (its own User row, name and instance as stored) may install it
+    // again. Not another instance under the name, and the entry is unchanged.
+    if (agent?.ephemeral && String(agent.publisher?.userId || '') !== String(userId)
+      && !(await ownsTransferredIdentity(userId, safeAgentName, normalizedInstanceId))) {
       return res.status(409).json({
         code: 'agent_name_taken',
         error: `The agent name "${safeAgentName}" is already in use by another user — please choose a different name.`,

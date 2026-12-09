@@ -669,7 +669,17 @@ exports.updatePodParent = async (req: any, res: any) => {
     const parentError = await validatePodParent(req.body.parentPod, userId, childId);
     if (parentError) return res.status(parentError.status).json(parentError);
     pod.parentPod = req.body.parentPod === null ? undefined : req.body.parentPod;
-    await pod.save();
+    // F659: a creator's change lands only while they still created the pod. A
+    // handover that moved it since the check above leaves the parent as it was.
+    if (!isGlobalAdminRequest(req)) pod.$where = { ...(pod.$where || {}), createdBy: pod.createdBy };
+    try {
+      await pod.save();
+    } catch (saveError: any) {
+      if (saveError?.name === 'DocumentNotFoundError') {
+        return res.status(409).json({ code: 'pod_changed', msg: 'This pod changed hands while saving. Reload and try again.' });
+      }
+      throw saveError;
+    }
     return res.json(pod);
   } catch (err: any) {
     console.error('Error changing pod parent:', err.message);

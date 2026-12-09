@@ -396,10 +396,14 @@ export const meterAllowsTurn = async (
 export class HostedRuntimeError extends Error {
   status: number;
 
-  constructor(message: string, status: number) {
+  /** The worker's own code for a refusal it answered, when it gave one. */
+  workerCode?: string;
+
+  constructor(message: string, status: number, workerCode?: string) {
     super(message);
     this.name = 'HostedRuntimeError';
     this.status = status;
+    if (workerCode) this.workerCode = workerCode;
   }
 }
 
@@ -440,6 +444,7 @@ const workerRequest = async (
     throw new HostedRuntimeError(
       `Hosted runtime responded ${response.status}: ${data?.error || text || 'no body'}`,
       502,
+      typeof data?.code === 'string' ? data.code : undefined,
     );
   }
   return data;
@@ -454,6 +459,7 @@ export const provisionAgent = async (params: {
   instanceId: string;
   runtimeToken: string;
   pollSeconds?: number;
+  provisionSeq?: number;
 }): Promise<any> => workerRequest(agentPath(params.agentName, params.instanceId, 'provision'), {
   method: 'POST',
   body: {
@@ -461,8 +467,27 @@ export const provisionAgent = async (params: {
     instanceId: params.instanceId || 'default',
     runtimeToken: params.runtimeToken,
     ...(params.pollSeconds ? { pollSeconds: params.pollSeconds } : {}),
+    ...(typeof params.provisionSeq === 'number' ? { provisionSeq: params.provisionSeq } : {}),
   },
 });
+
+/**
+ * F659: the next place in this agent's provision order, taken before the key
+ * is made. The worker refuses a provision older than the one it holds, so a
+ * request that stalled past a handover can't put back the key the handover
+ * ended over the new owner's (workers/agent-runtime, agent-do.ts).
+ */
+export const nextProvisionSeq = async (agentUserId: unknown): Promise<number> => {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const User = require('../models/User');
+  const row = await User.findOneAndUpdate(
+    { _id: agentUserId },
+    { $inc: { hostedProvisionSeq: 1 } },
+    { new: true, projection: { hostedProvisionSeq: 1 } },
+  ).lean() as { hostedProvisionSeq?: number } | null;
+  if (!row?.hostedProvisionSeq) throw new Error('the agent\'s provision order could not be taken');
+  return row.hostedProvisionSeq;
+};
 
 export const deprovisionAgent = async (agentName: string, instanceId: string): Promise<any> => (
   workerRequest(agentPath(agentName, instanceId, 'deprovision'), { method: 'POST' })
@@ -480,6 +505,7 @@ module.exports = {
   isConfigured,
   readRuntimeConfig,
   isHostedInstallation,
+  nextProvisionSeq,
   countHostedAgentsForUser,
   listHostedInstallationsForUser,
   findHeldHostedInstallation,

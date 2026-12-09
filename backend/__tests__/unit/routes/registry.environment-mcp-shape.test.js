@@ -104,6 +104,9 @@ describe('agent config PATCH — write-time mcp entry shape (TASK-071)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     setProfileDefaults(AgentProfile);
+    // F659: the profile check before any write reads which profile pods are
+    // DMs. No DM pods unless a case says so.
+    Pod.find.mockReturnValue({ select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) }) });
     setInstallationsUnchanged(AgentInstallation);
     ownsRuntimeIdentity.mockResolvedValue({ owned: true });
     jest.spyOn(AgentIdentityService, 'renameAgentDisplayName').mockImplementation(async (_name, _instanceId, label) => ({
