@@ -2996,8 +2996,10 @@ describe('codex adapter — the check of the tools a public seat is offered', ()
     expect(calls).toHaveLength(2);
     const [dry, turn] = calls;
     const flags = (args) => args.map((a, i) => (a === '-c' ? args[i + 1] : null)).filter(Boolean);
-    // Only the folders, the MCP servers and the model route are the probe's own.
-    const shared = (args) => flags(args).filter((f) => !/^(mcp_servers\.|permissions\.|shell_environment_policy\.set=|openai_base_url=)/.test(f));
+    // Only the folders, the MCP servers and the model route are the probe's own:
+    // every other permission setting (network among them) is the seat's.
+    const shared = (args) => flags(args).filter((f) => !/^(mcp_servers\.|permissions\.commonly_public\.filesystem=|shell_environment_policy\.set=|openai_base_url=)/.test(f));
+    expect(flags(dry.args).filter((f) => /^permissions\.commonly_public\.(?!filesystem=)/.test(f)).length).toBeGreaterThan(0);
     // The same public profile as the seat's own turn, in the probe's folders.
     expect(flags(dry.args)).toContain('default_permissions="commonly_public"');
     expect(shared(dry.args)).toEqual(shared(turn.args));
@@ -3005,5 +3007,79 @@ describe('codex adapter — the check of the tools a public seat is offered', ()
     expect(dry.opts.env.CODEX_HOME).toBe(join(probeRoot, 'public'));
     expect(flags(dry.args)).toContain(`mcp_servers.commonly.args=${JSON.stringify([stubServer])}`);
     expect(turn.opts.cwd).toBe(join(root, 'workspace'));
+  });
+
+  // F791: a seat signed in with ChatGPT runs on the catalog its Codex cached.
+  describe('the model catalog', () => {
+    const models = [{ slug: 'gpt-5.5', tool_mode: 'code_mode_only' }];
+    const signIn = () => writeFile(join(root, 'operator', 'auth.json'), '{"tokens":{"id_token":"x"}}', 'utf8');
+    const cache = async () => {
+      await mkdir(join(root, 'public'), { recursive: true });
+      await writeFile(join(root, 'public', 'models_cache.json'), JSON.stringify({
+        fetched_at: '2026-12-09T00:00:00Z', client_version: '0.162.1', identity: { account: 'someone' }, models,
+      }), 'utf8');
+    };
+
+    test('a seat on a ChatGPT sign-in is checked with the catalog in its public home, and its mode', async () => {
+      await signIn();
+      await cache();
+      const { impl } = makeSpawnImpl({ outputContents: 'ok' });
+      const check = jest.fn(async () => {});
+      await seat(check, { impl });
+      expect(check).toHaveBeenCalledWith(expect.objectContaining({
+        catalog: models, sandboxMode: 'workspace', effort: null,
+      }));
+    });
+
+    test.each([
+      ['an API-key sign-in', async () => {}],
+      ['no cached catalog', signIn],
+    ])('%s is checked with Codex\'s own catalog', async (_label, setUp) => {
+      await setUp();
+      if (_label === 'an API-key sign-in') await cache();
+      const { impl } = makeSpawnImpl({ outputContents: 'ok' });
+      const check = jest.fn(async () => {});
+      await seat(check, { impl });
+      expect(check.mock.calls[0][0].catalog).toBeNull();
+    });
+
+    test('the dry turn is handed the catalog file, and the seat\'s own turn is not', async () => {
+      const { impl, calls } = makeSpawnImpl({ outputContents: 'ok' });
+      const probeRoot = join(root, 'probe');
+      const catalogFile = join(probeRoot, 'catalog.json');
+      const check = jest.fn(async ({ runTurn }) => {
+        await runTurn({
+          env: { PATH: '/opt/seat/bin', HOME: probeRoot, CODEX_HOME: join(probeRoot, 'operator') },
+          root: probeRoot,
+          timeoutMs: 1000,
+          mcp: [],
+          modelCatalog: catalogFile,
+        });
+      });
+      await seat(check, { impl });
+      const [dry, turn] = calls;
+      const flags = (args) => args.map((a, i) => (a === '-c' ? args[i + 1] : null)).filter(Boolean);
+      expect(flags(dry.args)).toContain(`model_catalog_json=${JSON.stringify(catalogFile)}`);
+      expect(flags(turn.args).filter((f) => f.startsWith('model_catalog_json='))).toEqual([]);
+    });
+
+    test('a seat\'s signal and effort reach the check', async () => {
+      const { impl } = makeSpawnImpl({ outputContents: 'ok' });
+      const check = jest.fn(async () => {});
+      const controller = new AbortController();
+      await codex.spawn('hi', {
+        sessionId: null,
+        cwd: join(root, 'workspace'),
+        environment: { model: 'gpt-5.5', effort: 'high', sandbox: { trust: 'public', mode: 'workspace' } },
+        env: { PATH: '/opt/seat/bin', HOME: root, CODEX_HOME: join(root, 'operator') },
+        agentName: 'tool-check-agent',
+        signal: controller.signal,
+        _publicCodexHome: join(root, 'public'),
+        _workspaceGitServer: () => null,
+        _spawnImpl: impl,
+        _checkOfferedTools: check,
+      });
+      expect(check).toHaveBeenCalledWith(expect.objectContaining({ effort: 'high', signal: controller.signal }));
+    });
   });
 });

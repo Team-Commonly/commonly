@@ -363,6 +363,52 @@ describeWithCodex('a public codex seat, on the real binary', () => {
     if (modelName === 'gpt-6-astra') expect(offered).toEqual(expect.arrayContaining(['exec', 'apply_patch']));
   });
 
+  // F791: a seat signed in with ChatGPT runs on the catalog its Codex fetched,
+  // which can give a model another tool shape. The dry turn reads it through
+  // `model_catalog_json`. This entry is made up: it turns gpt-5.5 to code mode.
+  const CODE_MODE_GPT55 = [{
+    slug: 'gpt-5.5',
+    display_name: 'gpt-5.5',
+    description: 'A test entry.',
+    tool_mode: 'code_mode_only',
+    shell_type: 'unified_exec',
+    apply_patch_tool_type: 'freeform',
+    experimental_supported_tools: ['clock'],
+    multi_agent_version: 'v2',
+    supports_search_tool: true,
+    supported_in_api: true,
+    visibility: 'list',
+    priority: 1,
+    context_window: 128000,
+    input_modalities: ['text'],
+    supported_reasoning_levels: [{ effort: 'low', description: 'low' }],
+    default_reasoning_level: 'low',
+    truncation_policy: { mode: 'tokens', limit: 10000 },
+    support_verbosity: true,
+    base_instructions: 'You are a test model.',
+  }];
+
+  test('the start check reads the tools a seat\'s own model catalog gives, not Codex\'s own', async () => {
+    let own;
+    await runTurn({
+      modelName: 'gpt-5.5',
+      reply: () => null,
+      check: async (opts) => { own = await readOfferedTools(opts); },
+    });
+    expect(own).not.toContain('exec');
+    let offered;
+    await runTurn({
+      modelName: 'gpt-5.5',
+      reply: () => null,
+      check: async (opts) => { offered = await readOfferedTools({ ...opts, catalog: CODE_MODE_GPT55 }); },
+    });
+    expect(offered).toEqual(expect.arrayContaining(['exec', 'clock.sleep', 'collaboration.spawn_agent']));
+    // The seat's own turn keeps the catalog its Codex fetches, here Codex's own.
+    const [turn] = model.requests.slice(-1);
+    expect(turn.body.model).toBe('gpt-5.5');
+    expect(toolNames(turn.body)).not.toContain('exec');
+  });
+
   test('a Codex offering a tool nobody measured is refused before the model is asked, naming it', async () => {
     const measured = MEASURED_PUBLIC_CODEX_TOOLS.filter((name) => name !== 'view_image');
     const error = await runTurn({

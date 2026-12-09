@@ -9,7 +9,7 @@ import {
 } from '@jest/globals';
 import { spawn } from 'child_process';
 import {
-  mkdtemp, readdir, rm, stat,
+  mkdtemp, readFile, readdir, rm, stat, writeFile,
 } from 'fs/promises';
 import http from 'http';
 import { tmpdir } from 'os';
@@ -23,6 +23,7 @@ import {
   offeredToolNames,
   publicCodexToolsError,
   readOfferedTools,
+  readSeatModelCatalog,
   unmeasuredTools,
 } from '../src/lib/adapters/codex-tool-probe.js';
 import { SPAWN_FAILURE_CLASS, classifySpawnFailure } from '../src/lib/spawn-retry.js';
@@ -262,7 +263,7 @@ describe('readOfferedTools', () => {
         runTurn, version: '0.162.1', model: 'gpt-5.5', scratchParent, startModelStub,
       }).catch((e) => e);
       expectRetriedSetupFailure(error, 'EADDRINUSE');
-      expect(error.message).toContain('the dry turn could not be set up: EADDRINUSE');
+      expect(error.message).toContain('its model stub could not start: EADDRINUSE');
       expect(runTurn).not.toHaveBeenCalled();
       expect(await readdir(scratchParent)).toEqual([]);
     });
@@ -281,11 +282,102 @@ describe('readOfferedTools', () => {
         runTurn, version: '0.162.1', model: 'gpt-5.5', scratchParent, startModelStub,
       }).catch((e) => e);
       expectRetriedSetupFailure(error, 'ENOENT');
-      expect(error.message).toContain('the dry turn could not be set up: ENOENT');
+      expect(error.message).toContain('the dry turn\'s files could not be written: ENOENT');
       expect(error.message).not.toContain(scratchParent);
       expect(close).toHaveBeenCalledTimes(1);
       expect(runTurn).not.toHaveBeenCalled();
     });
+
+    // A close that fails can't replace what the turn showed, nor leave the folder.
+    test.each([
+      ['a check that passed', async () => {}, null],
+      ['a turn that failed', async () => { throw new Error('codex exited 1'); }, /Codex sent no request|codex exited 1/],
+    ])('a stub close that fails keeps the outcome of %s, and the folder is removed', async (_label, turn, refusal) => {
+      const requests = [];
+      const startModelStub = jest.fn(async () => ({
+        requests,
+        url: 'http://127.0.0.1:9',
+        close: jest.fn(async () => { throw new Error('close failed'); }),
+      }));
+      const runTurn = jest.fn(async () => {
+        if (!refusal) requests.push({ tools: [fn('exec_command')] });
+        await turn();
+      });
+      const outcome = readOfferedTools({
+        runTurn, version: '0.162.1', model: 'gpt-5.5', scratchParent, startModelStub,
+      });
+      if (refusal) {
+        const error = await outcome.catch((e) => e);
+        expect(error.code).toBe(PUBLIC_CODEX_TOOLS_CODE);
+        expect(error.message).toMatch(refusal);
+      } else {
+        await expect(outcome).resolves.toEqual(['exec_command']);
+      }
+      expect(await readdir(scratchParent)).toEqual([]);
+    });
+  });
+
+  // F791: the seat's own model catalog reaches the dry turn as a file.
+  test('a catalog is written for the dry turn, its models only, and its path handed over', async () => {
+    let seen;
+    let written;
+    const catalog = [{ slug: 'gpt-5.5', tool_mode: 'code_mode_only' }];
+    const runTurn = jest.fn(async (turn) => {
+      seen = turn;
+      written = JSON.parse(await readFile(turn.modelCatalog, 'utf8'));
+      await post(turn.env, { tools: [fn('exec_command')] });
+    });
+    await readOfferedTools({
+      runTurn, version: '0.162.1', model: 'gpt-5.5', catalog,
+    });
+    expect(seen.modelCatalog).toBe(join(seen.root, 'catalog.json'));
+    expect(written).toEqual({ models: catalog });
+    await expect(stat(seen.root)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  test('with no catalog the dry turn is handed none', async () => {
+    let seen;
+    let files;
+    const runTurn = jest.fn(async (turn) => {
+      seen = turn;
+      files = await readdir(turn.root);
+      await post(turn.env, { tools: [fn('exec_command')] });
+    });
+    await readOfferedTools({ runTurn, version: '0.162.1', model: 'gpt-5.5' });
+    expect(seen.modelCatalog).toBeNull();
+    expect(files).toEqual(expect.arrayContaining(['mcp.mjs', 'workspace']));
+    expect(files).not.toContain('catalog.json');
+  });
+});
+
+describe('readSeatModelCatalog', () => {
+  let home;
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'seat-catalog-'));
+  });
+  afterEach(async () => {
+    await rm(home, { recursive: true, force: true });
+  });
+
+  test('reads the models list Codex cached, and nothing else from the file', async () => {
+    const models = [{ slug: 'gpt-6.1-sol', experimental_supported_tools: ['clock'] }];
+    await writeFile(join(home, 'models_cache.json'), JSON.stringify({
+      fetched_at: '2026-12-09T00:00:00Z', etag: '"e"', client_version: '0.162.1', identity: { account: 'someone' }, models,
+    }));
+    await expect(readSeatModelCatalog(home)).resolves.toEqual(models);
+  });
+
+  test.each([
+    ['no file', null],
+    ['a file that is not JSON', '{'],
+    ['a file with no models list', JSON.stringify({ models: 'none' })],
+  ])('%s is no catalog', async (_label, text) => {
+    if (text !== null) await writeFile(join(home, 'models_cache.json'), text);
+    await expect(readSeatModelCatalog(home)).resolves.toBeNull();
+  });
+
+  test('no home is no catalog', async () => {
+    await expect(readSeatModelCatalog(null)).resolves.toBeNull();
   });
 });
 
@@ -339,6 +431,73 @@ describe('checkOfferedTools', () => {
     expect(otherModel).toHaveBeenCalledWith(expect.objectContaining({ version: '0.162.1', model: 'gpt-6-astra' }));
     expect(otherVersion).toHaveBeenCalledWith(expect.objectContaining({ version: '0.163.0', model: 'gpt-5.5' }));
     expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  // F791: the seat's catalog, sandbox mode and effort are part of what was read.
+  test('a seat\'s catalog is handed to the read, and a changed one is read again', async () => {
+    const read = jest.fn(async () => ['exec_command']);
+    const catalog = [{ slug: 'gpt-5.5', tool_mode: 'code_mode_only' }];
+    const check = (extra) => checkOfferedTools({
+      version: '0.162.1', model: 'gpt-5.5', runTurn, read, ...extra,
+    });
+    await check({ catalog });
+    await check({ catalog: [{ ...catalog[0] }] });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ catalog }));
+    await check({ catalog: [{ slug: 'gpt-5.5', tool_mode: 'code_mode' }] });
+    await check({});
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(read.mock.calls[2][0].catalog).toBeNull();
+  });
+
+  test.each([
+    ['sandbox mode', { sandboxMode: 'workspace' }, { sandboxMode: 'bwrap' }],
+    ['effort', { effort: 'low' }, { effort: 'high' }],
+  ])('another %s is read again', async (_label, first, second) => {
+    const read = jest.fn(async () => ['exec_command']);
+    await checkOfferedTools({ version: '0.162.1', model: 'gpt-5.5', runTurn, read, ...first });
+    await checkOfferedTools({ version: '0.162.1', model: 'gpt-5.5', runTurn, read, ...first });
+    await checkOfferedTools({ version: '0.162.1', model: 'gpt-5.5', runTurn, read, ...second });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  test('a tool the catalog brings is refused, and the refusal says so', async () => {
+    const read = async () => ['exec', 'send_user_message_async'];
+    const error = await checkOfferedTools({
+      version: '0.162.1', model: 'gpt-6.1-sol', runTurn, read, catalog: [{ slug: 'gpt-6.1-sol' }],
+    }).catch((e) => e);
+    expect(error.code).toBe(PUBLIC_CODEX_TOOLS_CODE);
+    expect(error.unmeasuredTools).toEqual(['send_user_message_async']);
+    expect(error.message).toContain('Codex 0.162.1 offers gpt-6.1-sol by the model catalog its ChatGPT sign-in fetched '
+      + 'a tool this seat has not been checked with: send_user_message_async.');
+    expect(error.message).toContain('Give the agent a model whose tools were measured, or run it on an API key');
+  });
+
+  test('a seat that stops ends its own wait, and the read goes on for another seat', async () => {
+    let release;
+    const read = jest.fn(() => new Promise((resolve) => { release = () => resolve(['exec_command']); }));
+    const stopping = new AbortController();
+    const stopped = checkOfferedTools({
+      version: '0.162.1', model: 'gpt-5.5', runTurn, read, signal: stopping.signal,
+    });
+    const staying = checkOfferedTools({ version: '0.162.1', model: 'gpt-5.5', runTurn, read });
+    const reason = new Error('seat stopped');
+    stopping.abort(reason);
+    await expect(stopped).rejects.toBe(reason);
+    release();
+    await expect(staying).resolves.toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  test('a seat already stopped is not checked', async () => {
+    const read = jest.fn(async () => ['exec_command']);
+    const stopping = new AbortController();
+    const reason = new Error('seat stopped');
+    stopping.abort(reason);
+    await expect(checkOfferedTools({
+      version: '0.162.1', model: 'gpt-5.5', runTurn, read, signal: stopping.signal,
+    })).rejects.toBe(reason);
+    expect(read).not.toHaveBeenCalled();
   });
 
   test('a refusal is remembered too, so a later turn is refused without a dry turn', async () => {

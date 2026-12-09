@@ -136,6 +136,19 @@ describe('codex adapter — a public seat on a provider gateway', () => {
     expect(JSON.stringify(probed[0])).not.toContain(REAL_KEY);
   });
 
+  // F791: the proxy route is an API key, which ignores a fetched catalog.
+  test('a seat on the proxy route is checked with Codex\'s own catalog, whatever its home cached', async () => {
+    const { impl } = makeSpawnImpl();
+    const check = jest.fn(async () => {});
+    const ctx = await publicSeat({ CODEX_API_KEY: REAL_KEY }, {
+      _checkOfferedTools: check, _startProviderProxy: fakeProxy([]), _spawnImpl: impl,
+    });
+    await writeFile(join(ctx._publicCodexHome, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'claude-haiku-5-5' }] }), 'utf8');
+    await codex.spawn('hello', ctx);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check.mock.calls[0][0].catalog).toBeNull();
+  });
+
   test('CODEX_API_KEY and OPENAI_BASE_URL start the Responses proxy, and codex gets only its address and token', async () => {
     const started = [];
     const closed = [];

@@ -109,7 +109,7 @@ import {
 } from '../upstream-refusal.js';
 import { publicSeatWithheldTools } from '../public-withheld-tools.js';
 import { startProviderProxy } from '../provider-proxy.js';
-import { checkOfferedTools } from './codex-tool-probe.js';
+import { checkOfferedTools, readSeatModelCatalog } from './codex-tool-probe.js';
 import { resolveLaunch, resolveMcpCommand, resolveWindowsCommandWithReason } from '../windows-command.js';
 import { codexContextTokens, codexHomeFor, codexRolloutPath } from '../session-recycle.js';
 
@@ -638,12 +638,18 @@ const preparePrivateCodexHome = async (ctx, childEnv) => {
 // `login: false` is the proxy route: codex authenticates with the
 // per-turn token, so the public home gets no link to the person's Codex login,
 // and a link an earlier turn left is removed.
+// Where a seat's public Codex home is, made or not.
+const publicCodexHomePath = (ctx) => {
+  const identityHash = createHash('sha256').update(codexHomeIdentity(ctx)).digest('hex').slice(0, 20);
+  return ctx._publicCodexHome || join(publicCodexHomesRoot(ctx), identityHash);
+};
+
 const preparePublicCodexHome = async (ctx, childEnv, { login = true } = {}) => {
   const operatorHome = operatorCodexHome(ctx);
   const identity = codexHomeIdentity(ctx);
   const identityHash = createHash('sha256').update(identity).digest('hex').slice(0, 20);
   const homesRoot = publicCodexHomesRoot(ctx);
-  const publicHome = ctx._publicCodexHome || join(homesRoot, identityHash);
+  const publicHome = publicCodexHomePath(ctx);
   if (pathResolve(publicHome) === pathResolve(operatorHome)) {
     throw new Error('public codex home must be isolated from the operator CODEX_HOME');
   }
@@ -1608,6 +1614,9 @@ const buildArgs = ({
   // Only the microVM turn passes false: its host writes the Codex home's
   // config.toml fresh each turn (microvmGuestCodexConfig).
   ignoreUserConfig = true,
+  // Only the start check's dry turn passes one: the seat's own model catalog
+  // (F791, codex-tool-probe.js). A real turn keeps the catalog its Codex fetches.
+  modelCatalogJson = null,
 }) => {
   const publicSandbox = publicSandboxMode !== null;
   // F387: a private seat keeps the flag below only in a cloud-codex pod, or
@@ -1679,6 +1688,7 @@ const buildArgs = ({
     ...(model ? ['--model', String(model)] : []),
     ...(effort ? ['-c', 'model_reasoning_effort=' + toml(effort)] : []),
     ...(loginFileStore ? ['-c', 'cli_auth_credentials_store="file"'] : []),
+    ...(publicSandbox && modelCatalogJson ? ['-c', `model_catalog_json=${toml(modelCatalogJson)}`] : []),
     ...mcpFlags,
     '-o',
     outputFile,
@@ -2706,12 +2716,23 @@ const codexAdapter = {
       // refuses the turn (codex-tool-probe.js). The dry turn is a public spawn
       // too, so it skips this check.
       if (publicSandboxMode !== null && !ctx._toolProbe) {
+        // F791: a seat on a ChatGPT sign-in runs on the model catalog its Codex
+        // cached in its public home, which can offer a model tools Codex's own
+        // catalog doesn't. The dry turn is given that catalog. A seat on an API
+        // key (the proxy route, or an API-key auth.json) runs on Codex's own,
+        // since that route ignores a fetched catalog.
+        const onSignIn = !route && await codexAuthKind(operatorCodexHome(ctx), routeEnv) !== 'apikey';
+        const catalog = onSignIn ? await readSeatModelCatalog(publicCodexHomePath(ctx)) : null;
         await (ctx._checkOfferedTools || checkOfferedTools)({
           version: codexVersion,
           model: seatModel,
           path: envValue(childEnv, 'PATH'),
+          catalog,
+          sandboxMode: publicSandboxMode,
+          effort: ctx.environment?.effort || null,
+          signal: ctx.signal,
           runTurn: ({
-            env, root, timeoutMs, mcp,
+            env, root, timeoutMs, mcp, modelCatalog,
           }) => codexAdapter.spawn('Reply with the word done.', {
             cwd: join(root, 'workspace'),
             agentName: 'codex-tool-probe',
@@ -2724,6 +2745,7 @@ const codexAdapter = {
             },
             env,
             _toolProbe: true,
+            _modelCatalogJson: modelCatalog || null,
             _codexVersion: codexVersion,
             _publicCodexHome: join(root, 'public'),
             _workspaceGitServer: () => null,
@@ -2807,6 +2829,7 @@ const codexAdapter = {
         // rotated. config.toml is linked in, so the seat would inherit those
         // modes; this keeps it on the file store.
         loginFileStore: Boolean(privateCodexHome),
+        modelCatalogJson: ctx._toolProbe ? ctx._modelCatalogJson || null : null,
       });
       // childEnv is derived from the process environment, so the bootstrap export has to be
       // taken back out: the declaration above moved our server onto the file,
