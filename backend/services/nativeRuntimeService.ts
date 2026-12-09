@@ -265,8 +265,10 @@ export const HISTORY_WITHHELD_LINE = `- ${HISTORY_WITHHELD_TEXT}`;
 export const POD_MEMORY_SET_ASIDE_TEXT = "This pod's MEMORY.md was left out of this turn: a content filter stopped "
   + 'it. If the message below needs it, say you could not read it.';
 export const POD_MEMORY_WITHHELD_REASON = 'a content filter stopped it';
-// The F557 key's message-id slot; no message id has this form.
+// The F557 key's message-id slots; no message id has these forms. The frame
+// and a full read are keyed apart: a line past the cut stops the read only.
 const POD_MEMORY_STOP_ID = 'pod:MEMORY.md';
+const POD_MEMORY_READ_STOP_ID = 'pod:MEMORY.md:read';
 export const HISTORY_LEFT_OUT_NOTICE = "This pod's recent messages were left out of this turn: a content filter "
   + 'stopped them. If the message below needs earlier context, say you could not see it.';
 // F557: a pod message the guard stopped on its own is remembered for an hour, so
@@ -1090,6 +1092,13 @@ interface DispatchContext {
    */
   podMemoryWithheld?: boolean;
   /**
+   * F786: which texts this run's guardrails stop on their own
+   * (textsTheGuardStops), null when the check can't be made. Set by runAgent.
+   */
+  guardStops?: (texts: string[]) => Promise<boolean[] | null>;
+  /** F786: records on the run that the pod's MEMORY.md was left out. */
+  markPodMemoryWithheld?: () => void;
+  /**
    * The agent's own bot User id, the author id its pod posts carry. Null until
    * resolved, and null when it cannot be: then no pod message gives an address.
    */
@@ -1455,11 +1464,31 @@ export async function dispatchTool(
         if (args.podMemory !== true) return { content: { messages } };
         // F786: the pod's MEMORY.md, for when the copy in the turn was cut. Any
         // member may write it, so a link in it gives no address, as in the frame.
-        if (ctx.podMemoryWithheld) {
-          return { content: { messages, podMemory: { withheld: true, reason: POD_MEMORY_WITHHELD_REASON } } };
-        }
+        const withheldRead = { content: { messages, podMemory: { withheld: true, reason: POD_MEMORY_WITHHELD_REASON } } };
+        if (ctx.podMemoryWithheld) return withheldRead;
         const { readPodMemory, podMemoryForRead } = require('./podMemoryFrame');
-        return { content: { messages, podMemory: podMemoryForRead(await readPodMemory(ctx.podId)) } };
+        const read = podMemoryForRead(await readPodMemory(ctx.podId));
+        // The first-call check saw only the frame's first 4000 characters, and
+        // no set-aside reaches a read's result at a later call, so a stopped line
+        // past the cut would end the turn. What the read returns is checked here
+        // first: a read the guard stops (or can't check) is withheld, and one it
+        // stopped is remembered for an hour by its own key, so the frame, which
+        // passed, still shows in later turns. Outside a turn nothing checks it.
+        if (read && ctx.guardStops) {
+          const key = stoppedHistoryKey(String(ctx.podId), POD_MEMORY_READ_STOP_ID, read.text);
+          let stopped = stoppedHistoryKnown(key);
+          if (!stopped) {
+            const stops = await ctx.guardStops([read.text]);
+            if (stops?.[0]) rememberStoppedHistory(key);
+            stopped = !stops || stops[0];
+          }
+          if (stopped) {
+            ctx.podMemoryWithheld = true;
+            ctx.markPodMemoryWithheld?.();
+            return withheldRead;
+          }
+        }
+        return { content: { messages, podMemory: read } };
       }
 
       case 'commonly_read_memory': {
@@ -3398,6 +3427,9 @@ export async function runAgent(
   // runGuardrails is what both the chat request and the web-result check send.
   let limitedUseOffered = false;
   let runGuardrails = NATIVE_RUNTIME_GUARDRAILS;
+  // F786: a full read of the pod's MEMORY.md is checked with what this run sends.
+  dispatchCtx.guardStops = (texts) => textsTheGuardStops(litellm, texts, runGuardrails);
+  dispatchCtx.markPodMemoryWithheld = () => { run.podMemorySetAside = true; };
 
   // F555: the guard scans the whole request on every call, history included,
   // so one pod message it stops would fail every later turn in the pod (a

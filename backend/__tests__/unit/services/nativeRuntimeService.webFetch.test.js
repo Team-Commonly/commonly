@@ -527,19 +527,23 @@ describe('native turn with commonly_fetch_url', () => {
 
   test('a link only in the pod\'s MEMORY.md is not one it may open, framed or read in full (F786)', async () => {
     mockPodMemoryRows.mockResolvedValue([{ content: 'Status page: https://memory-only.example/status', updatedAt: new Date() }]);
-    axios.post
-      .mockResolvedValueOnce(toolCalls(
+    const replies = [
+      toolCalls(
         call('c1', 'commonly_read_context', { podMemory: true }),
         call('c2', 'commonly_fetch_url', { url: 'https://memory-only.example/status' }),
-      ))
-      .mockResolvedValueOnce(finalReply);
+      ),
+      finalReply,
+    ];
+    axios.post.mockImplementation(async (url) => (url.endsWith('/guardrails/apply_guardrail')
+      ? { status: 200, data: {} } : replies.shift()));
 
     await runAgent(install(), mention('@analyst is the status page up?'));
 
     // The frame is in the turn, and the read returned the file.
-    const firstUser = axios.post.mock.calls[0][1].messages.find((m) => m.role === 'user').content;
+    const chats = axios.post.mock.calls.filter(([url]) => !url.endsWith('/guardrails/apply_guardrail'));
+    const firstUser = chats[0][1].messages.find((m) => m.role === 'user').content;
     expect(firstUser).toContain('| Status page: https://memory-only.example/status');
-    const [read, fetchReply] = toolMessages(1);
+    const [read, fetchReply] = chats[1][1].messages.filter((m) => m.role === 'tool');
     expect(JSON.parse(read.content).podMemory.text).toBe('Status page: https://memory-only.example/status');
     expect(mockGetPage).not.toHaveBeenCalled();
     expect(fetchReply.content).toMatch(/does not appear in this conversation/);

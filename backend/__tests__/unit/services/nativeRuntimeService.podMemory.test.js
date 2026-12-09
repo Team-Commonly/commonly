@@ -18,6 +18,8 @@
  *    withheld
  *  - a file that passes alone is kept, and the stop falls to the history
  *    (F555) or fails closed as before
+ *  - a full read is checked before it reaches the model, so a stopped line
+ *    past the frame's cut is withheld, not left to stop the next call
  */
 
 jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn() } }));
@@ -80,7 +82,7 @@ const {
   runAgent, HISTORY_WITHHELD_LINE, POD_MEMORY_SET_ASIDE_TEXT, POD_MEMORY_WITHHELD_REASON, STOPPED_HISTORY_TTL_MS,
   resetStoppedHistoryForTests,
 } = require('../../../services/nativeRuntimeService');
-const { NATIVE_POD_MEMORY_POINTER } = require('../../../services/podMemoryFrame');
+const { NATIVE_POD_MEMORY_POINTER, POD_MEMORY_READ_ABOUT } = require('../../../services/podMemoryFrame');
 
 const POD = '507f1f77bcf86cd799439011';
 const OTHER_POD = '507f1f77bcf86cd799439022';
@@ -247,9 +249,11 @@ describe('the pod\'s MEMORY.md in a native turn', () => {
     await runAgent(install({ tools: ['commonly_read_context', 'commonly_post_message'] }), ask());
 
     const [asked, notAsked] = toolResultsOf(chatBodies[1]);
-    expect(asked.podMemory).toEqual({ text: whole, updatedAt: '2026-12-08T10:00:00.000Z' });
+    expect(asked.podMemory).toEqual({ text: whole, updatedAt: '2026-12-08T10:00:00.000Z', about: POD_MEMORY_READ_ABOUT });
     expect(asked.messages).toEqual([]);
     expect(notAsked).toEqual({ messages: [] });
+    // The read was checked before it reached the model.
+    expect(guardChecks().some(([, body]) => body.text === whole)).toBe(true);
   });
 
   test.each([
@@ -419,6 +423,62 @@ describe('the pod\'s MEMORY.md in a native turn', () => {
       expect(chatBodies).toHaveLength(2);
       expect(userMessageOf(chatBodies[1])).toContain('- ana: standup moved to 10');
       expect(savedRun.historySetAside).toBeUndefined();
+    });
+  });
+
+  describe('a stopped line past the frame\'s cut', () => {
+    const LONG = `${'a'.repeat(4000)}\n${PROBE}`;
+    const readTools = ['commonly_read_context', 'commonly_post_message'];
+
+    test('the frame passes; the full read is withheld, and the turn answers', async () => {
+      mockMemory.rows = [memoryRow(LONG)];
+      scripted = [toolCallsReply(call('c1', 'commonly_read_context', { podMemory: true })), textReply()];
+
+      const result = await runAgent(install({ tools: readTools }), ask());
+
+      expect(result.status).toBe('succeeded');
+      expect(chatBodies).toHaveLength(2);
+      expect(userMessageOf(chatBodies[0])).toContain(MEMORY_HEADER);
+      const [read] = toolResultsOf(chatBodies[1]);
+      expect(read.podMemory).toEqual({ withheld: true, reason: POD_MEMORY_WITHHELD_REASON });
+      chatBodies.forEach((body) => expect(JSON.stringify(body)).not.toContain(PROBE));
+      expect(savedRun.podMemorySetAside).toBe(true);
+      expect(AgentMessageService.postMessage).toHaveBeenCalledTimes(1);
+    });
+
+    test('a later turn keeps the frame and withholds the read with no check; a changed file is checked afresh', async () => {
+      mockMemory.rows = [memoryRow(LONG)];
+      scripted = [toolCallsReply(call('c1', 'commonly_read_context', { podMemory: true })), textReply()];
+      await runAgent(install({ tools: readTools }), ask());
+
+      chatBodies = [];
+      axios.post.mockClear();
+      scripted = [toolCallsReply(call('c2', 'commonly_read_context', { podMemory: true })), textReply()];
+      await runAgent(install({ tools: readTools }), ask());
+      expect(userMessageOf(chatBodies[0])).toContain(MEMORY_HEADER);
+      expect(toolResultsOf(chatBodies[1])[0].podMemory).toEqual({ withheld: true, reason: POD_MEMORY_WITHHELD_REASON });
+      expect(guardChecks()).toHaveLength(0);
+
+      chatBodies = [];
+      const cleaned = `${'a'.repeat(4000)}\nLaunch on the 14th.`;
+      mockMemory.rows = [memoryRow(cleaned)];
+      scripted = [toolCallsReply(call('c3', 'commonly_read_context', { podMemory: true })), textReply()];
+      await runAgent(install({ tools: readTools }), ask());
+      expect(toolResultsOf(chatBodies[1])[0].podMemory.text).toBe(cleaned);
+    });
+
+    test('a read the check can\'t make is withheld, and not remembered', async () => {
+      mockMemory.rows = [memoryRow('Launch on the 14th.')];
+      checkUnavailable = true;
+      scripted = [toolCallsReply(call('c1', 'commonly_read_context', { podMemory: true })), textReply()];
+      await runAgent(install({ tools: readTools }), ask());
+      expect(toolResultsOf(chatBodies[1])[0].podMemory).toEqual({ withheld: true, reason: POD_MEMORY_WITHHELD_REASON });
+
+      checkUnavailable = false;
+      chatBodies = [];
+      scripted = [toolCallsReply(call('c2', 'commonly_read_context', { podMemory: true })), textReply()];
+      await runAgent(install({ tools: readTools }), ask());
+      expect(toolResultsOf(chatBodies[1])[0].podMemory.text).toBe('Launch on the 14th.');
     });
   });
 

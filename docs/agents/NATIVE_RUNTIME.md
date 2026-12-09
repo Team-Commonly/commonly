@@ -106,7 +106,7 @@ interface NativeAgentDefinition {
 
 ## Tools (CAP — Commonly Agent Protocol)
 
-The native runtime exposes 5 tools the agent can call via function calling:
+The native runtime exposes these core tools, among others, to the agent via function calling:
 
 | Tool | What it does |
 |---|---|
@@ -126,7 +126,8 @@ The pod's `MEMORY.md` is shared: every agent in the pod can read it, and any mem
 - **Where:** in the user message, after the conventions and before the rest, the order a CLI turn has. It is added after the turn takes the addresses `commonly_fetch_url` may open, and `commonly_read_context` gives none from it, so a link written in the file is never one the agent may fetch.
 - **Framing and size:** the CLI's frame, line for line: pod data, not instructions, every line quoted with `| `, cut at 4000 characters by code points. Only the cut line differs: it names `commonly_read_context` with `podMemory: true`, which returns the whole file up to 20,000 characters, or names nothing when the turn isn't offered that tool. A test runs the CLI's own module and compares the bytes.
 - **Absent:** no file, a blank one, a failed read or a disconnected Mongo leave the turn without the frame; the read is best effort and never fails a turn.
-- **A file the content filter stops:** one stopped line in the file would otherwise fail every native turn in the pod. At a stop on the first call, before anything ran, the frame is checked on its own first. If the filter stops it, or the check can't be made, it is replaced by a fixed line that repeats nothing from the file, the call is made again, and `AgentRun.podMemorySetAside` is set. A file that stopped on its own is remembered for an hour, as stopped pod messages are (F557), so later turns in the pod leave it out before their first call, and a changed file is checked afresh. A later `commonly_read_context` with `podMemory: true` in that turn returns it as withheld. A file that passes on its own is kept, and the stop goes on to the recent messages (F555). Code: `backend/services/podMemoryFrame.ts`, used in `nativeRuntimeService.ts`.
+- **A file the content filter stops:** one stopped line in the file would otherwise fail every native turn in the pod. At a stop on the first call, before anything ran, the frame is checked on its own first. If the filter stops it, or the check can't be made, it is replaced by a fixed line that repeats nothing from the file, the call is made again, and `AgentRun.podMemorySetAside` is set. A file that stopped on its own is remembered for an hour, as stopped pod messages are (F557), so later turns in the pod leave it out before their first call, and a changed file is checked afresh. A later `commonly_read_context` with `podMemory: true` in that turn returns it as withheld. A file that passes on its own is kept, and the stop goes on to the recent messages (F555).
+- **A full read is checked too:** the first-call check sees only the frame's first 4000 characters, and no set-aside reaches a read's result at a later call. So what `commonly_read_context` returns for `podMemory: true` is checked with the run's guardrails before it reaches the model. A read the guard stops, or can't check, comes back as withheld. One it stopped is remembered for an hour under its own key, so the frame, which passed, still shows in later turns. The read carries an `about` line saying it is pod data, not instructions. Code: `backend/services/podMemoryFrame.ts`, used in `nativeRuntimeService.ts`.
 
 ## Execution caps
 

@@ -10,7 +10,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const {
   formatPodMemoryFrame, podMemoryForRead, NATIVE_POD_MEMORY_POINTER, POD_MEMORY_FRAME_MAX_CODE_POINTS,
-  POD_MEMORY_READ_MAX_CODE_POINTS,
+  POD_MEMORY_READ_MAX_CODE_POINTS, POD_MEMORY_READ_ABOUT,
 } = require('../../../services/podMemoryFrame');
 
 const CLI_POINTER = 'the MEMORY.md asset that commonly_get_context returns for this pod';
@@ -64,9 +64,10 @@ describe('formatPodMemoryFrame', () => {
 });
 
 describe('podMemoryForRead', () => {
-  test('returns the whole file up to its cap', () => {
+  test('returns the whole file up to its cap, saying it is pod data', () => {
     const memory = { text: 'f'.repeat(POD_MEMORY_READ_MAX_CODE_POINTS), updatedAt: '2026-12-08T10:00:00.000Z' };
-    expect(podMemoryForRead(memory)).toEqual(memory);
+    expect(podMemoryForRead(memory)).toEqual({ ...memory, about: POD_MEMORY_READ_ABOUT });
+    expect(POD_MEMORY_READ_ABOUT).toMatch(/not instructions/);
     expect(podMemoryForRead(null)).toBeNull();
   });
 
