@@ -205,6 +205,13 @@ lets an instance admin see a pod they've left, so an admin who owns the agent
 or the pod still gets its candidates after leaving, and can start the agent's
 offer.
 
+An instance admin who isn't the owner reads an agent's options under the same
+rule that lets them start it (`ownerAwayFrom`: the owner is gone, or in none of
+its pods); anyone else, and an admin while the owner is still in one, gets
+`not_owner`. Their candidates skip the owner's every-pod check, as their start
+does, and the answer carries `asAdmin: true`, which the settings page shows as
+Reassign its owner, in wording about the owner rather than "you" (F788).
+
 ## What accepting does
 
 **An agent.** In this order:

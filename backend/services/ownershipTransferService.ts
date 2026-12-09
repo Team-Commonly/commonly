@@ -404,6 +404,16 @@ const podsWithout = async (podRows: AgentRow[], userId: unknown): Promise<string
   return pods.filter((pod: unknown) => !isListedPodMember(pod, userId)).map((pod: { _id: unknown }) => String(pod._id));
 };
 
+/**
+ * The owner is away: gone, or in none of the agent's pods. Counted by pod, not
+ * row: a default identity stored both ways has two rows in one pod. Only then
+ * may an instance admin read an agent's options or start its handover.
+ */
+const ownerAwayFrom = async (podRows: AgentRow[], ownerId: unknown): Promise<boolean> => {
+  const podCount = new Set(podRows.map((row) => String(row.podId))).size;
+  return await personGone(ownerId) || (await podsWithout(podRows, ownerId)).length === podCount;
+};
+
 type PodSnapshot = { _id: unknown; type?: string; members?: unknown[] };
 
 /**
@@ -643,10 +653,9 @@ export const startAgentTransfer = async (input: {
   if (!ownerId) return fail(409, 'no_owner', 'This agent has no owner on record');
   let starter: OwnershipTransferStarter = 'owner';
   if (!sameId(input.actorId, ownerId)) {
-    // By pod, not row: a default identity stored both ways has two rows in one pod.
-    const podCount = new Set(podRows.map((row) => String(row.podId))).size;
-    const ownerAway = await personGone(ownerId) || (await podsWithout(podRows, ownerId)).length === podCount;
-    if (!(await isAdmin(input.actorId)) || !ownerAway) return fail(403, 'not_owner', 'Only the agent\'s owner can hand it over');
+    if (!(await isAdmin(input.actorId)) || !(await ownerAwayFrom(podRows, ownerId))) {
+      return fail(403, 'not_owner', 'Only the agent\'s owner can hand it over');
+    }
     starter = 'admin';
   }
   if (otherInstallers(bot, podRows, ownerId).length) {
@@ -1593,7 +1602,9 @@ export const listTransfers = async (userId: string) => {
 /**
  * Who the owner can hand this to: people in every pod it's installed in (for an
  * agent), or the pod's other members (for a pod). Also says why it can't move,
- * and the handover already waiting, if any.
+ * and the handover already waiting, if any. An instance admin reads an agent's
+ * options under the rule that lets them start it (the owner is away), marked
+ * `asAdmin`.
  */
 export const transferOptions = async (input: {
   actorId: string; kind: 'agent' | 'pod'; agentName?: string; instanceId?: string; podId?: string;
@@ -1602,15 +1613,20 @@ export const transferOptions = async (input: {
   let ownerId: string | null = null;
   let blocked: string | null = null;
   let targetKey: string;
+  let asAdmin = false;
   if (input.kind === 'agent') {
     const ctx = await agentContext(String(input.agentName || ''), String(input.instanceId || 'default'));
     ownerId = ctx.ownerId;
-    if (!sameId(input.actorId, ownerId)) return fail(403, 'not_owner', 'Only the agent\'s owner can hand it over');
+    if (!sameId(input.actorId, ownerId)) {
+      asAdmin = Boolean(ownerId) && await isAdmin(input.actorId) && await ownerAwayFrom(ctx.podRows, ownerId);
+      if (!asAdmin) return fail(403, 'not_owner', 'Only the agent\'s owner can hand it over');
+    }
     targetKey = agentTargetKey(ctx.name, ctx.instance);
     if (otherInstallers(ctx.bot, ctx.podRows, String(ownerId)).length) blocked = 'another_installer';
     else if (!ctx.podRows.length) blocked = 'agent_in_no_pod';
     const pods = await agentPods(ctx.podRows);
-    if (!(await ownerSeesEveryPod(input.actorId, pods))) {
+    // An admin's list skips this, as an admin's start does.
+    if (!asAdmin && !(await ownerSeesEveryPod(input.actorId, pods))) {
       // No candidates at all: who could receive it depends on a pod the owner
       // can't see. Another installer stays the reason shown: it's the one the
       // owner can act on first.
@@ -1647,6 +1663,7 @@ export const transferOptions = async (input: {
     })),
     ...(blocked ? { blocked } : {}),
     pending: waiting ? (await viewsOf([waiting], input.actorId))[0] : null,
+    ...(asAdmin ? { asAdmin: true } : {}),
   };
 };
 

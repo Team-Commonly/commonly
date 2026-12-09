@@ -2186,6 +2186,95 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect((await post(ana, `/${id}/cancel`)).status).toBe(200);
     });
 
+    describe('an admin reads the options under the rule that lets them start one (F788)', () => {
+      const optionsAs = (user) => request(app).get('/api/ownership-transfers/options')
+        .query({ kind: 'agent', agentName: 'claude' }).set(as(user));
+      const ids = (res) => res.body.candidates.map((c) => c.id).sort();
+
+      test('someone who is neither the owner nor an admin is refused', async () => {
+        const { ana, ben, podA, podB } = await scene();
+        await Pod.updateMany({ _id: { $in: [podA._id, podB._id] } }, { $pull: { members: ana._id } });
+        const res = await optionsAs(ben);
+        expect(res.status).toBe(403);
+        expect(res.body.error).toBe('not_owner');
+        expect(res.body.candidates).toBeUndefined();
+      });
+
+      test('an admin is refused while the owner is still in one of its pods', async () => {
+        const { ana, podA } = await scene();
+        const admin = await person('admin', { role: 'admin' });
+        await Pod.updateOne({ _id: podA._id }, { $pull: { members: ana._id } });
+        const res = await optionsAs(admin);
+        expect(res.status).toBe(403);
+        expect(res.body.error).toBe('not_owner');
+        expect(res.body.candidates).toBeUndefined();
+      });
+
+      test('an admin gets the people in every pod, marked asAdmin, once the owner left every pod', async () => {
+        const { ana, ben, cy, podA, podB } = await scene();
+        const admin = await person('admin', { role: 'admin' });
+        await Pod.updateMany({ _id: { $in: [podA._id, podB._id] } }, { $pull: { members: ana._id } });
+        const res = await optionsAs(admin);
+        expect(res.status).toBe(200);
+        expect(res.body.asAdmin).toBe(true);
+        expect(res.body.blocked).toBeUndefined();
+        expect(ids(res)).toEqual([String(ben._id), String(cy._id)].sort());
+        expect(res.body.pending).toBeNull();
+      });
+
+      test('an admin gets them once the owner is gone, still in every pod', async () => {
+        const { ana, ben, cy } = await scene();
+        const admin = await person('admin', { role: 'admin' });
+        await deleting(ana);
+        const res = await optionsAs(admin);
+        expect(res.status).toBe(200);
+        expect(res.body.asAdmin).toBe(true);
+        expect(ids(res)).toEqual([String(ben._id), String(cy._id)].sort());
+      });
+
+      test('the owner\'s options carry no asAdmin, an admin owner\'s included', async () => {
+        const { ana, ben, cy } = await scene();
+        const own = await optionsAs(ana);
+        expect(own.status).toBe(200);
+        expect(own.body).not.toHaveProperty('asAdmin');
+        expect(ids(own)).toEqual([String(ben._id), String(cy._id)].sort());
+        await User.updateOne({ _id: ana._id }, { $set: { role: 'admin' } });
+        const adminOwner = await optionsAs(ana);
+        expect(adminOwner.status).toBe(200);
+        expect(adminOwner.body).not.toHaveProperty('asAdmin');
+      });
+
+      test('an admin starts it for a listed candidate, as the starter, and the owner is told as for any handover', async () => {
+        const { ana, cy, podA, podB } = await scene();
+        const admin = await person('admin', { role: 'admin' });
+        await Pod.updateMany({ _id: { $in: [podA._id, podB._id] } }, { $pull: { members: ana._id } });
+        const options = await optionsAs(admin);
+        expect(options.status).toBe(200);
+        const pick = options.body.candidates.find((c) => c.id === String(cy._id));
+        expect(pick).toBeDefined();
+        const started = await post(admin, '', { kind: 'agent', agentName: 'claude', toUserId: pick.id });
+        expect(started.status).toBe(201);
+        const { id } = started.body.transfer;
+        expect(started.body.transfer).toMatchObject({ starter: 'admin', from: { id: String(ana._id) }, to: { id: pick.id } });
+        const record = await transferRepo.findById(id);
+        expect(record).toMatchObject({ starter: 'admin', status: 'pending' });
+        expect(String(record.startedBy)).toBe(String(admin._id));
+        // The owner of record finds it among their own handovers, as with one
+        // they started, and the recipient gets the same Needs-you row, in the
+        // owner's name.
+        const listed = await request(app).get('/api/ownership-transfers').set(as(ana));
+        expect(listed.body.outgoing).toEqual([expect.objectContaining({ id, starter: 'admin', from: { id: String(ana._id), name: expect.any(String) } })]);
+        const row = await AttentionItem.findOne({ recipientUserId: cy._id, 'source.type': 'ownership_transfer' }).lean();
+        expect(row).toMatchObject({
+          kind: 'approval', status: 'open', source: { id }, actorName: ana.username,
+          i18n: { title: { key: 'ownershipOfferAgent', params: { name: ana.username, agent: 'Scout' } } },
+        });
+        // The options now show it waiting, to the admin too.
+        const after = await optionsAs(admin);
+        expect(after.body.pending).toMatchObject({ id, starter: 'admin' });
+      });
+    });
+
     test('an offer the owner started still names its recipient to them', async () => {
       const { ana, ben, seat } = await scene();
       const offer = await offerTo(ana, seat, ben);
