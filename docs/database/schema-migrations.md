@@ -802,12 +802,14 @@ selects the store. Its callers, `services/onboardingSilenceService.ts`,
   as read (its `pgVersion` and every top-level scalar field), a tombstone per episode, so
   an unversioned write from a replica still in `mongo` keeps it too.
 
-In `mongo` each makes its pre-step-2 Mongoose call, with
-`pgDeleted: { $ne: true }` added to the filter so a document a dual delete left
-marked stays absent after a rollback (`exists`, `findOne`,
+In `mongo` each makes its pre-step-2 Mongoose call (`exists`, `findOne`,
 `updateOne`, `create`, `find(…).limit(200).lean()`, `countDocuments`,
 `updateMany`, `find(…).sort({ detectedAt: -1 }).limit(500).lean()`,
-`deleteMany`). In `dual` and `pg-read` the writes are the helper's `create`,
+`deleteMany`), with `pgDeleted: { $ne: true }` added to every filter, so after a
+rollback the reads, counts and filtered writes leave out a document a dual
+delete left marked. `create` takes no filter: a marked episode that was still
+open keeps the open key, so a new open for that pair fails as already open
+until repair, back in `dual`, finishes the delete. In `dual` and `pg-read` the writes are the helper's `create`,
 `findOneAndUpdateWhere`, `setWhere`, `updateManyWhere` and `removeManyWhere`
 (which leaves a tombstone row per episode); the store passes
 `deletes: 'tombstone'` and no `releaseKeys`. Every read stays on Mongo in

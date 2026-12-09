@@ -245,7 +245,9 @@ counts it as already current, and its Postgres row stays missing. For each
 3. Check both stores agree: `--verify` for the model reports `missing`,
    `differs` and `extra` at 0, and
    `SELECT pg_deleted, pg_version FROM onboarding_silence_episodes WHERE id = '<id>'`
-   reads `false` and the document's `pgVersion`.
+   reads `false` and the document's `pgVersion`, or `0` when the document
+   has none (one written before the store took over; the backfill copies it
+   at version 0).
 
 In `mongo` there is no tombstone, and the inserted document is all there is.
 

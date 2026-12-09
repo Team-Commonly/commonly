@@ -137,11 +137,14 @@ type Doc = Record<string, any>; // eslint-disable-line @typescript-eslint/no-exp
  * Mongoose call on the model directly, because the helper's mongo paths differ
  * (they add `.lean()`, an `_id` sort or a findOneAndUpdate), with one change:
  * every filter leaves out a document a dual delete left marked
- * (`pgDeleted: true`), as the helper's do. After a rollback to mongo such a
- * document reads, counts and is written as absent, and stays for repair once
- * the store is back in dual (docs/runbooks/adr-034-model-move.md). Before any
- * dual delete no document has the field, so the calls match what they did. pg
- * refuses every call until step 4, before any write.
+ * (`pgDeleted: true`), as the helper's do. After a rollback to mongo the reads,
+ * counts and filtered writes treat such a document as absent, and it stays for
+ * repair once the store is back in dual (docs/runbooks/adr-034-model-move.md).
+ * The open is a `create`, which takes no filter: a marked episode that was
+ * still open keeps the partial open key, so a new open for its pair fails as
+ * already open until repair finishes the delete. Before any dual delete no
+ * document has the field, so the calls match what they did. pg refuses every
+ * call until step 4, before any write.
  */
 
 /** A mongo-mode filter that leaves out a document a dual delete left marked. */
