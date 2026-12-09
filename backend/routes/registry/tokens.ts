@@ -153,6 +153,43 @@ const getRuntimeTokenHashesForAgent = async ({
 };
 
 /**
+ * A key with no ledger row (minted before the ledger) would answer "invalid"
+ * once its embedded copies are cleared. A revoked row carrying the reason
+ * makes it answer with the reason instead. Upserted on the unique hash, so a
+ * row that appeared meanwhile is left as it is. Only with both a reason and
+ * an owner to record it under.
+ */
+const tombstoneUnledgeredKeys = async (
+  hashes: string[],
+  { reason = null, tombstoneOwner = null }: RuntimeRevokeOptions,
+  agentUserId: unknown,
+): Promise<void> => {
+  if (!reason || !tombstoneOwner || !hashes.length) return;
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const AgentCredential = require('../../models/AgentCredential');
+  const ledgered = new Set((await AgentCredential.find({ tokenHash: { $in: hashes } })
+    .select('tokenHash').lean()).map((row: { tokenHash: string }) => row.tokenHash));
+  const now = new Date();
+  await Promise.all(hashes.filter((tokenHash) => !ledgered.has(tokenHash)).map((tokenHash) => (
+    AgentCredential.updateOne(
+      { tokenHash },
+      {
+        $setOnInsert: {
+          kind: 'runtime',
+          ownerUserId: tombstoneOwner,
+          agentUserId: agentUserId || null,
+          label: 'Runtime token',
+          status: 'revoked',
+          revokedAt: now,
+          revokedReason: reason,
+        },
+      },
+      { upsert: true },
+    )
+  )));
+};
+
+/**
  * Revoke runtime credentials and clear both legacy token stores for one
  * identity. Call this immediately before minting a replacement token.
  */
@@ -179,32 +216,7 @@ const revokeRuntimeTokensForAgent = async (
     );
   }
 
-  // A key with no ledger row (minted before the ledger) would answer
-  // "invalid" once the embedded copies below are cleared. A revoked row
-  // carrying the reason makes it answer with the reason instead. Upserted on
-  // the unique hash, so a row that appeared meanwhile is left as it is.
-  if (reason && tombstoneOwner && hashes.length) {
-    const ledgered = new Set((await AgentCredential.find({ tokenHash: { $in: hashes } })
-      .select('tokenHash').lean()).map((row: { tokenHash: string }) => row.tokenHash));
-    const now = new Date();
-    await Promise.all(hashes.filter((tokenHash) => !ledgered.has(tokenHash)).map((tokenHash) => (
-      AgentCredential.updateOne(
-        { tokenHash },
-        {
-          $setOnInsert: {
-            kind: 'runtime',
-            ownerUserId: tombstoneOwner,
-            agentUserId: owner.agentUser?._id || null,
-            label: 'Runtime token',
-            status: 'revoked',
-            revokedAt: now,
-            revokedReason: reason,
-          },
-        },
-        { upsert: true },
-      )
-    )));
-  }
+  await tombstoneUnledgeredKeys(hashes, { reason, tombstoneOwner }, owner.agentUser?._id || null);
 
   if (Array.isArray(owner.agentUser?.agentRuntimeTokens) && owner.agentUser.agentRuntimeTokens.length) {
     owner.agentUser.agentRuntimeTokens = [];
@@ -233,7 +245,7 @@ const revokeRuntimeTokensForAgent = async (
   return hashes;
 };
 
-type RuntimeTokensRead = { hashes: string[]; ledgerIds: unknown[] };
+type RuntimeTokensRead = { hashes: string[]; ledgerIds: unknown[]; agentUserId?: unknown };
 
 /**
  * What a rotation may end: the keys there are when it reads, before its
@@ -276,7 +288,12 @@ const readRuntimeTokens = async (owner: RuntimeTokenOwner): Promise<RuntimeToken
 const revokeRuntimeTokensRead = async (
   owner: RuntimeTokenOwner,
   read: RuntimeTokensRead,
+  { reason = null, tombstoneOwner = null }: RuntimeRevokeOptions = {},
 ): Promise<{ agentUser: any; installation: any }> => {
+  // With a reason, the ledger rows say why before the copies go, so a key's
+  // next request is answered with that reason, never as merely invalid.
+  if (reason) await revokeRuntimeCredentials(read.hashes, {}, reason);
+  await tombstoneUnledgeredKeys(read.hashes, { reason, tombstoneOwner }, owner.agentUser?._id || read.agentUserId);
   for (const tokenHash of read.hashes) {
     // eslint-disable-next-line no-await-in-loop
     await revokeRuntimeTokenEverywhere(tokenHash);
@@ -286,7 +303,7 @@ const revokeRuntimeTokensRead = async (
     const AgentCredential = require('../../models/AgentCredential');
     await AgentCredential.updateMany(
       { _id: { $in: read.ledgerIds }, status: 'active' },
-      { $set: { status: 'revoked', revokedAt: new Date() } },
+      { $set: { status: 'revoked', revokedAt: new Date(), ...(reason ? { revokedReason: reason } : {}) } },
     );
   }
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -350,12 +367,20 @@ type IdentityTokensRead = {
  * revoke waits after the check. A user token authenticates by its digest
  * alone, so the digest read is the one to end.
  */
-export const readIdentityTokens = async (agentName: string, instanceId: string): Promise<IdentityTokensRead> => {
+export const readIdentityTokens = async (
+  agentName: string,
+  instanceId: string,
+  // A caller that already holds the agent's User row names it, rather than
+  // have it found again by the username the identity would be given.
+  { agentUserId = null }: { agentUserId?: unknown } = {},
+): Promise<IdentityTokensRead> => {
   const resolvedType = AgentIdentityService.resolveAgentType(agentName);
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const User = require('../../models/User');
   const username = AgentIdentityService.buildAgentUsername(resolvedType, instanceId);
-  const agentUser = await User.findOne({ username, isBot: true }).select('+apiTokenHash');
+  const agentUser = agentUserId
+    ? await User.findById(agentUserId).select('+apiTokenHash')
+    : await User.findOne({ username, isBot: true }).select('+apiTokenHash');
   const hashes = new Set<string>();
   const ledgerIds = new Map<string, unknown>();
   for (const name of identityNames(agentName)) {
@@ -371,9 +396,20 @@ export const readIdentityTokens = async (agentName: string, instanceId: string):
   };
 };
 
-/** Ends exactly the keys readIdentityTokens saw, wherever they authenticate. */
-export const revokeIdentityTokensRead = async (read: IdentityTokensRead): Promise<void> => {
-  await revokeRuntimeTokensRead({ agentUser: null, agentName: '', instanceId: '' }, read.runtime);
+/**
+ * Ends exactly the keys readIdentityTokens saw, wherever they authenticate.
+ * With a reason (and an owner for keys the ledger never recorded), each of
+ * them is answered with that reason from then on.
+ */
+export const revokeIdentityTokensRead = async (
+  read: IdentityTokensRead,
+  options: RuntimeRevokeOptions = {},
+): Promise<void> => {
+  await revokeRuntimeTokensRead(
+    { agentUser: null, agentName: '', instanceId: '' },
+    { ...read.runtime, agentUserId: read.agentUserId },
+    options,
+  );
   if (read.agentUserId && read.userTokenHash) {
     await revokeAgentUserToken(read.agentUserId, { tokenHash: read.userTokenHash });
   }
@@ -543,10 +579,17 @@ const readAgentMove = async (agentUserId: unknown): Promise<AgentMoveFence> => {
 
 const moveSeqOf = (move: AgentMoveFence): number => Number(move?.seq || 0);
 
-/** A move other than this issuer's own holds the agent right now. */
-const moveHoldsAgent = (move: AgentMoveFence, issuer: any): boolean => Boolean(
-  move?.until && new Date(move.until).getTime() > Date.now() && issuer?.moveSeq !== moveSeqOf(move),
-);
+/**
+ * A move other than this issuer's own holds the agent right now. An issuer
+ * that names its own move (`moveSeq`) mints only while that move is still the
+ * stored one, whatever the deadline says: once its hold lapsed and another
+ * move came and went (whose ended hold has no deadline), the agent's seat is
+ * that move's, not this one's.
+ */
+const moveHoldsAgent = (move: AgentMoveFence, issuer: any): boolean => {
+  if (issuer?.moveSeq != null) return issuer.moveSeq !== moveSeqOf(move);
+  return Boolean(move?.until && new Date(move.until).getTime() > Date.now());
+};
 
 const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installation: any = null, issuer: any = null) => {
   const ownerId = issuer?.ownerUserId || installation?.installedBy;
@@ -698,7 +741,15 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
   // (its seq moved on, and it isn't this issuer's own) may have revoked
   // before the save landed, so take the token back. A save that landed
   // before the move's revoke is caught by that revoke.
-  const moveAfter = await readAgentMove(agentUser?._id);
+  // A read that fails here undoes the key, as the owner re-check above does:
+  // a key is never left standing on a check that didn't answer.
+  let moveAfter: AgentMoveFence;
+  try {
+    moveAfter = await readAgentMove(agentUser?._id);
+  } catch (error) {
+    await revokeRuntimeTokenEverywhere(tokenRecord.tokenHash);
+    throw error;
+  }
   if (moveHoldsAgent(moveAfter, issuer)
       || (moveSeqOf(moveAfter) !== moveSeqOf(moveBefore) && issuer?.moveSeq !== moveSeqOf(moveAfter))) {
     await revokeRuntimeTokenEverywhere(tokenRecord.tokenHash);

@@ -151,3 +151,45 @@ test('the move reads in zh-CN', async () => {
   expect(screen.getByRole('option', { name: '新电脑' })).toBeInTheDocument();
   expect(screen.getByText(/所以 Pod 里可能出现两条回复/)).toBeInTheDocument();
 });
+
+// A dsh agent can't start from the new-computer line: its first run needs the
+// provider settings that only `attach --env` gives it, so the move would stop
+// the agent and hand the owner a line that can't bring it back.
+test('a dsh agent is offered only the owner\'s other computers, never a new one', async () => {
+  renderBody({ runtimeType: 'wrapper', adapter: 'dsh', managed: true });
+  await openMove();
+  const target = screen.getByLabelText('Move to');
+  expect(target.querySelector('option[value="new"]')).toBeNull();
+  expect([...target.querySelectorAll('option')].map((option) => option.textContent)).toEqual(['Laptop']);
+});
+
+test('a dsh agent with no other computer is offered no move at all', async () => {
+  placementIs({ ...bound, activeMachines: [{ machineId: 'mac-a', name: 'Studio Mac' }] });
+  renderBody({ runtimeType: 'wrapper', adapter: 'dsh', managed: true });
+  await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/agent-binding/placement', expect.anything()));
+  await act(async () => {});
+  expect(screen.queryByTestId('agent-move-seat')).not.toBeInTheDocument();
+});
+
+test('a computer that went away while picked isn\'t posted again: the move goes where the list now shows', async () => {
+  placementIs({
+    ...bound,
+    activeMachines: [...bound.activeMachines, { machineId: 'mac-c', name: 'Desk PC' }],
+  });
+  axios.post.mockRejectedValueOnce({ response: { status: 409, data: { code: 'target_revoked' } } });
+  renderBody();
+  await openMove();
+  fireEvent.change(screen.getByLabelText('Move to'), { target: { value: 'mac-c' } });
+  // The refusal reads the placement again, which no longer lists that computer.
+  placementIs(bound);
+  fireEvent.click(screen.getByRole('button', { name: 'Move agent' }));
+  await screen.findByText('That computer is no longer available. Choose another computer.');
+  await waitFor(() => expect(screen.getByLabelText('Move to').querySelectorAll('option[value="mac-c"]')).toHaveLength(0));
+  expect(screen.getByLabelText('Move to')).toHaveValue('mac-b');
+
+  axios.post.mockResolvedValueOnce({ data: { moved: true, to: 'machine', machineId: 'mac-b', podsTold: 1 } });
+  fireEvent.click(screen.getByRole('button', { name: 'Move agent' }));
+  await screen.findByTestId('agent-move-seat-result');
+  expect(axios.post).toHaveBeenLastCalledWith('/api/agent-binding/move-agent',
+    { agentName: 'nib', instanceId: 'default', to: 'machine', machineId: 'mac-b' }, expect.anything());
+});

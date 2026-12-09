@@ -432,6 +432,11 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
     if ((error as { code?: string })?.code === 'token_changed') {
       return res.status(409).json({ code: 'token_changed', error: (error as Error).message });
     }
+    // F782: a move holds the agent, so no key is made now; the same answer
+    // the token route gives, code included.
+    if ((error as { code?: string })?.code === 'agent_moving') {
+      return res.status(409).json({ code: 'agent_moving', error: (error as Error).message });
+    }
     console.error('Error provisioning agent runtime:', error);
     if ((error as any).status) {
       return res.status((error as any).status).json({ error: (error as Error).message });

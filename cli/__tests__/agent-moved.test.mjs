@@ -77,14 +77,52 @@ describe('the moved answer', () => {
   });
 });
 
+// A server with work: its first events poll returns `page`; every later poll
+// answers with `later()` (nothing, by default). Each pod's context read
+// answers with `context(podId)`, a pod with no focus by default, and each ack
+// with `ack(eventId)`.
+const workServer = ({ page, later, context, ack }) => {
+  const polls = [];
+  let served = false;
+  const get = jest.fn((route, params) => {
+    if (route === EVENTS) {
+      polls.push(params);
+      if (!served) {
+        served = true;
+        return Promise.resolve({ events: page });
+      }
+      return later ? later() : Promise.resolve({ events: [] });
+    }
+    const contextOf = String(route).match(/\/pods\/([^/]+)\/context$/);
+    if (contextOf) {
+      const podId = decodeURIComponent(contextOf[1]);
+      return context ? context(podId) : Promise.resolve({ focus: { podId, revision: 0, focus: null } });
+    }
+    if (String(route).endsWith('/messages')) return Promise.resolve({ messages: [] });
+    if (String(route).endsWith('/memory')) return Promise.resolve({ sections: {} });
+    return Promise.resolve({});
+  });
+  const post = jest.fn(async (route) => {
+    const acked = String(route).match(/\/events\/([^/]+)\/ack$/);
+    if (acked && ack) return ack(acked[1]);
+    return {};
+  });
+  createClient.mockReturnValue({ get, post });
+  return { polls, get, post };
+};
+const wake = (id, podId) => ({
+  _id: id, type: 'chat.mention', podId, agentName: 'my-stub', instanceId: 'default',
+  payload: { content: `ask ${id}`, deliveryId: `nonce-${id}` },
+});
+
 describe('agent run (performRun)', () => {
-  const startRun = () => {
+  const startRun = ({ spawn = jest.fn(async () => ({ text: 'ok' })) } = {}) => {
     const scheduled = [];
     const errors = [];
     performRun({
       instanceUrl: 'http://localhost:5000',
       token: 'cm_agent_test',
-      adapter: { name: 'stub', detect: stubAdapter.detect, spawn: jest.fn(async () => ({ text: 'ok' })) },
+      adapter: { name: 'stub', detect: stubAdapter.detect, spawn },
       agentName: 'my-stub',
       retryJitterRatio: 0,
       intervalMs: 5000,
@@ -104,7 +142,7 @@ describe('agent run (performRun)', () => {
         await drain();
       }
     };
-    return { errors, scheduled, runScheduled };
+    return { errors, scheduled, runScheduled, spawn };
   };
 
   test('stops on the first moved answer, with the server\'s words', async () => {
@@ -115,6 +153,64 @@ describe('agent run (performRun)', () => {
     expect(server.polls).toHaveLength(1);
     expect(run.errors).toHaveLength(1);
     expect(run.errors[0]).toMatchObject({ message: MOVED_TEXT, code: 'agent_moved' });
+    expect(run.scheduled).toHaveLength(0);
+  });
+
+  // The move can land while a turn runs: the turn's ack is then the first
+  // request to hear it. The next pod's turn must not start on a revoked key.
+  test('a moved answer to an ack stops before the next pod\'s turn', async () => {
+    const server = workServer({ page: [wake('evt-a', 'pod-a'), wake('evt-b', 'pod-b')], ack: () => Promise.reject(movedRefusal()) });
+    const run = startRun();
+    await drain();
+    await run.runScheduled();
+    expect(run.spawn).toHaveBeenCalledTimes(1);
+    expect(run.errors).toContainEqual(expect.objectContaining({ message: MOVED_TEXT, code: 'agent_moved' }));
+    expect(run.errors.map((error) => error.message)).not.toContainEqual(expect.stringMatching(/^Ack failed/));
+    expect(server.polls).toHaveLength(1);
+    expect(run.scheduled).toHaveLength(0);
+  });
+
+  // A moved answer inside a turn reaches the loop wrapped (the pod's context
+  // read wraps its cause). It is still a stop, not a failed turn to retry.
+  test('a moved answer inside a turn stops the run instead of scheduling a retry', async () => {
+    workServer({ page: [wake('evt-a', 'pod-a')], context: () => Promise.reject(movedRefusal()) });
+    const run = startRun();
+    await drain();
+    await run.runScheduled();
+    expect(run.errors).toContainEqual(expect.objectContaining({ message: MOVED_TEXT, code: 'agent_moved' }));
+    expect(run.errors.filter((error) => error.code === 'agent_spawn_retry_scheduled')).toHaveLength(0);
+    expect(run.spawn).not.toHaveBeenCalled();
+    expect(run.scheduled).toHaveLength(0);
+  });
+
+  test('a moved answer inside a private ask\'s turn stops the run too', async () => {
+    const ask = {
+      ...wake('evt-ask', 'pod-a'),
+      type: 'agent.ask',
+      payload: { requestId: 'req-1', fromAgent: 'peer', question: 'review this?', deliveryId: 'nonce-evt-ask' },
+    };
+    workServer({ page: [ask], context: () => Promise.reject(movedRefusal()) });
+    const run = startRun();
+    await drain();
+    await run.runScheduled();
+    expect(run.errors).toContainEqual(expect.objectContaining({ message: MOVED_TEXT, code: 'agent_moved' }));
+    expect(run.errors.filter((error) => error.code === 'agent_spawn_retry_scheduled')).toHaveLength(0);
+    expect(run.scheduled).toHaveLength(0);
+  });
+
+  // An open circuit walks its wait in one-minute inbox checks. A check that
+  // hears the agent moved stops there, not after the whole wait.
+  test('a moved answer during a circuit wait stops the run at that check', async () => {
+    const server = workServer({ page: [wake('evt-a', 'pod-a')], later: () => Promise.reject(movedRefusal()) });
+    const run = startRun({ spawn: jest.fn().mockRejectedValue(new Error('claude exited with code 1: Credit balance is too low')) });
+    await drain();
+    expect(run.errors[0]).toMatchObject({ code: 'agent_spawn_retry_scheduled', circuitOpen: true });
+    expect(run.scheduled).toHaveLength(1);
+    const { callback } = run.scheduled.shift();
+    callback();
+    await drain();
+    expect(server.polls).toHaveLength(2);
+    expect(run.errors.at(-1)).toMatchObject({ message: MOVED_TEXT, code: 'agent_moved' });
     expect(run.scheduled).toHaveLength(0);
   });
 
@@ -152,6 +248,30 @@ describe('agent connect (startPoller)', () => {
     expect(server.polls).toHaveLength(1);
     expect(errors).toHaveLength(1);
     expect(errors[0]).toMatchObject({ message: MOVED_TEXT, code: 'agent_moved' });
+  });
+
+  test('a moved answer to an ack stops before the next event is handled', async () => {
+    workServer({
+      page: [wake('evt-a', 'pod-a'), wake('evt-b', 'pod-a')],
+      later: () => new Promise(() => {}),
+      ack: () => Promise.reject(movedRefusal()),
+    });
+    const errors = [];
+    const onEvent = jest.fn(async () => ({ outcome: 'acknowledged' }));
+    const handle = startPoller({
+      instanceUrl: 'http://localhost:5000',
+      token: 'cm_test',
+      agentName: 'my-agent',
+      intervalMs: 10,
+      longPollWaitMs: 0,
+      onEvent,
+      onError: (error) => errors.push(error),
+    });
+    await sleep(200);
+    handle.stop();
+    expect(onEvent).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([expect.objectContaining({ message: MOVED_TEXT, code: 'agent_moved' })]);
+    expect(createClient.mock.results[0].value.get.mock.calls.filter(([route]) => route === EVENTS)).toHaveLength(1);
   });
 
   test('any other refusal still gets three tries before it stops', async () => {

@@ -37,9 +37,10 @@ interface Props {
 const NEW_COMPUTER = 'new';
 // The CLI's adapter for each one the runtime may name. A new computer's line
 // starts the agent on it, so a runtime naming none of these offers only the
-// owner's own computers.
+// owner's own computers. dsh isn't here: its first run on a computer needs the
+// provider settings only `attach --env` gives it, so the line couldn't start it.
 const CLI_ADAPTER: Record<string, string> = {
-  claude: 'claude', 'claude-code': 'claude', codex: 'codex', opencode: 'opencode', hermes: 'hermes', dsh: 'dsh',
+  claude: 'claude', 'claude-code': 'claude', codex: 'codex', opencode: 'opencode', hermes: 'hermes',
 };
 
 /**
@@ -59,7 +60,11 @@ const V2AgentMoveSeat: React.FC<Props> = ({
   const [moving, setMoving] = useState(false);
   const [error, setError] = useState('');
   const [moved, setMoved] = useState<{ machineName?: string; line?: string; oneLine?: boolean } | null>(null);
-  const picked = choice || targets[0]?.machineId || (cliAdapter ? NEW_COMPUTER : '');
+  // A choice the list no longer offers (a computer gone after a refusal re-read
+  // the placement) is dropped, so the move goes where the select shows.
+  const stillOffered = (value: string) => (value === NEW_COMPUTER
+    ? Boolean(cliAdapter) : targets.some((machine) => machine.machineId === value));
+  const picked = (stillOffered(choice) ? choice : '') || targets[0]?.machineId || (cliAdapter ? NEW_COMPUTER : '');
 
   const failure = (caught: unknown): string => {
     const code = (caught as MoveFailure)?.response?.data?.code;
