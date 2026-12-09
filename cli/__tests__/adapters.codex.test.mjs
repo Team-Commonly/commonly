@@ -2961,10 +2961,10 @@ describe('codex adapter — the check of the tools a public seat is offered', ()
   });
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
-  const seat = (check, { sandbox = { trust: 'public', mode: 'workspace' }, impl } = {}) => codex.spawn('hi', {
+  const seat = (check, { sandbox = { trust: 'public', mode: 'workspace' }, impl, model = 'gpt-5.5' } = {}) => codex.spawn('hi', {
     sessionId: null,
     cwd: join(root, 'workspace'),
-    environment: { model: 'gpt-5.5', ...(sandbox ? { sandbox } : {}) },
+    environment: { ...(model ? { model } : {}), ...(sandbox ? { sandbox } : {}) },
     env: { PATH: '/opt/seat/bin', HOME: root, CODEX_HOME: join(root, 'operator') },
     agentName: 'tool-check-agent',
     _publicCodexHome: join(root, 'public'),
@@ -3055,21 +3055,97 @@ describe('codex adapter — the check of the tools a public seat is offered', ()
       }));
     });
 
-    test('a hidden entry for the seat\'s own model is read: it replaces Codex\'s own', async () => {
+    // A list that lists no model is merged into Codex's own catalog, and the
+    // seat's model runs on whichever entry names more of it: the cached one or
+    // Codex's own. So it is checked on both (CodeRabbit on #4558).
+    test.each([
+      ['the seat\'s own model', 'gpt-5.5'],
+      ['a dated name of it', 'gpt-5.5-2026-12-01'],
+      ['it under a namespace', 'custom/gpt-5.5'],
+    ])('a hidden entry Codex picks for %s is checked, and so is Codex\'s own catalog', async (_label, model) => {
       await signIn();
       await mkdir(join(root, 'public'), { recursive: true });
       const own = [{ slug: 'gpt-5.5', visibility: 'hide', tool_mode: 'code_mode_only' }];
-      const other = [{ slug: 'gpt-6.1-sol', visibility: 'hide', tool_mode: 'code_mode_only' }];
+      await writeFile(join(root, 'public', 'models_cache.json'), JSON.stringify({ client_version: '0.162.1', models: own }), 'utf8');
+      const { impl, calls } = makeSpawnImpl({ outputContents: 'ok' });
       const check = jest.fn(async () => {});
-      for (const entries of [own, other]) {
-        // eslint-disable-next-line no-await-in-loop
-        await writeFile(join(root, 'public', 'models_cache.json'), JSON.stringify({ client_version: '0.162.1', models: entries }), 'utf8');
-        const { impl } = makeSpawnImpl({ outputContents: 'ok' });
-        // eslint-disable-next-line no-await-in-loop
-        await seat(check, { impl });
-      }
-      expect(check.mock.calls[0][0].catalog).toEqual(own);
-      expect(check.mock.calls[1][0].catalog).toBeNull();
+      await seat(check, { impl, model });
+      expect(check.mock.calls.map(([opts]) => [opts.model, opts.catalog])).toEqual([[model, null], [model, own]]);
+      expect(calls).toHaveLength(1);
+    });
+
+    test('a refusal on Codex\'s own catalog refuses the seat before its cached one is read', async () => {
+      await signIn();
+      await mkdir(join(root, 'public'), { recursive: true });
+      const own = [{ slug: 'gpt-5.5', visibility: 'hide' }];
+      await writeFile(join(root, 'public', 'models_cache.json'), JSON.stringify({ client_version: '0.162.1', models: own }), 'utf8');
+      const { impl, calls } = makeSpawnImpl({ outputContents: 'ok' });
+      const refusal = Object.assign(new Error('refused'), { code: PUBLIC_CODEX_TOOLS_CODE });
+      const check = jest.fn(async () => { throw refusal; });
+      await expect(seat(check, { impl })).rejects.toBe(refusal);
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(calls).toHaveLength(0);
+    });
+
+    test('a hidden entry for another model is not read', async () => {
+      await signIn();
+      await mkdir(join(root, 'public'), { recursive: true });
+      const other = [{ slug: 'gpt-6.1-sol', visibility: 'hide', tool_mode: 'code_mode_only' }];
+      await writeFile(join(root, 'public', 'models_cache.json'), JSON.stringify({ client_version: '0.162.1', models: other }), 'utf8');
+      const { impl } = makeSpawnImpl({ outputContents: 'ok' });
+      const check = jest.fn(async () => {});
+      await seat(check, { impl });
+      expect(check.mock.calls.map(([opts]) => opts.catalog)).toEqual([null]);
+    });
+
+    // A seat that names no model starts on the one its signed-in Codex picks;
+    // the dry turn, on an API key, would skip a ChatGPT-only model, or find
+    // none (CodeRabbit on #4558), so it is told which.
+    test('a seat that names no model is checked on the one its sign-in starts on, named to the dry turn', async () => {
+      await signIn();
+      await mkdir(join(root, 'public'), { recursive: true });
+      const listed = [
+        { slug: 'api-model', visibility: 'list', supported_in_api: true, priority: 2 },
+        { slug: 'chat-only', visibility: 'list', supported_in_api: false, priority: 1 },
+      ];
+      await writeFile(join(root, 'public', 'models_cache.json'), JSON.stringify({ client_version: '0.162.1', models: listed }), 'utf8');
+      const { impl, calls } = makeSpawnImpl({ outputContents: 'ok' });
+      const probeRoot = join(root, 'probe');
+      const check = jest.fn(async ({ runTurn }) => {
+        await runTurn({
+          env: { PATH: '/opt/seat/bin', HOME: probeRoot, CODEX_HOME: join(probeRoot, 'operator') },
+          root: probeRoot,
+          timeoutMs: 1000,
+          mcp: [],
+          modelCatalog: join(probeRoot, 'catalog.json'),
+        });
+      });
+      await seat(check, { impl, model: null });
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(check.mock.calls[0][0]).toEqual(expect.objectContaining({ model: 'chat-only', catalog: listed }));
+      const [dry, turn] = calls;
+      const modelOf = (args) => args[args.indexOf('--model') + 1];
+      expect(dry.args).toContain('--model');
+      expect(modelOf(dry.args)).toBe('chat-only');
+      // The seat's own turn still names none: its Codex picks.
+      expect(turn.args).not.toContain('--model');
+    });
+
+    test.each([
+      ['no cached catalog', async () => {}],
+      ['a cached list that lists no model', async () => {
+        await mkdir(join(root, 'public'), { recursive: true });
+        await writeFile(join(root, 'public', 'models_cache.json'), JSON.stringify({
+          client_version: '0.162.1', models: [{ slug: 'gpt-5.5', visibility: 'hide' }],
+        }), 'utf8');
+      }],
+    ])('a seat that names no model, with %s, is checked on Codex\'s own catalog with none named', async (_label, setUp) => {
+      await signIn();
+      await setUp();
+      const { impl } = makeSpawnImpl({ outputContents: 'ok' });
+      const check = jest.fn(async () => {});
+      await seat(check, { impl, model: null });
+      expect(check.mock.calls.map(([opts]) => [opts.model, opts.catalog])).toEqual([[null, null]]);
     });
 
     test('a catalog another Codex version cached is not the one this seat runs on', async () => {

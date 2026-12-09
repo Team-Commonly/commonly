@@ -409,6 +409,25 @@ describeWithCodex('a public codex seat, on the real binary', () => {
     expect(toolNames(turn.body)).not.toContain('exec');
   });
 
+  // What the start check relies on for a seat on a ChatGPT sign-in (CodeRabbit
+  // on #4558): Codex runs a dated name on the entry whose name it starts
+  // with, hidden or not, and an API-key Codex runs a model only a ChatGPT
+  // sign-in can use when it is named.
+  test.each([
+    ['a dated name on a hidden entry', 'gpt-5.5-2026-12-01', { visibility: 'hide' }],
+    ['a ChatGPT-only model named to it', 'gpt-5.5', { supported_in_api: false }],
+  ])('the dry turn reads %s', async (_label, modelName, fields) => {
+    let offered;
+    await runTurn({
+      modelName,
+      reply: () => null,
+      check: async (opts) => {
+        offered = await readOfferedTools({ ...opts, catalog: [{ ...CODE_MODE_GPT55[0], ...fields }] });
+      },
+    });
+    expect(offered).toEqual(expect.arrayContaining(['exec', 'clock.sleep']));
+  });
+
   test('a Codex offering a tool nobody measured is refused before the model is asked, naming it', async () => {
     const measured = MEASURED_PUBLIC_CODEX_TOOLS.filter((name) => name !== 'view_image');
     const error = await runTurn({

@@ -109,7 +109,9 @@ import {
 } from '../upstream-refusal.js';
 import { publicSeatWithheldTools } from '../public-withheld-tools.js';
 import { startProviderProxy } from '../provider-proxy.js';
-import { checkOfferedTools, readSeatModelCatalog } from './codex-tool-probe.js';
+import {
+  catalogReplacesCodexOwn, checkOfferedTools, readSeatModelCatalog, signedInDefaultModel,
+} from './codex-tool-probe.js';
 import { resolveLaunch, resolveMcpCommand, resolveWindowsCommandWithReason } from '../windows-command.js';
 import { codexContextTokens, codexHomeFor, codexRolloutPath } from '../session-recycle.js';
 
@@ -2735,38 +2737,50 @@ const codexAdapter = {
         const catalog = onSignIn
           ? await readSeatModelCatalog(await seatCatalogHome(ctx), { version: codexVersion, model: seatModel })
           : null;
-        await (ctx._checkOfferedTools || checkOfferedTools)({
-          version: codexVersion,
-          model: seatModel,
-          path: envValue(childEnv, 'PATH'),
-          catalog,
-          sandboxMode: publicSandboxMode,
-          effort: ctx.environment?.effort || null,
-          signal: ctx.signal,
-          runTurn: ({
-            env, root, timeoutMs, mcp, modelCatalog,
-          }) => codexAdapter.spawn('Reply with the word done.', {
-            cwd: join(root, 'workspace'),
-            agentName: 'codex-tool-probe',
-            timeoutMs,
-            environment: {
-              model: seatModel,
-              ...(ctx.environment?.effort ? { effort: ctx.environment.effort } : {}),
-              sandbox: ctx.environment?.sandbox,
-              mcp,
-            },
-            env,
-            _toolProbe: true,
-            _modelCatalogJson: modelCatalog || null,
-            _codexVersion: codexVersion,
-            _publicCodexHome: join(root, 'public'),
-            _workspaceGitServer: () => null,
-            _platform: ctx._platform,
-            _commandResolution: ctx._commandResolution,
-            _spawnImpl: ctx._spawnImpl,
-            _refuseCodeRunningGitSetup: ctx._refuseCodeRunningGitSetup,
-          }),
-        });
+        // A seat that names no model starts on the one its signed-in Codex
+        // picks from a catalog that replaces its own (with no model named, no
+        // other catalog is read), which the dry turn, on an API key, wouldn't
+        // pick; it's named for the dry turn. A catalog that
+        // lists no model is merged into Codex's own, and the seat's model runs
+        // on the cached entry or on Codex's own, whichever names more of it, so
+        // it is checked on both (CodeRabbit on #4558).
+        const checkedModel = seatModel || signedInDefaultModel(catalog);
+        const catalogs = catalog && !catalogReplacesCodexOwn(catalog) ? [null, catalog] : [catalog];
+        for (const checkedCatalog of catalogs) {
+          // eslint-disable-next-line no-await-in-loop
+          await (ctx._checkOfferedTools || checkOfferedTools)({
+            version: codexVersion,
+            model: checkedModel,
+            path: envValue(childEnv, 'PATH'),
+            catalog: checkedCatalog,
+            sandboxMode: publicSandboxMode,
+            effort: ctx.environment?.effort || null,
+            signal: ctx.signal,
+            runTurn: ({
+              env, root, timeoutMs, mcp, modelCatalog,
+            }) => codexAdapter.spawn('Reply with the word done.', {
+              cwd: join(root, 'workspace'),
+              agentName: 'codex-tool-probe',
+              timeoutMs,
+              environment: {
+                model: checkedModel,
+                ...(ctx.environment?.effort ? { effort: ctx.environment.effort } : {}),
+                sandbox: ctx.environment?.sandbox,
+                mcp,
+              },
+              env,
+              _toolProbe: true,
+              _modelCatalogJson: modelCatalog || null,
+              _codexVersion: codexVersion,
+              _publicCodexHome: join(root, 'public'),
+              _workspaceGitServer: () => null,
+              _platform: ctx._platform,
+              _commandResolution: ctx._commandResolution,
+              _spawnImpl: ctx._spawnImpl,
+              _refuseCodeRunningGitSetup: ctx._refuseCodeRunningGitSetup,
+            }),
+          });
+        }
       }
       const publicCodexHome = publicSandboxMode !== null
         ? await preparePublicCodexHome(ctx, childEnv, { login: !route })

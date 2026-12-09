@@ -191,23 +191,74 @@ const setupFailure = (version, model, step, error) => Object.assign(
   { cause: error },
 );
 
+// Codex's pick of a catalog entry for a model (codex-rs/models-manager,
+// manager.rs, 0.162.1): the longest slug the model starts with, the first of
+// equal length, so `gpt-5.5-2026-12-01` runs on `gpt-5.5`'s entry. Failing
+// that, the same for a model named `<namespace>/<model>`, with one namespace
+// of ASCII letters, digits, `_` and `-`.
+const longestPrefixEntry = (model, models) => {
+  let best = null;
+  for (const entry of models) {
+    const slug = entry?.slug;
+    if (typeof slug !== 'string' || !model.startsWith(slug)) continue;
+    if (!best || slug.length > best.slug.length) best = entry;
+  }
+  return best;
+};
+
+export const codexCatalogEntry = (model, models) => {
+  if (typeof model !== 'string' || !model || !Array.isArray(models)) return null;
+  const entry = longestPrefixEntry(model, models);
+  if (entry) return entry;
+  const cut = model.indexOf('/');
+  if (cut < 0) return null;
+  const suffix = model.slice(cut + 1);
+  if (suffix.includes('/') || !/^[A-Za-z0-9_-]+$/.test(model.slice(0, cut))) return null;
+  return longestPrefixEntry(suffix, models);
+};
+
+/** A fetched list that lists a model: Codex runs on it alone, in place of its own. */
+export const catalogReplacesCodexOwn = (models) => Array.isArray(models)
+  && models.some((entry) => entry?.visibility === 'list');
+
+/**
+ * The model a Codex signed in with ChatGPT starts on when the seat names none
+ * (models-manager, 0.162.1: build_available_models, then
+ * mark_default_by_picker_visibility): the catalog in order of `priority`, the
+ * first one it lists, or the first if it lists none. A ChatGPT sign-in keeps
+ * every model. An API key keeps only those with `supported_in_api`, so the dry
+ * turn left to pick would start on another, or on none ("No models are
+ * available"), and is told this one instead (CodeRabbit on #4558).
+ */
+export const signedInDefaultModel = (models) => {
+  if (!Array.isArray(models)) return null;
+  const rank = (entry) => (Number.isFinite(entry?.priority) ? entry.priority : 0);
+  const ordered = models.map((entry, at) => ({ entry, at }))
+    .sort((a, b) => (rank(a.entry) - rank(b.entry)) || (a.at - b.at))
+    .map(({ entry }) => entry);
+  const pick = ordered.find((entry) => entry?.visibility === 'list') || ordered[0];
+  return typeof pick?.slug === 'string' && pick.slug ? pick.slug : null;
+};
+
 /**
  * The model catalog a seat's Codex cached in its home (`models_cache.json`),
  * as its `models` list, or null when the seat's model runs on Codex's own
  * entry: no file, one that isn't JSON or has no list, one another Codex
- * version wrote, or one that neither lists a model nor has an entry for the
- * seat's. The dry turn then runs on Codex's own catalog. Only `models` is
- * kept; the file's other fields (the account it was fetched for among them)
- * are never copied.
+ * version wrote, or one that neither lists a model nor has an entry Codex
+ * would pick for the seat's (codexCatalogEntry). The dry turn then runs on
+ * Codex's own catalog. Only `models` is kept; the file's other fields (the
+ * account it was fetched for among them) are never copied.
  *
  * By Codex's own rules (codex-rs/models-manager, 0.162.1): it skips a cache
  * another version wrote, and fetches again (cache.rs). A fetched list that
- * lists a model replaces its own catalog. One that lists none is merged into
- * it, each entry replacing Codex's own of the same name (manager.rs,
- * apply_remote_models), so the seat's model runs on the cached entry only if
- * there is one. The dry turn hands the list over whole (`model_catalog_json`),
- * which gives the seat's model the same entry in both cases; an empty list,
- * which that override refuses outright, is never handed over.
+ * lists a model replaces its own catalog (catalogReplacesCodexOwn), and the
+ * dry turn is handed it whole (`model_catalog_json`). One that lists none is
+ * merged into it, each entry replacing Codex's own of the same name
+ * (manager.rs, apply_remote_models), and the seat's model runs on the entry
+ * whose name is the longest the model starts with, from either list. That may
+ * be the cached one or Codex's own, so the caller checks the model on both.
+ * An empty list, which the dry turn's override refuses outright, is never
+ * handed over.
  */
 export const readSeatModelCatalog = async (codexHome, { version = null, model = null } = {}) => {
   if (!codexHome) return null;
@@ -225,8 +276,7 @@ export const readSeatModelCatalog = async (codexHome, { version = null, model = 
   }
   const models = cached?.models;
   if (!Array.isArray(models)) return null;
-  const listsOne = models.some((entry) => entry?.visibility === 'list');
-  if (!listsOne && !(model && models.some((entry) => entry?.slug === model))) return null;
+  if (!catalogReplacesCodexOwn(models) && !codexCatalogEntry(model, models)) return null;
   // Codex compares its version without a pre-release part (client_version_to_whole).
   const whole = typeof version === 'string' ? version.split(/[-+]/)[0] : null;
   if (whole && cached.client_version !== whole) return null;

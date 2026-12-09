@@ -39,6 +39,13 @@ model, effort and flags as the real turn, in a scratch folder.
   catalog's model list is copied, never the account it was fetched for. A seat
   on an API key (the proxy route, or an API-key `auth.json`) is read with
   Codex's own catalog, which is the one its turns use.
+- **A signed-in seat that names no model is read on the one its Codex starts
+  on**, named to the dry turn: the first model the catalog lists, by
+  `priority`. Left to pick, the dry turn would skip a model only a ChatGPT
+  sign-in can use (`supported_in_api: false`), since it runs on an API key, and
+  would start on none ("No models are available") if every model were one.
+  Measured on codex-cli 0.162.1: both, and a model named with `--model` runs on
+  an API key either way.
 - **It runs once per Codex version, model, sandbox mode, effort and catalog** in
   each running CLI, which costs one Codex start-up (several seconds) before that
   seat's first turn. Seats starting together share it. The result is kept in
@@ -90,11 +97,22 @@ macOS.
   Codex's own catalog, and a catalog its Codex replaces during a turn is read
   from the next turn on. A cache is read by the rules Codex itself follows in
   0.162.1. One written by another Codex version is skipped, since Codex fetches
-  again. A list that lists no model is read only when it has an entry for the
-  seat's model: Codex merges such a list into its own catalog, each entry
-  replacing its own of the same name, so the seat's model runs on the cached
-  entry only if there is one. An empty list, which the dry turn's override
-  refuses, is never read. A cache Codex would treat as stale, or as fetched for
+  again. A model runs on the entry whose name is the longest the model starts
+  with, so `gpt-5.5-2026-12-01` runs on `gpt-5.5`'s; failing that, one
+  `<namespace>/` is dropped from the front of it. A list that lists no model is
+  read only when it has an entry that way for the seat's model. Codex merges
+  such a list into its own catalog, each entry replacing its own of the same
+  name, so the model runs on the cached entry or on a longer name from Codex's
+  own. The check can't tell which, so it reads the seat both ways and refuses
+  it if either offers a tool outside the set. That costs a second dry turn, and
+  refuses a seat Codex's own catalog has no entry for if what Codex offers a
+  model it doesn't know is outside the set. An empty list, which the dry turn's
+  override refuses, is never read. A seat that names no model is read on a
+  cached list only if it lists one; otherwise the dry turn starts on what an
+  API-key Codex picks from its own catalog. A signed-in Codex picks from the
+  same order but keeps every model, and a cached list that lists none can hide
+  one of its own. In 0.162.1's catalog the API offers every model, so with no
+  cache the two start on the same one. A cache Codex would treat as stale, or as fetched for
   another account, is still read, since it parses and is the nearest thing to
   what Codex fetches next. On a Linux seat's first turn after its home moved out
   of `~/.commonly`, the catalog is read from the old home. Whatever else a

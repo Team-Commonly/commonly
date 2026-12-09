@@ -17,13 +17,16 @@ import { join } from 'path';
 import {
   MEASURED_PUBLIC_CODEX_TOOLS,
   PUBLIC_CODEX_TOOLS_CODE,
+  catalogReplacesCodexOwn,
   checkOfferedTools,
+  codexCatalogEntry,
   forgetOfferedTools,
   nestedToolNames,
   offeredToolNames,
   publicCodexToolsError,
   readOfferedTools,
   readSeatModelCatalog,
+  signedInDefaultModel,
   unmeasuredTools,
 } from '../src/lib/adapters/codex-tool-probe.js';
 import { SPAWN_FAILURE_CLASS, classifySpawnFailure } from '../src/lib/spawn-retry.js';
@@ -392,11 +395,25 @@ describe('readSeatModelCatalog', () => {
     await expect(readSeatModelCatalog(home, { version: '0.162.1', model })).resolves.toBeNull();
   });
 
-  test('a list with no listed model is read when it has the seat\'s model: that entry replaces Codex\'s own', async () => {
+  // Codex runs a model on the entry whose name is the longest the model
+  // starts with, or, for `<namespace>/<model>`, the one for the rest of it.
+  test.each([
+    ['the seat\'s model', 'gpt-5.5'],
+    ['a dated name of it', 'gpt-5.5-2026-12-01'],
+    ['it under one namespace', 'custom/gpt-5.5'],
+  ])('a list with no listed model is read when it has an entry Codex picks for %s', async (_label, model) => {
     const seatEntry = { slug: 'gpt-5.5', visibility: 'hide', tool_mode: 'code_mode_only' };
     await cache({ models: [hidden, seatEntry] });
-    await expect(readSeatModelCatalog(home, { version: '0.162.1', model: 'gpt-5.5' }))
-      .resolves.toEqual([hidden, seatEntry]);
+    await expect(readSeatModelCatalog(home, { version: '0.162.1', model })).resolves.toEqual([hidden, seatEntry]);
+  });
+
+  test.each([
+    ['a name the entry\'s does not start', 'gpt-5'],
+    ['two namespaces', 'a/b/gpt-5.5'],
+    ['a name with a slash after the namespace', 'a/gpt-5.5/x'],
+  ])('a list with no listed model and no entry Codex picks for %s is no catalog', async (_label, model) => {
+    await cache({ models: [hidden, { slug: 'gpt-5.5', visibility: 'hide' }] });
+    await expect(readSeatModelCatalog(home, { version: '0.162.1', model })).resolves.toBeNull();
   });
 
   test('a list that lists a model is read whatever the seat\'s model: it replaces Codex\'s own catalog', async () => {
@@ -421,6 +438,95 @@ describe('readSeatModelCatalog', () => {
 
   test('no home is no catalog', async () => {
     await expect(readSeatModelCatalog(null)).resolves.toBeNull();
+  });
+});
+
+// Codex's own pick, from codex-rs/models-manager (manager.rs) in 0.162.1, and
+// measured offline on that binary: `gpt-5.5-2026-12-01` and `custom/gpt-5.5`
+// were both sent with the tools of a hidden `gpt-5.5` entry.
+describe('codexCatalogEntry', () => {
+  const entry = (slug, more = {}) => ({ slug, ...more });
+  const models = [entry('gpt-5'), entry('gpt-5.5'), entry('gpt-5.5-mini'), entry('other')];
+  test.each([
+    ['an exact name', 'gpt-5.5', 'gpt-5.5'],
+    ['the longest name the model starts with', 'gpt-5.5-2026-12-01', 'gpt-5.5'],
+    ['a longer one when it fits', 'gpt-5.5-mini-x', 'gpt-5.5-mini'],
+    ['one namespace stripped when nothing else fits', 'custom/gpt-5.5-x', 'gpt-5.5'],
+    ['a namespace of letters, digits, _ and -', 'my_org-2/gpt-5.5', 'gpt-5.5'],
+  ])('%s', (_label, model, slug) => {
+    expect(codexCatalogEntry(model, models)?.slug).toBe(slug);
+  });
+
+  test('a name the model starts with wins over the namespace retry', () => {
+    expect(codexCatalogEntry('other/gpt-5.5', models)?.slug).toBe('other');
+  });
+
+  test('of two entries with the same name, the first', () => {
+    const first = entry('gpt-5.5', { n: 1 });
+    expect(codexCatalogEntry('gpt-5.5-x', [first, entry('gpt-5.5', { n: 2 })])).toBe(first);
+  });
+
+  test.each([
+    ['no entry it starts with', 'claude-x'],
+    ['two namespaces', 'a/b/gpt-5.5'],
+    ['a slash after the namespace', 'custom/gpt-5.5/x'],
+    ['a namespace with another character', 'my.org/gpt-5.5'],
+    ['an empty namespace', '/gpt-5.5'],
+    ['no model', null],
+    ['an empty model', ''],
+  ])('%s is no entry', (_label, model) => {
+    expect(codexCatalogEntry(model, models)).toBeNull();
+  });
+
+  test('a list that is not one has no entry', () => {
+    expect(codexCatalogEntry('gpt-5.5', null)).toBeNull();
+  });
+});
+
+describe('catalogReplacesCodexOwn', () => {
+  test.each([
+    ['a list that lists a model', [{ slug: 'a', visibility: 'hide' }, { slug: 'b', visibility: 'list' }], true],
+    ['a list that lists none', [{ slug: 'a', visibility: 'hide' }], false],
+    ['no list', null, false],
+  ])('%s', (_label, models, expected) => {
+    expect(catalogReplacesCodexOwn(models)).toBe(expected);
+  });
+});
+
+// The model a ChatGPT sign-in starts on with none named. Measured offline on
+// codex-cli 0.162.1 with an API key: it skipped a model with
+// `supported_in_api: false` for the next, failed "No models are available"
+// when every one was, and ran on one named with `--model` either way.
+describe('signedInDefaultModel', () => {
+  const m = (slug, priority, more = {}) => ({
+    slug, priority, visibility: 'list', supported_in_api: true, ...more,
+  });
+  test('the first listed model by priority, whatever the catalog\'s order', () => {
+    expect(signedInDefaultModel([m('b', 2), m('a', 1), m('c', 3)])).toBe('a');
+  });
+
+  test('a model only a ChatGPT sign-in can use is kept', () => {
+    expect(signedInDefaultModel([m('api', 2), m('chat-only', 1, { supported_in_api: false })])).toBe('chat-only');
+  });
+
+  test('a hidden model is passed over for a listed one', () => {
+    expect(signedInDefaultModel([m('hidden', 1, { visibility: 'hide' }), m('listed', 2)])).toBe('listed');
+  });
+
+  test('with none listed, the first by priority', () => {
+    expect(signedInDefaultModel([m('b', 2, { visibility: 'hide' }), m('a', 1, { visibility: 'hide' })])).toBe('a');
+  });
+
+  test('of equal priority, the catalog\'s order', () => {
+    expect(signedInDefaultModel([m('first', 1), m('second', 1)])).toBe('first');
+  });
+
+  test.each([
+    ['an empty list', []],
+    ['no list', null],
+    ['an entry with no name', [{ priority: 1, visibility: 'list' }]],
+  ])('%s names none', (_label, models) => {
+    expect(signedInDefaultModel(models)).toBeNull();
   });
 });
 
