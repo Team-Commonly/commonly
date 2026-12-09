@@ -2871,7 +2871,8 @@ export async function runAgent(
         // For a hosted install this cap is the person's plan line, so it is
         // their agent across its rooms and leaves out the runs their meter
         // leaves out (nativeTurnsToday), or a third room would be a third
-        // day's turns. The per-user ceiling below counts every run.
+        // day's turns. The per-user ceiling below counts every run but the
+        // first-contact greeting.
         ...(hostedNative
           ? {
             metered: { $ne: false },

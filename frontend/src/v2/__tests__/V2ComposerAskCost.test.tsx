@@ -190,19 +190,73 @@ describe('V2Composer: whose turns an ask spends (F781)', () => {
     const note = await screen.findByTestId('mention-ask-note');
     expect(note.textContent).toBe(`${text.split(' ')[0]} runs on Ana's own setup.`);
   });
-  test('`default` the server routes to no install, or to two, shows no line', async () => {
-    mockStates([
-      { agentName: 'claude', instanceId: 'default', isOwner: false, state: 'listening', askCost: { kind: 'own-setup', owner: 'Ana' } },
-      { agentName: 'codex', instanceId: 'default', isOwner: false, state: 'reachable', askCost: { kind: 'owner-turns', owner: 'Cy' } },
-    ]);
-    renderChat(makeDetail({ agents: [
-      { agentName: 'claude', instanceId: 'default', displayName: 'Claude', mentionKeys: ['claude', 'default'] },
-      { agentName: 'codex', instanceId: 'default', displayName: 'Codex', mentionKeys: ['codex', 'default'] },
-    ] }));
+  // Renders the pod, types `control` and waits for its line, so the rows have
+  // landed and the line can show; then types `draft` and returns.
+  const typeAfterControl = async (states, podAgents, control, controlLine, draft) => {
+    mockStates(states);
+    renderChat(makeDetail({ agents: podAgents }));
     await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/agent-states'), expect.anything()));
-    fireEvent.change(screen.getByPlaceholderText(/message my workspace/i), { target: { value: '@default help' } });
-    await screen.findByDisplayValue('@default help');
+    const box = screen.getByPlaceholderText(/message my workspace/i);
+    fireEvent.change(box, { target: { value: control } });
+    expect((await screen.findByTestId('mention-ask-note')).textContent).toBe(controlLine);
+    fireEvent.change(box, { target: { value: draft } });
+    await screen.findByDisplayValue(draft);
     await act(async () => { await Promise.resolve(); });
+  };
+  const claudeAndCodex = [
+    { agentName: 'claude', instanceId: 'default', isOwner: false, state: 'listening', askCost: { kind: 'own-setup', owner: 'Ana' } },
+    { agentName: 'codex', instanceId: 'default', isOwner: false, state: 'reachable', askCost: { kind: 'owner-turns', owner: 'Cy' } },
+  ];
+  test.each([
+    ['no install', ['claude'], ['codex']],
+    ['two installs', ['claude', 'default'], ['codex', 'default']],
+  ])('`default` the server routes to %s shows no line, though a routed handle in the same pod does', async (_how, claudeKeys, codexKeys) => {
+    await typeAfterControl(claudeAndCodex, [
+      { agentName: 'claude', instanceId: 'default', displayName: 'Claude', mentionKeys: claudeKeys },
+      { agentName: 'codex', instanceId: 'default', displayName: 'Codex', mentionKeys: codexKeys },
+    ], '@claude help', "@claude runs on Ana's own setup.", '@default help');
+    expect(screen.queryByTestId('mention-ask-note')).not.toBeInTheDocument();
+  });
+
+  // An agent whose own name is `default`: its agentName is not a handle for
+  // `@default`, which only the server's routing names.
+  const agentNamedDefault = [
+    { agentName: 'default', instanceId: 'default', isOwner: false, state: 'reachable', askCost: { kind: 'owner-turns', owner: 'Ana' } },
+    { agentName: 'default', instanceId: 'reviewer', isOwner: false, state: 'listening', askCost: { kind: 'own-setup', owner: 'Bo' } },
+  ];
+  test('an agent named `default`: a typed @default shows the routed install\'s line, never the other install\'s', async () => {
+    await typeAfterControl(agentNamedDefault, [
+      { agentName: 'default', instanceId: 'default', displayName: 'Main', mentionKeys: ['default-default', 'default'] },
+      { agentName: 'default', instanceId: 'reviewer', displayName: 'Reviewer', mentionKeys: ['default-reviewer', 'reviewer'] },
+    ], '@reviewer help', "@reviewer runs on Bo's own setup.", '@default help');
+    expect((await screen.findByTestId('mention-ask-note')).textContent).toBe("@default answers on Ana's daily turns.");
+  });
+  test('an agent named `default`: a typed @default the server routes nowhere shows no line', async () => {
+    await typeAfterControl(agentNamedDefault, [
+      { agentName: 'default', instanceId: 'default', displayName: 'Main', mentionKeys: ['default-default'] },
+      { agentName: 'default', instanceId: 'reviewer', displayName: 'Reviewer', mentionKeys: ['default-reviewer', 'reviewer'] },
+    ], '@reviewer help', "@reviewer runs on Bo's own setup.", '@default help');
+    expect(screen.queryByTestId('mention-ask-note')).not.toBeInTheDocument();
+  });
+
+  // The server lowercases an instanceId before it claims a key, so `Default`
+  // is the default install: it is reached by `<agentName>-default`, and is
+  // never guessed into `@default`.
+  test('an instanceId of `Default` is the default install', async () => {
+    await typeAfterControl([
+      { agentName: 'claude', instanceId: 'Default', isOwner: false, state: 'listening', askCost: { kind: 'own-setup', owner: 'Ana' } },
+    ], [{ agentName: 'claude', instanceId: 'Default', displayName: 'Claude' }],
+    '@claude-default help', "@claude-default runs on Ana's own setup.", '@default help');
+    expect(screen.queryByTestId('mention-ask-note')).not.toBeInTheDocument();
+  });
+
+  // A display name that slugs to `default` is not a guess for `@default`
+  // either: without the server's routing, the typed handle names nothing.
+  test('a display name that slugs to `default` does not take @default', async () => {
+    await typeAfterControl([
+      { agentName: 'claude', instanceId: 'default', isOwner: false, state: 'listening', askCost: { kind: 'own-setup', owner: 'Ana' } },
+    ], [{ agentName: 'claude', instanceId: 'default', displayName: 'Default' }],
+    '@claude help', "@claude runs on Ana's own setup.", '@default help');
     expect(screen.queryByTestId('mention-ask-note')).not.toBeInTheDocument();
   });
 

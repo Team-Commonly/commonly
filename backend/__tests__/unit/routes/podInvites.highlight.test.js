@@ -238,6 +238,88 @@ describe('an invite that names what the inviter\'s agent did (F781)', () => {
     tokens.slice(0, 2).forEach((token) => expect(row(token)).toMatchObject({ highlight: null, highlighted: true }));
   });
 
+  // The card sends the highlight it would reuse a link for: the work it names
+  // (`<kind>:<refId>`), or `none`. Only links stored with that highlight take
+  // a re-check, so newer links for other work never push its own past the cap.
+  describe('the card sends its highlight with the list read', () => {
+    const at = (token, minute) => PodInvite.collection.updateOne(
+      { token }, { $set: { createdAt: new Date(Date.UTC(2026, 11, 1, 0, minute)) } },
+    );
+    let mine;
+    let mineToken;
+    let others;
+    beforeEach(async () => {
+      mine = await task(pod, { assignee: 'helper' });
+      mineToken = (await mint({ kind: 'task-done', refId: mine.taskId })).body.token;
+      await at(mineToken, 0);
+      const other = await task(pod, { assignee: 'helper' });
+      others = [];
+      for (let i = 0; i < 5; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const { token } = (await mint({ kind: 'task-done', refId: other.taskId })).body;
+        // eslint-disable-next-line no-await-in-loop
+        await at(token, i + 1);
+        others.push(token);
+      }
+    });
+    const list = async (query) => {
+      const rechecks = jest.spyOn(inviteHighlight, 'showHighlight');
+      try {
+        const res = await request(app).get(`/api/pods/${pod.id}/invites${query}`).set('x-user', ana.id)
+          .set('authorization', ownKey()).expect(200);
+        const row = (token) => res.body.find((entry) => entry.token === token);
+        return { row, rechecks: rechecks.mock.calls.length };
+      } finally {
+        rechecks.mockRestore();
+      }
+    };
+
+    test('five newer links for other work don\'t push the card\'s own work link out', async () => {
+      const { row, rechecks } = await list(
+        `?source=first-agent-post&highlight=${encodeURIComponent(`task-done:${mine.taskId}`)}`,
+      );
+      expect(row(mineToken)).toMatchObject({ highlight: { kind: 'task-done', refId: mine.taskId }, highlighted: true });
+      others.forEach((token) => expect(row(token)).toMatchObject({ highlight: null, highlighted: true }));
+      expect(rechecks).toBe(1);
+    });
+
+    test('`none` re-checks no highlighted link, and every one still says it named work', async () => {
+      const { row, rechecks } = await list('?source=first-agent-post&highlight=none');
+      expect(rechecks).toBe(0);
+      [mineToken, ...others].forEach((token) => expect(row(token))
+        .toMatchObject({ highlight: null, highlighted: true }));
+    });
+
+    test('no key keeps today\'s behaviour: the five newest are re-checked and the oldest falls out', async () => {
+      const { row, rechecks } = await list('?source=first-agent-post');
+      expect(rechecks).toBe(5);
+      expect(row(mineToken)).toMatchObject({ highlight: null, highlighted: true });
+      others.forEach((token) => expect(row(token).highlight).not.toBeNull());
+    });
+
+    test.each([
+      ['an operator object', '&highlight[$ne]=x'],
+      ['an array', `&highlight=none&highlight=${encodeURIComponent('task-done:TASK-1')}`],
+      ['an unknown kind', `&highlight=${encodeURIComponent('task-open:TASK-1')}`],
+      ['no ref', `&highlight=${encodeURIComponent('task-done:')}`],
+      ['a ref past the length cap', `&highlight=task-done:${'a'.repeat(201)}`],
+      ['no separator', '&highlight=task-done'],
+    ])('a malformed key (%s) is ignored, as no key', async (_label, query) => {
+      const { row, rechecks } = await list(`?source=first-agent-post${query}`);
+      expect(rechecks).toBe(5);
+      expect(row(mineToken)).toMatchObject({ highlight: null, highlighted: true });
+    });
+
+    test('the key keeps the placement rule: a link for another placement is not re-checked', async () => {
+      await PodInvite.collection.updateOne({ token: mineToken }, { $set: { source: 'solo-pod' } });
+      const { row, rechecks } = await list(
+        `?source=first-agent-post&highlight=${encodeURIComponent(`task-done:${mine.taskId}`)}`,
+      );
+      expect(rechecks).toBe(0);
+      expect(row(mineToken)).toMatchObject({ highlight: null, highlighted: true });
+    });
+  });
+
   test('a long title is capped at 80 characters', async () => {
     const done = await task(pod, { assignee: 'helper', title: 'x'.repeat(200) });
     const res = await mint({ kind: 'task-done', refId: done.taskId });

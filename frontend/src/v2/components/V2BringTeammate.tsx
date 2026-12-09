@@ -193,10 +193,12 @@ const BringTeammateContent: React.FC<Props> = ({
     if (!inviteePodId) return '';
     let rows: InviteLink[];
     try {
-      // The placement tells the server which links this card could reuse, so
-      // only those take one of its few highlight re-checks.
+      // The placement and the highlight (the work this card names, or `none`)
+      // tell the server which links this card could reuse, so only those take
+      // one of its few highlight re-checks.
       rows = await apiRef.current.get<InviteLink[]>(
-        `/api/pods/${inviteePodId}/invites?source=${encodeURIComponent(source)}`,
+        `/api/pods/${inviteePodId}/invites?source=${encodeURIComponent(source)}`
+        + `&highlight=${encodeURIComponent(highlightKey || 'none')}`,
       );
     } catch (error) {
       if (inNewPod && podGone(error)) { forgetNewPod(); return ''; }
