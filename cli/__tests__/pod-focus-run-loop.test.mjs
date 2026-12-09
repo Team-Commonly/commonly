@@ -172,8 +172,9 @@ describe('performRun pod-focus turn seam', () => {
 
     const prompt = spawn.mock.calls[0][0];
     expect(prompt).not.toContain('TAIL-NOT-SHOWN');
-    expect(prompt).toContain(`| ${'m'.repeat(4000)}\n(cut at 4000 characters; the whole file is the MEMORY.md `
-      + 'asset that commonly_get_context returns for this pod)\n=== End of pod memory ===');
+    expect(prompt).toContain(`| ${'m'.repeat(4000)}\n(cut at 4000 characters; the rest is in the MEMORY.md `
+      + 'asset that commonly_get_context returns for this pod, which is marked if that read cuts it too)'
+      + '\n=== End of pod memory ===');
   });
 
   test('a read with no MEMORY.md leaves the turn without the frame', async () => {
