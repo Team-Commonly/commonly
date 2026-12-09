@@ -358,8 +358,14 @@ export const moveAgentSeat = async ({
       if (!minted?.token) throw new Error('The new key was not minted');
       const code = await connectCodeFor(agentUser._id, minted.token, claimedAt);
       // A newer move's code is there (it took over once this one's hold
-      // lapsed, and ended this move's key): this move set nothing up.
-      if (code && 'superseded' in code) throw lostHold();
+      // lapsed, and ended this move's key): this move set nothing up. The key
+      // it minted for that code is ended here, by its own hash, so no unused
+      // key is left behind whichever writer stored the newer code.
+      if (code && 'superseded' in code) {
+        await revokeRuntimeTokenEverywhere(hash(minted.token))
+          .catch((undo: Error) => console.warn('[agent-move] ending the unused key failed:', undo.message));
+        throw lostHold();
+      }
       if (!(await stillMine())) throw lostHold();
       // A handover doesn't touch the hold, and can land after the mint's own
       // last owner check: then this key and code are the old owner's, for an

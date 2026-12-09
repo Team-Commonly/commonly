@@ -37,6 +37,7 @@ interface AgentSocket {
   leave(room: string): void;
   emit(event: string, data?: unknown): void;
   on(event: string, handler: (...args: unknown[]) => void): void;
+  disconnect(close?: boolean): void;
   connected: boolean;
 }
 
@@ -189,9 +190,14 @@ class AgentWebSocketService {
         lastPong: Date.now(),
       });
 
+      // Joined before the key is read again, and synchronously: a revoke that
+      // lands after that read closes this room with the socket in it, and one
+      // that landed before it is seen by the read. Auth passed a few awaits
+      // ago, and a revoke whose room close ran in between found the room
+      // empty, so without the read this socket would keep a dead key.
       socket.join(`agent:${socket.agentKey}`);
 
-      this.replayPendingEvents(socket);
+      void this.admitAndReplay(socket);
 
       socket.on('subscribe', (payload: unknown) => {
         const { podIds } = payload as { podIds?: unknown[] };
@@ -300,10 +306,50 @@ class AgentWebSocketService {
     console.log('[agent-ws] Agent WebSocket namespace initialized on /agents');
   }
 
+  /**
+   * Whether the key this socket authenticated with still would: the checks
+   * validateAgentToken makes (the credential ledger through the shared gate,
+   * then the key's copy on the bot User or on an active installation),
+   * without its writes. A JWT socket carries no tokenHash, and no revoke ends
+   * a JWT.
+   */
+  async keyStillLive(socket: AgentSocket): Promise<boolean> {
+    const { tokenHash } = socket;
+    if (!tokenHash) return true;
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const AgentCredential = require('../models/AgentCredential');
+    const credential = await AgentCredential.findOne({ tokenHash });
+    if (credential && await runtimeCredentialRefusalReason(credential)) return false;
+    const holder = await User.findOne({
+      'agentRuntimeTokens.tokenHash': tokenHash, isBot: true,
+    }) as AgentUserDoc | null;
+    if (holder) return !embeddedRuntimeTokenExpired(holder, tokenHash);
+    return Boolean(await AgentInstallation.findOne({ 'runtimeTokens.tokenHash': tokenHash, status: 'active' }));
+  }
+
+  /** The connection's last step: a dead key is dropped before anything is replayed to it. */
+  private async admitAndReplay(socket: AgentSocket): Promise<void> {
+    let live = false;
+    try {
+      live = await this.keyStillLive(socket);
+    } catch (error) {
+      // Closed on a failed read: the client reconnects through auth.
+      console.warn(`[agent-ws] Key check failed for ${socket?.agentKey}: ${(error as Error).message}`);
+    }
+    if (!live) {
+      console.log(`[agent-ws] Key ended during admission, disconnecting: ${socket.agentKey}`);
+      socket.disconnect(true);
+      return;
+    }
+    await this.replayPendingEvents(socket);
+  }
+
   async replayPendingEvents(socket: AgentSocket, limit = 50): Promise<void> {
     // A socket that connected before its owner lost access gets no more events.
     if (!await cloudRuntimeMayRun(socket.agentName, socket.instanceId || 'default')) return;
     try {
+      // Nor one whose key was revoked since it connected, whoever calls this.
+      if (!await this.keyStillLive(socket)) return;
       const installations = await AgentInstallation.find({
         agentName: socket.agentName.toLowerCase(),
         instanceId: socket.instanceId || 'default',

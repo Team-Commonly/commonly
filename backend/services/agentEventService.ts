@@ -1537,6 +1537,9 @@ class AgentEventService {
    * is set by the same compare-and-set that wins the right to post, so a
    * second replica, a later sweep or a later retire posts nothing more. A row
    * never claimed (attempts 0) is left to the notices posted at mention time.
+   * A move's hand-back (F782, releaseHeldForMove) is stamped as released too:
+   * the old key's listen history is gone with it, so a new seat that never
+   * starts reads as never connected, which the batch below would not tell.
    *
    * F690. A row the requeue sweep put back (claimed, never acked, never handed
    * back: a closed terminal, a killed laptop) has no release stamp, so it is
@@ -3379,9 +3382,11 @@ class AgentEventService {
 
   // F782: an agent moved to another seat. Its old seat's keys are already
   // revoked, so what that seat held would wait for the requeue sweep (10–20
-  // minutes). Hand it back now, the way that sweep does: pending, with the
-  // nonce cleared so the old seat can no longer ack it, and without a release
-  // stamp (this is not the runner's hand-back). The same requeue cap applies;
+  // minutes). Hand it back now: pending, with the nonce cleared so the old
+  // seat can no longer ack it, and with a release stamp, because it is a
+  // hand-back. The old key's listen history went with the key, so the agent
+  // reads as never connected until the new seat listens, and only a released
+  // row is noticed then (noticeUnclaimedReleases). The same requeue cap applies;
   // a row at the cap stays for the sweep to retire with its line. In-process
   // rows are never a seat's, so they are left alone.
   //
@@ -3443,7 +3448,7 @@ class AgentEventService {
           deliveryNonce: row.deliveryNonce ?? null,
         },
         {
-          $set: { status: 'pending', deliveredAt: null, deliveryNonce: null, releasedAt: null },
+          $set: { status: 'pending', deliveredAt: null, deliveryNonce: null, releasedAt: new Date() },
           ...(row.attempts > 1 && row.deliveryMode !== 'digest' ? { $inc: { attempts: -1 } } : {}),
         },
       ) as { modifiedCount?: number };

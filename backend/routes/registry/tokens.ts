@@ -603,9 +603,11 @@ const moveHoldsAgent = (move: AgentMoveFence, issuer: any): boolean => {
  * F782: a forced rotation (the page's runtime-tokens route, a provision)
  * revokes before it mints. While a move holds the agent the key there is the
  * move's, so the rotation is refused before it ends anything, not only at its
- * mint. Called after the rotation reads the keys it would end: a move that
- * held the agent at that read still holds it here, and one that claims after
- * it mints a key the read doesn't have.
+ * mint. Called after the rotation reads the keys it would end. A move holding
+ * the agent here refuses it, and one that claims after the read mints a key
+ * the read doesn't have. A move whose hold ended between the read and this
+ * check isn't refused: the rotation then ends the key that move made, as a
+ * rotation started just after the move would, and returns its own.
  */
 const refuseWhileMoving = async (agentUserId: unknown): Promise<void> => {
   if (moveHoldsAgent(await readAgentMove(agentUserId), null)) throw new AgentMovingTokenRefused();

@@ -171,6 +171,24 @@ test('a dsh agent with no other computer is offered no move at all', async () =>
   expect(screen.queryByTestId('agent-move-seat')).not.toBeInTheDocument();
 });
 
+// OpenCode can't either: on a clean computer `agent run` starts it as a public
+// seat, which refuses every turn until `attach --env` names a provider.
+test('an OpenCode agent is offered only the owner\'s other computers, never a new one', async () => {
+  renderBody({ runtimeType: 'wrapper', adapter: 'opencode', managed: true });
+  await openMove();
+  const target = screen.getByLabelText('Move to');
+  expect(target.querySelector('option[value="new"]')).toBeNull();
+  expect([...target.querySelectorAll('option')].map((option) => option.textContent)).toEqual(['Laptop']);
+});
+
+test('an OpenCode agent with no other computer is offered no move at all', async () => {
+  placementIs({ ...bound, activeMachines: [{ machineId: 'mac-a', name: 'Studio Mac' }] });
+  renderBody({ runtimeType: 'wrapper', adapter: 'opencode', managed: true });
+  await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/agent-binding/placement', expect.anything()));
+  await act(async () => {});
+  expect(screen.queryByTestId('agent-move-seat')).not.toBeInTheDocument();
+});
+
 test('a computer that went away while picked isn\'t posted again: the move goes where the list now shows', async () => {
   placementIs({
     ...bound,
