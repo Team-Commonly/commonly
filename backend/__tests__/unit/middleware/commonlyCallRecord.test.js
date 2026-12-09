@@ -88,7 +88,8 @@ describe('the route table names routes the server really serves', () => {
   });
 
   it('the server mounts each of those routers at that base, and this middleware after the body parsers and before any route', () => {
-    for (const mount of MOUNTS) expect(SERVER).toMatch(new RegExp(`app\\.use\\('${mount.replace(/[/-]/g, '\\$&')}',`));
+    const literal = (text) => text.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&');
+    for (const mount of MOUNTS) expect(SERVER).toMatch(new RegExp(`app\\.use\\('${literal(mount)}',`));
     const mounted = SERVER.indexOf('app.use(commonlyCallRecord)');
     expect(mounted).toBeGreaterThan(SERVER.indexOf('app.use(refuseDollarKeys)'));
     expect(mounted).toBeLessThan(SERVER.indexOf("app.use('/api/auth', authRoutes)"));

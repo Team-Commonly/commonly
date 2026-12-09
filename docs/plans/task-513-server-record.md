@@ -126,7 +126,12 @@ endpoint. Every writer and the endpoint are off unless the pod is listed in
 - **Checked before anything else:** a request without a `cm_agent_` token,
   the only kind agent auth takes, goes on untouched. The middleware runs
   before auth and every rate limit, so without that check anyone could send
-  the header and make a delete's early lookup query PostgreSQL for free.
+  the header and make a delete's early lookup query PostgreSQL for free. A
+  made-up token with the prefix still reaches it. So does any request that
+  reaches `dualAuth`: the delete route's limiter keys on the token as sent, so
+  each made-up token gets a fresh bucket, and verifying it is itself a database
+  read. The early lookup, one read of a message by id, adds to that cost and
+  opens nothing new.
 - **Known gaps:** a request that ends in the app's error handler (`next(err)`)
   is not recorded, because Express restores `req.baseUrl` before that handler
   runs and the answered route can no longer be read. A call whose message id
