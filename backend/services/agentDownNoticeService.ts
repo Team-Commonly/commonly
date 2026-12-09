@@ -210,9 +210,11 @@ let sweepAfter: unknown = null;
  * again in the row's pod, a signed-out one with a turn that completed after
  * the row. Only that evidence closes a row: an agent whose tokens were
  * revoked reads as never connected, which isn't back. Runs with the
- * five-minute passes. A dark row whose agent is no longer in that pod closes
- * too, since nobody can wait on it there. A read that fails leaves the row
- * for the next pass.
+ * five-minute passes. A dark row whose agent is no longer in that pod (no
+ * install row, or uninstalled) closes too, since nobody can wait on it there.
+ * A paused install, or any other status, isn't a recovery: its row stays open
+ * until the agent is back or the row ages out. A read that fails leaves the
+ * row for the next pass.
  *
  * Each pass checks up to `limit` rows, starting after the last row the pass
  * before checked, so every open row gets its turn when more are open than
@@ -232,27 +234,39 @@ export async function sweepAgentDownRows(
   for (const row of rows) {
     try {
       // eslint-disable-next-line no-await-in-loop -- bounded by SWEEP_LIMIT
-      const agent = await User.findById(row.actorUserId).select('+lastTurn username botMetadata').lean() as (AgentRow & {
+      const agent = await User.findById(row.actorUserId)
+        .select('+lastTurn +lastCompletedTurnAt username botMetadata').lean() as (AgentRow & {
         lastTurn?: { outcome?: string; at?: Date } | null;
+        lastCompletedTurnAt?: Date | null;
       }) | null;
       const since = new Date(row.sourceCreatedAt || row.createdAt || 0).getTime();
       let back = false;
       if (!agent?.botMetadata?.agentName) {
         back = true;
       } else if (row.agentDownReason === 'dark') {
+        const agentName = String(agent.botMetadata.agentName).toLowerCase();
+        const instanceId = agent.botMetadata.instanceId || 'default';
         // eslint-disable-next-line no-await-in-loop
-        const reach = await agentReach({
-          podId: String(row.podId),
-          agentName: String(agent.botMetadata.agentName).toLowerCase(),
-          instanceId: agent.botMetadata.instanceId || 'default',
-          now,
-        });
-        // Listening again, or now a native agent, which is always reachable.
-        // Never connected (its tokens revoked) or unknown isn't a recovery.
-        back = !reach || reach.state === 'listening' || reach.state === 'reachable';
+        const reach = await agentReach({ podId: String(row.podId), agentName, instanceId, now });
+        if (reach) {
+          // Listening again, or now a native agent, which is always reachable.
+          // Never connected (its tokens revoked) or unknown isn't a recovery.
+          back = reach.state === 'listening' || reach.state === 'reachable';
+        } else {
+          // No active install: closed only when the agent has left the pod.
+          // A paused one is still there and hasn't come back.
+          // eslint-disable-next-line no-await-in-loop
+          const installed = await AgentInstallation.exists({
+            ...installationIdentityFilter(agentName, instanceId), podId: row.podId, status: { $ne: 'uninstalled' },
+          }).collation(IDENTITY_COLLATION);
+          back = !installed;
+        }
       } else {
-        const turnAt = agent.lastTurn?.outcome === 'completed' && agent.lastTurn.at ? new Date(agent.lastTurn.at).getTime() : 0;
-        back = turnAt > since;
+        const completedAt = [
+          agent.lastTurn?.outcome === 'completed' ? agent.lastTurn.at : null,
+          agent.lastCompletedTurnAt,
+        ].map((at) => (at ? new Date(at).getTime() : 0));
+        back = Math.max(...completedAt) > since;
         if (!back) {
           // The runner's own record of a completed turn: its time, which the
           // next spawn doesn't clear and a settle with no outcome doesn't move.

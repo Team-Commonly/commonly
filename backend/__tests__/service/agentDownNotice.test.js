@@ -349,6 +349,26 @@ describe('the owner hears when their agent is down (F783)', () => {
       expect((await rowsFor(owner._id))[0].status).toBe('resolved');
     });
 
+    it('closes a dark row whose install row is gone', async () => {
+      const { owner, asker, bot, pod } = await world();
+      await noteAgentDark({ podId: pod._id, agent: bot, senderId: asker._id, now: NOW });
+      await AgentInstallation.deleteMany({});
+      expect((await sweepAgentDownRows({ now: NOW })).resolved).toBe(1);
+      expect((await rowsFor(owner._id))[0]).toMatchObject({ status: 'resolved', resolvedBy: 'actioned' });
+    });
+
+    // Paused is still installed, and hasn't come back: only leaving the pod or
+    // listening again closes the row.
+    it.each(['paused', 'error', 'stale'])('leaves a dark row open while the install is %s, and closes it once uninstalled', async (status) => {
+      const { owner, asker, bot, pod } = await world();
+      await noteAgentDark({ podId: pod._id, agent: bot, senderId: asker._id, now: NOW });
+      await AgentInstallation.updateMany({}, { $set: { status } });
+      expect(await sweepAgentDownRows({ now: NOW })).toEqual({ checked: 1, resolved: 0, aged: 0 });
+      expect((await rowsFor(owner._id))[0].status).toBe('open');
+      await AgentInstallation.updateMany({}, { $set: { status: 'uninstalled' } });
+      expect((await sweepAgentDownRows({ now: NOW })).resolved).toBe(1);
+    });
+
     it('closes a row nobody acted on for 7 days as missed, and stops checking it', async () => {
       const { owner, asker, bot, pod } = await world();
       await noteAgentDark({ podId: pod._id, agent: bot, senderId: asker._id, now: NOW });
@@ -372,6 +392,25 @@ describe('the owner hears when their agent is down (F783)', () => {
       await User.updateOne({ _id: bot._id }, { $set: { lastTurn: lastTurn('failed', new Date(NOW.getTime() + 1000)) } });
       expect((await sweepAgentDownRows({ now: NOW })).resolved).toBe(0);
       await User.updateOne({ _id: bot._id }, { $set: { lastTurn: lastTurn('completed', new Date(NOW.getTime() + 2000)) } });
+      expect((await sweepAgentDownRows({ now: NOW })).resolved).toBe(1);
+      expect((await rowsFor(owner._id))[0]).toMatchObject({ status: 'resolved', resolvedBy: 'actioned' });
+    });
+
+    // A foreground agent has no runner record. Its completed turn, then an
+    // unrelated failed report before the sweep, still closes the row.
+    it('closes a signed-out row on a completed turn a later failed report replaced', async () => {
+      const { owner, bot } = await world();
+      await noteAgentSignedOut({ agentUserId: bot._id, reason: 'claude-signed-out', now: NOW });
+      const at = (ms) => new Date(NOW.getTime() + ms);
+      await User.updateOne({ _id: bot._id }, { $set: { lastCompletedTurnAt: at(-1000) } });
+      expect((await sweepAgentDownRows({ now: NOW })).resolved).toBe(0);
+      await User.updateOne({ _id: bot._id }, {
+        $set: {
+          lastCompletedTurnAt: at(1000),
+          lastTurn: { harness: 'claude', version: null, outcome: 'failed', reason: 'wont-start', at: at(2000) },
+        },
+      });
+      expect(await AgentRuntimeObservation.countDocuments({})).toBe(0);
       expect((await sweepAgentDownRows({ now: NOW })).resolved).toBe(1);
       expect((await rowsFor(owner._id))[0]).toMatchObject({ status: 'resolved', resolvedBy: 'actioned' });
     });

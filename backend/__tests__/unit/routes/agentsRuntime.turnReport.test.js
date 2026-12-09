@@ -83,6 +83,17 @@ describe('POST /api/agents/runtime/turn-report', () => {
     expect(stored()).toMatchObject({ harness: 'claude', outcome: 'completed', reason: null });
   });
 
+  // F783: the owner's signed-out row closes on a completed turn, so its time is
+  // kept apart from lastTurn, which the next failed report replaces.
+  test('a completed turn also stamps when it completed, at the report\'s own time; a failed one leaves it', async () => {
+    await post({ harness: 'claude', version: null, outcome: 'completed', reason: null });
+    const { $set } = mockUpdateOne.mock.calls[0][1];
+    expect($set.lastCompletedTurnAt).toBeInstanceOf(Date);
+    expect($set.lastCompletedTurnAt).toBe($set.lastTurn.at);
+    await post({ harness: 'claude', version: null, outcome: 'failed', reason: 'wont-start' });
+    expect(mockUpdateOne.mock.calls[1][1].$set).not.toHaveProperty('lastCompletedTurnAt');
+  });
+
   test('an unknown version is null, and an alias is stored as its catalog id', async () => {
     await post({ harness: 'claude-code', version: null, outcome: 'completed', reason: null });
     expect(stored()).toMatchObject({ harness: 'claude', version: null });

@@ -708,8 +708,12 @@ router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, 
   if (!valid) return res.status(400).json({ code: 'invalid_turn_report' });
   if (!req.agentUser?._id) return res.status(401).json({ code: 'agent_identity_required' });
   try {
+    const at = new Date();
     await User.updateOne({ _id: req.agentUser._id }, {
       $set: {
+        // F783: kept apart from lastTurn, which the next failed report
+        // replaces, so the owner's signed-out row still sees this completion.
+        ...(body.outcome === 'completed' ? { lastCompletedTurnAt: at } : {}),
         lastTurn: {
           harness: harness!.id,
           version: body.version,
@@ -724,7 +728,7 @@ router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, 
               ms: body.failure.ms,
             },
           } : {}),
-          at: new Date(),
+          at,
         },
       },
     });
