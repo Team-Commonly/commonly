@@ -1,8 +1,9 @@
-// Pausing an agent in a pod reaches its rows there in an older shape (F795).
-// The status write reads its rows by the exact instance id, while mentions go
-// to every active row in a pod and runtime auth accepts the older shapes, so an
-// older row left active kept a paused agent answering. Real mongod, through the
-// real route, because every claim here is about which rows the write reaches.
+// Pausing an agent in a pod reaches its rows there in an older shape, and a
+// resume brings them back (F795). The status write reads its rows by the exact
+// instance id, while mentions go to every active row in a pod and runtime auth
+// accepts the older shapes, so an older row left active kept a paused agent
+// answering. Real mongod, through the real route, because every claim here is
+// about which rows the write reaches.
 const express = require('express');
 const request = require('supertest');
 const jwt = require('jsonwebtoken');
@@ -17,7 +18,7 @@ const SECRET = 'pause-older-rows-test';
 const NAME = 'older-rows-agent';
 const LONG_AGO = Math.floor(new Date('2025-01-01T00:00:00Z').getTime() / 1000);
 
-describe('pausing an agent reaches its older rows in the same pod', () => {
+describe('pausing and resuming an agent reach its older rows in the same pod', () => {
   let app; let owner; let other; let admin; let pods;
   let seconds = 0;
 
@@ -96,16 +97,45 @@ describe('pausing an agent reaches its older rows in the same pod', () => {
     expect(stillActive).toEqual([]);
   });
 
-  it('leaves the older rows paused on resume, with the agent\'s own row back', async () => {
+  it('brings the older rows back on resume, so the pod\'s settings stay on the row that held them', async () => {
+    // Settings such as work-sharing consent are read from the pod's oldest
+    // active row, which here is the older one.
+    await AgentInstallation.collection.updateOne(
+      { agentName: NAME, podId: pods.noId._id, instanceId: { $exists: false } },
+      { $set: { workSharing: { mode: 'summary', setBy: owner._id } } },
+    );
     expect((await setStatus(owner, pods.noId._id, 'paused')).status).toBe(200);
     expect((await setStatus(owner, pods.noId._id, 'active')).status).toBe(200);
 
-    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'paused'], ['default', 'active'], ['second', 'active']]);
-    expect(await statuses(pods.cased._id)).toEqual([['Default', 'paused'], ['default', 'active']]);
-    // The pod's one row for writes is the running one again.
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'active'], ['default', 'active'], ['second', 'active']]);
+    expect(await statuses(pods.cased._id)).toEqual([['Default', 'active'], ['default', 'active']]);
+    expect(await statuses(pods.theirs._id)).toEqual([['(none)', 'active'], ['default', 'active']]);
+    expect(await statuses(pods.errored._id)).toEqual([['(none)', 'error'], ['default', 'active']]);
+    const olderRow = await AgentInstallation.collection.findOne(
+      { agentName: NAME, podId: pods.noId._id, instanceId: { $exists: false } },
+    );
     const row = await AgentInstallation.rowInPod(NAME, pods.noId._id);
-    expect(row.instanceId).toBe('default');
+    expect(String(row._id)).toBe(String(olderRow._id));
     expect(row.status).toBe('active');
+    expect(row.workSharing.mode).toBe('summary');
+  });
+
+  it('keeps an older row paused on resume where a row of its own would be refused', async () => {
+    // An in-process row beside a runtime token: one identity has one runtime.
+    const native = await Pod.create({
+      name: 'Older rows native', type: 'chat', createdBy: owner._id, members: [owner._id, other._id],
+    });
+    await AgentInstallation.create(own(native._id));
+    await older(native._id, owner._id, {
+      config: { runtime: { runtimeType: 'native' } }, runtimeTokens: [{ tokenHash: 'held', label: 'test' }],
+    });
+    expect((await setStatus(owner, native._id, 'paused')).status).toBe(200);
+    expect(await statuses(native._id)).toEqual([['(none)', 'paused'], ['default', 'paused']]);
+
+    expect((await setStatus(owner, native._id, 'active')).status).toBe(200);
+    expect(await statuses(native._id)).toEqual([['(none)', 'paused'], ['default', 'active']]);
+    // The rows with nothing in their way came back.
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'active'], ['default', 'active'], ['second', 'active']]);
   });
 
   it('pauses another person\'s older row for an instance admin', async () => {
