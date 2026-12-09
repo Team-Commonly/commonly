@@ -63,7 +63,7 @@ const attentionItemService = require('../../services/attentionItemService');
 const ownershipTransferService = require('../../services/ownershipTransferService');
 const { hash } = require('../../utils/secret');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
-const { startOwnershipTransferStore } = require('../utils/ownershipTransferStore');
+const { startOwnershipTransferStore, setDatabaseClockAhead } = require('../utils/ownershipTransferStore');
 
 /** Every handover record, or those with this status, as the repository reads them. */
 const transferRecords = async (status) => {
@@ -111,6 +111,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
   });
   afterEach(async () => {
     Object.assign(podDeletion.deleteClaimTiming, claimTiming);
+    setDatabaseClockAhead(0);
     await clearMongoDb();
     await mockDbPg.pool.query('DELETE FROM ownership_transfers');
     await mockDbPg.pool.query('DELETE FROM agent_installers');
@@ -4041,30 +4042,109 @@ describe('handing an agent or a pod to another person (F659)', () => {
         expect(await AttentionItem.countDocuments({ 'source.id': String(offered.id), status: 'open' })).toBe(1);
       });
 
-      test('an Accept whose own claim missed answers the same', async () => {
+      test('an Accept whose own claim lost to another run answers the same', async () => {
         const { ana, ben, seat } = await scene();
         const offered = await offerTo(ana, seat, ben);
         const realFind = transferRepo.findById;
-        // Its first read is current and before the date; its claim misses; its
-        // second read is the stale one, taken just before the other claim.
-        const find = jest.spyOn(transferRepo, 'findById')
-          .mockImplementationOnce((id) => realFind(id))
-          .mockImplementationOnce(async (id) => {
-            const read = await realFind(id);
-            expect(await transferRepo.claimAccepting(String(id))).not.toBeNull();
-            return { ...read, expiresAt: new Date(Date.now() - 1000) };
-          });
-        const claim = jest.spyOn(transferRepo, 'claimAccepting').mockImplementationOnce(async () => null);
+        // Its read finds the offer pending; another Accept claims it before
+        // this one's claim, which then misses for real.
+        const find = jest.spyOn(transferRepo, 'findById').mockImplementationOnce(async (id) => {
+          const read = await realFind(id);
+          expect(await transferRepo.claimAccepting(String(id))).not.toBeNull();
+          return read;
+        });
         let res;
         try {
           res = await post(ben, `/${offered.id}/accept`);
         } finally {
           find.mockRestore();
-          claim.mockRestore();
         }
         expect(res.status).toBe(409);
         expect(res.body.error).toBe('accept_in_progress');
         expect(await transferStatus(offered.id)).toBe('accepting');
+        expect(await AttentionItem.countDocuments({ 'source.id': String(offered.id), status: 'open' })).toBe(1);
+      });
+
+      test('an Accept whose claim finds the offer ended takes its card out again', async () => {
+        const { ana, ben, seat } = await scene();
+        const offered = await offerTo(ana, seat, ben);
+        const realFind = transferRepo.findById;
+        // Its read finds the offer pending; a cancel then ends the record but
+        // fails to take out the card, so this Accept's claim misses.
+        const find = jest.spyOn(transferRepo, 'findById').mockImplementationOnce(async (id) => {
+          const read = await realFind(id);
+          await setTransfer(id, 'status', 'cancelled');
+          return read;
+        });
+        let res;
+        try {
+          res = await post(ben, `/${offered.id}/accept`);
+        } finally {
+          find.mockRestore();
+        }
+        expect(res.status).toBe(409);
+        expect(res.body.error).toBe('transfer_closed');
+        expect(await AttentionItem.countDocuments({ 'source.id': String(offered.id), status: 'open' })).toBe(0);
+      });
+    });
+
+    describe('when the database\'s clock and the app\'s disagree', () => {
+      const openCards = (id) => AttentionItem.countDocuments({ 'source.id': String(id), status: 'open' });
+
+      test('an Accept whose claim misses on the database\'s clock ends the offer there, and its card', async () => {
+        const { ana, ben, seat } = await scene();
+        const offered = await offerTo(ana, seat, ben);
+        // Its date is still ahead on the app's clock and passed on the database's.
+        await setTransfer(offered.id, 'expires_at', new Date(Date.now() + 30_000));
+        setDatabaseClockAhead(60_000);
+        const res = await post(ben, `/${offered.id}/accept`);
+        expect(res.status).toBe(409);
+        expect(res.body.error).toBe('transfer_closed');
+        expect(await transferStatus(offered.id)).toBe('expired');
+        expect(await openCards(offered.id)).toBe(0);
+        // A new offer for the same agent isn't held back by it.
+        expect((await offerTo(ana, seat, ben)).status).toBe('pending');
+      });
+
+      test('an Accept that reads the offer past its date on an app clock running ahead goes on to claim it', async () => {
+        const { ana, ben, seat } = await scene();
+        const offered = await offerTo(ana, seat, ben);
+        // Its date has passed on the app's clock, not on the database's.
+        await setTransfer(offered.id, 'expires_at', new Date(Date.now() - 30_000));
+        setDatabaseClockAhead(-60_000);
+        const res = await post(ben, `/${offered.id}/accept`);
+        expect(res.status).toBe(200);
+        expect(await transferStatus(offered.id)).toBe('accepted');
+      });
+
+      test('a Decline or Cancel on an app clock running ahead goes ahead as for an open offer', async () => {
+        const { ana, ben, seat } = await scene();
+        const declined = await offerTo(ana, seat, ben);
+        await setTransfer(declined.id, 'expires_at', new Date(Date.now() - 30_000));
+        setDatabaseClockAhead(-60_000);
+        expect((await post(ben, `/${declined.id}/decline`)).status).toBe(200);
+        expect(await transferStatus(declined.id)).toBe('declined');
+        const cancelled = await offerTo(ana, seat, ben);
+        await setTransfer(cancelled.id, 'expires_at', new Date(Date.now() - 30_000));
+        expect((await post(ana, `/${cancelled.id}/cancel`)).status).toBe(200);
+        expect(await transferStatus(cancelled.id)).toBe('cancelled');
+      });
+
+      test('the sweep and a new offer\'s cleanup leave an offer the database\'s clock still holds open', async () => {
+        const { ana, ben, seat } = await scene();
+        const offered = await offerTo(ana, seat, ben);
+        await setTransfer(offered.id, 'expires_at', new Date(Date.now() - 30_000));
+        setDatabaseClockAhead(-60_000);
+        expect(await ownershipTransferService.expireTransfers()).toBe(0);
+        const again = await post(ana, '', { kind: 'agent', agentName: seat.name, instanceId: seat.instanceId, toUserId: String(ben._id) });
+        expect(again.status).toBe(409);
+        expect(again.body.error).toBe('transfer_pending');
+        expect(await transferStatus(offered.id)).toBe('pending');
+        expect(await openCards(offered.id)).toBe(1);
+        // Once the database's clock passes the date too, the sweep ends it.
+        setDatabaseClockAhead(0);
+        expect(await ownershipTransferService.expireTransfers()).toBe(1);
+        expect(await transferStatus(offered.id)).toBe('expired');
       });
     });
 

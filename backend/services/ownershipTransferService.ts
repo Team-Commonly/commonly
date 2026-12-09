@@ -562,7 +562,7 @@ const expireIfDue = async (targetKey: string): Promise<void> => {
   const due = await transfers.listDueFor(targetKey, new Date());
   for (const transfer of due) {
     // eslint-disable-next-line no-await-in-loop
-    await endTransfer(transfer, 'expired', null);
+    await expireOfferPastDate(transfer);
   }
 };
 
@@ -797,11 +797,18 @@ export const offerOrphanedPods = async (userId: string): Promise<number> => {
 // ---------------------------------------------------------------------------
 // End: accept, decline, cancel, expire
 
+/**
+ * Ends a pending offer, only while it is still pending. An expiry also waits
+ * for the database's clock to pass the offer's date, the clock an Accept's
+ * claim reads, whoever writes it (the sweep, Activity's read-back, a new
+ * offer's cleanup, or a Decline, Cancel or Accept that read it as past its
+ * date): an app clock running ahead never ends an offer an Accept could still
+ * claim. True when this call ended it (and took out its card).
+ */
 const endTransfer = async (
   transfer: Transfer, status: 'declined' | 'cancelled' | 'expired', actorId: unknown,
-  { pastDeadline = false }: { pastDeadline?: boolean } = {},
 ): Promise<boolean> => {
-  const ended = await transfers.transition(transfer.id, ['pending'], status, undefined, { pastDeadline });
+  const ended = await transfers.transition(transfer.id, ['pending'], status, undefined, { pastDeadline: status === 'expired' });
   if (!ended) return false;
   await resolveOfferRow(transfer, status);
   await audit(status === 'declined' ? 'decline' : status === 'cancelled' ? 'cancel' : 'expire', transfer, actorId);
@@ -816,8 +823,23 @@ const endTransfer = async (
  * Accept could still claim. True when this call ended it (and took out its card).
  */
 export const expireOfferPastDate = async (transfer: Transfer): Promise<boolean> => (
-  endTransfer(transfer, 'expired', null, { pastDeadline: true })
+  endTransfer(transfer, 'expired', null)
 );
+
+/**
+ * An offer read as pending and past its date on the app's clock. It ends here
+ * on the database's clock, and the answer is `transfer_closed`. When that
+ * clock still holds it open (the app's runs ahead), the record as it stands
+ * now comes back and the caller carries on as for an open offer. When another
+ * end or an Accept's claim got there first, the answer is the record as it
+ * stands (answerAsItStands).
+ */
+const expireOrCarryOn = async (transfer: Transfer): Promise<Transfer> => {
+  if (await expireOfferPastDate(transfer)) return fail(409, 'transfer_closed', 'This handover has already ended');
+  const now: Transfer | null = await transfers.findById(transfer.id);
+  if (now?.status === 'pending') return now;
+  return answerAsItStands(now);
+};
 
 const loadPending = async (id: string): Promise<Transfer> => {
   if (!validId(id)) return fail(404, 'transfer_not_found', 'Handover not found');
@@ -830,11 +852,9 @@ const loadPending = async (id: string): Promise<Transfer> => {
     await resolveOfferRow(transfer, transfer.status);
     return fail(409, 'transfer_closed', 'This handover has already ended');
   }
-  if (transfer.expiresAt.getTime() <= Date.now()) {
-    // An Accept may have claimed it since the read: answered as it stands now.
-    if (!(await endTransfer(transfer, 'expired', null))) return missedEnd(transfer.id);
-    return fail(409, 'transfer_closed', 'This handover has already ended');
-  }
+  // Past its date on the app's clock: it ends on the database's, or the
+  // decline or cancel goes ahead while that clock still holds it open.
+  if (transfer.expiresAt.getTime() <= Date.now()) return expireOrCarryOn(transfer);
   return transfer;
 };
 
@@ -1300,14 +1320,12 @@ export const acceptTransfer = async (input: { actorId: string; id: string }) => 
   if (!sameId(found.toUserId, input.actorId)) return fail(403, 'not_recipient', 'This handover names someone else');
   let transfer: Transfer | null;
   if (found.status === 'pending') {
-    if (found.expiresAt.getTime() <= Date.now()) {
-      // Another Accept may have claimed it since the read: answered as it stands now.
-      if (!(await endTransfer(found, 'expired', null))) return missedEnd(found.id);
-      return fail(409, 'transfer_closed', 'This handover has already ended');
-    }
+    // Past its date on the app's clock: it ends on the database's, or goes on
+    // to the claim while that clock still holds it open.
+    const open = found.expiresAt.getTime() <= Date.now() ? await expireOrCarryOn(found) : found;
     // Claimed before anything moves, so a second Accept never runs it twice.
     // Accepting still holds the agent or pod.
-    transfer = await transfers.claimAccepting(found.id);
+    transfer = await transfers.claimAccepting(open.id);
   } else if (found.status === 'accepting') {
     // A run that stopped partway: this Accept carries it on, unless another
     // run holds it right now.
@@ -1319,29 +1337,44 @@ export const acceptTransfer = async (input: { actorId: string; id: string }) => 
     return fail(409, 'transfer_closed', 'This handover has already ended');
   }
   if (!transfer) {
-    const now = await transfers.findById(found.id);
-    if (now?.status === 'accepting') return fail(409, 'accept_in_progress', 'This handover is still being finished');
-    // Its date passed between the check above and the claim: it ends here, as
-    // a sweep would end it.
-    if (now?.status === 'pending' && now.expiresAt.getTime() <= Date.now()
-      && !(await endTransfer(now, 'expired', null))) return missedEnd(now.id);
-    return fail(409, 'transfer_closed', 'This handover has already ended');
+    // The claim missed: another run holds it, it has ended, or its date has
+    // passed on the database's clock, the one the claim reads, whatever the
+    // app's says. Still pending means the last: it ends here, on that clock,
+    // as a sweep would end it.
+    const now: Transfer | null = await transfers.findById(found.id);
+    if (now?.status === 'pending') {
+      if (await expireOfferPastDate(now)) return fail(409, 'transfer_closed', 'This handover has already ended');
+      return missedEnd(now.id);
+    }
+    return answerAsItStands(now);
   }
   return carryOut(transfer, input.actorId);
 };
 
 /**
- * A decline or cancel whose write found the offer no longer pending. An
- * Accept claimed in between and still being carried out answers as such: it
- * can fail partway and leave the offer open for a retry, so the card keeps
- * its actions. Anything else has ended. A second look that fails throws, so
- * the answer is a server error the card can try again, never "ended".
+ * The answer for an offer an end or a claim found no longer open to it, as
+ * the record stands now. An Accept claimed in between and still being carried
+ * out answers as such: it can fail partway and leave the offer open for a
+ * retry, so the card keeps its actions. One that has ended answers
+ * `transfer_closed`, and its card is taken out again, since it may still be
+ * showing if taking it out failed when the offer ended. One still pending
+ * throws: the write missed for a reason the record doesn't show, so nothing
+ * has ended, and the answer is a server error the card can try again.
  */
-const missedEnd = async (id: string): Promise<never> => {
-  const now: Transfer | null = await transfers.findById(id);
+const answerAsItStands = async (now: Transfer | null): Promise<never> => {
   if (now?.status === 'accepting') return fail(409, 'accept_in_progress', 'This handover was accepted and is still being finished');
+  if (now?.status === 'pending') throw new Error('The handover is still open after a write that should have ended it');
+  if (now) await resolveOfferRow(now, now.status);
   return fail(409, 'transfer_closed', 'This handover has already ended');
 };
+
+/**
+ * A decline, cancel or expiry whose write missed: answered as the record
+ * stands on a second look (answerAsItStands). A second look that fails
+ * throws, so the answer is a server error the card can try again, never
+ * "ended".
+ */
+const missedEnd = async (id: string): Promise<never> => answerAsItStands(await transfers.findById(id));
 
 export const declineTransfer = async (input: { actorId: string; id: string }) => {
   const transfer = await loadPending(input.id);

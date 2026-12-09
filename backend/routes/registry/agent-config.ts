@@ -812,8 +812,23 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         const olderRowPodIds = status === 'active'
           ? writablePodIds.filter((id) => !keptPausedPodIds.has(String(id)))
           : writablePodIds;
-        await setIdentityOlderRowsStatus(name.toLowerCase(), normalizedInstanceId, status, olderRowPodIds,
-          isInstanceAdmin ? undefined : userId);
+        try {
+          await setIdentityOlderRowsStatus(name.toLowerCase(), normalizedInstanceId, status, olderRowPodIds,
+            isInstanceAdmin ? undefined : userId);
+        } catch (olderRowsError) {
+          // A resume whose older rows can't be settled goes back as a whole:
+          // the older rows it moved are paused again by then, and the rows
+          // this request resumed follow, before the error goes on. Left
+          // running alone, the agent's own row would decide its pod's
+          // settings, work-sharing consent among them, in place of an older
+          // row holding the owner's latest choice.
+          if (status === 'active') {
+            await pauseAgain(rowsResuming).catch((pauseError: Error) => {
+              console.error('[agent-config] pausing resumed rows after the older rows failed failed:', pauseError?.message);
+            });
+          }
+          throw olderRowsError;
+        }
       }
       if (effectiveDisplayName) {
         const dmPodIds = await relabelIdentityDmRows(name.toLowerCase(), normalizedInstanceId, effectiveDisplayName);

@@ -538,10 +538,11 @@ const putBackResumedRows = async (rows: MovingRow[]): Promise<number> => {
 };
 
 /**
- * Runs a resume's second look. When it can't be answered (a read or the
- * put-back throws), every row the resume moved goes back to paused before the
- * error goes on, so a failed lookup never leaves a gone installer's row
- * active. A retry finds them paused and asks again.
+ * Runs a resume's write and its second look. When either can't be answered
+ * (the write, a read or the put-back throws), every row the resume would move
+ * goes back to paused before the error goes on, so a failed lookup never
+ * leaves a gone installer's row active, nor a write the database applied
+ * after its answer was lost. A retry finds them paused and asks again.
  */
 const askAgainOrPutBack = async <T>(resumed: MovingRow[], look: () => Promise<T>): Promise<T> => {
   try {
@@ -623,9 +624,19 @@ export const setIdentityDmRowsStatus = async (
     : moving.map(() => true);
   const dmRows = moving.filter((_row, index) => allowed[index]);
   if (dmRows.length) {
-    await AgentInstallation.updateMany({ _id: { $in: dmRows.map((row) => row._id) }, status: from }, { $set: { status } });
+    const write = () => AgentInstallation.updateMany(
+      { _id: { $in: dmRows.map((row) => row._id) }, status: from }, { $set: { status } },
+    );
+    // A resume's write runs inside the guard too: one the database applied
+    // but whose answer was lost goes back to paused, since a retry selects
+    // only paused rows and would never reach it.
     if (status === 'active') {
-      await askAgainOrPutBack(dmRows, async () => putBackResumedRows(await goneSince(dmRows)));
+      await askAgainOrPutBack(dmRows, async () => {
+        await write();
+        return putBackResumedRows(await goneSince(dmRows));
+      });
+    } else {
+      await write();
     }
   }
   const settled: Array<{ podId: unknown }> = await AgentInstallation.find({ _id: { $in: rowIds }, status: { $eq: status }, ...chargedRows })
@@ -649,8 +660,8 @@ export const setIdentityDmRowsStatus = async (
  * of one agent in one pod on different runtimes (the hosted cap passes an
  * identity its owner already holds). Only a running or paused row moves. `installedBy`, when given, limits it
  * to rows that person installed, as the write itself is limited. Returns how
- * many rows moved, less those a resume put back; a row another call resumed
- * at the same time can make that low. Only tests read it.
+ * many rows moved, less those a resume put back, and never below zero; a row
+ * another call resumed at the same time can make it low. Only tests read it.
  *
  * After a resume, two things are asked again, and a row either fails goes
  * back to paused. Its pod's own row: a pause that finished while this resume
@@ -684,12 +695,14 @@ export const setIdentityOlderRowsStatus = async (
   if (!older.length) return 0;
   // Asked again here, since a row can be uninstalled and installed again by
   // someone else between the read and this write.
-  const { modifiedCount } = await AgentInstallation.updateMany(
+  const write = () => AgentInstallation.updateMany(
     { _id: { $in: older.map((row) => row._id) }, status: from, ...installers },
     { $set: { status } },
   );
-  if (status !== 'active') return modifiedCount;
+  if (status !== 'active') return (await write()).modifiedCount;
+  // A resume's write runs inside the guard too, as for a DM row.
   return askAgainOrPutBack(older, async () => {
+    const { modifiedCount } = await write();
     const ownRows: Array<{ podId: unknown; instanceId?: string | null; status?: string }> = await AgentInstallation.find({
       ...installationIdentityFilter(agentName, instanceId),
       podId: { $in: [...new Set(older.map((row) => String(row.podId)))] },
@@ -699,7 +712,7 @@ export const setIdentityOlderRowsStatus = async (
       .map((row) => String(row.podId)));
     const gone = new Set((await goneSince(older)).map((row) => String(row._id)));
     const back = older.filter((row) => ownPaused.has(String(row.podId)) || gone.has(String(row._id)));
-    return modifiedCount - await putBackResumedRows(back);
+    return Math.max(0, modifiedCount - await putBackResumedRows(back));
   });
 };
 

@@ -57,10 +57,9 @@ the database or behind another transaction's lock on the row, can't take an
 offer that ended while it waited. That includes a lock that changed nothing,
 after which Postgres re-checks nothing in a single `UPDATE`. An
 Accept that read the offer as open just before it ran out answers
-`transfer_closed` and moves nothing. It records the expiry only when the app's
-own clock also has the date passed; when the database's clock runs ahead of
-the app's, the row stays `pending` until a later check on the app's clock
-closes it (the next Accept or the hourly job).
+`transfer_closed` and moves nothing. A claim that misses an offer still
+`pending` means its date has passed on the database's clock, whatever the
+app's says, so that Accept expires it there, on that clock, before it answers.
 
 The recipient sees the offer as a Needs-you row on Activity
 (`AttentionItem.source.type = 'ownership_transfer'`, kind `approval`) and
@@ -98,18 +97,25 @@ claimed it between that read and now (the read came before its date) keeps it,
 and its row, for the retry, and the writer reads it again. A read that fails
 leaves the row up. A row closes as acted on
 (`resolvedBy: 'actioned'`) only when the recipient answered the offer,
-accepting or declining it; a cancelled or expired offer's row just closes. Accept or Decline on an offer that has ended tries
-again to close its row as it answers `transfer_closed`, so a row left up when
-closing it failed doesn't stay actionable once a close lands. If that close
-fails too, the answer is still `transfer_closed` and the row stays open: the
-queue lists it, and a reload shows its actions again, until a later close
-lands. When Activity's read-back finds an offer past its date, it expires the
-offer only once the database's clock has passed that date too, the clock an
-Accept's claim reads, so an app clock running ahead can't make that read-back
-end an offer an Accept could still claim. The sweep, a Decline or Cancel, and
-an Accept that reads the offer as past its date still expire it on the app's
-clock; each ends it only while it is pending, so one that lost to an Accept's
-claim answers `accept_in_progress`. The row stays on Activity while the offer stands, even
+accepting or declining it; a cancelled or expired offer's row just closes. An Accept, Decline or Cancel that finds the offer
+has ended, whether on its first read or on a second look after its own write
+missed, tries again to close its row as it answers `transfer_closed`, so a row
+left up when closing it failed doesn't stay actionable once a close lands. If
+that close fails too, the answer is still `transfer_closed` and the row stays
+open: the queue lists it, and a reload shows its actions again, until a later
+close lands. A second look that finds the offer still being accepted answers
+`accept_in_progress` and leaves the row and its actions up.
+
+Every expiry is written against the database's clock, the clock an Accept's
+claim reads: the hourly job, Activity's read-back, a new offer's cleanup of an
+old one, and a Decline, Cancel or Accept that reads the offer as past its date.
+Each ends the offer only while it is pending and only once that clock has
+passed its date, so an app clock running ahead never ends an offer an Accept
+could still claim. When the database's clock still holds the offer open, a
+Decline or Cancel goes ahead as for an open offer and an Accept goes on to its
+claim; the hourly job leaves the offer for a later pass. A Decline, Cancel or
+Accept whose expiry lost to an Accept's claim answers `accept_in_progress`; the
+hourly job leaves that offer to the Accept carrying it out. The row stays on Activity while the offer stands, even
 if the recipient has since left the pod it was shown in; Accept says why if
 that now refuses it. It also stays when that pod is deleted: a pod's delete
 leaves every handover row (an agent's offer is shown in one of its pods but

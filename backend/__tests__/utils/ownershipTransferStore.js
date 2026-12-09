@@ -17,16 +17,21 @@ const path = require('path');
 const { newDb, DataType } = require('pg-mem');
 
 const MIGRATION = path.join(__dirname, '../../config/migrations/0042_ownership_transfers.sql');
+
+// How far the database's clock runs ahead of the app's (behind when
+// negative), so a suite can set up the two clocks disagreeing. Reset it after.
+let databaseClockAheadMs = 0;
+const setDatabaseClockAhead = (ms) => { databaseClockAheadMs = ms; };
 const INSTALLER_LEDGER = path.join(__dirname, '../../config/migrations/0036_agent_installers.sql');
 
 const startOwnershipTransferStore = async () => {
   const db = newDb();
-  // The accept's claim reads the database's clock at the row (Postgres's
-  // clock_timestamp()), which pg-mem doesn't have.
+  // The accept's claim and every expiry read the database's clock at the row
+  // (Postgres's clock_timestamp()), which pg-mem doesn't have.
   db.public.registerFunction({
     name: 'clock_timestamp',
     returns: DataType.timestamptz,
-    implementation: () => new Date(),
+    implementation: () => new Date(Date.now() + databaseClockAheadMs),
     impure: true,
   });
   const { Pool } = db.adapters.createPg();
@@ -39,4 +44,4 @@ const startOwnershipTransferStore = async () => {
   return pool;
 };
 
-module.exports = { startOwnershipTransferStore };
+module.exports = { startOwnershipTransferStore, setDatabaseClockAhead };

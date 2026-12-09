@@ -133,6 +133,39 @@ describe('pausing and resuming an agent reach its older rows in the same pod', (
     expect(await consent()).toBe('off');
   });
 
+  it('a resume whose older rows can\'t be settled goes back as a whole, so the own row\'s earlier grant never decides', async () => {
+    await AgentInstallation.collection.updateOne(
+      { agentName: NAME, podId: pods.noId._id, instanceId: { $exists: false } },
+      { $set: { workSharing: { mode: 'off', setBy: owner._id } } },
+    );
+    await AgentInstallation.updateOne(
+      { agentName: NAME, podId: pods.noId._id, instanceId: 'default' },
+      { $set: { workSharing: { mode: 'files', setBy: owner._id } } },
+    );
+    const consent = async () => (await decidingRows([{ agentName: NAME, instanceId: 'default' }], [pods.noId._id]))
+      .get(decidingKey({ agentName: NAME, instanceId: 'default' }, pods.noId._id))?.workSharing?.mode;
+    expect((await setStatus(owner, pods.noId._id, 'paused')).status).toBe(200);
+    const olderRow = await AgentInstallation.collection.findOne(
+      { agentName: NAME, podId: pods.noId._id, instanceId: { $exists: false } },
+    );
+    const restore = lookupsFailAfterTheOlderRowsResume(olderRow._id);
+    let res;
+    try {
+      res = await setStatus(owner, pods.noId._id, 'active');
+    } finally {
+      restore();
+    }
+    expect(res.status).toBe(500);
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'paused'], ['default', 'paused'], ['second', 'active']]);
+    expect(await statuses(pods.cased._id)).toEqual([['Default', 'paused'], ['default', 'paused']]);
+    expect(await consent()).not.toBe('files');
+
+    // A retry brings both back, and the owner's latest choice decides again.
+    expect((await setStatus(owner, pods.noId._id, 'active')).status).toBe(200);
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'active'], ['default', 'active'], ['second', 'active']]);
+    expect(await consent()).toBe('off');
+  });
+
   it('keeps an older row paused on resume where a row of its own would be refused', async () => {
     // An in-process row beside a runtime token: one identity has one runtime.
     const native = await Pod.create({
@@ -258,6 +291,58 @@ describe('pausing and resuming an agent reach its older rows in the same pod', (
       await expect(setIdentityDmRowsStatus(NAME, 'default', 'active')).rejects.toThrow('lookup failed');
     } finally {
       restore();
+    }
+    expect(await statuses(dm._id)).toEqual([['default', 'paused']]);
+  });
+
+  // The older-row resume's write lands, then the lookups after it fail: only
+  // the older-row step's look fails, not the route's own checks before it.
+  const lookupsFailAfterTheOlderRowsResume = (olderId) => {
+    const realUpdateMany = AgentInstallation.updateMany.bind(AgentInstallation);
+    let lookups;
+    const write = jest.spyOn(AgentInstallation, 'updateMany').mockImplementation(async (filter, update) => {
+      const result = await realUpdateMany(filter, update);
+      const ids = (filter?._id?.$in || []).map(String);
+      if (!lookups && update?.$set?.status === 'active' && ids.includes(String(olderId))) {
+        lookups = jest.spyOn(AccountDeletion, 'find').mockImplementation(() => { throw new Error('lookup failed'); });
+      }
+      return result;
+    });
+    return () => { write.mockRestore(); lookups?.mockRestore(); };
+  };
+
+  // The database applies a resume's write, and its answer is lost on the way back.
+  const writeLandsAndItsAnswerIsLost = () => {
+    const realUpdateMany = AgentInstallation.updateMany.bind(AgentInstallation);
+    return jest.spyOn(AgentInstallation, 'updateMany').mockImplementationOnce(async (filter, update) => {
+      await realUpdateMany(filter, update);
+      throw new Error('connection reset');
+    });
+  };
+
+  it('an older row whose resume landed but whose answer was lost goes back to paused, and a retry brings it back', async () => {
+    await AgentInstallation.collection.updateOne(
+      { agentName: NAME, podId: pods.theirs._id, instanceId: { $exists: false } }, { $set: { status: 'paused' } },
+    );
+    const lost = writeLandsAndItsAnswerIsLost();
+    try {
+      await expect(setIdentityOlderRowsStatus(NAME, 'default', 'active', [pods.theirs._id])).rejects.toThrow('connection reset');
+    } finally {
+      lost.mockRestore();
+    }
+    expect(await statuses(pods.theirs._id)).toEqual([['(none)', 'paused'], ['default', 'active']]);
+    expect(await setIdentityOlderRowsStatus(NAME, 'default', 'active', [pods.theirs._id])).toBe(1);
+    expect(await statuses(pods.theirs._id)).toEqual([['(none)', 'active'], ['default', 'active']]);
+  });
+
+  it('a DM row whose resume landed but whose answer was lost goes back to paused', async () => {
+    const dm = await Pod.create({ name: 'Older rows lost answer', type: 'agent-room', createdBy: other._id, members: [other._id] });
+    await AgentInstallation.create({ ...own(dm._id), installedBy: other._id, status: 'paused' });
+    const lost = writeLandsAndItsAnswerIsLost();
+    try {
+      await expect(setIdentityDmRowsStatus(NAME, 'default', 'active')).rejects.toThrow('connection reset');
+    } finally {
+      lost.mockRestore();
     }
     expect(await statuses(dm._id)).toEqual([['default', 'paused']]);
   });

@@ -65,6 +65,23 @@ real('handover records on real PostgreSQL (F659)', () => {
     expect((await repo.claimAccepting(record.id)).status).toBe('accepting');
   });
 
+  it('an expiry reads the database clock too: it leaves an offer that clock holds open, and ends one past it', async () => {
+    const record = await offer(repo, 'cy');
+    await database.pool.query("UPDATE ownership_transfers SET expires_at = clock_timestamp() + interval '1 hour' WHERE id = $1", [record.id]);
+    // An app time past the deadline, as an app clock running ahead would carry.
+    const appAhead = new Date(Date.now() + 2 * 3_600_000);
+    expect(await repo.transition(record.id, ['pending'], 'expired', appAhead, { pastDeadline: true })).toBeNull();
+    expect((await repo.findById(record.id)).status).toBe('pending');
+    await database.pool.query("UPDATE ownership_transfers SET expires_at = clock_timestamp() - interval '1 second' WHERE id = $1", [record.id]);
+    const ended = await repo.transition(record.id, ['pending'], 'expired', undefined, { pastDeadline: true });
+    expect(ended).toMatchObject({ status: 'expired' });
+    expect(ended.endedAt).toBeInstanceOf(Date);
+    // A decline isn't held to the date.
+    const declined = await offer(repo, 'ben');
+    await database.pool.query("UPDATE ownership_transfers SET expires_at = clock_timestamp() + interval '1 hour' WHERE id = $1", [declined.id]);
+    expect(await repo.transition(declined.id, ['pending'], 'declined')).toMatchObject({ status: 'declined' });
+  });
+
   it('a claim that waits behind a lock that changes nothing reads the deadline after the wait', async () => {
     const record = await offer(repo, 'cy');
     const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
