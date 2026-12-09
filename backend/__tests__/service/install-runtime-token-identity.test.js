@@ -647,6 +647,24 @@ describe('installing an in-process runtime on an identity that holds a token', (
       })).toBe(1);
     });
 
+    it('a row it hires back drops a resume\'s stamp, so that resume\'s put-back can\'t pause it again (F659)', async () => {
+      const instanceId = await seedPersona();
+      const stamped = await inProcessRow(persona.agentName, {
+        podId: privatePod._id, instanceId, status: 'paused', resumeOp: 'resume-1',
+      });
+
+      await expect(hire()).resolves.toMatchObject({ instanceId });
+
+      const hired = await AgentInstallation.findById(stamped._id).lean();
+      expect(hired.status).toBe('active');
+      expect(hired).not.toHaveProperty('resumeOp');
+      const putBack = await AgentInstallation.updateOne(
+        { _id: stamped._id, status: 'active', resumeOp: { $eq: 'resume-1' } },
+        { $set: { status: 'paused' } },
+      );
+      expect(putBack.modifiedCount).toBe(0);
+    });
+
     it('revokes what a dormant identity left behind, as a reinstall does', async () => {
       const instanceId = await seedPersona();
       const bot = await seededBot(instanceId);

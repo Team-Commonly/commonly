@@ -2140,6 +2140,9 @@ const executeConnectLocalAgent = async (row: IApprovalAction): Promise<unknown> 
         scopes: LOCAL_AGENT_SCOPES,
         config: { runtime: { runtimeType: 'webhook', host: 'byo' } },
       },
+      // F659: a row this sets active drops any resume's stamp, so that
+      // resume's put-back, if it fails later, can't pause the row again.
+      $unset: { resumeOp: 1 },
       $setOnInsert: {
         agentName,
         podId: row.podId,

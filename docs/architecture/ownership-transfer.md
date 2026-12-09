@@ -789,12 +789,13 @@ still its own, and lifts the hold when it ends.
     stays on every row it resumed, so its undo moves them together. The writes
     that bring a paused or retired row back (an install, an upsert, a DM row
     coming back with its agent, an admin attach, the native revive script,
-    the demo-pod seed) clear the stamp in the same write, the install even
-    when it read the row unstamped and a resume stamped it before the install
-    saved. So a failed resume's put-back doesn't pause a row one of them
-    brought back since. The signup scout row is set active without clearing
-    it, because it is written only in the pod that same signup creates, which
-    no resume has reached.
+    the demo-pod seed, a persona hire, an approved connect card) clear the
+    stamp in the same write, the install even when it read the row unstamped
+    and a resume stamped it before the install saved. So a failed resume's
+    put-back doesn't pause a row one of them brought back since. The signup
+    scout row and an approved create-pod card's installs are set active
+    without clearing it, because each is written only in a pod that same
+    request creates, which no resume has reached.
     Between that save and the check after it, the row is active, and a key
     the owner minted while it didn't count reaches that pod for that time.
     Closing it would take the installer's state inside the save (it lives in

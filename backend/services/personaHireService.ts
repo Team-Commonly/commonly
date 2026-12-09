@@ -107,6 +107,9 @@ export const hirePersona = async ({ agentName, userId, podId }: HireArgs): Promi
         scopes: ['context:read', 'messages:write', 'memory:read', 'memory:write'],
         config: installationConfig,
       },
+      // F659: a row this sets active drops any resume's stamp, so that
+      // resume's put-back, if it fails later, can't pause the row again.
+      $unset: { resumeOp: 1 },
       $setOnInsert: {
         agentName: key,
         podId,
