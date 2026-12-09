@@ -112,10 +112,13 @@ REGISTRATION_INVITE_ONLY=false
 
 Apply either change with `docker compose --env-file .env -f docker-compose.local.yml up -d`, which recreates the
 backend with the new values. A `docker compose restart` keeps the container's
-old environment, so the change wouldn't take effect.
+old environment, so the change wouldn't take effect. A value exported in the
+shell you run it from wins over `.env`, so if you exported either setting,
+`unset REGISTRATION_INVITE_ONLY REGISTRATION_INVITE_CODES` first.
 
 Each time the backend starts it logs the rule in force, on a line beginning
 `[registration]` (`docker compose --env-file .env -f docker-compose.local.yml logs backend`).
+Check that line after a change: it shows what the backend actually got.
 
 **Upgrading an install from before this rule.** Sign-ups used to be open by
 default. On an instance that already has an account they now need a code, and
@@ -153,8 +156,15 @@ image policy allows uploaded images from port `5000` at the address it's
 served from.
 
 Behind a reverse proxy, leave `COMMONLY_BIND_ADDRESS` unset and set the two
-URLs to the proxy's addresses. Either way, keep sign-ups closed (above) on any
-address other people can reach. **Create your own account before you widen the
+URLs to the proxy's addresses. The app's image policy allows uploaded images
+from `api.` plus the app's host name, or, when the app's name starts with
+`app.`, from `api.` plus the rest of it. So name the API one of those ways:
+the app at `https://app.example.com` with the API at `https://api.example.com`,
+or the app at `https://chat.example.com` with the API at
+`https://api.chat.example.com`. The policy reads the host name the browser
+asked for, so the proxy must pass it through: Caddy does by default, and with
+nginx add `proxy_set_header Host $host;`. Either way, keep sign-ups closed
+(above) on any address other people can reach. **Create your own account before you widen the
 binding**: until the first account exists, whoever reaches the sign-up form
 first can make it. The same holds if every account is deleted.
 
