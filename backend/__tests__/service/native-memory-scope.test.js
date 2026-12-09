@@ -8,7 +8,12 @@ const mongoose = require('mongoose');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
 
 jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn() } }));
-jest.mock('../../models/pg/Message', () => ({ findByPodId: jest.fn().mockResolvedValue([]) }));
+// A pod delete removes the pod's Postgres messages too, when PG_HOST is set
+// (the real-DB tier).
+jest.mock('../../models/pg/Message', () => ({
+  findByPodId: jest.fn().mockResolvedValue([]),
+  deleteByPodId: jest.fn().mockResolvedValue([]),
+}));
 jest.mock('../../services/agentTypingService', () => ({
   emitAgentTypingStart: jest.fn(), emitAgentTypingStop: jest.fn(),
 }));
