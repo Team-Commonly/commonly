@@ -129,6 +129,9 @@ router.post('/pods/:podId/invites', inviteWriteRateLimit, auth, async (req: any,
   }
 });
 
+// F781: how many of the caller's own highlighted links one list re-checks.
+const MAX_HIGHLIGHT_RECHECKS = 5;
+
 // GET /api/pods/:podId/invites — list the active invite links a pod member
 // can manage. Revoked rows stay in the database for auditability but never
 // return to the shell.
@@ -153,15 +156,26 @@ router.get('/pods/:podId/invites', inviteReadRateLimit, auth, async (req: any, r
     // F781: the card reuses its own link only for the same highlight, and only
     // while that highlight still checks out, by the preview's own re-check. A
     // link someone else made, or one past its date, carries none: only its
-    // maker's card reads it, and it reuses no expired link.
+    // maker's card reads it, and it reuses no expired link. Only the maker's
+    // newest MAX_HIGHLIGHT_RECHECKS are re-checked, so a long list costs a
+    // bounded number of reads; an older one carries none and is not reused.
+    // Every own link made naming work says so (`highlighted`), whether or not
+    // it checks out now, so a card that names no work never reuses one: the
+    // line would come back if the work checked out again.
     const now = Date.now();
-    const highlights = await Promise.all(invites.map(async (invite: any) => {
-      const stored = invite.highlight;
-      const creator = invite.createdBy?._id || invite.createdBy;
-      if (!stored?.kind || !stored.refId || String(creator) !== String(userId)) return null;
-      if (invite.expiresAt && new Date(invite.expiresAt).getTime() <= now) return null;
-      const shown = await showHighlight({ ...invite, createdBy: creator }, { withTitle: false });
-      return shown ? { kind: stored.kind, refId: stored.refId } : null;
+    const creatorOf = (invite: any) => invite.createdBy?._id || invite.createdBy;
+    const ownHighlighted = (invite: any) => Boolean(invite.highlight?.kind && invite.highlight.refId)
+      && String(creatorOf(invite)) === String(userId);
+    const rechecked = new Set(invites
+      .map((invite: any, index: number) => ({ invite, index }))
+      .filter(({ invite }: { invite: any }) => ownHighlighted(invite)
+        && !(invite.expiresAt && new Date(invite.expiresAt).getTime() <= now))
+      .slice(0, MAX_HIGHLIGHT_RECHECKS)
+      .map(({ index }: { index: number }) => index));
+    const highlights = await Promise.all(invites.map(async (invite: any, index: number) => {
+      if (!rechecked.has(index)) return null;
+      const shown = await showHighlight({ ...invite, createdBy: creatorOf(invite) }, { withTitle: false });
+      return shown ? { kind: invite.highlight.kind, refId: invite.highlight.refId } : null;
     }));
     return res.json(invites.map((invite: any, index: number) => ({
       token: invite.token,
@@ -172,6 +186,7 @@ router.get('/pods/:podId/invites', inviteReadRateLimit, auth, async (req: any, r
       uses: Number(invite.useCount) || 0,
       source: invite.source || null,
       highlight: highlights[index],
+      ...(ownHighlighted(invite) ? { highlighted: true } : {}),
     })));
   } catch (err: any) {
     logOutboundFailure('List invites failed:', err);

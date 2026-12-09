@@ -24,6 +24,8 @@ interface InviteLink {
   token: string;
   source?: string;
   highlight?: InviteHighlight | null;
+  /** The caller's own link was made naming work, whether or not it checks out now. */
+  highlighted?: boolean;
   createdBy?: string | { _id?: string };
   expiresAt?: string | null;
   maxUses?: number | null;
@@ -200,10 +202,13 @@ const BringTeammateContent: React.FC<Props> = ({
       const creator = typeof row.createdBy === 'string' ? row.createdBy : row.createdBy?._id;
       // A link reused must name the same work, or none when this card names
       // none, or be the link the server made without it for this same work.
+      // A card naming none never reuses a link made naming work: its line would
+      // come back if that work checked out again.
       const rowKey = row.highlight ? `${row.highlight.kind}:${row.highlight.refId}` : '';
       const madeWithout = Boolean(highlightKey) && !row.highlight
         && dropped.current?.key === highlightKey && dropped.current.token === row.token;
-      return creator === userId && row.source === source && (rowKey === highlightKey || madeWithout)
+      const sameWork = highlightKey ? rowKey === highlightKey || madeWithout : !rowKey && !row.highlighted;
+      return creator === userId && row.source === source && sameWork
         && /^[a-f0-9]{32}$/.test(row.token)
         && (!row.expiresAt || Date.parse(row.expiresAt) > Date.now())
         && (row.maxUses == null || (row.uses || 0) < row.maxUses);

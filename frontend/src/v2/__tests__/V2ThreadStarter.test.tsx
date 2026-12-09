@@ -906,6 +906,43 @@ describe('second-person prompt placements', () => {
       mockSocketState.socket = null;
     }
   });
+  test('in a long pod a later task read that fails still settles the card, so older pages don\'t move it', async () => {
+    const socket = fakeSocket();
+    mockSocketState.socket = socket;
+    try {
+      let fail = false;
+      axios.get.mockImplementation((url) => (url.startsWith('/api/v1/tasks/p1?')
+        ? (fail ? Promise.reject(new Error('Server error')) : Promise.resolve({ data: { tasks: [] } }))
+        : Promise.resolve({ data: /\/invites$/.test(url) ? [] : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} })));
+      const reads = () => axios.get.mock.calls.filter(([url]) => url.startsWith('/api/v1/tasks/p1?status=done')).length;
+      const detail = withReply();
+      detail.hasMore = true;
+      detail.messages = [agentPost('20', 'Looking into it')];
+      const view = renderChat(detail);
+      await waitFor(() => expect(reads()).toBe(1));
+      await act(async () => { await Promise.resolve(); });
+      expect(document.querySelector('.v2-teammate')).toBeNull();
+
+      // A task changes and the agent shares a file; every read from here fails.
+      fail = true;
+      await act(async () => { socket.fire('task_updated', { podId: 'p1' }); });
+      const withFile = { ...detail, messages: [...detail.messages, agentPost('30', `Here ${FILE}`)] };
+      view.rerender(<AuthContext.Provider value={authValue}><MemoryRouter>
+        <V2Thread detail={withFile} />
+      </MemoryRouter></AuthContext.Provider>);
+      expect(await screen.findByText(CARD_TEXT)).toBeInTheDocument();
+      await waitFor(() => expect(reads()).toBe(3));
+      await act(async () => { await Promise.resolve(); });
+      expect(rowsBeforeCard()).toBe(2);
+      // An older page with an earlier file loads; the card stays where the failed read settled it.
+      view.rerender(<AuthContext.Provider value={authValue}><MemoryRouter>
+        <V2Thread detail={{ ...withFile, hasMore: false, messages: [...messages, ...withFile.messages] }} />
+      </MemoryRouter></AuthContext.Provider>);
+      expect(rowsBeforeCard()).toBe(4);
+    } finally {
+      mockSocketState.socket = null;
+    }
+  });
   test('a task read that fails still lets the card show on the work in view', async () => {
     axios.get.mockImplementation((url) => (url.startsWith('/api/v1/tasks/p1?')
       ? Promise.reject(Object.assign(new Error('Too many requests'), { response: { status: 429 } }))

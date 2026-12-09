@@ -347,10 +347,15 @@ describe('a work moment on the card and its invite', () => {
     render(<V2BringTeammate {...momentProps} />);
     await screen.findByDisplayValue(`${window.location.origin}/v2/invite/${token}`);
   });
-  test('a card with nothing to name never reuses a link that names work', async () => {
+  test.each([
+    ['names work now', { highlight: { kind: 'file-shared', refId: 'f.pdf' }, highlighted: true }],
+    // Its work doesn't check out now, or the list didn't re-check it: the line
+    // would come back if the work checked out again.
+    ['was made naming work', { highlight: null, highlighted: true }],
+  ])('a card with nothing to name never reuses a link that %s', async (_label, row) => {
     const live = new Date(Date.now() + 60000).toISOString();
     mockGet.mockResolvedValue([
-      { token: 'c'.repeat(32), source: 'solo-pod', createdBy: 'person', expiresAt: live, highlight: { kind: 'file-shared', refId: 'f.pdf' } },
+      { token: 'c'.repeat(32), source: 'solo-pod', createdBy: 'person', expiresAt: live, ...row },
     ]);
     render(<V2BringTeammate {...props} />);
     await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(1));
